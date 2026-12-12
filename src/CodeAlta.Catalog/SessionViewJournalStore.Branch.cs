@@ -208,6 +208,7 @@ public sealed partial class SessionViewJournalStore
             // A fork continues the same work: it keeps the labels of its source.
             Labels = sourceLocal?.Labels is { Count: > 0 } labels ? [.. labels] : null,
             Archived = target.Status == SessionViewStatus.Archived,
+            SideForkOpened = target.SideForkOpened,
             ParentSessionId = target.ParentSessionId,
             CreatedBy = target.CreatedBy,
             // A session brought back from the cloud keeps where its first turns were made; one still there is not forked.

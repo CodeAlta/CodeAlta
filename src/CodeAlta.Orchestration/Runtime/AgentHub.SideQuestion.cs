@@ -6,6 +6,12 @@ namespace CodeAlta.Orchestration.Runtime;
 
 public sealed partial class AgentHub
 {
+    internal async Task DeleteSideForkCopyAsync(string key, Guid id, string folder, CancellationToken token)
+    {
+        if (await _modelProviderRegistry.GetOrCreateRuntimeAsync(new ModelProviderId(key), token).ConfigureAwait(false) is IAgentSideForkStorage storage)
+            storage.DeleteSideFork(id, folder);
+    }
+
     // What the model of a side question is told: it answers from the conversation it is given, with no tool.
     internal const string SideQuestionSystemMessage =
         "You answer a side question the user asks about a coding session that goes on beside it. The transcript of that " +

@@ -12,6 +12,29 @@ public sealed class ConfidentialSessionTests
     private const string Token = "[PERSON_001]";
 
     [TestMethod]
+    public async Task SideFork_UsesTheConfidentialBoundary_StandaloneStillRefuses()
+    {
+        await using var root = new HeadlessTestRoot();
+        Pseudonymize(root.ProjectRoot);
+        var provider = new ScriptedTurnProvider();
+        var host = await root.CreateHostAsync(provider);
+        var runtime = host.RuntimeService;
+        var options = HeadlessTestRoot.Options(provider, root.ProjectRoot);
+        var session = await runtime.CreateProjectSessionAsync(host.CurrentProject, options, "Confidential");
+        runtime.ProviderBoundaryOf = _ => new ReplacingBoundary();
+        provider.Turns.Enqueue(ScriptedTurnProvider.Reply("yes"));
+        await runtime.SendAsync(session, options, new AgentSendOptions { Input = AgentInput.Text("source") }).WithinAsync(TestDeadlines.Hang);
+        var (fork, prompt) = await runtime.PrepareSideForkAsync(session, null, $"Who is {Name}?", CancellationToken.None);
+        Assert.IsTrue(await runtime.IsConfidentialAsync(fork, CancellationToken.None));
+        provider.Turns.Enqueue(ScriptedTurnProvider.Reply(Token));
+        await runtime.SendAsync(fork, options, new AgentSendOptions { Input = AgentInput.Text(prompt) }).WithinAsync(TestDeadlines.Hang);
+        var last = provider.Requests.Last().Conversation.Last().ToJson();
+        StringAssert.Contains(last, Token);
+        Assert.IsFalse(last.Contains(Name, StringComparison.Ordinal));
+        await Assert.ThrowsExactlyAsync<NotSupportedException>(() => runtime.AskSideQuestionAsync(session.SessionId, Name, static (_, _) => ValueTask.CompletedTask));
+    }
+
+    [TestMethod]
     public async Task ASessionOfAPseudonymizedProject_WithoutAPlugin_SendsNothing()
     {
         await using var root = new HeadlessTestRoot();

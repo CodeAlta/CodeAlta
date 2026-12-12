@@ -30,6 +30,8 @@ public sealed record SessionForkRequest
 
     /// <summary>Gets a value indicating whether the fork works in the folder of its project, also when the session works in a worktree.</summary>
     public bool LeaveWorktree { get; init; }
+
+    internal long? SideForkOpened { get; init; }
 }
 
 /// <summary>What a rewind of a session removes.</summary>
@@ -162,6 +164,9 @@ public sealed partial class SessionRuntimeService
         var forkOptions = await GetCreatedSessionOptionsAsync(source.Options, request.CreatedBy?.SourceSessionId, cancellationToken).ConfigureAwait(false);
         var target = await CreateBranchDescriptorAsync(source, request.Title, "fork", cancellationToken).ConfigureAwait(false);
         target.ParentSessionId = NormalizeOptionalText(request.ParentSessionId);
+        target.SideForkOpened = request.SideForkOpened;
+        // A panel label must not change the model's title instructions relative to the source.
+        if (target.Hidden) target.TitleSource = source.TitleSource;
         target.CreatedBy = request.CreatedBy;
         target.Options = forkOptions;
         // A sandboxed session forks only into its sandbox, whatever the source had.
@@ -311,6 +316,7 @@ public sealed partial class SessionRuntimeService
         target.LastActiveAt = now;
         target.StartedAt = now;
         target.MessageCount = null;
+        target.SideForkOpened = null;
         target.ForkedFrom = null;
         target.RewindCount = 0;
         // Without a title the new session is titled as its source is: by whoever chose that title.

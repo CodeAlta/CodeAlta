@@ -104,6 +104,21 @@ test("the menu of a field in a modal dialog shows above the dialog and takes the
   }, options);
 });
 
+test("a selection in a session or its side answer opens a question with the selected text", { skip: !edge, timeout: testLimit(120_000) }, async () => {
+  await withCanvas(async page => {
+    for (const kind of ["timeline-scroll", "side-question-turn"]) {
+      await page.evaluate(`(() => { const p = document.getElementById("text"); p.parentElement.className = "session-workspace";
+        p.parentElement.dataset.sideSource = "${kind}"; p.className = "${kind}"; textFieldFixture.selectText(); })()`);
+      const { x, y } = await page.evaluate<{ x: number; y: number }>(`textFieldFixture.point("text")`);
+      for (const type of ["mousePressed", "mouseReleased"]) await page.command("Input.dispatchMouseEvent", { type, x, y, button: "right", buttons: 2, clickCount: 1 });
+      await shown(page);
+      assert.deepEqual((await menu(page))?.map(entry => entry.text), ["Copy", "Ask a question"]);
+      await choose(page, "Ask a question");
+      await page.until(`textFieldFixture.state.asked === "${kind}:Some text of the page."`, "the selected text");
+    }
+  }, options);
+});
+
 test("a right-click on text selected in the page copies it", { skip: !edge, timeout: testLimit(120_000) }, async () => {
   await withCanvas(async page => {
     await page.evaluate("textFieldFixture.selectText()");

@@ -135,6 +135,8 @@ test("a Markdown file is reviewed block by block, and a review request is answer
       await evaluate(`${f}.state.show("ask")`);
       await until(`!!document.querySelector("#ask-form .ask-form") && !!document.querySelector('#ask-file [data-thread-id="c1"]')`,
         `[document.querySelector("#ask-form")?.innerHTML.slice(0, 200), document.querySelector("#ask-file")?.innerHTML.slice(0, 200)]`, 10_000);
+      await clickOn(`document.querySelector("#ask-form .composer-side-questions")`);
+      assert.equal(await value(`${f}.state.sideQuestions`), 1);
       assert.equal(await value(`document.querySelector("#ask-form .ask-review-what").textContent`), "The plan");
       assert.equal(await value(`document.querySelector("#ask-form .ask-review-message").textContent.trim()`), "Please review the plan.");
       assert.deepEqual(await value(`[...document.querySelectorAll("#ask-form .review-verdict strong")].map(node => node.textContent)`), ["Approve", "Request changes", "Comment"]);

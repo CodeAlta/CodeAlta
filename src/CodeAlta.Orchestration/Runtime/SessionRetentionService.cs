@@ -123,7 +123,10 @@ public sealed class SessionRetentionService
                 var candidate = candidates[index];
                 lineages[index] = Lineage(candidate);
                 foreach (var related in lineages[index]) references[related] = references.GetValueOrDefault(related) + 1;
-                if (_runtime.GetRetentionJournalLastWriteUtc(candidate) is { } lastWrite && lastWrite < cutoff.Value)
+                // Hidden threads expire through side-fork cleanup, which also removes their CLI copies.
+                // Until then a thread keeps its source, just as a recent child keeps its parent.
+                if (candidate.ViewState?.SideForkOpened is not > 0
+                    && _runtime.GetRetentionJournalLastWriteUtc(candidate) is { } lastWrite && lastWrite < cutoff.Value)
                     expired.TryAdd(candidate.SessionId, index);
                 else
                 {
@@ -201,9 +204,10 @@ public sealed class SessionRetentionService
         => result is "not_expired" or "session_protected" or "session_in_use" or "interaction_pending" or "jobs_or_delivery"
             or "runtime_admission_or_lineage" or "busy";
 
-    // The sessions a session names: the same relations manual deletion checks before removing a parent.
+    // A shown or independent fork is not a retention dependency.
     private static string[] Lineage(CodeAlta.Agent.AgentSessionMetadata session)
-        => new[] { session.ParentSessionId, session.CreatedBySessionId, session.ViewState?.ParentSessionId }
+        => new[] { session.ParentSessionId, session.CreatedBySessionId, session.ViewState?.ParentSessionId,
+            session.ViewState?.SideForkOpened is > 0 ? session.ForkedFrom?.SessionId : null }
             .Where(id => !string.IsNullOrWhiteSpace(id) && !string.Equals(id.Trim(), session.SessionId, StringComparison.OrdinalIgnoreCase))
             .Select(id => id!.Trim())
             .Distinct(StringComparer.OrdinalIgnoreCase)

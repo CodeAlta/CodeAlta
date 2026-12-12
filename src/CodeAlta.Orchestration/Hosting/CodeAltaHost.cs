@@ -969,6 +969,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
                 runtimeService,
                 isPrimaryInstance: !readOnlyGlobalState && !catalogOptions.HasSeparateStateRoot,
                 readProviderStates: _ => Task.FromResult(modelProviderInitializationService.CurrentStates));
+            if (!readOnlyGlobalState) await runtimeService.CleanSideForksAsync(DateTimeOffset.UtcNow).ConfigureAwait(false);
             host.MemoryBackground.Start();
             return host;
         }

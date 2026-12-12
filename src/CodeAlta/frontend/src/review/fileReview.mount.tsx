@@ -53,7 +53,7 @@ const worktreePath = ".alta/plans/worktree-only.md";
 host.files.set(worktreePath, "# Worktree-only ignored plan\n\nRead this copy, not the main checkout.");
 const worktreeReads: unknown[] = [];
 
-const state = { show: (_: "file" | "ask" | "worktree") => { } };
+const state = { sideQuestions: 0, show: (_: "file" | "ask" | "worktree") => { } };
 
 function Ask() {
   const [formSlot, setFormSlot] = useState<HTMLElement | null>(null);
@@ -62,7 +62,7 @@ function Ask() {
   return <ReviewsHubContext.Provider value={askHub}>
     <div id="ask-file" ref={setFileSlot} style={{ width: 1000, height: 500, display: "flex", flexDirection: "column" }} />
     <div id="ask-form" ref={setFormSlot} style={{ width: 1000 }} />
-    <AskPanel epoch={epoch} sessionId={sessionId} actions={askActions} capability={capability} projectId="p" idle formSlot={formSlot} fileSlot={fileSlot} />
+    <AskPanel onSideQuestion={() => state.sideQuestions++} epoch={epoch} sessionId={sessionId} actions={askActions} capability={capability} projectId="p" idle formSlot={formSlot} fileSlot={fileSlot} />
   </ReviewsHubContext.Provider>;
 }
 

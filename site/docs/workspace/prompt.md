@@ -31,14 +31,16 @@ Queued prompts can be edited, repeated, sent at once to steer, or deleted. When 
 
 ### Side questions
 
-In CodeAlta Desktop, a side question asks the model of the session about it while the session goes on. The question and its answer are not added to the conversation.
+In CodeAlta Desktop, ask about a session without interrupting it or adding anything to its conversation.
 
-- Click the speech bubbles beside the microphone, or choose **Side question** (`/ask`) in the commands, then type the question after `/ask` and press `Enter`. A prompt already typed is asked as it is.
-- The answer appears above the prompt and starts a thread. **Follow up…** at its foot asks another question in that thread once the answer has come: the model answers with the earlier questions and answers of the thread in view, and with the conversation of the session as it is now. **New thread** starts another one, and so does `/ask` with a question in the prompt. A thread holds up to 20 questions: after that, the field starts another thread.
-- Drag the top edge of the panel to change its height; double-click it to fit the answer again. `Esc` closes it, and stops an answer still coming.
-- The number on the speech bubbles counts the threads of the session: click them, or send `/ask` alone, for the list of recent threads, with the first question of each, how many questions it holds, when it was last asked and the start of its latest answer. Click one to go on with it.
+- Click the speech bubbles beside the microphone or in a question form, or type `/ask` followed by your question and press `Enter`.
+- Select text in the timeline or a side answer, right-click and choose **Ask a question**. The new thread quotes the selection. You can do this while a question or permission request waits for your answer.
+- Use **Follow up…** for another question in the same thread, or **New thread** for a fresh look at the session. Drag the top edge to resize the panel. `Esc` stops a running answer and closes the panel. Click the bubbles or send `/ask` alone to see recent threads.
+- **Continue in a fork** opens the thread in its own tab under the original session. Closing the tab archives it. Choose **Make independent** in its session menu to keep it open as an ordinary fork that can edit files.
 
-These threads stay in the window until it closes. Every provider answers them, those that run their own agent included (Claude Code, Codex CLI, ACP agents): the question goes to the model of the session without tools, in a request that the provider does not keep. Only an ACP agent that cannot delete a session keeps it in its own history.
+With API providers, Claude Code and Codex CLI, a thread is a read-only fork of the conversation when you asked, including a note about any turn in progress. It can inspect files, search and run shell commands. It survives a restart. **Delete thread** removes it. Archiving or deleting the original session removes its hidden threads. At startup, CodeAlta removes threads unopened for more than seven days.
+
+Other providers that support side questions answer without tools. Those threads stay in this window only unless you continue in a fork. Standalone questions are unavailable for confidential sessions.
 
 ### Shell commands
 

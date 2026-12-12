@@ -732,6 +732,7 @@ public sealed partial class SessionViewJournalStore
             SessionKind = state.SessionKind,
             Archived = state.Archived,
             ArchivedAt = state.ArchivedAt,
+            SideForkOpened = state.SideForkOpened,
             Labels = LabelDescriptor.NormalizeIds(state.Labels) is { Count: > 0 } labels ? labels : null,
             MessageCount = state.MessageCount,
             ParentSessionId = state.ParentSessionId,

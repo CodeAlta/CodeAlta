@@ -65,6 +65,12 @@ public sealed class SessionViewDescriptor
     [JsonPropertyName("forked_from")]
     public CodeAlta.Agent.Runtime.AgentSessionForkOrigin? ForkedFrom { get; set; }
 
+    /// <summary>Last opening of a hidden side fork in UTC ticks; zero once shown, null for an independent session.</summary>
+    public long? SideForkOpened { get; set; }
+
+    /// <summary>Whether this session belongs only to its source’s side panel.</summary>
+    public bool Hidden => SideForkOpened is > 0;
+
     /// <summary>
     /// Gets or sets the number of times the session was rewound. A view of the session that holds what it read of its
     /// conversation reads it again when this number changes.

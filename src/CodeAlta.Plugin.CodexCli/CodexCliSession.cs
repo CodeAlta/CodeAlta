@@ -657,7 +657,7 @@ internal sealed partial class CodexCliSession : IAsyncDisposable
         {
             ThreadId = connection.ThreadId,
             Input = CodexCliPrompts.CreateInput(preambles, messages),
-            ApprovalPolicy = ApprovalPolicyOf(_permissionMode),
+            ApprovalPolicy = ApprovalPolicyOf(_permissionMode, _toolInterceptor?.IsReadOnly == true),
             Cwd = connection.WorkingDirectory,
             Model = string.IsNullOrWhiteSpace(request.ModelId) ? null : request.ModelId,
             Effort = CodexCliModels.FromEffort(request.ReasoningEffort) is { } effort ? (ReasoningEffort?)new ReasoningEffort { Value = effort } : null,
@@ -701,8 +701,8 @@ internal sealed partial class CodexCliSession : IAsyncDisposable
     }
 
     /// <summary>The approval policy of a turn: Codex asks for what is not plainly safe, unless the mode allows everything.</summary>
-    internal static AskForApproval ApprovalPolicyOf(string? permissionMode)
-        => permissionMode == "bypassPermissions" ? new AskForApproval.Never() : new AskForApproval.Untrusted();
+    internal static AskForApproval ApprovalPolicyOf(string? permissionMode, bool readOnly = false)
+        => !readOnly && permissionMode == "bypassPermissions" ? new AskForApproval.Never() : new AskForApproval.Untrusted();
 
     // Reads the events of the turn until an assistant message is complete: at a tool call, or at the end of the turn.
     private async Task<AgentTurnResponse> ReadSegmentAsync(

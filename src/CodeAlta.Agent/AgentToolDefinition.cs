@@ -94,6 +94,10 @@ public sealed record AgentToolSpec
     /// </summary>
     public bool Idempotent { get; init; }
 
+    /// <summary>Whether the contributor declares this tool safe in read-only conversations. Not part of its provider schema.</summary>
+    [JsonIgnore]
+    public bool ReadOnly { get; init; }
+
     /// <summary>
     /// Gets the JSON Schema of the value a call gives a script (<see cref="AgentToolResult.Structured"/>), or null when a
     /// script receives the text of the result.
@@ -201,6 +205,10 @@ public sealed record AgentToolInvocation(
     /// </summary>
     [JsonIgnore]
     public IAgentRunToolInvoker? Tools { get; init; }
+
+    /// <summary>Whether a script must also refuse effects that bypass the session tool invoker.</summary>
+    [JsonIgnore]
+    public bool ReadOnly { get; init; }
 
     /// <summary>
     /// Gets the tool call whose script of Code Mode makes this call, or <see langword="null"/> for a call of the model.

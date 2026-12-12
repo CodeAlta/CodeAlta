@@ -23,12 +23,14 @@ export function sessionHierarchy(visibleScope: readonly WorkspaceSession[], all:
     const matches = buckets.get(id.toLowerCase());
     return matches?.length === 1 ? matches[0] : undefined;
   };
+  // A shown side fork is linked for display only. It never has a sub-agent parent.
+  const link = (session: WorkspaceSession) => session.forkKind === "side" ? session.forkedFromSessionId : session.parentSessionId;
   const known = new Set(visibleScope.map(session => session.id));
   const issue = new Map<string, string | null>();
   const parentOf = new Map<string, WorkspaceSession>();
   const elsewhere = new Map<string, WorkspaceSession>();
   for (const session of visibleScope) {
-    const parentId = session.parentSessionId;
+    const parentId = link(session);
     let diagnostic: string | null = session.lineageIssue === "invalid_parent" ? "Parent identifier is invalid; shown at root." : null;
     if (!diagnostic && parentId) {
       const parent = only(parentId);
@@ -51,7 +53,8 @@ export function sessionHierarchy(visibleScope: readonly WorkspaceSession[], all:
         while (current) {
           if (visited.has(current.id.toLowerCase())) { diagnostic = "Parent lineage contains a cycle; shown at root."; break; }
           visited.add(current.id.toLowerCase());
-          current = current.parentSessionId ? only(current.parentSessionId) : undefined;
+          const above = link(current);
+          current = above ? only(above) : undefined;
           if (visited.size > all.length) { diagnostic = "Parent lineage cannot be verified; shown at root."; break; }
         }
         if (!diagnostic) parentOf.set(session.id, parent);
@@ -86,8 +89,9 @@ export function sessionHierarchy(visibleScope: readonly WorkspaceSession[], all:
   // An archived child is not shown, as it is not in its own list.
   const away = new Map<string, WorkspaceSession[]>();
   for (const session of all) {
-    if (!session.parentSessionId || session.archived || known.has(session.id)) continue;
-    const parent = only(session.parentSessionId);
+    const id = link(session);
+    if (!id || session.archived || known.has(session.id)) continue;
+    const parent = only(id);
     if (!parent || !known.has(parent.id)) continue;
     if (!away.has(parent.id)) away.set(parent.id, []);
     away.get(parent.id)!.push(session);

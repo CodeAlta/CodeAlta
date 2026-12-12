@@ -91,6 +91,7 @@ internal sealed record McpRuntimeTool
     public required JsonElement InputSchema { get; init; }
 
     public JsonElement? OutputSchema { get; init; }
+    public bool ReadOnly { get; init; }
 
     public bool Enabled { get; init; } = true;
 
@@ -1947,6 +1948,7 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
             Description = string.IsNullOrWhiteSpace(tool.Description) ? null : tool.Description,
             InputSchema = tool.JsonSchema.Clone(),
             OutputSchema = tool.ReturnJsonSchema?.Clone(),
+            ReadOnly = tool.ProtocolTool.Annotations?.ReadOnlyHint == true,
             Enabled = enabled,
             DisabledReason = disabledReason,
             UiResourceUri = uiResourceUri,

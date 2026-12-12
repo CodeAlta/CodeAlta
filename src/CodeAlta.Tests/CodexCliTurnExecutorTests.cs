@@ -415,6 +415,47 @@ public sealed class CodexCliTurnExecutorTests
     }
 
     [TestMethod]
+    public async Task SideFork_RemovesOnlyItsCodexRollout()
+    {
+        await using var fixture = new Fixture(new CodexAppServerFake());
+        var folder = Directory.CreateDirectory(Path.Combine(fixture.Home, "sessions", "2026", "12", "12")).FullName;
+        var id = Guid.NewGuid();
+        var side = Path.Combine(folder, $"rollout-2026-12-12-{id:D}.jsonl");
+        var source = Path.Combine(folder, $"rollout-2026-12-12-{Guid.NewGuid():D}.jsonl");
+        File.WriteAllText(side, "{}");
+        File.WriteAllText(source, "{}");
+        fixture.Runtime.DeleteSideFork(id, fixture.WorkingDirectory);
+        Assert.IsFalse(File.Exists(side));
+        Assert.IsTrue(File.Exists(source));
+    }
+
+    [TestMethod]
+    public async Task SideFork_BypassKeepsTheThreadSandboxButRefusesFileApprovals()
+    {
+        string? command = null, edit = null;
+        var server = new CodexAppServerFake
+        {
+            OnTurn = async turn =>
+            {
+                command = await turn.RunCommandAsync("pwd", "here", askApproval: true);
+                edit = await turn.ChangeFileAsync("a.cs");
+                await turn.SendTextAsync("done");
+            },
+        };
+        await using var fixture = new Fixture(server)
+        {
+            PermissionMode = "bypassPermissions",
+            ReadOnly = true,
+            OnPermission = static (_, _) => throw new AssertFailedException(),
+        };
+        await fixture.RunAsync([User("inspect")]);
+        Assert.AreEqual("danger-full-access", server.RequestsOf("thread/start").Single()!["sandbox"]!.GetValue<string>());
+        Assert.AreEqual("untrusted", server.RequestsOf("turn/start").Single()!["approvalPolicy"]!.GetValue<string>());
+        Assert.AreEqual("accept", command);
+        Assert.AreEqual("decline", edit);
+    }
+
+    [TestMethod]
     public async Task BypassPermissions_LetsCodexAskNothing_AndAcceptsWhatItStillAsks()
     {
         string? decision = null;
@@ -931,6 +972,7 @@ public sealed class CodexCliTurnExecutorTests
         public IReadOnlyList<AgentToolDefinition> Tools { get; init; } = [];
 
         public string? PermissionMode { get; init; }
+        public bool ReadOnly { get; init; }
 
         public AgentPermissionRequestHandler OnPermission { get; init; } = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce));
 
@@ -1001,6 +1043,7 @@ public sealed class CodexCliTurnExecutorTests
                 WorkingDirectory = WorkingDirectory,
                 DeveloperInstructions = DeveloperInstructions,
                 PermissionMode = PermissionMode,
+                ToolInterceptor = ReadOnly ? CodeAlta.Agent.Runtime.Tools.AgentToolInterceptor.ReadOnly(null) : null,
                 Conversation = [.. conversation],
                 Tools = Tools,
                 State = State,

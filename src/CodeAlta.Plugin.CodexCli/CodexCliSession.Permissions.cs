@@ -119,7 +119,7 @@ internal sealed partial class CodexCliSession
             return Decision.Decline;
         }
 
-        if (permissionMode == "bypassPermissions")
+        if (interceptor?.IsReadOnly == true || permissionMode == "bypassPermissions")
         {
             return Decision.Accept;
         }
@@ -149,6 +149,7 @@ internal sealed partial class CodexCliSession
     private async Task<Decision> DecideFileChangeAsync(Connection connection, FileChangeRequestApprovalParams parameters, CancellationToken cancellationToken)
     {
         var (permissionMode, run, interceptor) = Snapshot();
+        if (interceptor?.IsReadOnly == true) return Decision.Decline;
         var call = _bridge.Find(parameters.ItemId);
         if (interceptor is not null && await BlockedByToolHooksAsync(connection, interceptor, parameters.ItemId, call?.Name ?? "edit",
                 call?.Arguments ?? Build(static _ => { }), connection.WorkingDirectory, cancellationToken).ConfigureAwait(false) is { } blocked)

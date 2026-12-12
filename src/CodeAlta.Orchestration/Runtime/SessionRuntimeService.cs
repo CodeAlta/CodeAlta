@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using System.Threading.Channels;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
+using CodeAlta.Agent.Runtime.Tools;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Skills;
 using CodeAlta.Orchestration.Jobs;
@@ -1273,7 +1274,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 await ApplyPersistedSessionLocalStateAsync(session, cancellationToken, knownPrompts).ConfigureAwait(false);
             }
 
-            yield return session;
+            if (!session.Hidden) yield return session;
         }
     }
 
@@ -1346,6 +1347,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         session.Cloud = localState.Cloud is { Id.Length: > 0 } cloud ? cloud.ToListing() : null;
         session.Sandbox = NormalizeOptionalText(localState.Sandbox);
         session.Options = AgentSessionOptions.Stored(localState.Options);
+        session.SideForkOpened = localState.SideForkOpened;
         session.SessionKind = localState.SessionKind;
         session.TitleMode = AgentSessionTitles.ParseMode(localState.TitleMode) is { } titleMode ? AgentSessionTitles.NameOf(titleMode) : null;
 
@@ -1384,6 +1386,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             Options = localState.Options,
             TitleMode = localState.TitleMode is { } titleMode ? AgentSessionTitles.NameOf(titleMode) : null,
             AgentPromptId = localState.AgentPromptId,
+            SideForkOpened = localState.SideForkOpened,
             SessionKind = localState.SessionKind,
             Archived = localState.Archived,
             Labels = localState.Labels is { Count: > 0 } labels ? [.. labels] : null,
@@ -1433,7 +1436,11 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         if (!string.IsNullOrWhiteSpace(session.SessionId))
         {
             deleted = await _agentSessionCatalog.DeleteSessionAsync(session.SessionId, cancellationToken).ConfigureAwait(false);
-            if (deleted) NotifySessionDeleted(session.SessionId);
+            if (deleted)
+            {
+                NotifySessionDeleted(session.SessionId);
+                if (!session.Hidden) await DeleteSideForksAsync(session.SessionId).ConfigureAwait(false);
+            }
         }
 
         session.Status = SessionViewStatus.Archived;
@@ -2135,6 +2142,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         var worktree = settled ? existing!.WorktreeDirectory : ExistingWorktree(session.WorktreeDirectory);
         bool Reusable(RuntimeSessionEntry entry) => entry.Matches(options, prompt) && string.Equals(entry.WorktreeDirectory, worktree, StringComparison.Ordinal)
             && !entry.MemorySnapshotInvalidated
+            && entry.SideForkOpened.HasValue == session.SideForkOpened.HasValue
             && UsesCurrentProvider(entry) && AgentToolPatterns.SameAs(entry.DisabledToolPatterns, GetDisabledToolPatterns(session.SessionId));
         // A provider whose settings were saved is registered again: an idle attachment is attached again, to run with
         // them. One that runs, or that another caller configured, keeps the provider it started with, and so does one
@@ -2426,6 +2434,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         // The permission mode is the one saved with the session: what attaches it does not have to know it. So is
         // how the session titles itself, which is the setting unless the session has a mode of its own.
         var savedLocalState = startNewSession ? null : await ReadLatestLocalStateAsync(session.SessionId, session.CreatedAt, cancellationToken).ConfigureAwait(false);
+        // The persisted role wins over a descriptor a caller may have kept across a promotion or unlink.
+        if (savedLocalState is not null) session.SideForkOpened = savedLocalState.SideForkOpened;
         var policyAtAttach = _managedPolicies.Current;
         var permissionMode = Governed(NormalizeOptionalText(startNewSession ? session.PermissionMode : savedLocalState?.PermissionMode), options.ProviderKey ?? session.ResolvedProviderKey);
         // So is the sandbox chosen for the session; its scopes are read again at each command.
@@ -2443,6 +2453,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         var titleMode = ownTitleMode ?? _configStore.LoadGlobalSessionTitleMode();
         var hookScope = await CreateHookScopeAsync(session, project, options.WorkingDirectory, cancellationToken).ConfigureAwait(false);
         var toolInterceptor = CreateToolInterceptor(hookScope);
+        if (session.SideForkOpened is not null) toolInterceptor = AgentToolInterceptor.ReadOnly(toolInterceptor);
         var providerBoundary = await CreateProviderBoundarySourceAsync(session, hookScope, cancellationToken).ConfigureAwait(false);
         var disableNativeMemory = await ShouldDisableNativeMemoryAsync(session, project, providerKey, cancellationToken).ConfigureAwait(false);
         var sessionOptions = new AgentSessionResumeOptions
@@ -2637,6 +2648,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             attachment)
         {
             WorktreeDirectory = worktree,
+            SideForkOpened = session.SideForkOpened,
             ForkedFrom = session.ForkedFrom,
             SpaceId = session.SpaceId,
             SessionKind = session.SessionKind,
@@ -6059,6 +6071,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 ProjectRef = entry.ProjectId,
                 ParentSessionId = entry.ParentSessionId,
                 CreatedBy = entry.CreatedBy,
+                SideForkOpened = entry.SideForkOpened,
                 ForkedFrom = entry.ForkedFrom,
                 SpaceId = entry.SpaceId,
                 WorkingDirectory = entry.WorkingDirectory,
@@ -6128,6 +6141,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 session.MessageCount = localState.MessageCount;
             }
 
+            session.SideForkOpened = localState.SideForkOpened;
             session.SessionKind = localState.SessionKind;
             if (!string.IsNullOrWhiteSpace(localState.AgentPromptId))
             {
@@ -6412,6 +6426,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             ProjectRef = session.ProjectRef,
             ParentSessionId = session.ParentSessionId,
             CreatedBy = session.CreatedBy,
+            SideForkOpened = session.SideForkOpened,
             ForkedFrom = session.ForkedFrom,
             RewindCount = session.RewindCount,
             SpaceId = session.SpaceId,
@@ -6469,6 +6484,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 TitleSource = (session.Details as RawApiSessionMetadataDetails)?.TitleSource,
                 Status = SessionViewStatus.Active,
                 ParentSessionId = parentSessionId,
+                SideForkOpened = session.ViewState?.SideForkOpened,
                 ForkedFrom = session.ForkedFrom,
                 RewindCount = session.RewindCount,
                 SpaceId = session.SpaceId,
@@ -6505,6 +6521,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             TitleSource = (session.Details as RawApiSessionMetadataDetails)?.TitleSource,
             Status = SessionViewStatus.Active,
             ParentSessionId = parentSessionId,
+            SideForkOpened = session.ViewState?.SideForkOpened,
             ForkedFrom = session.ForkedFrom,
             RewindCount = session.RewindCount,
             SpaceId = session.SpaceId,
@@ -6949,6 +6966,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
 
         /// <summary>Where the session comes from when it starts with the turns of another one.</summary>
         public CodeAlta.Agent.Runtime.AgentSessionForkOrigin? ForkedFrom { get; init; }
+        public long? SideForkOpened { get; set; }
 
         /// <summary>The space the session records, or null for a session that records none.</summary>
         public string? SpaceId { get; init; }
@@ -7205,6 +7223,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 ProjectRef = ProjectId,
                 ParentSessionId = ParentSessionId,
                 CreatedBy = CreatedBy,
+                SideForkOpened = SideForkOpened,
                 ForkedFrom = ForkedFrom,
                 SpaceId = SpaceId,
                 WorkingDirectory = WorkingDirectory,

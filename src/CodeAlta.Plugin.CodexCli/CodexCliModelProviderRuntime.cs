@@ -7,8 +7,17 @@ using CodeAlta.CodexAppServer.Protocol;
 namespace CodeAlta.Plugin.CodexCli;
 
 /// <summary>A model provider that runs CodeAlta sessions through the Codex app-server.</summary>
-internal sealed class CodexCliModelProviderRuntime : IAgentModelProviderRuntime, IModelProviderModelCatalog
+internal sealed class CodexCliModelProviderRuntime : IAgentModelProviderRuntime, IModelProviderModelCatalog, IAgentSideForkStorage
 {
+    /// <inheritdoc/>
+    public void DeleteSideFork(Guid conversation, string workingDirectory)
+    {
+        var folder = Path.Combine(_options.Home, "sessions");
+        if (!Directory.Exists(folder) || File.GetAttributes(folder).HasFlag(FileAttributes.ReparsePoint)) return;
+        var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = false };
+        foreach (var file in Directory.EnumerateFiles(folder, $"rollout-*-{conversation:D}.jsonl", options)) File.Delete(file);
+    }
+
     /// <summary>The protocol family recorded in the journals of the sessions of this provider.</summary>
     public const string ProtocolFamily = "codex-cli";
 

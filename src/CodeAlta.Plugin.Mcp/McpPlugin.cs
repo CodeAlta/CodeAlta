@@ -612,6 +612,7 @@ public sealed partial class McpPlugin : PluginBase
                 ScriptName = tool.Name,
                 RunsInParallel = true,
                 OutputSchema = tool.OutputSchema,
+                ReadOnly = tool.ReadOnly,
                 // What an automation pins an allowed tool to, besides the hash of its definition.
                 Version = tool.ServerVersion,
             },

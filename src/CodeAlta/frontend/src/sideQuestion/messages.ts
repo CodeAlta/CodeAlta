@@ -1,5 +1,9 @@
 // English source keys; translations in es, fr, de, ja, zh-CN order.
 export const sideQuestionMessages = {
+  "Ask a question": ["Hacer una pregunta", "Poser une question", "Eine Frage stellen", "質問する", "提问"],
+  "Delete thread": ["Eliminar hilo", "Supprimer le fil", "Verlauf löschen", "スレッドを削除", "删除对话"],
+  "Continue in a fork": ["Continuar en una bifurcación", "Continuer dans une bifurcation", "In einem Fork fortfahren", "フォークで続行", "在分支中继续"],
+  "Make independent": ["Hacer independiente", "Rendre indépendant", "Unabhängig machen", "独立させる", "设为独立会话"],
   "Side question": ["Pregunta aparte", "Question à part", "Nebenfrage", "サイド質問", "旁问"],
   "Ask a question about this session without adding it to the conversation.": ["Haz una pregunta sobre esta sesión sin añadirla a la conversación.", "Posez une question sur cette session sans l’ajouter à la conversation.", "Stellen Sie eine Frage zu dieser Sitzung, ohne sie zur Unterhaltung hinzuzufügen.", "会話に追加せず、このセッションについて質問します。", "询问有关此会话的问题，不将其加入对话。"],
   "Recent side questions": ["Preguntas recientes", "Questions récentes", "Letzte Nebenfragen", "最近のサイド質問", "最近的旁问"],

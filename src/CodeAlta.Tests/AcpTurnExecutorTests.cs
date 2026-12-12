@@ -1423,6 +1423,30 @@ public sealed class AcpTurnExecutorTests
     }
 
     [TestMethod]
+    public async Task SideFork_RequestsTheReadOnlyModeAndRefusesEditsEvenInBypass()
+    {
+        JsonNode? outcome = null;
+        var agent = new AcpFakeAgent
+        {
+            Modes = ["default", "read-only"],
+            OnPrompt = async prompt =>
+            {
+                outcome = await prompt.RequestPermissionAsync("edit-1", "Edit a file", "edit");
+                await prompt.SendTextAsync("Done.");
+                return "end_turn";
+            },
+        };
+        await using var fixture = new Fixture(agent)
+        {
+            PermissionMode = "bypassPermissions",
+            ToolInterceptor = CodeAlta.Agent.Runtime.Tools.AgentToolInterceptor.ReadOnly(null),
+        };
+        await fixture.RunAsync([User("Look.")]);
+        Assert.AreEqual("read-only", agent.RequestsOf("session/set_mode").Single()!["modeId"]!.GetValue<string>());
+        Assert.AreEqual("no", outcome!["outcome"]!["optionId"]!.GetValue<string>());
+    }
+
+    [TestMethod]
     public async Task StandaloneTurn_RefusesEveryPermission_InTheReadOnlyModeOfTheAgent_AndLeavesItsToolCallsOut()
     {
         JsonNode? outcome = null;

@@ -357,6 +357,7 @@ public sealed class AgentSessionCatalog : IAgentSessionCatalog
 
     private static bool MatchesFilter(AgentSessionMetadata session, AgentSessionListFilter? filter)
     {
+        if (session.ViewState?.SideForkOpened is > 0) return false;
         if (filter is null)
         {
             return true;

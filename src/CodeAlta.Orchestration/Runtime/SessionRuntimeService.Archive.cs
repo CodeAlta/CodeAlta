@@ -136,6 +136,7 @@ public sealed partial class SessionRuntimeService
             }
         }
 
+        var hidden = stored.Where(session => session.Hidden).ToLookup(session => session.ForkedFrom?.SessionId);
         var changed = new List<string>();
         foreach (var member in targets)
         {
@@ -143,6 +144,9 @@ public sealed partial class SessionRuntimeService
             try
             {
                 status = await SetOneSessionArchivedAsync(member, archived, ownerBusy, changed).ConfigureAwait(false);
+                if (archived && status == "ok")
+                    foreach (var fork in hidden[member])
+                        await TryDeleteSideForkAsync(member, fork.SessionId).ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {

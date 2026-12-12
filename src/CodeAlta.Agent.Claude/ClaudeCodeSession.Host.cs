@@ -845,11 +845,17 @@ internal sealed partial class ClaudeCodeSession
         })).ConfigureAwait(false);
     }
 
-    // With _gate held, for a tool the CLI runs itself.
-    private string? DisabledToolRefusal(string toolName)
-        => _disabledTools?.Contains(toolName) == true || AgentToolPatterns.IsDisabled(toolName, _disabledToolPatterns)
-            ? $"`{toolName}` is turned off for this session in CodeAlta."
-            : null;
+    // With _gate held. The bridge checks its tools again at dispatch (after plugin hooks).
+    private string? DisabledToolRefusal(string toolName, JsonElement arguments)
+    {
+        var bridge = toolName.StartsWith(ClaudeCodeLauncher.McpToolPrefix, StringComparison.Ordinal);
+        if (!bridge && (_disabledTools?.Contains(toolName) == true || AgentToolPatterns.IsDisabled(toolName, _disabledToolPatterns)))
+            return $"`{toolName}` is turned off for this session in CodeAlta.";
+        if (_toolInterceptor?.IsReadOnly != true) return null;
+        var name = bridge ? toolName[ClaudeCodeLauncher.McpToolPrefix.Length..] : toolName;
+        return CodeAlta.Agent.Runtime.Tools.AgentToolInterceptor.ReadOnlyRefusal(name, arguments,
+            bridge ? _exposedTools.GetValueOrDefault(name)?.Spec : null, !bridge);
+    }
 
     // A tool the CLI runs itself is checked against the session's disabled tools before its hooks are asked. A block
     // denies the call with the reason the model reads. The hooks cannot change its input here (an input changed through
@@ -859,22 +865,21 @@ internal sealed partial class ClaudeCodeSession
     private async Task AnswerToolHookAsync(string requestId, JsonElement request)
     {
         ClaudeCodeJson.TryGetObject(request, "input", out var input);
-        if (ClaudeCodeJson.GetString(input, "tool_name") is not { Length: > 0 } toolName
-            || toolName.StartsWith(ClaudeCodeLauncher.McpToolPrefix, StringComparison.Ordinal))
+        if (ClaudeCodeJson.GetString(input, "tool_name") is not { Length: > 0 } toolName)
         {
-            // The tools of CodeAlta are filtered under their own names, not under the SDK server's MCP prefix.
             await SendSafelyAsync(connection => connection.RespondAsync(requestId, null)).ConfigureAwait(false);
             return;
         }
 
+        var arguments = ClaudeCodeJson.TryGetObject(input, "tool_input", out var toolInput) ? toolInput.Clone() : ClaudeCodeJson.EmptyObject;
         CodeAlta.Agent.Runtime.Tools.AgentToolInterceptor? interceptor;
         ModelProviderId providerId;
         int approvalRun;
         string? refusal;
         lock (_gate)
         {
-            refusal = DisabledToolRefusal(toolName);
-            interceptor = _toolInterceptor;
+            refusal = DisabledToolRefusal(toolName, arguments);
+            interceptor = toolName.StartsWith(ClaudeCodeLauncher.McpToolPrefix, StringComparison.Ordinal) ? null : _toolInterceptor;
             providerId = _providerId;
             approvalRun = _approvalRuns;
         }
@@ -883,7 +888,6 @@ internal sealed partial class ClaudeCodeSession
         {
             if (refusal is null && interceptor is not null)
             {
-                var arguments = ClaudeCodeJson.TryGetObject(input, "tool_input", out var toolInput) ? toolInput.Clone() : ClaudeCodeJson.EmptyObject;
                 var toolUseId = ClaudeCodeJson.GetString(request, "tool_use_id") ?? ClaudeCodeJson.GetString(input, "tool_use_id");
                 var cwd = ClaudeCodeJson.GetString(input, "cwd");
                 var folder = cwd is { Length: > 0 } ? cwd : _launchKey?.WorkingDirectory ?? Environment.CurrentDirectory;

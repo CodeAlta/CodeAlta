@@ -6,7 +6,7 @@ import { fixtureClipboard, middleOf, readEditMenu } from "./editMenu.probe";
 
 // Text fields of every kind, a control with a menu of its own, and text of the page, under the menu of a right-click.
 // The clipboard is the fixture's own; the copy of the page's selection is caught before it reaches the system's.
-const state = { value: "hello world", clipboard: "pasted ", copied: "", blurs: 0, own: 0, escapes: 0 };
+const state = { value: "hello world", clipboard: "pasted ", copied: "", asked: "", blurs: 0, own: 0, escapes: 0 };
 const clipboard = fixtureClipboard(state);
 
 function Fixture() {
@@ -23,7 +23,7 @@ function Fixture() {
     <p id="text">Some text of the page.</p>
     {/* Settings and the other windows of the application are modal dialogs: the top layer of the page. */}
     <dialog id="modal"><input id="inDialog" defaultValue="in a modal dialog" /></dialog>
-    <EditMenu clipboard={clipboard} />
+    <EditMenu clipboard={clipboard} ask={(id, text) => { state.asked = id + ":" + text; }} />
   </div>;
 }
 

@@ -23,8 +23,8 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     IAgentBackgroundTaskProvider, IAgentPermissionModeProvider, IAgentRemoteControlProvider, IAgentSessionTitleProvider
 {
     private static readonly Logger Logger = LogManager.GetLogger("CodeAlta.Agent.Runtime");
-    private const string UserMessageEventType = "local.userMessage";
-    private const string AssistantMessageEventType = "local.assistantMessage";
+    internal const string UserMessageEventType = "local.userMessage";
+    internal const string AssistantMessageEventType = "local.assistantMessage";
     private const string ToolMessageEventType = "local.toolMessage";
     private const string SkillActivationEventType = "local.skillActivation";
     private const string ToolLoadEventType = "local.toolLoad";

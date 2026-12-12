@@ -9,6 +9,16 @@ const row = (id: string, parentSessionId: string | null = null, day = 1, title =
   workspacePath: "/p1", lineageIssue: null, providerKey: "fixture", updatedAt: date(day),
 });
 
+test("shown side forks nest only while linked and are not sub-agents", () => {
+  const source = row("source");
+  const shown = { ...row("side"), forkKind: "side", forkedFromSessionId: source.id };
+  const sessions = [source, shown, { ...shown, id: "independent", forkKind: "fork" }];
+  const rows = sessionHierarchy(sessions, sessions, "p1");
+  assert.equal(rows.find(item => item.session.id === "side")?.depth, 1);
+  assert.equal(rows.find(item => item.session.id === "independent")?.depth, 0);
+  assert.equal(shown.parentSessionId, null);
+});
+
 test("out-of-order nested rows retain all descendants and sort roots by latest descendant", () => {
   const sessions = [row("grandchild", "child", 7), row("older-root", null, 5), row("child", "parent", 2), row("parent", null, 1)];
   const rows = sessionHierarchy(sessions, sessions, "p1");

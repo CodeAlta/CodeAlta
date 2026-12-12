@@ -395,7 +395,8 @@ public sealed class OwnedSessionWorkspace : IAsyncDisposable
         WarnUnreadableProjects(load.Unreadable);
         var sessions = new List<AgentSessionMetadata>();
         // Fully consume the cached iterator, including its final awaited cache-completion write.
-        await foreach (var session in _sessions(CancellationToken.None).ConfigureAwait(false)) sessions.Add(session);
+        await foreach (var session in _sessions(CancellationToken.None).ConfigureAwait(false))
+            if (session.ViewState?.SideForkOpened is not > 0) sessions.Add(session);
         var headers = ReadSessionHeaders(sessions);
         if (MovedProjectFolders is { } found && MovedProjectSessions(load.Projects, sessions, headers, Directory.Exists) is { Count: > 0 } moved) found(moved);
         return new(load.Projects, sessions) { SessionHeaders = headers, UnreadableProjects = load.Unreadable };

@@ -18,6 +18,56 @@ namespace CodeAlta.Agent.Runtime.Tools;
 /// </remarks>
 public abstract class AgentToolInterceptor
 {
+    /// <summary>Whether the provider must refuse its own file edits at call time.</summary>
+    public virtual bool IsReadOnly => false;
+
+    /// <summary>Checks calls after the normal hooks, without changing the tools or instructions offered to the model.</summary>
+    public static AgentToolInterceptor ReadOnly(AgentToolInterceptor? hooks) => new Reader(hooks);
+
+    private sealed class Reader(AgentToolInterceptor? hooks) : AgentToolInterceptor
+    {
+        public override bool IsReadOnly => true;
+
+        protected override void OnIntercepted(AgentToolDefinition tool) => hooks?.OnIntercepted(tool);
+
+        public override ValueTask<AgentToolResult> AfterToolCallAsync(AgentToolHookCall call, AgentToolResult result, CancellationToken cancellationToken)
+            => hooks?.AfterToolCallAsync(call, result, cancellationToken) ?? ValueTask.FromResult(result);
+
+        public override async ValueTask<AgentToolCallDecision> BeforeToolCallAsync(AgentToolHookCall call, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(call);
+            var decision = hooks is null ? AgentToolCallDecision.Allow : await hooks.BeforeToolCallAsync(call, cancellationToken).ConfigureAwait(false);
+            if (decision.BlockMessage is not null) return decision;
+            var refusal = ReadOnlyRefusal(call.Invocation.ToolName, decision.Arguments ?? call.Invocation.Arguments, call.Spec, call.RunByAgent);
+            return refusal is null ? decision : AgentToolCallDecision.Block(refusal);
+        }
+    }
+
+    /// <summary>Checks an invocation before a CLI can execute it, including tools exposed by the CodeAlta MCP bridge.</summary>
+    public static string? ReadOnlyRefusal(string name, JsonElement arguments, AgentToolSpec? spec, bool runByAgent)
+    {
+        var allowed = name switch
+        {
+            "alta" => ReadCommand(arguments),
+            "write_file" or "replace_in_file" or "apply_patch" or "delete_file_or_dir" or "rename_file_or_dir"
+                or "Write" or "Edit" or "NotebookEdit" or "MultiEdit" or "request_user_input" => false,
+            "read_file" or "view_image" or "list_dir" or "grep" or "webget" or "web" or "shell_command" or "exec" => true,
+            _ => spec is { ReadOnly: true } or { SearchesDeferredTools: true }
+                || runByAgent && name is "Bash" or "PowerShell" or "Read" or "Glob" or "Grep" or "WebSearch" or "WebFetch" or "ToolSearch" or "shell",
+        };
+        return allowed ? null : $"`{name}` is not available in a read-only side fork.";
+
+        static bool ReadCommand(JsonElement input)
+        {
+            if (input.ValueKind != JsonValueKind.Object || !input.TryGetProperty("args", out var args)
+                || args.ValueKind != JsonValueKind.Array || args.GetArrayLength() == 0) return false;
+            string? Word(int index) => args.GetArrayLength() > index && args[index].ValueKind == JsonValueKind.String ? args[index].GetString() : null;
+            return (Word(0), Word(1)) is ("search" or "issue" or "version", _)
+                or ("session", "list" or "info" or "turns" or "report")
+                or ("memory", "list" or "read" or "search") or ("skill", "list" or "show") or ("task", "list");
+        }
+    }
+
     /// <summary>
     /// Called before a tool call runs.
     /// </summary>
@@ -66,6 +116,7 @@ public abstract class AgentToolInterceptor
                     call = AgentToolHookCall.Create(invocation, tool.Spec, workingDirectory, AgentToolHookCapabilities.All);
                 }
 
+                if (IsReadOnly) invocation = invocation with { ReadOnly = true };
                 var result = await inner(invocation, cancellationToken).ConfigureAwait(false);
                 return await AfterToolCallAsync(call, result, cancellationToken).ConfigureAwait(false);
             },

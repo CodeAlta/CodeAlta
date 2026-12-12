@@ -1130,6 +1130,58 @@ public sealed class ClaudeCodeSessionTests
     }
 
     [TestMethod]
+    public async Task SideFork_RemovesOnlyItsClaudeTranscript()
+    {
+        using var directory = TestTempDirectory.Create();
+        var cli = new ClaudeCodeFakeCli();
+        await using var runtime = new ClaudeCodeModelProviderRuntime(cli.CreateOptions("claude-work", configDirectory: directory.Path));
+        var project = Directory.CreateDirectory(Path.Combine(ClaudeCodeProjectFolders.GetProjectsFolder(directory.Path),
+            ClaudeCodeProjectFolders.GetFolderName(directory.Path))).FullName;
+        var id = Guid.NewGuid();
+        var side = Path.Combine(project, $"{id:D}.jsonl");
+        var source = Path.Combine(project, $"{Guid.NewGuid():D}.jsonl");
+        File.WriteAllText(side, "{}");
+        File.WriteAllText(source, "{}");
+        runtime.DeleteSideFork(id, directory.Path);
+        Assert.IsFalse(File.Exists(side));
+        Assert.IsTrue(File.Exists(source));
+    }
+
+    [TestMethod]
+    public async Task SideFork_PreToolUseDeniesWritesAndNonReadCommandsEvenInBypass()
+    {
+        using var directory = TestTempDirectory.Create();
+        var cli = new ClaudeCodeFakeCli();
+        var denied = new List<string>();
+        cli.OnUserMessage = async (process, user) =>
+        {
+            process.EmitInit();
+            foreach (var name in new[] { "Read", "Write", "Edit", "NotebookEdit", "Bash", "mcp__codealta__write_file", "mcp__codealta__alta", "mcp__other__unknown" })
+            {
+                var hook = PreToolHook("toolu_" + name, name);
+                hook["callback_id"] = "codealta_tool_hooks";
+                hook["input"]!["tool_input"] = new JsonObject { ["args"] = new JsonArray("session", "send") };
+                var answer = await process.RequestAsync(hook);
+                if (answer.TryGetProperty("response", out var response) && response.ValueKind == JsonValueKind.Object
+                    && response.TryGetProperty("hookSpecificOutput", out var output) && output.GetProperty("permissionDecision").GetString() == "deny")
+                    denied.Add(name);
+            }
+            process.EmitResult("Done.", user);
+        };
+        await using var runtime = new ClaudeCodeModelProviderRuntime(cli.CreateOptions());
+        await using var session = await runtime.CreateSessionAsync(new AgentSessionCreateOptions
+        {
+            ProviderKey = runtime.Descriptor.ProviderId.Value,
+            WorkingDirectory = directory.Path,
+            PermissionMode = "bypassPermissions",
+            OnPermissionRequest = static (_, _) => throw new AssertFailedException(),
+            ToolInterceptor = AgentToolInterceptor.ReadOnly(null),
+        });
+        await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("read") }).WithinAsync(Timeout);
+        CollectionAssert.AreEqual(new[] { "Write", "Edit", "NotebookEdit", "mcp__codealta__write_file", "mcp__codealta__alta", "mcp__other__unknown" }, denied);
+    }
+
+    [TestMethod]
     public async Task TheToolHooksOfTheSession_SeeTheToolsOfTheCli_AndDenyWhatTheyBlock()
     {
         using var directory = TestTempDirectory.Create();

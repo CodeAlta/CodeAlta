@@ -15,6 +15,196 @@ namespace CodeAlta.Orchestration.Tests;
 public sealed class SessionForkRewindTests
 {
     [TestMethod]
+    public async Task SideFork_SameRequestPrefix_HiddenUntilShown_ResumesWithoutResending()
+    {
+        using var temp = TempDirectory.Create();
+        var provider = new RecordingProvider { ProviderType = "openai-responses" };
+        string sourceId;
+        string? forkId = null;
+        await using (var host = await CreateHostAsync(temp, provider))
+        {
+            var runtime = host.RuntimeService;
+            using var schema = System.Text.Json.JsonDocument.Parse("""{"type":"object"}""");
+            host.Commands.SessionTools = _ => [new AgentToolDefinition(new AgentToolSpec("write_file", "Write.", schema.RootElement),
+                static (_, _) => throw new AssertFailedException("A read-only call reached its handler."))];
+            var source = await host.Commands.CreateDraftSessionAsync(host.CurrentProject, provider.Descriptor, "Review");
+            sourceId = source.SessionId;
+            var receipt = host.Commands.AdmitSend(new OwnedTextSendRequest("source-send", sourceId, "one")).Receipt!;
+            var sent = await receipt.Completion.WithinAsync(TestDeadlines.Hang);
+            await runtime.WhenSettledAsync(sourceId).WithinAsync(TestDeadlines.Hang);
+            Assert.IsNotNull(sent.RunId, sent.Message ?? sent.Code);
+            var second = host.Commands.AdmitSend(new OwnedTextSendRequest("second-send", sourceId, "two")).Receipt!;
+            var completed = await second.Completion.WithinAsync(TestDeadlines.Hang);
+            await runtime.WhenSettledAsync(sourceId).WithinAsync(TestDeadlines.Hang);
+            Assert.IsNotNull(completed.RunId, completed.Message ?? completed.Code);
+            var last = provider.Requests.Last(request => request.SessionId == sourceId);
+            Assert.IsTrue(last.Conversation.Count >= 3);
+            var answer = await host.Commands.AskSideQuestionAsync(sourceId, null, [], "why?",
+                (id, _) => { forkId = id; return ValueTask.CompletedTask; }, static (_, _) => ValueTask.CompletedTask, CancellationToken.None).WithinAsync(TestDeadlines.Hang);
+            Assert.AreEqual("answer", answer);
+            Assert.IsNotNull(forkId);
+            var request = provider.Requests.Last(item => item.SessionId == forkId);
+            Assert.AreEqual(last.PromptCacheKey ?? last.SessionId, request.PromptCacheKey);
+            Assert.AreEqual(last.SystemMessage, request.SystemMessage);
+            Assert.AreEqual(last.DeveloperInstructions, request.DeveloperInstructions);
+            Assert.AreEqual(last.SessionInstructions, request.SessionInstructions);
+            Assert.IsTrue(request.Tools.Any(tool => tool.Spec.Name == "write_file"));
+            static string[] Tools(AgentTurnRequest turn) => turn.Tools.Select(tool => $"{tool.Spec.Name}\n{tool.Spec.Description}\n{tool.Spec.InputSchema.GetRawText()}").ToArray();
+            CollectionAssert.AreEqual(Tools(last), Tools(request));
+            CollectionAssert.AreEqual(last.Conversation.Select(message => message.ToJson()).ToArray(),
+                request.Conversation.Take(last.Conversation.Count).Select(message => message.ToJson()).ToArray());
+            Assert.IsTrue(request.ToolInterceptor?.IsReadOnly);
+            StringAssert.Contains(UserTexts(request).Last(), "read-only");
+            var fork = await runtime.TryGetResumableSessionAsync(forkId);
+            Assert.IsTrue(fork!.Hidden);
+            Assert.IsNull(fork.ParentSessionId);
+            await foreach (var row in runtime.ListRecoverableSessionsAsync()) Assert.AreNotEqual(forkId, row.SessionId);
+            await foreach (var row in host.AgentSessionCatalog.ListSessionsAsync()) Assert.AreNotEqual(forkId, row.SessionId);
+            await host.Commands.AskSideQuestionAsync(sourceId, forkId, [], "follow up", static (_, _) => ValueTask.CompletedTask,
+                static (_, _) => ValueTask.CompletedTask, CancellationToken.None).WithinAsync(TestDeadlines.Hang);
+            Assert.AreEqual(forkId, provider.Requests.Last().SessionId);
+        }
+
+        await using var reopened = await CreateHostAsync(temp, provider);
+        var service = reopened.RuntimeService;
+        var thread = (await service.ReadSideThreadsAsync(sourceId)).Single();
+        Assert.AreEqual(forkId, thread.ForkId);
+        CollectionAssert.AreEqual(new[] { "why?", "follow up" }, thread.Turns.Select(turn => turn.Question).ToArray());
+        Assert.IsTrue(thread.Turns.All(turn => turn.Answer == "answer"));
+        var before = provider.Requests.Count;
+        Assert.AreEqual(forkId, await service.ShowSideForkAsync(sourceId, forkId, []));
+        Assert.AreEqual(before, provider.Requests.Count);
+        Assert.AreEqual(0L, (await ListedAsync(reopened, forkId)).SideForkOpened);
+        Assert.AreEqual(0, (await service.ReadSideThreadsAsync(sourceId)).Count);
+        await Assert.ThrowsExactlyAsync<KeyNotFoundException>(() => service.DeleteSideForkAsync(sourceId, forkId));
+        await service.MakeSideForkIndependentAsync(sourceId, forkId);
+        var independent = await ListedAsync(reopened, forkId);
+        Assert.IsNull(independent.SideForkOpened);
+        Assert.AreEqual(sourceId, independent.ForkedFrom!.SessionId);
+        await SendAsync(reopened, independent, Options(temp, provider), "ordinary");
+        Assert.IsFalse(provider.Requests.Last().ToolInterceptor?.IsReadOnly == true);
+    }
+
+    [TestMethod]
+    public async Task SideFork_TheOriginalHistorySurvivesSourceRewindAndCompaction()
+    {
+        using var temp = TempDirectory.Create();
+        var provider = new RecordingProvider();
+        await using var host = await CreateHostAsync(temp, provider);
+        var runtime = host.RuntimeService;
+        var options = Options(temp, provider);
+        var source = await runtime.CreateProjectSessionAsync(host.CurrentProject, options, "Source");
+        foreach (var text in new[] { "one", "two", "three" }) await SendAsync(host, source, options, text);
+        var (side, prompt) = await runtime.PrepareSideForkAsync(source, null, "why?", CancellationToken.None);
+        await SendAsync(host, side, options, prompt);
+        var turns = await runtime.ReadSessionTurnsAsync(source.SessionId);
+        var rewind = await runtime.RewindSessionAsync(new SessionRewindRequest { SessionId = source.SessionId, BeforeRunId = turns!.Turns.Turns[2].RunId });
+        Assert.AreEqual("ok", rewind.Status);
+        await runtime.CompactAsync(rewind.Session!, options).WithinAsync(TestDeadlines.Hang);
+        await SendAsync(host, side, options, "more");
+        CollectionAssert.AreEqual(new[] { "one", "two", "three", prompt, "more" }, UserTexts(provider.Requests.Last(item => item.SessionId == side.SessionId)));
+        Assert.AreEqual(2, (await runtime.ReadSideThreadsAsync(source.SessionId)).Single().Turns.Count);
+    }
+
+    [TestMethod]
+    public async Task SideFork_DeleteRemovesOnlyTheNewProviderConversation()
+    {
+        using var temp = TempDirectory.Create();
+        var provider = new RecordingProvider { ProviderType = "claude-code", Conversation = Guid.NewGuid() };
+        await using var host = await CreateHostAsync(temp, provider);
+        var runtime = host.RuntimeService;
+        var source = await runtime.CreateProjectSessionAsync(host.CurrentProject, Options(temp, provider), "Source");
+        await SendAsync(host, source, Options(temp, provider), "one");
+        var pending = await runtime.PrepareSideForkAsync(source, null, "question", CancellationToken.None);
+        await runtime.DeleteSideForkAsync(source.SessionId, pending.Fork.SessionId);
+        Assert.IsNull(provider.Removed, "A pending branch still names the source conversation.");
+
+        var side = await runtime.PrepareSideForkAsync(source, null, "question", CancellationToken.None);
+        provider.Conversation = Guid.NewGuid();
+        await SendAsync(host, side.Fork, Options(temp, provider), side.Prompt);
+        await runtime.DeleteSideForkAsync(source.SessionId, side.Fork.SessionId);
+        Assert.AreEqual(provider.Conversation, provider.Removed);
+    }
+
+    [TestMethod]
+    public async Task SideFork_StartupRemovesAHiddenForkWhoseSourceDisappeared()
+    {
+        using var temp = TempDirectory.Create();
+        var provider = new RecordingProvider();
+        string forkId;
+        await using (var host = await CreateHostAsync(temp, provider))
+        {
+            var runtime = host.RuntimeService;
+            var source = await runtime.CreateProjectSessionAsync(host.CurrentProject, Options(temp, provider), "Source");
+            await SendAsync(host, source, Options(temp, provider), "one");
+            forkId = (await runtime.PrepareSideForkAsync(source, null, "question", CancellationToken.None)).Fork.SessionId;
+            await runtime.DetachRuntimeSessionAsync(source.SessionId);
+            // Simulate a crash after the source journal was deleted, before cleanup.
+            Assert.IsTrue(await host.AgentSessionCatalog.DeleteSessionAsync(source.SessionId));
+            Assert.IsNotNull(await runtime.TryGetResumableSessionAsync(forkId));
+        }
+        await using var reopened = await CreateHostAsync(temp, provider);
+        Assert.IsNull(await reopened.RuntimeService.TryGetResumableSessionAsync(forkId));
+    }
+
+    [TestMethod]
+    public async Task SideFork_GenericRetentionLeavesHiddenJournalsToProviderAwareCleanup()
+    {
+        if (!OperatingSystem.IsWindows()) Assert.Inconclusive("Windows exact-file retirement.");
+        using var temp = TempDirectory.Create();
+        var provider = new RecordingProvider();
+        await using var host = await CreateHostAsync(temp, provider);
+        var runtime = host.RuntimeService;
+        var source = await runtime.CreateProjectSessionAsync(host.CurrentProject, Options(temp, provider), "Source");
+        await SendAsync(host, source, Options(temp, provider), "one");
+        var (side, _) = await runtime.PrepareSideForkAsync(source, null, "question", CancellationToken.None);
+        await runtime.DetachRuntimeSessionAsync(source.SessionId);
+        var now = DateTimeOffset.UtcNow;
+        foreach (var session in new[] { source, side })
+            File.SetLastWriteTimeUtc(new AgentRuntimePathLayout(temp.GlobalRoot).GetSessionFilePath(session.SessionId, session.CreatedAt), now.AddMonths(-2).UtcDateTime);
+        var protection = new SessionRetentionProtection();
+        protection.SealParticipants(["window"]);
+        protection.Publish("window", [], true);
+        var pass = new SessionRetentionService(host.Commands, runtime, protection, null);
+        var result = await pass.RunOnceAsync(now, now.AddMonths(-1));
+        Assert.AreEqual("completed", result.State, result.Reason);
+        Assert.AreEqual(0, result.Deleted);
+        Assert.IsNotNull(await runtime.TryGetResumableSessionAsync(side.SessionId));
+        Assert.IsNotNull(await runtime.TryGetResumableSessionAsync(source.SessionId));
+    }
+
+    [TestMethod]
+    public async Task SideFork_DeletionExpiryAndArchiveAreScopedToHiddenThreads()
+    {
+        using var temp = TempDirectory.Create();
+        var provider = new RecordingProvider();
+        await using var host = await CreateHostAsync(temp, provider);
+        var runtime = host.RuntimeService;
+        var source = await runtime.CreateProjectSessionAsync(host.CurrentProject, Options(temp, provider), "Source");
+        await SendAsync(host, source, Options(temp, provider), "one");
+        async Task<string> New() => (await runtime.PrepareSideForkAsync(source, null, "question", CancellationToken.None)).Fork.SessionId;
+        var deleted = await New();
+        await runtime.DeleteSideForkAsync(source.SessionId, deleted);
+        Assert.IsNull(await runtime.TryGetResumableSessionAsync(deleted));
+        var expired = await New();
+        var shown = await runtime.ShowSideForkAsync(source.SessionId, await New(), []);
+        await runtime.CleanSideForksAsync(DateTimeOffset.UtcNow.AddDays(6));
+        Assert.IsNotNull(await runtime.TryGetResumableSessionAsync(expired));
+        await runtime.CleanSideForksAsync(DateTimeOffset.UtcNow.AddDays(8));
+        Assert.IsNull(await runtime.TryGetResumableSessionAsync(expired));
+        var hidden = await New();
+        Assert.AreEqual("ok", (await runtime.SetSessionArchivedAsync(source.SessionId, true, false)).Status);
+        Assert.IsNull(await runtime.TryGetResumableSessionAsync(hidden));
+        Assert.IsNotNull(await runtime.TryGetResumableSessionAsync(shown));
+        Assert.AreEqual("ok", (await runtime.SetSessionArchivedAsync(source.SessionId, false, false)).Status);
+        var another = await New();
+        await runtime.DetachRuntimeSessionAsync(source.SessionId);
+        Assert.IsTrue(await runtime.DeleteSessionAsync(source));
+        Assert.IsNull(await runtime.TryGetResumableSessionAsync(another));
+        Assert.IsNotNull(await runtime.TryGetResumableSessionAsync(shown));
+    }
+
+    [TestMethod]
     public async Task Fork_ContinuesFromThePoint_WithTheRequestOfItsSource()
     {
         using var temp = TempDirectory.Create();
@@ -91,7 +281,7 @@ public sealed class SessionForkRewindTests
     {
         using var temp = TempDirectory.Create();
         var provider = new RecordingProvider();
-        await using var host = await CreateHostAsync(temp, provider);
+        await using var host = await CreateHostAsync(temp, provider, asks: true);
         var options = Options(temp, provider);
         var source = await host.RuntimeService.CreateProjectSessionAsync(host.CurrentProject, options, "Long work", CancellationToken.None);
         await SendAsync(host, source, options, "one");
@@ -104,6 +294,30 @@ public sealed class SessionForkRewindTests
             var turns = await host.RuntimeService.ReadSessionTurnsAsync(source.SessionId);
             Assert.AreEqual(2, turns!.Turns.Turns.Count);
             Assert.AreEqual(turns.Turns.Turns[1].RunId, turns.ActiveRunId);
+            var asks = host.Commands.Asks;
+            var execution = asks.CreateExecution(Guid.NewGuid(), source.SessionId, default);
+            execution.Bind(Guid.NewGuid(), 1, provider.Descriptor.ProviderId);
+            await execution.StartedAsync(new(turns.ActiveRunId!), default);
+            var permission = await host.RuntimeService.Permissions.RegisterAsync(source.SessionId, new AgentCommandPermissionRequest(
+                provider.Descriptor.ProviderId, source.SessionId, DateTimeOffset.UtcNow, new(turns.ActiveRunId!), "command", null,
+                "git status", temp.ProjectRoot, null, "Check the worktree", null, null, null), false, default);
+            try
+            {
+                Assert.IsNotNull(asks.QueueFromSession(source.SessionId, new() { Questions = [new() { Title = "Decision", Question = "Which file?", Freeform = new() }] }));
+                var side = await host.RuntimeService.PrepareSideForkAsync(source, null, "what?", CancellationToken.None);
+                StringAssert.Contains(side.Prompt, "Turn in progress:");
+                StringAssert.Contains(side.Prompt, "two");
+                StringAssert.Contains(side.Prompt, "Which file?");
+                StringAssert.Contains(side.Prompt, "git status");
+                StringAssert.EndsWith(side.Prompt, "what?");
+                Assert.IsTrue(permission.IsPending);
+                Assert.IsNotNull(asks.List(source.SessionId).Head);
+            }
+            finally
+            {
+                execution.Close();
+                await host.RuntimeService.Permissions.ResolveAsync(permission.Snapshot.Handle, AgentPermissionDecisionKind.Deny);
+            }
             var fork = await host.RuntimeService.ForkSessionAsync(new SessionForkRequest { SessionId = source.SessionId });
             var rewind = await host.RuntimeService.RewindSessionAsync(new SessionRewindRequest { SessionId = source.SessionId, BeforeRunId = turns.Turns.Turns[1].RunId });
             var later = await host.RuntimeService.ForkSessionAsync(new SessionForkRequest { SessionId = source.SessionId, BeforeRunId = "no-such-run" });
@@ -1083,7 +1297,7 @@ public sealed class SessionForkRewindTests
         }
     }
 
-    private static Task<CodeAltaHost> CreateHostAsync(TempDirectory temp, RecordingProvider provider, bool identities = false, CodeAlta.Sandbox.ISandboxBackend? sandbox = null)
+    private static Task<CodeAltaHost> CreateHostAsync(TempDirectory temp, RecordingProvider provider, bool identities = false, CodeAlta.Sandbox.ISandboxBackend? sandbox = null, bool asks = false)
         => CodeAltaHost.CreateAsync(
             new CodeAltaHostOptions
             {
@@ -1092,6 +1306,7 @@ public sealed class SessionForkRewindTests
                 IsHeadless = true,
                 HasInteractiveUi = false,
                 StartPlugins = false,
+                EnableOwnedAsks = asks,
                 AppliesSpaceIdentities = identities,
                 SandboxBackend = sandbox,
                 ConfigureModelProviders = registry => registry.RegisterOrReplace(provider.Descriptor, () => provider),
@@ -1115,15 +1330,21 @@ public sealed class SessionForkRewindTests
     }
 
     // Answers every prompt and keeps the requests it was sent.
-    private sealed class RecordingProvider : IAgentModelProviderRuntime, IModelProviderTurnExecutor
+    private sealed class RecordingProvider : IAgentModelProviderRuntime, IModelProviderTurnExecutor, IAgentSideForkStorage
     {
+        public Guid? Conversation { get; set; }
+        public Guid? Removed { get; private set; }
+
+        public void DeleteSideFork(Guid conversation, string workingDirectory) => Removed = conversation;
+
         public ConcurrentQueue<AgentTurnRequest> Requests { get; } = new();
 
         public TaskCompletionSource? Hold { get; set; }
 
         public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public ModelProviderDescriptor Descriptor { get; } = new(new ModelProviderId("fake-branch"), "Fake Branch") { DefaultModelId = "fake-model" };
+        public string ProviderType { get; init; } = "fake-branch";
+        public ModelProviderDescriptor Descriptor => new(new ModelProviderId("fake-branch"), "Fake Branch", ProviderType) { DefaultModelId = "fake-model" };
 
         public ModelProviderRuntimeDescriptor RuntimeDescriptor { get; } = new()
         {
@@ -1170,7 +1391,7 @@ public sealed class SessionForkRewindTests
             {
                 AssistantMessage = new AgentConversationMessage(AgentConversationRole.Assistant, [new AgentMessagePart.Text("answer")]),
                 AssistantPartContentIds = [contentId],
-                ProviderSessionId = "response-" + Requests.Count,
+                ProviderSessionId = Conversation?.ToString("D") ?? "response-" + Requests.Count,
             };
         }
     }

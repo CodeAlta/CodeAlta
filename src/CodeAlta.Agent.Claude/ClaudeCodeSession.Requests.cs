@@ -28,6 +28,8 @@ internal sealed partial class ClaudeCodeSession
         if (toolName.StartsWith(ClaudeCodeLauncher.McpToolPrefix, StringComparison.Ordinal))
         {
             // A tool of CodeAlta asks its own permissions when the session runs it.
+            lock (_gate)
+                if (DisabledToolRefusal(toolName, input) is { } refusal) return Deny(refusal, interrupt: false);
             return Allow(input, default);
         }
 
@@ -38,7 +40,7 @@ internal sealed partial class ClaudeCodeSession
         var prompt = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         lock (_gate)
         {
-            disabledToolRefusal = DisabledToolRefusal(toolName);
+            disabledToolRefusal = DisabledToolRefusal(toolName, input);
             runForOwnTurn = _runForOwnTurn?.Task;
             _permissionPrompts[requestId] = prompt;
             // The approval is for the call that was checked: another tool, or an input another hook of the CLI changed

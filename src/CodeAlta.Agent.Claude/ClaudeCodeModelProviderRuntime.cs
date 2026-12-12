@@ -6,8 +6,16 @@ namespace CodeAlta.Agent.Claude;
 /// <summary>
 /// Model provider that runs CodeAlta sessions through the Claude Code CLI the user installed and signed in to.
 /// </summary>
-public sealed class ClaudeCodeModelProviderRuntime : IAgentModelProviderRuntime, IAgentSessionRelocationProvider, IAgentSessionTransferProvider
+public sealed class ClaudeCodeModelProviderRuntime : IAgentModelProviderRuntime, IAgentSessionRelocationProvider, IAgentSessionTransferProvider, IAgentSideForkStorage
 {
+    /// <inheritdoc/>
+    public void DeleteSideFork(Guid conversation, string workingDirectory)
+    {
+        var folder = Path.Combine(ClaudeCodeProjectFolders.GetProjectsFolder(_options.ResolveConfigRoot()), ClaudeCodeProjectFolders.GetFolderName(workingDirectory));
+        if (!Directory.Exists(folder) || File.GetAttributes(folder).HasFlag(FileAttributes.ReparsePoint)) return;
+        File.Delete(Path.Combine(folder, $"{conversation:D}.jsonl"));
+    }
+
     /// <summary>The provider type of the configuration (<c>type = "claude-code"</c>).</summary>
     public const string ProviderType = "claude-code";
 

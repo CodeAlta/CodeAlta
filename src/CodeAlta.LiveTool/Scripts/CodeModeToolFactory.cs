@@ -275,7 +275,7 @@ public static class CodeModeToolFactory
             return Failure("exec needs `code`: the JavaScript to run.");
         }
 
-        if (options.OfSessions && invocation.Tools is null)
+        if ((options.OfSessions || invocation.ReadOnly) && invocation.Tools is null)
         {
             return Failure("This call of `exec` reached CodeAlta outside a turn of its session: its script would run without the tools of the session and without the checks of its calls. Call `exec` again.");
         }
@@ -334,7 +334,7 @@ public static class CodeModeToolFactory
         };
 
         // A session without sub-sessions has no agent() nor session(): not in the API its scripts see, so a call is refused.
-        var agentHost = caller.SessionOptions.SubSessions ? options.Agents : null;
+        var agentHost = !invocation.ReadOnly && caller.SessionOptions.SubSessions ? options.Agents : null;
         // The scripts of a session have the `alta` its model has: none when its tools leave `alta` out (a tool turned off
         // for the session), every command line of its tree otherwise.
         var hasAlta = invocation.Tools is not { } offered || offered.ListTools().Any(static spec => spec.Name == AltaSessionToolFactory.ToolName);
@@ -381,8 +381,11 @@ public static class CodeModeToolFactory
                 var handler = new CodeModeCallRouter(
                 [
                     .. agents is null ? [] : CodeModeAgentBinding.Paths.Select(path => (path, (ICodeModeCallHandler)agents)),
-                    (CodeModeAskBinding.Path, new CodeModeAskBinding(options.Questions, sessionId, () => ((CodeModeRunHandle)observer).Id)),
-                    (CodeModeNotifyBinding.Path, new CodeModeNotifyBinding(options.Notifications, sessionId)),
+                    .. invocation.ReadOnly ? [] : new (string, ICodeModeCallHandler)[]
+                    {
+                        (CodeModeAskBinding.Path, new CodeModeAskBinding(options.Questions, sessionId, () => ((CodeModeRunHandle)observer).Id)),
+                        (CodeModeNotifyBinding.Path, new CodeModeNotifyBinding(options.Notifications, sessionId)),
+                    },
                     .. CodeModeValueBinding.Paths.Select(path => (path, (ICodeModeCallHandler)values)),
                     (AltaScriptBinding.Namespace, new AltaScriptCallHandler(dispatcher, alta, identity with { ScriptRunId = ((CodeModeRunHandle)observer).Id }, cwd, invocation.Tools)),
                     (ToolScriptBinding.ToolsNamespace, (ICodeModeCallHandler?)tools ?? new CodeModeCallRouter([])),

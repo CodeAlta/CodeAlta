@@ -88,6 +88,9 @@ public sealed record AgentSessionViewStateMetadata(
     string? ParentSessionId = null,
     string? CreatedByJson = null)
 {
+    /// <summary>Last opening of a hidden side fork in UTC ticks; zero once shown, null for an independent session.</summary>
+    public long? SideForkOpened { get; init; }
+
     /// <summary>Gets the permission mode chosen for the session, or <see langword="null"/> for the one of its provider.</summary>
     public string? PermissionMode { get; init; }
 

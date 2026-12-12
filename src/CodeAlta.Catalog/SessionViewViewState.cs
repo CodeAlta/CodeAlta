@@ -437,6 +437,11 @@ public sealed class SessionViewLocalState
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? Labels { get; set; }
 
+    /// <summary>Last opening of a hidden side fork in UTC ticks; zero once shown, null for an independent session.</summary>
+    [JsonPropertyName("side_fork_opened")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? SideForkOpened { get; set; }
+
     /// <summary>
     /// Gets or sets the cached message count when known.
     /// </summary>

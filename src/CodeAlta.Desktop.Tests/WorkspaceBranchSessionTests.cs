@@ -15,6 +15,43 @@ public sealed class WorkspaceBranchSessionTests
     private const string Epoch = "11111111-1111-4111-8111-111111111111";
 
     [TestMethod]
+    public async Task SideFork_ShowStandaloneWithoutSending_CloseArchivesUnlessIndependent()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var source = await fixture.CreateSessionAsync("Review");
+        await fixture.SendAsync(source, "source");
+        var workspace = new WorkspaceService(fixture.Host, Epoch);
+        var side = new SideQuestionService(fixture.Host.RuntimeService, fixture.Host.Commands, Epoch);
+        async Task<string> ShowAsync()
+        {
+            var count = fixture.Provider.Requests.Count;
+            var result = await side.ThreadsAsync(new(Epoch, source, "show", null, [new("why?", "because")]), default);
+            Assert.AreEqual("ok", result.Status);
+            Assert.IsNotNull(result.ForkId);
+            Assert.AreEqual(count, fixture.Provider.Requests.Count);
+            var snapshot = await workspace.SnapshotAsync(new(), default);
+            var row = snapshot.Sessions.Single(session => session.Id == result.ForkId);
+            Assert.AreEqual("side", row.ForkKind);
+            Assert.AreEqual(source, row.ForkedFromSessionId);
+            Assert.IsNull(row.ParentSessionId);
+            return result.ForkId;
+        }
+        var linked = await ShowAsync();
+        await fixture.SendAsync(linked, "follow up");
+        Assert.IsTrue(fixture.Provider.Requests.Last().ToolInterceptor?.IsReadOnly);
+        StringAssert.Contains(fixture.UserTexts(linked)[1], "why?");
+        Assert.AreEqual("ok", (await side.ThreadsAsync(new(Epoch, source, "close", linked, null), default)).Status);
+        var independent = await ShowAsync();
+        Assert.AreEqual("ok", (await side.ThreadsAsync(new(Epoch, source, "independent", independent, null), default)).Status);
+        Assert.AreEqual("ok", (await side.ThreadsAsync(new(Epoch, source, "close", independent, null), default)).Status);
+        var snapshot = await workspace.SnapshotAsync(new(), default);
+        Assert.IsTrue(snapshot.Sessions.Single(row => row.Id == linked).Archived);
+        Assert.IsFalse(snapshot.Sessions.Single(row => row.Id == independent).Archived);
+        await workspace.CloseSessionsAsync();
+        await workspace.CloseImportsAsync();
+    }
+
+    [TestMethod]
     public async Task Turns_AreListedByPages_WithThePromptAndTheStateOfEach()
     {
         await using var fixture = await Fixture.CreateAsync();

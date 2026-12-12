@@ -1,8 +1,64 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { answerPreview, createSideQuestions, parseSideQuestion, sideQuestionAnswerLimit, type SideQuestionEvent, type SideQuestionPrior, type SideQuestions } from "./sideQuestions";
+import { answerPreview, canAskSideQuestion, createSideQuestions, parseSideQuestion, sideQuestionAnswerLimit, type SideQuestionEvent, type SideQuestionPrior, type SideQuestions } from "./sideQuestions";
 
 const first = (store: SideQuestions, session: string, thread = 0) => store.view(session).threads[thread]?.turns[0];
+
+test("side questions are available on a local owned session even while a form replaces its composer", () => {
+  assert.ok(canAskSideQuestion(true, { archived: false }, false));
+  assert.ok(!canAskSideQuestion(true, { archived: true }, false));
+  assert.ok(!canAskSideQuestion(true, { machineId: "remote" }, false));
+  assert.ok(!canAskSideQuestion(true, {}, true));
+  assert.ok(!canAskSideQuestion(false, {}, false));
+});
+
+test("restoring an archived session does not restore deleted threads or a late list response", async () => {
+  let archived = false;
+  const store = createSideQuestions(async () => { throw new Error("unexpected send"); }, 50, 20, async () => ({
+    threads: archived ? [] : [{ forkId: "old", updatedAt: "2026-12-12T00:00:00Z", turns: [{ question: "before", answer: "restart" }] }],
+  }));
+  await store.load("one");
+  const pending = store.load("two");
+  assert.equal(first(store, "one")?.answer, "restart");
+  archived = true;
+  store.archived("one");
+  store.archived("two");
+  await pending;
+  await store.load("one");
+  assert.deepEqual(store.view("one").threads, []);
+  assert.deepEqual(store.view("two").threads, []);
+});
+
+test("a quoted draft, follow-up, promotion and deletion use the right hidden fork", async () => {
+  const calls: string[] = [];
+  const store = createSideQuestions(async (_, question, prior, _signal, forkId) => {
+    calls.push(`${forkId}:${question}:${prior.length}`);
+    return (async function* () { yield { kind: "fork", value: forkId ?? "new" }; yield { kind: "done", value: "answer" }; })();
+  }, 1, 20, async (_, action, forkId) => {
+    calls.push(`${action}:${forkId}`);
+    return { threads: [{ forkId: "old", updatedAt: "2026-12-12T00:00:00Z", turns: [{ question: "before", answer: "restart" }] }] };
+  });
+  const done = () => new Promise<void>(resolve => {
+    const off = store.subscribe(() => {
+      if (store.view("s").threads.at(-1)?.turns.at(-1)?.state === "done") { off(); resolve(); }
+    });
+  });
+  await store.load("s");
+  assert.equal(first(store, "s")?.answer, "restart");
+  const old = store.view("s").threads[0].id;
+  store.compose("s", "a\nb");
+  assert.equal(store.view("s").quote, "> a\n> b");
+  const fresh = store.ask("s", "why?")!;
+  await done();
+  store.followUp("s", fresh, "more");
+  await done();
+  store.close("s");
+  store.show("s", fresh);
+  await store.finish("s", fresh, "show");
+  await store.finish("s", old, "delete");
+  assert.deepEqual(store.view("s").threads, []);
+  assert.deepEqual(calls, ["list:undefined", "undefined:> a\n> b\n\nwhy?:0", "new:more:0", "open:new", "show:new", "delete:old"]);
+});
 
 test("only /ask at the beginning is a side question, with or without a question", () => {
   assert.equal(parseSideQuestion("/ask"), "");

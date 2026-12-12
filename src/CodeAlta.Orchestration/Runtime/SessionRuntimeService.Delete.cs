@@ -211,9 +211,11 @@ public sealed partial class SessionRuntimeService
         if (single && (jobs is null || await HasPendingPermissionsAsync(sessionId).ConfigureAwait(false)))
             return Refuse("session_in_use", "it has a job or a permission request.");
         var store = _sessionViewCatalog.JournalStore.CreateSessionStore();
+        AgentSessionMetadata? hidden = null;
         async Task<string> ValidateAsync(CancellationToken token)
         {
             var metadata = await store.GetSessionAsync(sessionId, token).ConfigureAwait(false);
+            hidden = metadata?.ViewState?.SideForkOpened is > 0 ? metadata : null;
             if (metadata is null) return "session_missing";
             if (projectSessions is not null)
             {
@@ -288,11 +290,16 @@ public sealed partial class SessionRuntimeService
                     + $"cloud work={_cloudWork.ContainsKey(sessionId)} once its attachment was retired.");
             var checkedScope = await ValidateAsync(token).ConfigureAwait(false);
             if (checkedScope != "ok") return checkedScope;
+            if (hidden is not null) await DeleteProviderCopyAsync(hidden, token).ConfigureAwait(false);
             if (!await _agentSessionCatalog.DeleteSessionAsync(sessionId, token).ConfigureAwait(false)) return "delete_unconfirmed";
             if (single) lock (_identityGate) _retiredSessionIds.Add(sessionId);
             return "ok";
         }, CancellationToken.None).ConfigureAwait(false);
-        if (outcome == "ok") NotifySessionDeleted(sessionId);
+        if (outcome == "ok")
+        {
+            NotifySessionDeleted(sessionId);
+            if (projectSessions is null) await DeleteSideForksAsync(sessionId).ConfigureAwait(false);
+        }
         return outcome;
     }
 }

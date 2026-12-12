@@ -201,7 +201,13 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
         Fallback = new SessionFallbackCoordinator(this, runtime);
         runtime.RunFailureFallback = Fallback.TryClaim;
         Adaptive = new AdaptiveTurnCoordinator(this, runtime);
-        runtime.RunEventObserver = Adaptive.Observe;
+        runtime.RunEventObserver = envelope =>
+        {
+            Adaptive.Observe(envelope);
+            if (envelope.Event is AgentContentDeltaEvent { Kind: AgentContentKind.Assistant } delta
+                && _sideAnswers.TryGetValue(envelope.SessionId, out var answer))
+                answer.TryWrite(delta.Delta);
+        };
         runtime.OwnedWork = HasWork;
         runtime.OwnedSendActive = IsSendActive;
         runtime.CancelOwnedSend = CancelSend;

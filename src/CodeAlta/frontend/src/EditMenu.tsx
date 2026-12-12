@@ -18,6 +18,7 @@ export type EditTarget = Readonly<{
   keyboardPoint: () => Readonly<{ x: number; y: number }>;
   /** Does what an entry asks. Rejects when the clipboard cannot be read or written, and nothing then changed. */
   run: (edit: TextFieldEdit, clipboard: TextClipboard) => Promise<void>;
+  ask?: () => void;
   /** Calls `close` when the target loses the focus; returns what stops listening. */
   onBlur?: (close: () => void) => () => void;
 }>;
@@ -58,9 +59,12 @@ function fieldTarget(target: EventTarget | null): EditTarget | null {
   };
 }
 
-function pageTarget(target: EventTarget | null): EditTarget | null {
+function pageTarget(target: EventTarget | null, ask?: (id: string, text: string) => void): EditTarget | null {
   if (!(target instanceof HTMLElement) || !hasPageSelectionAt(target)) return null;
-  return { edits: { copy: true }, element: target, keyboardPoint: () => belowElement(target),
+  const id = target.closest<HTMLElement>(".session-workspace[data-side-source]")?.dataset.sideSource;
+  const text = target.ownerDocument.getSelection()?.toString().trim();
+  const question = id && text && ask && !target.closest(".monaco-editor") ? () => ask(id, text) : undefined;
+  return { edits: { copy: true }, element: target, ask: question, keyboardPoint: () => belowElement(target),
     run: (_edit, clipboard) => copyPageSelection(target.ownerDocument, clipboard) };
 }
 
@@ -70,7 +74,8 @@ function pageTarget(target: EventTarget | null): EditTarget | null {
  * the editors (the prompt, a file, a prompt of an agent), all with the same entries; copy on text selected in the page.
  * A control that shows a menu of its own (a row, a tab, a terminal, a link) keeps it.
  */
-export function EditMenu({ clipboard, editors }: {
+export function EditMenu({ clipboard, editors, ask }: {
+  ask?: (id: string, text: string) => void;
   /** The clipboard of the system when none is given. */
   clipboard?: TextClipboard;
   /** Finds the editor a request lands in: the editors of Monaco, which the page has from the application. */
@@ -80,7 +85,7 @@ export function EditMenu({ clipboard, editors }: {
   useEffect(() => {
     let serial = 0;
     const open = (where: EventTarget | null, point: Readonly<{ x: number; y: number }> | null) => {
-      const target = editors?.(where, point) ?? fieldTarget(where) ?? pageTarget(where);
+      const target = editors?.(where, point) ?? fieldTarget(where) ?? pageTarget(where, ask);
       // Asked by the keyboard, the menu opens under the field or the caret.
       if (target) setOpened({ serial: ++serial, target, keyboard: !point, at: point ?? target.keyboardPoint() });
       return !!target;
@@ -104,7 +109,7 @@ export function EditMenu({ clipboard, editors }: {
     document.addEventListener("contextmenu", show);
     document.addEventListener("keydown", key);
     return () => { document.removeEventListener("contextmenu", show); document.removeEventListener("keydown", key); };
-  }, [editors]);
+  }, [editors, ask]);
   if (!opened) return null;
   return <EditPopup key={opened.serial} opened={opened} clipboard={clipboard}
     onClose={() => setOpened(current => current === opened ? null : current)} />;
@@ -116,11 +121,14 @@ function EditPopup({ opened, clipboard, onClose }: { opened: Opened; clipboard?:
   // The keys of the system the page runs on.
   const control = isMacPlatform() ? "⌘" : "Ctrl+";
   const offered = entries.filter(entry => target.edits[entry.edit] !== undefined);
-  const enabled = offered.filter(entry => target.edits[entry.edit]).map(entry => entry.edit);
+  type Action = TextFieldEdit | "ask";
+  const enabled: Action[] = offered.filter(entry => target.edits[entry.edit]).map(entry => entry.edit);
+  if (target.ask) enabled.push("ask");
   // The entry the keys choose: the first one when the keyboard opened the menu, none under the pointer.
-  const [active, setActive] = useState<TextFieldEdit | null>(opened.keyboard ? enabled[0] ?? null : null);
+  const [active, setActive] = useState<Action | null>(opened.keyboard ? enabled[0] ?? null : null);
 
-  function run(edit: TextFieldEdit) {
+  function run(edit: Action) {
+    if (edit === "ask") return target.ask?.();
     void target.run(edit, clipboard ?? navigator.clipboard)
       .catch(() => { /* The clipboard cannot be read or written: nothing changed, and the keys still cut, copy and paste. */ });
   }
@@ -158,7 +166,8 @@ function EditPopup({ opened, clipboard, onClose }: { opened: Opened; clipboard?:
     { key: entry.edit, label: t(entry.label), icon: entry.icon, disabled: !target.edits[entry.edit], endNode: <span>{control + entry.letter}</span>,
       onSelect: () => run(entry.edit) },
   ]);
+  if (target.ask) items.push({ key: "ask", label: t("Ask a question"), icon: "chat", onSelect: target.ask });
   return <SessionTabMenu anchor={target.element} at={opened.at} items={items} title={t("Edit")} className="edit-menu"
     container={target.element.closest("dialog") ?? document.body} current={() => true} onClose={onClose}
-    keepFocus={{ active, onActive: key => setActive(key as TextFieldEdit) }} />;
+    keepFocus={{ active, onActive: key => setActive(key as Action) }} />;
 }

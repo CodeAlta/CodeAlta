@@ -52,7 +52,7 @@ function SideQuestionTurnView({ turn, sessionId }: { turn: SideQuestionTurn; ses
 }
 
 /**
- * A transient side conversation over this session's timeline; the composer and running turn remain in place. It fits
+ * A side conversation over this session's timeline; the composer and running turn remain in place. It fits
  * what it shows, up to half the timeline, until its edge is dragged; a field at its foot asks a follow-up in the thread
  * it shows, New starts another thread, and its list shows the threads of the session, the latest first, with how long
  * ago and how each ended.
@@ -62,6 +62,8 @@ export function SideQuestionPanel({ store, sessionId, active }: { store: SideQue
   // Null: the panel fits what it shows; a drag gives it a height of its own, in percent of the timeline, until a reset.
   const [height, setHeight] = useState<number | null>(null);
   const [draft, setDraft] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
   const panel = useRef<HTMLElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLInputElement>(null);
@@ -71,6 +73,18 @@ export function SideQuestionPanel({ store, sessionId, active }: { store: SideQue
   const visible = view.listing || view.composing || view.shown !== null;
   const thread = view.shown === null ? undefined : view.threads.find(item => item.id === view.shown);
   const turns = thread?.turns.length ?? 0;
+  useEffect(() => { if (active) void store.load(sessionId); }, [active, store, sessionId]);
+  useEffect(() => {
+    setFailed(false);
+    setDraft("");
+    if (view.composing) field.current?.focus();
+  }, [sessionId, view.revision, view.composing, view.shown]);
+  async function finish(id: number, action: "delete" | "show") {
+    setBusy(true);
+    try { await store.finish(sessionId, id, action); }
+    catch { setFailed(true); }
+    finally { setBusy(false); }
+  }
   // A new question of the thread shown, or another thread: the panel scrolls to where it starts.
   useEffect(() => {
     const last = body.current?.querySelector<HTMLElement>(".side-question-turn:last-child");
@@ -109,7 +123,9 @@ export function SideQuestionPanel({ store, sessionId, active }: { store: SideQue
   }
   // A thread that holds as many questions as it may takes no follow-up: the field starts another thread.
   const followsUp = thread !== undefined && !store.isFull(sessionId, thread.id);
-  const canAsk = !followsUp || store.canFollowUp(sessionId, thread.id);
+  const quote = view.composing ? view.quote : undefined;
+  const tooLong = draft.length + (quote ? quote.length + 2 : 0) > 16_384;
+  const canAsk = !busy && !tooLong && (!followsUp || store.canFollowUp(sessionId, thread.id));
   function ask() {
     const question = draft.trim();
     if (!question || !canAsk) return;
@@ -171,9 +187,16 @@ export function SideQuestionPanel({ store, sessionId, active }: { store: SideQue
         : <div className="side-question-empty"><AppIcon name="chat" size={26} /><strong>{t("No side questions yet.")}</strong>
           <span>{t("Ask one below: the session goes on, and nothing is added to its conversation.")}</span></div>
       : thread ? thread.turns.map(turn => <SideQuestionTurnView key={turn.id} turn={turn} sessionId={sessionId} />)
+      : quote ? <blockquote>{quote}</blockquote>
       : <div className="side-question-empty"><AppIcon name="chat" size={26} /><strong>{t("New side question")}</strong>
         <span>{t("Ask one below: the session goes on, and nothing is added to its conversation.")}</span></div>}
     </div>
+    {thread && <div className="side-question-actions">
+      <Button variant="minimal" size="small" disabled={busy || thread.turns.at(-1)?.state === "running"} onClick={() => void finish(thread.id, "delete")}>{t("Delete thread")}</Button>
+      <Button variant="outlined" size="small" disabled={busy || thread.turns.at(-1)?.state === "running"} onClick={() => void finish(thread.id, "show")}>{t("Continue in a fork")}</Button>
+    </div>}
+    {failed && <p role="alert">{t("The side question failed.")}</p>}
+    {tooLong && <p role="alert">{t("A side question can have at most 16384 characters.")}</p>}
     {/* A follow-up in the thread shown, sent once its latest answer has come, or the first question of another thread: the panel stays. */}
     <form className="side-question-ask" onSubmit={event => { event.preventDefault(); ask(); }}>
       <InputGroup inputRef={field} size="small" value={draft} onValueChange={setDraft} maxLength={16_384} aria-label={placeholder}

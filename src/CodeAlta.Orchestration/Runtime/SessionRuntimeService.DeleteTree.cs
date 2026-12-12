@@ -136,6 +136,7 @@ public sealed partial class SessionRuntimeService
             // All recorded parent links count. Reverse display order alone can delete a parent before a child
             // displayed under another link, orphaning the child if a later deletion fails.
             if (OrderForDeletion(tree) is not { } ordered) return OwnedSessionTreeDeletion.Refused("invalid_lineage");
+            var hidden = all.Where(row => row.ViewState?.SideForkOpened is > 0).ToLookup(row => row.ForkedFrom?.SessionId);
             var deleted = new List<string>();
             foreach (var member in ordered)
             {
@@ -154,6 +155,11 @@ public sealed partial class SessionRuntimeService
                 }
                 if (result != "ok") return new(deleted.Count == 0 ? result : "delete_partial", deleted, member.SessionId);
                 lock (_identityGate) _retiredSessionIds.Add(member.SessionId);
+                // The root cleans its hidden forks as a single deletion does. Descendants are
+                // batch members, but unlike a project deletion their hidden forks are not in the batch.
+                if (member.SessionId != root.SessionId)
+                    foreach (var fork in hidden[member.SessionId])
+                        await TryDeleteSideForkAsync(member.SessionId, fork.SessionId).ConfigureAwait(false);
                 deleted.Add(member.SessionId);
             }
 

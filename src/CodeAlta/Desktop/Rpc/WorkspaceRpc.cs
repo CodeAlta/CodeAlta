@@ -326,7 +326,7 @@ internal sealed partial class WorkspaceService
             {
                 forkedFrom = origin.SessionId;
                 forkedTitle = string.IsNullOrWhiteSpace(origin.Title) ? null : DisplayText(origin.Title, ref shortened);
-                forkKind = origin.Kind == CodeAlta.Agent.Runtime.AgentSessionForkKind.Rewind ? "rewind" : "fork";
+                forkKind = session.ViewState?.SideForkOpened == 0 ? "side" : origin.Kind == CodeAlta.Agent.Runtime.AgentSessionForkKind.Rewind ? "rewind" : "fork";
                 forkTurns = Math.Max(0, origin.TurnCount);
             }
 

@@ -97,7 +97,7 @@ import { UnsavedExitDialog, UnsavedFileDialog } from "./editor/UnsavedDialogs";
 import { ProjectChangesPanel } from "./changes/ProjectChangesPanel";
 import { changeKeyKept, readChangesFocus, type ChangesFocus } from "./changes/projectChanges";
 import { OwnedSessionPanel } from "./OwnedSessionPanel";
-import { createSideQuestions, type SideQuestions } from "./sideQuestion/sideQuestions";
+import { canAskSideQuestion, createSideQuestions, type SideQuestions, type SideThreadHost } from "./sideQuestion/sideQuestions";
 import { SideQuestionPanel } from "./sideQuestion/SideQuestionPanel";
 import { createShellCommands, type ShellCommands } from "./shellCommands/shellCommands";
 import { ReadOnlyComposer } from "./ReadOnlyComposer";
@@ -1776,6 +1776,17 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     const shown = !valid.active && !fileTabs.active && draftKey(draft) === draftKey({ projectId, path: draft.path });
     if (shown && next.open.length) applyTabState({ ...next, active: next.open[0] }); else setTabs(next);
   }
+  // A move releases its tab without closing it. Only an explicit close retires a linked side fork.
+  function closeSideTabs(closing: readonly SessionTab[]) {
+    for (const tab of closing) {
+      const row = currentSnapshot.current?.sessions.find(session => session.id === tab.sessionId);
+      if (row?.forkKind === "side" && row.forkedFromSessionId && !row.archived)
+        void sideThreadHost(row.forkedFromSessionId, "close", row.id).catch(sideThreadFailed);
+    }
+  }
+  function sideThreadFailed() {
+    showToast({ message: t("The side question failed."), intent: "danger", icon: "error" });
+  }
   // Several tabs closed at once, from the menu of a tab or of a pane: one change of the tabs. When what is in front
   // closes, the tab the command was asked from comes in front. An editor with unsaved changes stays open, and the
   // first of them asks what to do with its changes, as its close button does.
@@ -1788,6 +1799,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     const show = unsaved.length ? null : shownAfterClosing(closed, { file: front, session: valid.active, scope: draftTabOf(snapshot, projectId) }, from);
     const next = closeSessionTabs(valid, closed.sessions, closed.drafts, show && "session" in show ? show.session : null);
     if (next === valid && !closing.files.length) return;
+    closeSideTabs(closed.sessions);
     advanceBrowserRevision();
     closedTabKinds.current = [...closedTabKinds.current, ...valid.open.filter(tab => !next.open.includes(tab)).map(() => "session" as const)].slice(-64);
     tabFocusPending.current = true;
@@ -2979,6 +2991,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       if (fileTabs.active) { if (!isEditorTab(fileTabs.active) || !fileEditors.closeFile(fileTabKey(fileTabs.active))) closeFile(fileTabs.active); }
       else if (valid.active) {
         closedTabKinds.current = [...closedTabKinds.current, "session" as const].slice(-64);
+        closeSideTabs([valid.active]);
         tabFocusPending.current = true; applyTabState(closeSessionTab(valid, valid.active));
       } else {
         // The prompt of a new session closes when it has a tab of its own; the transient one stays, as the last tab does.
@@ -3957,13 +3970,34 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const shownDraftMemory = draftMemoryState?.key === draftMemoryKey ? draftMemoryState : null;
   const currentHostEpoch = useRef(status?.hostEpoch);
   currentHostEpoch.current = status?.hostEpoch;
-  // Answers are held only by this window, not by the session, its journal, or a project.
-  const [sideQuestions] = useState(() => createSideQuestions((sessionId, question, thread, signal) => {
+  const sideThreadHost: SideThreadHost = async (sessionId, action, forkId, thread) => {
     const epoch = currentHostEpoch.current;
     if (!epoch) throw new Error("Host unavailable");
-    return sideQuestionApi.ask({ expectedHostEpoch: epoch, sessionId, question, thread: thread.length ? [...thread] : null }, { signal });
-  }));
+    const result = await sideQuestionApi.threads({ expectedHostEpoch: epoch, sessionId, action, forkId: forkId ?? null, thread: thread?.length ? [...thread] : null });
+    if (result.status !== "ok") throw new Error(result.status);
+    if (action === "show" || action === "independent" || action === "close") {
+      if (action === "show" && result.forkId) openingSession.current = result.forkId;
+      const fresh = await refreshProjects(creationRefresh.current.signal);
+      const fork = action === "show" && fresh?.sessions.find(row => row.id === result.forkId);
+      if (fork && currentHostEpoch.current === epoch) {
+        keptSession.current = fork.id;
+        revealSessionLatest.current(fork);
+        focusPromptSoon();
+      }
+    }
+    return result;
+  };
+  const threadsHost = useRef(sideThreadHost);
+  threadsHost.current = sideThreadHost;
+  const [sideQuestions] = useState(() => createSideQuestions((sessionId, question, thread, signal, forkId) => {
+    const epoch = currentHostEpoch.current;
+    if (!epoch) throw new Error("Host unavailable");
+    return sideQuestionApi.ask({ expectedHostEpoch: epoch, sessionId, question, forkId: forkId ?? null, thread: thread.length ? [...thread] : null }, { signal });
+  }, undefined, undefined, (...args) => threadsHost.current(...args)));
   useEffect(() => () => sideQuestions.dispose(), [sideQuestions]);
+  useEffect(() => {
+    for (const session of catalog.current?.sessions ?? []) if (session.archived) sideQuestions.archived(session.id);
+  }, [snapshot, sideQuestions]);
   // The commands of the prompt (`!`) are held by this window too; closing it ends those that run.
   const [shellCommands] = useState(() => createShellCommands((target, command, signal) => {
     const epoch = currentHostEpoch.current;
@@ -4575,7 +4609,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       case "sessionInfo": case "messagePrevious": case "messageNext": case "messageFirst": case "messageLatest": case "toggleNotes": case "findInSession": return session;
       case "bookmarkPrevious": case "bookmarkNext": case "bookmarkSession": return ownedSession && bookmarkHost.hub.getSnapshot().available;
       case "usage": case "reminders": case "nextPrompt": case "modelSelector": case "steer": return ownedSession;
-      case "sideQuestion": case "shellCommand": return ownedSession && !!selectedSession && !selectedSession.machineId && !selectedSession.archived && !inCloud(selectedSession) && !!activeComposerControl("section.prompt-surface");
+      case "sideQuestion": return canAskSideQuestion(ownedSession, selectedSession, !!selectedSession && inCloud(selectedSession));
+      case "shellCommand": return ownedSession && !!selectedSession && !selectedSession.machineId && !selectedSession.archived && !inCloud(selectedSession) && !!activeComposerControl("section.prompt-surface");
       // The control of the composer in front decides: the command runs exactly when pressing it would.
       case "send": case "abort": case "clearQueue": case "compact":
         return ownedSession && composerCommandBlock(command, composerControlState(composerControl(command)), t) === null;
@@ -4761,7 +4796,13 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       case "findInSession": timelineCommand.current?.find(); break;
       case "refreshStatuses": runtimeObservationControls().refresh(tabs.open); break;
       case "send": case "abort": case "clearQueue": case "compact": invokeComposerControl(composerControl(command)); break;
-      case "nextPrompt": case "sideQuestion": case "shellCommand": composerCommand(command); break;
+      case "sideQuestion":
+        if (selectedSession && !composerInFront()) {
+          shellCommands.close(selectedSession.id);
+          sideQuestions.compose(selectedSession.id);
+        } else composerCommand(command);
+        break;
+      case "nextPrompt": case "shellCommand": composerCommand(command); break;
       case "steer": break;
       case "fork": case "rewind": openSessionBranch(command); break;
       // Its question, when it has child sessions, is asked beside the ⋯ of its composer, which is in front.
@@ -5606,6 +5647,10 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const sessionLineageEntries = (session: WorkspaceSession): SessionMenuEntry[] => {
     const parent = session.parentSessionId ? catalog.current?.sessions.find(value => value.id === session.parentSessionId && !value.archived) : undefined;
     return [
+      ...(session.forkKind === "side" && session.forkedFromSessionId && owned && !session.archived ? [{
+        key: "independent", label: t("Make independent"), icon: "tree" as const,
+        onSelect: () => void sideThreadHost(session.forkedFromSessionId!, "independent", session.id).catch(sideThreadFailed),
+      }] : []),
       ...(knownChildren(session.id) ? [{ key: "children", label: t("Child sessions…"), icon: "tree" as const, onSelect: () => showSessionChildren(session, false) }] : []),
       ...(parent ? [{ key: "parent", label: t("Open parent session"), icon: "arrowUp" as const, onSelect: () => revealSession(parent) }] : []),
     ];
@@ -7005,7 +7050,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     if (snapshot) pruneSessionPaneOwners(sessionPaneOwners, wholeCatalog ?? snapshot, status?.hostEpoch, [...tabView.open, ...backgroundTabs ?? []], paneRewinds,
       owner => owner.composer.mutations.abort());
   });
-  return <ShellLanguageContext.Provider value={language}><OpenMemorySettingsContext.Provider value={owned ? openMemorySettings : null}><MemorySpaceContext.Provider value={spaceId}><DiagramSourceEditorContext.Provider value={DiagramSourceEditor}><HostReadsContext.Provider value={hostReads}><SpeechContext.Provider value={speech}><ProviderBrandsContext.Provider value={providerLogos}><PluginUiContext.Provider value={pluginUiValue}><PluginHostBridgeContext.Provider value={pluginHostBridge}><PluginButtonsContext.Provider value={pluginButtonsHost}><PluginButtonsActiveContext.Provider value={fileTabs.active ?? null}><PullRequestSettingsContext.Provider value={owned ? openPullRequestSettings : null}><SessionLinksContext.Provider value={sessionLinks}><SessionLinkHostContext.Provider value={sessionLinkHost}><ReferenceSourcesContext.Provider value={referenceSources}><TaskReferencesContext.Provider value={taskReferences}><ArtifactTypesContext.Provider value={artifactTypes}><ArtifactShellContext.Provider value={artifactShell}><SkillChoicesContext.Provider value={skillChoices}><MessageLinksContext.Provider value={messageLinkEpoch ? openMessageLink : null}><MarkdownImagesContext.Provider value={markdownImages}><MarkdownChartDataContext.Provider value={markdownChartData}><MarkdownLinkFilesContext.Provider value={markdownLinkFiles}><SessionWidthContext.Provider value={sessionWidthControl}><ShowChangesContext.Provider value={owned ? showProjectChanges : null}><OpenTerminalContext.Provider value={owned ? openSessionTerminal : null}><TerminalPasteContext.Provider value={owned ? pasteSessionTerminal : null}><OpenEditorContext.Provider value={owned ? openSessionEditor : null}><OpenBrowserContext.Provider value={owned && browserSupported === true ? openBuiltInBrowser : null}><OpenRunContext.Provider value={owned ? openRun : null}><ExternalOpenerContext.Provider value={owned ? externalOpener : null}><SessionListRefreshContext.Provider value={owned ? refreshSessionList : null}><SessionFolderSwitchContext.Provider value={owned ? switchSessionFolder : null}><NewSessionBesideContext.Provider value={owned && !secondary ? newSessionBeside : null}><LocalSearchContext.Provider value={owned ? localSearchHub : null}><ReviewsHubContext.Provider value={owned ? reviewsHub : null}><ReviewOpenerContext.Provider value={owned ? reviewOpener : null}><ReviewsListOpenerContext.Provider value={owned ? openReviewsList : null}><ShellAppearance appearance={appearance} preview={appearancePreview} /><EditMenu editors={monacoEditTarget} /><div className={`app-shell ide-shell${secondary ? " secondary-window" : ""}`}
+  return <ShellLanguageContext.Provider value={language}><OpenMemorySettingsContext.Provider value={owned ? openMemorySettings : null}><MemorySpaceContext.Provider value={spaceId}><DiagramSourceEditorContext.Provider value={DiagramSourceEditor}><HostReadsContext.Provider value={hostReads}><SpeechContext.Provider value={speech}><ProviderBrandsContext.Provider value={providerLogos}><PluginUiContext.Provider value={pluginUiValue}><PluginHostBridgeContext.Provider value={pluginHostBridge}><PluginButtonsContext.Provider value={pluginButtonsHost}><PluginButtonsActiveContext.Provider value={fileTabs.active ?? null}><PullRequestSettingsContext.Provider value={owned ? openPullRequestSettings : null}><SessionLinksContext.Provider value={sessionLinks}><SessionLinkHostContext.Provider value={sessionLinkHost}><ReferenceSourcesContext.Provider value={referenceSources}><TaskReferencesContext.Provider value={taskReferences}><ArtifactTypesContext.Provider value={artifactTypes}><ArtifactShellContext.Provider value={artifactShell}><SkillChoicesContext.Provider value={skillChoices}><MessageLinksContext.Provider value={messageLinkEpoch ? openMessageLink : null}><MarkdownImagesContext.Provider value={markdownImages}><MarkdownChartDataContext.Provider value={markdownChartData}><MarkdownLinkFilesContext.Provider value={markdownLinkFiles}><SessionWidthContext.Provider value={sessionWidthControl}><ShowChangesContext.Provider value={owned ? showProjectChanges : null}><OpenTerminalContext.Provider value={owned ? openSessionTerminal : null}><TerminalPasteContext.Provider value={owned ? pasteSessionTerminal : null}><OpenEditorContext.Provider value={owned ? openSessionEditor : null}><OpenBrowserContext.Provider value={owned && browserSupported === true ? openBuiltInBrowser : null}><OpenRunContext.Provider value={owned ? openRun : null}><ExternalOpenerContext.Provider value={owned ? externalOpener : null}><SessionListRefreshContext.Provider value={owned ? refreshSessionList : null}><SessionFolderSwitchContext.Provider value={owned ? switchSessionFolder : null}><NewSessionBesideContext.Provider value={owned && !secondary ? newSessionBeside : null}><LocalSearchContext.Provider value={owned ? localSearchHub : null}><ReviewsHubContext.Provider value={owned ? reviewsHub : null}><ReviewOpenerContext.Provider value={owned ? reviewOpener : null}><ReviewsListOpenerContext.Provider value={owned ? openReviewsList : null}><ShellAppearance appearance={appearance} preview={appearancePreview} /><EditMenu editors={monacoEditTarget} ask={(id, text) => { shellCommands.close(id); sideQuestions.compose(id, text); }} /><div className={`app-shell ide-shell${secondary ? " secondary-window" : ""}`}
       data-developer={status?.developerMode ? "" : undefined} data-window-zoom={!secondary && shellPreferences ? "" : undefined}
       style={secondary && windowsState.current?.color ? { "--window-color": windowsState.current.color } as CSSProperties : undefined}>
     <TabSwitcher key={spaceId} ref={tabSwitcher} current={dockReady && !settingsOpen && !searchOpen && !dialog ? frontTab : null} items={switcherItems} show={showRecentDockTab} />
@@ -7588,6 +7633,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
             onSessionTabClick={focusPromptSoon}
             select={tab => selectSessionTab(tab, "preview")} close={tab => {
               if (!snapshot || snapshot !== currentSnapshot.current || !resolveSessionTab(snapshot, tab)) return;
+              closeSideTabs([tab]);
               const next = closeSessionTab(tabs, tab);
               advanceBrowserRevision();
               closedTabKinds.current = [...closedTabKinds.current, "session" as const].slice(-64);
@@ -8777,7 +8823,7 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
   // It is read when a card shows it, and again when the run of the session starts or ends.
   const resumeHub = useMemo(() => cliEpoch ? createResumeHub(sessionOperations, cliEpoch, session.id) : null, [cliEpoch, session.id]);
   useEffect(() => { resumeHub?.noteRunning(running === true); }, [resumeHub, running]);
-  return <ArtifactTypesContext.Provider value={session.machineId ? null : artifactTypes}><SkillChoicesContext.Provider value={session.machineId ? null : skillChoices}><MarkdownLinkScopeContext.Provider value={linkScope}><SessionResumeContext.Provider value={resumeHub}><ScriptRunActionsContext.Provider value={scriptActions}><ClaudeCliEpochContext.Provider value={cliHost}><BackgroundCallsContext.Provider value={backgroundCallStates}><PaneObservingContext.Provider value={observing}><MessageReaderContext.Provider value={readMessage}><div className="session-workspace" inert={!canAdmit()} data-active={active} style={ownWidth} ref={composer.workspaceRef} onFocusCapture={onActivate} onPointerDownCapture={onActivate} {...timelineFind.keys}>
+  return <ArtifactTypesContext.Provider value={session.machineId ? null : artifactTypes}><SkillChoicesContext.Provider value={session.machineId ? null : skillChoices}><MarkdownLinkScopeContext.Provider value={linkScope}><SessionResumeContext.Provider value={resumeHub}><ScriptRunActionsContext.Provider value={scriptActions}><ClaudeCliEpochContext.Provider value={cliHost}><BackgroundCallsContext.Provider value={backgroundCallStates}><PaneObservingContext.Provider value={observing}><MessageReaderContext.Provider value={readMessage}><div className="session-workspace" data-side-source={canAskSideQuestion(ownedSession, session, inCloud(session)) ? session.id : undefined} inert={!canAdmit()} data-active={active} style={ownWidth} ref={composer.workspaceRef} onFocusCapture={onActivate} onPointerDownCapture={onActivate} {...timelineFind.keys}>
     {infoOpen && <SessionInfoDialog info={sessionInfoView(snapshot, session, selectedProjectId)} demo={demoMode} onClose={closeInfo}
       // The conversation of the Claude Code CLI the session continues: read when the window opens; another provider has none.
       conversation={ownedSession && !demoMode && session.providerConversation === true
@@ -8824,6 +8870,7 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
           <div className="timeline-notices" ref={setTimelineNotices} />
           {status.ownedAsksEnabled && <AskPanel observing={observing} epoch={status.hostEpoch} sessionId={session.id} actions={askActions} capability={mutation!.capability} refreshTrigger={askRefresh}
             projectId={selectedProjectId} idle={running !== true} formSlot={askFormSlot} fileSlot={askFileSlot} onMode={setAskMode}
+            onSideQuestion={!session.machineId ? () => { shellCommands.close(session.id); sideQuestions.compose(session.id); } : undefined}
             onOpenChanges={showReviewChanges && ((id, checkout, kind) => {
               const project = snapshot?.projects.find(candidate => candidate.id === id);
               if (project) showReviewChanges({ id: project.id, path: project.path }, checkout, kind);

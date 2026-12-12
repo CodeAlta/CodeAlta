@@ -38,6 +38,7 @@ type Props = { epoch: string; sessionId: string; actions: ReturnType<typeof crea
   fileSlot?: HTMLElement | null;
   /** Opens the Changes tab of a project on a checkout (null: the project folder), for a review of changes. */
   onOpenChanges?: ((projectId: string, checkout: string | null, kind: "changes" | "branch") => void) | null;
+  onSideQuestion?: () => void;
   onMode?: (mode: AskMode) => void };
 type Confirmation = "cancel" | "cancelUnsaved" | "submitUnsaved";
 type Draft = { id: number; epoch: string; sessionId: string; source: string; handle: AskHandle;
@@ -60,7 +61,7 @@ function draftSource(epoch: string, sessionId: string, head: NonNullable<AskPage
  * lines are commented and the file edited, and for the changes it offers to open them in the Changes tab. Submit
  * sends the answers and the review as the next prompt of the session.
  */
-export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger, observing = true, projectId = null, idle = true, formSlot, fileSlot, onOpenChanges = null, onMode }: Props) {
+export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger, observing = true, projectId = null, idle = true, formSlot, fileSlot, onOpenChanges = null, onMode, onSideQuestion }: Props) {
   const { t } = useShellLanguage();
   const [pageState, setPage] = useState<{ epoch: string; sessionId: string; version: number; page: AskPage }>();
   const [readPending, setReadPending] = useState<{ epoch: string; sessionId: string; version: number } | null>(null);
@@ -374,6 +375,8 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
         <kbd>Esc</kbd>{t("cancel")}
       </small>
       {reviewing && <Button size="small" variant="minimal" icon={<AppIcon name="fileText" size={14} />} text={t("Review file")} title="Ctrl+G Ctrl+E" onClick={() => review.current?.focus()} />}
+      {onSideQuestion && <Button variant="minimal" className="composer-side-questions" icon={<AppIcon name="chat" size={16} />}
+        title={t("Ask a side question about this session (/ask)")} aria-label={t("Ask a side question about this session (/ask)")} onClick={onSideQuestion} />}
       <Button size="small" variant="minimal" disabled={reading || !pageUsable} text={t("Cancel")} onClick={requestCancel} />
       {count > 1 && <Button size="small" variant="outlined" disabled={questionIndex === 0} icon={<AppIcon name="chevronLeft" size={14} />} text={t("Back")} onClick={event => { show(questionIndex - 1, event.currentTarget); }} />}
       <Button className="ask-answer" intent="primary" size="small" disabled={reading || !pageUsable || !remaining && !sendable} text={t(remaining ? "Next" : requested ? "Submit review" : "Submit")}

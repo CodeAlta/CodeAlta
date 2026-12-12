@@ -7,8 +7,7 @@ namespace CodeAlta.Desktop.Rpc;
 
 /// <summary>
 /// The side questions of the composer (<c>/ask</c>): a question about a session, answered by its model from its
-/// conversation, while it runs or not. The question and answer are not added to CodeAlta session history; the page
-/// keeps them while it shows the session. Provider-side retention follows the provider's own policy.
+/// conversation, while it runs or not. Each cached thread lives in a separate hidden session.
 /// </summary>
 [NeoRpcService("sideQuestion", Version = 1)]
 internal sealed class SideQuestionService
@@ -21,8 +20,61 @@ internal sealed class SideQuestionService
     private readonly string _epoch;
 
     /// <summary>Creates the service on the runtime of the sessions.</summary>
-    internal SideQuestionService(SessionRuntimeService runtime, string epoch)
-        : this((runtime ?? throw new ArgumentNullException(nameof(runtime))).AskSideQuestionAsync, epoch) { }
+    internal SideQuestionService(SessionRuntimeService runtime, OwnedSessionCommandService commands, string epoch)
+        : this((runtime ?? throw new ArgumentNullException(nameof(runtime))).AskSideQuestionAsync, epoch)
+    {
+        _runtime = runtime;
+        _commands = commands;
+    }
+
+    private readonly SessionRuntimeService? _runtime;
+    private readonly OwnedSessionCommandService? _commands;
+
+    /// <summary>Opens, shows, deletes or unlinks a thread, always relative to its source.</summary>
+    [NeoRpcMethod("threads")]
+    public async Task<SideThreadResponse> ThreadsAsync(SideThreadRequest request, CancellationToken cancellationToken)
+    {
+        if (_runtime is null || request is null || string.IsNullOrWhiteSpace(request.SessionId) || request.SessionId.Length > 256
+            || request.ForkId?.Length > 256 || !IsValid(request.Thread)) return new("invalid_request");
+        if (request.ExpectedHostEpoch != _epoch) return new("stale_epoch");
+        try
+        {
+            switch (request.Action)
+            {
+                case "list":
+                    var threads = await _runtime.ReadSideThreadsAsync(request.SessionId, cancellationToken).ConfigureAwait(false);
+                    return new("ok", Threads: threads.Select(thread => new SideThreadRow(thread.ForkId, thread.UpdatedAt,
+                        thread.Turns.Select(turn => new SideQuestionTurn(turn.Question, turn.Answer)).ToArray())).ToArray());
+                case "show":
+                    var id = await _runtime.ShowSideForkAsync(request.SessionId, request.ForkId,
+                        request.Thread?.Select(turn => new SideTurn(turn.Question, turn.Answer)).ToArray() ?? [], cancellationToken).ConfigureAwait(false);
+                    return new("ok", id);
+                case "open" when request.ForkId is not null:
+                    await _runtime.OpenSideForkAsync(request.SessionId, request.ForkId, cancellationToken).ConfigureAwait(false);
+                    return new("ok");
+                case "delete" when request.ForkId is not null:
+                    await _runtime.DeleteSideForkAsync(request.SessionId, request.ForkId, cancellationToken).ConfigureAwait(false);
+                    return new("ok");
+                case "close" when request.ForkId is not null:
+                    await _runtime.WhenSettledAsync(request.ForkId, cancellationToken).ConfigureAwait(false);
+                    var shown = await _runtime.TryGetRecoverableSessionAsync(request.ForkId, cancellationToken).ConfigureAwait(false);
+                    if (shown is { SideForkOpened: 0 } && shown.ForkedFrom?.SessionId == request.SessionId)
+                    {
+                        var archive = await _runtime.SetSessionArchivedAsync(request.ForkId, true, false, cancellationToken).ConfigureAwait(false);
+                        return new(archive.Status);
+                    }
+                    return new("ok");
+                case "independent" when request.ForkId is not null:
+                    await _runtime.MakeSideForkIndependentAsync(request.SessionId, request.ForkId, cancellationToken).ConfigureAwait(false);
+                    return new("ok");
+                default: return new("invalid_request");
+            }
+        }
+        catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException or KeyNotFoundException)
+        {
+            return new("failed");
+        }
+    }
 
     /// <summary>Creates the service on what answers: the session, the earlier turns of the thread, the question, what receives the text as it streams.</summary>
     internal SideQuestionService(Func<string, IReadOnlyList<(string Question, string Answer)>, string, Func<string, CancellationToken, ValueTask>, CancellationToken, Task<string>> ask, string epoch)
@@ -43,7 +95,7 @@ internal sealed class SideQuestionService
 
     internal async IAsyncEnumerable<SideQuestionEvent> AskAsync(SideQuestionRequest? request, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        if (request is null || string.IsNullOrWhiteSpace(request.SessionId) || request.SessionId.Length > 256
+        if (request is null || string.IsNullOrWhiteSpace(request.SessionId) || request.SessionId.Length > 256 || request.ForkId?.Length > 256
             || string.IsNullOrWhiteSpace(request.Question) || request.Question.Length > MaximumQuestionLength || !IsValid(request.Thread))
         {
             yield return SideQuestionEvent.Error("invalid_request", null);
@@ -63,7 +115,7 @@ internal sealed class SideQuestionService
         });
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var thread = request.Thread is null ? [] : request.Thread.Select(static turn => (turn.Question.Trim(), turn.Answer)).ToArray();
-        var work = RunAsync(request.SessionId, thread, request.Question, events.Writer, stop.Token);
+        var work = RunAsync(request.SessionId, request.ForkId, thread, request.Question, events.Writer, stop.Token);
         try
         {
             await foreach (var @event in events.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
@@ -83,7 +135,7 @@ internal sealed class SideQuestionService
             && !string.IsNullOrWhiteSpace(turn.Question) && turn.Question.Length <= MaximumQuestionLength
             && turn.Answer is not null && turn.Answer.Length <= MaximumAnswerLength);
 
-    private async Task RunAsync(string sessionId, IReadOnlyList<(string Question, string Answer)> thread, string question,
+    private async Task RunAsync(string sessionId, string? forkId, IReadOnlyList<(string Question, string Answer)> thread, string question,
         ChannelWriter<SideQuestionEvent> events, CancellationToken cancellationToken)
     {
         try
@@ -91,8 +143,11 @@ internal sealed class SideQuestionService
             SideQuestionEvent? terminal;
             try
             {
-                var answer = await _ask(sessionId, thread, question.Trim(),
-                    (text, _) => events.WriteAsync(SideQuestionEvent.Text(text), cancellationToken), cancellationToken).ConfigureAwait(false);
+                ValueTask Text(string text, CancellationToken _) => events.WriteAsync(SideQuestionEvent.Text(text), cancellationToken);
+                var answer = _commands is null
+                    ? await _ask(sessionId, thread, question.Trim(), Text, cancellationToken).ConfigureAwait(false)
+                    : await _commands.AskSideQuestionAsync(sessionId, forkId, thread, question.Trim(),
+                        (id, token) => events.WriteAsync(new SideQuestionEvent("fork", id, null), token), Text, cancellationToken).ConfigureAwait(false);
                 terminal = SideQuestionEvent.Done(answer);
             }
             catch (KeyNotFoundException exception) { terminal = SideQuestionEvent.Error("missing_session", exception.Message); }
@@ -113,7 +168,11 @@ internal sealed class SideQuestionService
 /// <summary>A side question about a session.</summary>
 /// <param name="Thread">The earlier turns of its side thread, the oldest first, when it follows up; null or empty for a new thread.</param>
 internal sealed record SideQuestionRequest(string ExpectedHostEpoch, string SessionId, string Question,
-    IReadOnlyList<SideQuestionTurn>? Thread = null);
+    IReadOnlyList<SideQuestionTurn>? Thread = null, string? ForkId = null);
+
+internal sealed record SideThreadRequest(string ExpectedHostEpoch, string SessionId, string Action, string? ForkId, IReadOnlyList<SideQuestionTurn>? Thread);
+internal sealed record SideThreadResponse(string Status, string? ForkId = null, IReadOnlyList<SideThreadRow>? Threads = null);
+internal sealed record SideThreadRow(string ForkId, DateTimeOffset UpdatedAt, IReadOnlyList<SideQuestionTurn> Turns);
 
 /// <summary>An earlier turn of a side thread: its question and the answer it got.</summary>
 internal sealed record SideQuestionTurn(string Question, string Answer);

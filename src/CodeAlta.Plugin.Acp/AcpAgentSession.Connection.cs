@@ -431,6 +431,7 @@ internal sealed partial class AcpAgentSession
             try
             {
                 JsonElement? options;
+                SessionModeState? modes;
                 if (capabilities.ResumeSession)
                 {
                     var resumed = await connection.Client.SessionResumeAsync(
@@ -445,6 +446,7 @@ internal sealed partial class AcpAgentSession
                             Timeout(cancellationToken))
                         .ConfigureAwait(false);
                     options = Serialize(resumed.ConfigOptions);
+                    modes = resumed.Modes;
                 }
                 else
                 {
@@ -464,6 +466,7 @@ internal sealed partial class AcpAgentSession
                                 Timeout(cancellationToken))
                             .ConfigureAwait(false);
                         options = Serialize(loaded.ConfigOptions);
+                        modes = loaded.Modes;
                     }
                     finally
                     {
@@ -473,6 +476,7 @@ internal sealed partial class AcpAgentSession
 
                 connection.AgentSessionId = recorded;
                 SetConfigOptions(connection, options);
+                if (_toolInterceptor?.IsReadOnly == true) await ChooseReadOnlyModeAsync(connection, modes, cancellationToken).ConfigureAwait(false);
                 if (capabilities.SystemPrompt)
                 {
                     _instructions = instructions;
@@ -513,6 +517,7 @@ internal sealed partial class AcpAgentSession
         connection.NewSession = true;
         _agentSessionId = created.SessionId.Value;
         SetConfigOptions(connection, Serialize(created.ConfigOptions));
+        if (_toolInterceptor?.IsReadOnly == true) await ChooseReadOnlyModeAsync(connection, created.Modes, cancellationToken).ConfigureAwait(false);
         if (capabilities.SystemPrompt)
         {
             _instructions = instructions;

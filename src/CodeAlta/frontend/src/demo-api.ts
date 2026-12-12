@@ -147,7 +147,7 @@ export const sessionOperations = Object.freeze({
 });
 export const sessionAsks = Object.freeze({ answer: unavailable, cancel: unavailable, list: emptyPage, observe: unavailable });
 export const sessionNotes = unavailableService("current");
-export const sideQuestion = unavailableService("ask");
+export const sideQuestion = unavailableService("ask", "threads");
 export const shellCommands = unavailableService("run");
 export const releaseNotes = unavailableService("list", "read", "picture");
 export const sessionPluginEvents = unavailableService("read");

@@ -1,5 +1,7 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using CodeAlta.Agent;
+using CodeAlta.Agent.Runtime.Tools;
 using CodeAlta.Catalog;
 using CodeAlta.CodeMode;
 using CodeAlta.LiveTool;
@@ -11,6 +13,54 @@ namespace CodeAlta.Tests;
 [TestClass]
 public sealed class CodeModeToolTests
 {
+    [TestMethod]
+    public async Task SideFork_ExecUsesTheSameReadOnlyToolsAndCommands()
+    {
+        using var root = TestTempDirectory.Create();
+        await using var runs = new CodeModeRunRegistry(null);
+        var reader = AgentToolInterceptor.ReadOnly(null);
+        var exec = reader.Intercept(Create(root.Path, runs), root.Path);
+        var outside = await InvokeAsync(exec, """{"code":"return await alta.version()"}""");
+        StringAssert.Contains(Text(outside), "outside a turn");
+        var invoker = new FakeTools { Alta = reader.Intercept(AltaTool(root.Path), root.Path) };
+        var result = await InvokeAsync(exec, """
+            const text = await tools.read_file({ path: "a.txt" });
+            try { await alta.prompt.create({ promptId: "writer", scope: "global", stdin: "Change." }); }
+            catch (error) { return [text.content, String(error)]; }
+            return "unexpected success";
+            """, invoker);
+        StringAssert.Contains(Text(result), "hello");
+        StringAssert.Contains(Text(result), "read-only");
+        CollectionAssert.AreEqual(new[] { "read_file", "alta" }, invoker.Calls.ToArray());
+    }
+
+    [TestMethod]
+    public async Task SideFork_AllowsOnlyInspection()
+    {
+        var reader = AgentToolInterceptor.ReadOnly(null);
+        async Task<bool> Allowed(string name, string command = "", bool readOnly = false)
+        {
+            var args = new JsonArray();
+            foreach (var word in command.Split(' ', StringSplitOptions.RemoveEmptyEntries)) args.Add(word);
+            var input = Schema(new JsonObject { ["args"] = args }.ToJsonString());
+            var invocation = new AgentToolInvocation(new ModelProviderId("provider"), "session", "call", name, input);
+            var spec = new AgentToolSpec(name, "A tool.", Schema("{}")) { ReadOnly = readOnly };
+            var call = AgentToolHookCall.Create(invocation, spec, null, AgentToolHookCapabilities.All);
+            return (await reader.BeforeToolCallAsync(call, CancellationToken.None)).BlockMessage is null;
+        }
+        foreach (var name in new[] { "write_file", "replace_in_file", "apply_patch", "delete_file_or_dir", "rename_file_or_dir", "mcp_unknown", "plugin", "request_user_input" })
+            Assert.IsFalse(await Allowed(name), name);
+        foreach (var name in new[] { "web", "webget", "shell_command", "read_file", "list_dir", "grep", "view_image", "exec" })
+            Assert.IsTrue(await Allowed(name), name);
+        Assert.IsTrue(await Allowed("mcp_reader", readOnly: true));
+        foreach (var command in new[] { "search", "session list", "session info", "session turns", "session report", "memory list", "memory read", "memory search",
+            "skill list", "skill show", "task list", "issue", "version" })
+            Assert.IsTrue(await Allowed("alta", command), command);
+        foreach (var command in new[] { "", "ask", "session create", "session send", "session fork", "session delete", "session steer", "session", "job start",
+            "reminder create", "notes set", "task create", "skill activate", "memory save", "mcp activate", "settings set", "unknown" })
+            Assert.IsFalse(await Allowed("alta", command), command);
+    }
+
     [TestMethod]
     public async Task Exec_RunsAScript_OverTheToolsTheMcpServersAndAlta()
     {
