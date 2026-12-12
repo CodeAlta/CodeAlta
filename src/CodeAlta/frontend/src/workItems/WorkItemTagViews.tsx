@@ -1,10 +1,10 @@
 // The tags the user organizes tasks with: their chips, the filter of the list, the field of a task, and the dialog of a new tag.
 import { useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
-import { Alert, Button, Callout, Checkbox, Dialog, DialogBody, DialogFooter, FormGroup, HTMLSelect, InputGroup, Menu, MenuDivider, MenuItem, PopoverNext } from "@blueprintjs/core";
+import { Alert, Button, Callout, Checkbox, Dialog, DialogBody, DialogFooter, FormGroup, HTMLSelect, InputGroup, Menu, MenuDivider, MenuItem, PopoverNext, SegmentedControl } from "@blueprintjs/core";
 import type { WorkItemTagProposalRow, WorkItemTagRow } from "#neoastra";
 import { AppIcon } from "../AppIcon";
 import { useShellLanguage } from "../shellLanguage";
-import { tagColor, tagNameOf, type WorkItem } from "./workItems";
+import { emptyTagFilter, tagColor, tagNameOf, type WorkItem, type WorkTagFilter } from "./workItems";
 import type { WorkItemsHub, WorkTagAction } from "./workItemsHub";
 
 /** The most tags a task has. */
@@ -30,23 +30,38 @@ export function TagChips({ tags, max = 3 }: { tags: readonly string[] | null | u
     {more > 0 && <span className="work-tag-more" title={tags.slice(max).join(", ")}>+{more}</span>}</span>;
 }
 
-/** The Tags filter of the list: the tasks that have any of the chosen tags. */
-export function TagFilter({ tags, chosen, onChange, onManage }: { tags: readonly WorkItemTagRow[]; chosen: ReadonlySet<string>; onChange: (chosen: ReadonlySet<string>) => void;
+/** The tags to filter by and, once there are several, how to combine them. */
+export function TagFilter({ tags, filter, onChange, onManage }: { tags: readonly WorkItemTagRow[]; filter: WorkTagFilter; onChange: (filter: WorkTagFilter) => void;
   /** Opens the tag manager. */ onManage: () => void }) {
   const { t } = useShellLanguage();
-  const toggle = (name: string) => { const next = new Set(chosen); if (!next.delete(name)) next.add(name); onChange(next); };
-  return <PopoverNext placement="bottom-start" content={<Menu className="work-tag-menu" aria-label={t("Tags")}>
+  const { tags: chosen, tagMode } = filter;
+  const toggle = (name: string) => {
+    const next = new Set(chosen);
+    if (!next.delete(name)) next.add(name);
+    onChange(next.size ? { tags: next, tagMode } : emptyTagFilter);
+  };
+  const selectedTags = [...chosen].join(", ");
+  const modes = [
+    { value: "or", label: t("OR"), title: t("Show the tasks that have one of the chosen tags") },
+    { value: "and", label: t("AND"), title: t("Show the tasks that have all the chosen tags") },
+  ];
+  const menu = <PopoverNext placement="bottom-start" content={<Menu className="work-tag-menu" aria-label={t("Tags")}>
     {tags.map(tag => <MenuItem key={tag.name} roleStructure="listoption" selected={chosen.has(tag.name)} shouldDismissPopover={false}
       text={<span className="work-tag-option"><TagChip name={tag.name} />{tag.description && <small>{tag.description}</small>}</span>}
       label={String(tag.openTasks)} onClick={() => toggle(tag.name)} />)}
-    {chosen.size > 0 && <><MenuDivider /><MenuItem icon={<AppIcon name="close" size={14} />} text={t("Show every tag")} onClick={() => onChange(new Set())} /></>}
+    {chosen.size > 0 && <><MenuDivider /><MenuItem icon={<AppIcon name="close" size={14} />} text={t("Show every tag")} onClick={() => onChange(emptyTagFilter)} /></>}
     {tags.length > 0 && <MenuDivider />}
     <MenuItem icon={<AppIcon name="settings" size={14} />} text={t("Manage tags…")} onClick={onManage} />
   </Menu>}>
     <Button size="small" variant={chosen.size ? "outlined" : "minimal"} className="work-tag-filter" icon={<AppIcon name="tag" size={14} />}
-      endIcon={<AppIcon name="chevronDown" size={12} />} aria-label={t("Filter by tag")} title={t("Show the tasks that have one of the chosen tags")}>
-      {chosen.size ? [...chosen].join(", ") : t("Tags")}</Button>
+      endIcon={<AppIcon name="chevronDown" size={12} />} aria-label={t("Filter by tag")} aria-description={selectedTags || undefined}
+      title={selectedTags || t("Filter by tag")}>{selectedTags || t("Tags")}</Button>
   </PopoverNext>;
+  return <div className="work-tag-controls">
+    {menu}
+    {chosen.size > 1 && <SegmentedControl size="small" aria-label={t("Combine tags")} options={modes} value={tagMode}
+      onValueChange={value => onChange({ tags: chosen, tagMode: value === "and" ? "and" : "or" })} />}
+  </div>;
 }
 
 /**

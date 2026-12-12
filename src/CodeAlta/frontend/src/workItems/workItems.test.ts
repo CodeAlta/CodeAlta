@@ -20,6 +20,32 @@ test("the list keeps the tasks that have one of the chosen tags, and the tags ty
   assert.deepEqual(ids([], "#mobile both"), ["both"], "with words of the title");
 });
 
+test("the chosen tags match any by default or all together, independently of typed tags", () => {
+  const items = workItems([project("p", [
+    row("one", "task", "pending", { tags: ["billing"] }),
+    row("exact", "task", "pending", { tags: ["complex", "billing"] }),
+    row("extra", "task", "pending", { tags: ["billing", "complex", "web"] }),
+    row("other", "task", "pending", { tags: ["web"] }),
+    row("later", "task", "later", { tags: ["complex"] }),
+    row("none", "task", "pending"),
+  ])], sessions);
+  const ids = (tags: string[], tagMode?: "or" | "and", query = "") =>
+    filterWorkItems(items, { projectId: null, kind: "all", stage: "todo", query, tags: new Set(tags), tagMode }).map(item => item.id);
+  const both = ["billing", "complex"];
+  assert.deepEqual(ids(both), ["one", "exact", "extra"]);
+  assert.deepEqual(ids(both, "and"), ["exact", "extra"]);
+  assert.deepEqual(ids(both, "or"), ids(both));
+  assert.deepEqual(ids([...both, "web"], "and"), ["extra"]);
+  assert.deepEqual(ids([...both, "mobile"], "and"), []);
+  assert.deepEqual(ids(both, "and", "#web"), ["extra"]);
+  assert.deepEqual(ids(both, "or", "#web"), ["extra"]);
+  assert.deepEqual(ids(["billing"], "and"), ids(["billing"]));
+  assert.deepEqual(ids([], "and"), ["one", "exact", "extra", "other", "none"]);
+  const tags = new Set(both);
+  assert.deepEqual(stageCounts(items, null, "all", { tags, tagMode: "or" }), { todo: 3, running: 0, later: 1, closed: 0 });
+  assert.deepEqual(stageCounts(items, null, "all", { tags, tagMode: "and" }), { todo: 2, running: 0, later: 0, closed: 0 });
+});
+
 test("the tags shown are those of one project, or of all of them by name", () => {
   const tag = (name: string, openTasks: number, description: string | null = null, listed = true) => ({ name, description, openTasks, listed });
   const projects = [{ ...project("a", []), tags: [tag("mobile", 2, "The phone app."), tag("ci", 1)] }, { ...project("b", []), tags: [tag("mobile", 3, null, false)] }];

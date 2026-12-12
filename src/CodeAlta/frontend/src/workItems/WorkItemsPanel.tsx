@@ -12,7 +12,7 @@ import { useShellLanguage } from "../shellLanguage";
 import { WorkItemTags, WorkItemText, WorkStartButtons } from "./WorkItemCards";
 import { NewTagQuestion, TagChips, TagFilter, TagManagerDialog, TagProposalBanners, TagProposalDialog, TaskTagField, type ShownTagProposal } from "./WorkItemTagViews";
 import type { WorkItemTagRow } from "#neoastra";
-import { createdDay, filterWorkItems, shownTags, sortWorkItems, stageCounts, taskCategoryIcon, workDateGroup, workFilterLabel, workFilters, workItemKey, workItems,
+import { createdDay, emptyTagFilter, filterWorkItems, shownTags, sortWorkItems, stageCounts, taskCategoryIcon, workDateGroup, workFilterLabel, workFilters, workItemKey, workItems,
   workItemTone, workKindIcon, workStatusLabel, workStatusTone, type WorkFilter, type WorkGrouping, type WorkItem, type WorkItemsFocus, type WorkKind, type WorkOrder, type WorkStart } from "./workItems";
 import type { WorkItemsHub } from "./workItemsHub";
 import { PlanReview } from "./PlanReview";
@@ -60,8 +60,7 @@ export function WorkItemsPanel({ hub, projects, sessions, runningSessions, proje
   const [kind, setKind] = useState<WorkKind | "all">("all");
   const [stage, setStage] = useState<WorkFilter>("todo");
   const [query, setQuery] = useState("");
-  // The tags a task of the list must have one of; none chosen shows every task.
-  const [tagFilter, setTagFilter] = useState<ReadonlySet<string>>(() => new Set());
+  const [tagFilter, setTagFilter] = useState(emptyTagFilter);
   const [managingTags, setManagingTags] = useState(false);
   const [reviewing, setReviewing] = useState<ShownTagProposal | null>(null);
   // How the list is read: newest or oldest first, by day or by project; kept for the next time.
@@ -87,7 +86,6 @@ export function WorkItemsPanel({ hub, projects, sessions, runningSessions, proje
   const all = useMemo(() => [...workItems(state.projects, sessionIds), ...reviewRows].filter(item => projectById.has(item.projectId)), [state.projects, sessionIds, projectById, reviewRows]);
   // A project that has nothing is not one to choose: the list would be empty.
   const scoped = scope !== null && all.some(item => item.projectId === scope) ? scope : null;
-  const counts = stageCounts(all, scoped, kind);
   const tags = useMemo(() => shownTags(state.projects, scoped), [state.projects, scoped]);
   // The tag proposals of the projects shown, each with the open tasks it still names.
   const proposals = useMemo(() => state.projects.filter(project => scoped === null || project.projectId === scoped).flatMap(project => (project.tagProposals ?? []).map(proposal => ({
@@ -95,16 +93,18 @@ export function WorkItemsPanel({ hub, projects, sessions, runningSessions, proje
     tasks: proposal.tasks.map(match => all.find(item => item.projectId === project.projectId && item.kind === "task" && item.id === match.id)).filter((item): item is WorkItem => !!item) })))
     .filter(shown => shown.tasks.length > 0), [state.projects, scoped, projectById, all]);
   // A tag chosen for another project does not empty the list of this one.
-  const chosenTags = useMemo(() => new Set([...tagFilter].filter(name => tags.some(tag => tag.name === name))), [tagFilter, tags]);
-  const shown = useMemo(() => sortWorkItems(filterWorkItems(all, { projectId: scoped, kind, stage, query, tags: chosenTags }), view.order), [all, scoped, kind, stage, query, chosenTags, view.order]);
+  const chosen = useMemo(() => ({ ...tagFilter, tags: new Set([...tagFilter.tags].filter(name => tags.some(tag => tag.name === name))) }), [tagFilter, tags]);
+  const counts = stageCounts(all, scoped, kind, chosen);
+  const shown = useMemo(() => sortWorkItems(filterWorkItems(all, { projectId: scoped, kind, stage, query, ...chosen }), view.order), [all, scoped, kind, stage, query, chosen, view.order]);
   const current = shown.find(item => workItemKey(item) === selected) ?? shown[0] ?? null;
   useEffect(() => { if (visible) void hub.refresh(); }, [hub, visible]);
   useEffect(() => {
     if (!focus || !state.loaded) return;
     setScope(focus.projectId);
     const item = focus.key ? all.find(candidate => workItemKey(candidate) === focus.key) : null;
-    if (item) { setStage(item.stage); setKind("all"); setQuery(""); setTagFilter(new Set()); setSelected(focus.key!); setReveal({ key: focus.key! }); }
-    else if (focus.kind) { setKind(focus.kind); setStage("todo"); setQuery(""); setTagFilter(new Set()); }
+    if (item || focus.kind) { setQuery(""); setTagFilter(emptyTagFilter); }
+    if (item) { setStage(item.stage); setKind("all"); setSelected(focus.key!); setReveal({ key: focus.key! }); }
+    else if (focus.kind) { setKind(focus.kind); setStage("todo"); }
     onFocused?.();
   }, [focus, state.loaded]);
   // The list shows the item after the filters of the focus apply; a tab that is not shown yet keeps the ask until it is.
@@ -164,7 +164,7 @@ export function WorkItemsPanel({ hub, projects, sessions, runningSessions, proje
           </HTMLSelect>
           <InputGroup size="small" type="search" leftIcon={<AppIcon name="search" size={14} className="bp6-icon" />} value={query} placeholder={t("Search work items")}
             aria-label={t("Search work items")} onChange={event => setQuery(event.target.value)} />
-          <TagFilter tags={tags} chosen={chosenTags} onChange={setTagFilter} onManage={() => setManagingTags(true)} />
+          <TagFilter tags={tags} filter={chosen} onChange={setTagFilter} onManage={() => setManagingTags(true)} />
           <span className="work-view" role="group" aria-label={t("Order")}>
             <Button size="small" variant="minimal" className="work-order" icon={<AppIcon name={view.order === "newest" ? "arrowDown" : "arrowUp"} size={14} />}
               title={t(view.order === "newest" ? "Oldest first" : "Newest first")} aria-pressed={view.order === "oldest"}
@@ -180,7 +180,7 @@ export function WorkItemsPanel({ hub, projects, sessions, runningSessions, proje
         </Tabs>
         <div className="work-body">
           <div className="work-list" role="listbox" aria-label={t(workFilterLabel(stage))} ref={list}>
-            {shown.length === 0 && <p className="work-empty">{t(query.trim() || chosenTags.size ? "No work item matches." : stage === "todo" ? "Nothing waits for a decision." : stage === "running" ? "Nothing is in progress."
+            {shown.length === 0 && <p className="work-empty">{t(query.trim() || chosen.tags.size ? "No work item matches." : stage === "todo" ? "Nothing waits for a decision." : stage === "running" ? "Nothing is in progress."
               : stage === "later" ? "Nothing is set aside for later." : "Nothing here. The settings say whether closed tasks and completed plans are kept.")}</p>}
             {groups.map(group => <section key={group.key} className="work-group" data-group={group.key}>
               {<h3><AppIcon name={byProject ? "folder" : "calendar"} size={13} />{group.label}<span className="work-count">{group.items.length}</span></h3>}

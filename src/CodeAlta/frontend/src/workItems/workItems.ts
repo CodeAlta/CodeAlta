@@ -219,24 +219,29 @@ export function workFilterLabel(filter: WorkFilter): MessageKey {
   return filter === "todo" ? "Inbox" : filter === "running" ? "In progress" : filter === "later" ? "Backlog" : "Closed";
 }
 
-/**
- * The items the list shows: of one project or of all, of one kind or of both, at one stage, that have one of the
- * chosen tags, matching what is typed. A typed word that starts with `#` is a tag the item must have.
- */
-export function filterWorkItems(items: readonly WorkItem[], filter: Readonly<{ projectId: string | null; kind: WorkKind | "all"; stage: WorkFilter; query: string;
-  tags?: ReadonlySet<string> }>): readonly WorkItem[] {
+export type WorkTagFilter = Readonly<{ tags: ReadonlySet<string>; tagMode: "or" | "and" }>;
+export const emptyTagFilter: WorkTagFilter = { tags: new Set(), tagMode: "or" };
+
+function matchesTags(item: WorkItem, { tags, tagMode }: Partial<WorkTagFilter>): boolean {
+  if (!tags?.size) return true;
+  if (!item.tags?.length) return false;
+  if (tagMode !== "and") return item.tags.some(tag => tags.has(tag));
+  for (const tag of tags) if (!item.tags.includes(tag)) return false;
+  return true;
+}
+
+/** A typed word starting with `#` is always required, independently of how the selected tags are combined. */
+export function filterWorkItems(items: readonly WorkItem[], filter: Partial<WorkTagFilter> & Readonly<{
+  projectId: string | null; kind: WorkKind | "all"; stage: WorkFilter; query: string }>): readonly WorkItem[] {
   const all = filter.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const typedTags = all.filter(word => word.startsWith("#") && word.length > 1).map(word => word.slice(1));
   const words = all.filter(word => !word.startsWith("#"));
-  const chosen = filter.tags ?? noTags;
   return items.filter(item => (filter.projectId === null || item.projectId === filter.projectId)
     && (filter.kind === "all" || item.kind === filter.kind) && item.stage === filter.stage
-    && (chosen.size === 0 || (item.tags ?? []).some(tag => chosen.has(tag)))
+    && matchesTags(item, filter)
     && typedTags.every(typed => (item.tags ?? []).includes(typed))
     && words.every(word => `${item.title} ${item.summary ?? ""} ${item.id}`.toLowerCase().includes(word)));
 }
-
-const noTags: ReadonlySet<string> = new Set();
 
 /** The tags of the projects shown: one project's, or those of all the projects by name, with their open tasks added. */
 export function shownTags(projects: readonly WorkItemsProject[], projectId: string | null): readonly WorkItemTagRow[] {
@@ -325,8 +330,10 @@ export function workDateGroup(created: string | null | undefined, now: Date): Wo
 }
 
 /** How many items each stage has, for the tabs of the list. */
-export function stageCounts(items: readonly WorkItem[], projectId: string | null, kind: WorkKind | "all"): Readonly<Record<WorkStage, number>> {
+export function stageCounts(items: readonly WorkItem[], projectId: string | null, kind: WorkKind | "all", filter: WorkTagFilter = emptyTagFilter): Readonly<Record<WorkStage, number>> {
   const counts = { todo: 0, running: 0, later: 0, closed: 0 };
-  for (const item of items) if ((projectId === null || item.projectId === projectId) && (kind === "all" || item.kind === kind)) counts[item.stage]++;
+  for (const item of items) {
+    if ((projectId === null || item.projectId === projectId) && (kind === "all" || item.kind === kind) && matchesTags(item, filter)) counts[item.stage]++;
+  }
   return counts;
 }

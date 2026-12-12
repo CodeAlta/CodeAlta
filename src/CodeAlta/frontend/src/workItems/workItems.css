@@ -88,7 +88,8 @@
 .work-hero { display: grid; justify-items: center; gap: 10px; margin-top: 48px; padding: 36px 24px; border: 1px dashed var(--line-strong); border-radius: 16px; text-align: center; }
 .work-hero h3 { font-size: 17px; font-weight: 650; color: var(--text); }
 .work-hero p { max-width: 62ch; color: var(--muted); font-size: 13px; line-height: 1.55; }
-.work-toolbar { display: grid; grid-template-columns: auto auto minmax(140px, 260px) auto auto; justify-content: start; align-items: center; gap: 10px; margin-top: 18px; }
+.work-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 18px; }
+.work-toolbar .bp6-input-group { flex: 1 1 140px; max-width: 260px; }
 /* The order of the list and what groups it, after the search. */
 .work-view { display: inline-flex; align-items: center; gap: 4px; }
 .work-view .bp6-html-select.work-grouping select { min-width: 0; max-width: none; }
@@ -168,7 +169,8 @@
   .work-detail-card > header, .work-detail-actions, .work-detail-text { padding-left: 0; }
   .work-detail-text { overflow: visible; }
   .work-header p { display: none; }
-  .work-toolbar { grid-template-columns: minmax(0, 1fr); }
+  .work-toolbar { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .work-toolbar .bp6-input-group { max-width: none; }
 }
 
 /* The marks of the Explorer: what waits in a project, and whether something is being done. They read like the
@@ -239,7 +241,9 @@
 /* The tick of a tag stays beside its chip, not in the middle of its description. */
 .work-tag-picker .bp6-menu-item .bp6-menu-item-selected-icon, .work-tag-menu .bp6-menu-item .bp6-menu-item-selected-icon { align-self: flex-start; margin-top: 1px; }
 .work-tag-menu { max-width: 340px; max-height: 320px; overflow-y: auto; }
-.work-tag-filter { max-width: 200px; }
+.work-tag-controls { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.work-tag-controls .bp6-popover-target { min-width: 0; }
+.work-tag-filter { max-width: min(200px, 100%); }
 .work-tag-filter .bp6-button-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .work-tag-failed { font-size: 12px; color: var(--red); }
 .work-tag-dialog { width: min(440px, calc(100vw - 40px)); }
