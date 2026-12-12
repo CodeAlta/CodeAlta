@@ -513,7 +513,9 @@ public sealed class GitWorktreeService
             return null;
         }
 
-        var run = await _run(folder, ["worktree", "list", "--porcelain"], ReadTimeout, cancellationToken).ConfigureAwait(false);
+        var run = await AgainWhileWorktreeMetadataIsInUseAsync(
+            () => _run(folder, ["worktree", "list", "--porcelain"], ReadTimeout, cancellationToken),
+            cancellationToken).ConfigureAwait(false);
         if (!run.Succeeded)
         {
             return null;
@@ -1180,13 +1182,19 @@ public sealed class GitWorktreeService
     /// <param name="run">Runs git once.</param>
     /// <param name="cancellationToken">Stops the wait between two runs.</param>
     /// <returns>The first answer that is not that failure, or that failure after the last run.</returns>
-    internal static async Task<GitRun> AgainWhileConfigurationIsReplacedAsync(Func<Task<GitRun>> run, CancellationToken cancellationToken)
+    internal static Task<GitRun> AgainWhileConfigurationIsReplacedAsync(Func<Task<GitRun>> run, CancellationToken cancellationToken)
+        => AgainWhileTransientReadFailureAsync(run, CouldNotReadConfiguration, cancellationToken);
+
+    internal static Task<GitRun> AgainWhileWorktreeMetadataIsInUseAsync(Func<Task<GitRun>> run, CancellationToken cancellationToken)
+        => AgainWhileTransientReadFailureAsync(run, CouldNotReadWorktreeMetadata, cancellationToken);
+
+    private static async Task<GitRun> AgainWhileTransientReadFailureAsync(Func<Task<GitRun>> run, Func<GitRun, bool> shouldRetry, CancellationToken cancellationToken)
     {
         for (var wait = 20; ; wait *= 2)
         {
             var answer = await run().ConfigureAwait(false);
             // 20, 40, 80 and 160 ms: five runs in all.
-            if (wait > 160 || !CouldNotReadConfiguration(answer))
+            if (wait > 160 || !shouldRetry(answer))
             {
                 return answer;
             }
@@ -1198,6 +1206,13 @@ public sealed class GitWorktreeService
     // The message of git (in English: LC_ALL is C) when a configuration file exists and cannot be opened.
     private static bool CouldNotReadConfiguration(GitRun run)
         => run.ExitCode == 128 && run.Error.Contains("unknown error occurred while reading the configuration files", StringComparison.Ordinal);
+
+    // On Windows, `git worktree list --porcelain` reads each worktree's metadata (`commondir`, `gitdir`, ...);
+    // while another git creates or removes a worktree, opening a metadata or configuration file can fail with
+    // exit 128 ("Permission denied"). Listing changes nothing, so running it again recovers once the write finishes.
+    private static bool CouldNotReadWorktreeMetadata(GitRun run)
+        => CouldNotReadConfiguration(run)
+            || (run.ExitCode == 128 && run.Error.Contains("Permission denied", StringComparison.Ordinal));
 
     private static async Task<GitRun> RunGitOnceAsync(string folder, IReadOnlyList<string> arguments, TimeSpan timeout, Action<string>? progress,
         IReadOnlyDictionary<string, string>? environment, string? input, CancellationToken cancellationToken)

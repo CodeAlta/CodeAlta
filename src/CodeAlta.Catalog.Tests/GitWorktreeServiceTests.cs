@@ -38,6 +38,32 @@ public sealed partial class GitWorktreeServiceTests
     }
 
     [TestMethod]
+    public async Task ListAsync_RefusedWorktreeMetadataAnotherGitWrites_IsRunAgain()
+    {
+        // On Windows, listing worktrees while another git adds or removes one can fail on a locked metadata file.
+        var refused = new GitRun(128, "", "fatal: failed to read .git/worktrees/wt1/commondir: Permission denied\n");
+        var folder = Path.GetTempPath();
+        var listed = new GitRun(0, $"worktree {folder}\nHEAD 0123456789abcdef0123456789abcdef01234567\nbranch refs/heads/main\n\n", "");
+
+        var runs = 0;
+        var options = new CatalogOptions { GlobalRoot = folder };
+        var service = new GitWorktreeService(options, new CodeAltaConfigStore(options),
+            (_, _, _, _) => Task.FromResult(++runs < 3 ? refused : listed));
+        var result = await service.ListAsync(folder, CancellationToken.None);
+        Assert.IsNotNull(result);
+        Assert.HasCount(1, result);
+        Assert.AreEqual(3, runs);
+
+        // A non-repository failure is returned at once without retrying.
+        runs = 0;
+        var notRepo = new GitRun(128, "", "fatal: not a git repository (or any of the parent directories): .git\n");
+        var missing = new GitWorktreeService(options, new CodeAltaConfigStore(options),
+            (_, _, _, _) => { runs++; return Task.FromResult(notRepo); });
+        Assert.IsNull(await missing.ListAsync(folder, CancellationToken.None));
+        Assert.AreEqual(1, runs);
+    }
+
+    [TestMethod]
     public void Names_AreLowerCaseWordsThatAppearOnce()
     {
         var adjectives = WorktreeNames.Adjectives.ToArray();
