@@ -318,7 +318,7 @@ internal static class ClaudeCodeLauncher
     // status line, a helper of the API key), instructions, commands, agents, skills, plugins and hook scripts. The
     // sign-in, the transcripts and the state of the CLI stay writable.
     private static readonly string[] ExecutableConfiguration =
-        ["settings.json", "settings.local.json", "CLAUDE.md", "commands", "agents", "skills", "plugins", "hooks", "output-styles"];
+        ["settings.json", "settings.local.json", "CLAUDE.md", "rules", "commands", "agents", "skills", "plugins", "hooks", "output-styles"];
 
     /// <summary>
     /// Describes a CLI process for a host that starts it in a sandbox, whose home folder and environment are its own:

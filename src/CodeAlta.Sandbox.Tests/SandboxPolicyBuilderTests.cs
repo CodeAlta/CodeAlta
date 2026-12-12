@@ -268,6 +268,30 @@ public sealed class SandboxPolicyBuilderTests
     }
 
     [TestMethod]
+    public void AProtectedFolderInAWritableAgentAccount_IsDeniedUntilItExists_ThenReadOnly()
+    {
+        using var temp = new TempTree();
+        var home = temp.Folder("home");
+        var account = Path.Combine(home, ".claude");
+        var rules = Path.Combine(account, "rules");
+        var profile = SandboxProfiles.Resolve("strict", []) with { Write = [account] };
+        var policy = SandboxPolicyBuilder.Build(profile, new SandboxSessionFolders { WorkingDirectory = temp.Folder("repo"), Protected = [rules] },
+            new SandboxHost { DataRoot = temp.Folder("data"), HomeDirectory = home, Environment = new Dictionary<string, string>() }, [], "agent");
+
+        policy.PrepareFolders();
+        Assert.IsTrue(Directory.Exists(account), "the parent must exist for a denial to take effect");
+        Assert.IsFalse(Directory.Exists(rules));
+        var missing = Mxc.MxcRequests.Create(policy, "claude", null).Filesystem!;
+        Assert.Contains(account, missing.ReadwritePaths);
+        Assert.Contains(rules, missing.DeniedPaths);
+
+        Directory.CreateDirectory(rules);
+        var existing = Mxc.MxcRequests.Create(policy, "claude", null).Filesystem!;
+        Assert.Contains(rules, existing.ReadonlyPaths);
+        Assert.DoesNotContain(rules, existing.DeniedPaths);
+    }
+
+    [TestMethod]
     public void TheEntriesHeld_AreTheProtectedEntriesThatExist_AndTheFoldersBetweenThemAndTheirWritableFolder()
     {
         // A folder above a protected entry is moved away with it, changed there and brought back: it is held as the entry is.

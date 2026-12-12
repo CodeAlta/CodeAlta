@@ -185,8 +185,6 @@ public sealed class ClaudeCodeProviderTests
 
         Assert.AreEqual(account, hosted.Environment["CLAUDE_CONFIG_DIR"], "the home of a sandbox is its own: the account folder is named");
         CollectionAssert.Contains(hosted.ReadWriteFolders.ToArray(), account);
-        foreach (var entry in new[] { "settings.json", "settings.local.json", "plugins", "hooks", "commands" })
-            CollectionAssert.Contains(hosted.ProtectedPaths.ToArray(), Path.Combine(account, entry), "what runs later, outside the sandbox too, is not written");
         CollectionAssert.Contains(hosted.Hosts.ToArray(), "api.anthropic.com");
         Assert.IsTrue(hosted.ReadOnlyFolders.Any(static folder => folder.Replace('\\', '/').EndsWith("/tools/claude", StringComparison.Ordinal)));
         Assert.IsFalse(hosted.PassedVariables.Contains("ANTHROPIC_API_KEY"), "a key the user chose not to use is not passed");
@@ -200,6 +198,25 @@ public sealed class ClaudeCodeProviderTests
         var prompt = ClaudeCodePrompts.CreateAppendSystemPrompt(null, hasGateway: true, hasShell: true, shellOfCodeAlta: true);
         StringAssert.Contains(prompt, "mcp__codealta__shell_command");
         Assert.DoesNotContain("`webget`, `shell_command`", prompt, "the shell of CodeAlta is part of the session then");
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Launcher_ProtectsAccountConfigurationInTheSandbox_EvenBeforeRulesExist(bool rulesExist)
+    {
+        using var account = TestTempDirectory.Create();
+        var rules = Path.Combine(account.Path, "rules");
+        if (rulesExist) Directory.CreateDirectory(rules);
+        var options = new ClaudeCodeModelProviderRuntimeOptions { ProviderKey = "claude-code", ConfigDirectory = account.Path };
+        var launch = ClaudeCodeLauncher.Create("/tools/claude/claude", options, new ClaudeCodeLaunchKey("/work", null, null), null, null, withTools: true);
+
+        var hosted = ClaudeCodeLauncher.ForHost(launch, "/tools/claude/claude", options, withoutApiKey: true);
+
+        Assert.Contains(account.Path, hosted.ReadWriteFolders, "the CLI still writes its sign-in and transcripts");
+        foreach (var entry in new[] { "settings.json", "settings.local.json", "CLAUDE.md", "rules", "plugins", "hooks", "commands" })
+            Assert.Contains(Path.Combine(account.Path, entry), hosted.ProtectedPaths, "the sandbox cannot change or plant what later sessions run or follow");
+        Assert.AreEqual(rulesExist, Directory.Exists(rules), "protecting a missing folder does not create it");
     }
 
     [TestMethod]
