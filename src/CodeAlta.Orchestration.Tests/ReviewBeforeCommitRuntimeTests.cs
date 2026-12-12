@@ -92,6 +92,47 @@ public sealed class ReviewBeforeCommitRuntimeTests
         StringAssert.Contains(refused, "alta review request changes");
     }
 
+    [TestMethod]
+    public async Task AParentSession_MayCommitOnlyTheApprovedRepository()
+    {
+        using var temp = TempDirectory.Create();
+        var repo = Directory.CreateDirectory(Path.Combine(temp.ProjectRoot, "my app")).FullName;
+        var other = Directory.CreateDirectory(Path.Combine(temp.ProjectRoot, "other")).FullName;
+        if (!Git(repo, "init", "-q", "-b", "main")) Assert.Inconclusive("git is not installed.");
+        Assert.IsTrue(Git(other, "init", "-q", "-b", "main"));
+        foreach (var folder in new[] { repo, other })
+        {
+            File.WriteAllText(Path.Combine(folder, "file.txt"), "same\n");
+            Assert.IsTrue(Git(folder, "add", "file.txt"));
+        }
+
+        var provider = new RecordingProvider();
+        await using var host = await CreateHostAsync(temp, provider);
+        var reviews = new ReviewService(Path.Combine(temp.Root, "state"));
+        host.RuntimeService.Reviews = reviews;
+        var sessionId = (await host.Commands.CreateDraftSessionAsync(host.CurrentProject, provider.Descriptor, null)).SessionId;
+        await host.Commands.SetReviewBeforeCommitAsync(sessionId, true);
+        await SendAsync(host, sessionId, "Work.");
+        var guard = provider.CommandGuard!;
+        const string Commit = "git -C \"my app\" commit -m approved";
+        StringAssert.Contains(await guard(Commit, temp.ProjectRoot, default), "alta review request changes");
+
+        var scope = new ReviewScope(host.CurrentProject, repo);
+        reviews.CommitRound(scope, await reviews.PrepareRoundAsync(scope, new(ReviewTargets.Changes, null, ReviewVerdicts.Approved, null, sessionId), default));
+        Assert.IsNull(await guard(Commit, temp.ProjectRoot, default));
+        Assert.IsNull(await guard("git -C 'my app' add -A && git -C 'my app' commit -m \"Fix path; keep its name (#618)\"", temp.ProjectRoot, default));
+        Assert.IsNull(await guard("cd 'my app' && git commit -m x", temp.ProjectRoot, default));
+        Assert.IsNull(await guard("git --git-dir='my app/.git' --work-tree='my app' commit", temp.ProjectRoot, default));
+        Assert.IsNull(await guard("git commit", repo, default));
+        foreach (var command in new[] { "git -C other commit", "cd other && git commit", "git --git-dir=other/.git commit",
+            "git --git-dir='my app/.git' --work-tree=other commit", Commit + " && git -C other commit", "git -C $dir commit", "cd 'my app' || git commit", "git -C 'my app' --git-dir ../other/.git commit" })
+            Assert.IsNotNull(await guard(command, temp.ProjectRoot, default), command);
+        Assert.IsNotNull(await guard("git commit", other, default));
+        Assert.IsTrue(Git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--no-gpg-sign", "-qm", "approved"));
+        File.AppendAllText(Path.Combine(repo, "file.txt"), "another edit\n");
+        StringAssert.Contains(await guard(Commit, temp.ProjectRoot, default), "changed since: `file.txt`");
+    }
+
     private static bool Git(string folder, params string[] arguments)
     {
         try

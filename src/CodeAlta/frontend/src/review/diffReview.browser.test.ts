@@ -314,6 +314,31 @@ test("the review of the changes is written and shown in the diffs of the Changes
     const threadWith = (body: string) => `${f}.server.threads.find(thread => thread.body === "${body}")`;
     const placeOf = (body: string) => value<unknown[] | null>(`(thread => thread ? [thread.path, thread.side, thread.startLine, thread.endLine] : null)(${threadWith(body)})`);
 
+    await t.test("a review opens its nested repository and a line comment belongs only to that checkout", async () => {
+      await reviewPanel(true, { nested: true });
+      const picker = `${panel}.querySelector(".changes-repository select")`;
+      assert.deepEqual(await value(`[...${picker}.options].map(option => option.textContent)`), ["api · 2", "ui · 2"]);
+      assert.equal(await value(`${picker}.value`), "/repo/api");
+      await clickOn(`${panel}.querySelector('.changes-diff-header button[aria-label="Open file"]')`);
+      assert.equal(await value(`${f}.state.calls.includes("open:null:api/a.txt")`), true);
+      await begin(51, "Comment on line 51 of a.txt", "API draft");
+      await evaluate(`${f}.review("changes", "/repo/ui")`);
+      await until(`${picker}?.value === "/repo/ui" && ${f}.state.calls.includes("file:/repo/ui:a.txt") && ${diffOf("a.txt")}`);
+      await are();
+      await frames();
+      await begin(51, "Comment on line 51 of a.txt", "UI only");
+      await key("Enter", ctrl);
+      await until(`${f}.state.calls.includes("add:/repo/ui:a.txt")`);
+      await evaluate(`${picker}.value = "/repo/api"; ${picker}.dispatchEvent(new Event("change", { bubbles: true }))`);
+      await until(`${picker}?.value === "/repo/api" && ${diffOf("a.txt")}`);
+      await are(["Comment on line 51 of a.txt", "API draft"]);
+      for (const dark of [false, true]) {
+        await evaluate(`document.documentElement.classList.toggle("bp6-dark", ${dark}); ${panel}.parentElement.style.width = "520px"`);
+        await frames();
+        assert.equal(await value(`${picker}.offsetWidth > 0 && ${picker}.getBoundingClientRect().right <= ${panel}.getBoundingClientRect().right`), true);
+      }
+    });
+
     // #499: a viewed file had a small check on its row, and was marked only from the header of its diff.
     await t.test("the Changes tab: the row of a file has the Viewed check, which marks it without selecting it, and a viewed row is muted", async () => {
       await reviewPanel();

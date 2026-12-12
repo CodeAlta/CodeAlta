@@ -645,6 +645,31 @@ public sealed class DesktopWorktreeTests
     }
 
     [TestMethod]
+    public async Task BranchesAndDiffShow_UseTheSelectedRepositoryBelowAProject()
+    {
+        using var repository = await Repository.CreateAsync();
+        var project = await repository.Projects.UpsertFromPathAsync(repository.Home);
+        var busy = new List<SessionWorkFolder> { new("session", repository.Home, false) };
+        var service = repository.Service(() => busy);
+        var branches = await service.BranchesAsync(new(Epoch, project.Id, repository.Root), default);
+        Assert.IsTrue(branches.Busy);
+        Assert.AreEqual("main", branches.Branches.Single(branch => branch.Current).Name);
+        Assert.AreEqual("in_use", (await service.SwitchAsync(new(Epoch, project.Id, repository.Root, "topic", Create: true), default)).Status);
+        busy.Clear();
+        Assert.AreEqual("ok", (await service.SwitchAsync(new(Epoch, project.Id, repository.Root, "topic", Create: true), default)).Status);
+
+        var changes = new DesktopChangesView();
+        var registry = new AltaCommandRegistry();
+        var dispatcher = new AltaCommandDispatcher(registry, new AltaServiceCollection().Add(registry).Add(repository.Projects).Add<IAltaChangesView>(changes));
+        var shown = new List<ProjectGitShowEvent>();
+        using var watching = changes.Watch(shown.Add);
+        var session = new AltaCallerIdentity { Kind = "agent", SourceSessionId = "s", SourceProjectId = project.Id };
+        var result = await dispatcher.InvokeAsync(["diff", "show", "--file", "repository/readme.md"], caller: session, cwd: repository.Home);
+        Assert.AreEqual(AltaExitCodes.Success, result.ExitCode, result.Stdout);
+        Assert.AreEqual(new ProjectGitShowEvent(project.Id, "readme.md", repository.Root), shown.Single());
+    }
+
+    [TestMethod]
     public async Task AltaCommands_OfASessionInAWorktree_ShowItsChanges_AndLeaveTheEditorToTheProject()
     {
         using var repository = await Repository.CreateAsync();

@@ -562,6 +562,19 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
 
         // A session that works in a git worktree of the project is shown the changes of that checkout.
         var worktree = NormalizeOptionalText(projectRef) is null ? CallerWorktree(context, project) : null;
+        // In a folder of repositories a project-relative file selects its checkout, then the path in that checkout.
+        if (path is not null && worktree is null && GitWorktreeService.FindCheckoutRoot(project.ProjectPath) is null)
+        {
+            foreach (var root in NestedGitRepositories.Discover(project.ProjectPath, context.CancellationToken))
+            {
+                var prefix = NestedGitRepositories.RelativePath(project.ProjectPath, root) + "/";
+                if (!path.StartsWith(prefix, StringComparison.Ordinal)) continue;
+                worktree = root;
+                path = path[prefix.Length..];
+                break;
+            }
+        }
+
         // The window is asked in any case: for a project its space does not have, it offers the user that space.
         var outOfView = await ProjectOutOfViewAsync(context, project).ConfigureAwait(false);
         if (!view.Show(project.Id, path, worktree, context.Caller.SourceSessionId))

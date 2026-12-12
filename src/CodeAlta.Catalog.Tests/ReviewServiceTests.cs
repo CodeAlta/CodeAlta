@@ -676,6 +676,55 @@ public sealed class ReviewServiceTests
         Assert.AreEqual("b", (await service.ListAsync(new ReviewScope(project, worktree), null, null, false, default)).Threads.Single().Body);
     }
 
+    [TestMethod]
+    public void Discovery_IncludesLinkedCheckouts_ButNotAnArbitraryGitPointer()
+    {
+        using var repository = GitRepository.Create();
+        var linked = Path.Combine(repository.Home, "linked");
+        repository.Git("worktree", "add", "-q", "-b", "feature", linked);
+        var fake = Directory.CreateDirectory(Path.Combine(repository.Home, "fake")).FullName;
+        File.Copy(Path.Combine(linked, ".git"), Path.Combine(fake, ".git"));
+        Assert.IsFalse(NestedGitRepositories.IsRoot(repository.Home, fake));
+        CollectionAssert.AreEqual(new[] { linked, repository.Root }, NestedGitRepositories.Discover(repository.Home, default).ToArray());
+    }
+
+    [TestMethod]
+    public void Discovery_StopsAtCheckouts_AndSkipsBuildHiddenDeepAndLinkedFolders()
+    {
+        using var temp = new Temp();
+        var project = Directory.CreateDirectory(Path.Combine(temp.State, "projects")).FullName;
+        Assert.IsEmpty(NestedGitRepositories.Discover(project, default));
+        string Checkout(string name)
+        {
+            var folder = Path.Combine(project, name);
+            Directory.CreateDirectory(Path.Combine(folder, ".git"));
+            File.WriteAllText(Path.Combine(folder, ".git", "HEAD"), "ref: refs/heads/main\n");
+            return folder;
+        }
+
+        var z = Checkout("z");
+        var a = Checkout("a/group/repo");
+        var skipped = new[] { "bin/x", "obj/x", "node_modules/x", "build/x", ".alta/x", "group/.hidden/x", "deep/b/c/d", "z/sub", "../outside" };
+        foreach (var name in skipped) Assert.IsFalse(NestedGitRepositories.IsRoot(project, Checkout(name)), name);
+        var link = Path.Combine(project, "link");
+        try
+        {
+            Directory.CreateSymbolicLink(link, z);
+            Assert.IsFalse(NestedGitRepositories.IsRoot(project, link));
+        }
+        catch (Exception exception) when (exception is UnauthorizedAccessException or IOException)
+        {
+            // Windows without permission to create symbolic links.
+        }
+
+        CollectionAssert.AreEqual(new[] { Path.GetFullPath(a), z }, NestedGitRepositories.Discover(project, default).ToArray());
+        Assert.IsTrue(NestedGitRepositories.IsRoot(project, Path.GetFullPath(a)));
+        Checkout("");
+        Assert.IsEmpty(NestedGitRepositories.Discover(project, default));
+        Assert.IsFalse(NestedGitRepositories.IsRoot(project, z));
+        Assert.IsEmpty(NestedGitRepositories.Discover(Path.Combine(project, "a"), default));
+    }
+
     private sealed class FakeText : IReviewTextSource
     {
         private readonly Dictionary<(string Side, string Path), string?> _texts = [];

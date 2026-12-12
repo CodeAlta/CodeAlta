@@ -214,6 +214,34 @@ public sealed class DesktopProjectGitChangesTests
     }
 
     [TestMethod]
+    public async Task AFolderOfRepositories_OpensTheFirstDirtyOne_AndKeepsDiffsAndHistorySeparate()
+    {
+        using var repository = await Repository.CreateAsync();
+        repository.Write("same.txt", "original\n");
+        repository.Commit("first");
+        var parent = Directory.GetParent(repository.Root)!.FullName;
+        var project = await repository.Projects.UpsertFromPathAsync(parent);
+        var clean = Path.Combine(parent, "clean");
+        repository.Git("init", "-q", "-b", "other", clean);
+        repository.Write("same.txt", "edited\n");
+
+        var service = repository.Service;
+        var status = await service.StatusAsync(new(Epoch, project.Id), default);
+        Assert.AreEqual(("ok", 1), (status.Status, status.ChangedFiles));
+        var changes = await service.ChangesAsync(new ProjectGitChangesRequest(Epoch, project.Id, "head", null), default);
+        Assert.AreEqual(("ok", repository.Root, "main"), (changes.Status, changes.Root, changes.Branch));
+        CollectionAssert.AreEqual(new[] { ("clean", 0), ("repository", 1) }, changes.Repositories!.Select(static r => (r.Path, r.ChangedFiles!.Value)).ToArray());
+        Assert.AreEqual("same.txt", changes.Files!.Single().Path);
+        var file = await service.FileAsync(new(Epoch, project.Id, "head", "same.txt", Worktree: changes.Root), default);
+        Assert.AreEqual(("original\n", "edited\n"), (file.Original, file.Modified));
+        Assert.AreEqual("first", (await service.CommitsAsync(new(Epoch, project.Id, null, null, changes.Root), default)).Commits!.Single().Subject);
+        Assert.AreEqual("other", (await service.StatusAsync(new(Epoch, project.Id, clean), default)).Branch);
+        Assert.AreEqual("not_changed", (await service.FileAsync(new(Epoch, project.Id, "head", "same.txt", Worktree: clean), default)).Status);
+        Assert.AreEqual("worktree_missing", (await service.StatusAsync(new(Epoch, project.Id, parent), default)).Status);
+        Assert.AreEqual("worktree_missing", (await service.StatusAsync(new(Epoch, repository.ProjectId, clean), default)).Status);
+    }
+
+    [TestMethod]
     public async Task Watch_DeliversTheRequestsOfTheChangesView()
     {
         using var repository = await Repository.CreateAsync();

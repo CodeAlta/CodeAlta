@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
-import { Button, ButtonGroup, InputGroup, Menu, MenuDivider, MenuItem, NonIdealState, PopoverNext, Switch } from "@blueprintjs/core";
+import { Button, ButtonGroup, HTMLSelect, InputGroup, Menu, MenuDivider, MenuItem, NonIdealState, PopoverNext, Switch } from "@blueprintjs/core";
 import { projectGit, worktrees as worktreesApi, type WorkspaceSession } from "#neoastra";
 import { ActivitySpinner } from "../ActivitySpinner";
 import { AppIcon } from "../AppIcon";
@@ -10,6 +10,7 @@ import { fileLanguage } from "../monaco/fileLanguage";
 import type { FileTab } from "../fileTabs";
 import { AllChanges, type AllChangesHandle } from "./AllChanges";
 import { ChangeBar, Counts } from "./ChangeCounts";
+import { projectRepositories, type ProjectRepository } from "./projectGit";
 import { useChangesPreferences } from "./changesPreferences";
 import { changeCommitsReply, changeContent, changeKeysAttribute, changeStep, changeContentNotice, changeFileName, changeFolder, changeHistoryHeight, changeLabel, changeLetter,
   changeListReply, changeListRows, changeListWidth, changeScopeKey, changesViewLabel, changesViews, changeTreeRows, commitLimitMaximum, commitPageSize, filterChanges,
@@ -170,7 +171,9 @@ export function ProjectChangesPanel({ tab, projectName, epoch, visible, active, 
   const [changes, setChanges] = useState<DiffEditorChanges>({ count: 0, current: 0 });
   const [copied, setCopied] = useState(false);
   // The checkout that is shown: the folder of the project in one of its worktrees, or null for the folder of the project.
-  const [checkout, setCheckout] = useState<string | null>(null);
+  const [checkout, setCheckout] = useState<string | null>(request?.worktree ?? null);
+  const [repositories, setRepositories] = useState<readonly ProjectRepository[] | null>(null);
+  const repository = repositories?.find(item => item.root === checkout);
   const [checkouts, setCheckouts] = useState<readonly Worktree[] | null>(null);
   const diff = useRef<DiffEditorHandle | null>(null);
   const allFiles = useRef<AllChangesHandle | null>(null);
@@ -187,6 +190,7 @@ export function ProjectChangesPanel({ tab, projectName, epoch, visible, active, 
   function showCheckout(folder: string | null) {
     if (folder === latest.current.checkout || folder !== null && sameFolder(folder, latest.current.checkout)) return;
     latest.current.list = null; latest.current.history = null; latest.current.historyRead = 0; latest.current.wanted = null; latest.current.checkout = folder;
+    shownRequest.current = null; setWanted(null);
     setCheckout(folder); setList(null); setListed(null); setHistory(null); setFailure(null); setSelected(null); setReveal(null); setContent(null);
     setScope({ kind: "head" }); setFilter("");
   }
@@ -226,17 +230,23 @@ export function ProjectChangesPanel({ tab, projectName, epoch, visible, active, 
       void api.commits({ expectedEpoch: epoch, projectId: tab.projectId, limit, knownRevision: knownHistory, worktree: checkout }, { signal: abort.signal, timeoutMilliseconds: 30_000 })
         .then(reply => changeCommitsReply(reply, tab.projectId, knownHistory), () => null)
         .then(value => {
-          if (abort.signal.aborted || !value || value === "unchanged") return;
+          if (abort.signal.aborted || latest.current.checkout !== checkout || !value || value === "unchanged") return;
           latest.current.history = value; latest.current.historyRead = limit;
           setHistory(value);
         });
       void api.changes({ expectedEpoch: epoch, projectId: tab.projectId, comparison: scope.kind, commit: scope.kind === "commit" ? scope.id : null, knownRevision: known,
         worktree: checkout },
         { signal: abort.signal, timeoutMilliseconds: 30_000 })
-        .then(reply => changeListReply(reply, tab.projectId, known), () => ({ kind: "failed" as const, status: "read_failed" }))
-        .then(reply => {
-          if (abort.signal.aborted || changeScopeKey(latest.current.scope) !== asked) return;
+        .catch(() => null)
+        .then(value => {
+          if (abort.signal.aborted || latest.current.checkout !== checkout || changeScopeKey(latest.current.scope) !== asked) return;
+          const reply = changeListReply(value, tab.projectId, known);
+          const choices = projectRepositories(value, tab.projectId);
+          if (reply.kind !== "failed" || reply.status === "git_failed")
+            setRepositories(current => current === choices || JSON.stringify(current) === JSON.stringify(choices) ? current : choices);
           if (reply.kind === "list") {
+            // Pin the first dirty repository for all subsequent reads, including the history and review.
+            if (choices && checkout === null) setCheckout(reply.list.root);
             // Kept in the order they are shown, so that the first file and the next one are the ones on screen.
             const read = { ...reply.list, files: orderChanges(reply.list.files) };
             const wanted = latest.current.wanted;
@@ -518,8 +528,10 @@ export function ProjectChangesPanel({ tab, projectName, epoch, visible, active, 
   const prefix = list?.prefix ?? null;
   const worktreeRoot = checkout !== null && checkouts ? shownCheckout(checkouts, checkout)?.path ?? null : null;
   worktreeRootLatest.current = worktreeRoot;
-  const openableOf = useCallback((changed: ChangedFile) => checkout !== null && worktreeRoot === null ? null : openablePath(prefix, changed, worktreeRoot !== null),
-    [prefix, checkout, worktreeRoot]);
+  const openableOf = useCallback((changed: ChangedFile) => {
+    if (repository) return changed.status === "deleted" ? null : `${repository.path}/${changed.path}`;
+    return checkout !== null && worktreeRoot === null ? null : openablePath(prefix, changed, worktreeRoot !== null);
+  }, [prefix, checkout, worktreeRoot, repository]);
   const openable = file ? openableOf(file) : null;
   // Beside the code editor, the editor the user chose: asked for once the tab is shown.
   const external = useExternalOpener(visible);
@@ -619,14 +631,14 @@ export function ProjectChangesPanel({ tab, projectName, epoch, visible, active, 
   const requester = reviewList.request ? sessions?.find(session => session.id === reviewList.request!.sessionId) ?? null : null;
   const reviewBar = reviewing && reviews && reviewScope && reviewTarget && list && <ReviewBar showPaths projectId={tab.projectId} threads={reviewList.threads} readOnly={reviewList.readOnly}
     title={<span className="review-bar-file">{reviewTarget.kind === "branch" ? t("Since {reference}", { reference: list.baseReference ?? "" }) : t("Uncommitted changes")}</span>}
-    detail={<>{shownWorktree ? shownWorktree.name : projectName ?? ""}{list.files.length > 0 && ` · ${t("{viewed}/{count} files viewed", { viewed: viewed.size, count: list.files.length })}`}
+    detail={<>{repository?.path ?? shownWorktree?.name ?? projectName ?? ""}{list.files.length > 0 && ` · ${t("{viewed}/{count} files viewed", { viewed: viewed.size, count: list.files.length })}`}
       {reviewList.request && <span className="review-bar-request"> · {t("Review requested by {session}", { session: requester?.title ?? reviewList.request.title ?? t("an agent") })}</span>}
       {approved && <span className="review-bar-approved" title={t("You approved the uncommitted changes as they are now: the agent may commit them.")}>
         {" · "}<AppIcon name="checked" size={12} />{t("Approved")}</span>}</>}
     onReveal={revealThread} onResolveAddressed={async () => (await reviews.resolveAddressed(reviewScope, reviewTarget)).ok}
     onDelete={reviewDeleter(reviews, reviewScope, reviewTarget, t)}
     submit={<SubmitReviewButton disabled={!!reviewList.readOnly} comments={threadCounts(reviewList.threads)}
-      sessions={reviewSessions(sessions ?? [], tab.projectId, checkout, reviewList.request?.sessionId ?? null)}
+      sessions={reviewSessions(sessions ?? [], tab.projectId, repository ? null : checkout, reviewList.request?.sessionId ?? null)}
       fixed={reviewList.request ? { sessionId: reviewList.request.sessionId, title: requester?.title ?? reviewList.request.title ?? reviewList.request.sessionId } : null}
       onSubmit={reviewSubmitter(reviews, reviewScope, reviewTarget, t, onOpenSession ?? null)} />} />;
   const reviewToggle = reviewTarget && reviews && epoch && <Button variant="minimal" size="small" className="changes-review-toggle" icon={<AppIcon name="chat" size={14} />}
@@ -691,6 +703,12 @@ export function ProjectChangesPanel({ tab, projectName, epoch, visible, active, 
       <Button variant="minimal" size="small" className="changes-refresh" icon={busy ? <ActivitySpinner size={14} /> : <AppIcon name="refresh" size={14} />}
         aria-label={t("Refresh")} title={t("Refresh")} disabled={!epoch} onClick={() => refresh.current(true)} />
     </header>
+    {repositories && <label className="changes-repository"><span>{t("Repository")}</span>
+      <HTMLSelect value={repository?.root ?? ""} onChange={event => showCheckout(event.target.value)}>
+        {!repository && <option disabled value="">{t("Repository")}</option>}
+        {repositories.map(item => <option key={item.root} value={item.root}>{item.path} · {item.changedFiles ?? "?"}</option>)}
+      </HTMLSelect>
+    </label>}
     {reviewBar}
     {!list ? (() => {
         const state = <NonIdealState className="changes-empty" icon={failure ? <AppIcon name="changes" size={36} /> : <ActivitySpinner size={28} />}

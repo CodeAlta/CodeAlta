@@ -393,7 +393,7 @@ internal sealed class WorktreesService
         return new("ok",
             [.. branches.Select(static branch => new WorktreeBranch(branch.Name, branch.Current, branch.Remote, branch.Worktree,
                 branch.Worktree is null ? null : Path.GetFileName(branch.Worktree)))],
-            GitWorktreeService.FindCheckoutRoot(folder) is { } checkout && BusyCheckouts().Contains(checkout));
+            GitWorktreeService.FindCheckoutRoot(folder) is { } checkout && BranchBusy(checkout));
     }
 
     /// <summary>
@@ -408,7 +408,7 @@ internal sealed class WorktreesService
         if (folder is null) return new(refusal);
         if (!GitWorktreeService.IsReferenceName(request.Branch)) return new("invalid_request");
         if (GitWorktreeService.FindCheckoutRoot(folder) is not { } checkout) return new("not_repository");
-        if (BusyCheckouts().Contains(checkout)) return new("in_use");
+        if (BranchBusy(checkout)) return new("in_use");
         var outcome = await _worktrees!.SwitchAsync(folder, request.Branch!, request.Create, CancellationToken.None).ConfigureAwait(false);
         return new(outcome.Status, outcome.Message);
     }
@@ -465,6 +465,14 @@ internal sealed class WorktreesService
     // its folder: a worktree placed inside the repository is not the repository's own checkout.
     private HashSet<string> BusyCheckouts() => CheckoutSessions.BusyCheckouts(_busy!());
 
+    // A session working in a non-git folder may be editing any repository directly below it.
+    private bool BranchBusy(string checkout)
+    {
+        var working = _busy!();
+        return CheckoutSessions.BusyCheckouts(working).Contains(checkout)
+            || working.Any(session => GitWorktreeService.IsWithin(checkout, session.Folder) && NestedGitRepositories.IsRoot(session.Folder, checkout));
+    }
+
     // The checkouts the sessions of the catalog work in now; null when the catalog cannot be read.
     private async Task<HashSet<string>?> UsedNowAsync(IReadOnlyList<GitWorktree> worktrees)
     {
@@ -500,7 +508,8 @@ internal sealed class WorktreesService
         if (root is null) return (null, refusal);
         if (worktree is null) return (root, "ok");
         if (!ValidPath(worktree)) return (null, "invalid_request");
-        return Directory.Exists(worktree) && GitWorktreeService.SameRepository(root, worktree) ? (Path.GetFullPath(worktree), "ok") : (null, "not_worktree");
+        return Directory.Exists(worktree) && (GitWorktreeService.SameRepository(root, worktree) || NestedGitRepositories.IsRoot(root, worktree))
+            ? (Path.GetFullPath(worktree), "ok") : (null, "not_worktree");
     }
 
     private static bool ValidPath(string? path) => CheckoutSessions.ValidPath(path);

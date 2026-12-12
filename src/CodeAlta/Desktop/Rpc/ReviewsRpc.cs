@@ -279,7 +279,7 @@ internal sealed class ReviewsService
             return await SendRoundAsync(scope, fresh, async record =>
             {
                 var started = await _starter!.StartAsync(scope.Project, title, _ => fresh.Text, worktree: false, likeSessionId: request.LikeSessionId, "review",
-                    new SessionStartModel { AgentPromptId = plan ? "plan" : null, Worktree = scope.Checkout, Provenance = AgentPromptProvenance.UserReview })
+                    new SessionStartModel { AgentPromptId = plan ? "plan" : null, Worktree = scope.Repository is null ? scope.Checkout : null, Provenance = AgentPromptProvenance.UserReview })
                     .ConfigureAwait(false);
                 if (started.SessionId is not { } created || started.Problem is not null)
                     return (started.SessionId, started.Problem ?? "The session could not be started.");

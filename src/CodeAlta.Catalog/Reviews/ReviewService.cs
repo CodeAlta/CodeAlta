@@ -523,7 +523,7 @@ public sealed class ReviewService
             RequestId = submission.RequestId,
             At = _time.GetUtcNow(),
         };
-        return new(round, ReviewPromptComposer.Compose(round, number, items));
+        return new(round, ReviewPromptComposer.Compose(round, number, items, scope.Repository));
     }
 
     /// <summary>
@@ -943,7 +943,8 @@ public sealed class ReviewService
         {
             if (!Path.IsPathFullyQualified(checkout) || checkout.Length > 4096 || checkout.Any(char.IsControl))
                 throw new ReviewException("invalidCheckout", "A checkout is the full path of a worktree of the project.");
-            if (!SameFolder(checkout, scope.Project.ProjectPath) && !GitWorktreeService.SameRepository(checkout, scope.Project.ProjectPath))
+            if (!SameFolder(checkout, scope.Project.ProjectPath) && !GitWorktreeService.SameRepository(scope.Project.ProjectPath, checkout)
+                && !NestedGitRepositories.IsRoot(scope.Project.ProjectPath, checkout))
                 throw new ReviewException("invalidCheckout", "The folder is not a checkout of the project's repository.");
             if (SameFolder(checkout, scope.Project.ProjectPath)) return Path.Combine(folder, ProjectCheckoutKey + ".json");
         }

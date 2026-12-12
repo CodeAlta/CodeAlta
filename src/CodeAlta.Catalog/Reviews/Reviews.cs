@@ -228,12 +228,16 @@ public sealed record ReviewRequest
 /// <summary>Where a review is: a project and one of its checkouts.</summary>
 /// <param name="Project">The project.</param>
 /// <param name="Checkout">
-/// The folder of a worktree of the project's repository, fully qualified; null for the project folder.
+/// The absolute root of a worktree or a nested repository; null for the project folder.
 /// </param>
 public sealed record ReviewScope(ProjectDescriptor Project, string? Checkout)
 {
     /// <summary>Gets the folder of the checkout: the worktree, or the project folder.</summary>
     public string Folder => Checkout ?? Project.ProjectPath;
+
+    /// <summary>The project-relative name of an independent repository, not a worktree of the project.</summary>
+    public string? Repository => Checkout is not null && Worktrees.NestedGitRepositories.IsRoot(Project.ProjectPath, Checkout)
+        ? Worktrees.NestedGitRepositories.RelativePath(Project.ProjectPath, Checkout) : null;
 }
 
 /// <summary>The last approval of the changes of a checkout, and the work tree it is compared with.</summary>

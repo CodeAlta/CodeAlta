@@ -40,7 +40,7 @@ public static class ProjectManifestScanner
     public const int MaximumCandidates = 2_000;
 
     // Folders a scan never goes into: what a build, a package manager or a tool writes, and the folders of git and CodeAlta.
-    private static readonly FrozenSet<string> Skipped = new[]
+    internal static readonly FrozenSet<string> Skipped = new[]
     {
         ".git", ".alta", ".claude", ".vs", ".vscode", ".idea", "node_modules", "bin", "obj", "dist", "build", "out", "target", ".next", ".nuxt",
         "coverage", "__pycache__", ".venv", "venv", ".gradle", ".terraform", "artifacts", "TestResults",

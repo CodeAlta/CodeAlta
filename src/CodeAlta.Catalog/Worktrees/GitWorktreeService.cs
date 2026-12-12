@@ -1414,7 +1414,7 @@ public sealed class GitWorktreeService
     private static string Normalize(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
 
     // The first line of a small file, or null when there is no such file.
-    private static string? ReadStart(string path)
+    internal static string? ReadStart(string path)
     {
         if (!File.Exists(path))
         {

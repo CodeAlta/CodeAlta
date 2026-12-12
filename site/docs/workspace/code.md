@@ -115,6 +115,8 @@ The Markdown page shows the front matter as a table, task lists as check boxes, 
 
 The Changes tab shows what changed in the git repository of a project. Open it with the `+` / `−` numbers of the **Workspace** chip above the prompt or `Ctrl+Shift+G`, **View changes** in its popover, or the changes button of a project in the Explorer. Each project has its own Changes tab. An agent opens it for you with `alta diff show`.
 
+If the project folder is outside Git, the **Repository** picker lists repositories up to three folders below it and the number of changed files in each. The first one with changes opens by default. Choose another to see its files, branch and history. Paths in the diff start at that repository. CodeAlta skips hidden folders, build output and links, and stops at each repository.
+
 - **Worktrees**: the [worktrees](../worktrees.md) of the project, above the files; click one for its changes. `/worktree` lists them all and removes those you no longer need.
 - **Files**: the changed files as a tree or a list, with the lines added and removed, and a filter.
 - **History**: **Uncommitted changes**, the changes of the branch since its base branch, or a recent commit; **Load more** shows older ones.

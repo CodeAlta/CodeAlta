@@ -53,7 +53,7 @@ export function ProjectContext({ epoch, project, read, refreshKey, worktree = nu
   const changes = view?.changes && (view.changes.insertions > 0 || view.changes.deletions > 0 || view.changes.files > 0) ? view.changes : null;
   const counts = changes && <><span data-change="added">+{changes.insertions.toLocaleString(formatLocale(locale))}</span><span data-change="removed">−{changes.deletions.toLocaleString(formatLocale(locale))}</span></>;
   const title = changes ? t("{files} changed file(s) against HEAD", { files: changes.files }) : t("Show changes");
-  const branchTitle = view ? t(view.detached ? "Detached at {branch}" : "Branch {branch}", { branch: view.branch }) : "";
+  const branchTitle = view?.branch ? t(view.detached ? "Detached at {branch}" : "Branch {branch}", { branch: view.branch }) : "";
   const branch = view && <><AppIcon name="branch" size={14} /><span>{view.branch}</span></>;
   return <div ref={element} className="project-context" aria-label={t("Working folder")}>
     <span className="project-context-folder" title={project.path}><AppIcon name="folder" size={14} /><strong>{project.name}</strong>{!worktree && <span>{project.path}</span>}</span>
@@ -67,9 +67,9 @@ export function ProjectContext({ epoch, project, read, refreshKey, worktree = nu
         : <span className="project-context-worktree" data-missing={worktree.missing || undefined} title={about}>{content}</span>;
     })()}
     {/* Offered where there is a repository; a worktree that was chosen is never hidden, so that it can be changed. */}
-    {place && epoch && (view || place.value.worktree || place.value.cloud) && <WorkPlaceChoice epoch={epoch} projectId={project.id} branch={view?.branch ?? null} place={place.value}
+    {place && epoch && (view?.branch || place.value.worktree || place.value.cloud) && <WorkPlaceChoice epoch={epoch} projectId={project.id} branch={view?.branch ?? null} place={place.value}
       onPlace={place.onChange} onOpenSettings={place.onOpenSettings} api={place.api} cloud={place.cloud} madeAhead={place.madeAhead} sessionOf={place.sessionOf} onOpenSession={place.onOpenSession} />}
-    {view && (branches && epoch
+    {view?.branch && (branches && epoch
       ? <BranchSwitcher epoch={epoch} projectId={project.id} worktree={folder} className="project-context-branch" title={`${branchTitle}\n${t("Switch branch")}`}
         api={branches === true ? undefined : branches} onSwitched={setSwitched}>{branch}</BranchSwitcher>
       : <span className="project-context-branch" title={branchTitle}>{branch}</span>)}
@@ -77,7 +77,7 @@ export function ProjectContext({ epoch, project, read, refreshKey, worktree = nu
       ? <button type="button" className="project-context-changes" title={`${title}\n${t("Show changes")}`} aria-label={t("Show changes")} onClick={onShowChanges}>
         <AppIcon name="changes" size={13} />{counts}</button>
       : changes && <span className="project-context-changes" title={title}>{counts}</span>)}
-    {view && pullRequest}
+    {view?.branch && pullRequest}
     {onOpenTerminal && <button type="button" className="project-context-terminal" title={t("New terminal")} aria-label={t("New terminal")} onClick={onOpenTerminal}>
       <AppIcon name="terminal" size={13} /></button>}
   </div>;

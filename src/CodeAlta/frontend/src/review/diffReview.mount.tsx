@@ -37,6 +37,7 @@ const adds = { held: false, waiting: [] as (() => void)[] };
 const api: ReviewsApi = {
   ...server.api,
   async add(request, options) {
+    state.calls.push(`add:${request.checkout}:${request.path}`);
     if (adds.held) await new Promise<void>(resolve => adds.waiting.push(resolve));
     return server.api.add(request, options);
   },
@@ -63,7 +64,7 @@ const state = {
   threads: [] as readonly ReviewThread[],
   set: (_: Partial<DiffLook>) => { },
   want: (_: ReviewThread) => { },
-  review: (_: "changes" | "branch") => { },
+  review: (_: "changes" | "branch", _checkout?: string) => { },
 };
 
 // One diff and its comments, as the Changes tab shows the selected file.
@@ -145,37 +146,42 @@ function AllFixture() {
 // for their first line, which names them. The page can take a file out of the changes, cut it to its first lines (its
 // third line is then the one that changed), make it a new file, with no old side, or a file whose new side is binary: the
 // host says so the next time it is asked.
-type Played = { files: string[]; cut: Record<string, number>; added: string[]; binary: string[] };
-const played = { files: ["a.txt", "b.txt"], cut: {}, added: [], binary: [], version: 1 } as Played & { version: number };
+type Played = { nested: boolean; files: string[]; cut: Record<string, number>; added: string[]; binary: string[] };
+const played = { nested: false, files: ["a.txt", "b.txt"], cut: {}, added: [], binary: [], version: 1 } as Played & { version: number };
 const revisionOf = (file: string) => played.binary.includes(file) ? `rev-${file}-binary` : played.cut[file] ? `rev-${file}-${played.cut[file]}` : `rev-${file}`;
 const panelText = (text: string, file: string, changed = false) => {
   const named = text.replace("line 1\n", `${file} line 1\n`), cut = played.cut[file];
   return cut ? named.split("\n").slice(0, cut).join("\n").replace("line 3", changed ? "line 3 changed" : "line 3") + "\n" : named;
 };
 const gitApi = {
-  changes: async (request: { comparison?: string }) => ({ status: "ok", projectId: "p", revision: `r${played.version}`, root: "/repo", prefix: "", branch: "main", detached: false,
+  changes: async (request: { comparison?: string; worktree?: string }) => ({ status: "ok", projectId: "p", revision: `r${played.version}`,
+    root: request.worktree ?? (played.nested ? "/repo/api" : "/repo"), prefix: "", branch: "main", detached: false,
+    repositories: played.nested ? ["api", "ui"].map(path => ({ path, root: "/repo/" + path, changedFiles: 2 })) : null,
     comparison: request.comparison ?? "head", baseReference: null, baseAhead: null, insertions: 8, deletions: 16, truncated: false,
     files: played.files.map((name): ChangedFile => ({ path: name, originalPath: null, status: "modified", insertions: 4, deletions: 8, binary: false, revision: revisionOf(name) })) }),
   commits: async () => ({ status: "ok", projectId: "p", revision: "c", commits: [], more: false }),
-  file: async (request: { path: string }) => played.binary.includes(request.path)
-    ? { status: "ok", projectId: "p", path: request.path, revision: revisionOf(request.path), originalState: "text", modifiedState: "binary", original: panelText(original, request.path), modified: null }
-    : played.added.includes(request.path) ? { status: "ok", projectId: "p", path: request.path, revision: revisionOf(request.path), originalState: "absent", modifiedState: "text", original: null, modified: panelText(modified, request.path, true) }
-    : { status: "ok", projectId: "p", path: request.path, revision: revisionOf(request.path), originalState: "text", modifiedState: "text",
-      original: panelText(original, request.path), modified: panelText(modified, request.path, true) },
+  file: async (request: { path: string; worktree?: string }) => {
+    state.calls.push(`file:${request.worktree}:${request.path}`);
+    return played.binary.includes(request.path)
+      ? { status: "ok", projectId: "p", path: request.path, revision: revisionOf(request.path), originalState: "text", modifiedState: "binary", original: panelText(original, request.path), modified: null }
+      : played.added.includes(request.path) ? { status: "ok", projectId: "p", path: request.path, revision: revisionOf(request.path), originalState: "absent", modifiedState: "text", original: null, modified: panelText(modified, request.path, true) }
+      : { status: "ok", projectId: "p", path: request.path, revision: revisionOf(request.path), originalState: "text", modifiedState: "text",
+        original: panelText(original, request.path), modified: panelText(modified, request.path, true) };
+  },
 };
 const checkout: Worktree = { path: "/repo", name: "repo", branch: "main", head: "1234567", main: true, project: true, locked: false, missing: false, folder: "/repo", busy: false };
 const trees = {
-  list: async () => ({ status: "ok", projectId: "p", worktrees: [checkout], newFolder: null }),
+  list: async () => played.nested ? { status: "not_repository" } : ({ status: "ok", projectId: "p", worktrees: [checkout], newFolder: null }),
   remove: async () => ({ status: "failed" }), branches: async () => ({ status: "failed", branches: [], busy: false }), switch: async () => ({ status: "failed" }),
 };
 const tab: FileTab = { projectId: "p", projectPath: "/repo", view: "changes" };
 function PanelFixture() {
   // What an agent or a session asks of the tab: the review of the uncommitted changes, or of the branch.
   const [request, setRequest] = useState<ChangesFocus | null>(null);
-  state.review = kind => setRequest({ path: null, review: kind });
+  state.review = (kind, worktree) => setRequest({ path: null, review: kind, worktree });
   return <ReviewsHubContext.Provider value={hub}>
     <div style={{ width: 1180, height: 1000 }}>
-      <ProjectChangesPanel tab={tab} projectName="App" epoch="epoch" visible active onActivate={nothing} onOpenFile={nothing} sessions={[]} request={request}
+      <ProjectChangesPanel tab={tab} projectName="App" epoch="epoch" visible active onActivate={nothing} onOpenFile={(path, tree) => state.calls.push(`open:${tree}:${path}`)} sessions={[]} request={request}
         api={gitApi as never} trees={trees as never} />
     </div>
   </ReviewsHubContext.Provider>;
@@ -201,7 +207,7 @@ Object.assign(window, { diffReviewFixture: {
     state.mode = null; state.editors = null; state.calls.splice(0); state.inline.splice(0); state.threads = [];
     server.threads.splice(0); server.asked.splice(0); viewed.splice(0); viewedAsked.splice(0);
     reads.open = false; reads.waiting.splice(0); reads.count = 0;
-    Object.assign(played, { files: ["a.txt", "b.txt"], cut: {}, added: [], binary: [], version: 1 }, play);
+    Object.assign(played, { nested: false, files: ["a.txt", "b.txt"], cut: {}, added: [], binary: [], version: 1 }, play);
     adds.held = false; adds.waiting.splice(0);
     localStorage.clear();
     await hub.refresh();
@@ -221,7 +227,7 @@ Object.assign(window, { diffReviewFixture: {
   /** What the played git host says the next time it is asked: the changed files, and a file cut to its first lines. */
   play(change: Partial<Played>) { Object.assign(played, change, { version: played.version + 1 }); },
   /** Asks the Changes tab for the review of the uncommitted changes or of the branch, as an agent does. */
-  review(kind: "changes" | "branch") { state.review(kind); },
+  review(kind: "changes" | "branch", worktree?: string) { state.review(kind, worktree); },
   /** Makes the host wait before it writes the comments it is asked from now on, or lets it write them. */
   holdAdds(held: boolean) { adds.held = held; if (!held) for (const go of adds.waiting.splice(0)) go(); },
   /** The first line of the text a side shows and how many lines it has, or null while no editor shows one. */

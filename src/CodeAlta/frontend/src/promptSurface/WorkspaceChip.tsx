@@ -81,16 +81,16 @@ export function WorkspaceChip({ epoch, project, sessionId = null, read, refreshK
   const counts = changes && <span className="workspace-chip-counts"><span data-change="added">+{changes.insertions.toLocaleString(formatLocale(locale))}</span>
     <span data-change="removed">−{changes.deletions.toLocaleString(formatLocale(locale))}</span></span>;
   const path = folder ?? project.path;
-  const branchTitle = view ? t(view.detached ? "Detached at {branch}" : "Branch {branch}", { branch: view.branch }) : null;
+  const branchTitle = view?.branch ? t(view.detached ? "Detached at {branch}" : "Branch {branch}", { branch: view.branch }) : null;
   // A session in a worktree says so in words: the worktree, the project it belongs to, and its branch.
   const about = worktree && (worktree.missing ? t("The folder of this worktree is gone: the session continues in the folder of the project.")
     : t("Works in the worktree {name} of {project}", { name: worktree.name, project: project.name }));
   const place2 = worktree
     ? { icon: "worktree" as const, name: worktree.name, label: about!, title: [about, branchTitle].filter(Boolean).join("\n") }
-    : view ? { icon: "branch" as const, name: view.branch, label: view.branch, title: branchTitle! }
+    : view?.branch ? { icon: "branch" as const, name: view.branch, label: view.branch, title: branchTitle! }
     : null;
   // Before a session exists, where it will work is a part of its own: a worktree needs a repository, and one that was chosen stays shown.
-  const workPlace = place && epoch && (view || place.value.worktree || place.value.cloud) && <WorkPlaceChoice chip epoch={epoch} projectId={project.id} branch={view?.branch ?? null}
+  const workPlace = place && epoch && (view?.branch || place.value.worktree || place.value.cloud) && <WorkPlaceChoice chip epoch={epoch} projectId={project.id} branch={view?.branch ?? null}
     place={place.value} onPlace={place.onChange} onOpenSettings={place.onOpenSettings} api={place.api} cloud={place.cloud} openRequest={place.openRequest} madeAhead={place.madeAhead} sessionOf={place.sessionOf} onOpenSession={place.onOpenSession} />;
   const branchLabel = view && <><AppIcon name="branch" size={14} /><span>{view.branch}</span><AppIcon name="chevronDown" size={13} /></>;
   const popover = <div className="workspace-popover" role="group" aria-label={t("Workspace")}>
@@ -100,7 +100,7 @@ export function WorkspaceChip({ epoch, project, sessionId = null, read, refreshK
       <dt>{t("Project")}</dt><dd><strong>{project.name}</strong></dd>
       {worktree && <><dt>{t("Worktree")}</dt><dd data-missing={worktree.missing || undefined}><AppIcon name="worktree" size={14} /><span>{worktree.name}</span>
         {worktree.missing && <small>{t("removed")}</small>}</dd></>}
-      {view && <><dt>{t("Branch")}</dt><dd>{branches && epoch
+      {view?.branch && <><dt>{t("Branch")}</dt><dd>{branches && epoch
         ? <BranchSwitcher epoch={epoch} projectId={project.id} worktree={folder} className="workspace-branch" placement="bottom-start"
           title={t("Switch branch")} api={branches === true ? undefined : branches} onSwitched={switched}>{branchLabel}</BranchSwitcher>
         : <span className="workspace-branch"><AppIcon name="branch" size={14} /><span>{view.branch}</span></span>}</dd></>}
@@ -118,13 +118,13 @@ export function WorkspaceChip({ epoch, project, sessionId = null, read, refreshK
       // Once the session works elsewhere the popover closes: what is typed next goes to the prompt.
       onSwitched={() => { setChanging(false); setOpen(null); }} />}
     {/* The ways out of the popover, the work first (changes, pull request), then the folder (code editor, terminal). */}
-    {!changing && (onShowChanges || onOpenEditor || onOpenTerminal || onNewSession || (view && pullRequest) || (view && folderSwitch && epoch)) && <footer>
+    {!changing && (onShowChanges || onOpenEditor || onOpenTerminal || onNewSession || (view?.branch && pullRequest) || (view?.branch && folderSwitch && epoch)) && <footer>
       {onShowChanges && <Button size="small" icon={<AppIcon name="changes" size={14} />} onClick={() => { setOpen(null); onShowChanges(); }}>{t("View changes")}</Button>}
-      {view && pullRequest}
+      {view?.branch && pullRequest}
       {onOpenEditor && <Button size="small" icon={<AppIcon name="code" size={14} />} onClick={() => { setOpen(null); onOpenEditor(); }}>{t("Open editor")}</Button>}
       {onOpenTerminal && <Button size="small" icon={<AppIcon name="terminal" size={14} />} onClick={() => { setOpen(null); onOpenTerminal(); }}>{t("Open terminal")}</Button>}
       {/* Elsewhere in the repository: a session sent to another worktree, a new one, or the folder of the project. */}
-      {view && folderSwitch && epoch && <Button size="small" icon={<AppIcon name="worktree" size={14} />} onClick={() => setChanging(true)}>{t("Change worktree…")}</Button>}
+      {view?.branch && folderSwitch && epoch && <Button size="small" icon={<AppIcon name="worktree" size={14} />} onClick={() => setChanging(true)}>{t("Change worktree…")}</Button>}
       {onNewSession && <Button size="small" icon={<AppIcon name="newSession" size={14} />} onClick={() => { setOpen(null); onNewSession(); }}>{t("New session in this worktree")}</Button>}
     </footer>}
   </div>;

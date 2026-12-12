@@ -5,6 +5,7 @@ using System.Security;
 using System.Text;
 using System.Threading.Channels;
 using CodeAlta.Catalog;
+using CodeAlta.Catalog.Worktrees;
 using CodeAlta.Core.Processes;
 using NeoAstra.Rpc;
 
@@ -79,6 +80,8 @@ internal sealed class ProjectGitService
     /// <summary>How long git may run for one list or one file before it is stopped.</summary>
     internal static readonly TimeSpan GitTimeout = TimeSpan.FromSeconds(10);
 
+    // The composer asks every two seconds. Refreshing all sibling repositories at that rate would keep git busy.
+    private static readonly TimeSpan RepositoryCountsLifetime = TimeSpan.FromSeconds(5);
     private const int MaximumCachedRoots = 64;
     private const int MaximumCountedCache = 4096;
     private const int AbbreviatedCommitLength = 7;
@@ -148,6 +151,13 @@ internal sealed class ProjectGitService
         ArgumentNullException.ThrowIfNull(request);
         var (repository, refusal) = await OpenAsync(request.ExpectedEpoch, request.ProjectId, request.Worktree, cancellationToken).ConfigureAwait(false);
         if (repository is null) return new(refusal, null, null, false, null, null, null);
+        if (repository.Repositories is { } repositories)
+        {
+            // The folder has totals, but no branch of its own.
+            return new("ok", repository.ProjectId, null, false, repositories.Sum(static repo => repo.Insertions),
+                repositories.Sum(static repo => repo.Deletions), repositories.Sum(static repo => repo.ChangedFiles), repositories);
+        }
+
         var changes = await ChangesAsync(repository, null, cancellationToken).ConfigureAwait(false);
         return new("ok", repository.ProjectId, repository.Branch, repository.Detached, changes?.Insertions, changes?.Deletions, changes?.Files.Length);
     }
@@ -160,7 +170,7 @@ internal sealed class ProjectGitService
     public async Task<ProjectGitChangesResponse> ChangesAsync(ProjectGitChangesRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        var (repository, refusal) = await OpenAsync(request.ExpectedEpoch, request.ProjectId, request.Worktree, cancellationToken).ConfigureAwait(false);
+        var (repository, refusal) = await OpenAsync(request.ExpectedEpoch, request.ProjectId, request.Worktree, cancellationToken, includeSiblings: true).ConfigureAwait(false);
         if (repository is null) return ProjectGitChangesResponse.Refused(refusal);
         if (!ValidComparison(request.Comparison, request.Commit)) return ProjectGitChangesResponse.Refused("invalid");
         var branchBase = await BranchBaseAsync(repository, cancellationToken).ConfigureAwait(false);
@@ -170,15 +180,15 @@ internal sealed class ProjectGitService
         var changes = comparison == CommitComparison
             ? await CommitChangesAsync(repository, request.Commit!, cancellationToken).ConfigureAwait(false)
             : await ChangesAsync(repository, comparison == BranchComparison ? branchBase : null, cancellationToken).ConfigureAwait(false);
-        if (changes is null) return ProjectGitChangesResponse.Refused("git_failed") with { ProjectId = repository.ProjectId, Branch = repository.Branch, Detached = repository.Detached };
+        if (changes is null) return ProjectGitChangesResponse.Refused("git_failed") with { ProjectId = repository.ProjectId, Branch = repository.Branch, Detached = repository.Detached, Repositories = repository.Repositories };
         var revision = ProjectGitChanges.Hash(string.Join('\n', changes.Revision, repository.WorkTree, repository.Prefix, repository.Branch, repository.Detached,
             comparison, request.Comparison == CommitComparison ? request.Commit : null, branchBase?.Reference, branchBase?.Ahead));
         if (string.Equals(request.KnownRevision, revision, StringComparison.Ordinal))
-            return ProjectGitChangesResponse.Refused("unchanged") with { ProjectId = repository.ProjectId, Revision = revision };
+            return ProjectGitChangesResponse.Refused("unchanged") with { ProjectId = repository.ProjectId, Revision = revision, Repositories = repository.Repositories };
         return new("ok", repository.ProjectId, revision, repository.WorkTree, repository.Prefix, repository.Branch, repository.Detached, comparison,
             branchBase?.Reference, branchBase?.Ahead,
             [.. changes.Files.Select(static file => new ProjectGitChange(file.Path, file.OriginalPath, file.Status, file.Insertions, file.Deletions, file.Binary, file.Revision))],
-            changes.Insertions, changes.Deletions, changes.Truncated);
+            changes.Insertions, changes.Deletions, changes.Truncated, repository.Repositories);
     }
 
     /// <summary>
@@ -270,8 +280,9 @@ internal sealed class ProjectGitService
     }
 
     // The repository of a project a request names, or why there is none to answer for. A request that names a
-    // worktree is answered for that checkout: the folder of the project in another checkout of its repository.
-    private async Task<(Repository? Repository, string Refusal)> OpenAsync(string? expectedEpoch, string? requestedProject, string? worktree, CancellationToken cancellationToken)
+    // worktree is answered for that checkout: a worktree of the project or a repository under a non-git folder.
+    private async Task<(Repository? Repository, string Refusal)> OpenAsync(string? expectedEpoch, string? requestedProject, string? worktree,
+        CancellationToken cancellationToken, bool includeSiblings = false)
     {
         if (_projects is null || _run is null || _now is null) return (null, "unavailable");
         if (!string.Equals(expectedEpoch, _epoch, StringComparison.Ordinal)) return (null, "stale_epoch");
@@ -281,22 +292,37 @@ internal sealed class ProjectGitService
         if (project.Root is not { } root) return (null, project.Status);
         try
         {
+            ProjectGitRepository[]? repositories = null;
             if (worktree is not null)
             {
-                // Only a folder of the project's own repository is read, whatever the page names.
                 if (worktree.Length is 0 or > MaximumWorktreeLength || worktree.AsSpan().ContainsAnyInRange('\0', '\u001f') || !Path.IsPathFullyQualified(worktree))
                     return (null, "invalid");
-                if (!Directory.Exists(worktree) || !CodeAlta.Catalog.Worktrees.GitWorktreeService.SameRepository(root, worktree)) return (null, "worktree_missing");
+                if (!Directory.Exists(worktree)) return (null, "worktree_missing");
+                if (!GitWorktreeService.SameRepository(root, worktree))
+                {
+                    if (!NestedGitRepositories.IsRoot(root, worktree)) return (null, "worktree_missing");
+                    if (includeSiblings) repositories = await RepositoriesAsync(root, cancellationToken).ConfigureAwait(false);
+                }
                 root = Path.GetFullPath(worktree);
             }
 
-            if (FindRepository(root) is not var (workTree, gitDirectory) || ReadBounded(Path.Combine(gitDirectory, "HEAD")) is not { } head)
+            var found = FindRepository(root);
+            if (found is null && worktree is null)
+            {
+                repositories = await RepositoriesAsync(root, cancellationToken).ConfigureAwait(false);
+                if (repositories.Length == 0) return (null, "not_repository");
+                root = (Array.Find(repositories, static repo => repo.ChangedFiles > 0)
+                    ?? Array.Find(repositories, static repo => repo.ChangedFiles == 0) ?? repositories[0]).Root;
+                found = FindRepository(root);
+            }
+
+            if (found is not var (workTree, gitDirectory) || ReadBounded(Path.Combine(gitDirectory, "HEAD")) is not { } head)
                 return (null, "not_repository");
             if (!TryParseHead(head, out var branch, out var detached)) return (null, "read_failed");
             // The project folder inside the work tree: empty for the work tree itself, otherwise ending with a slash.
             var relative = Path.GetRelativePath(workTree, Path.TrimEndingDirectorySeparator(Path.GetFullPath(root))).Replace('\\', '/');
             var prefix = relative is "." || relative.StartsWith("..", StringComparison.Ordinal) || Path.IsPathRooted(relative) ? "" : relative + "/";
-            return (new(projectId, workTree, prefix, branch!, detached), "ok");
+            return (new(projectId, workTree, prefix, branch!, detached, repositories), "ok");
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or SecurityException)
         {
@@ -304,13 +330,29 @@ internal sealed class ProjectGitService
         }
     }
 
+    // Reuse the same bounded lists, one checkout at a time, for the picker and the folder totals.
+    private async Task<ProjectGitRepository[]> RepositoriesAsync(string project, CancellationToken cancellationToken)
+    {
+        var repositories = new List<ProjectGitRepository>();
+        foreach (var root in NestedGitRepositories.Discover(project, cancellationToken))
+        {
+            var changes = await ChangesAsync(root, null, cancellationToken, RepositoryCountsLifetime).ConfigureAwait(false);
+            repositories.Add(new(root, NestedGitRepositories.RelativePath(project, root), changes?.Files.Length, changes?.Insertions, changes?.Deletions));
+        }
+
+        return [.. repositories];
+    }
+
     // The changes of a work tree against the last commit or the base of its branch: the kept list while it is
     // young enough, otherwise a new one. Null when git could not answer.
     private Task<GitChangeSet?> ChangesAsync(Repository repository, BranchBase? branchBase, CancellationToken cancellationToken)
-        => CachedAsync(repository.WorkTree + "\n" + branchBase?.Commit, null, token => ReadChangesAsync(repository.WorkTree, branchBase?.Commit, token), cancellationToken);
+        => ChangesAsync(repository.WorkTree, branchBase?.Commit, cancellationToken);
 
-    // One list at a time; a list is kept for `lifetime`, or by default for longer the slower git was.
-    private async Task<GitChangeSet?> CachedAsync(string key, TimeSpan? lifetime, Func<CancellationToken, Task<GitChangeSet?>> read, CancellationToken cancellationToken)
+    private Task<GitChangeSet?> ChangesAsync(string root, string? commit, CancellationToken cancellationToken, TimeSpan? minimumLifetime = null)
+        => CachedAsync(root + "\n" + commit, minimumLifetime, token => ReadChangesAsync(root, commit, token), cancellationToken);
+
+    // One list at a time; a list is kept at least for the requested lifetime, and longer the slower git was.
+    private async Task<GitChangeSet?> CachedAsync(string key, TimeSpan? minimumLifetime, Func<CancellationToken, Task<GitChangeSet?>> read, CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -340,7 +382,7 @@ internal sealed class ProjectGitService
             var now = _now();
             var took = now - started;
             var kept = changes is null ? FailureCacheLifetime
-                : lifetime ?? TimeSpan.FromTicks(Math.Clamp(took.Ticks * 4, MinimumCacheLifetime.Ticks, MaximumCacheLifetime.Ticks));
+                : TimeSpan.FromTicks(Math.Max(minimumLifetime?.Ticks ?? 0, Math.Clamp(took.Ticks * 4, MinimumCacheLifetime.Ticks, MaximumCacheLifetime.Ticks)));
             foreach (var stale in _cache.Where(entry => !Fresh(entry.Value.At, now, entry.Value.Lifetime)).Select(static entry => entry.Key).ToArray()) _cache.Remove(stale);
             if (_cache.Count >= MaximumCachedRoots) _cache.Clear();
             _cache[key] = (now, kept, changes);
@@ -646,7 +688,7 @@ internal sealed class ProjectGitService
     private static bool Fresh(DateTimeOffset at, DateTimeOffset now, TimeSpan lifetime) => now - at is var age && age >= TimeSpan.Zero && age < lifetime;
 
     // The repository a request is answered for.
-    private sealed record Repository(string ProjectId, string WorkTree, string Prefix, string Branch, bool Detached);
+    private sealed record Repository(string ProjectId, string WorkTree, string Prefix, string Branch, bool Detached, ProjectGitRepository[]? Repositories);
 
     // The reference a branch is compared with, the commit it left it at, and the commits it made since.
     private sealed record BranchBase(string Reference, string Commit, int Ahead);
@@ -655,11 +697,11 @@ internal sealed class ProjectGitService
 /// <summary>Asks for the git branch and change counts of a project.</summary>
 /// <param name="ExpectedEpoch">The host epoch the page believes it is talking to.</param>
 /// <param name="ProjectId">The project; required. An archived project is answered too.</param>
-/// <param name="Worktree">The folder of the project in a worktree of its repository, to be answered for that checkout; the folder of the project when null.</param>
+/// <param name="Worktree">A worktree or nested repository; null for the project folder.</param>
 internal sealed record ProjectGitStatusRequest(string? ExpectedEpoch, string? ProjectId, string? Worktree = null);
 
 /// <summary>
-/// <c>ok</c> with the branch, or one of <c>unavailable</c>, <c>stale_epoch</c>, <c>invalid</c>,
+/// <c>ok</c> with the branch or the totals of a folder of repositories, or one of <c>unavailable</c>, <c>stale_epoch</c>, <c>invalid</c>,
 /// <c>unknown_project</c>, <c>project_unavailable</c>, <c>not_repository</c> and <c>read_failed</c> with
 /// every other value unset.
 /// </summary>
@@ -670,7 +712,12 @@ internal sealed record ProjectGitStatusRequest(string? ExpectedEpoch, string? Pr
 /// <param name="Insertions">Lines added since <c>HEAD</c>, staged or not, untracked files included; null when git could not answer.</param>
 /// <param name="Deletions">Lines removed since <c>HEAD</c>, staged or not; null when git could not answer.</param>
 /// <param name="ChangedFiles">Files that differ from <c>HEAD</c>, untracked files included; null when git could not answer.</param>
-internal sealed record ProjectGitStatusResponse(string Status, string? ProjectId, string? Branch, bool Detached, int? Insertions, int? Deletions, int? ChangedFiles);
+/// <param name="Repositories">The checkouts contributing to a non-git folder's totals; null for an individual checkout.</param>
+internal sealed record ProjectGitStatusResponse(string Status, string? ProjectId, string? Branch, bool Detached, int? Insertions, int? Deletions, int? ChangedFiles,
+    ProjectGitRepository[]? Repositories = null);
+
+/// <summary>One checkout under a non-git project, named relative to the project, with its uncommitted changes.</summary>
+internal sealed record ProjectGitRepository(string Root, string Path, int? ChangedFiles, int? Insertions, int? Deletions);
 
 /// <summary>Asks for the changed files of a project's work tree.</summary>
 /// <param name="ExpectedEpoch">The host epoch the page believes it is talking to.</param>
@@ -688,8 +735,8 @@ internal sealed record ProjectGitChangesRequest(string? ExpectedEpoch, string? P
     string? Worktree = null);
 
 /// <summary>
-/// <c>ok</c> with the list, <c>unchanged</c> with the project and the revision only, <c>git_failed</c> with the
-/// branch only (git is not installed, failed or timed out), or one of the refusals of
+/// <c>ok</c> with the list, <c>unchanged</c> with the project and revision, <c>git_failed</c> with the
+/// branch (git is not installed, failed or timed out), or one of the refusals of
 /// <see cref="ProjectGitStatusResponse"/> with every other value unset.
 /// </summary>
 /// <param name="Status">The outcome code.</param>
@@ -706,8 +753,9 @@ internal sealed record ProjectGitChangesRequest(string? ExpectedEpoch, string? P
 /// <param name="Insertions">The sum of the lines added.</param>
 /// <param name="Deletions">The sum of the lines removed.</param>
 /// <param name="Truncated">There are more changed files than the list holds.</param>
+/// <param name="Repositories">The repository choices of a non-git folder, also refreshed on an unchanged list.</param>
 internal sealed record ProjectGitChangesResponse(string Status, string? ProjectId, string? Revision, string? Root, string? Prefix, string? Branch, bool Detached,
-    string? Comparison, string? BaseReference, int? BaseAhead, ProjectGitChange[]? Files, int Insertions, int Deletions, bool Truncated)
+    string? Comparison, string? BaseReference, int? BaseAhead, ProjectGitChange[]? Files, int Insertions, int Deletions, bool Truncated, ProjectGitRepository[]? Repositories = null)
 {
     internal static ProjectGitChangesResponse Refused(string status) => new(status, null, null, null, null, null, false, null, null, null, null, 0, 0, false);
 }

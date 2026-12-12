@@ -6,6 +6,8 @@ using CodeAlta.Agent.Runtime;
 using CodeAlta.Agent.Runtime.Tools;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Skills;
+using CodeAlta.Catalog.Storage;
+using CodeAlta.Catalog.Worktrees;
 using CodeAlta.Orchestration.Jobs;
 using CodeAlta.Orchestration.Runtime.Actors;
 using CodeAlta.Orchestration.Runtime.Memory;
@@ -4468,7 +4470,20 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 try
                 {
                     // The reviews of the checkout the session works in, as the agent's `alta review` and the window name it.
-                    var scope = CodeAlta.Catalog.Reviews.ReviewService.ScopeOf(project, entry.WorktreeDirectory);
+                    var checkout = entry.WorktreeDirectory;
+                    if (GitWorktreeService.FindCheckoutRoot(project.ProjectPath) is null)
+                    {
+                        // A folder of independent repositories has no approval of its own. Never borrow a sibling's
+                        // approval, even when both snapshots happen to be identical.
+                        var folder = AgentGitCommands.CommitDirectory(command, workingDirectory);
+                        if (folder is null || !Directory.Exists(folder) || GitWorktreeService.FindCheckoutRoot(folder) is not { } root
+                            || !NestedGitRepositories.IsRoot(project.ProjectPath, root)
+                            || folder != root && !GitWorktreeService.IsWithin(CheckoutPaths.Physical(folder), CheckoutPaths.Physical(root)))
+                            return CommitRefusal + " For a folder of repositories, commit one at a time with `git -C <repository> commit`.";
+                        checkout = root;
+                    }
+
+                    var scope = CodeAlta.Catalog.Reviews.ReviewService.ScopeOf(project, checkout);
                     if (await reviews.GetApprovalAsync(scope, cancellationToken).ConfigureAwait(false) is { } approval)
                     {
                         if (approval.Current) return null;

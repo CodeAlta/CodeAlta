@@ -41,6 +41,8 @@ In CodeAlta Desktop you can review the changes of a project or a worktree withou
 
 The Changes tab stays in review mode while comments are not resolved or an agent waits for your review; once you answer the agent, here or in its session, it stays only while comments are not resolved. Click **Review** again to leave it.
 
+If the project contains several repositories, choose one under **Repository**. Comments, viewed files and approval belong to that repository alone. **Open review** takes you straight to the one the agent asked about.
+
 In review mode:
 
 - Comment on the lines of each side of a diff. Inline, only new lines take comments; comments on old lines are listed above the diff, with **Show side by side**. The comments on the lines of a file that has no text to compare any more (binary, or too large) are listed above it too.
@@ -134,5 +136,7 @@ alta review status
 alta review list
 alta review reply --stdin
 ```
+
+In a folder of repositories, `alta review request changes` asks about the first repository with unapproved changes. Review one at a time. Use `--repo services/api` to choose a repository for a request, list, reply or status. Without it, `alta review status` reports each repository.
 
 A review request can carry questions too; `alta ask` only asks questions. CodeAlta TUI reviews a file with line comments and a verdict question; reviews of changes need CodeAlta Desktop.

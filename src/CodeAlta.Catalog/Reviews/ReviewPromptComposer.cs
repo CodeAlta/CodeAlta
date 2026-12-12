@@ -20,19 +20,19 @@ internal static class ReviewPromptComposer
     internal sealed record Item(ReviewThread Thread, IReadOnlyList<string> Snippet, IReadOnlyList<bool>? Added, bool Earlier);
 
     /// <summary>Writes the prompt of a round.</summary>
-    internal static string Compose(ReviewRound round, int number, IReadOnlyList<Item> items)
+    internal static string Compose(ReviewRound round, int number, IReadOnlyList<Item> items, string? repository)
     {
-        var text = Write(round, number, items, snippetLines: int.MaxValue, budget: int.MaxValue);
+        var text = Write(round, number, items, repository, snippetLines: int.MaxValue, budget: int.MaxValue);
         if (text.Length <= MaximumLength)
         {
             return text;
         }
 
-        text = Write(round, number, items, ShortSnippetLines, int.MaxValue);
-        return text.Length <= MaximumLength ? text : Write(round, number, items, ShortSnippetLines, MaximumLength - 2048);
+        text = Write(round, number, items, repository, ShortSnippetLines, int.MaxValue);
+        return text.Length <= MaximumLength ? text : Write(round, number, items, repository, ShortSnippetLines, MaximumLength - 2048);
     }
 
-    private static string Write(ReviewRound round, int number, IReadOnlyList<Item> items, int snippetLines, int budget)
+    private static string Write(ReviewRound round, int number, IReadOnlyList<Item> items, string? repository, int snippetLines, int budget)
     {
         var diff = ReviewTargets.IsDiff(round.Target);
         var builder = new StringBuilder();
@@ -63,6 +63,10 @@ internal static class ReviewPromptComposer
         }
 
         builder.Line().Line();
+        var option = repository is null ? "" : " --repo \"" + Code(repository).Replace("\"", "\\\"", StringComparison.Ordinal) + "\"";
+        if (repository is not null)
+            builder.Append("Repository: `").Append(Code(repository)).Line("`. All paths below are relative to it.").Line();
+
         if (!string.IsNullOrWhiteSpace(round.Overall))
         {
             builder.Line(round.Overall.Trim()).Line();
@@ -80,11 +84,13 @@ internal static class ReviewPromptComposer
         if (skipped.Count > 0)
         {
             builder.Append("Also open, too long to list here: ").Append(string.Join(", ", skipped))
-                .Line(". Read them with `alta review list`.").Line();
+                .Append(". Read them with `alta review list").Append(option).Line("`.").Line();
         }
 
         builder.Line("---");
-        builder.Line(Footer(round, diff, items.Count > 0));
+        builder.Line(Footer(round, diff, items.Count > 0, option));
+        if (repository is not null && round.Verdict == ReviewVerdicts.Approved)
+            builder.Line("This approval covers only that repository. Use `git -C <repository> commit` there and request a separate review for each other repository you changed.");
         return builder.ToString();
     }
 
@@ -226,22 +232,22 @@ internal static class ReviewPromptComposer
         builder.Line();
     }
 
-    private static string Footer(ReviewRound round, bool diff, bool comments)
+    private static string Footer(ReviewRound round, bool diff, bool comments, string option)
     {
-        const string Reply = "answer them all in one call: `alta review reply --stdin` with `[{\"id\":\"c1\",\"reply\":\"…\"}]`";
+        var reply = "answer them all in one call: `alta review reply" + option + " --stdin` with `[{\"id\":\"c1\",\"reply\":\"…\"}]`";
         return round.Verdict switch
         {
-            ReviewVerdicts.Approved when diff => (comments ? "The comments above are notes, not blockers: " + Reply + ". " : string.Empty)
+            ReviewVerdicts.Approved when diff => (comments ? "The comments above are notes, not blockers: " + reply + ". " : string.Empty)
                 + "Commit the approved changes now, and only them: a change made after this approval needs a new review (`alta review request "
-                + round.Target + "`) before it is committed.",
-            ReviewVerdicts.Approved => (comments ? "Fold what the comments ask into the file, then " + Reply + ". " : string.Empty)
+                + round.Target + option + "`) before it is committed.",
+            ReviewVerdicts.Approved => (comments ? "Fold what the comments ask into the file, then " + reply + ". " : string.Empty)
                 + "The user approved `" + Code(round.Path ?? "") + "`: go on with it.",
-            ReviewVerdicts.ChangesRequested when diff => "Address each comment, then " + Reply
-                + ". When you are done and the changes are verified, request the next review with `alta review request " + round.Target
+            ReviewVerdicts.ChangesRequested when diff => "Address each comment, then " + reply
+                + ". When you are done and the changes are verified, request the next review with `alta review request " + round.Target + option
                 + "` and end your turn. Do not commit before a review approves the changes.",
-            ReviewVerdicts.ChangesRequested => "Revise the file for each comment, then " + Reply
+            ReviewVerdicts.ChangesRequested => "Revise the file for each comment, then " + reply
                 + ". When you are done, request the next review with `alta review request file " + Code(round.Path ?? "") + "` and end your turn.",
-            _ => comments ? "Answer each comment, then " + Reply + ". There is no verdict yet." : "There is no verdict yet.",
+            _ => comments ? "Answer each comment, then " + reply + ". There is no verdict yet." : "There is no verdict yet.",
         };
     }
 

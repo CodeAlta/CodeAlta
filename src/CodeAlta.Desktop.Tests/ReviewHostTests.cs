@@ -2,9 +2,11 @@ using System.Text.Json;
 using CodeAlta.Agent;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Reviews;
+using CodeAlta.Desktop;
 using CodeAlta.Desktop.Rpc;
 using CodeAlta.Desktop.WorkItems;
 using CodeAlta.LiveTool;
+using CodeAlta.Orchestration.Hosting;
 using CodeAlta.Orchestration.Runtime;
 
 namespace CodeAlta.Desktop.Tests;
@@ -195,6 +197,123 @@ public sealed class ReviewHostTests
         var changed = await fixture.Rpc.ApprovalAsync(new(Epoch, fixture.Project.Id, null), default);
         Assert.AreEqual(("ok", submitted.RoundId, false), (changed.Status, changed.Round?.Id, changed.Current));
         Assert.AreEqual("stale_epoch", (await fixture.Rpc.ApprovalAsync(new("6f1c8f0e-2a4b-4c55-9d1e-000000000000", fixture.Project.Id, null), default)).Status);
+    }
+
+    [TestMethod]
+    public async Task ARequest_SkipsAnApprovedDirtyRepository_UnlessExplicitlyNamed()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var project = fixture.Project;
+        var app = Directory.CreateDirectory(Path.Combine(project.ProjectPath, "app")).FullName;
+        var web = Directory.CreateDirectory(Path.Combine(project.ProjectPath, "web")).FullName;
+        foreach (var repo in new[] { app, web })
+        {
+            if (!Git(repo, "init", "-q", "-b", "main")) Assert.Inconclusive("git is not installed.");
+            File.WriteAllText(Path.Combine(repo, "same.txt"), "one\n");
+        }
+
+        var submitted = await fixture.Rpc.SubmitAsync(new(Epoch, project.Id, app, "changes", null, "approved", null, "session-1", false), default);
+        Assert.AreEqual("ok", submitted.Status, submitted.Message);
+        var registry = new AltaCommandRegistry();
+        var asks = new AltaAskService();
+        var alta = new AltaCommandDispatcher(registry, new AltaServiceCollection().Add(registry).Add(fixture.Projects).Add(fixture.Reviews)
+            .Add<IAltaChangesView>(new DesktopChangesView()).Add<IAltaAskService>(asks));
+        var caller = new AltaCallerIdentity { Kind = "agent", SourceSessionId = "session-1", SourceProjectId = project.Id };
+        var branch = await alta.InvokeAsync(["review", "request", "branch"], caller: caller);
+        StringAssert.Contains(branch.Stdout + branch.Stderr, "review.chooseRepository");
+        var next = await alta.InvokeAsync(["review", "request", "changes"], caller: caller);
+        Assert.AreEqual(AltaExitCodes.Success, next.ExitCode, next.Stderr);
+        Assert.AreEqual(web, asks.Peek("session-1")!.Request.Review!.Checkout);
+        var named = await alta.InvokeAsync(["review", "request", "changes", "--repo", "app"], caller: caller with { SourceSessionId = "session-2" });
+        Assert.AreEqual(AltaExitCodes.Success, named.ExitCode, named.Stderr);
+        Assert.AreEqual(app, asks.Peek("session-2")!.Request.Review!.Checkout);
+    }
+
+    [TestMethod]
+    public async Task ASessionInAFolderOfRepositories_RequestsAndCommitsOnlyWhatTheWindowApproved()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var project = fixture.Project;
+        var root = project.ProjectPath;
+        var api = Directory.CreateDirectory(Path.Combine(root, "services", "api")).FullName;
+        var web = Directory.CreateDirectory(Path.Combine(root, "web")).FullName;
+        if (!Git(api, "init", "-q", "-b", "main")) Assert.Inconclusive("git is not installed.");
+        Assert.IsTrue(Git(web, "init", "-q", "-b", "main"));
+
+        var provider = new DesktopUiToolsTests.ScriptedProvider();
+        await using var host = await CodeAltaHost.CreateAsync(new CodeAltaHostOptions
+        {
+            GlobalRoot = Path.Combine(root, "..", "global"), CurrentProjectPath = root, IsHeadless = true,
+            AutoApproveOwnedPermissions = true, OwnedCommandReceiptCapacity = 32,
+            ConfigureModelProviders = registry => registry.RegisterOrReplace(provider.Descriptor, () => provider),
+        }, default);
+        host.RuntimeService.Reviews = fixture.Reviews;
+        var session = await host.Commands.CreateDraftSessionAsync(host.CurrentProject, provider.Descriptor, "Review changes");
+        await host.Commands.SetReviewBeforeCommitAsync(session.SessionId, true);
+        CodeAlta.Agent.Runtime.Tools.AgentCommandGuard? guard = null;
+        provider.Script(request => { guard = request.CommandGuard; return DesktopUiToolsTests.Say("Done")(request); });
+        await DesktopUiToolsTests.SendAsync(host, session, "Work.");
+        Assert.IsNotNull(guard);
+
+        var receipt = new OwnedSessionCommandReceipt("answer", OwnedSessionCommandKind.Send, session.SessionId);
+        OwnedTextSendRequest? answered = null;
+        fixture.Owner = new OwnedSessionAskService(true, (request, context) =>
+        {
+            answered = request;
+            context.RecordRunReturned(new("run-answer"));
+            return new(OwnedSessionCommandAdmissionKind.Accepted, receipt);
+        });
+        var registry = new AltaCommandRegistry();
+        var alta = new AltaCommandDispatcher(registry, new AltaServiceCollection().Add(registry).Add(fixture.Projects).Add(fixture.Reviews)
+            .Add<IAltaChangesView>(new DesktopChangesView()).Add<IAltaAskService>(new OwnedSessionAltaAskService(fixture.Owner))
+            .Add<IAltaReviewPolicy>(new RuntimeAltaReviewPolicy(host.RuntimeService)));
+        var caller = new AltaCallerIdentity { Kind = "agent", SourceSessionId = session.SessionId, SourceProjectId = project.Id };
+        var send = fixture.Owner.CreateExecution(Guid.NewGuid(), session.SessionId, default);
+        send.Bind(Guid.NewGuid(), 1, new("fixture"));
+        await send.StartedAsync(new("run"), default);
+        try
+        {
+            var empty = await alta.InvokeAsync(["review", "request", "changes"], caller: caller);
+            StringAssert.Contains(empty.Stdout + empty.Stderr, "review.nothingToReview");
+            foreach (var repo in new[] { api, web }) File.WriteAllText(Path.Combine(repo, "same.txt"), "one\n");
+            const string Commit = "git -C services/api commit -m approved";
+            Assert.IsNotNull(await guard(Commit, root, default));
+            var asked = await alta.InvokeAsync(["review", "request", "changes"], caller: caller);
+            Assert.AreEqual(AltaExitCodes.Success, asked.ExitCode, asked.Stdout + asked.Stderr);
+            Assert.AreEqual(api, fixture.Owner.List(session.SessionId).Head!.Request.Review!.Checkout);
+            var pending = await alta.InvokeAsync(["review", "status"], caller: caller);
+            StringAssert.Contains(pending.Stdout, fixture.Owner.List(session.SessionId).Head!.Handle.AskId);
+            Assert.IsNotNull(await guard(Commit, root, default));
+            var comment = await fixture.Rpc.AddAsync(new(Epoch, project.Id, api, "changes", "same.txt", "new", 1, 1, "Looks right.", null), default);
+            Assert.AreEqual("one", comment.Thread?.Anchor, comment.Message);
+            var submitted = await fixture.Rpc.SubmitAsync(new(Epoch, project.Id, api, "changes", null, "approved", null, session.SessionId, false), default);
+            Assert.AreEqual("ok", submitted.Status, submitted.Message);
+            StringAssert.Contains(answered!.Text, "alta review reply --repo \"services/api\" --stdin");
+            var status = await alta.InvokeAsync(["review", "status", "--repo", "services/api"], caller: caller);
+            StringAssert.Contains(status.Stdout, "\"approvedSnapshotMatches\":true");
+            var listed = await alta.InvokeAsync(["review", "list", "--repo", "services/api"], caller: caller);
+            StringAssert.Contains(listed.Stdout, "Looks right.");
+            var reply = await alta.InvokeAsync(["review", "reply", "--repo", "services/api", "--stdin"], """[{"id":"c1","reply":"Thanks"}]""", caller);
+            Assert.AreEqual(AltaExitCodes.Success, reply.ExitCode, reply.Stderr);
+            Assert.IsEmpty((await fixture.Rpc.ListAsync(new(Epoch, project.Id, web, "changes", null, false), default)).Threads);
+            Assert.IsNotNull(await guard("git -C web commit", root, default));
+            Assert.IsTrue(Git(api, "add", "same.txt"));
+            Assert.IsNull(await guard(Commit, root, default));
+            Assert.IsTrue(Git(api, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--no-gpg-sign", "-qm", "approved"));
+            File.AppendAllText(Path.Combine(api, "same.txt"), "edited\n");
+            StringAssert.Contains(await guard(Commit, root, default), "same.txt");
+            var changed = await alta.InvokeAsync(["review", "status", "--repo", "services/api"], caller: caller);
+            StringAssert.Contains(changed.Stdout, "\"changedSinceApproval\":[\"same.txt\"]");
+            var outside = await alta.InvokeAsync(["review", "request", "changes", "--repo", "../other"], caller: caller);
+            StringAssert.Contains(outside.Stdout + outside.Stderr, "review.invalidRepository");
+        }
+        finally
+        {
+            receipt.Complete(new(OwnedSessionCommandOutcome.Completed, new AgentRunId("run-answer")));
+            send.Close();
+            fixture.Owner.CloseAdmission();
+            await fixture.Owner.DrainAsync().WithinAsync(Patience);
+        }
     }
 
     [TestMethod]

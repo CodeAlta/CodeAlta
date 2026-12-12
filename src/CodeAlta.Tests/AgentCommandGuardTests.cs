@@ -16,7 +16,8 @@ public sealed class AgentCommandGuardTests
             "git commit -m \"Fix it\"", "git commit", "  git   commit -am x", "git -C ../other commit -m x", "git -c user.name=x commit",
             "git --no-pager commit --amend", "/usr/bin/git commit", "C:\\Program Files\\Git\\bin\\git.exe commit", "dotnet test && git commit -m done",
             "git add -A; git commit -m x", "npm test || git commit -m x", "cd src\ngit commit -m x", "(git commit -m x)", "sudo git commit -m x",
-            "GIT_AUTHOR_NAME=x git commit -m y",
+            "git status&&git -C 'my repo (copy)' commit; git status", "git -C \"\" commit",
+            "GIT_AUTHOR_NAME=x git commit -m y", "git -C \"my repo (copy)\" commit", "echo \"$(git commit -m x)\"",
         })
         {
             Assert.IsTrue(AgentGitCommands.IsCommit(command), command);
@@ -29,6 +30,19 @@ public sealed class AgentCommandGuardTests
 
         // A guardrail errs on the side of asking for a review: the words "git commit" anywhere in a command count.
         Assert.IsTrue(AgentGitCommands.IsCommit("echo git commit"));
+    }
+
+    [TestMethod]
+    public void CommitDirectory_ResolvesOnlyOneLiteralCheckout()
+    {
+        var folder = Path.GetTempPath();
+        var expected = Path.Combine(folder, "src", "app");
+        foreach (var command in new[] { "git -C src -C app commit", "git --git-dir=src/app/.git commit",
+            "cd src && git --git-dir app/.git --work-tree app commit", "git -C src/app commit -m 'Docs & tests; fixes (#618)'" })
+            Assert.AreEqual(expected, AgentGitCommands.CommitDirectory(command, folder), command);
+        foreach (var command in new[] { "git -C $dir commit", "git -C %repo% commit", "cd app || git commit", "(cd app); git commit",
+            "git --git-dir=src/app/.git --work-tree=src/other commit", "GIT_DIR=other/.git git commit", "git -C app -c core.worktree=../other commit", "git commit && git -C other commit" })
+            Assert.IsNull(AgentGitCommands.CommitDirectory(command, folder), command);
     }
 
     [TestMethod]
