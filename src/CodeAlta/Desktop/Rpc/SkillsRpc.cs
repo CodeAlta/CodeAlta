@@ -68,7 +68,7 @@ internal sealed partial class SkillsService
         _projects = projects;
         // A platform without a profile folder reports it as empty: that omits the common root, it is not an error.
         _home = string.IsNullOrWhiteSpace(userProfileRoot) ? null : userProfileRoot;
-        _management = new SkillManagementService(catalog, projects.Options.GlobalRoot, _home);
+        _management = new SkillManagementService(catalog, projects.Options, _home);
         _folders = new SkillFolders(projects, _management) { Contexts = AllFolderContextsAsync };
         _epoch = epoch;
     }

@@ -1,4 +1,6 @@
 using CodeAlta.Catalog;
+using CodeAlta.Catalog.Skills;
+using CodeAlta.Orchestration.Runtime;
 using CodeAlta.Orchestration.Runtime.SystemPrompts;
 
 namespace CodeAlta.Orchestration.Tests;
@@ -6,6 +8,69 @@ namespace CodeAlta.Orchestration.Tests;
 [TestClass]
 public sealed class SystemPromptInfrastructureTests
 {
+    [TestMethod]
+    public void OtherTools_PromptLabelsFollowTheSelectedSkillFolder()
+    {
+        using var temp = TempDirectory.Create();
+        var home = temp.Path;
+        var app = Path.Combine(home, "app");
+        WriteSystem(app, "default", "Built-in default system.");
+        WritePrompt(app, "default", "Default", "default", "Built-in default prompt.");
+        var global = Directory.CreateDirectory(Path.Combine(home, ".alta")).FullName;
+        var options = new CatalogOptions { GlobalRoot = global };
+        var template = new AgentInstructionTemplateProvider(new SkillCatalog([new UserClaudeSkillRootProvider()]),
+            options, new FileSystemPromptContentLocator(app), null, new(home, home));
+        var session = new SessionViewDescriptor
+        {
+            SessionId = "session-1", ProviderId = "codex", ProviderKey = "codex", Kind = SessionViewKind.GlobalSession, WorkingDirectory = global,
+        };
+        foreach (var folder in new[] { ".claude", "custom" })
+        {
+            var skill = Directory.CreateDirectory(Path.Combine(home, folder, "skills", "fixture")).FullName;
+            File.WriteAllText(Path.Combine(skill, "SKILL.md"), "---\nname: fixture\ndescription: A test skill.\n---\nTest.");
+        }
+
+        string Prompt() => template.BuildGeneralInstructions(session, null, "model").DeveloperInstructions!;
+        StringAssert.Contains(Prompt(), "location=\"user ~/.claude/skills\"");
+        File.WriteAllText(options.ConfigPath, "[other_tools.claude]\nfolder = '~/custom'\n");
+        StringAssert.Contains(Prompt(), $"location=\"user {Path.Combine(home, "custom", "skills")}\"");
+    }
+
+    [TestMethod]
+    public void OtherTools_MovedInstructionsAndAgentsUseNewRootsButTildeStillMeansHome()
+    {
+        using var temp = TempDirectory.Create();
+        var home = temp.Path;
+        var app = Path.Combine(home, "app");
+        WriteSystem(app, "default", "Built-in default system.");
+        WritePrompt(app, "default", "Default", "default", "Built-in default prompt.");
+        var global = Directory.CreateDirectory(Path.Combine(home, ".alta")).FullName;
+        var moved = Directory.CreateDirectory(Path.Combine(home, "custom")).FullName;
+        var rules = Directory.CreateDirectory(Path.Combine(moved, "rules")).FullName;
+        foreach (var old in new[] { ".claude", ".copilot" })
+            File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(home, old)).FullName, "old.md"), "No longer allowed.");
+        File.WriteAllText(Path.Combine(moved, "CLAUDE.md"), "Moved instructions.\n@~/custom/import.md\n@~/.claude/old.md\n@~/.copilot/old.md");
+        File.WriteAllText(Path.Combine(moved, "import.md"), "Imported from home.");
+        File.WriteAllText(Path.Combine(rules, "one.md"), "Moved rule.");
+        var tools = CodeAlta.Agent.OtherToolFolders.Resolve(home, claudeFolder: "~/custom", copilotFolder: "invalid");
+        var locator = new FileSystemPromptContentLocator(app);
+        var roots = locator.GetRoots(new SystemPromptDiscoveryContext { UserProfileRoot = home, OtherTools = tools });
+        Assert.AreEqual(Path.Combine(moved, "agents"), roots.ClaudeUserAgentsRoot);
+        Assert.IsNull(roots.CopilotUserAgentsRoot);
+        var bundle = new SystemPromptBuilder(locator).Build(new SystemPromptBuildRequest
+        {
+            ProviderKey = "codex", ProviderType = "codex", ProtocolFamily = "codex", UserProfileRoot = home, UserCodeAltaRoot = global, OtherTools = tools,
+            Session = new SessionViewDescriptor { SessionId = "session-1", ProviderId = "codex", ProviderKey = "codex", Kind = SessionViewKind.ProjectSession },
+            PartOptionsOverride = new PartialSystemPromptPartOptions(Skills: false, ProjectContext: true, RuntimeContext: false, ToolGuidance: false),
+        });
+        StringAssert.Contains(bundle.DeveloperInstructions!, "Moved instructions.");
+        StringAssert.Contains(bundle.DeveloperInstructions!, "Moved rule.");
+        StringAssert.Contains(bundle.DeveloperInstructions!, "Imported from home.");
+        Assert.IsFalse(bundle.DeveloperInstructions!.Contains("No longer allowed.", StringComparison.Ordinal));
+        Assert.AreEqual(2, bundle.Diagnostics.Count(item => item.Code == "external_instruction_import_blocked"));
+        Assert.AreEqual(1, bundle.Diagnostics.Count(item => item.Code == "invalid_other_tool_folder"));
+    }
+
     [TestMethod]
     public void OtherTools_DisabledUserSourcesAreNotAgentOrInstructionRoots()
     {

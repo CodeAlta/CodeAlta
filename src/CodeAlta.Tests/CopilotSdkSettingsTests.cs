@@ -10,6 +10,16 @@ namespace CodeAlta.Tests;
 public sealed class CopilotSdkSettingsTests
 {
     [TestMethod]
+    public void OtherTools_OnlyLocalAuthenticationCanShareTheResolvedUserFolder()
+    {
+        using var temp = TestTempDirectory.Create();
+        var moved = Path.Combine(temp.Path, "moved");
+        Assert.IsNotEmpty(CopilotSdkSettings.Validate(Provider(("copilot_home", moved)), () => moved));
+        Assert.IsEmpty(CopilotSdkSettings.Validate(Provider(("copilot_home", "~/.copilot")), () => moved));
+        Assert.IsEmpty(CopilotSdkSettings.Validate(Provider(("copilot_home", moved), ("auth_source", "copilot-cli")), () => moved));
+    }
+
+    [TestMethod]
     public void Plugin_ContributesAnInstallableProviderWithIsolatedDefaults()
     {
         var contribution = new CopilotSdkPlugin().GetModelProviders().Single();

@@ -148,13 +148,16 @@ internal static class DesktopPlugins
     /// <param name="profileRoot">The CodeAlta folder of a separate profile (<see cref="BuiltInsFor"/>); null for <c>~/.alta</c>.</param>
     internal static IReadOnlyList<BuiltInPluginDefinition> ForWindow(Ui.IDesktopUi ui, Ui.DesktopUiSessions sessions, bool reviewsCommands,
         ISessionJournalCatalog? journals = null, CodeAlta.Catalog.StatisticsArchiveStore? archives = null, Search.DesktopSearchRelay? search = null,
-        BrowserPluginHost? browser = null, string? profileRoot = null, PseudonymizerModelStore? pseudonymizerModels = null, McpHome? mcpHome = null)
+        BrowserPluginHost? browser = null, string? profileRoot = null, PseudonymizerModelStore? pseudonymizerModels = null, DesktopLaunchOptions? launch = null)
     {
         ArgumentNullException.ThrowIfNull(ui);
         ArgumentNullException.ThrowIfNull(sessions);
-        var shared = mcpHome is { } home
-            ? BuiltIns.Select(definition => definition.Id == Rpc.ComposerStatusService.McpPluginId ? McpDefinition(profileRoot, home) : definition).ToArray()
-            : BuiltInsFor(profileRoot);
+        var shared = launch is null ? BuiltInsFor(profileRoot) : BuiltIns.Select(definition => definition.Id switch
+        {
+            Rpc.ComposerStatusService.McpPluginId => McpDefinition(launch.Profile, launch.McpHome),
+            CopilotSdkPlugin.PluginId => definition with { Factory = () => new CopilotSdkPlugin { ResolveCopilotFolder = launch.CopilotUserFolder } },
+            _ => definition,
+        }).ToArray();
         var builtIns = journals is null ? shared : [.. shared.Select(definition => definition.Id == "statistics" ? StatisticsDefinition(journals, archives) : definition)];
         if (browser is not null) builtIns = [.. builtIns, BrowserDefinition(browser, PluginFrontends.Desktop)];
         // The landing page is the window's: the terminal application has no such plugin.

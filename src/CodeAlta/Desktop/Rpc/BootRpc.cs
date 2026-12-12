@@ -932,6 +932,7 @@ internal sealed record BootClosing(string? Step, int Seconds, bool CanForceExit)
 [JsonSerializable(typeof(DocumentationShowEvent))]
 [JsonSerializable(typeof(SettingsRequest))]
 [JsonSerializable(typeof(SettingsCatalogResponse))]
+[JsonSerializable(typeof(SettingsOtherToolsResponse))]
 [JsonSerializable(typeof(SettingsGetRequest))]
 [JsonSerializable(typeof(SettingsValueResponse))]
 [JsonSerializable(typeof(SettingsSetRequest))]

@@ -2319,7 +2319,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         var composedAgentPromptId = session.AgentPromptId;
         foreach (var diagnostic in instructions.PromptBundle?.Diagnostics ?? [])
         {
-            if (diagnostic.Code == "unreadable_project_context_file")
+            if (diagnostic.Code == "unreadable_project_context_file" || (previousEntry is null && diagnostic.Code == "invalid_other_tool_folder"))
             {
                 _events.TryPublish(new SessionHostEvent(session.SessionId, DateTimeOffset.UtcNow, AgentSessionUpdateKind.Warning, diagnostic.Message));
             }

@@ -41,7 +41,7 @@ internal static class CodeAltaBuiltInPlugins
             Factory = static () =>
             {
                 var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-                var config = new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = Path.Combine(home, ".alta") });
+                var config = new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = Path.Combine(home, ".alta"), OtherToolEnvironment = Agent.OtherToolEnvironment.Process });
                 return new McpPlugin(McpTerminalContributions.CreatePresentation, null,
                     new McpPluginOptions { ResolveCopilotFolder = () => config.CopilotMcpFolder(home) });
             },
@@ -133,7 +133,12 @@ internal static class CodeAltaBuiltInPlugins
             Description = SR.T("Runs the GitHub Copilot coding agent through its native SDK."),
             EnabledByDefault = true,
             PluginType = typeof(CopilotSdkPlugin),
-            Factory = static () => new CopilotSdkPlugin(),
+            Factory = static () =>
+            {
+                var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                var config = new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = Path.Combine(home, ".alta"), OtherToolEnvironment = Agent.OtherToolEnvironment.Process });
+                return new CopilotSdkPlugin { ResolveCopilotFolder = () => config.CopilotUserFolder(home) };
+            },
             Frontends = PluginFrontends.All | PluginFrontends.Cli,
         });
         return registry;

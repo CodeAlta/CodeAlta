@@ -48,12 +48,14 @@ internal static class SkillSources
     public static string? OfKind(string? kind) => kind switch
     {
         "ProjectAlta" or "ProjectCommon" or "ProjectClaude" or "ProjectCopilot" or "ProjectFolder" => Project,
-        "UserAlta" or "UserCommon" or "UserClaude" or "UserCopilot" or "UserFolder" or "SpaceFolder" => User,
+        "UserClaude" => ClaudeCode,
+        "UserAlta" or "UserCommon" or "UserCopilot" or "UserFolder" or "SpaceFolder" => User,
         "Builtin" => Builtin,
         "Plugin" => Plugin,
         _ => null,
     };
 
+    // A plain file read or a legacy prompt attachment has no activation payload or source kind.
     /// <summary>The source a path of a <c>SKILL.md</c> tells, by the folders the catalog of skills reads.</summary>
     /// <param name="path">The path.</param>
     /// <param name="home">The folder of the user.</param>

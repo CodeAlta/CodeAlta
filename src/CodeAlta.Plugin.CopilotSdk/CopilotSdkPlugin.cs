@@ -9,6 +9,9 @@ public sealed class CopilotSdkPlugin : PluginBase
 {
     /// <summary>The plugin id and model provider type.</summary>
     public const string PluginId = "copilot-sdk";
+    /// <summary>Gets the user's discovery folder, independently of this provider's account and MCP switch.</summary>
+    public Func<string?>? ResolveCopilotFolder { get; init; }
+
     private CopilotRuntimeInstaller? _installer;
     private CopilotRuntimeInstaller Installer => _installer ??= new(Path.Combine(Context.Host.UserDataDirectory, "cache", "copilot-runtime"));
 
@@ -26,9 +29,9 @@ public sealed class CopilotSdkPlugin : PluginBase
                 new("copilot_home", "Copilot home", PluginProviderSettingKind.Path) { Advanced = true, Placeholder = "~/.alta/plugin-data/copilot-sdk/<provider key>", OmitOnDuplicate = true },
                 new("env", "Environment", PluginProviderSettingKind.Map) { Advanced = true, OmitOnDuplicate = true },
             ],
-            Validate = CopilotSdkSettings.Validate,
-            Account = new CopilotSdkAccount(() => Context.Host.UserDataDirectory), Catalog = new CopilotSdkCatalog(() => Installer),
-            CreateRuntime = context => new CopilotSdkModelProviderRuntime(context.Descriptor, new(context.Settings, Context.Host.UserDataDirectory, Installer, new CopilotSdkClientFactory(), context.ModelCatalog)),
+            Validate = settings => CopilotSdkSettings.Validate(settings, ResolveCopilotFolder),
+            Account = new CopilotSdkAccount(() => Context.Host.UserDataDirectory, ResolveCopilotFolder), Catalog = new CopilotSdkCatalog(() => Installer),
+            CreateRuntime = context => new CopilotSdkModelProviderRuntime(context.Descriptor, new(context.Settings, Context.Host.UserDataDirectory, Installer, new CopilotSdkClientFactory(), context.ModelCatalog, ResolveCopilotFolder)),
         };
     }
 

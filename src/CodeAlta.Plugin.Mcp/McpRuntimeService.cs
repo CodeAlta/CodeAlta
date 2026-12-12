@@ -755,7 +755,7 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
 
     private RuntimeContext LoadContext(McpRuntimeRequest request)
     {
-        if (request.Home.IsDefault && !_home.IsDefault)
+        if (request.Home.IsUnspecified && !_home.IsUnspecified)
         {
             request = request with { Home = _home };
         }

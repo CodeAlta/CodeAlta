@@ -353,7 +353,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         {
             Application = application;
             Roots = options.Owned;
-            Catalog = new CatalogOptions { GlobalRoot = options.CatalogRoot, StateRoot = options.StateRoot ?? options.CatalogRoot };
+            Catalog = new CatalogOptions { GlobalRoot = options.CatalogRoot, OtherToolEnvironment = options.ToolEnvironment, StateRoot = options.StateRoot ?? options.CatalogRoot };
             PluginProviderTypes = new PluginModelProviderTypes(ToolEndpoints);
             // The views of artifacts, on a scheme of their own too (DesktopArtifactViews.Scheme). The secret their origins
             // are made from is read, or made, when the first one opens.
@@ -925,7 +925,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                 PluginStartupFeedback = new DesktopPluginStartupFeedback(state.StartupStatus),
                 PluginBuiltIns = DesktopPlugins.ForWindow(state.Ui, state.UiSessions, options.ReviewOwnedCommandPermissions,
                     DesktopPlugins.CreateJournalCatalog(catalog), new StatisticsArchiveStore(catalog.StateRoot), state.SearchRelay, state.BrowserHost, options.Profile,
-                    _pseudonymizerModels ??= new CodeAlta.Plugin.Pseudonymizer.PseudonymizerModelStore(new DesktopPseudonymizerModels(catalog, state.SherpaRuntime)), options.McpHome), PluginSafeMode = DesktopPlugins.SafeMode,
+                    _pseudonymizerModels ??= new CodeAlta.Plugin.Pseudonymizer.PseudonymizerModelStore(new DesktopPseudonymizerModels(catalog, state.SherpaRuntime)), options), PluginSafeMode = DesktopPlugins.SafeMode,
                 PluginServices = state.PluginAlta is null ? null : new DesktopPluginServices(state.PluginAlta, state.PluginUi, state.Canvases, state.PluginIdentities, new DesktopPluginAppFiles(state.Assets, state.Manifest), state.PluginAsks, state.PluginPermissions, state.PluginSettingsStore,
                     state.PrivateNetworks, state.PluginMachines),
                 // With the provider types of the plugins, which start later: their providers wait for them, as the log says.
@@ -1350,7 +1350,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         // Its indexer waits a little before its first pass, so it does not slow the start.
         var search = state.Search = Search.DesktopSearch.Start(host, state.SearchRelay, DesktopPlugins.CreateJournalCatalog(host.CatalogOptions), documentation,
             options.OtherToolsHome,
-            DesktopPlugins.ForWindow(ui, uiSessions, options.ReviewOwnedCommandPermissions, search: state.SearchRelay, browser: browserHost, profileRoot: options.Profile, mcpHome: options.McpHome),
+            DesktopPlugins.ForWindow(ui, uiSessions, options.ReviewOwnedCommandPermissions, search: state.SearchRelay, browser: browserHost, launch: options),
             options.ReviewOwnedCommandPermissions ? null : () => [.. ui.Tools.Select(static tool => (tool.Name, tool.Description))],
             static line => LogManager.GetLogger("CodeAlta.Search").Info(line), skillUsage: _skillUsage, mcpHome: options.McpHome);
         // When the global or a project's plans folder changes, refresh only the affected plan search source(s).
@@ -1609,7 +1609,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         });
         var applicationLogs = new ApplicationLogsService(logCapture, configStore, epoch);
         state.LoggingSaved = applicationLogs.Reload;
-        builder.AddSettingsService(new SettingsService(state.DesktopSettings, epoch));
+        builder.AddSettingsService(new SettingsService(state.DesktopSettings, epoch) { ResolveOtherTools = () => configStore.LoadOtherTools(options.OtherToolsHome) });
         builder.AddReleaseNotesService(new ReleaseNotesService(state.ReleaseNotes));
         var globalConfig = new GlobalConfigService(configStore, host.ModelProviderRegistry, options.CatalogRoot, epoch)
         {
@@ -1727,7 +1727,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             Unread = () => state.UnreadSessions.Sessions,
             RemoteSessions = () => fleet is { } machines ? [.. machines.Hosts.SelectMany(static machine => machine.Listing.Sessions.Select(session => (machine.MachineId!, session)))] : [],
             ConfigStore = new CodeAltaConfigStore(host.CatalogOptions),
-            SessionResources = new DesktopSessionResources(host, options.McpHome, DesktopPlugins.ForWindow(state.Ui, state.UiSessions, options.ReviewOwnedCommandPermissions, search: state.SearchRelay, browser: state.BrowserHost, profileRoot: options.Profile, mcpHome: options.McpHome)).ReadAsync,
+            SessionResources = new DesktopSessionResources(host, options.McpHome, DesktopPlugins.ForWindow(state.Ui, state.UiSessions, options.ReviewOwnedCommandPermissions, search: state.SearchRelay, browser: state.BrowserHost, launch: options)).ReadAsync,
         });
         builder.AddLabelsService(new LabelsService(host.SpaceCatalog.Labels, spaceView, epoch)
         {

@@ -500,7 +500,7 @@ internal sealed class DesktopSearchSources
             {
                 UserCodeAltaRoot = _host.CatalogOptions.GlobalRoot,
                 UserProfileRoot = _profile,
-                OtherTools = new CodeAltaConfigStore(_host.CatalogOptions).LoadOtherTools(_profile),
+                OtherTools = _config.LoadOtherTools(_profile),
             }))
             {
                 documents.Add(new SearchDocument("prompt:" + prompt.PromptName, SearchKind.Tool, prompt.DisplayName + " (agent prompt)",

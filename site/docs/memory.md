@@ -61,11 +61,11 @@ CodeAlta loads project and user instructions through one deterministic pipeline 
 | `AGENTS.md`, `CLAUDE.md`, `.claude/CLAUDE.md`, `.github/copilot-instructions.md` | Shared per directory | Discovered worktree-first from the ancestor root to the working directory; largest file per directory wins. |
 | `AGENTS.local.md`, `CLAUDE.local.md` | Local personal override | Appended after that directory's shared file. |
 | `.alta/rules/**/*.md`, `.claude/rules/**/*.md`, `.github/instructions/**/*.instructions.md` | Rules | Files with `paths:` or `applyTo:` globs appear in a path-scoped manifest; files without globs load eagerly. |
-| `~/.alta/AGENTS.local.md`, `~/.copilot/copilot-instructions.md`, `~/.claude/CLAUDE.md` | User global | Loaded when the session reads the user home (`include_claude_user_file` controls `~/.claude/CLAUDE.md`; `~/.alta/AGENTS.md` stays scoped to Global Coordinator sessions). |
+| `~/.alta/AGENTS.local.md`, `~/.copilot/copilot-instructions.md`, `~/.claude/CLAUDE.md` | User global | Loaded when the session reads the user home and the source is enabled. `~/.alta/AGENTS.md` stays scoped to Global Coordinator sessions. |
 
 - **HTML comments and `@import`**: block-level `<!-- ... -->` comments outside code fences are stripped (`strip_html_comments = true`), and `@path/to/file` imports inside the repository expand automatically (bounded to depth 4, max 32 files, secret-path denied). Imports outside the project root are blocked by default unless explicitly approved in your user `~/.alta/config.toml` under `[instructions.approved_external_imports]`.
 - **Instruction receipts**: open **System Prompt** in a session to inspect exactly which instruction files were loaded, imported, delegated natively, truncated, or blocked.
-- **User instructions**: [Other tools](workspace/settings.md#other-tools) controls the instructions and imports CodeAlta reads from Claude Code and GitHub Copilot. It does not change a provider’s own loader.
+- **User instructions**: [Other tools](workspace/settings.md#other-tools) controls the instructions and imports CodeAlta reads from Claude Code and GitHub Copilot. It does not change a provider's own loader.
 - **Claude Code interoperability**: by default CodeAlta delegates repo `CLAUDE.md` and `.claude/rules/` to the Claude Code CLI so they are never injected twice, and sets `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` when CodeAlta Memory is active. Set `disable_claude_mds = true` on a Claude Code provider for full host-owned injection, or `use_native_memory = true` to keep Claude Code's native auto-memory (see [Claude Code settings](model-providers/setup.md#claude-code-settings)).
 
 ## Scopes, privacy and safety
@@ -116,7 +116,6 @@ Settings are stored in `~/.alta/config.toml` (a repository's `.alta/config.toml`
 max_bytes = 0                        # 0 = warn at 128 KiB; > 0 enforces UTF-8 line-boundary ceiling
 strip_html_comments = true
 enable_imports = true
-include_claude_user_file = true
 
 [instructions.approved_external_imports]
 # "github.com/org/repo" = ["~/.alta/shared-rules.md"]

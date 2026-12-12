@@ -75,7 +75,7 @@ test("Settings search shows editable results, opens a setting with a glow, and C
       await evaluate(`[...document.querySelectorAll('.settings-dialog-navigation button[data-settings-section]')].find(button=>button.textContent===${JSON.stringify(pageName)}).click()`);
       await until(`document.querySelector('.settings-dialog-content h1')?.textContent===${JSON.stringify(pageName)}`);
       if (pageName === "Other tools") {
-        assert.equal(await evaluate("document.querySelectorAll('.settings-dialog-content [data-setting^=\"other_tools.\"]').length"), 8);
+        assert.equal(await evaluate("document.querySelectorAll('.settings-dialog-content [data-setting^=\"other_tools.\"]').length"), 10);
       }
       const untagged = await evaluate(`(()=>{const known=new Set(${known});return [...document.querySelectorAll('.settings-dialog-content .settings-field')]
         .filter(field=>field.querySelector('input,select,button'))
@@ -130,6 +130,26 @@ test("Settings search shows editable results, opens a setting with a glow, and C
     await evaluate("document.querySelector('.global-search-row[data-kind=\"setting\"]').click()");
     await until("document.querySelector('.settings-dialog-content h1')?.textContent==='Appearance'");
     await until("document.querySelector('.settings-dialog-content [data-glow]')?.getAttribute('data-setting')==='appearance.darker'");
+
+    // With a host, the panel reads origins and validation from the bridge and refreshes after edits.
+    await evaluate("localStorage.setItem('settingsFixtureOwned','true')");
+    await command("Page.reload");
+    await until("!!window.settingsOrganization && !!document.querySelector('button.activity-settings')");
+    await evaluate("document.querySelector('button.activity-settings').click()");
+    await until("!!document.querySelector('[data-settings-section=otherTools]')");
+    await evaluate("document.querySelector('[data-settings-section=otherTools]').click()");
+    const panel = "document.querySelector('.settings-dialog-content').textContent";
+    await until(panel + ".includes('Environment variable: /custom/claude')");
+    assert.match(await evaluate(panel), /Use an absolute path\./);
+    assert.match(await evaluate(panel), /Default: \/home\/user\/\.agents/);
+    const field = "document.querySelector('[data-setting=\"other_tools.claude.folder\"] input')";
+    await until("!!" + field);
+    await evaluate(field + ".focus()");
+    await type("/missing");
+    await key("Enter", "Enter", 13);
+    await until(panel + ".includes('Custom setting: /missing') && " + panel + ".includes('Not found')");
+    await evaluate("document.querySelector('[data-setting=\"other_tools.claude.folder\"] button').click()");
+    await until(panel + ".includes('Environment variable: /custom/claude')");
   } finally {
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ id: 9999, method: "Browser.close" }));
     socket?.close(); browser?.kill(); await rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });

@@ -47,6 +47,9 @@ internal sealed record CliEnvironment
     /// <summary>Gets the folder of the built-in skills, for a test; null for the one shipped with the application.</summary>
     public string? BuiltInSkillRoot { get; init; }
 
+    /// <summary>Gets the startup folders of the host, never the environment of a provider.</summary>
+    public OtherToolEnvironment ToolEnvironment => DiscoveryScope is null ? OtherToolEnvironment.Process : OtherToolEnvironment.Empty;
+
     /// <summary>Gets the environment given to plugins, for a test; null for the one of the process.</summary>
     public IReadOnlyDictionary<string, string?>? PluginEnvironment { get; init; }
 

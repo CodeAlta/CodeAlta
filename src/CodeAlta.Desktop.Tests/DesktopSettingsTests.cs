@@ -14,6 +14,27 @@ public sealed class DesktopSettingsTests
     private static readonly AltaSettingOrigin Agent = new(AltaSettingOrigins.Agent, "session-1", null);
 
     [TestMethod]
+    public void OtherTools_FolderBindingCanOverrideAndClearTheEnvironment()
+    {
+        using var fixture = Fixture.Create();
+        var home = Path.GetDirectoryName(fixture.ConfigPath)!;
+        var config = new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = home, OtherToolEnvironment = new("~/account", null) });
+        var service = new SettingsService(fixture.Settings, "host") { ResolveOtherTools = () => config.LoadOtherTools(home) };
+        SettingsToolFolder Claude() => service.OtherTools(new("host")).Folders.Single(folder => folder.Id == "claude");
+        Assert.AreEqual("Variable", Claude().Origin);
+        var binding = fixture.Bindings["other_tools.claude.folder"];
+        binding.Write!(SettingValues.Of("~/custom"));
+        Assert.AreEqual("Setting", Claude().Origin);
+        Assert.AreEqual(Path.Combine(home, "custom"), Claude().Folder);
+        Assert.IsFalse(Claude().Exists);
+        binding.Write!(SettingValues.Of("relative"));
+        Assert.IsNotNull(Claude().Error);
+        binding.Write!(SettingValues.Of(""));
+        Assert.AreEqual("Variable", Claude().Origin);
+        Assert.IsNull(config.LoadGlobal().OtherTools?.Claude?.Folder);
+    }
+
+    [TestMethod]
     public void OtherTools_MigratesTheLegacySwitch_AndKeepsTheExplicitChoice()
     {
         foreach (var explicitChoice in new[] { false, true })

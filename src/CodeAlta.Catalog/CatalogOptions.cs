@@ -10,6 +10,9 @@ public sealed class CatalogOptions
     /// </summary>
     public string GlobalRoot { get; set; } = string.Empty;
 
+    /// <summary>Gets the startup environment for user discovery. Owned hosts and profiles leave it empty.</summary>
+    public Agent.OtherToolEnvironment OtherToolEnvironment { get; init; } = Agent.OtherToolEnvironment.Empty;
+
     private string? _stateRoot;
 
     /// <summary>

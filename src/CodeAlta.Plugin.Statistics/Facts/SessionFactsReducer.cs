@@ -1432,8 +1432,8 @@ internal sealed class SessionFactsReducer : IJournalRecordSink
         if (activated is not null)
         {
             // The payload of the skill in the result says where it comes from; a skill of Claude Code says it by its tool.
-            var source = activated.Contains('/', StringComparison.Ordinal) ? null : SkillSources.OfKind(record.SkillSourceKind);
-            _batch.CountDetail(new DetailKey(quarter, DetailList.Skill, SkillSources.Scoped(source, activated)));
+            var (source, name) = SkillSources.Split(activated);
+            _batch.CountDetail(new DetailKey(quarter, DetailList.Skill, SkillSources.Scoped(SkillSources.OfKind(record.SkillSourceKind) ?? source, name)));
         }
 
         if (record.SkillReads is { Count: > 0 } reads)

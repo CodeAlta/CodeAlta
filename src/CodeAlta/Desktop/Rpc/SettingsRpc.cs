@@ -20,6 +20,21 @@ internal sealed class SettingsService
     private readonly DesktopSettings _settings;
     private readonly string _epoch;
 
+    internal Func<Agent.OtherToolFolders>? ResolveOtherTools { get; init; }
+
+    /// <summary>Describes the effective discovery folders separately from the editable settings.</summary>
+    [NeoRpcMethod("otherTools")]
+    public SettingsOtherToolsResponse OtherTools(SettingsRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (Refuse(request.ExpectedEpoch) is { } refused) return new(refused, []);
+        if (ResolveOtherTools?.Invoke() is not { } tools) return new("unavailable", []);
+        return new("ok", [DescribeFolder("claude", tools.Claude), DescribeFolder("copilot", tools.Copilot), DescribeFolder("shared", tools.Shared)]);
+
+        static SettingsToolFolder DescribeFolder(string id, Agent.OtherToolFolder tool)
+            => new(id, tool.Folder, tool.Origin.ToString(), tool.Exists, tool.Error);
+    }
+
     /// <summary>Creates the service for an owned host.</summary>
     /// <param name="settings">The registry of the settings.</param>
     /// <param name="epoch">The host epoch that requests must name.</param>
@@ -140,6 +155,9 @@ internal sealed class SettingsService
 /// <summary>Asks for what needs no more than the epoch.</summary>
 /// <param name="ExpectedEpoch">The host epoch the page believes it is talking to.</param>
 internal sealed record SettingsRequest(string ExpectedEpoch);
+
+internal sealed record SettingsOtherToolsResponse(string Status, IReadOnlyList<SettingsToolFolder> Folders);
+internal sealed record SettingsToolFolder(string Id, string? Folder, string Origin, bool Exists, string? Error);
 
 /// <summary>One choice of a setting.</summary>
 /// <param name="Value">The value.</param>

@@ -104,6 +104,12 @@ public sealed record SandboxHost
     /// <summary>Gets more folders that hold secrets of CodeAlta (its global and state roots when they are not <c>~/.alta</c>).</summary>
     public IReadOnlyList<string> SecretFolders { get; init; } = [];
 
+    /// <summary>Gets private folders of other tools. Unlike CodeAlta roots these have no worktree exception.</summary>
+    public IReadOnlyList<string> OtherToolFolders { get; init; } = [];
+
+    /// <summary>Gets the folder of Claude Code, whose synced skills remain private.</summary>
+    public string? ClaudeFolder { get; init; }
+
     /// <summary>
     /// Gets the values that never enter a sandbox, whatever the variable of the session that carries them: the secrets kept in
     /// vaults. It is read when a policy is built.

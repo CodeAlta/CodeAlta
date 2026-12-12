@@ -107,12 +107,16 @@ internal static class DesktopSettingBindings
         // The configuration of the user (config.toml).
         Add("sessions.title", () => SettingValues.Of(CodeAlta.Agent.AgentSessionTitles.NameOf(config.LoadGlobalSessionTitleMode())),
             value => CodeAlta.Agent.AgentSessionTitles.ParseMode(value.GetString()) is { } mode ? Do(() => config.SaveGlobalSessionTitleMode(mode)) : "Unknown title mode.");
+        Add("other_tools.claude.folder", () => SettingValues.Of(config.LoadGlobal().OtherTools?.Claude?.Folder ?? ""),
+            value => Do(() => config.UpdateOtherTools(tools => (tools.Claude ??= new()).Folder = string.IsNullOrWhiteSpace(value.GetString()) ? null : value.GetString()!.Trim())));
         Bool("other_tools.claude.skills", () => config.LoadOtherTools(null).Claude.Skills,
             value => config.UpdateOtherTools(tools => (tools.Claude ??= new()).Skills = value));
         Bool("other_tools.claude.agents", () => config.LoadOtherTools(null).Claude.Agents,
             value => config.UpdateOtherTools(tools => (tools.Claude ??= new()).Agents = value));
         Bool("other_tools.claude.instructions", () => config.LoadOtherTools(null).Claude.Instructions,
             value => config.UpdateOtherTools(tools => (tools.Claude ??= new()).Instructions = value));
+        Add("other_tools.copilot.folder", () => SettingValues.Of(config.LoadGlobal().OtherTools?.Copilot?.Folder ?? ""),
+            value => Do(() => config.UpdateOtherTools(tools => (tools.Copilot ??= new()).Folder = string.IsNullOrWhiteSpace(value.GetString()) ? null : value.GetString()!.Trim())));
         Bool("other_tools.copilot.skills", () => config.LoadOtherTools(null).Copilot.Skills,
             value => config.UpdateOtherTools(tools => (tools.Copilot ??= new()).Skills = value));
         Bool("other_tools.copilot.agents", () => config.LoadOtherTools(null).Copilot.Agents,

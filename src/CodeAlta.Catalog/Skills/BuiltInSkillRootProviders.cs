@@ -112,10 +112,10 @@ public sealed class UserCopilotSkillRootProvider : ISkillRootProvider
             {
                 RootPath = skillsRoot,
                 SourceKind = SkillSourceKind.UserCopilot,
+                MovedSkillsFolder = context.Sources.Copilot.IsDefaultFolder ? null : skillsRoot,
                 SourceId = $"user-copilot:{Path.GetFullPath(context.UserProfileRoot!)}",
                 Scope = SkillScopeKind.User,
-                // With the common root of the user, after it by its path.
-                Precedence = SkillRootPrecedence.UserCommon,
+                Precedence = SkillRootPrecedence.UserCopilot,
             },
         ]);
     }
@@ -176,10 +176,10 @@ public sealed class UserClaudeSkillRootProvider : ISkillRootProvider
             {
                 RootPath = skillsRoot,
                 SourceKind = SkillSourceKind.UserClaude,
+                MovedSkillsFolder = context.Sources.Claude.IsDefaultFolder ? null : skillsRoot,
                 SourceId = $"user-claude:{Path.GetFullPath(context.UserProfileRoot!)}",
                 Scope = SkillScopeKind.User,
-                // With the common root of the user, ordered by path (`.agents` < `.claude` < `.copilot`).
-                Precedence = SkillRootPrecedence.UserCommon,
+                Precedence = SkillRootPrecedence.UserClaude,
             },
         ]);
     }

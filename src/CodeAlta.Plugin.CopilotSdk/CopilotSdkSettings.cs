@@ -17,9 +17,9 @@ internal sealed record CopilotSdkSettings(PluginProviderSettings Provider)
     public string ResolveHome(string dataDirectory) => Provider.GetString("copilot_home") is { } path ? Expand(path)
         : Path.Combine(dataDirectory, "plugin-data", CopilotSdkPlugin.PluginId, Path.GetFileName(Provider.ProviderKey));
 
-    internal static string Expand(string path) => Path.GetFullPath(path == "~" ? UserHome : path.StartsWith("~/", StringComparison.Ordinal) ? Path.Combine(UserHome, path[2..]) : path);
+    internal static string Expand(string path) => Agent.ConfigurationFolder.ExpandConfigDirectory(path, UserHome) ?? throw new ArgumentException("Expected a path.", nameof(path));
 
-    public static IReadOnlyList<string> Validate(PluginProviderSettings provider)
+    public static IReadOnlyList<string> Validate(PluginProviderSettings provider, Func<string?>? resolveCopilotFolder = null)
     {
         var settings = new CopilotSdkSettings(provider);
         var errors = new List<string>();
@@ -34,8 +34,12 @@ internal sealed record CopilotSdkSettings(PluginProviderSettings Provider)
         {
             try
             {
-                if (settings.AuthSource != LocalCli && Path.TrimEndingDirectorySeparator(PhysicalPath.Resolve(Expand(home))).Equals(PhysicalPath.Resolve(Path.Combine(UserHome, ".copilot")), OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase))
-                    errors.Add("Only copilot-cli authentication may use ~/.copilot.");
+                var userFolder = resolveCopilotFolder is null
+                    ? Agent.OtherToolFolders.Resolve(UserHome, environment: Agent.OtherToolEnvironment.Process).Copilot.Folder
+                    : resolveCopilotFolder();
+                if (settings.AuthSource != LocalCli && userFolder is not null &&
+                    PhysicalPath.Canonical(Expand(home)).Equals(PhysicalPath.Canonical(userFolder), OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase))
+                    errors.Add("Only copilot-cli authentication may use the user's Copilot folder.");
             }
             catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException or UnauthorizedAccessException) { errors.Add("Invalid copilot_home path."); }
         }

@@ -654,7 +654,7 @@ public sealed class AgentInstructionTemplateProvider
                 AppendSkill(builder, descriptor, IsPreferred(descriptor), PromptDescription(descriptor));
             }
 
-            foreach (var group in descriptors.Where(skill => !InFull(skill)).GroupBy(static skill => ToLocationLabel(skill.SourceKind)).OrderBy(static group => group.Key, StringComparer.Ordinal))
+            foreach (var group in descriptors.Where(skill => !InFull(skill)).GroupBy(static skill => ToLocationLabel(skill)).OrderBy(static group => group.Key, StringComparer.Ordinal))
             {
                 builder.Append("  <scope location=\"").Append(EscapeXml(group.Key)).Append("\" count=\"")
                     .Append(group.Count().ToString(System.Globalization.CultureInfo.InvariantCulture)).AppendLine("\" />");
@@ -791,7 +791,7 @@ public sealed class AgentInstructionTemplateProvider
             .Append("\" preferred=\"")
             .Append(preferred ? "true" : "false")
             .Append("\" location=\"")
-            .Append(EscapeXml(ToLocationLabel(descriptor.SourceKind)))
+            .Append(EscapeXml(ToLocationLabel(descriptor)))
             .Append("\" path=\"")
             .Append(EscapeXml(descriptor.SkillFilePath))
             .Append('"');
@@ -856,9 +856,9 @@ public sealed class AgentInstructionTemplateProvider
         return source is null ? skill.Name : $"{source}/{skill.Name}";
     }
 
-    private static string ToLocationLabel(SkillSourceKind sourceKind)
+    private static string ToLocationLabel(SkillDescriptor skill)
     {
-        return sourceKind switch
+        return skill.MovedSkillsFolder is { } folder ? $"user {folder}" : skill.SourceKind switch
         {
             SkillSourceKind.ProjectAlta => "project .alta/skills",
             SkillSourceKind.ProjectCommon => "project .agents/skills",

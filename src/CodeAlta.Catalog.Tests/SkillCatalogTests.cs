@@ -8,6 +8,62 @@ namespace CodeAlta.Catalog.Tests;
 public sealed class SkillCatalogTests
 {
     [TestMethod]
+    public async Task OtherTools_UserPrecedenceAndLabelsAreIndependentOfFolderNames()
+    {
+        using var temp = TempDirectory.Create();
+        var home = Path.Combine(temp.Path, "home");
+        var global = Directory.CreateDirectory(Path.Combine(home, ".alta")).FullName;
+        var shared = Path.Combine(home, ".agents", "skills");
+        var claude = Path.Combine(temp.Path, "z", "skills");
+        var copilot = Path.Combine(temp.Path, "a", "skills");
+        foreach (var root in new[] { shared, claude, copilot })
+            await WriteSkillAsync(Path.Combine(root, "repeat"), "repeat", "Repeated skill.");
+
+        var config = new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = global, OtherToolEnvironment = new("~/ignored", "~/../a") });
+        File.WriteAllText(config.ConfigPath, "[other_tools.claude]\nfolder = '~/../z'\n");
+        var tools = config.LoadOtherTools(home);
+        Assert.AreEqual(Agent.OtherToolFolderOrigin.Setting, tools.Claude.Origin);
+        Assert.AreEqual(Agent.OtherToolFolderOrigin.Variable, tools.Copilot.Origin);
+        Assert.AreEqual(Agent.OtherToolFolderOrigin.Default, tools.Shared.Origin);
+        var skills = await new SkillCatalog().ListAsync(SkillCatalogQuery.ForProject(config, global, home, null, null, null));
+        var copies = skills.Where(skill => skill.Name == "repeat").ToArray();
+        CollectionAssert.AreEqual(new[] { SkillSourceKind.UserCommon, SkillSourceKind.UserClaude, SkillSourceKind.UserCopilot }, copies.Select(skill => skill.SourceKind).ToArray());
+        Assert.IsFalse(copies[0].IsShadowed);
+        Assert.IsTrue(copies[1].IsShadowed && copies[2].IsShadowed);
+        Assert.IsNull(copies[0].MovedSkillsFolder);
+        Assert.AreEqual(claude, copies[1].MovedSkillsFolder);
+        Assert.AreEqual(copilot, copies[2].MovedSkillsFolder);
+    }
+
+    [TestMethod]
+    public void OtherTools_InvalidOrMissingSourcesNeverFallBack()
+    {
+        using var temp = TempDirectory.Create();
+        var home = temp.Path;
+        Directory.CreateDirectory(Path.Combine(home, ".claude"));
+        var file = Path.Combine(home, "file");
+        File.WriteAllText(file, "not a directory");
+        foreach (var path in new[] { "relative", file, Path.GetPathRoot(home)!, home, "~", "~/.alta" })
+        {
+            var tool = Agent.OtherToolFolders.Resolve(home, claudeFolder: path).Claude;
+            Assert.IsNotNull(tool.Error, path);
+            Assert.IsFalse(tool.Exists);
+            Assert.IsNull(tool.AgentsRoot);
+            Assert.IsNull(tool.SkillsRoot);
+            Assert.IsNull(tool.InstructionsRoot);
+        }
+
+        var missing = Agent.OtherToolFolders.Resolve(home, claudeFolder: "~/missing").Claude;
+        Assert.AreEqual(Path.Combine(home, "missing"), missing.Folder);
+        Assert.IsNull(missing.Error);
+        Assert.IsFalse(missing.Exists);
+        var profile = Agent.OtherToolFolders.Resolve(null, claudeFolder: home, environment: new(home, home));
+        Assert.IsNull(profile.Claude.Folder);
+        Assert.IsNull(profile.Copilot.Folder);
+        Assert.IsNull(profile.Shared.Folder);
+    }
+
+    [TestMethod]
     public async Task SkillCatalog_ListAsync_DiscoversProjectAndUserRoots()
     {
         using var temp = TempDirectory.Create();

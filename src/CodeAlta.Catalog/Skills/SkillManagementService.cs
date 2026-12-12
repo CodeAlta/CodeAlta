@@ -21,12 +21,19 @@ public sealed class SkillManagementService
     /// <exception cref="ArgumentNullException">The catalog is null.</exception>
     /// <exception cref="ArgumentException">The global root is empty.</exception>
     public SkillManagementService(SkillCatalog catalog, string globalRoot, string? userProfileRoot)
+        : this(catalog, new CatalogOptions { GlobalRoot = globalRoot }, userProfileRoot)
+    {
+    }
+
+    /// <summary>Creates a management service sharing the host's discovery environment and global configuration.</summary>
+    public SkillManagementService(SkillCatalog catalog, CatalogOptions options, string? userProfileRoot)
     {
         ArgumentNullException.ThrowIfNull(catalog);
+        ArgumentNullException.ThrowIfNull(options);
         _catalog = catalog;
-        _globalRoot = globalRoot;
+        _globalRoot = options.GlobalRoot;
         _userProfileRoot = userProfileRoot;
-        _config = new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = globalRoot });
+        _config = new CodeAltaConfigStore(options);
     }
 
     /// <summary>Lists management descriptors including disabled, invalid, shadowed and untrusted skills.</summary>

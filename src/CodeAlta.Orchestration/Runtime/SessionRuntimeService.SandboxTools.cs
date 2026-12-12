@@ -361,7 +361,8 @@ public sealed partial class SessionRuntimeService
         // the checkout of the user as it is. The project folders are the repositories whose git folder its worktree
         // may write.
         var (writable, projectFolders) = await SandboxProjectFoldersAsync(sessionId, cancellationToken).ConfigureAwait(false);
-        var (skillFolders, untrustedSkillBoundaries) = await SkillFoldersOfAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        var tools = _configStore.LoadOtherTools(UserHomeRoot);
+        var (skillFolders, untrustedSkillBoundaries) = await SkillFoldersOfAsync(sessionId, tools, cancellationToken).ConfigureAwait(false);
         var folders = new SandboxSessionFolders
         {
             WorkingDirectory = Path.GetFullPath(workingDirectory),
@@ -378,7 +379,7 @@ public sealed partial class SessionRuntimeService
             WithheldVariables = _entries.TryGetValue(sessionId, out var attached) ? attached.Identity.SharedSecretVariables : [],
         };
         var (withValues, problem) = await SandboxVariablesOfAsync(sessionId, profile, cancellationToken).ConfigureAwait(false);
-        return new SessionSandboxStart(sessionId, providerId, withValues, folders, environment?.Variables ?? [], commandGuard) { VariableProblem = problem };
+        return new SessionSandboxStart(sessionId, providerId, withValues, folders, environment?.Variables ?? [], commandGuard) { VariableProblem = problem, OtherTools = tools };
     }
 
     // The secrets the project of an attached session gives its sandbox: the variables whose secrets only the project gets, as
@@ -467,13 +468,12 @@ public sealed partial class SessionRuntimeService
     // SandboxSessionFolders.SkillFolders): those of the user, and those the user added for every space, for its space and for
     // its project. Only the user adds a folder, in the window, and the sandbox cannot write the files that list them. They
     // are read at each call, as the sandbox is: a folder added during a session is read from the next call.
-    private async Task<(IReadOnlyList<string> Folders, IReadOnlyList<string> UntrustedBoundaries)> SkillFoldersOfAsync(string sessionId, CancellationToken cancellationToken)
+    private async Task<(IReadOnlyList<string> Folders, IReadOnlyList<string> UntrustedBoundaries)> SkillFoldersOfAsync(string sessionId, Agent.OtherToolFolders tools, CancellationToken cancellationToken)
     {
         var folders = new List<string> { Path.Combine(_catalogOptions.GlobalRoot, "skills") };
         var untrustedBoundaries = new List<string>();
         if (!string.IsNullOrWhiteSpace(UserHomeRoot))
         {
-            var tools = _configStore.LoadOtherTools(UserHomeRoot);
             if (tools.Shared.SkillsRoot is { } shared) folders.Add(shared);
             if (tools.Claude.SkillsRoot is { } claude) folders.Add(claude);
             if (tools.Copilot.SkillsRoot is { } copilot) folders.Add(copilot);
@@ -536,14 +536,18 @@ public sealed partial class SessionRuntimeService
 
         // A running process keeps its mounts and environment from launch. Hash the grants of the admitted run and
         // its variables (the key must not reveal their values).
-        public string Key { get; } = KeyOf(start.Profile, start.Folders, variables, specification);
+        public string Key { get; } = KeyOf(start, variables, specification);
 
-        private static string KeyOf(ResolvedSandboxProfile profile, SandboxSessionFolders folders, IReadOnlyList<string> variables, AgentSandboxSpecification? specification)
-            => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(string.Join('\u001F',
+        private static string KeyOf(SessionSandboxStart start, IReadOnlyList<string> variables, AgentSandboxSpecification? specification)
+        {
+            var profile = start.Profile;
+            var folders = start.Folders;
+            return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(string.Join('\u001F',
             [profile.Name, profile.Network.ToString(), profile.Outside.ToString(), .. profile.Hosts, "|", .. profile.Write, "|", .. profile.Read, "|", .. profile.Deny, "|",
              .. profile.LocalPorts.Select(static port => port.ToString(System.Globalization.CultureInfo.InvariantCulture)), "|", .. variables, "|", .. profile.McpServers, "|",
-             folders.WorkingDirectory, "|", .. folders.Readable, "|", .. folders.Writable, "|",
+             folders.WorkingDirectory, "|", .. folders.Readable, "|", .. folders.Writable, "|", .. folders.SkillFolders, "|", start.OtherTools?.Claude.Folder, start.OtherTools?.Copilot.Folder, "|",
              .. specification?.ReadWritePaths ?? [], "|", .. specification?.ReadOnlyPaths ?? [], "|", .. specification?.DeniedPaths ?? [], "|", specification?.AllowBypass.ToString()]))), 0, 8);
+        }
 
         public async Task<IAgentHostedProcess> StartAsync(AgentProcessLaunch launch, CancellationToken cancellationToken)
         {

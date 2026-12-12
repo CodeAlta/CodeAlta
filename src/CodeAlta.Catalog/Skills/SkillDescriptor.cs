@@ -45,6 +45,9 @@ public sealed record SkillDescriptor
     /// </summary>
     public required string SourceId { get; init; }
 
+    /// <summary>Gets the path to show in place of a conventional home-relative label for a relocated tool.</summary>
+    public string? MovedSkillsFolder { get; init; }
+
     /// <summary>
     /// Gets the scope.
     /// </summary>

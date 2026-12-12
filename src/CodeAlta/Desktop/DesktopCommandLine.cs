@@ -84,7 +84,7 @@ internal sealed record DesktopLaunchOptions(string DataRoot, string CatalogRoot,
         get
         {
             if (Profile is { } profile) return new McpHome(null, profile);
-            var store = new Catalog.CodeAltaConfigStore(new Catalog.CatalogOptions { GlobalRoot = CatalogRoot });
+            var store = new Catalog.CodeAltaConfigStore(new Catalog.CatalogOptions { GlobalRoot = CatalogRoot, OtherToolEnvironment = ToolEnvironment });
             return new McpHome(Owned.Home, null) { ResolveCopilotFolder = () => store.CopilotMcpFolder(OtherToolsHome) };
         }
     }
@@ -95,6 +95,12 @@ internal sealed record DesktopLaunchOptions(string DataRoot, string CatalogRoot,
     /// own, or the one of the user.
     /// </summary>
     internal string? OtherToolsHome => Profile is not null ? null : Owned.Home ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+    internal string? CopilotUserFolder()
+        => new Catalog.CodeAltaConfigStore(new Catalog.CatalogOptions { GlobalRoot = CatalogRoot, OtherToolEnvironment = ToolEnvironment }).CopilotUserFolder(OtherToolsHome);
+
+    internal Agent.OtherToolEnvironment ToolEnvironment => Profile is null && Owned.Home is null
+        ? Agent.OtherToolEnvironment.Process : Agent.OtherToolEnvironment.Empty;
 }
 internal sealed record OwnedDesktopRoots(string Project, string? Home, string? Instructions, string? Builtin);
 

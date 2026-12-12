@@ -162,7 +162,7 @@ internal sealed class CliHost : IAsyncDisposable
             // A test gives its own providers and stays off the network.
             if (!request.Offline && environment.ConfigureModelProviders is null) modelsDev.StartBackgroundRefresh();
             var pluginProviderTypes = new PluginModelProviderTypes(toolEndpoints) { ModelCatalog = modelsDev };
-            var catalog = new CatalogOptions { GlobalRoot = storage.GlobalRoot, StateRoot = storage.StateRoot, Config = request.Config };
+            var catalog = new CatalogOptions { GlobalRoot = storage.GlobalRoot, StateRoot = storage.StateRoot, Config = request.Config, OtherToolEnvironment = storage.Mode == CliStorageMode.Profile ? OtherToolEnvironment.Empty : environment.ToolEnvironment };
             // The MCP servers of CodeAlta Desktop, the free port of an instance on another profile too: no page and no sandbox reaches them.
             var mcpPorts = new CodeAlta.Core.IO.McpPortRecord(CodeAlta.Core.IO.McpPortRecord.DefaultFolder());
             // The browsers of the sessions: headless, in profiles of CodeAlta only, since nobody is there to agree to the user's own.
@@ -388,7 +388,10 @@ internal sealed class CliHost : IAsyncDisposable
         {
             Id = CopilotSdkPlugin.PluginId, DisplayName = "Copilot SDK",
             Description = "Runs the GitHub Copilot coding agent through its native SDK.",
-            PluginType = typeof(CopilotSdkPlugin), Factory = static () => new CopilotSdkPlugin(),
+            PluginType = typeof(CopilotSdkPlugin), Factory = () => new CopilotSdkPlugin
+            {
+                ResolveCopilotFolder = () => new CodeAltaConfigStore(catalog).CopilotUserFolder(request.Storage.Mode == CliStorageMode.Profile ? null : Path.GetDirectoryName(catalog.GlobalRoot)),
+            },
             Frontends = PluginFrontends.All | PluginFrontends.Cli,
         });
         if (browser is not null)

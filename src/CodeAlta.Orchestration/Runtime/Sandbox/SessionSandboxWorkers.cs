@@ -21,6 +21,8 @@ internal sealed record SessionSandboxStart(string SessionId, string ProviderId, 
     /// each has one. Nothing starts in the sandbox then: a program never runs without a variable its profile sets.
     /// </summary>
     public string? VariableProblem { get; init; }
+
+    public Agent.OtherToolFolders? OtherTools { get; init; }
 }
 
 /// <summary>
@@ -62,7 +64,7 @@ internal sealed class SessionSandboxWorkers : IAsyncDisposable
 
     /// <summary>Gets the policy a session would run with, without starting anything.</summary>
     public SandboxPolicy PolicyOf(SessionSandboxStart start)
-        => SandboxPolicyBuilder.Build(start.Profile, start.Folders, Host(), start.Environment, start.SessionId);
+        => SandboxPolicyBuilder.Build(start.Profile, start.Folders, Host(start), start.Environment, start.SessionId);
 
     /// <summary>
     /// Gets the worker of a session, started with its policy: the running one when the policy is the same, a new one
@@ -72,7 +74,8 @@ internal sealed class SessionSandboxWorkers : IAsyncDisposable
     public async Task<Lease> AcquireAsync(SessionSandboxStart start, CancellationToken cancellationToken)
     {
         if (start.VariableProblem is { } problem) throw new SandboxUnavailableException(problem);
-        var policy = PolicyOf(start);
+        var host = Host(start);
+        var policy = SandboxPolicyBuilder.Build(start.Profile, start.Folders, host, start.Environment, start.SessionId);
         var reserved = _reservedPorts();
         var key = KeyOf(policy) + "\u001D" + string.Join(',', reserved.Order());
         var slot = _slots.GetOrAdd(start.SessionId, static _ => new Slot());
@@ -97,7 +100,7 @@ internal sealed class SessionSandboxWorkers : IAsyncDisposable
                     // those its profile adds. The folders of the sandbox itself (scratchpad, temp) are given beside them.
                     var client = await SandboxWorkerClient.StartAsync(_backend, policy, _commandLine(), proxy?.Endpoint,
                         new SandboxWorkerInit(start.SessionId, start.ProviderId, policy.WorkingDirectory, [policy.WorkingDirectory, .. start.Folders.Writable, .. policy.ProfileWrite],
-                            start.Folders.Scratchpad, Host().HomeDirectory, start.CommandGuard) { TemporaryFolders = [policy.Temp], ProtectedRoots = start.Folders.Protected }, cancellationToken).ConfigureAwait(false);
+                            start.Folders.Scratchpad, host.HomeDirectory, start.CommandGuard) { TemporaryFolders = [policy.Temp], ProtectedRoots = [.. start.Folders.Protected, .. host.OtherToolFolders] }, cancellationToken).ConfigureAwait(false);
                     slot.Current = new Running(client, proxy, key, policy);
                 }
                 catch
@@ -134,7 +137,7 @@ internal sealed class SessionSandboxWorkers : IAsyncDisposable
             .Concat(start.Environment).DistinctBy(static pair => pair.Key, StringComparer.OrdinalIgnoreCase).ToArray();
         // The variables that sign the agent in pass with the value its launch gives them (the settings of its provider),
         // else with the one of this process.
-        var host = Host();
+        var host = Host(start);
         var given = launch.PassedVariables
             .Where(name => launch.Environment.TryGetValue(name, out var value) && !string.IsNullOrEmpty(value))
             .ToDictionary(static name => name, name => launch.Environment[name]!, StringComparer.OrdinalIgnoreCase);
@@ -237,7 +240,11 @@ internal sealed class SessionSandboxWorkers : IAsyncDisposable
         _closing.Dispose();
     }
 
-    private SandboxHost Host() => _discovered ??= _host();
+    private SandboxHost Host(SessionSandboxStart start)
+    {
+        var host = _discovered ??= _host();
+        return start.OtherTools is { } tools ? host.WithOtherTools(tools) : host;
+    }
 
     // A worker nobody used for a while, with no call and no command running, is stopped; the next call starts one.
     private async Task SweepAsync()

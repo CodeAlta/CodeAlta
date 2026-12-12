@@ -263,6 +263,14 @@ Open **Settings > Other tools** to choose what CodeAlta reads from your home fol
 - **GitHub Copilot**: skills, agents, instructions (`copilot-instructions.md`) and MCP servers (`mcp-config.json`).
 - **Shared skills**: `~/.agents/skills`.
 
+For Claude Code and GitHub Copilot, the page shows the folder CodeAlta uses and where the choice came from. Enter an absolute path or a path starting with `~/`. Clear it to go back to automatic discovery. CodeAlta uses the first of:
+
+1. Your **Folder** setting (`other_tools.claude.folder` or `other_tools.copilot.folder`).
+2. The environment variable CodeAlta started with (`CLAUDE_CONFIG_DIR` or `COPILOT_HOME`). Restart CodeAlta after changing one.
+3. `~/.claude` or `~/.copilot`.
+
+If the chosen folder is missing or invalid, CodeAlta reads nothing from that tool. It does not try the next folder. The order of duplicate skills stays the same: shared, Claude Code, then GitHub Copilot.
+
 Turning off instructions also blocks imports from that tool's folder. Only your global `~/.alta/config.toml` controls these sources. For example, to skip Claude Code instructions and Copilot servers:
 
 ```toml

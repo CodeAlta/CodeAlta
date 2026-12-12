@@ -46,8 +46,14 @@ public static class SkillRootPrecedence
     /// <summary><c>~/.alta/skills</c>.</summary>
     public const int UserAlta = 400;
 
-    /// <summary><c>~/.agents/skills</c>, <c>~/.claude/skills</c> and <c>~/.copilot/skills</c>, ordered by their path.</summary>
+    /// <summary>Shared skills, before either tool regardless of where its folder is.</summary>
     public const int UserCommon = 500;
+
+    /// <summary>Claude Code skills of the user.</summary>
+    public const int UserClaude = 501;
+
+    /// <summary>GitHub Copilot skills of the user.</summary>
+    public const int UserCopilot = 502;
 
     /// <summary>The folders the user added for every space, in the order of their list.</summary>
     public const int UserFolder = 600;

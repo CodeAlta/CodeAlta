@@ -1,6 +1,28 @@
 // An isolated shell for the real Settings pages. Every mutation is recorded here, never sent to a host.
-import { desktopShell as baseShell, memory as baseMemory } from "./projectFocus.neoastra.mount";
+import { desktopShell as baseShell, memory as baseMemory, settings as baseSettings } from "./projectFocus.neoastra.mount";
 export * from "./projectFocus.neoastra.mount";
+
+const toolValues = new Map<string, string>();
+export const settings = {
+  ...baseSettings,
+  async otherTools() {
+    const folder = JSON.parse(toolValues.get("other_tools.claude.folder") ?? '""');
+    return { status: "ok", folders: [
+      { id: "claude", origin: folder ? "Setting" : "Variable", folder: folder || "/custom/claude", exists: !folder, error: null },
+      { id: "copilot", origin: "Setting", folder: "relative", exists: false, error: "Use an absolute path." },
+      { id: "shared", origin: "Default", folder: "/home/user/.agents", exists: true, error: null },
+    ] };
+  },
+  async get({ id }: { id: string }) {
+    if (!id.startsWith("other_tools.")) return baseSettings.get();
+    return { status: "ok", value: toolValues.get(id) ?? (id.endsWith(".folder") ? '""' : "true") };
+  },
+  async set({ id, value }: { id: string; value: string | null }) {
+    if (!id.startsWith("other_tools.")) return baseSettings.set();
+    if (value === null) toolValues.delete(id); else toolValues.set(id, value);
+    return { status: "ok", value: toolValues.get(id) ?? (id.endsWith(".folder") ? '""' : "true") };
+  },
+};
 
 const initial = { status: "ok", platform: "windows", canKeepRunning: true, onClose: "keep", sessionWidth: 80,
   reconnectRemoteControl: true, keepAwake: true, reviewPermissions: true, inheritPermissions: false, sessionWidths: [], zoom: 100 };

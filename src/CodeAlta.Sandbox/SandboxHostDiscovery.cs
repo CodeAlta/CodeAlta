@@ -80,6 +80,22 @@ public static class SandboxHostDiscovery
         };
     }
 
+    /// <summary>Adds the current private folders, including the targets of links, to a discovered host.</summary>
+    public static SandboxHost WithOtherTools(this SandboxHost host, Agent.OtherToolFolders tools)
+    {
+        ArgumentNullException.ThrowIfNull(host);
+        ArgumentNullException.ThrowIfNull(tools);
+        var folders = new HashSet<string>(SandboxPolicyBuilder.PathComparer);
+        foreach (var tool in new[] { tools.Claude, tools.Copilot, tools.Shared })
+        {
+            if (tool.Error is not null || tool.Folder is not { } folder) continue;
+            folders.Add(folder);
+            if (SandboxPolicyBuilder.RealPath(folder) is { } real) folders.Add(real);
+        }
+
+        return host with { OtherToolFolders = [.. folders], ClaudeFolder = tools.Claude.Error is null ? tools.Claude.Folder : null };
+    }
+
     // The folders of a Homebrew prefix its commands need: `bin/node` is a link into `Cellar`, which loads its libraries
     // through `opt` and `lib`, and its certificates from `etc`. `var`, the data of its services (databases, logs), is not.
     private static readonly string[] HomebrewFolders = ["Cellar", "Caskroom", "opt", "lib", "libexec", "share", "etc", "include", "Frameworks"];

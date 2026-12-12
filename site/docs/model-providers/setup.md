@@ -50,6 +50,8 @@ Each Claude account is a provider of its own, with its own folder for Claude Cod
 2. In **Account folder**, give it another folder, such as `~/.claude-work`, and save.
 3. Sign in with the command the box gives: it starts Claude Code with that folder.
 
+The provider's `config_dir` selects its account and conversations. It does not change where CodeAlta looks for skills, agents and instructions. Set that folder separately in [Other tools](../workspace/settings.md#other-tools).
+
 A new folder starts empty: copy the settings, `CLAUDE.md` or MCP servers you want from your usual folder (`~/.claude`). The conversations of the provider are in its folder too: **Copy resume command** and **Run in terminal** set `CLAUDE_CONFIG_DIR` to it, and **Open in VS Code** is refused, because VS Code opens conversations from the folder of its own account (see [Open a session in VS Code or a terminal](../sessions/claude-code.md#open-in-vs-code)). Changing the folder of a provider that has sessions asks first: their conversations stay in the old folder, where Claude Code no longer finds them.
 
 ### The ANTHROPIC_API_KEY variable
@@ -233,7 +235,7 @@ auth_source = "github-device-flow"  # or "github-token-env" or "copilot-cli"
 ```
 
 - **Runtime.** CodeAlta caches the version of Copilot it is tested with on first use (about 100–130 MB). The runtime is not bundled with CodeAlta.
-- **Accounts.** Each provider has its own folder, separate from your CLI. To reuse your CLI sign-in, choose `copilot-cli` and set `copilot_home` to its folder, usually `~/.copilot`.
+- **Accounts.** Each provider has its own folder, separate from your CLI. To reuse your CLI sign-in, choose `copilot-cli` and set `copilot_home` to its folder, usually `~/.copilot`. Only `copilot-cli` authentication can share the user folder shown in [Other tools](../workspace/settings.md#other-tools). Changing `copilot_home` affects this provider alone.
 - **Tools and permissions.** Copilot follows the project's CodeAlta instructions. To have Copilot review tool requests, choose **Assisted Permissions** in the session. Your [organization's policy](#policy-of-your-organization) can restrict the available modes or require a sandbox.
 - **Routing.** In the model picker, choose **Copilot Fusion > Tier** to use multiple models, or **Auto > Routing** to let Copilot select a model. **Default** leaves the routing preference to Copilot. Changes apply to the provider's next turn, even in open sessions.
 

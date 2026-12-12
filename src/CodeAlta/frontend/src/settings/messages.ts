@@ -2,6 +2,20 @@
 // The settings as one catalog: the search of Settings, its results, the settings in the search of the window, and the
 // toast of a change made by an agent.
 export const settingsSearchMessages = {
+  "Environment variable": ["Variable de entorno", "Variable d’environnement", "Umgebungsvariable", "環境変数", "环境变量"],
+  "Custom setting": ["Ajuste personalizado", "Paramètre personnalisé", "Eigene Einstellung", "カスタム設定", "自定义设置"],
+  "Leave a folder blank to use CLAUDE_CONFIG_DIR or COPILOT_HOME, then the default. Restart CodeAlta after changing environment variables.": [
+    "Deja la carpeta vacía para usar CLAUDE_CONFIG_DIR o COPILOT_HOME y, si no se ha definido, la carpeta predeterminada. Reinicia CodeAlta tras cambiar las variables de entorno.",
+    "Laissez le dossier vide pour utiliser CLAUDE_CONFIG_DIR ou COPILOT_HOME, sinon la valeur par défaut. Redémarrez CodeAlta après avoir modifié les variables.",
+    "Leer lassen, um CLAUDE_CONFIG_DIR oder COPILOT_HOME und sonst den Standard zu verwenden. Starten Sie CodeAlta nach Änderungen der Umgebungsvariablen neu.",
+    "空欄の場合は CLAUDE_CONFIG_DIR または COPILOT_HOME、未設定なら既定のフォルダーを使用します。環境変数を変更したら CodeAlta を再起動してください。",
+    "留空以使用 CLAUDE_CONFIG_DIR 或 COPILOT_HOME，未设置时使用默认值。更改环境变量后请重启 CodeAlta。"],
+  "Use an absolute path.": ["Usa una ruta absoluta.", "Utilisez un chemin absolu.", "Geben Sie einen absoluten Pfad an.", "絶対パスを使用してください。", "请使用绝对路径。"],
+  "This is a file, not a folder.": ["Es un archivo, no una carpeta.", "C’est un fichier, pas un dossier.", "Dies ist eine Datei, kein Ordner.", "フォルダーではなくファイルです。", "这是文件，不是文件夹。"],
+  "Choose a folder below the disk root.": ["Elige una subcarpeta del disco.", "Choisissez un sous-dossier du disque.", "Wählen Sie einen Unterordner des Laufwerks.", "ドライブ直下以外のフォルダーを選んでください。", "请选择磁盘根目录下的子文件夹。"],
+  "Choose a folder other than your home folder.": ["Elige otra carpeta que no sea la personal.", "Choisissez un autre dossier que votre dossier personnel.", "Wählen Sie nicht Ihren Benutzerordner.", "ホーム以外のフォルダーを選んでください。", "请选择主目录以外的文件夹。"],
+  "Choose a folder other than ~/.alta.": ["Elige otra carpeta que no sea ~/.alta.", "Choisissez un dossier autre que ~/.alta.", "Wählen Sie einen anderen Ordner als ~/.alta.", "~/.alta 以外のフォルダーを選んでください。", "请选择 ~/.alta 以外的文件夹。"],
+  "Invalid or inaccessible folder.": ["Carpeta no válida o inaccesible.", "Dossier invalide ou inaccessible.", "Ungültiger oder nicht erreichbarer Ordner.", "無効またはアクセスできないフォルダーです。", "文件夹无效或无法访问。"],
   "GitHub Copilot": ["GitHub Copilot", "GitHub Copilot", "GitHub Copilot", "GitHub Copilot", "GitHub Copilot"],
   "Shared skills": ["Habilidades compartidas", "Compétences partagées", "Gemeinsame Fähigkeiten", "共有スキル", "共享技能"],
   "Choose what CodeAlta reads from your home folder. Project files are not affected.": [

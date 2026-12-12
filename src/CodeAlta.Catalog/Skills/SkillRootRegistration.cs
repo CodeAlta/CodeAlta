@@ -20,6 +20,9 @@ public sealed record SkillRootRegistration
     /// </summary>
     public required string SourceId { get; init; }
 
+    /// <summary>Gets the path to show for a relocated tool.</summary>
+    public string? MovedSkillsFolder { get; init; }
+
     /// <summary>
     /// Gets the scope.
     /// </summary>

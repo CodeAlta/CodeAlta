@@ -703,6 +703,7 @@ public sealed class SkillCatalog
             SkillFilePath = skillFilePath,
             SourceKind = root.SourceKind,
             SourceId = root.SourceId,
+            MovedSkillsFolder = root.MovedSkillsFolder,
             Scope = root.Scope,
             Precedence = root.Precedence,
             Frontmatter = frontmatter,

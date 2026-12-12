@@ -13,6 +13,22 @@ public sealed class SessionSandboxTests
     private static readonly DateTimeOffset CreatedAt = new(2026, 10, 25, 9, 0, 0, TimeSpan.Zero);
 
     [TestMethod]
+    public async Task OtherTools_SandboxCannotWriteInsideARelocatedTool()
+    {
+        var backend = new InProcessBackend();
+        await using var f = await Fixture.CreateAsync(backend);
+        await f.CreateSessionAsync("s");
+        var moved = Directory.CreateDirectory(Path.Combine(f.Project.ProjectPath, "accounts")).FullName;
+        f.WriteConfig($"[sandbox]\nall_sessions = \"workspace\"\n[other_tools.copilot]\nfolder = '{moved}'\nskills = false\n");
+        var tools = f.RoutedTools("s");
+        var result = await tools.CallAsync("write_file", new { path = "accounts/private.txt", content = "blocked" });
+        Assert.IsFalse(result.Success);
+        Assert.IsFalse(File.Exists(Path.Combine(moved, "private.txt")));
+        CollectionAssert.Contains(backend.Starts.Single().Denied.ToList(), moved);
+        Assert.IsTrue((await tools.CallAsync("write_file", new { path = "outside.txt", content = "ok" })).Success);
+    }
+
+    [TestMethod]
     public async Task OtherTools_SandboxReadsOnlyEnabledSkillFolders()
     {
         var backend = new InProcessBackend();

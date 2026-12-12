@@ -56,11 +56,22 @@ public sealed class SystemPromptBuilder
         ValidateDiscoveryPaths(request);
 
         var diagnostics = new List<SystemPromptDiagnostic>();
+        var sources = SourcesOf(request);
+        WarnIfInvalid("Claude Code", sources.Claude);
+        WarnIfInvalid("GitHub Copilot", sources.Copilot);
+        WarnIfInvalid("Shared skills", sources.Shared);
+
+        void WarnIfInvalid(string name, OtherToolFolder tool)
+        {
+            if (tool.Error is { } error)
+                diagnostics.Add(SystemPromptDiagnostic.Warning("invalid_other_tool_folder", $"{name}: {error} Check Settings > Other tools.", tool.Folder));
+        }
+
         var projectRoot = NormalizeOptionalRoot(request.Project?.ProjectPath ?? FirstNonBlank(request.ProjectRoots));
         var roots = _contentLocator.GetRoots(new SystemPromptDiscoveryContext
         {
             UserProfileRoot = UserHomeOf(request),
-            OtherTools = SourcesOf(request),
+            OtherTools = sources,
             UserCodeAltaRoot = request.UserCodeAltaRoot,
             ProjectRoot = projectRoot,
             InheritedProjectRoots = ProjectResourceRoots.Inherited(request.Project),
@@ -71,7 +82,7 @@ public sealed class SystemPromptBuilder
         WarnForIgnoredFiles(roots, diagnostics);
 
         var composition = ResolveCompositionRequest(request);
-        var prompts = request.EffectivePrompts ?? ListPrompts(projectRoot, request.Project, UserHomeOf(request), request.UserCodeAltaRoot, request.PluginPromptRoots, SourcesOf(request));
+        var prompts = request.EffectivePrompts ?? ListPrompts(projectRoot, request.Project, UserHomeOf(request), request.UserCodeAltaRoot, request.PluginPromptRoots, sources);
         var sessionKind = request.SessionKind ?? request.Session.SessionKind;
         var selected = prompts.FirstOrDefault(p => string.Equals(p.PromptName, composition.AgentPromptName, StringComparison.OrdinalIgnoreCase));
         if (selected is not null && !selected.IsSelectable(sessionKind))

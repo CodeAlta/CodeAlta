@@ -1219,11 +1219,22 @@ public static class InstructionDocumentLoader
         var roots = new List<string>();
         if (policy.OtherTools is { } tools)
         {
-            if (!tools.Claude.Instructions && tools.Claude.Folder is { } first && TryResolvePhysical(first, out var claude)) roots.Add(claude);
-            if (!tools.Copilot.Instructions && tools.Copilot.Folder is { } second && TryResolvePhysical(second, out var copilot)) roots.Add(copilot);
+            Exclude(tools.Claude, ".claude");
+            Exclude(tools.Copilot, ".copilot");
         }
 
         return roots;
+
+        void Exclude(OtherToolFolder tool, string name)
+        {
+            if (policy.UserProfileRoot is not { } home) return;
+            if (tool.InstructionsRoot is null || !tool.IsDefaultFolder)
+            {
+                if (TryResolvePhysical(Path.Combine(home, name), out var old)) roots.Add(old);
+            }
+
+            if (!tool.Instructions && tool.Error is null && tool.Folder is { } folder && TryResolvePhysical(folder, out var disabled)) roots.Add(disabled);
+        }
     }
 
     private static List<string> ResolveUserConfigRoots(InstructionImportPolicy policy)

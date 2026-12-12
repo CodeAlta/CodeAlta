@@ -349,9 +349,11 @@
       "keywords": ["mcp", "server skills", "remote skills", "approval", "forget approval", "disabled skills"],
       "kind": "collection", "owner": "host", "agents": "read", "writable": false, "managedBy": "alta mcp skill" },
 
+    { "id": "other_tools.claude.folder", "page": "otherTools", "section": "Claude Code", "label": "Folder", "kind": "path", "default": "", "agents": "read", "keywords": ["CLAUDE_CONFIG_DIR", "directory", "path"] },
     { "id": "other_tools.claude.skills", "page": "otherTools", "section": "Claude Code", "label": "Skills", "kind": "boolean", "default": true, "agents": "read" },
     { "id": "other_tools.claude.agents", "page": "otherTools", "section": "Claude Code", "label": "Agents", "kind": "boolean", "default": true, "agents": "read" },
     { "id": "other_tools.claude.instructions", "page": "otherTools", "section": "Claude Code", "label": "Instructions", "kind": "boolean", "default": true, "agents": "read" },
+    { "id": "other_tools.copilot.folder", "page": "otherTools", "section": "GitHub Copilot", "label": "Folder", "kind": "path", "default": "", "agents": "read", "keywords": ["COPILOT_HOME", "directory", "path"] },
     { "id": "other_tools.copilot.skills", "page": "otherTools", "section": "GitHub Copilot", "label": "Skills", "kind": "boolean", "default": true, "agents": "read" },
     { "id": "other_tools.copilot.agents", "page": "otherTools", "section": "GitHub Copilot", "label": "Agents", "kind": "boolean", "default": true, "agents": "read" },
     { "id": "other_tools.copilot.instructions", "page": "otherTools", "section": "GitHub Copilot", "label": "Instructions", "kind": "boolean", "default": true, "agents": "read" },

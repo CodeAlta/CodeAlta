@@ -7,6 +7,28 @@ namespace CodeAlta.Cli.Tests;
 public sealed class CliRequiredTests
 {
     [TestMethod]
+    public async Task OtherTools_DiscoveryHomeIgnoresProviderAndProcessVariablesAndAProfileReadsNothing()
+    {
+        using var root = new CliTestRoot();
+        root.Variables["COPILOT_HOME"] = Path.Combine(root.Root, "not-used");
+        root.Variables["CLAUDE_CONFIG_DIR"] = Path.Combine(root.Root, "not-used");
+        Directory.CreateDirectory(root.Profile);
+        var moved = Directory.CreateDirectory(Path.Combine(root.Home, "moved")).FullName;
+        File.WriteAllText(Path.Combine(moved, "mcp-config.json"), """{ "mcpServers": { "moved-server": { "command": "node" } } }""");
+        var options = root.Environment(new FakeProvider());
+        Assert.AreEqual(Agent.OtherToolEnvironment.Empty, options.ToolEnvironment);
+        var config = "[other_tools.copilot]\nfolder = '~/moved'\n";
+        File.WriteAllText(Path.Combine(root.Profile, "config.toml"), config);
+        var visible = await root.RunWithEnvironmentAsync(options, ["alta", "mcp", "list"]);
+        Assert.AreEqual(0, visible.ExitCode, visible.Stderr);
+        StringAssert.Contains(visible.Stdout, "moved-server");
+        root.Variables["CODEALTA_HOME"] = root.Profile;
+        var isolated = await root.RunAsync(new FakeProvider(), ["alta", "mcp", "list"]);
+        Assert.AreEqual(0, isolated.ExitCode, isolated.Stderr);
+        Assert.IsFalse(isolated.Stdout.Contains("moved-server", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
     public async Task RequiredMcpServer_ThatCannotStart_StopsTheRunWithExitCode2()
     {
         using var root = new CliTestRoot();

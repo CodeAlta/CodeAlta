@@ -40,5 +40,5 @@ internal static class SkillsManagementCoordinatorFactory
 
     internal static SkillsManagementService CreateService(SkillCatalog catalog, CatalogOptions options,
         Func<ProjectDescriptor?> getSelectedProject, string? userProfileRoot)
-        => new(new SkillManagementService(catalog, options.GlobalRoot, userProfileRoot), getSelectedProject);
+        => new(new SkillManagementService(catalog, options, userProfileRoot), getSelectedProject);
 }

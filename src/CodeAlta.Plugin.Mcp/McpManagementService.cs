@@ -682,7 +682,7 @@ public sealed class McpManagementService
             ArgumentException.ThrowIfNullOrWhiteSpace(home.UserHomeDirectory, nameof(home));
         }
 
-        if (!home.IsDefault)
+        if (!home.IsUnspecified)
         {
             _home = home;
             _lastRequest = new McpManagementRequest { Home = home };
@@ -1366,7 +1366,7 @@ public sealed class McpManagementService
         => projectDirectory is null ? [] : _configCache?.InheritedFolders(projectDirectory) ?? McpConfigDiscovery.InheritedFolders(request.InheritedProjectDirectories);
 
     private McpManagementRequest WithDefaultHome(McpManagementRequest request)
-        => request.Home.IsDefault && !_home.IsDefault
+        => request.Home.IsUnspecified && !_home.IsUnspecified
             ? request with { Home = _home }
             : request;
 
@@ -1569,7 +1569,7 @@ public sealed class McpManagementService
         var rows = new List<McpManagementServerSnapshot>();
         foreach (var source in sources.Where(static source => !source.Exists || !source.IsValid))
         {
-            var name = GetSourceName(MapScope(source.Scope), MapOrigin(source.Origin));
+            var name = GetSourceName(MapScope(source.Scope), MapOrigin(source.Origin), source.Path, home);
             rows.Add(new McpManagementServerSnapshot
             {
                 Key = source.IsReadOnly ? $"{FormatScope(source.Scope)}-{source.Origin.ToString().ToLowerInvariant()}-config" : $"{FormatScope(source.Scope)}-config",
@@ -1618,7 +1618,7 @@ public sealed class McpManagementService
                 },
                 SourceScope = MapScope(skipped.Scope),
                 SourcePath = skipped.Path,
-                SourceName = GetSourceName(skipped.Scope, skipped.Origin),
+                SourceName = GetSourceName(skipped.Scope, skipped.Origin, skipped.Path, home),
                 SourceOrigin = MapOrigin(skipped.Origin),
                 Diagnostics = [skipped.Message],
             });
@@ -1649,7 +1649,7 @@ public sealed class McpManagementService
             Transport = MapTransport(definition.Transport),
             SourceScope = MapScope(definition.SourceScope),
             SourcePath = definition.SourcePath,
-            SourceName = GetSourceName(definition.SourceScope, definition.SourceOrigin),
+            SourceName = GetSourceName(definition.SourceScope, definition.SourceOrigin, definition.SourcePath, home),
             SourceOrigin = MapOrigin(definition.SourceOrigin),
             SourceFormat = MapFormat(definition.SourceFlavor),
             OverridesGlobal = effective.OverridesGlobal,
@@ -1695,11 +1695,11 @@ public sealed class McpManagementService
             Key = definition.Key,
             DisplayName = definition.Key,
             State = McpManagementServerState.Shadowed,
-            StateReason = byProject ? "Shadowed by project config" : $"Shadowed by {GetSourceName(winner.SourceScope, winner.SourceOrigin)}",
+            StateReason = byProject ? "Shadowed by project config" : $"Shadowed by {GetSourceName(winner.SourceScope, winner.SourceOrigin, winner.SourcePath, home)}",
             Transport = MapTransport(definition.Transport),
             SourceScope = MapScope(definition.SourceScope),
             SourcePath = definition.SourcePath,
-            SourceName = GetSourceName(definition.SourceScope, definition.SourceOrigin),
+            SourceName = GetSourceName(definition.SourceScope, definition.SourceOrigin, definition.SourcePath, home),
             SourceOrigin = MapOrigin(definition.SourceOrigin),
             OverriddenByPath = winner.SourcePath,
             SourceFormat = MapFormat(definition.SourceFlavor),
@@ -1732,13 +1732,14 @@ public sealed class McpManagementService
     }
 
     // The name a list shows for the file of a definition.
-    private static string GetSourceName(McpConfigScope scope, McpConfigOrigin origin)
+    private static string GetSourceName(McpConfigScope scope, McpConfigOrigin origin, string path, McpHome home)
         => (origin, scope) switch
         {
             (McpConfigOrigin.Common, _) => ".mcp.json",
             (McpConfigOrigin.Vscode, _) => ".vscode/mcp.json",
             (McpConfigOrigin.Copilot, McpConfigScope.Project) => ".github/mcp.json",
-            (McpConfigOrigin.Copilot, _) => "~/.copilot/mcp-config.json",
+            (McpConfigOrigin.Copilot, _) => home.OtherToolsHome is { } root && string.Equals(path, Path.Combine(root, ".copilot", "mcp-config.json"),
+                OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase) ? "~/.copilot/mcp-config.json" : path,
             (_, McpConfigScope.Project) => ".alta/mcp.json",
             _ => "~/.alta/mcp.json",
         };

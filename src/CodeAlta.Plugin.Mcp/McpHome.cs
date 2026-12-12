@@ -24,7 +24,9 @@ public readonly record struct McpHome(string? UserHomeDirectory, string? CodeAlt
         : ResolveCopilotFolder is null ? Path.Combine(home, ".copilot") : ResolveCopilotFolder();
 
     /// <summary>Gets whether nothing was given: the home of the current user.</summary>
-    public bool IsDefault => string.IsNullOrWhiteSpace(UserHomeDirectory) && string.IsNullOrWhiteSpace(CodeAltaRoot) && ResolveCopilotFolder is null;
+    public bool IsDefault => string.IsNullOrWhiteSpace(UserHomeDirectory) && string.IsNullOrWhiteSpace(CodeAltaRoot);
+
+    internal bool IsUnspecified => IsDefault && ResolveCopilotFolder is null;
 
     /// <summary>Gets the CodeAlta root.</summary>
     public string Root => string.IsNullOrWhiteSpace(CodeAltaRoot)

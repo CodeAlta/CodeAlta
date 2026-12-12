@@ -21,7 +21,8 @@ Highest first (`SkillRootPrecedence`):
    for a sub-project of a monorepo, then the same folders of each folder it inherits from, the nearest first
    (`ProjectResourceRoots`)
 2. Folders the user added for the project, then for the space of the session, each list in its order
-3. `~/.alta/skills/`, then `~/.agents/skills/`, `~/.claude/skills/` and `~/.copilot/skills/`
+3. `~/.alta/skills/`, then shared (`~/.agents/skills/`), Claude Code and GitHub Copilot. The last two use the
+   folders resolved by `OtherToolFolders`. Each source has its own precedence so a different path cannot change the winner.
 4. Folders the user added for every space
 5. Skill roots of plugins (resource contributions), with the scope of their plugin
 6. Built-in skills

@@ -392,6 +392,9 @@ public sealed class ClaudeCodeProviderTests
             new ClaudeCodeLaunchKey(null, null, null), null, null, withTools: true);
 
         Assert.AreEqual(folder, launch.Environment["CLAUDE_CONFIG_DIR"]);
+        var discovery = Agent.OtherToolFolders.Resolve(Path.GetTempPath(), environment: new("~/discovery", null));
+        Assert.AreEqual(Path.Combine(Path.GetTempPath(), "discovery"), discovery.Claude.Folder);
+        Assert.AreEqual(folder, ClaudeCodeProjectFolders.ResolveConfigRoot(key => launch.Environment.GetValueOrDefault(key)));
         Assert.IsFalse(inherited.Environment.ContainsKey("CLAUDE_CONFIG_DIR"), "Without a folder of its own, the CLI keeps the one it inherits.");
         // The answer about the key is read in the folder of the account the CLI runs with.
         Assert.AreEqual(Path.Combine(folder, ".claude.json"), ClaudeCodeApiKey.ClaudeConfigPath(options.ReadEnvironment()));

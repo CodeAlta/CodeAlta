@@ -809,7 +809,7 @@ internal sealed class SkillsManagementDialog
         AppendTableRow(builder, SR.T("Status"), FormatStatus(descriptor));
         AppendTableRow(builder, SR.T("Enabled"), descriptor.IsEnabled ? SR.T("yes") : SR.T("no"));
         AppendTableRow(builder, SR.T("Disabled by"), FormatDisabledBy(descriptor));
-        AppendTableRow(builder, SR.T("Source"), FormatSource(descriptor.SourceKind));
+        AppendTableRow(builder, SR.T("Source"), descriptor.MovedSkillsFolder ?? FormatSource(descriptor.SourceKind));
         AppendTableRow(builder, SR.T("Scope"), descriptor.Scope.ToString());
         AppendTableRow(builder, SR.T("Trusted for model advertisement"), descriptor.IsTrusted ? SR.T("yes") : SR.T("no"));
         AppendTableRow(builder, SR.T("Model visible"), descriptor.IsModelVisible ? SR.T("yes") : SR.T("no"));

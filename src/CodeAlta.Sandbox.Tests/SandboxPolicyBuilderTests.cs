@@ -4,6 +4,59 @@ namespace CodeAlta.Sandbox.Tests;
 public sealed class SandboxPolicyBuilderTests
 {
     [TestMethod]
+    public void OtherTools_MovedFoldersAreSecretsWithoutAWorktreeException()
+    {
+        using var temp = new TempTree();
+        var home = temp.Folder("home");
+        var moved = temp.Folder("accounts/claude");
+        var skills = temp.Folder("accounts/claude/skills");
+        var synced = temp.Folder("accounts/claude/skills/synced");
+        var copilot = temp.Folder("accounts/copilot");
+        var host = new SandboxHost { DataRoot = temp.Folder("data"), HomeDirectory = home, Environment = new Dictionary<string, string>() }
+            .WithOtherTools(Agent.OtherToolFolders.Resolve(home, claudeFolder: moved, copilotFolder: copilot));
+        Assert.IsEmpty(host.SecretFolders);
+        var profile = SandboxProfiles.Resolve("strict", []);
+        var policy = SandboxPolicyBuilder.Build(profile, new SandboxSessionFolders { WorkingDirectory = temp.Folder("repo"), SkillFolders = [skills] }, host, [], "s");
+        CollectionAssert.Contains(policy.ReadOnly.ToList(), skills);
+        CollectionAssert.Contains(policy.Denied.ToList(), synced);
+        var inside = temp.Folder("accounts/copilot/worktrees/repo");
+        var nested = SandboxPolicyBuilder.Build(profile, new SandboxSessionFolders { WorkingDirectory = inside }, host, [], "s");
+        Assert.AreNotEqual(inside, nested.WorkingDirectory);
+
+        var account = temp.Folder("home/.alta/worktrees/repo/account");
+        var inWorktree = host.WithOtherTools(Agent.OtherToolFolders.Resolve(home, copilotFolder: account));
+        var privateFolder = SandboxPolicyBuilder.Build(profile, new SandboxSessionFolders { WorkingDirectory = account }, inWorktree, [], "s");
+        Assert.AreNotEqual(account, privateFolder.WorkingDirectory);
+    }
+
+    [TestMethod]
+    public void OtherTools_MovedSyncedSkillsStayPrivateThroughALink()
+    {
+        using var temp = new TempTree();
+        var home = temp.Folder("home");
+        var moved = temp.Folder("accounts/claude");
+        var skills = temp.Folder("accounts/claude/skills");
+        var synced = Path.Combine(skills, "synced");
+        var target = temp.Folder("repo/cache");
+        try
+        {
+            Directory.CreateSymbolicLink(synced, target);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            Assert.Inconclusive("This system does not let the tests create a symbolic link.");
+        }
+
+        var host = new SandboxHost { DataRoot = temp.Folder("data"), HomeDirectory = home, Environment = new Dictionary<string, string>() }
+            .WithOtherTools(Agent.OtherToolFolders.Resolve(home, claudeFolder: moved));
+        var policy = SandboxPolicyBuilder.Build(SandboxProfiles.Resolve("strict", []),
+            new SandboxSessionFolders { WorkingDirectory = temp.Folder("repo"), SkillFolders = [skills] }, host, [], "s");
+        CollectionAssert.Contains(policy.Denied.ToList(), synced);
+        CollectionAssert.Contains(policy.Denied.ToList(), target);
+        CollectionAssert.DoesNotContain(policy.ReadOnly.ToList(), target);
+    }
+
+    [TestMethod]
     public void TwoProfilesOfCodeAlta_NeverShareTheHomeOrTheCachesOfASandboxProfile()
     {
         using var temp = new TempTree();

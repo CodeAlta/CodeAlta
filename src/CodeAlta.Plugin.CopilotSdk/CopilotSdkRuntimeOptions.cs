@@ -7,7 +7,7 @@ using Microsoft.Copilot;
 
 namespace CodeAlta.Plugin.CopilotSdk;
 
-internal sealed class CopilotSdkRuntimeOptions(PluginProviderSettings provider, string dataDirectory, CopilotRuntimeInstaller installer, ICopilotSdkClientFactory factory, IPluginModelCatalog? catalog = null)
+internal sealed class CopilotSdkRuntimeOptions(PluginProviderSettings provider, string dataDirectory, CopilotRuntimeInstaller installer, ICopilotSdkClientFactory factory, IPluginModelCatalog? catalog = null, Func<string?>? resolveCopilotFolder = null)
 {
     public CopilotSdkSettings Settings { get; } = new(provider);
     public string ProviderName => provider.DisplayName;
@@ -36,7 +36,7 @@ internal sealed class CopilotSdkRuntimeOptions(PluginProviderSettings provider, 
 
     public async Task<ICopilotSdkClient> StartAsync(string cwd, CancellationToken ct, AgentProcessEnvironment? environment = null, IReadOnlyDictionary<string, string>? sandboxEnvironment = null)
     {
-        if (CopilotSdkSettings.Validate(provider) is { Count: > 0 } problems) throw new InvalidOperationException(string.Join(" ", problems));
+        if (CopilotSdkSettings.Validate(provider, resolveCopilotFolder) is { Count: > 0 } problems) throw new InvalidOperationException(string.Join(" ", problems));
         var path = Settings.Command is { } command ? CopilotSdkSettings.Expand(command) : (await installer.EnsureInstalledAsync(null, ct).ConfigureAwait(false)).Executable;
         if (!File.Exists(path)) throw new FileNotFoundException($"Copilot executable not found: {path}");
         var token = await TokenAsync(ct).ConfigureAwait(false);

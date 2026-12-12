@@ -607,6 +607,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
             var catalogOptions = new CatalogOptions
             {
                 GlobalRoot = globalRoot,
+                OtherToolEnvironment = options.ReadsUserHome && options.DiscoveryScope is null ? Agent.OtherToolEnvironment.Process : Agent.OtherToolEnvironment.Empty,
                 StateRoot = string.IsNullOrWhiteSpace(options.StateRoot) ? globalRoot : Path.GetFullPath(options.StateRoot),
                 Config = options.Config ?? throw new ArgumentException("The host has configuration options.", nameof(options)),
                 // Every store built from these options leaves the projects, the spaces and the global prompts as they are.

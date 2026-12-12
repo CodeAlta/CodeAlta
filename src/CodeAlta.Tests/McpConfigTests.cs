@@ -20,6 +20,25 @@ public sealed class McpConfigTests
     public void DisposeHome() => _home.Dispose();
 
     [TestMethod]
+    public void OtherTools_MovedCopilotKeepsUserHomeAndReportsItsOwnSourcePath()
+    {
+        var moved = Path.Combine(_home.Path, "custom");
+        foreach (var folder in new[] { Path.Combine(_home.Path, ".copilot"), moved })
+        {
+            Directory.CreateDirectory(folder);
+            var file = Path.Combine(folder, "mcp-config.json");
+            File.WriteAllText(file, """{"mcpServers":{"there":{"type":"local","command":"node","args":["${userHome}"]}}}""");
+            var home = new McpHome(_home.Path, null) { ResolveCopilotFolder = () => folder };
+            var snapshot = new McpConfigDiscovery().Discover(new McpConfigPathOptions { Home = home });
+            var server = snapshot.EffectiveServers.Single().Definition;
+            Assert.AreEqual(_home.Path, server.Args.Single());
+            Assert.AreEqual(file, server.SourcePath);
+            var row = new McpManagementService().RefreshSnapshot(new McpManagementRequest { Home = home, ProbeWritability = false }).Servers.Single(item => item.Key == "there");
+            Assert.AreEqual(folder == moved ? file : "~/.copilot/mcp-config.json", row.SourceName);
+        }
+    }
+
+    [TestMethod]
     public void OtherTools_DisablingCopilotLeavesTheProjectAndCodeAltaSources()
     {
         var home = new McpHome(_home.Path, null) { ResolveCopilotFolder = () => null };

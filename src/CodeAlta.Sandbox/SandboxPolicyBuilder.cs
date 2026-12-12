@@ -92,17 +92,18 @@ public static class SandboxPolicyBuilder
         var sessionRoot = Path.Combine(Full(host.DataRoot), "sessions", SafeName(sessionKey));
         var temp = Path.Combine(sessionRoot, "temp");
         var secrets = HomeSecrets.Select(entry => Path.Combine(home, entry)).Concat(host.SecretFolders.Select(Full)).ToList();
-        // Claude Code keeps multi-account claude.ai synced skills under `~/.claude/skills/synced/`: deny it even when
-        // `~/.claude/skills` is granted read-only so another account's synced skills stay unreachable in the sandbox.
-        var claudeSkills = Path.Combine(home, ".claude", "skills");
-        secrets.Add(Path.Combine(claudeSkills, "synced"));
-        if (RealPath(claudeSkills) is { } realClaudeSkills && !comparer.Equals(realClaudeSkills, claudeSkills))
-            secrets.Add(Path.Combine(realClaudeSkills, "synced"));
+        secrets.AddRange(host.OtherToolFolders.Select(Full));
+        // A grant of Claude skills must not include the multi-account sync cache, even through a link.
+        var synced = Path.Combine(host.ClaudeFolder ?? Path.Combine(home, ".claude"), "skills", "synced");
+        secrets.Add(synced);
+        if (RealPath(synced) is { } realSynced && !comparer.Equals(realSynced, synced)) secrets.Add(realSynced);
         // A working directory in a folder of secrets is not granted: a global session works in the folder of CodeAlta,
         // and works in a folder of its own in the sandbox. The worktrees CodeAlta keeps there are the exception.
         var codeAltaRoots = host.SecretFolders.Select(Full).Append(Path.Combine(home, ".alta"));
-        if (secrets.Any(secret => IsInside(secret, workingDirectory))
-            && !codeAltaRoots.Any(root => IsInside(Path.Combine(root, "worktrees"), workingDirectory) && !comparer.Equals(Path.Combine(root, "worktrees"), workingDirectory)))
+        // A tool folder nested in a CodeAlta worktree does not share the worktree exception.
+        if (host.OtherToolFolders.Any(folder => IsInside(folder, workingDirectory))
+            || (secrets.Any(secret => IsInside(secret, workingDirectory))
+                && !codeAltaRoots.Any(root => IsInside(Path.Combine(root, "worktrees"), workingDirectory) && !comparer.Equals(Path.Combine(root, "worktrees"), workingDirectory))))
         {
             workingDirectory = Path.Combine(sessionRoot, "work");
         }

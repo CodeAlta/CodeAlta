@@ -13,6 +13,17 @@ public sealed class SkillAndMcpUsageFactsTests
         => batch.Details.TryGetValue(new DetailKey(Q, list, name), out var count) ? count : 0;
 
     [TestMethod]
+    public void OtherTools_ClaudeActivationsAreClassifiedByKindNotFolder()
+    {
+        var b = new JournalBuilder();
+        b.ModelChanged(T0, "r1", "codex", "m", "Low")
+            .ToolDone(T0.AddSeconds(1), "r1", "a", "alta", argsJson: "{\"args\":[\"skill\",\"activate\",\"moved\"]}", kind: "Skill",
+                resultText: JournalBuilder.ActivationResult("moved", "UserClaude"))
+            .Idle(T0.AddSeconds(2), "r1");
+        Assert.AreEqual(1, Detail(SessionFactsReducerTests.Reduce(b), DetailList.Skill, "claude-code/moved"));
+    }
+
+    [TestMethod]
     public void SkillActivations_AreNamed_WhateverTheToolThatActivatesThem()
     {
         var b = new JournalBuilder();

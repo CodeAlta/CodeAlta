@@ -49,33 +49,7 @@ public static class ClaudeCodeProjectFolders
     /// <returns>The full path of the folder, or null when <paramref name="value"/> is blank.</returns>
     /// <exception cref="ArgumentException">The folder is not a valid path.</exception>
     public static string? ExpandConfigDirectory(string? value, string? home)
-    {
-        if (string.IsNullOrWhiteSpace(value))
-        {
-            return null;
-        }
-
-        var path = value.Trim();
-
-        // A configuration written on Windows (`~\.claude-business\`) names the same folder on macOS and Linux, where a
-        // backslash would otherwise be part of a file name.
-        if (!OperatingSystem.IsWindows())
-        {
-            path = path.Replace('\\', '/');
-        }
-
-        if (path == "~" || path.StartsWith("~/", StringComparison.Ordinal) || path.StartsWith("~\\", StringComparison.Ordinal))
-        {
-            if (string.IsNullOrWhiteSpace(home))
-            {
-                throw new ArgumentException($"The folder '{path}' starts with ~ and the home folder is not known.", nameof(home));
-            }
-
-            path = Path.Combine(home, path[1..].TrimStart('/', '\\'));
-        }
-
-        return Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-    }
+        => ConfigurationFolder.ExpandConfigDirectory(value, home);
 
     /// <summary>Gets the folder that holds the project folders of a configuration folder.</summary>
     /// <param name="configRoot">The configuration folder of Claude Code.</param>
