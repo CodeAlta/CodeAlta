@@ -49,6 +49,46 @@ const enter = async (page: Page, text: string) => {
   await page.command("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
 };
 
+test("a space inherits, customizes a copy with the same confirmations, and can go back to global", { skip: !edge, timeout: testLimit(90_000) }, async () => {
+  await withCanvas(async page => {
+    const source = "document.querySelector('#space-work-attribution')";
+    const choose = (value: string) => page.evaluate(`${source}.value = '${value}'; ${source}.dispatchEvent(new Event('change', { bubbles: true }))`);
+    await page.evaluate("attributionFixture.held.coAuthorTrailer = 'Assisted-by: CodeAlta'; attributionFixture.showSpace()");
+    await page.until(`${source}?.value === 'global'`, "the global choice");
+    assert.equal(await page.evaluate(trailer + " === null"), true);
+    await choose("space");
+    await page.until(`${trailer}?.value === 'Assisted-by: CodeAlta' && !!document.querySelector('.attribution-why')`, "the copy and why CodeAlta signs");
+    await page.click("#settings-commit-co-author + .bp6-control-indicator");
+    await page.clickText(".attribution-confirmation button", "Keep it");
+    await page.until(`!document.querySelector('.attribution-confirmation') && !${trailer}.disabled`, "the line kept");
+    assert.equal(await page.evaluate("attributionFixture.spaceSaved.length"), 1);
+
+    await page.click("#settings-external-writing-attribution + .bp6-control-indicator");
+    await page.clickText(".attribution-confirmation button", "Turn it off");
+    await page.until("!document.querySelector('.attribution-confirmation') && !document.querySelector('#settings-external-writing-attribution').checked", "the switch off");
+    assert.equal(await page.evaluate("attributionFixture.held.externalWriting"), true);
+    await enter(page, "Assisted-by: CodeAlta Work");
+    await page.until("attributionFixture.spaceSaved.length === 3", "the trailer saved in Work");
+    await choose("global");
+    await page.until(`${source}.value === 'global' && !${trailer}`, "the override removed");
+    assert.deepEqual(await page.evaluate("attributionFixture.spaceSaved.map(({spaceId, useGlobal, externalWriting, coAuthorTrailer}) => [spaceId, useGlobal, externalWriting, coAuthorTrailer])"), [
+      ["work", false, null, null], ["work", false, false, null], ["work", false, null, "Assisted-by: CodeAlta Work"], ["work", true, null, null],
+    ]);
+    // Returning to global can itself turn off a line. Keeping it leaves the override in place.
+    await page.evaluate("attributionFixture.held.coAuthor = false");
+    await choose("space");
+    await page.until(`${trailer}?.disabled`, "the global switch copied");
+    await page.click("#settings-commit-co-author + .bp6-control-indicator");
+    await page.until(`!${trailer}.disabled`, "the space turns the line on");
+    await choose("global");
+    await page.clickText(".attribution-confirmation button", "Keep it");
+    await page.until(`!document.querySelector('.attribution-confirmation') && ${source}.value === 'space'`, "the override kept");
+    assert.equal(await page.evaluate("attributionFixture.spaceSaved.length"), 6);
+    assert.equal(await page.evaluate("attributionFixture.saved.length"), 0);
+    assert.deepEqual(page.problems, []);
+  }, options);
+});
+
 test("the texts of attribution show the ones of CodeAlta until the user writes another, and each choice is saved alone", { skip: !edge, timeout: testLimit(90_000) }, async () => {
   await withCanvas(async page => {
     await page.until(`!!${trailer} && !!document.querySelector('${instruction}')`, "the trailer and the Markdown editor");

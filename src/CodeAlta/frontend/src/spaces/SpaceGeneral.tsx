@@ -11,11 +11,12 @@ import { joinedSessions } from "./sessionSpaceMove";
 import type { SpaceSectionProps } from "./spaceSection";
 import { maximumSpaceDescription, maximumSpaceName, spaceBrand, spaceColors, spaceNameProblem } from "./spaces";
 import { SpaceServerField } from "../fleet/SpaceServerField";
+import { SpaceAttribution } from "./SpaceAttribution";
 import { SpaceLinks } from "./SpaceLinks";
 
 /**
  * The section "General" of the page of a space: its name, its icon, its color, what it is for, and where its links
- * open, each saved when it changes.
+ * open, followed by the attribution choices of its sessions. Each is saved when it changes.
  */
 export function SpaceGeneral({ space, spaces, hub, canEdit, busy, run }: SpaceSectionProps) {
   const { t } = useShellLanguage();
@@ -35,7 +36,7 @@ export function SpaceGeneral({ space, spaces, hub, canEdit, busy, run }: SpaceSe
   const search = useLocalSearch();
   const [searchSaving, setSearchSaving] = useState(false);
   const searched = !isExcluded(search.state, "space", space.id);
-  return <Card className="appearance-settings space-section" aria-labelledby={`${id}-general`}>
+  const general = <Card className="appearance-settings space-section" aria-labelledby={`${id}-general`}>
     <h2 id={`${id}-general`}>{t("General")}</h2>
     <Field label={t("Name")} htmlFor={`${id}-name`}
       notice={problem && name.trim() !== space.name && <p className="settings-field-help" role="alert">{problem === "taken"
@@ -71,6 +72,10 @@ export function SpaceGeneral({ space, spaces, hub, canEdit, busy, run }: SpaceSe
     <SpaceServerField spaceId={space.id} epoch={hub.hostEpoch()} disabled={disabled} />
     {epoch && <SpaceLinks id={id} space={space} epoch={epoch} canEdit={canEdit} run={run} />}
   </Card>;
+  return <>
+    {general}
+    {epoch && <SpaceAttribution key={`${epoch}:${space.id}`} spaceId={space.id} epoch={epoch} disabled={disabled} run={run} />}
+  </>;
 }
 
 /**

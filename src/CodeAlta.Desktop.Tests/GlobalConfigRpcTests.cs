@@ -1160,6 +1160,38 @@ type = "fake-agent"
     }
 
     [TestMethod]
+    public async Task SpaceAttribution_CopiesGlobalOnce_UpdatesOneFieldAtATime_AndCanInheritAgain()
+    {
+        await using var fixture = new Fixture("");
+        var root = Path.GetDirectoryName(fixture.ConfigPath)!;
+        var spaces = new SpaceCatalog(new ProjectCatalog(new CatalogOptions { GlobalRoot = root }));
+        Assert.IsTrue((await spaces.CreateAsync("Work")).Succeeded);
+        var service = new GlobalConfigService(fixture.Store, fixture.Registry, root, Epoch) { Spaces = spaces };
+        var global = new AttributionSettings(false, "Assisted-by: Global", true, "Sign this.");
+        fixture.Store.SaveGlobalAttributionSettings(global);
+        var read = new SpaceAttributionRequest(Epoch, "work");
+        var copy = new SaveSpaceAttributionRequest(Epoch, "work", false, null, null, null, null);
+        Task<SpaceAttributionResponse> Save(SaveSpaceAttributionRequest request) => service.SaveSpaceAttributionAsync(request, CancellationToken.None);
+
+        Assert.AreEqual(SpaceAttributionResponse.Of(global, null), await service.SpaceAttributionAsync(read, CancellationToken.None));
+        Assert.AreEqual(SpaceAttributionResponse.Of(global, global), await Save(copy));
+        fixture.Store.SaveGlobalAttributionSettings(AttributionSettings.Default);
+        Assert.AreEqual(SpaceAttributionResponse.Of(AttributionSettings.Default, global), await service.SpaceAttributionAsync(read, CancellationToken.None));
+        Assert.AreEqual("ok", (await Save(copy with { CoAuthor = true, CoAuthorTrailer = "  Assisted-by: Work  " })).Status);
+        var changed = await Save(copy with { ExternalWriting = false, ExternalWritingInstruction = "" });
+        var custom = new AttributionSettings(true, "Assisted-by: Work", false, AttributionSettings.DefaultExternalWritingInstruction);
+        Assert.AreEqual(SpaceAttributionResponse.Of(AttributionSettings.Default, custom), changed);
+
+        Assert.AreEqual("invalid", (await Save(copy with { ExternalWritingInstruction = "two\nlines" })).Status);
+        Assert.AreEqual("stale_epoch", (await Save(copy with { ExpectedEpoch = "old" })).Status);
+        Assert.AreEqual("not_found", (await Save(copy with { SpaceId = "missing" })).Status);
+        Assert.AreEqual(changed, await service.SpaceAttributionAsync(read, CancellationToken.None));
+        Assert.AreEqual(AttributionSettings.Default, fixture.Store.LoadGlobalAttributionSettings());
+        Assert.AreEqual(SpaceAttributionResponse.Of(AttributionSettings.Default, null), await Save(copy with { UseGlobal = true }));
+        Assert.IsNull((await spaces.GetAsync("work"))!.Settings.Attribution);
+    }
+
+    [TestMethod]
     public async Task Attribution_SavesWhatTheRequestGives_KeepsTheRest_AndSaysWhyATextIsRefused()
     {
         await using var fixture = new Fixture("[providers.openai]\nenabled = true\ntype = \"openai-responses\"\napi_key = \"sk-kept\"\n");

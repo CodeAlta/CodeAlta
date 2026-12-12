@@ -3,7 +3,8 @@ import test from "node:test";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { locales, messages, translate } from "./localization";
-import { AttributionText, SessionSettings } from "./SessionSettings";
+import { AttributionText } from "./AttributionFields";
+import { SessionSettings } from "./SessionSettings";
 import { attributionSaved, namesCodeAlta } from "./attributionText";
 import { sessionTitleChoice, sessionTitleModes } from "./sessionTitles";
 import { ShellLanguageContext } from "./shellLanguage";
@@ -53,7 +54,8 @@ test("the card of the prompt suggestions is named and explained in every languag
 });
 
 test("the cards of the attribution are named and explained in every language, and their texts start as the ones of CodeAlta", () => {
-  for (const key of ["Commits", "Add CodeAlta as co-author", "Co-author line", "The trailer agents add, such as Co-authored-by: Name <email>. Empty for the one of CodeAlta.",
+  for (const key of ["Attribution", "Use the global settings", "Customize",
+    "Commits", "Add CodeAlta as co-author", "Co-author line", "The trailer agents add, such as Co-authored-by: Name <email>. Empty for the one of CodeAlta.",
     "Comments and messages", "Say that CodeAlta wrote it", "When an agent writes a pull request comment, an issue, a chat message or an email for you, it ends the text with a line saying that it comes from CodeAlta.",
     "Instruction to agents", "What agents are told about that line, in Markdown. Its line breaks become spaces.", "Use CodeAlta's text", "At most {count} characters.",
     "Why CodeAlta signs its work", "Clear provenance", "Help CodeAlta grow", "Both are on by default. Thank you for keeping them!",

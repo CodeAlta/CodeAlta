@@ -66,6 +66,40 @@ public sealed class CommitCoAuthorPromptTests
         StringAssert.Contains(off, SystemPromptBuilder.CoAuthorTrailer);
     }
 
+    [TestMethod]
+    public async Task Attribution_FollowsTheSessionSpace_AndReturnsToTheCurrentGlobalChoices()
+    {
+        using var fixture = new PromptFixture();
+        var spaces = fixture.Spaces;
+        Assert.IsTrue((await spaces.CreateAsync("Work")).Succeeded);
+        var global = new AttributionSettings(true, "Assisted-by: Home", true, "Sign as Home.");
+        var work = new AttributionSettings(true, "Assisted-by: Work", true, "Sign as Work.");
+        fixture.Store.SaveGlobalAttributionSettings(global);
+        StringAssert.Contains(fixture.Instructions("work"), global.CoAuthorTrailer);
+        Assert.IsTrue((await spaces.UpdateSettingsAsync("work", current => current with { Attribution = work })).Succeeded);
+        var custom = fixture.Instructions("work");
+        StringAssert.Contains(custom, work.CoAuthorTrailer);
+        StringAssert.Contains(custom, work.ExternalWritingInstruction);
+        Assert.DoesNotContain(global.CoAuthorTrailer, custom);
+        Assert.DoesNotContain(global.ExternalWritingInstruction, custom);
+        StringAssert.Contains(fixture.Instructions(), global.ExternalWritingInstruction);
+
+        Assert.IsTrue((await spaces.UpdateSettingsAsync("work", current => current with
+        {
+            Attribution = work with { CoAuthor = false, ExternalWriting = false },
+        })).Succeeded);
+        var off = fixture.Instructions("work");
+        Assert.DoesNotContain("- Commit messages:", off);
+        Assert.DoesNotContain(work.ExternalWritingInstruction, off);
+        Assert.DoesNotContain(global.ExternalWritingInstruction, off);
+
+        fixture.Store.SaveGlobalCommitCoAuthor(false);
+        Assert.IsTrue((await spaces.UpdateSettingsAsync("work", current => current with { Attribution = null })).Succeeded);
+        var inherited = fixture.Instructions("work");
+        Assert.DoesNotContain("- Commit messages:", inherited);
+        StringAssert.Contains(inherited, global.ExternalWritingInstruction);
+    }
+
     // An application folder with a prompt of its own and a configuration of the user, in a folder of the test.
     private sealed class PromptFixture : IDisposable
     {
@@ -88,10 +122,14 @@ public sealed class CommitCoAuthorPromptTests
 
         public CodeAltaConfigStore Store { get; }
 
-        public string Instructions()
+        public SpaceCatalog Spaces => new(new ProjectCatalog(_options));
+
+        public string Instructions(string? spaceId = null)
         {
             var template = new AgentInstructionTemplateProvider(null, _options, new FileSystemPromptContentLocator(_app), Store, new(Path.Combine(_root, "home"), _root));
-            var bundle = template.BuildGeneralInstructions(Session(_options.GlobalRoot), null, "model");
+            var session = Session(_options.GlobalRoot);
+            session.SpaceId = spaceId;
+            var bundle = template.BuildGeneralInstructions(session, null, "model");
             return $"{bundle.SystemMessage}\n{bundle.DeveloperInstructions}";
         }
 

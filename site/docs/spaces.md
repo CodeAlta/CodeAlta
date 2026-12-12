@@ -88,7 +88,7 @@ Click a card to open the page of its space. Each tab of the page says what its s
 {.table}
 | Section | What you set there | What its tab says |
 |---|---|---|
-| **General** | Name, icon, color, **What it is for**, and where its links open (see [Links](#links)) | |
+| **General** | Name, icon, color, **What it is for**, [links](#links) and [attribution](#attribution) | |
 | **Projects** | The projects of the space | How many |
 | **Resources** | The providers, MCP servers, skills, agent prompts and plugins its sessions can use (see [What a space has](#what-a-space-has)) | What it has, or **All shared** |
 | **New sessions** | The agent prompt, model tiers and fallback of its new sessions | The prompt, **Own model tiers**, or **Usual settings** |
@@ -145,6 +145,14 @@ A space can have its own provider, such as a Claude Code account for Business an
 - A provider of another space is refused, also to an agent.
 - A session whose provider leaves its space sends nothing more: its status line says why, and the provider chooser opens. A failed run never falls back to a provider of another space.
 - The composer reports the errors of the providers of its space only.
+
+### Attribution
+
+By default, every space follows **Settings > Sessions** for the [co-author line on commits](sessions/readme.md#codealta-as-co-author) and [what agents write elsewhere](sessions/readme.md#what-agents-write-elsewhere).
+
+To change them for one space, open it in **Settings > Spaces**. Under **General > Attribution**, choose **Customize**. This copies both switches and both texts. Edit them here without changing other spaces. Sessions in this space use your choices with their next prompt, even if the global settings change.
+
+Choose **Use the global settings** to remove the copy. A project cannot override either choice.
 
 ### New sessions and tools
 
@@ -357,6 +365,7 @@ Libraries I maintain and the projects I contribute to.
 | `new_sessions.fallback` | Its fallback: `enabled`, `on` with `quota` or `unavailable` to fall back on one failure only, and `resume` with `max_resumes` to [resume when the limit resets](model-tiers.md#resume-when-the-limit-resets) |
 | `new_sessions.sandbox` | The [sandbox](sessions/sandbox.md) of its sessions: a profile, or `off` |
 | `tools.disabled` | The tools of **Tools** |
+| `attribution` | The [attribution](#attribution) of this space: `co_author`, `co_author_trailer`, `external_writing` and `external_writing_instruction` |
 
 The spaces of a project are one line of its file, `~/.alta/projects/<name>.md`: `spaces: [work, open-source]`. A project only in Default has no `spaces` line, and an unknown id is ignored. Its sandbox is another line, `sandbox: "strict"`.
 

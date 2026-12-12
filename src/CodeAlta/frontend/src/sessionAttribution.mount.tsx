@@ -2,7 +2,8 @@
 // host does. Driven by sessionAttribution.browser.test.ts through `attributionFixture`.
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import type { GlobalConfigAttributionSettingsResponse, GlobalConfigSaveAttributionSettingsRequest } from "#neoastra";
+import type { GlobalConfigAttributionSettingsResponse, GlobalConfigSaveAttributionSettingsRequest, SaveSpaceAttributionRequest } from "#neoastra";
+import { SpaceAttribution } from "./spaces/SpaceAttribution";
 import { SessionSettings } from "./SessionSettings";
 import { ShellLanguageContext } from "./shellLanguage";
 
@@ -35,9 +36,31 @@ const api = {
   },
 };
 const filesApi = { list: async () => ({ status: "ok", platform: "windows", locations: [] }), open: async () => ({ status: "ok" }), reveal: async () => ({ status: "ok" }) };
-Object.assign(window, { attributionFixture: { saved: state.saved, held } });
+const spaceSaved: SaveSpaceAttributionRequest[] = [];
+let custom: GlobalConfigAttributionSettingsResponse | null = null;
+const spaceReply = () => ({ status: "ok", message: null, global: reply(), custom });
+const spaceApi = {
+  spaceAttribution: async () => spaceReply(),
+  saveSpaceAttribution: async (request: SaveSpaceAttributionRequest) => {
+    spaceSaved.push(request);
+    const current = custom ?? reply();
+    custom = request.useGlobal ? null : { ...current, coAuthor: request.coAuthor ?? current.coAuthor,
+      coAuthorTrailer: request.coAuthorTrailer ?? current.coAuthorTrailer, externalWriting: request.externalWriting ?? current.externalWriting,
+      externalWritingInstruction: request.externalWritingInstruction ?? current.externalWritingInstruction };
+    return spaceReply();
+  },
+};
+const root = createRoot(document.getElementById("root")!);
+function showSpace() {
+  root.render(<StrictMode>
+    <ShellLanguageContext.Provider value={{ locale: "en", choice: "en", setLanguage: () => {} }}>
+      <SpaceAttribution epoch="epoch" spaceId="work" disabled={false} api={spaceApi} run={change => change()} />
+    </ShellLanguageContext.Provider>
+  </StrictMode>);
+}
+Object.assign(window, { attributionFixture: { saved: state.saved, held, spaceSaved, showSpace } });
 
-createRoot(document.getElementById("root")!).render(<StrictMode>
+root.render(<StrictMode>
   <ShellLanguageContext.Provider value={{ locale: "en", choice: "en", setLanguage: () => {} }}>
     <div className="ide-shell" style={{ padding: 12, overflow: "auto", height: "100%", boxSizing: "border-box" }}>
       <SessionSettings epoch="epoch" api={api} filesApi={filesApi} />

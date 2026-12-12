@@ -1,9 +1,8 @@
 namespace CodeAlta.Catalog;
 
 /// <summary>
-/// How agents say that CodeAlta took part in what they write, from the global <c>[commits]</c> and
-/// <c>[external_writing]</c> tables: the trailer that ends the message of their commits, and the instruction about the
-/// texts they write in an external system (a pull request comment, an issue, a chat message, an email).
+/// How agents say that CodeAlta took part in what they write, globally or in one space: the trailer that ends the message
+/// of their commits, and the instruction about the texts they write in an external system.
 /// </summary>
 /// <param name="CoAuthor">Whether agents end the message of their commits with <paramref name="CoAuthorTrailer"/>.</param>
 /// <param name="CoAuthorTrailer">The trailer that ends the message of a commit: one line, <c>Token: value</c>.</param>
@@ -33,10 +32,31 @@ public sealed record AttributionSettings(bool CoAuthor, string CoAuthorTrailer, 
     /// <exception cref="InvalidDataException">A text is not one line, is too long, or the trailer is not <c>Token: value</c>.</exception>
     public static AttributionSettings Read(CodeAltaCommitSettingsDocument? commits, CodeAltaExternalWritingSettingsDocument? externalWriting)
     {
-        var trailer = Normalize(commits?.CoAuthorTrailer) ?? DefaultCoAuthorTrailer;
-        var instruction = Normalize(externalWriting?.Instruction) ?? DefaultExternalWritingInstruction;
-        if ((GetCoAuthorTrailerError(trailer) ?? GetExternalWritingInstructionError(instruction)) is { } error) throw new InvalidDataException(error);
-        return new(commits?.CoAuthor != false, trailer, externalWriting?.Attribution != false, instruction);
+        var settings = FromValues(commits?.CoAuthor, commits?.CoAuthorTrailer, externalWriting?.Attribution, externalWriting?.Instruction);
+        if (settings.Problem() is { } error) throw new InvalidDataException(error);
+        return settings;
+    }
+
+    /// <summary>Trims the two texts and fills in the defaults for empty fields, before validation.</summary>
+    /// <param name="coAuthor">Whether to include the trailer, on by default.</param>
+    /// <param name="trailer">The commit trailer.</param>
+    /// <param name="externalWriting">Whether to include the instruction, on by default.</param>
+    /// <param name="instruction">The instruction about external writing.</param>
+    /// <returns>The choices with their texts filled in.</returns>
+    public static AttributionSettings FromValues(bool? coAuthor, string? trailer, bool? externalWriting, string? instruction)
+        => new(coAuthor != false, Normalize(trailer) ?? DefaultCoAuthorTrailer,
+            externalWriting != false, Normalize(instruction) ?? DefaultExternalWritingInstruction);
+
+    internal string? Problem() => GetCoAuthorTrailerError(CoAuthorTrailer) ?? GetExternalWritingInstructionError(ExternalWritingInstruction);
+
+    // A bad text in a hand-edited file does not turn a switch back on or discard the other text.
+    internal AttributionSettings Sanitized()
+    {
+        return this with
+        {
+            CoAuthorTrailer = GetCoAuthorTrailerError(CoAuthorTrailer) is null ? CoAuthorTrailer : DefaultCoAuthorTrailer,
+            ExternalWritingInstruction = GetExternalWritingInstructionError(ExternalWritingInstruction) is null ? ExternalWritingInstruction : DefaultExternalWritingInstruction,
+        };
     }
 
     /// <summary>Gets why a trailer cannot end the message of a commit, or null when it can.</summary>

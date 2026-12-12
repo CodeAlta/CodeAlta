@@ -165,6 +165,27 @@ public sealed class CatalogYamlSerializer
         [JsonPropertyName("memory")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public SpaceMemoryFrontMatter? Memory { get; set; }
+
+        [JsonPropertyName("attribution")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public SpaceAttributionFrontMatter? Attribution { get; set; }
+    }
+
+    private sealed class SpaceAttributionFrontMatter
+    {
+        [JsonPropertyName("co_author")]
+        public bool? CoAuthor { get; set; }
+
+        [JsonPropertyName("co_author_trailer")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? CoAuthorTrailer { get; set; }
+
+        [JsonPropertyName("external_writing")]
+        public bool? ExternalWriting { get; set; }
+
+        [JsonPropertyName("external_writing_instruction")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? ExternalWritingInstruction { get; set; }
     }
 
     private sealed class SpaceMemoryFrontMatter
@@ -537,7 +558,12 @@ public sealed class CatalogYamlSerializer
             frontMatter.Skills is { } skills ? new SpaceSkills([.. (skills.Folders ?? []).Select(static folder => folder?.Trim() ?? string.Empty)]) : null,
             frontMatter.Fleet is { } fleet && Text(fleet.Server) is { } server ? new SpaceFleet(server, Text(fleet.Organization)) : null,
             frontMatter.Links is { } links ? new SpaceLinks(Text(links.Browser), Text(links.Profile)) : null,
-            frontMatter.Memory is { Enabled: not null } memory ? new SpaceMemory(memory.Enabled) : null);
+            frontMatter.Memory is { Enabled: not null } memory ? new SpaceMemory(memory.Enabled) : null)
+        {
+            Attribution = frontMatter.Attribution is { } attribution
+                ? AttributionSettings.FromValues(attribution.CoAuthor, attribution.CoAuthorTrailer, attribution.ExternalWriting, attribution.ExternalWritingInstruction)
+                : null,
+        };
     }
 
     // What the file writes of the settings: nothing for what is not set.
@@ -614,6 +640,17 @@ public sealed class CatalogYamlSerializer
         if (settings.Memory is { IsEmpty: false } memory)
         {
             frontMatter.Memory = new SpaceMemoryFrontMatter { Enabled = memory.Enabled };
+        }
+
+        if (settings.Attribution is { } attribution)
+        {
+            frontMatter.Attribution = new SpaceAttributionFrontMatter
+            {
+                CoAuthor = attribution.CoAuthor,
+                CoAuthorTrailer = attribution.CoAuthorTrailer == AttributionSettings.DefaultCoAuthorTrailer ? null : attribution.CoAuthorTrailer,
+                ExternalWriting = attribution.ExternalWriting,
+                ExternalWritingInstruction = attribution.ExternalWritingInstruction == AttributionSettings.DefaultExternalWritingInstruction ? null : attribution.ExternalWritingInstruction,
+            };
         }
     }
 

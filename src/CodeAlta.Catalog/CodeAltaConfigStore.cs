@@ -2181,14 +2181,8 @@ public sealed partial class CodeAltaConfigStore
             return AttributionSettings.Default;
         }
 
-        // A text written by hand that is not valid does not turn a choice the file makes back.
-        var trailer = AttributionSettings.Normalize(document.Commits?.CoAuthorTrailer);
-        var instruction = AttributionSettings.Normalize(document.ExternalWriting?.Instruction);
-        return new AttributionSettings(
-            document.Commits?.CoAuthor != false,
-            AttributionSettings.GetCoAuthorTrailerError(trailer) is null ? trailer! : AttributionSettings.DefaultCoAuthorTrailer,
-            document.ExternalWriting?.Attribution != false,
-            AttributionSettings.GetExternalWritingInstructionError(instruction) is null ? instruction! : AttributionSettings.DefaultExternalWritingInstruction);
+        return AttributionSettings.FromValues(document.Commits?.CoAuthor, document.Commits?.CoAuthorTrailer,
+            document.ExternalWriting?.Attribution, document.ExternalWriting?.Instruction).Sanitized();
     }
 
     /// <summary>
@@ -2262,9 +2256,8 @@ public sealed partial class CodeAltaConfigStore
     public void SaveGlobalAttributionSettings(AttributionSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        var trailer = AttributionSettings.Normalize(settings.CoAuthorTrailer) ?? AttributionSettings.DefaultCoAuthorTrailer;
-        var instruction = AttributionSettings.Normalize(settings.ExternalWritingInstruction) ?? AttributionSettings.DefaultExternalWritingInstruction;
-        if ((AttributionSettings.GetCoAuthorTrailerError(trailer) ?? AttributionSettings.GetExternalWritingInstructionError(instruction)) is { } error)
+        settings = AttributionSettings.FromValues(settings.CoAuthor, settings.CoAuthorTrailer, settings.ExternalWriting, settings.ExternalWritingInstruction);
+        if (settings.Problem() is { } error)
         {
             throw new ArgumentException(error, nameof(settings));
         }
@@ -2273,8 +2266,8 @@ public sealed partial class CodeAltaConfigStore
         using var writing = ConfigFileLock.Acquire(_options.ConfigPath);
         var document = LoadDocument(_options.ConfigPath);
         NormalizeDocument(document);
-        document.Commits = new CodeAltaCommitSettingsDocument { CoAuthor = settings.CoAuthor ? null : false, CoAuthorTrailer = trailer };
-        document.ExternalWriting = new CodeAltaExternalWritingSettingsDocument { Attribution = settings.ExternalWriting ? null : false, Instruction = instruction };
+        document.Commits = new CodeAltaCommitSettingsDocument { CoAuthor = settings.CoAuthor ? null : false, CoAuthorTrailer = settings.CoAuthorTrailer };
+        document.ExternalWriting = new CodeAltaExternalWritingSettingsDocument { Attribution = settings.ExternalWriting ? null : false, Instruction = settings.ExternalWritingInstruction };
         Save(_options.ConfigPath, document);
     }
 

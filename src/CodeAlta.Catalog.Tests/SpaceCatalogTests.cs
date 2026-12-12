@@ -297,6 +297,35 @@ public sealed class SpaceCatalogTests
     }
 
     [TestMethod]
+    public async Task Attribution_IsOptional_RoundTripsBothChoices_AndRejectsBadTexts()
+    {
+        using var fixture = new Fixture();
+        var space = (await fixture.Spaces.CreateAsync("Work")).Space!;
+        var path = Path.Combine(fixture.Options.SpacesRoot, "work.md");
+        var plain = await File.ReadAllTextAsync(path);
+        Assert.IsNull(space.Settings.Attribution);
+
+        Task<SpaceChange> Set(AttributionSettings? value)
+            => fixture.Spaces.UpdateSettingsAsync("work", current => current with { Attribution = value });
+
+        var custom = new AttributionSettings(false, "Assisted-by: Work <agent@example.com>", true, "Sign it: _Posted by Work._");
+        Assert.IsTrue((await Set(custom)).Succeeded);
+        var settings = (await fixture.Spaces.GetAsync("work"))!.Settings;
+        Assert.IsFalse(settings.IsEmpty);
+        Assert.AreEqual(custom, settings.Attribution);
+        StringAssert.Contains(await File.ReadAllTextAsync(path), "attribution:");
+        Assert.AreEqual(SpaceChangeStatus.Invalid, (await Set(custom with { CoAuthorTrailer = "no colon" })).Status);
+        Assert.AreEqual(SpaceChangeStatus.Invalid, (await Set(custom with { ExternalWritingInstruction = "two\nlines" })).Status);
+        Assert.AreEqual(custom, (await fixture.Spaces.GetAsync("work"))!.Settings.Attribution);
+
+        // A space explicitly choosing the built-in texts is not the same as following the user.
+        Assert.IsTrue((await Set(AttributionSettings.Default)).Succeeded);
+        Assert.AreEqual(AttributionSettings.Default, (await fixture.Spaces.GetAsync("work"))!.Settings.Attribution);
+        Assert.IsTrue((await Set(null)).Succeeded);
+        Assert.AreEqual(plain, await File.ReadAllTextAsync(path));
+    }
+
+    [TestMethod]
     public async Task TheServerOfASpace_IsWrittenInItsFile_AndAnAddressThatIsNotOneIsRefused()
     {
         using var fixture = new Fixture();

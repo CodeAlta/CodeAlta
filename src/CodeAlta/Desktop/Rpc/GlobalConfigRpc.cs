@@ -266,6 +266,58 @@ internal sealed partial class GlobalConfigService
         }
     }
 
+    /// <summary>Reads both choices so the space page can also confirm a switch back to a global setting that is off.</summary>
+    [NeoRpcMethod("spaceAttribution")]
+    public async Task<SpaceAttributionResponse> SpaceAttributionAsync(SpaceAttributionRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (_store is null || Spaces is null) return new("unavailable");
+        if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return new("stale_epoch");
+        try
+        {
+            var space = await Spaces.GetAsync(request.SpaceId, cancellationToken).ConfigureAwait(false);
+            return space is null ? new("not_found") : SpaceAttributionResponse.Of(_store.LoadGlobalAttributionSettings(), space.Settings.Attribution);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return new("read_failed");
+        }
+    }
+
+    /// <summary>Customizing starts with a copy of the global settings. Subsequent edits change just the field sent.</summary>
+    [NeoRpcMethod("saveSpaceAttribution")]
+    public async Task<SpaceAttributionResponse> SaveSpaceAttributionAsync(SaveSpaceAttributionRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (_store is null || Spaces is null) return new("unavailable");
+        if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return new("stale_epoch");
+        var global = _store.LoadGlobalAttributionSettings();
+        try
+        {
+            var change = await Spaces.UpdateSettingsAsync(request.SpaceId, settings =>
+            {
+                var current = settings.Attribution ?? global;
+                return settings with
+                {
+                    Attribution = request.UseGlobal ? null : Catalog.AttributionSettings.FromValues(
+                        request.CoAuthor ?? current.CoAuthor, request.CoAuthorTrailer ?? current.CoAuthorTrailer,
+                        request.ExternalWriting ?? current.ExternalWriting, request.ExternalWritingInstruction ?? current.ExternalWritingInstruction),
+                };
+            }, cancellationToken).ConfigureAwait(false);
+            return change.Status switch
+            {
+                SpaceChangeStatus.Ok => SpaceAttributionResponse.Of(global, change.Space!.Settings.Attribution),
+                SpaceChangeStatus.NotFound => new("not_found", change.Message),
+                SpaceChangeStatus.Invalid => new("invalid", change.Message),
+                _ => new("conflict", change.Message),
+            };
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return new("write_failed");
+        }
+    }
+
     /// <summary>Reads whether the model suggests the next prompt at the end of a turn (<c>[sessions] prompt_suggestions</c>).</summary>
     [NeoRpcMethod("promptSuggestionSettings")]
     public GlobalConfigPromptSuggestionSettingsResponse PromptSuggestionSettings(GlobalConfigSessionTitlesRequest request)
@@ -1348,6 +1400,19 @@ internal sealed record GlobalConfigSaveReviewSettingsRequest(string? ExpectedEpo
 
 /// <param name="BeforeCommit">Whether the user reviews the changes of every session before an agent commits them.</param>
 internal sealed record GlobalConfigReviewSettingsResponse(string Status, bool BeforeCommit);
+
+internal sealed record SpaceAttributionRequest(string ExpectedEpoch, string SpaceId);
+
+internal sealed record SaveSpaceAttributionRequest(string ExpectedEpoch, string SpaceId, bool UseGlobal,
+    bool? CoAuthor, string? CoAuthorTrailer, bool? ExternalWriting, string? ExternalWritingInstruction);
+
+internal sealed record SpaceAttributionResponse(string Status, string? Message = null,
+    GlobalConfigAttributionSettingsResponse? Global = null, GlobalConfigAttributionSettingsResponse? Custom = null)
+{
+    internal static SpaceAttributionResponse Of(AttributionSettings global, AttributionSettings? custom)
+        => new("ok", null, GlobalConfigAttributionSettingsResponse.Of("ok", global),
+            custom is null ? null : GlobalConfigAttributionSettingsResponse.Of("ok", custom));
+}
 
 /// <summary>The attribution choices to save; a choice that is null stays as it is.</summary>
 /// <param name="ExpectedEpoch">The host epoch the page was loaded with.</param>

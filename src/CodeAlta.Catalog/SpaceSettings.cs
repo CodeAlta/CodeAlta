@@ -23,17 +23,20 @@ namespace CodeAlta.Catalog;
 public sealed record SpaceSettings(SpaceNewSessions? NewSessions = null, SpaceIdentity? Identity = null, SpaceTools? Tools = null, SpaceSkills? Skills = null,
     SpaceFleet? Fleet = null, SpaceLinks? Links = null, SpaceMemory? Memory = null)
 {
+    /// <summary>Gets the attribution choices of this space, or null to follow the global settings.</summary>
+    public AttributionSettings? Attribution { get; init; }
+
     /// <summary>Gets settings that set nothing.</summary>
     public static SpaceSettings Empty { get; } = new();
 
     /// <summary>Gets whether nothing is set.</summary>
     public bool IsEmpty => (NewSessions?.IsEmpty ?? true) && (Identity?.IsEmpty ?? true) && (Tools?.IsEmpty ?? true) && (Skills?.IsEmpty ?? true)
-        && (Fleet?.IsEmpty ?? true) && (Links?.IsEmpty ?? true) && (Memory?.IsEmpty ?? true);
+        && (Fleet?.IsEmpty ?? true) && (Links?.IsEmpty ?? true) && (Memory?.IsEmpty ?? true) && Attribution is null;
 
     /// <summary>Tells what is wrong with the settings.</summary>
     /// <returns>The first problem found, or <see langword="null"/> when they are valid.</returns>
     public string? Problem()
-        => NewSessions?.Problem() ?? Identity?.Problem() ?? Tools?.Problem() ?? Skills?.Problem() ?? Fleet?.Problem() ?? Links?.Problem() ?? Memory?.Problem();
+        => NewSessions?.Problem() ?? Identity?.Problem() ?? Tools?.Problem() ?? Skills?.Problem() ?? Fleet?.Problem() ?? Links?.Problem() ?? Memory?.Problem() ?? Attribution?.Problem();
 
     /// <summary>
     /// Keeps what is valid of settings read from a file: a value that is not valid is left out, so that one wrong
@@ -41,7 +44,10 @@ public sealed record SpaceSettings(SpaceNewSessions? NewSessions = null, SpaceId
     /// </summary>
     /// <returns>The settings without their invalid values.</returns>
     public SpaceSettings Sanitized()
-        => new(NewSessions?.Sanitized(), Identity?.Sanitized(), Tools?.Sanitized(), Skills?.Sanitized(), Fleet?.Sanitized(), Links?.Sanitized(), Memory?.Sanitized());
+        => new(NewSessions?.Sanitized(), Identity?.Sanitized(), Tools?.Sanitized(), Skills?.Sanitized(), Fleet?.Sanitized(), Links?.Sanitized(), Memory?.Sanitized())
+        {
+            Attribution = Attribution?.Sanitized(),
+        };
 
     // Text on one line, without control characters, of at most the length given.
     internal static bool IsLine([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] string? value, int maximum)

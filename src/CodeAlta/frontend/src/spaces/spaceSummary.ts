@@ -34,7 +34,7 @@ export function readSpacePageLink(page: string): SpacePageTarget | null {
 /** The section of a space page a per-space setting belongs to; null for overview settings (`spaces.list`, `spaces.show_others`). */
 export const spaceSettingSections: Readonly<Record<string, SpaceSection>> = Object.freeze({
   "spaces.projects": "projects",
-  "spaces.links": "general", "spaces.search": "general", "spaces.server": "general",
+  "spaces.links": "general", "spaces.attribution": "general", "spaces.search": "general", "spaces.server": "general",
   "spaces.resources": "resources",
   "spaces.agent_prompt": "newSessions", "spaces.sandbox": "newSessions", "spaces.model_tiers": "newSessions",
   "spaces.tools.disabled": "tools",

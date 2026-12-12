@@ -282,7 +282,7 @@ co_author = false
 co_author_trailer = "Assisted-by: Contoso Agent <agents@contoso.example>"
 ```
 
-A session takes the change with its next prompt. Commits you make yourself do not get the line.
+A session takes the change with its next prompt unless its [space has its own attribution](../spaces.md#attribution). To change the line for just one space, choose **Customize** under **General > Attribution** on its page. Commits you make yourself do not get the line.
 
 ### What agents write elsewhere
 
@@ -297,7 +297,7 @@ _This review was written by [CodeAlta](https://codealta.io)._
 - Clear **Say that CodeAlta wrote it**, and agents are told nothing about it.
 - Change in **Instruction to agents** what they are told instead, such as ``End what you post for me with `_Posted by the Contoso agent._` ``. The editor starts with the instruction of CodeAlta, in Markdown, for you to tweak; **Save** or Ctrl+S keeps it, on one line of 1000 characters at most, and **Use CodeAlta's text** goes back to the instruction of CodeAlta.
 
-Both are in `~/.alta/config.toml`, and a session takes them with its next prompt:
+These are the global settings in `~/.alta/config.toml`. A session takes them with its next prompt unless its [space has its own attribution](../spaces.md#attribution):
 
 ```toml
 [external_writing]
@@ -305,7 +305,7 @@ attribution = false
 instruction = "End what you post for me with `_Posted by the Contoso agent._`"
 ```
 
-Agents cannot change these two settings. A provider can add an attribution of its own, which these settings do not remove.
+Only you can change these two settings, globally or for a space. A provider can add an attribution of its own, which these settings do not remove.
 
 ## Prompt suggestions
 

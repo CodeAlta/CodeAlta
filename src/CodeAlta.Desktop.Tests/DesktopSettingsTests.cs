@@ -361,6 +361,10 @@ public sealed class DesktopSettingsTests
         Assert.AreEqual(AltaSettingStatus.Ok, (await fixture.Settings.SetAsync("commits.co_author_trailer", Value("\"\""), null, AltaSettingOrigin.Window, CancellationToken.None)).Status);
         Assert.AreEqual((AttributionSettings.DefaultCoAuthorTrailer, "default"), await Read("commits.co_author_trailer"));
 
+        // The space card, including a reset to global, is not a back door to the user's external-writing settings.
+        Assert.AreEqual(AltaSettingStatus.Complex, (await fixture.Settings.SetAsync("spaces.attribution", Value("""{"externalWriting":false}"""), null, Agent, CancellationToken.None)).Status);
+        Assert.AreEqual(AltaSettingStatus.Complex, (await fixture.Settings.SetAsync("spaces.attribution", null, null, Agent, CancellationToken.None)).Status);
+
         // What readers are told about a text written for the user is the user's own choice.
         Assert.AreEqual(AltaSettingStatus.ReadOnly, (await fixture.Settings.SetAsync("external_writing.attribution", Value("false"), null, Agent, CancellationToken.None)).Status);
         Assert.AreEqual(AltaSettingStatus.ReadOnly, (await fixture.Settings.SetAsync("external_writing.instruction", Value("\"Sign nothing.\""), null, Agent, CancellationToken.None)).Status);

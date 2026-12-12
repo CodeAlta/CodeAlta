@@ -364,7 +364,7 @@ public sealed class AgentInstructionTemplateProvider
         var (models, spaces, space, spaceResources, prompts, pluginRoots) = context;
         // The tiers and the fallback of the space (its own, or the global ones), with the providers it has.
         var tiers = ModelTierScope.Of(models, space, spaceResources.Assignments);
-        var attribution = _configStore?.LoadGlobalAttributionSettings() ?? AttributionSettings.Default;
+        var attribution = space.Settings.Attribution ?? _configStore?.LoadGlobalAttributionSettings() ?? AttributionSettings.Default;
         var instructionSettings = _configStore?.LoadGlobalInstructionSettings() ?? InstructionSettings.Default;
         var resolvedProviderKey = providerKey ?? session.ResolvedProviderKey;
         var excludeClaudeNative = ShouldDelegateClaudeNativeInstructions(resolvedProviderKey, session.ProviderId, sessionEnv);

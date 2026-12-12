@@ -82,6 +82,8 @@ test("Fleet pages, per-feature log levels, and newly indexed settings are found 
   assert.ok(ids("plans_folder").includes("work_items.plans_folder"));
   assert.ok(ids("git log level").includes("logging.features.git"));
   assert.ok(ids("show other spaces").includes("spaces.show_others"));
+  assert.ok(ids("spaces co-author").includes("spaces.attribution"));
+  assert.ok(ids("spaces external writing").includes("spaces.attribution"));
   assert.ok(ids("release notes").includes("about.release_notes.hide_on_startup"));
   assert.ok(ids("check connection").includes("network.connection_check"));
   assert.ok(ids("client configuration").includes("mcp_host.client_configuration"));
