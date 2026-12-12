@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.IO.Pipes;
 using System.Net.WebSockets;
@@ -90,12 +91,37 @@ public static class BrowserRelay
 
     private static async Task PumpAsync(ChildProcess browser, Stream input, Stream output, Stream toBrowser, Stream fromBrowser, CancellationToken token)
     {
+        using var stopping = CancellationTokenSource.CreateLinkedTokenSource(token);
         try
         {
-            var ended = await Task.WhenAny(input.CopyToAsync(toBrowser, token), fromBrowser.CopyToAsync(output, token)).ConfigureAwait(false);
+            var ended = await Task.WhenAny(
+                CopyFlushingAsync(input, toBrowser, stopping.Token),
+                CopyFlushingAsync(fromBrowser, output, stopping.Token)).ConfigureAwait(false);
             await ended.ConfigureAwait(false);
         }
-        finally { await browser.StopAsync(TimeSpan.Zero, TimeSpan.FromSeconds(2)).ConfigureAwait(false); }
+        finally
+        {
+            await stopping.CancelAsync().ConfigureAwait(false);
+            await browser.StopAsync(TimeSpan.Zero, TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+        }
+    }
+
+    internal static async Task CopyFlushingAsync(Stream source, Stream destination, CancellationToken token)
+    {
+        var buffer = ArrayPool<byte>.Shared.Rent(32 * 1024);
+        try
+        {
+            int read;
+            while ((read = await source.ReadAsync(buffer, token).ConfigureAwait(false)) > 0)
+            {
+                await destination.WriteAsync(buffer.AsMemory(0, read), token).ConfigureAwait(false);
+                await destination.FlushAsync(token).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
     internal static async Task BridgeAsync(WebSocket socket, Stream input, Stream output, CancellationToken token)

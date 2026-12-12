@@ -37,6 +37,29 @@ public sealed class SandboxWorkerTests
     }
 
     [TestMethod]
+    public async Task BrowserRelay_CopyFlushesSmallMessagesThroughABufferedPipe()
+    {
+        using var hostToRelay = new AnonymousPipeServerStream(PipeDirection.Out);
+        using var relayInput = new AnonymousPipeClientStream(PipeDirection.In, hostToRelay.ClientSafePipeHandle);
+        using var relayToBrowser = new AnonymousPipeServerStream(PipeDirection.Out);
+        using var browserInput = new AnonymousPipeClientStream(PipeDirection.In, relayToBrowser.ClientSafePipeHandle);
+        using var bufferedToBrowser = new BufferedStream(relayToBrowser, 4096);
+        using var cts = new CancellationTokenSource(TestTime.Seconds(10));
+        var copy = BrowserRelay.CopyFlushingAsync(relayInput, bufferedToBrowser, cts.Token);
+
+        var payload = "{\"id\":1,\"method\":\"Browser.getVersion\"}\0"u8.ToArray();
+        await hostToRelay.WriteAsync(payload, cts.Token);
+        await hostToRelay.FlushAsync(cts.Token);
+
+        var received = new byte[payload.Length];
+        await browserInput.ReadExactlyAsync(received, cts.Token).AsTask().WithinAsync(TestTime.Seconds(5));
+        CollectionAssert.AreEqual(payload, received);
+
+        hostToRelay.Dispose();
+        await copy.WithinAsync(TestTime.Seconds(5));
+    }
+
+    [TestMethod]
     public async Task TheFileTools_RunInTheWorker_AndAskTheirPermissionsToCodeAlta()
     {
         using var temp = new TempTree();

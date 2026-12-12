@@ -73,7 +73,8 @@ public sealed class SandboxPolicyBuilderTests
         var host = new SandboxHost
         {
             DataRoot = temp.Folder("data"), HomeDirectory = temp.Folder("home"), ProgramFolders = [runtime],
-            SecretFolders = [secrets], ToolFolders = [project], Environment = new Dictionary<string, string> { ["TOKEN"] = "secret" },
+            SecretFolders = [secrets], ToolFolders = [project],
+            Environment = new Dictionary<string, string> { ["TOKEN"] = "secret", ["DOTNET_ROOT"] = runtime },
         };
         await using var proxy = Network.SandboxNetworkProxy.Start(null, profile.LocalPorts, []);
         var launch = new Core.Processes.BrowserContainerLaunch(Path.Combine(install, "browser"), [], false, temp.Folder("profile"),
@@ -82,6 +83,7 @@ public sealed class SandboxPolicyBuilderTests
         CollectionAssert.AreEquivalent(new[] { install, runtime }, policy.ReadOnly.ToArray());
         CollectionAssert.AreEquivalent(new[] { launch.Profile, launch.Uploads }, policy.ReadWrite.ToArray());
         Assert.IsFalse(policy.Environment.ContainsKey("TOKEN"));
+        Assert.AreEqual(runtime, policy.Environment["DOTNET_ROOT"]);
         Assert.IsTrue(policy.ThroughProxy);
         var request = Mxc.MxcRequests.Create(policy, "relay", proxy.Endpoint);
         Assert.AreEqual(proxy.Endpoint, request.Network!.RuntimeConfig!.NetworkProxy);

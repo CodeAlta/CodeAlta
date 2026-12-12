@@ -605,8 +605,10 @@ public static class SandboxPolicyBuilder
             var windows = System.Environment.GetFolderPath(System.Environment.SpecialFolder.Windows);
             environment["SystemRoot"] = environment["windir"] = windows;
             environment["PATH"] = Path.Combine(windows, "System32");
+            if (Lookup(host.Environment, "DOTNET_ROOT(x86)") is { } dotnetRootX86) environment["DOTNET_ROOT(x86)"] = dotnetRootX86;
         }
         else environment["PATH"] = "/usr/bin:/bin";
+        if (Lookup(host.Environment, "DOTNET_ROOT") is { } dotnetRoot) environment["DOTNET_ROOT"] = dotnetRoot;
 
         return new SandboxPolicy
         {
