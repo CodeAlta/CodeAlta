@@ -4,6 +4,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsAotCompatible>true</IsAotCompatible>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <Description>Drives web browsers for the agents of CodeAlta: the Chrome DevTools Protocol for Chromium browsers, WebDriver BiDi for Firefox, and the tools of Chrome DevTools MCP over both.</Description>
   </PropertyGroup>

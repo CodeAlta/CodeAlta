@@ -1,4 +1,5 @@
 using System.Text;
+using CodeAlta.Browser.Annotations;
 using CodeAlta.Browser.Performance;
 using CodeAlta.Browser.Tools;
 
@@ -165,6 +166,84 @@ public sealed class BrowserFilesAndTraceTests
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
+    }
+
+    [TestMethod]
+    public async Task ANewOutputCannotFollowALinkInsertedJustBeforeOpen()
+    {
+        if (!TestLinks.CanCreateSymbolicLinks) Assert.Inconclusive("Symbolic links unavailable.");
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var work = folder.CreateSubdirectory("work").FullName;
+            var outside = Path.Combine(folder.FullName, "keep.txt");
+            await File.WriteAllTextAsync(outside, "kept");
+            var files = new BrowserFiles(work, [work], [work], folder.FullName);
+            var output = files.ResolveWrite("new.txt", "filePath");
+            File.CreateSymbolicLink(output, outside);
+            await Assert.ThrowsExactlyAsync<BrowserToolException>(() => files.WriteAsync(output, "replacement", default));
+            Assert.AreEqual("kept", await File.ReadAllTextAsync(outside));
+        }
+        finally { folder.Delete(true); }
+    }
+
+    [TestMethod]
+    public async Task ALinkInsertedBeforeParentCreationCannotCreateAnOutsideDirectory()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var work = folder.CreateSubdirectory("work").FullName;
+            var outside = folder.CreateSubdirectory("outside").FullName;
+            var files = new BrowserFiles(work, [work], [work], folder.FullName);
+            var output = files.ResolveWrite("sub/missing/new.txt", "filePath");
+            var sub = Path.Combine(work, "sub");
+            Assert.IsFalse(Directory.Exists(sub));
+            if (OperatingSystem.IsWindows())
+            {
+                await System.Diagnostics.Process.RunAsync(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{sub}\" \"{outside}\"") { CreateNoWindow = true, InheritedHandles = [] });
+            }
+            else Directory.CreateSymbolicLink(sub, outside);
+
+            await Assert.ThrowsExactlyAsync<BrowserToolException>(() => files.WriteAsync(output, "new", default));
+            Assert.IsFalse(Directory.Exists(Path.Combine(outside, "missing")));
+            Directory.Delete(sub);
+            await files.WriteAsync(output, "new", default);
+            Assert.AreEqual("new", await File.ReadAllTextAsync(output));
+        }
+        finally { folder.Delete(true); }
+    }
+
+    [TestMethod]
+    public async Task OnlyRegularFilesAreReadForScriptsUploadsAndSources()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var root = folder.FullName;
+            var files = new BrowserFiles(root, [root], [root], Path.Combine(root, "tmp"));
+            var paths = new List<string> { folder.CreateSubdirectory("directory.js").FullName };
+            if (TestLinks.CanCreateSymbolicLinks)
+            {
+                var target = Path.Combine(root, "target.js");
+                await File.WriteAllTextAsync(target, "inside");
+                paths.Add(File.CreateSymbolicLink(Path.Combine(root, "alias.js"), target).FullName);
+            }
+            if (!OperatingSystem.IsWindows())
+            {
+                var pipe = Path.Combine(root, "pipe.js");
+                await System.Diagnostics.Process.RunAsync(new System.Diagnostics.ProcessStartInfo("mkfifo") { ArgumentList = { pipe }, InheritedHandles = [] });
+                Assert.IsTrue(File.Exists(pipe));
+                paths.Add(pipe);
+            }
+            foreach (var path in paths)
+            {
+                await Assert.ThrowsExactlyAsync<BrowserToolException>(() => files.ReadTextAsync(path, "script", default));
+                await Assert.ThrowsExactlyAsync<BrowserToolException>(() => files.StageReadAsync(path, "upload", default));
+                Assert.IsNull(new SourceLocator.FileGate(files).Read(path));
+            }
+        }
+        finally { folder.Delete(true); }
     }
 
     [TestMethod]

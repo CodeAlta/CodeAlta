@@ -313,7 +313,7 @@ internal sealed partial class SourceLocator
         // A file that exists and that the session may read: a path outside its folders is never touched.
         private string? Existing(string path)
         {
-            try { return gate.CanRead(path) && File.Exists(path) ? Real(path) : null; }
+            try { return gate.CanRead(path) && File.Exists(path) ? Path.GetFullPath(path) : null; }
             catch (Exception exception) when (exception is ArgumentException or IOException) { return null; }
         }
 
@@ -510,17 +510,17 @@ internal sealed partial class SourceLocator
         /// <summary>
         /// Reads a file <see cref="CanRead"/> accepted, then checks what was opened: a file or a folder of its path replaced
         /// by a link between the check and the opening could lead out of the folders, into a denied one or to a file of
-        /// secrets. Where the system does not tell the path of an opened file, the path is resolved again, which leaves a
-        /// smaller window. The limit of size is kept on what was opened, while it is read: the file can grow meanwhile.
+        /// secrets. The limit of size is kept on what was opened, while it is read: the file can grow meanwhile.
         /// </summary>
         internal string? ReadChecked(string path)
         {
             try
             {
                 // A dev server or an editor may be writing the file, or replace it, while it is read.
-                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 4096);
-                var opened = BrowserFileHandles.PathOf(stream.SafeFileHandle) ?? BrowserFiles.RealPath(path);
-                if (!Allows(opened)) return null;
+                var full = Path.GetFullPath(path);
+                if (!Allows(full) && !CanRead(full)) return null;
+                using var stream = BrowserFileHandles.OpenRegular(full, null, write: false);
+                if (BrowserFileHandles.PathOf(stream.SafeFileHandle) is not { } opened || !Allows(opened)) return null;
                 using var bytes = new MemoryStream();
                 var buffer = ArrayPool<byte>.Shared.Rent(81920);
                 try

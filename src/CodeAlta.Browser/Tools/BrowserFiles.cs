@@ -47,14 +47,13 @@ internal sealed record BrowserFiles(string BaseDirectory, IReadOnlyList<string> 
         return full;
     }
 
-    /// <summary>Resolves a path a tool writes; its folder is created.</summary>
+    /// <summary>Resolves a path a tool writes. Only the handle-relative write creates folders.</summary>
     /// <exception cref="BrowserToolException">The path is outside the folders, or names a folder.</exception>
     public string ResolveWrite(string path, string argument)
     {
         var (full, target) = Resolve(path, argument, WriteRoots, "written to");
         if (ReadOnly.Any(entry => IsWithin(target, RealPath(entry)))) throw new BrowserToolException("not-allowed", $"The path of \"{argument}\" is read-only for this session.");
         if (Directory.Exists(target)) throw new BrowserToolException("invalid-arguments", $"\"{full}\" is a folder: \"{argument}\" names a file.");
-        if (Path.GetDirectoryName(full) is { Length: > 0 } folder) Directory.CreateDirectory(folder);
         return full;
     }
 
@@ -69,7 +68,7 @@ internal sealed record BrowserFiles(string BaseDirectory, IReadOnlyList<string> 
         var full = ResolveRead(path, argument);
         var staged = Path.Combine(TemporaryDirectory, "uploads", Guid.NewGuid().ToString("N")[..12], Path.GetFileName(full));
         Directory.CreateDirectory(Path.GetDirectoryName(staged)!);
-        await using (var source = OpenChecked(full, argument, FileMode.Open, FileAccess.Read, FileShare.Read, ReadRoots, write: false))
+        await using (var source = OpenChecked(full, argument, ReadRoots, write: false))
         await using (var copy = new FileStream(staged, FileMode.CreateNew, FileAccess.Write, FileShare.None))
         {
             await source.CopyToAsync(copy, cancellationToken).ConfigureAwait(false);
@@ -83,7 +82,7 @@ internal sealed record BrowserFiles(string BaseDirectory, IReadOnlyList<string> 
     public async Task<string> ReadTextAsync(string path, string argument, CancellationToken cancellationToken)
     {
         var full = ResolveRead(path, argument);
-        await using var source = OpenChecked(full, argument, FileMode.Open, FileAccess.Read, FileShare.Read, ReadRoots, write: false);
+        await using var source = OpenChecked(full, argument, ReadRoots, write: false);
         using var reader = new StreamReader(source);
         return await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
     }
@@ -97,7 +96,7 @@ internal sealed record BrowserFiles(string BaseDirectory, IReadOnlyList<string> 
     {
         ArgumentNullException.ThrowIfNull(write);
         cancellationToken.ThrowIfCancellationRequested();
-        await using var stream = OpenChecked(fullPath, fullPath, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None, WriteRoots, write: true);
+        await using var stream = OpenChecked(fullPath, fullPath, WriteRoots, write: true);
         stream.SetLength(0);
         await write(stream).ConfigureAwait(false);
     }
@@ -110,43 +109,26 @@ internal sealed record BrowserFiles(string BaseDirectory, IReadOnlyList<string> 
     public Task WriteAsync(string fullPath, string text, CancellationToken cancellationToken)
         => WriteAsync(fullPath, System.Text.Encoding.UTF8.GetBytes(text), cancellationToken);
 
-    // Opens a file, then checks the path the system gives for what it opened: where the system cannot tell it, the path is
-    // resolved again, which leaves a smaller window.
-    private FileStream OpenChecked(string fullPath, string argument, FileMode mode, FileAccess access, FileShare share, IReadOnlyList<string> roots, bool write)
+    private FileStream OpenChecked(string fullPath, string argument, IReadOnlyList<string> roots, bool write)
     {
-        var existed = File.Exists(fullPath);
-        FileStream stream;
         try
         {
-            stream = new FileStream(fullPath, mode, access, share, 4096, FileOptions.Asynchronous);
+            var path = Path.GetFullPath(fullPath);
+            var root = roots.FirstOrDefault(entry => IsWithin(path, entry));
+            if (root is null || Denied.Any(entry => IsWithin(path, entry)) ||
+                (write ? ReadOnly.Any(entry => IsWithin(path, entry)) : IsSecretFile(path)))
+                throw new UnauthorizedAccessException();
+
+            return BrowserFileHandles.OpenRegular(path, root, write);
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (UnauthorizedAccessException exception)
+        {
+            throw new BrowserToolException("not-allowed", $"The file of \"{argument}\" is not a regular file or moved outside the allowed folders.", exception);
+        }
+        catch (IOException exception)
         {
             throw new BrowserToolException("io", $"The file of \"{argument}\" could not be {(write ? "written" : "read")}: {exception.Message}", exception);
         }
-
-        string opened;
-        try
-        {
-            opened = BrowserFileHandles.PathOf(stream.SafeFileHandle) ?? RealPath(fullPath);
-        }
-        catch (IOException)
-        {
-            opened = string.Empty;
-        }
-
-        var allowed = opened.Length != 0 && roots.Any(root => IsWithin(opened, RealPath(root))) && !Denied.Any(entry => IsWithin(opened, RealPath(entry)))
-            && (write ? !ReadOnly.Any(entry => IsWithin(opened, RealPath(entry))) : !IsSecretFile(opened));
-        if (allowed) return stream;
-        stream.Dispose();
-        // A file this call created where it must not write is removed: it is empty.
-        if (write && !existed && opened.Length != 0)
-        {
-            try { File.Delete(opened); }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { /* left empty */ }
-        }
-
-        throw new BrowserToolException("not-allowed", $"The file of \"{argument}\" was moved outside the folders a file can be {(write ? "written to" : "read from")} while it was opened.");
     }
 
     /// <summary>Whether a path is inside the folders a page may read: a <c>file:</c> address is checked as a read.</summary>
