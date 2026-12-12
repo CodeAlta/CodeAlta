@@ -6,6 +6,7 @@ using CodeAlta.Agent;
 using CodeAlta.Agent.Harness;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.CodexAppServer.Protocol;
+using CodeAlta.Plugins.Abstractions;
 
 namespace CodeAlta.Plugin.CodexCli;
 
@@ -84,6 +85,23 @@ internal static class CodexCliToolCalls
                     {
                         writer.WriteString("prompt", generation.RevisedPrompt);
                     }
+
+                    if (generation.TransparentBackground == true)
+                    {
+                        writer.WriteBoolean("transparent_background", true);
+                    }
+
+                    if (generation.InputImages is { Count: > 0 } inputs)
+                    {
+                        writer.WriteStartArray("input_images");
+                        foreach (var input in inputs)
+                        {
+                            // The path belongs to the source computer, not necessarily this one.
+                            writer.WriteStringValue(input.Path.Value);
+                        }
+
+                        writer.WriteEndArray();
+                    }
                 }), false);
             default:
                 return null;
@@ -154,7 +172,15 @@ internal static class CodexCliToolCalls
                     return null;
                 }
 
-                var content = dynamic.ContentItems is { Count: > 0 } items ? string.Join("\n", items.Select(static item => JsonSerializer.Serialize(item, CodexProtocolJsonContext.Default.DynamicToolCallOutputContentItem))) : "(no output)";
+                var content = dynamic.ContentItems is { Count: > 0 } items
+                    ? string.Join("\n", items.Select(static item => item switch
+                    {
+                        DynamicToolCallOutputContentItem.InputTextDynamicToolCallOutputContentItem input => input.Text,
+                        DynamicToolCallOutputContentItem.InputImageDynamicToolCallOutputContentItem => "[image]",
+                        DynamicToolCallOutputContentItem.InputAudioDynamicToolCallOutputContentItem => "[audio]",
+                        _ => "[unknown content]",
+                    }))
+                    : "(no output)";
                 return new AgentToolResult(dynamic.Success != false, [new AgentToolResultItem.Text(Limit(content))]);
             case ThreadItem.SleepThreadItem sleep:
                 // The item does not say whether a message ended the wait early.
@@ -167,7 +193,7 @@ internal static class CodexCliToolCalls
                 // Codex gives a failure detail only for a reached limit: a generation the image API refused just fails.
                 return generation.Failure is null && !string.Equals(generation.Status, "failed", StringComparison.Ordinal)
                     ? GeneratedImage(generation.SavedPath?.Value, generation.RevisedPrompt)
-                    : Failure("The image could not be generated.");
+                    : ImageFailure(generation.Failure);
             default:
                 return null;
         }
@@ -190,6 +216,27 @@ internal static class CodexCliToolCalls
         return builder.Length == 0 ? "Plan updated." : builder.ToString().TrimEnd();
     }
 
+    private static AgentToolResult ImageFailure(ImageGenerationFailure? failure)
+    {
+        var message = failure?.Type switch
+        {
+            "usageLimitExceeded" => "Usage limit exceeded for image generation.",
+            { } type when !string.IsNullOrWhiteSpace(type) => $"The image could not be generated: {type}.",
+            _ => "The image could not be generated.",
+        };
+        if (!string.IsNullOrWhiteSpace(failure?.LimitId))
+        {
+            message += $" Limit: {failure.LimitId}.";
+        }
+
+        if (failure?.ResetsAt is { } seconds && seconds >= DateTimeOffset.MinValue.ToUnixTimeSeconds() && seconds <= DateTimeOffset.MaxValue.ToUnixTimeSeconds())
+        {
+            message += string.Create(CultureInfo.InvariantCulture, $" Resets at {DateTimeOffset.FromUnixTimeSeconds(seconds):yyyy-MM-dd HH:mm:ss} UTC.");
+        }
+
+        return Failure(message);
+    }
+
     // The image Codex saved in its home, as an image of the result: the session keeps a copy beside its journal and
     // shows it. Only the text is left when the file cannot be read.
     private static AgentToolResult GeneratedImage(string? path, string? revisedPrompt)
@@ -206,7 +253,19 @@ internal static class CodexCliToolCalls
             var file = new FileInfo(path);
             if (file.Exists && file.Length is > 0 and <= GeneratedImageLimit)
             {
-                return new AgentToolResult(true, [text, new AgentToolResultItem.Image(Convert.ToBase64String(File.ReadAllBytes(path)), "image/png", file.Name)]);
+                var bytes = File.ReadAllBytes(path);
+                var mediaType = TrackedImage.Detect(bytes) ?? file.Extension.ToLowerInvariant() switch
+                {
+                    ".png" => "image/png",
+                    ".jpg" or ".jpeg" => "image/jpeg",
+                    ".gif" => "image/gif",
+                    ".webp" => "image/webp",
+                    _ => null,
+                };
+                if (mediaType is not null)
+                {
+                    return new AgentToolResult(true, [text, new AgentToolResultItem.Image(Convert.ToBase64String(bytes), mediaType, file.Name)]);
+                }
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Security.SecurityException or ArgumentException or NotSupportedException)
@@ -236,6 +295,7 @@ internal static class CodexCliToolCalls
                 {
                     "text" when block.TryGetProperty("text", out var text) && text.ValueKind == JsonValueKind.String => text.GetString(),
                     "image" => "[image]",
+                    "audio" => "[audio]",
                     "resource_link" when block.TryGetProperty("uri", out var uri) => uri.GetString(),
                     _ => block.GetRawText(),
                 }

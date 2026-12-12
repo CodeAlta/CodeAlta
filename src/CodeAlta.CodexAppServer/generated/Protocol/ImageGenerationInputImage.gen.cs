@@ -7,12 +7,12 @@ using System.Text.Json.Serialization;
 namespace CodeAlta.CodexAppServer.Protocol;
 
 /// <summary>
-/// A local image file successfully read for this exact image-generation request.
+/// An image file read for this request, with the path as it appears on the source computer.
 /// </summary>
 public sealed partial record ImageGenerationInputImage
 {
     [JsonPropertyName("path")]
-    public AbsolutePathBuf Path { get; set; } = default!;
+    public LegacyAppPathString Path { get; set; } = default!;
     /// <summary>Lowercase SHA-256 of the file bytes read before image normalization.</summary>
     [JsonPropertyName("sha256")]
     public string Sha256 { get; set; } = string.Empty;

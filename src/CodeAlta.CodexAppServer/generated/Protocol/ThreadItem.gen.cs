@@ -309,7 +309,7 @@ public partial record ThreadItem
         /// <summary>Per-image metadata selected by the backend for the receiving surface.</summary>
         [JsonPropertyName("imageMetadata")]
         public Dictionary<string, JsonElement>? ImageMetadata { get; set; }
-        /// <summary>Observed local inputs for a completed generation, absent on older items.</summary>
+        /// <summary>Observed file inputs for a completed generation, absent on older items.</summary>
         [JsonPropertyName("inputImages")]
         public List<ImageGenerationInputImage>? InputImages { get; set; }
         [JsonPropertyName("revisedPrompt")]

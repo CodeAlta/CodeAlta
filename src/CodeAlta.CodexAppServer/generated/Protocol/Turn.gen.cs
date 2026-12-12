@@ -16,6 +16,9 @@ public sealed partial record Turn
     public List<ThreadItem> Items { get; set; } = [];
     [JsonPropertyName("status")]
     public TurnStatus Status { get; set; } = default!;
+    /// <summary>Opaque identifier supplied by the caller when starting this turn, if any.</summary>
+    [JsonPropertyName("clientTurnId")]
+    public string? ClientTurnId { get; set; }
     /// <summary>Unix timestamp (in seconds) when the turn completed.</summary>
     [JsonPropertyName("completedAt")]
     public long? CompletedAt { get; set; }

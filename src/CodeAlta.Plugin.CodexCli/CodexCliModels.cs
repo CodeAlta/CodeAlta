@@ -87,6 +87,12 @@ internal static class CodexCliModels
             capabilities["inputModalities"] = modalities.Select(static modality => JsonSerializer.Serialize(modality, CodexProtocolJsonContext.Default.InputModality).Trim('"')).ToArray();
         }
 
+        var tiers = model.ServiceTiers?.Select(static tier => tier.Id).ToArray();
+        if (tiers is not null)
+        {
+            capabilities["serviceTiers"] = tiers;
+        }
+
         // The context_window of Codex is the input it sends at most, under the larger one models.dev gives the model.
         if (window is not null)
         {
@@ -104,11 +110,21 @@ internal static class CodexCliModels
             SupportedReasoningEfforts: efforts.Length == 0 ? null : efforts,
             Capabilities: capabilities)
         {
+            // The app-server does not select the catalog's defaultServiceTier automatically.
+            FastMode = tiers?.Contains("priority") == true || model.AdditionalSpeedTiers?.Contains("fast") == true ? false : null,
             // A thread's model_context_window raises the context of a model up to its max_context_window.
             ContextSizes = window is { Max: { } max } && max > window.Window ? [window.Window, max] : null,
         };
         return catalog?.Describe(info, catalogModelId: null, catalogProviderId: "openai") ?? info;
     }
+
+    /// <summary>Overrides speed for this turn only. A null choice inherits the thread's tier.</summary>
+    public static string? ServiceTierForTurn(bool? fastMode) => fastMode switch
+    {
+        true => "priority",
+        false => "default",
+        null => null,
+    };
 
     /// <summary>Gets the effort of CodeAlta a Codex effort is, or <see langword="null"/> for one CodeAlta does not have (<c>ultra</c>).</summary>
     public static AgentReasoningEffort? ToEffort(string? effort) => effort?.ToLowerInvariant() switch
@@ -178,7 +194,8 @@ internal static class CodexCliFailures
         var message = string.IsNullOrWhiteSpace(error.AdditionalDetails) ? error.Message : $"{error.Message} ({error.AdditionalDetails})";
         var failure = kind switch
         {
-            "usageLimitExceeded" or "sessionBudgetExceeded" => AgentFailureKind.QuotaExhausted,
+            "usageLimitExceeded" or "sessionBudgetExceeded" or "apiKeySpendLimitExceeded" or "projectSpendLimitExceeded"
+                or "organizationSpendLimitExceeded" => AgentFailureKind.QuotaExhausted,
             "rateLimitExceeded" => AgentFailureKind.RateLimited,
             "unauthorized" => AgentFailureKind.Auth,
             "modelNotFound" => AgentFailureKind.ModelUnavailable,

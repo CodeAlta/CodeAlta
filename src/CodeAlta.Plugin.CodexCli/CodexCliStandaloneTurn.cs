@@ -157,6 +157,7 @@ internal static class CodexCliStandaloneTurn
                     Model = string.IsNullOrWhiteSpace(request.ModelId) ? null : request.ModelId,
                     Effort = CodexCliModels.FromEffort(request.ReasoningEffort) is { } effort ? (ReasoningEffort?)new ReasoningEffort { Value = effort } : null,
                     Summary = request.OmitReasoningSummaries ? ReasoningSummary.None : null,
+                    ServiceTierForTurn = CodexCliModels.ServiceTierForTurn(request.FastMode),
                 },
                 cancellationToken)
             .ConfigureAwait(false);

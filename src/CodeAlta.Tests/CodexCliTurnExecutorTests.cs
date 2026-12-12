@@ -4,6 +4,7 @@ using CodeAlta.Agent;
 using CodeAlta.Agent.Harness;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Agent.Runtime.Compaction;
+using CodeAlta.CodexAppServer.Protocol;
 using CodeAlta.Plugin.CodexCli;
 using CodeAlta.Plugins.Abstractions;
 
@@ -13,6 +14,30 @@ namespace CodeAlta.Tests;
 public sealed class CodexCliTurnExecutorTests
 {
     private static readonly ModelProviderId ProviderId = new("codex-test");
+
+    [TestMethod]
+    [DataRow(true, "priority")]
+    [DataRow(false, "default")]
+    [DataRow(null, null)]
+    public async Task FastMode_OverridesOnlyTheTurn_InSessionsAndStandalone(bool? fastMode, string? expected)
+    {
+        var server = new CodexAppServerFake();
+        await using var fixture = new Fixture(server) { FastMode = fastMode };
+
+        await fixture.RunAsync([User("hello")]);
+        await fixture.Executor.ExecuteStandaloneTurnAsync(fixture.CreateStandaloneRequest("hello") with { FastMode = fastMode },
+            static (_, _) => ValueTask.CompletedTask, CancellationToken.None);
+
+        var turns = server.RequestsOf("turn/start").ToArray();
+        Assert.AreEqual(2, turns.Length);
+        foreach (var turn in turns)
+        {
+            Assert.AreEqual(expected, turn!["serviceTierForTurn"]?.GetValue<string>());
+            Assert.IsFalse(turn.AsObject().ContainsKey("serviceTier"));
+        }
+
+        Assert.IsTrue(server.RequestsOf("thread/start").All(static start => !start!.AsObject().ContainsKey("serviceTier")));
+    }
 
     [TestMethod]
     public async Task FirstTurn_StartsAThreadWithTheToolsOfCodeAlta_AndAddsTheInstructions()
@@ -498,12 +523,15 @@ public sealed class CodexCliTurnExecutorTests
                 await turn.SendTextAsync("steered");
             },
         };
-        await using var fixture = new Fixture(server) { BeforeNextTurn = conversation => conversation.Add(User("also check b")) };
+        await using var fixture = new Fixture(server) { FastMode = true, BeforeNextTurn = conversation => conversation.Add(User("also check b")) };
 
         var conversation = await fixture.RunAsync([User("check a")]);
 
         var steer = await steered.Task.WithinAsync(TestTime.Seconds(10));
         Assert.AreEqual("also check b", steer[0]!["text"]!.GetValue<string>());
+        var request = server.RequestsOf("turn/steer").Single()!.AsObject();
+        Assert.IsFalse(request.ContainsKey("serviceTierForTurn"));
+        Assert.IsFalse(request.ContainsKey("serviceTier"));
         Assert.AreEqual(1, server.RequestsOf("turn/start").Count(), "the message went into the running turn");
         Assert.AreEqual("steered", Text(conversation[^1]));
     }
@@ -533,15 +561,24 @@ public sealed class CodexCliTurnExecutorTests
     }
 
     [TestMethod]
-    public async Task AFailedTurn_IsClassifiedByItsKind()
+    [DataRow("usageLimitExceeded", AgentFailureKind.QuotaExhausted)]
+    [DataRow("sessionBudgetExceeded", AgentFailureKind.QuotaExhausted)]
+    [DataRow("apiKeySpendLimitExceeded", AgentFailureKind.QuotaExhausted)]
+    [DataRow("projectSpendLimitExceeded", AgentFailureKind.QuotaExhausted)]
+    [DataRow("organizationSpendLimitExceeded", AgentFailureKind.QuotaExhausted)]
+    [DataRow("flexUnavailable", AgentFailureKind.Unavailable)]
+    [DataRow("badRequest", AgentFailureKind.Other)]
+    [DataRow("other", AgentFailureKind.Other)]
+    public async Task AFailedTurn_IsClassifiedByItsKind(string kind, AgentFailureKind expected)
     {
-        var server = new CodexAppServerFake { OnTurn = static _ => throw new CodexFakeTurnFailure("You've hit your usage limit.", "usageLimitExceeded") };
+        var message = expected == AgentFailureKind.Other ? "Invalid audio format. Use WAV." : "Request rejected.";
+        var server = new CodexAppServerFake { OnTurn = _ => throw new CodexFakeTurnFailure(message, kind) };
         await using var fixture = new Fixture(server);
 
         var exception = await Assert.ThrowsExactlyAsync<AgentProviderFailureException>(() => fixture.RunAsync([User("go")]));
 
-        Assert.AreEqual(AgentFailureKind.QuotaExhausted, exception.Failure.Kind);
-        StringAssert.Contains(exception.Message, "usage limit");
+        Assert.AreEqual(expected, exception.Failure.Kind);
+        StringAssert.Contains(exception.Message, message);
     }
 
     [TestMethod]
@@ -753,6 +790,30 @@ public sealed class CodexCliTurnExecutorTests
         Assert.IsFalse(server.Connections.First().Closed, "the process of the session runs on");
         CollectionAssert.AreEqual(new[] { "thread-1", "thread-2", "thread-1" }, server.RequestsOf("turn/start").Select(static turn => turn!["threadId"]!.GetValue<string>()).ToArray());
         Assert.AreEqual("thread-1", CodexCliProviderState.Read(fixture.State)!.ThreadId);
+    }
+
+    [TestMethod]
+    public void ModelList_AdvertisesFastModeWithoutEnablingIt_AndKeepsModalities()
+    {
+        var models = CodexCliModels.Present([
+            new Model
+            {
+                Id = "modern", InputModalities = [InputModality.Text, InputModality.Audio],
+                ServiceTiers = [new() { Id = "flex" }, new() { Id = "priority" }], DefaultServiceTier = "priority",
+            },
+            new Model { Id = "legacy", AdditionalSpeedTiers = ["fast"] },
+            new Model { Id = "standard", ServiceTiers = [new() { Id = "flex" }], DefaultServiceTier = "priority" },
+            new Model { Id = "unknown" },
+        ], catalog: null);
+
+        Assert.IsFalse(models[0].FastMode);
+        var capabilities = models[0].Capabilities!;
+        CollectionAssert.AreEqual(new[] { "flex", "priority" }, (string[])capabilities["serviceTiers"]!);
+        CollectionAssert.AreEqual(new[] { "text", "audio" }, (string[])capabilities["inputModalities"]!);
+        Assert.IsFalse(models[1].FastMode);
+        Assert.IsNull(models[2].FastMode);
+        Assert.IsNull(models[3].FastMode);
+        Assert.IsFalse(models[3].Capabilities!.ContainsKey("serviceTiers"));
     }
 
     [TestMethod]
@@ -984,6 +1045,8 @@ public sealed class CodexCliTurnExecutorTests
 
         public long? ContextSize { get; set; }
 
+        public bool? FastMode { get; init; }
+
         public async Task<List<AgentConversationMessage>> RunAsync(IReadOnlyList<AgentConversationMessage> start, CancellationToken cancellationToken = default)
         {
             var conversation = new List<AgentConversationMessage>(start);
@@ -1049,6 +1112,7 @@ public sealed class CodexCliTurnExecutorTests
                 State = State,
                 ProcessHost = ProcessHost,
                 ContextSize = ContextSize,
+                FastMode = FastMode,
             };
 
         // What a side question asks: one prompt, no tool, the model and the effort of the session.

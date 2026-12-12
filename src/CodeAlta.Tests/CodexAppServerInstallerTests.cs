@@ -172,7 +172,7 @@ public sealed class CodexAppServerInstallerTests
             CodexPinnedRelease.Packages.Select(static package => package.Target).ToArray());
         Assert.IsTrue(CodexPinnedRelease.Packages.All(static package => package.Sha256.Length == 64 && package.Size > 0));
         Assert.IsNotNull(CodexPinnedRelease.FindPackage(CodexPinnedRelease.CurrentTarget()), "this computer has a package");
-        Assert.AreEqual($"https://github.com/openai/codex/releases/download/rust-v{CodexPinnedRelease.Version}/codex-app-server-package-x86_64-pc-windows-msvc.tar.gz",
+        Assert.AreEqual("https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-app-server-package-x86_64-pc-windows-msvc.tar.gz",
             CodexPinnedRelease.AddressOf(CodexPinnedRelease.FindPackage("x86_64-pc-windows-msvc")!).ToString());
     }
 
