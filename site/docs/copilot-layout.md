@@ -4,7 +4,7 @@ title: GitHub Copilot layout
 
 # GitHub Copilot layout
 
-A project written for GitHub Copilot works in CodeAlta as it is. CodeAlta reads the files Copilot keeps in `.github` and in `~/.copilot`, beside its own files in `.alta` and `~/.alta`. Nothing has to be copied or converted.
+A project written for GitHub Copilot works in CodeAlta as it is. CodeAlta reads the files Copilot keeps in `.github` and in `~/.copilot`, beside its own files in `.alta` and `~/.alta`. Nothing has to be copied or converted. Choose which user files to read in [Other tools](workspace/settings.md#other-tools).
 
 What comes from the Copilot layout is marked **Copilot**, with the GitHub mark, wherever CodeAlta lists it.
 

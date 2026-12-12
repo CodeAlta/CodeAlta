@@ -13,6 +13,25 @@ public sealed class SessionSandboxTests
     private static readonly DateTimeOffset CreatedAt = new(2026, 10, 25, 9, 0, 0, TimeSpan.Zero);
 
     [TestMethod]
+    public async Task OtherTools_SandboxReadsOnlyEnabledSkillFolders()
+    {
+        var backend = new InProcessBackend();
+        await using var f = await Fixture.CreateAsync(backend);
+        await f.CreateSessionAsync("s");
+        var home = Path.GetDirectoryName(f.Options.GlobalRoot)!;
+        var shared = Directory.CreateDirectory(Path.Combine(home, ".agents", "skills")).FullName;
+        var claude = Directory.CreateDirectory(Path.Combine(home, ".claude", "skills")).FullName;
+        var copilot = Directory.CreateDirectory(Path.Combine(home, ".copilot", "skills")).FullName;
+        f.WriteConfig("[sandbox]\nall_sessions = \"workspace\"\n[other_tools.claude]\nskills = false\n[other_tools.shared]\nskills = false\n");
+        File.WriteAllText(Path.Combine(f.Project.ProjectPath, "a.txt"), "a");
+        Assert.IsTrue((await f.RoutedTools("s").CallAsync("read_file", new { path = "a.txt" })).Success);
+        var reads = backend.Starts.Single().ReadOnly;
+        Assert.IsTrue(reads.Contains(copilot));
+        Assert.IsFalse(reads.Contains(claude));
+        Assert.IsFalse(reads.Contains(shared));
+    }
+
+    [TestMethod]
     public async Task TheSandboxOfASession_IsDecidedByTheMostSpecificScope_AndItsOwnChoiceIsSaved()
     {
         await using var f = await Fixture.CreateAsync();
@@ -1182,7 +1201,7 @@ public sealed class SessionSandboxTests
             var projects = new ProjectCatalog(options);
             var project = await projects.UpsertFromPathAsync(Directory.CreateDirectory(Path.Combine(temp, "project")).FullName);
             var runtime = new SessionRuntimeService(hub, new AgentSessionCatalog(sessionViewCatalog.JournalStore.CreateSessionStore()), projects,
-                sessionViewCatalog, new AgentInstructionTemplateProvider(catalogOptions: options), options)
+                sessionViewCatalog, new AgentInstructionTemplateProvider(null, options, null, null, new SessionDiscoveryScope(temp, temp)), options)
             {
                 SandboxBackend = backend,
                 ReservedLocalPorts = reservedPorts,

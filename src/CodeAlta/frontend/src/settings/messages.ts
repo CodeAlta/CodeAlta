@@ -2,6 +2,11 @@
 // The settings as one catalog: the search of Settings, its results, the settings in the search of the window, and the
 // toast of a change made by an agent.
 export const settingsSearchMessages = {
+  "GitHub Copilot": ["GitHub Copilot", "GitHub Copilot", "GitHub Copilot", "GitHub Copilot", "GitHub Copilot"],
+  "Shared skills": ["Habilidades compartidas", "Compétences partagées", "Gemeinsame Fähigkeiten", "共有スキル", "共享技能"],
+  "Choose what CodeAlta reads from your home folder. Project files are not affected.": [
+    "Elige qué lee CodeAlta de tu carpeta personal. No afecta a los archivos del proyecto.", "Choisissez ce que CodeAlta lit dans votre dossier personnel. Les fichiers du projet ne sont pas concernés.",
+    "Wählen Sie, was CodeAlta aus Ihrem Benutzerordner liest. Projektdateien sind nicht betroffen.", "ホームフォルダーから CodeAlta が読み取る内容を選びます。プロジェクトのファイルには影響しません。", "选择 CodeAlta 从主文件夹读取的内容。项目文件不受影响。"],
   "Search settings": ["Buscar ajustes", "Rechercher dans les paramètres", "Einstellungen durchsuchen", "設定を検索", "搜索设置"],
   "No setting matches “{query}”.": ["Ningún ajuste coincide con «{query}».", "Aucun paramètre ne correspond à « {query} ».", "Keine Einstellung passt zu „{query}“.",
     "「{query}」に一致する設定はありません。", "没有与“{query}”匹配的设置。"],

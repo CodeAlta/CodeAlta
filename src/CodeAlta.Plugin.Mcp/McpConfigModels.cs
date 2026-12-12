@@ -179,9 +179,11 @@ internal sealed record McpConfigPathOptions
 
     public McpHome Home
     {
-        get => new(UserHomeDirectory, CodeAltaRoot);
-        init => (UserHomeDirectory, CodeAltaRoot) = (value.UserHomeDirectory, value.CodeAltaRoot);
+        get => new(UserHomeDirectory, CodeAltaRoot) { ResolveCopilotFolder = _resolveCopilotFolder };
+        init => (UserHomeDirectory, CodeAltaRoot, _resolveCopilotFolder) = (value.UserHomeDirectory, value.CodeAltaRoot, value.ResolveCopilotFolder);
     }
+
+    private readonly Func<string?>? _resolveCopilotFolder;
 
     public string? ProjectDirectory { get; init; }
 

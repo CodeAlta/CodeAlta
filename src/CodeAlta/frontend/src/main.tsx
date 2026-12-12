@@ -347,6 +347,7 @@ import { WorkspaceChip } from "./promptSurface/WorkspaceChip";
 import { SubAgentsChip } from "./promptSurface/SubAgentsChip";
 import { reasoningShown } from "./promptSurface/promptSurface";
 import { WorktreeManager } from "./worktrees/WorktreeManager";
+import { OtherToolsSettings } from "./settings/OtherToolsSettings";
 import { WorktreeSettings } from "./worktrees/WorktreeSettings";
 import { McpHostSettings } from "./mcpHost/McpHostSettings";
 import { NetworkSettings } from "./network/NetworkSettings";
@@ -7906,6 +7907,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
           diskUsage={owned ? <DiskUsagePanel hub={diskUsageHub} epoch={status?.hostEpoch ?? null} spaces={spacesState.spaces}
             onOpenSession={id => { closeSettings(); void openAutomationSession(id); }} /> : undefined}
           maintenance={storageMaintenance.maintenance} retention={storageMaintenance.retention} />
+      : settingsSection === "otherTools" ? <OtherToolsSettings entries={settingEntries} source={settingValues} revision={settingsRevision} />
       : settingsSection === "skills" ? <SkillSettings epoch={owned ? status!.hostEpoch : null} project={settingsProject} spaceScope={resourceScope}
         space={settingsSpace} pickFolder={canPickFolder() ? initial => pickFolder(desktopShell.pickFolder, t("Choose a folder of skills"), initial) : undefined}
         onEdit={owned ? folder => { closeSettings(); openSkillEditor(folder); } : undefined} onOpenFile={owned ? closeSettings : undefined} />

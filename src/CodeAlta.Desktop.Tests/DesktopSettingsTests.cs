@@ -14,6 +14,25 @@ public sealed class DesktopSettingsTests
     private static readonly AltaSettingOrigin Agent = new(AltaSettingOrigins.Agent, "session-1", null);
 
     [TestMethod]
+    public void OtherTools_MigratesTheLegacySwitch_AndKeepsTheExplicitChoice()
+    {
+        foreach (var explicitChoice in new[] { false, true })
+        {
+            using var fixture = Fixture.Create("[instructions]\ninclude_claude_user_file = false\n"
+                + (explicitChoice ? "[other_tools.claude]\ninstructions = true\n" : ""));
+            var binding = fixture.Bindings["other_tools.claude.instructions"];
+            Assert.AreEqual(explicitChoice, binding.Read().GetBoolean());
+            fixture.Bindings["other_tools.copilot.mcp"].Write!(SettingValues.Of(false));
+            Assert.AreEqual(explicitChoice, binding.Read().GetBoolean());
+            var store = new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = Path.GetDirectoryName(fixture.ConfigPath)! });
+            Assert.AreEqual(explicitChoice, store.LoadGlobal().OtherTools!.Claude!.Instructions);
+            Assert.AreEqual(explicitChoice, store.LoadGlobalInstructionSettings().IncludeClaudeUserFile);
+            Assert.IsFalse(store.LoadGlobal().OtherTools!.Copilot!.Mcp);
+            Assert.IsFalse(File.ReadAllText(fixture.ConfigPath).Contains("include_claude_user_file", StringComparison.Ordinal));
+        }
+    }
+
+    [TestMethod]
     public void Catalog_IsEmbedded_WithUniqueIds_OnKnownPages()
     {
         var catalog = DesktopSettingsCatalog.Load();

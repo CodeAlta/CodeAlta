@@ -423,6 +423,7 @@ internal sealed class CliHost : IAsyncDisposable
             CodeAltaRoot = globalRoot,
             // The global root of the other modes is <home>/.alta.
             UserHomeDirectory = request.Storage.Mode == CliStorageMode.Profile ? null : Path.GetDirectoryName(globalRoot),
+            ResolveCopilotFolder = () => store.CopilotMcpFolder(Path.GetDirectoryName(globalRoot)),
         };
     }
 

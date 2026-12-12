@@ -472,6 +472,7 @@ internal sealed class PromptManagementDialog
         return new AgentPromptCatalogQuery
         {
             UserProfileRoot = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            OtherTools = new CodeAltaConfigStore(_catalogOptions).LoadOtherTools(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)),
             UserCodeAltaRoot = _catalogOptions.GlobalRoot,
             ProjectRoot = project?.ProjectPath,
             ProjectPromptResourcesTrusted = project is not null,

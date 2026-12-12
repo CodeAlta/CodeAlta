@@ -27,9 +27,11 @@ internal sealed record McpRuntimeRequest
 
     public McpHome Home
     {
-        get => new(UserHomeDirectory, CodeAltaRoot);
-        init => (UserHomeDirectory, CodeAltaRoot) = (value.UserHomeDirectory, value.CodeAltaRoot);
+        get => new(UserHomeDirectory, CodeAltaRoot) { ResolveCopilotFolder = _resolveCopilotFolder };
+        init => (UserHomeDirectory, CodeAltaRoot, _resolveCopilotFolder) = (value.UserHomeDirectory, value.CodeAltaRoot, value.ResolveCopilotFolder);
     }
+
+    private readonly Func<string?>? _resolveCopilotFolder;
 
     // The space of the session the request is for; null applies none (the user, outside any session). A server the
     // space does not have is refused whatever defines it and whatever its policy says.

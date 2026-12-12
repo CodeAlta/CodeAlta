@@ -20,6 +20,11 @@ public sealed record SkillDiscoveryContext
     /// </summary>
     public string? UserProfileRoot { get; init; }
 
+    /// <summary>Gets the global policy for user skill folders.</summary>
+    public Agent.OtherToolFolders? OtherTools { get; init; }
+
+    internal Agent.OtherToolFolders Sources => OtherTools ?? Agent.OtherToolFolders.Resolve(UserProfileRoot);
+
     /// <summary>
     /// Gets a value indicating whether built-in providers should be used.
     /// </summary>

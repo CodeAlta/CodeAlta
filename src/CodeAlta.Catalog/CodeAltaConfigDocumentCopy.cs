@@ -153,6 +153,14 @@ internal static class CodeAltaConfigDocumentCopy
                         : null,
                 }
                 : null,
+            OtherTools = document.OtherTools is { } sources
+                ? new OtherToolsDiscoveryDocument
+                {
+                    Claude = sources.Claude is { } claude ? claude with { } : null,
+                    Copilot = sources.Copilot is { } copilot ? copilot with { } : null,
+                    Shared = sources.Shared is { } shared ? shared with { } : null,
+                }
+                : null,
             Instructions = document.Instructions is { } instructions
                 ? new CodeAltaInstructionSettingsDocument
                 {

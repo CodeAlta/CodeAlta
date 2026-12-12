@@ -7,6 +7,40 @@ namespace CodeAlta.Orchestration.Tests;
 public sealed class SystemPromptInfrastructureTests
 {
     [TestMethod]
+    public void OtherTools_DisabledUserSourcesAreNotAgentOrInstructionRoots()
+    {
+        using var temp = TempDirectory.Create();
+        var home = temp.Path;
+        var app = Path.Combine(home, "app");
+        WriteSystem(app, "default", "Built-in default system.");
+        WritePrompt(app, "default", "Default", "default", "Built-in default prompt.");
+        var global = Directory.CreateDirectory(Path.Combine(home, ".alta")).FullName;
+        File.WriteAllText(Path.Combine(global, "AGENTS.local.md"), "Local.\n@~/.claude/import.md\n@~/.copilot/import.md");
+        foreach (var folder in new[] { ".claude", ".copilot" })
+        {
+            var path = Directory.CreateDirectory(Path.Combine(home, folder)).FullName;
+            File.WriteAllText(Path.Combine(path, "import.md"), "Hidden import.");
+            File.WriteAllText(Path.Combine(path, folder == ".claude" ? "CLAUDE.md" : "copilot-instructions.md"), "Hidden file.");
+        }
+
+        File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(home, ".claude", "rules")).FullName, "one.md"), "Hidden rule.");
+        var tools = CodeAlta.Agent.OtherToolFolders.Resolve(home, claudeAgents: false, claudeInstructions: false, copilotAgents: false, copilotInstructions: false);
+        var locator = new FileSystemPromptContentLocator(app);
+        var roots = locator.GetRoots(new SystemPromptDiscoveryContext { UserProfileRoot = home, OtherTools = tools });
+        Assert.IsNull(roots.ClaudeUserAgentsRoot);
+        Assert.IsNull(roots.CopilotUserAgentsRoot);
+        var bundle = new SystemPromptBuilder(locator).Build(new SystemPromptBuildRequest
+        {
+            ProviderKey = "codex", ProviderType = "codex", ProtocolFamily = "codex", UserProfileRoot = home, UserCodeAltaRoot = global, OtherTools = tools,
+            Session = new SessionViewDescriptor { SessionId = "session-1", ProviderId = "codex", ProviderKey = "codex", Kind = SessionViewKind.ProjectSession },
+            PartOptionsOverride = new PartialSystemPromptPartOptions(Skills: false, ProjectContext: true, RuntimeContext: false, ToolGuidance: false),
+        });
+        StringAssert.Contains(bundle.DeveloperInstructions!, "Local.");
+        Assert.IsFalse(bundle.DeveloperInstructions!.Contains("Hidden", StringComparison.Ordinal));
+        Assert.AreEqual(2, bundle.Diagnostics.Count(item => item.Code == "external_instruction_import_blocked"));
+    }
+
+    [TestMethod]
     public void AgentPromptCatalog_ListsBuiltInGlobalProjectAndMarksOverrides()
     {
         using var temp = TempDirectory.Create();

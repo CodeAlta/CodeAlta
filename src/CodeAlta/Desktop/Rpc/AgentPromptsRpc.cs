@@ -389,8 +389,8 @@ internal sealed class AgentPromptsService
     {
         AppBaseDirectory = _applicationRoot,
         UserCodeAltaRoot = _projects!.Options.GlobalRoot,
-        // The profile is only where the agents of GitHub Copilot and Claude Code of the user are: without one, a folder that has none.
-        UserProfileRoot = _userProfileRoot ?? _projects.Options.GlobalRoot,
+        UserProfileRoot = _userProfileRoot,
+        OtherTools = new CodeAltaConfigStore(_projects.Options).LoadOtherTools(_userProfileRoot),
         ProjectRoot = projectRoot,
         InheritedProjectRoots = inheritedRoots ?? [],
         ProjectPromptResourcesTrusted = projectRoot is not null,

@@ -107,6 +107,23 @@ internal static class DesktopSettingBindings
         // The configuration of the user (config.toml).
         Add("sessions.title", () => SettingValues.Of(CodeAlta.Agent.AgentSessionTitles.NameOf(config.LoadGlobalSessionTitleMode())),
             value => CodeAlta.Agent.AgentSessionTitles.ParseMode(value.GetString()) is { } mode ? Do(() => config.SaveGlobalSessionTitleMode(mode)) : "Unknown title mode.");
+        Bool("other_tools.claude.skills", () => config.LoadOtherTools(null).Claude.Skills,
+            value => config.UpdateOtherTools(tools => (tools.Claude ??= new()).Skills = value));
+        Bool("other_tools.claude.agents", () => config.LoadOtherTools(null).Claude.Agents,
+            value => config.UpdateOtherTools(tools => (tools.Claude ??= new()).Agents = value));
+        Bool("other_tools.claude.instructions", () => config.LoadOtherTools(null).Claude.Instructions,
+            value => config.UpdateOtherTools(tools => (tools.Claude ??= new()).Instructions = value));
+        Bool("other_tools.copilot.skills", () => config.LoadOtherTools(null).Copilot.Skills,
+            value => config.UpdateOtherTools(tools => (tools.Copilot ??= new()).Skills = value));
+        Bool("other_tools.copilot.agents", () => config.LoadOtherTools(null).Copilot.Agents,
+            value => config.UpdateOtherTools(tools => (tools.Copilot ??= new()).Agents = value));
+        Bool("other_tools.copilot.instructions", () => config.LoadOtherTools(null).Copilot.Instructions,
+            value => config.UpdateOtherTools(tools => (tools.Copilot ??= new()).Instructions = value));
+        Bool("other_tools.copilot.mcp", () => config.LoadOtherTools(null).Copilot.Mcp,
+            value => config.UpdateOtherTools(tools => (tools.Copilot ??= new()).Mcp = value));
+        Bool("other_tools.shared.skills", () => config.LoadOtherTools(null).Shared.Skills,
+            value => config.UpdateOtherTools(tools => (tools.Shared ??= new()).Skills = value));
+
         Bool("sessions.prompt_suggestions", config.LoadGlobalPromptSuggestions, config.SaveGlobalPromptSuggestions);
         Bool("sessions.claude_code_conversations", config.LoadGlobalClaudeCodeConversations, config.SaveGlobalClaudeCodeConversations);
         Bool("review.before_commit", config.LoadGlobalReviewBeforeCommit, config.SaveGlobalReviewBeforeCommit);

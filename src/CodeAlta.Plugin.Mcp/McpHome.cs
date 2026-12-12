@@ -17,8 +17,14 @@ public readonly record struct McpHome(string? UserHomeDirectory, string? CodeAlt
     /// <summary>A home alone, as the plugin always took it: its CodeAlta root is <c>&lt;home&gt;/.alta</c>.</summary>
     public static implicit operator McpHome(string? userHomeDirectory) => new(userHomeDirectory, null);
 
+    /// <summary>Gets the host's current Copilot source. A callback returning null disables this source only.</summary>
+    public Func<string?>? ResolveCopilotFolder { get; init; }
+
+    internal string? CopilotFolder => OtherToolsHome is not { } home ? null
+        : ResolveCopilotFolder is null ? Path.Combine(home, ".copilot") : ResolveCopilotFolder();
+
     /// <summary>Gets whether nothing was given: the home of the current user.</summary>
-    public bool IsDefault => string.IsNullOrWhiteSpace(UserHomeDirectory) && string.IsNullOrWhiteSpace(CodeAltaRoot);
+    public bool IsDefault => string.IsNullOrWhiteSpace(UserHomeDirectory) && string.IsNullOrWhiteSpace(CodeAltaRoot) && ResolveCopilotFolder is null;
 
     /// <summary>Gets the CodeAlta root.</summary>
     public string Root => string.IsNullOrWhiteSpace(CodeAltaRoot)
@@ -31,5 +37,5 @@ public readonly record struct McpHome(string? UserHomeDirectory, string? CodeAlt
         : string.IsNullOrWhiteSpace(UserHomeDirectory) ? null : UserHomeDirectory;
 
     /// <summary>Gets a key that tells two homes apart, for a cache.</summary>
-    public string Key => string.Concat(Root, "\n", OtherToolsHome);
+    public string Key => string.Concat(Root, "\n", OtherToolsHome, "\n", CopilotFolder);
 }

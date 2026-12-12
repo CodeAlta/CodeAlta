@@ -137,9 +137,11 @@ public sealed record McpManagementRequest
     /// <summary>Gets the home and the CodeAlta root together.</summary>
     public McpHome Home
     {
-        get => new(UserHomeDirectory, CodeAltaRoot);
-        init => (UserHomeDirectory, CodeAltaRoot) = (value.UserHomeDirectory, value.CodeAltaRoot);
+        get => new(UserHomeDirectory, CodeAltaRoot) { ResolveCopilotFolder = _resolveCopilotFolder };
+        init => (UserHomeDirectory, CodeAltaRoot, _resolveCopilotFolder) = (value.UserHomeDirectory, value.CodeAltaRoot, value.ResolveCopilotFolder);
     }
+
+    private readonly Func<string?>? _resolveCopilotFolder;
 
     /// <summary>
     /// Gets a value indicating whether a refresh probes each configuration source for writability, which
@@ -648,7 +650,7 @@ public sealed class McpManagementService
     /// <param name="options">What the host does with MCP servers beyond their tools.</param>
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is <see langword="null"/>.</exception>
     public McpManagementService(McpPluginOptions options)
-        : this(new McpHome((options ?? throw new ArgumentNullException(nameof(options))).UserHomeDirectory, options.CodeAltaRoot), configCache: null, options.ShowsApps, options.LoadsSkills)
+        : this(new McpHome((options ?? throw new ArgumentNullException(nameof(options))).UserHomeDirectory, options.CodeAltaRoot) { ResolveCopilotFolder = options.ResolveCopilotFolder }, configCache: null, options.ShowsApps, options.LoadsSkills)
     {
     }
 

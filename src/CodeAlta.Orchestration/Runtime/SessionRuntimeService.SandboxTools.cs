@@ -473,9 +473,10 @@ public sealed partial class SessionRuntimeService
         var untrustedBoundaries = new List<string>();
         if (!string.IsNullOrWhiteSpace(UserHomeRoot))
         {
-            folders.Add(Path.Combine(UserHomeRoot, ".agents", "skills"));
-            folders.Add(Path.Combine(UserHomeRoot, ".claude", "skills"));
-            folders.Add(Path.Combine(UserHomeRoot, ".copilot", "skills"));
+            var tools = _configStore.LoadOtherTools(UserHomeRoot);
+            if (tools.Shared.SkillsRoot is { } shared) folders.Add(shared);
+            if (tools.Claude.SkillsRoot is { } claude) folders.Add(claude);
+            if (tools.Copilot.SkillsRoot is { } copilot) folders.Add(copilot);
         }
 
         try

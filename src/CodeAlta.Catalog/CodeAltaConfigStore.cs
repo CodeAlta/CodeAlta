@@ -2192,7 +2192,9 @@ public sealed partial class CodeAltaConfigStore
     {
         try
         {
-            return InstructionSettings.FromDocument(ReadSharedGlobalDocument().Instructions);
+            var document = ReadSharedGlobalDocument();
+            var settings = InstructionSettings.FromDocument(document.Instructions);
+            return document.OtherTools?.Claude?.Instructions is { } enabled ? settings with { IncludeClaudeUserFile = enabled } : settings;
         }
         catch (Exception exception) when (exception is UnauthorizedAccessException || IsConfigLoadException(exception))
         {

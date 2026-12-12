@@ -20,6 +20,16 @@ public sealed class McpConfigTests
     public void DisposeHome() => _home.Dispose();
 
     [TestMethod]
+    public void OtherTools_DisablingCopilotLeavesTheProjectAndCodeAltaSources()
+    {
+        var home = new McpHome(_home.Path, null) { ResolveCopilotFolder = () => null };
+        var files = McpConfigDiscovery.GetSourceFiles(Path.Combine(_home.Path, "project"), home);
+        Assert.IsFalse(files.Any(file => file is { Scope: McpConfigScope.Global, Origin: McpConfigOrigin.Copilot }));
+        Assert.IsTrue(files.Any(file => file is { Scope: McpConfigScope.Project, Origin: McpConfigOrigin.Copilot }));
+        Assert.IsTrue(files.Any(file => file is { Scope: McpConfigScope.Global, Origin: McpConfigOrigin.CodeAlta }));
+    }
+
+    [TestMethod]
     public void Discovery_ParsesSupportedFormatsAndAppliesProjectOverlay()
     {
         using var home = TempDirectory.Create();

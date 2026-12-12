@@ -38,7 +38,13 @@ internal static class CodeAltaBuiltInPlugins
             Description = SR.T("Connects CodeAlta to configured Model Context Protocol servers."),
             EnabledByDefault = true,
             PluginType = typeof(McpPlugin),
-            Factory = static () => new McpPlugin(McpTerminalContributions.CreatePresentation),
+            Factory = static () =>
+            {
+                var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                var config = new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = Path.Combine(home, ".alta") });
+                return new McpPlugin(McpTerminalContributions.CreatePresentation, null,
+                    new McpPluginOptions { ResolveCopilotFolder = () => config.CopilotMcpFolder(home) });
+            },
             Frontends = PluginFrontends.All | PluginFrontends.Cli,
         });
         registry.Add(new BuiltInPluginDefinition

@@ -925,7 +925,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                 PluginStartupFeedback = new DesktopPluginStartupFeedback(state.StartupStatus),
                 PluginBuiltIns = DesktopPlugins.ForWindow(state.Ui, state.UiSessions, options.ReviewOwnedCommandPermissions,
                     DesktopPlugins.CreateJournalCatalog(catalog), new StatisticsArchiveStore(catalog.StateRoot), state.SearchRelay, state.BrowserHost, options.Profile,
-                    _pseudonymizerModels ??= new CodeAlta.Plugin.Pseudonymizer.PseudonymizerModelStore(new DesktopPseudonymizerModels(catalog, state.SherpaRuntime))), PluginSafeMode = DesktopPlugins.SafeMode,
+                    _pseudonymizerModels ??= new CodeAlta.Plugin.Pseudonymizer.PseudonymizerModelStore(new DesktopPseudonymizerModels(catalog, state.SherpaRuntime)), options.McpHome), PluginSafeMode = DesktopPlugins.SafeMode,
                 PluginServices = state.PluginAlta is null ? null : new DesktopPluginServices(state.PluginAlta, state.PluginUi, state.Canvases, state.PluginIdentities, new DesktopPluginAppFiles(state.Assets, state.Manifest), state.PluginAsks, state.PluginPermissions, state.PluginSettingsStore,
                     state.PrivateNetworks, state.PluginMachines),
                 // With the provider types of the plugins, which start later: their providers wait for them, as the log says.
@@ -1350,7 +1350,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         // Its indexer waits a little before its first pass, so it does not slow the start.
         var search = state.Search = Search.DesktopSearch.Start(host, state.SearchRelay, DesktopPlugins.CreateJournalCatalog(host.CatalogOptions), documentation,
             options.OtherToolsHome,
-            DesktopPlugins.ForWindow(ui, uiSessions, options.ReviewOwnedCommandPermissions, search: state.SearchRelay, browser: browserHost, profileRoot: options.Profile),
+            DesktopPlugins.ForWindow(ui, uiSessions, options.ReviewOwnedCommandPermissions, search: state.SearchRelay, browser: browserHost, profileRoot: options.Profile, mcpHome: options.McpHome),
             options.ReviewOwnedCommandPermissions ? null : () => [.. ui.Tools.Select(static tool => (tool.Name, tool.Description))],
             static line => LogManager.GetLogger("CodeAlta.Search").Info(line), skillUsage: _skillUsage, mcpHome: options.McpHome);
         // When the global or a project's plans folder changes, refresh only the affected plan search source(s).
@@ -1727,7 +1727,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             Unread = () => state.UnreadSessions.Sessions,
             RemoteSessions = () => fleet is { } machines ? [.. machines.Hosts.SelectMany(static machine => machine.Listing.Sessions.Select(session => (machine.MachineId!, session)))] : [],
             ConfigStore = new CodeAltaConfigStore(host.CatalogOptions),
-            SessionResources = new DesktopSessionResources(host, options.McpHome, DesktopPlugins.ForWindow(state.Ui, state.UiSessions, options.ReviewOwnedCommandPermissions, search: state.SearchRelay, browser: state.BrowserHost, profileRoot: options.Profile)).ReadAsync,
+            SessionResources = new DesktopSessionResources(host, options.McpHome, DesktopPlugins.ForWindow(state.Ui, state.UiSessions, options.ReviewOwnedCommandPermissions, search: state.SearchRelay, browser: state.BrowserHost, profileRoot: options.Profile, mcpHome: options.McpHome)).ReadAsync,
         });
         builder.AddLabelsService(new LabelsService(host.SpaceCatalog.Labels, spaceView, epoch)
         {

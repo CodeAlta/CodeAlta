@@ -17,9 +17,11 @@ internal sealed record McpCommandFactoryOptions
 
     public McpHome Home
     {
-        get => new(UserHomeDirectory, CodeAltaRoot);
-        init => (UserHomeDirectory, CodeAltaRoot) = (value.UserHomeDirectory, value.CodeAltaRoot);
+        get => new(UserHomeDirectory, CodeAltaRoot) { ResolveCopilotFolder = _resolveCopilotFolder };
+        init => (UserHomeDirectory, CodeAltaRoot, _resolveCopilotFolder) = (value.UserHomeDirectory, value.CodeAltaRoot, value.ResolveCopilotFolder);
     }
+
+    private readonly Func<string?>? _resolveCopilotFolder;
 
     // The plugin's connections, which the tools an activation registers in a run call through.
     public McpSessionConnections? Connections { get; init; }

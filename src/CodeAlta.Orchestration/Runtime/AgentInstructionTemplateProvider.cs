@@ -341,7 +341,7 @@ public sealed class AgentInstructionTemplateProvider
         var spaceResources = SpaceFilter.Load(_configStore, spaceId, spaces);
         var space = spaces.First(space => string.Equals(space.Id, spaceId, StringComparison.Ordinal));
         var pluginRoots = PluginPromptRoots?.Invoke() ?? [];
-        var prompts = _promptBuilder.ListPrompts(project?.ProjectPath, project, UserHomeRoot, _catalogOptions?.GlobalRoot, pluginRoots);
+        var prompts = _promptBuilder.ListPrompts(project?.ProjectPath, project, UserHomeRoot, _catalogOptions?.GlobalRoot, pluginRoots, _configStore?.LoadOtherTools(UserHomeRoot));
         return new PromptContext(models, spaces, space, spaceResources, prompts, pluginRoots);
     }
 
@@ -383,6 +383,7 @@ public sealed class AgentInstructionTemplateProvider
             SelectedPromptName = selectedPromptName ?? session.AgentPromptId,
             PluginPromptRoots = pluginRoots,
             UserProfileRoot = UserHomeRoot,
+            OtherTools = _configStore?.LoadOtherTools(UserHomeRoot),
             ReadsUserHome = ReadsUserHome,
             UserCodeAltaRoot = _catalogOptions?.GlobalRoot,
             InstanceStateRoot = _catalogOptions?.StateRoot,
@@ -467,6 +468,7 @@ public sealed class AgentInstructionTemplateProvider
             ProjectPromptResourcesTrusted = project is not null,
             UserCodeAltaRoot = _catalogOptions?.GlobalRoot,
             UserProfileRoot = UserHomeRoot,
+            OtherTools = _configStore?.LoadOtherTools(UserHomeRoot),
             PluginPromptRoots = PluginPromptRoots?.Invoke() ?? [],
         }, agentPromptId);
         disabled.UnionWith(prompt?.DisabledTools ?? []);

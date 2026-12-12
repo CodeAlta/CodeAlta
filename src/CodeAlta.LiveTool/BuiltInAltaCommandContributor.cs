@@ -6604,6 +6604,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             ProjectPromptResourcesTrusted = !string.IsNullOrWhiteSpace(projectRoot.ProjectRoot),
             UserCodeAltaRoot = context.Services.Get<CatalogOptions>()?.GlobalRoot ?? GetGlobalRootOrCwd(context),
             UserProfileRoot = UserHomeOf(context),
+            OtherTools = context.Services.Get<CodeAltaConfigStore>()?.LoadOtherTools(UserHomeOf(context)),
         });
     }
 
@@ -6746,6 +6747,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             ProjectPromptResourcesTrusted = !string.IsNullOrWhiteSpace(projectRoot),
             UserCodeAltaRoot = globalRoot,
             UserProfileRoot = UserHomeOf(context),
+            OtherTools = context.Services.Get<CodeAltaConfigStore>()?.LoadOtherTools(UserHomeOf(context)),
         };
         var resources = SpaceFilter.Load(context.Services.Get<CodeAltaConfigStore>() ?? new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = globalRoot }), space?.Id);
         var prompts = PromptCatalogOf(context).ListEffectivePrompts(query);

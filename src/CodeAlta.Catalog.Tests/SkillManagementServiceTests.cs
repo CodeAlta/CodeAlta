@@ -6,6 +6,40 @@ namespace CodeAlta.Catalog.Tests;
 public sealed class SkillManagementServiceTests
 {
     [TestMethod]
+    public async Task OtherTools_UserSwitchesAreGlobalAndLeaveProjectSkillsAlone()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var global = root.CreateSubdirectory(".alta").FullName;
+            var project = root.CreateSubdirectory("project").FullName;
+            var projectConfig = Directory.CreateDirectory(Path.Combine(project, ".alta")).FullName;
+            foreach (var folder in new[] { ".claude", ".agents", ".copilot", "project/.claude" })
+            {
+                var name = folder.StartsWith("project", StringComparison.Ordinal) ? "project" : folder[1..];
+                var skill = root.CreateSubdirectory(Path.Combine(folder, "skills", name));
+                File.WriteAllText(Path.Combine(skill.FullName, "SKILL.md"), $"---\nname: {name}\ndescription: Test skill\n---\nBody");
+            }
+
+            var service = new SkillManagementService(new SkillCatalog(), global, root.FullName);
+            const string off = "[other_tools.claude]\nskills = false\n[other_tools.copilot]\nskills = false\n[other_tools.shared]\nskills = false\n";
+            File.WriteAllText(Path.Combine(projectConfig, "config.toml"), off);
+            var all = await service.LoadAsync(SkillListingScope.Combined, project);
+            CollectionAssert.IsSubsetOf(new[] { "project", "claude", "agents", "copilot" }, all.Select(skill => skill.Name).ToArray());
+            File.WriteAllText(Path.Combine(global, "config.toml"), off);
+            File.WriteAllText(Path.Combine(projectConfig, "config.toml"), off.Replace("false", "true", StringComparison.Ordinal));
+            var enabled = await service.LoadAsync(SkillListingScope.Combined, project);
+            Assert.IsTrue(enabled.Any(skill => skill.Name == "project"));
+            Assert.IsFalse(enabled.Any(skill => skill.Name is "claude" or "agents" or "copilot"));
+            Assert.HasCount(1, service.GetRoots(null));
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    [TestMethod]
     public async Task AListingForDisplay_NamesTheConfigurationFilesItCouldNotRead_AndListsTheSkillsAsIfTheyDisabledNone()
     {
         var root = Directory.CreateTempSubdirectory("codealta-skill-listing-").FullName;

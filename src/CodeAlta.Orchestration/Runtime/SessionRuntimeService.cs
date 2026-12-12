@@ -6570,6 +6570,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         ProjectPromptResourcesTrusted = !string.IsNullOrWhiteSpace(projectRoot),
         UserCodeAltaRoot = _catalogOptions.GlobalRoot,
         UserProfileRoot = UserHomeRoot,
+        OtherTools = _configStore.LoadOtherTools(UserHomeRoot),
     };
 
     /// <summary>Gets the space a session of a project is in when it records <paramref name="spaceId"/>, or when it is created in it.</summary>

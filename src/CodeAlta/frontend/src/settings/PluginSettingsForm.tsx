@@ -34,6 +34,17 @@ export const pluginPageId = (page: Pick<PluginSettingsPage, "pluginKey" | "canva
 export function PluginSettingsForm({ page, entries, source, revision, framed, extra }: {
   page: PluginSettingsPage; entries: readonly SettingEntry[]; source: SettingValueSource; revision: unknown; framed: boolean; extra?: ReactNode;
 }) {
+  const cards = <SettingsCards entries={entries} source={source} revision={revision} extra={extra} />;
+  if (!framed) return cards;
+  return <SettingsPage className="plugin-typed-settings" label={page.title} group="Extensions" title={{ text: page.title }} notice={null} loading={false} busy={false} onReload={() => { }}>
+    {cards}
+  </SettingsPage>;
+}
+
+/** A card per section of the settings catalog. */
+export function SettingsCards({ entries, source, revision, extra }: {
+  entries: readonly SettingEntry[]; source: SettingValueSource; revision: unknown; extra?: ReactNode;
+}) {
   const { t, locale } = useShellLanguage();
   const text = (entry: SettingEntry, value: string) => settingText(locale, value, entry.builtIn);
   const groups: { heading: string | null; entries: SettingEntry[] }[] = [];
@@ -41,7 +52,7 @@ export function PluginSettingsForm({ page, entries, source, revision, framed, ex
     const last = groups.at(-1);
     if (last && last.heading === entry.section) last.entries.push(entry); else groups.push({ heading: entry.section, entries: [entry] });
   }
-  const cards = <div className="settings-grid plugin-settings-form">{groups.map((group, index) => <Card key={`${group.heading ?? ""}:${index}`} className="appearance-settings">
+  return <div className="settings-grid plugin-settings-form">{groups.map((group, index) => <Card key={`${group.heading ?? ""}:${index}`} className="appearance-settings">
     {group.heading && <h2>{text(group.entries[0], group.heading)}</h2>}
     {group.entries.map(entry => <Fragment key={entry.id}>
       <div className="settings-field" data-setting={entry.id}>
@@ -52,8 +63,4 @@ export function PluginSettingsForm({ page, entries, source, revision, framed, ex
       </div>
     </Fragment>)}
   </Card>)}{extra}</div>;
-  if (!framed) return cards;
-  return <SettingsPage className="plugin-typed-settings" label={page.title} group="Extensions" title={{ text: page.title }} notice={null} loading={false} busy={false} onReload={() => { }}>
-    {cards}
-  </SettingsPage>;
 }

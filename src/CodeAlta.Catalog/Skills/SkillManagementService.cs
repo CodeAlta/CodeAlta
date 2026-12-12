@@ -180,6 +180,7 @@ public sealed class SkillManagementService
                 ProjectRoots = includeProject ? [projectRoot!, .. inheritedRoots ?? []] : [],
                 UserCodeAltaRoot = includeUser ? _globalRoot : null,
                 UserProfileRoot = includeUser ? _userProfileRoot : null,
+                OtherTools = includeUser ? _config.LoadOtherTools(_userProfileRoot) : null,
                 AdditionalRoots = AddedSkillFolders.Roots(includeUser ? globalFolders : null, folders.SpaceId, includeUser ? folders.SpaceFolders : null,
                     includeProject ? folders.ProjectFolders : null, _userProfileRoot, _globalRoot, includeProject ? projectRoot : null),
             },
@@ -204,9 +205,10 @@ public sealed class SkillManagementService
         var roots = new List<SkillRootLocation> { new(SkillSourceKind.UserAlta, Path.Combine(_globalRoot, "skills")) };
         if (_userProfileRoot is not null)
         {
-            roots.Add(new(SkillSourceKind.UserCommon, Path.Combine(_userProfileRoot, ".agents", "skills")));
-            roots.Add(new(SkillSourceKind.UserClaude, Path.Combine(_userProfileRoot, ".claude", "skills")));
-            roots.Add(new(SkillSourceKind.UserCopilot, Path.Combine(_userProfileRoot, ".copilot", "skills")));
+            var tools = _config.LoadOtherTools(_userProfileRoot);
+            if (tools.Shared.SkillsRoot is { } shared) roots.Add(new(SkillSourceKind.UserCommon, shared));
+            if (tools.Claude.SkillsRoot is { } claude) roots.Add(new(SkillSourceKind.UserClaude, claude));
+            if (tools.Copilot.SkillsRoot is { } copilot) roots.Add(new(SkillSourceKind.UserCopilot, copilot));
         }
 
         if (projectRoot is not null)

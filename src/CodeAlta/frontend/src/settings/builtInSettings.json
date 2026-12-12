@@ -15,6 +15,7 @@
       { "id": "models", "label": "Models", "icon": "model", "keywords": ["tier", "fallback", "adaptive", "quota", "model list", "inventory", "catalog", "refresh models", "pricing", "columns", "group by provider", "context", "reasoning effort", "next send", "critics", "default level"] },
       { "id": "prompts", "label": "Agent prompts", "icon": "assistant", "keywords": ["agent", "system prompt", "start prompt", "pull request review", "instructions", "mode", "inheritance", "abstract", "composed prompt", "session targets", "bound skills", "tools turned off", "spaces"] },
       { "id": "skills", "label": "Skills", "icon": "skill", "keywords": ["skill", "enable", "disable", "skill folders", "skill.md", "external skills", "mcp", "server skills", "approval", "spaces"] },
+      { "id": "otherTools", "label": "Other tools", "icon": "folder", "keywords": ["claude", "copilot", "agents", "skills", "instructions", "mcp", "shared"] },
       { "id": "memory", "label": "Memory", "icon": "memory", "keywords": ["memories", "remember", "recall", "forget", "learn", "pending review", "trash", "restore", "promote", "agents.md", "rules", "hygiene", "consolidate", "extract", "claude code import", "index", "read only", "glass box"] },
       { "id": "permissions", "label": "Permissions", "icon": "shield", "keywords": ["approve", "review", "bypass", "confirm", "tools", "managed policy", "organization", "child session", "inherit", "disabled tools"] },
       { "id": "sandbox", "label": "Sandbox", "icon": "sandbox", "keywords": ["isolation", "network", "folders", "profile", "availability", "diagnostics", "check", "allowed hosts", "local ports", "environment", "mcp", "fleet", "other machines", "overrides"] },
@@ -347,6 +348,15 @@
     { "id": "skills.mcp", "page": "skills", "section": "Skills from MCP servers", "label": "Skills from MCP servers",
       "keywords": ["mcp", "server skills", "remote skills", "approval", "forget approval", "disabled skills"],
       "kind": "collection", "owner": "host", "agents": "read", "writable": false, "managedBy": "alta mcp skill" },
+
+    { "id": "other_tools.claude.skills", "page": "otherTools", "section": "Claude Code", "label": "Skills", "kind": "boolean", "default": true, "agents": "read" },
+    { "id": "other_tools.claude.agents", "page": "otherTools", "section": "Claude Code", "label": "Agents", "kind": "boolean", "default": true, "agents": "read" },
+    { "id": "other_tools.claude.instructions", "page": "otherTools", "section": "Claude Code", "label": "Instructions", "kind": "boolean", "default": true, "agents": "read" },
+    { "id": "other_tools.copilot.skills", "page": "otherTools", "section": "GitHub Copilot", "label": "Skills", "kind": "boolean", "default": true, "agents": "read" },
+    { "id": "other_tools.copilot.agents", "page": "otherTools", "section": "GitHub Copilot", "label": "Agents", "kind": "boolean", "default": true, "agents": "read" },
+    { "id": "other_tools.copilot.instructions", "page": "otherTools", "section": "GitHub Copilot", "label": "Instructions", "kind": "boolean", "default": true, "agents": "read" },
+    { "id": "other_tools.copilot.mcp", "page": "otherTools", "section": "GitHub Copilot", "label": "MCP Servers", "kind": "boolean", "default": true, "agents": "read" },
+    { "id": "other_tools.shared.skills", "page": "otherTools", "section": "Shared skills", "label": "Skills", "kind": "boolean", "default": true, "agents": "read" },
 
     { "id": "memory.enabled", "page": "memory", "section": "Memory", "label": "Memory", "keywords": ["remember", "memories", "master switch", "turn off memory"],
       "help": "What you and your agents chose to remember, kept as Markdown files on this computer and given to the sessions of every provider. Off, nothing is read or saved.",

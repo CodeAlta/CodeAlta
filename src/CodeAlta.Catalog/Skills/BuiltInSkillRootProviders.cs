@@ -101,7 +101,7 @@ public sealed class UserCopilotSkillRootProvider : ISkillRootProvider
         ArgumentNullException.ThrowIfNull(context);
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (string.IsNullOrWhiteSpace(context.UserProfileRoot))
+        if (context.Sources.Copilot.SkillsRoot is not { } skillsRoot)
         {
             return ValueTask.FromResult<IReadOnlyList<SkillRootRegistration>>([]);
         }
@@ -110,9 +110,9 @@ public sealed class UserCopilotSkillRootProvider : ISkillRootProvider
         [
             new SkillRootRegistration
             {
-                RootPath = Path.Combine(context.UserProfileRoot, ".copilot", "skills"),
+                RootPath = skillsRoot,
                 SourceKind = SkillSourceKind.UserCopilot,
-                SourceId = $"user-copilot:{Path.GetFullPath(context.UserProfileRoot)}",
+                SourceId = $"user-copilot:{Path.GetFullPath(context.UserProfileRoot!)}",
                 Scope = SkillScopeKind.User,
                 // With the common root of the user, after it by its path.
                 Precedence = SkillRootPrecedence.UserCommon,
@@ -165,7 +165,7 @@ public sealed class UserClaudeSkillRootProvider : ISkillRootProvider
         ArgumentNullException.ThrowIfNull(context);
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (string.IsNullOrWhiteSpace(context.UserProfileRoot))
+        if (context.Sources.Claude.SkillsRoot is not { } skillsRoot)
         {
             return ValueTask.FromResult<IReadOnlyList<SkillRootRegistration>>([]);
         }
@@ -174,9 +174,9 @@ public sealed class UserClaudeSkillRootProvider : ISkillRootProvider
         [
             new SkillRootRegistration
             {
-                RootPath = Path.Combine(context.UserProfileRoot, ".claude", "skills"),
+                RootPath = skillsRoot,
                 SourceKind = SkillSourceKind.UserClaude,
-                SourceId = $"user-claude:{Path.GetFullPath(context.UserProfileRoot)}",
+                SourceId = $"user-claude:{Path.GetFullPath(context.UserProfileRoot!)}",
                 Scope = SkillScopeKind.User,
                 // With the common root of the user, ordered by path (`.agents` < `.claude` < `.copilot`).
                 Precedence = SkillRootPrecedence.UserCommon,
@@ -230,7 +230,7 @@ public sealed class UserCommonSkillRootProvider : ISkillRootProvider
         ArgumentNullException.ThrowIfNull(context);
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (string.IsNullOrWhiteSpace(context.UserProfileRoot))
+        if (context.Sources.Shared.SkillsRoot is not { } skillsRoot)
         {
             return ValueTask.FromResult<IReadOnlyList<SkillRootRegistration>>([]);
         }
@@ -239,9 +239,9 @@ public sealed class UserCommonSkillRootProvider : ISkillRootProvider
         [
             new SkillRootRegistration
             {
-                RootPath = Path.Combine(context.UserProfileRoot, ".agents", "skills"),
+                RootPath = skillsRoot,
                 SourceKind = SkillSourceKind.UserCommon,
-                SourceId = $"user-common:{Path.GetFullPath(context.UserProfileRoot)}",
+                SourceId = $"user-common:{Path.GetFullPath(context.UserProfileRoot!)}",
                 Scope = SkillScopeKind.User,
                 Precedence = SkillRootPrecedence.UserCommon,
             },

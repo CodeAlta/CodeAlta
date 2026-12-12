@@ -45,6 +45,9 @@ public sealed class SystemPromptDiscoveryContext
     /// </summary>
     public string? UserProfileRoot { get; init; }
 
+    /// <summary>Gets the other tools' sources selected by the user's global settings.</summary>
+    public CodeAlta.Agent.OtherToolFolders? OtherTools { get; init; }
+
     /// <summary>
     /// Gets or sets the CodeAlta user-global root. Defaults to <c>~/.alta</c>.
     /// </summary>
@@ -154,7 +157,7 @@ public sealed class FileSystemPromptContentLocator : ISystemPromptContentLocator
         var userProfile = NormalizeOptionalRoot(context.UserProfileRoot) ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var userCodeAltaRoot = NormalizeOptionalRoot(context.UserCodeAltaRoot) ?? Path.Combine(userProfile, ".alta");
         var projectRoot = NormalizeOptionalRoot(context.ProjectRoot);
-        var namedProfile = NormalizeOptionalRoot(context.UserProfileRoot);
+        var tools = context.OtherTools ?? Agent.OtherToolFolders.Resolve(NormalizeOptionalRoot(context.UserProfileRoot));
 
         return new SystemPromptContentRoots(
             ShippedPromptRoot: Path.Combine(appBaseDirectory, "content", "prompts"),
@@ -168,8 +171,8 @@ public sealed class FileSystemPromptContentLocator : ISystemPromptContentLocator
             CopilotProjectAgentsRoot = projectRoot is null ? null : Path.Combine(projectRoot, ".github", "agents"),
             ClaudeProjectAgentsRoot = projectRoot is null ? null : Path.Combine(projectRoot, ".claude", "agents"),
             // The profile the caller names: a caller that names none is given no file of the real one.
-            CopilotUserAgentsRoot = namedProfile is null ? null : Path.Combine(namedProfile, ".copilot", "agents"),
-            ClaudeUserAgentsRoot = namedProfile is null ? null : Path.Combine(namedProfile, ".claude", "agents"),
+            CopilotUserAgentsRoot = tools.Copilot.AgentsRoot,
+            ClaudeUserAgentsRoot = tools.Claude.AgentsRoot,
         };
     }
 

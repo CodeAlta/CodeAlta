@@ -49,6 +49,9 @@ public sealed record McpPluginOptions
     /// when <see cref="UserHomeDirectory"/> names that home: those of the current user are not read.
     /// </summary>
     public string? CodeAltaRoot { get; init; }
+
+    /// <summary>Gets the optional host resolver for the user's Copilot MCP folder.</summary>
+    public Func<string?>? ResolveCopilotFolder { get; init; }
 }
 
 /// <summary>A server the policy marks required that could not start (<see cref="McpPlugin.CheckRequiredServersAsync"/>).</summary>

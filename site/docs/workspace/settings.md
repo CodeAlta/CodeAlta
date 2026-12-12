@@ -8,7 +8,7 @@ Settings holds your preferences and the pages that manage providers, models, pro
 
 ## Settings window
 
-Open it with `Ctrl+,`, the gear of the title bar, `Ctrl+G Ctrl+W` or `/settings`. CodeAlta Desktop has one window with a page per area: **Appearance**, **General**, **Windows**, **Speech**, **Sessions**, **Permissions**, **Code Mode**, **Providers**, **Models**, **Agent prompts**, **Skills**, **Plugins**, **MCP Servers**, **Configuration file**, **Application Logs** and **About**, plus a page for each [space](../spaces.md). It opens on Appearance, and closes with `Esc`, its close button or a click outside it. Its **Fleet** tab, beside **General** at the top of the pages, holds those of [Fleet](../fleet/readme.md#open-fleet): its Overview, your machines, the server and what your organization shares.
+Open it with `Ctrl+,`, the gear of the title bar, `Ctrl+G Ctrl+W` or `/settings`. CodeAlta Desktop has one window with a page per area: **Appearance**, **General**, **Windows**, **Speech**, **Sessions**, **Permissions**, **Code Mode**, **Providers**, **Models**, **Agent prompts**, **Skills**, **Other tools**, **Plugins**, **MCP Servers**, **Configuration file**, **Application Logs** and **About**, plus a page for each [space](../spaces.md). It opens on Appearance, and closes with `Esc`, its close button or a click outside it. Its **Fleet** tab, beside **General** at the top of the pages, holds those of [Fleet](../fleet/readme.md#open-fleet): its Overview, your machines, the server and what your organization shares.
 
 <figure class="alta-figure my-4">
   <img src="{{site.basepath}}/img/alta-desktop-settings.webp" alt="CodeAlta Desktop Settings window showing the Appearance page" loading="lazy">
@@ -254,6 +254,26 @@ Open the prompt manager with `Ctrl+G Ctrl+H` or `/prompt` (**Settings > Agent pr
   <img src="{{site.basepath}}/img/alta-desktop-prompts.webp" alt="CodeAlta Desktop Agent prompts page listing built-in prompts with the selected prompt on the right" loading="lazy">
   <figcaption class="small text-secondary mt-2">The <strong>Agent prompts</strong> page of the desktop Settings. <strong>Customize a copy</strong> creates your own version of a built-in prompt.</figcaption>
 </figure>
+
+### Other tools
+
+Open **Settings > Other tools** to choose what CodeAlta reads from your home folder. All switches start on. Turning one off leaves the files where they are and does not affect a project's own files, folders you add separately or what a provider loads itself.
+
+- **Claude Code**: skills, agents and instructions (`CLAUDE.md` and `rules/`).
+- **GitHub Copilot**: skills, agents, instructions (`copilot-instructions.md`) and MCP servers (`mcp-config.json`).
+- **Shared skills**: `~/.agents/skills`.
+
+Turning off instructions also blocks imports from that tool's folder. Only your global `~/.alta/config.toml` controls these sources. For example, to skip Claude Code instructions and Copilot servers:
+
+```toml
+[other_tools.claude]
+instructions = false
+
+[other_tools.copilot]
+mcp = false
+```
+
+`other_tools.claude.instructions` replaces `instructions.include_claude_user_file`. CodeAlta uses the old value only if the new one is absent.
 
 ## Skills management
 

@@ -128,6 +128,10 @@ public sealed class CodeAltaConfigDocument
     [JsonPropertyName("network")]
     public CodeAltaNetworkSettingsDocument? Network { get; set; }
 
+    /// <summary>Gets or sets the user sources of other tools. Only the global file controls these.</summary>
+    [JsonPropertyName("other_tools")]
+    public OtherToolsDiscoveryDocument? OtherTools { get; set; }
+
     /// <summary>Gets or sets instruction discovery and processing choices (<c>[instructions]</c>). Read from the user's file only.</summary>
     [JsonPropertyName("instructions")]
     public CodeAltaInstructionSettingsDocument? Instructions { get; set; }

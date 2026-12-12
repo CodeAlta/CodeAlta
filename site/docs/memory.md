@@ -65,6 +65,7 @@ CodeAlta loads project and user instructions through one deterministic pipeline 
 
 - **HTML comments and `@import`**: block-level `<!-- ... -->` comments outside code fences are stripped (`strip_html_comments = true`), and `@path/to/file` imports inside the repository expand automatically (bounded to depth 4, max 32 files, secret-path denied). Imports outside the project root are blocked by default unless explicitly approved in your user `~/.alta/config.toml` under `[instructions.approved_external_imports]`.
 - **Instruction receipts**: open **System Prompt** in a session to inspect exactly which instruction files were loaded, imported, delegated natively, truncated, or blocked.
+- **User instructions**: [Other tools](workspace/settings.md#other-tools) controls the instructions and imports CodeAlta reads from Claude Code and GitHub Copilot. It does not change a provider’s own loader.
 - **Claude Code interoperability**: by default CodeAlta delegates repo `CLAUDE.md` and `.claude/rules/` to the Claude Code CLI so they are never injected twice, and sets `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` when CodeAlta Memory is active. Set `disable_claude_mds = true` on a Claude Code provider for full host-owned injection, or `use_native_memory = true` to keep Claude Code's native auto-memory (see [Claude Code settings](model-providers/setup.md#claude-code-settings)).
 
 ## Scopes, privacy and safety

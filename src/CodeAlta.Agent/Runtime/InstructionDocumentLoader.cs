@@ -87,6 +87,9 @@ public sealed class InstructionImportPolicy
     /// <summary>Gets the user profile root used for <c>~/</c> expansion.</summary>
     public string? UserProfileRoot { get; init; }
 
+    /// <summary>Gets the other tools' sources selected by the user's global settings.</summary>
+    public CodeAlta.Agent.OtherToolFolders? OtherTools { get; init; }
+
     /// <summary>Gets the user CodeAlta root (e.g. <c>~/.alta</c>), guarded by <see cref="SensitivePathPolicy"/>.</summary>
     public string? UserCodeAltaRoot { get; init; }
 
@@ -290,7 +293,8 @@ public static class InstructionDocumentLoader
         bool requireContainment,
         int maxBytes,
         string? userCodeAltaRoot,
-        bool checkProtectedPolicy = true)
+        bool checkProtectedPolicy = true,
+        IReadOnlyList<string>? blockedRoots = null)
     {
         if (string.IsNullOrWhiteSpace(logicalPath))
         {
@@ -338,7 +342,8 @@ public static class InstructionDocumentLoader
             return new SafeFileReadResult(SafeFileReadStatus.ProtectedFile, PhysicalPath: prePhysical);
         }
 
-        if (requireContainment && !IsAllowedByRoots(prePhysical, resolvedAllowedRoots, resolvedApprovedRoots))
+        if (blockedRoots?.Any(root => IsPathInside(prePhysical, root)) == true ||
+            requireContainment && !IsAllowedByRoots(prePhysical, resolvedAllowedRoots, resolvedApprovedRoots))
         {
             return new SafeFileReadResult(SafeFileReadStatus.OutsideRoot, PhysicalPath: prePhysical);
         }
@@ -394,7 +399,8 @@ public static class InstructionDocumentLoader
                 return new SafeFileReadResult(SafeFileReadStatus.ProtectedFile, PhysicalPath: openedPhysical);
             }
 
-            if (requireContainment && !IsAllowedByRoots(openedPhysical, resolvedAllowedRoots, resolvedApprovedRoots))
+            if (blockedRoots?.Any(root => IsPathInside(openedPhysical, root)) == true ||
+                requireContainment && !IsAllowedByRoots(openedPhysical, resolvedAllowedRoots, resolvedApprovedRoots))
             {
                 return new SafeFileReadResult(SafeFileReadStatus.OutsideRoot, PhysicalPath: openedPhysical);
             }
@@ -525,7 +531,8 @@ public static class InstructionDocumentLoader
         AgentInstructionFileReader reader,
         Func<string, string> displayPathFormatter,
         List<InstructionSourceReceipt> receipts,
-        string? userCodeAltaRoot = null)
+        string? userCodeAltaRoot = null,
+        string? userClaudeRoot = null)
     {
         ArgumentNullException.ThrowIfNull(roots);
         ArgumentNullException.ThrowIfNull(parseFrontmatter);
@@ -548,10 +555,18 @@ public static class InstructionDocumentLoader
                 (Path.Combine(".github", "instructions"), ".instructions.md", ".github/instructions", false),
             };
 
-        foreach (var root in roots)
+        // Keep the user's rules separate: a user folder is not a project or a repository import root.
+        if (!excludeClaudeFiles && userClaudeRoot is not null)
         {
-            if (string.IsNullOrWhiteSpace(root)) continue;
-            if (!TryResolvePhysical(root, out var physicalRoot)) continue;
+            ReadRules(userClaudeRoot, [("rules", ".md", "Claude Code rules", true)]);
+        }
+
+        foreach (var project in roots) ReadRules(project, specs);
+
+        void ReadRules(string root, (string Subdir, string Suffix, string Label, bool AllowEager)[] folders)
+        {
+            if (string.IsNullOrWhiteSpace(root)) return;
+            if (!TryResolvePhysical(root, out var physicalRoot)) return;
 
             if (excludeClaudeFiles)
             {
@@ -559,7 +574,7 @@ public static class InstructionDocumentLoader
             }
 
             var rootAllowed = new[] { physicalRoot };
-            foreach (var (subdir, suffix, label, allowEager) in specs)
+            foreach (var (subdir, suffix, label, allowEager) in folders)
             {
                 var folder = Path.Combine(root, subdir);
                 if (!Directory.Exists(folder)) continue;
@@ -1089,7 +1104,8 @@ public static class InstructionDocumentLoader
             requireContainment: !declaringFileIsUserOwned,
             maxBytes: policy.MaxFileBytes,
             userCodeAltaRoot: policy.UserCodeAltaRoot,
-            checkProtectedPolicy: true);
+            checkProtectedPolicy: true,
+            blockedRoots: BlockedInstructionRoots(policy));
 
         switch (read.Status)
         {
@@ -1197,6 +1213,19 @@ public static class InstructionDocumentLoader
         return importedText;
     }
 
+    // A user-owned file can normally import outside the project. Disabled sources are off limits even to it.
+    private static List<string> BlockedInstructionRoots(InstructionImportPolicy policy)
+    {
+        var roots = new List<string>();
+        if (policy.OtherTools is { } tools)
+        {
+            if (!tools.Claude.Instructions && tools.Claude.Folder is { } first && TryResolvePhysical(first, out var claude)) roots.Add(claude);
+            if (!tools.Copilot.Instructions && tools.Copilot.Folder is { } second && TryResolvePhysical(second, out var copilot)) roots.Add(copilot);
+        }
+
+        return roots;
+    }
+
     private static List<string> ResolveUserConfigRoots(InstructionImportPolicy policy)
     {
         var roots = new List<string>();
@@ -1207,8 +1236,9 @@ public static class InstructionDocumentLoader
 
         if (policy.ReadsUserHome && !string.IsNullOrWhiteSpace(policy.UserProfileRoot))
         {
-            if (TryResolvePhysical(Path.Combine(policy.UserProfileRoot, ".claude"), out var claude)) roots.Add(claude);
-            if (TryResolvePhysical(Path.Combine(policy.UserProfileRoot, ".copilot"), out var copilot)) roots.Add(copilot);
+            var tools = policy.OtherTools ?? OtherToolFolders.Resolve(policy.UserProfileRoot);
+            if (tools.Claude.InstructionsRoot is { } first && TryResolvePhysical(first, out var claude)) roots.Add(claude);
+            if (tools.Copilot.InstructionsRoot is { } second && TryResolvePhysical(second, out var copilot)) roots.Add(copilot);
         }
 
         return roots;

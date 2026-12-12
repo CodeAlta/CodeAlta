@@ -79,7 +79,15 @@ internal sealed record DesktopLaunchOptions(string DataRoot, string CatalogRoot,
     /// profile, which reads none of the MCP configurations other tools keep in the home of the user, as
     /// <c>altacli --profile</c>; else the home the roots own, or the one of the user.
     /// </summary>
-    internal McpHome McpHome => Profile is { } profile ? new McpHome(null, profile) : Owned.Home;
+    internal McpHome McpHome
+    {
+        get
+        {
+            if (Profile is { } profile) return new McpHome(null, profile);
+            var store = new Catalog.CodeAltaConfigStore(new Catalog.CatalogOptions { GlobalRoot = CatalogRoot });
+            return new McpHome(Owned.Home, null) { ResolveCopilotFolder = () => store.CopilotMcpFolder(OtherToolsHome) };
+        }
+    }
 
     /// <summary>
     /// The home whose skills, agents and instructions of other tools (<c>~/.agents</c>, <c>~/.copilot</c>, <c>~/.claude</c>)

@@ -60,6 +60,7 @@ public sealed class SystemPromptBuilder
         var roots = _contentLocator.GetRoots(new SystemPromptDiscoveryContext
         {
             UserProfileRoot = UserHomeOf(request),
+            OtherTools = SourcesOf(request),
             UserCodeAltaRoot = request.UserCodeAltaRoot,
             ProjectRoot = projectRoot,
             InheritedProjectRoots = ProjectResourceRoots.Inherited(request.Project),
@@ -70,7 +71,7 @@ public sealed class SystemPromptBuilder
         WarnForIgnoredFiles(roots, diagnostics);
 
         var composition = ResolveCompositionRequest(request);
-        var prompts = request.EffectivePrompts ?? ListPrompts(projectRoot, request.Project, UserHomeOf(request), request.UserCodeAltaRoot, request.PluginPromptRoots);
+        var prompts = request.EffectivePrompts ?? ListPrompts(projectRoot, request.Project, UserHomeOf(request), request.UserCodeAltaRoot, request.PluginPromptRoots, SourcesOf(request));
         var sessionKind = request.SessionKind ?? request.Session.SessionKind;
         var selected = prompts.FirstOrDefault(p => string.Equals(p.PromptName, composition.AgentPromptName, StringComparison.OrdinalIgnoreCase));
         if (selected is not null && !selected.IsSelectable(sessionKind))
@@ -1046,10 +1047,11 @@ public sealed class SystemPromptBuilder
         return request.Session.CreatedBy?.Kind == AltaActorProvenance.WorkflowKind ? text + "\n\n" + CodeModeSubAgentGuidance : text;
     }
 
-    internal IReadOnlyList<AgentPromptDescriptor> ListPrompts(string? projectRoot, ProjectDescriptor? project, string? home, string? globalRoot, IReadOnlyList<string> pluginRoots)
+    internal IReadOnlyList<AgentPromptDescriptor> ListPrompts(string? projectRoot, ProjectDescriptor? project, string? home, string? globalRoot, IReadOnlyList<string> pluginRoots, OtherToolFolders? otherTools)
         => new AgentPromptCatalog(_contentLocator).ListEffectivePrompts(new AgentPromptCatalogQuery
         {
             UserProfileRoot = home,
+            OtherTools = otherTools,
             UserCodeAltaRoot = globalRoot,
             ProjectRoot = projectRoot,
             InheritedProjectRoots = ProjectResourceRoots.Inherited(project),
@@ -1158,7 +1160,7 @@ public sealed class SystemPromptBuilder
         var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         // 1. User-global instruction files (most-shared first).
-        foreach (var userFile in EnumerateUserInstructionFiles(request, settings, excludeClaude, instructionFiles, FormatPath, receiptList))
+        foreach (var userFile in EnumerateUserInstructionFiles(request, excludeClaude, instructionFiles, FormatPath, receiptList))
         {
             if (seenPaths.Add(userFile))
             {
@@ -1191,7 +1193,8 @@ public sealed class SystemPromptBuilder
             instructionFiles,
             FormatPath,
             receiptList,
-            request.UserCodeAltaRoot);
+            request.UserCodeAltaRoot,
+            SourcesOf(request).Claude.InstructionsRoot);
 
         var includedFiles = new List<string>();
         files = includedFiles;
@@ -1237,6 +1240,7 @@ public sealed class SystemPromptBuilder
             StripHtmlComments = settings.StripHtmlComments,
             ReadsUserHome = request.ReadsUserHome,
             UserProfileRoot = UserHomeOf(request),
+            OtherTools = SourcesOf(request),
             UserCodeAltaRoot = request.UserCodeAltaRoot,
             AllowedRepoRoots = allowedRepoRoots,
             ApprovedExternalImports = request.ApprovedExternalInstructionImports ?? [],
@@ -1636,6 +1640,11 @@ public sealed class SystemPromptBuilder
     }
 
     // The home folder whose files of other tools the prompt reads; null for none.
+    private static OtherToolFolders SourcesOf(SystemPromptBuildRequest request)
+        => UserHomeOf(request) is { } home
+            ? request.OtherTools ?? OtherToolFolders.Resolve(home, claudeInstructions: request.InstructionSettings?.IncludeClaudeUserFile != false)
+            : OtherToolFolders.Resolve(null);
+
     private static string? UserHomeOf(SystemPromptBuildRequest request)
         => request.ReadsUserHome ? request.DiscoveryScope?.UserProfileRoot ?? request.UserProfileRoot : null;
 
@@ -1643,7 +1652,6 @@ public sealed class SystemPromptBuilder
     // for the Global Coordinator workspace), `~/.copilot/copilot-instructions.md`, and optionally `~/.claude/CLAUDE.md`.
     private static IReadOnlyList<string> EnumerateUserInstructionFiles(
         SystemPromptBuildRequest request,
-        InstructionSettings settings,
         bool excludeClaude,
         AgentInstructionFileReader instructionFiles,
         Func<string, string> formatPath,
@@ -1666,23 +1674,22 @@ public sealed class SystemPromptBuilder
             TryAdd(Path.Combine(altaRoot, "AGENTS.local.md"));
         }
 
-        if (NormalizeOptionalRoot(UserHomeOf(request)) is { } profile)
+        var tools = SourcesOf(request);
+        if (tools.Copilot.InstructionsRoot is { } copilot)
         {
-            TryAdd(Path.Combine(profile, ".copilot", "copilot-instructions.md"));
-            var claudeUser = Path.Combine(profile, ".claude", "CLAUDE.md");
-            if (settings.IncludeClaudeUserFile)
+            TryAdd(Path.Combine(copilot, "copilot-instructions.md"));
+        }
+
+        if (tools.Claude.InstructionsRoot is { } claude)
+        {
+            var claudeUser = Path.Combine(claude, "CLAUDE.md");
+            if (!excludeClaude)
             {
-                if (excludeClaude)
-                {
-                    if (instructionFiles.GetLength(claudeUser) is not null)
-                    {
-                        receipts.Add(new(formatPath(claudeUser), "user", "delegated", "native Claude Code loader"));
-                    }
-                }
-                else
-                {
-                    TryAdd(claudeUser);
-                }
+                TryAdd(claudeUser);
+            }
+            else if (instructionFiles.GetLength(claudeUser) is not null)
+            {
+                receipts.Add(new(formatPath(claudeUser), "user", "delegated", "native Claude Code loader"));
             }
         }
 
@@ -2070,6 +2077,9 @@ public sealed class SystemPromptBuildRequest
 
     /// <summary>Gets the optional user profile root used to resolve <c>~/.alta</c>.</summary>
     public string? UserProfileRoot { get; init; }
+
+    /// <summary>Gets the other tools' sources selected by the user's global settings.</summary>
+    public CodeAlta.Agent.OtherToolFolders? OtherTools { get; init; }
 
     /// <summary>
     /// Gets whether the prompt reads what other tools keep in the home folder (<see cref="DiscoveryScope"/>, else

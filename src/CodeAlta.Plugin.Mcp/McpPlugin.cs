@@ -50,7 +50,7 @@ public sealed partial class McpPlugin : PluginBase
     internal McpPlugin(Func<McpManagementService, McpActivationState, McpPluginPresentation>? createPresentation, string? userHomeDirectory, McpPluginOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
-        var home = new McpHome(userHomeDirectory ?? options.UserHomeDirectory, options.CodeAltaRoot);
+        var home = new McpHome(userHomeDirectory ?? options.UserHomeDirectory, options.CodeAltaRoot) { ResolveCopilotFolder = options.ResolveCopilotFolder };
         _home = home;
         _configCache = new McpConfigCache(options.GlobalConfigContent) { InheritedProjectDirectories = InheritedRootsOf };
         ShowsApps = options.ShowsApps;

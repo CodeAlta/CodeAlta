@@ -126,9 +126,9 @@ internal sealed class McpConfigDiscovery
             files.Add(new(McpConfigScope.Project, McpConfigOrigin.Vscode, Path.Combine(projectDirectory, ".vscode", "mcp.json")));
         }
 
-        if (home.OtherToolsHome is { } otherToolsHome)
+        if (home.CopilotFolder is { } copilot)
         {
-            files.Add(new(McpConfigScope.Global, McpConfigOrigin.Copilot, Path.Combine(otherToolsHome, ".copilot", "mcp-config.json")));
+            files.Add(new(McpConfigScope.Global, McpConfigOrigin.Copilot, Path.Combine(copilot, "mcp-config.json")));
         }
 
         return files;

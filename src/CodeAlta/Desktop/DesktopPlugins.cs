@@ -118,12 +118,12 @@ internal static class DesktopPlugins
 
     // The MCP plugin. The window shows the views of MCP Apps where it keeps them away from its bridge, and loads the skills
     // of the servers: a session asks the user on its card before one is loaded.
-    private static BuiltInPluginDefinition McpDefinition(string? codeAltaRoot) => new()
+    private static BuiltInPluginDefinition McpDefinition(string? codeAltaRoot, McpHome home = default) => new()
     {
         Id = Rpc.ComposerStatusService.McpPluginId, DisplayName = "MCP",
         Description = "Connects CodeAlta to configured Model Context Protocol servers.",
         PluginType = typeof(McpPlugin),
-        Factory = () => new McpPlugin(new McpPluginOptions { ShowsApps = DesktopMcpAppViews.IsSupported, LoadsSkills = true, CodeAltaRoot = codeAltaRoot }),
+        Factory = () => new McpPlugin(new McpPluginOptions { ShowsApps = DesktopMcpAppViews.IsSupported, LoadsSkills = true, CodeAltaRoot = codeAltaRoot, UserHomeDirectory = home.UserHomeDirectory, ResolveCopilotFolder = home.ResolveCopilotFolder }),
         Frontends = PluginFrontends.All | PluginFrontends.Cli,
     };
 
@@ -148,11 +148,13 @@ internal static class DesktopPlugins
     /// <param name="profileRoot">The CodeAlta folder of a separate profile (<see cref="BuiltInsFor"/>); null for <c>~/.alta</c>.</param>
     internal static IReadOnlyList<BuiltInPluginDefinition> ForWindow(Ui.IDesktopUi ui, Ui.DesktopUiSessions sessions, bool reviewsCommands,
         ISessionJournalCatalog? journals = null, CodeAlta.Catalog.StatisticsArchiveStore? archives = null, Search.DesktopSearchRelay? search = null,
-        BrowserPluginHost? browser = null, string? profileRoot = null, PseudonymizerModelStore? pseudonymizerModels = null)
+        BrowserPluginHost? browser = null, string? profileRoot = null, PseudonymizerModelStore? pseudonymizerModels = null, McpHome? mcpHome = null)
     {
         ArgumentNullException.ThrowIfNull(ui);
         ArgumentNullException.ThrowIfNull(sessions);
-        var shared = BuiltInsFor(profileRoot);
+        var shared = mcpHome is { } home
+            ? BuiltIns.Select(definition => definition.Id == Rpc.ComposerStatusService.McpPluginId ? McpDefinition(profileRoot, home) : definition).ToArray()
+            : BuiltInsFor(profileRoot);
         var builtIns = journals is null ? shared : [.. shared.Select(definition => definition.Id == "statistics" ? StatisticsDefinition(journals, archives) : definition)];
         if (browser is not null) builtIns = [.. builtIns, BrowserDefinition(browser, PluginFrontends.Desktop)];
         // The landing page is the window's: the terminal application has no such plugin.

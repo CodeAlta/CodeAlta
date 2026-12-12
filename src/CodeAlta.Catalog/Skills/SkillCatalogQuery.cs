@@ -137,6 +137,7 @@ public sealed record SkillCatalogQuery
                 ProjectRoots = roots,
                 UserCodeAltaRoot = userCodeAltaRoot,
                 UserProfileRoot = userProfileRoot,
+                OtherTools = configStore?.LoadOtherTools(userProfileRoot),
                 AdditionalRoots = AddedSkillFolders.Roots(configStore?.LoadGlobalSkillFolders(), space?.SpaceId, space?.SkillFolders,
                     projectSkillFolders, userProfileRoot, userCodeAltaRoot, effectiveProjectRoot),
             },

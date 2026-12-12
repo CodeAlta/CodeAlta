@@ -272,6 +272,7 @@ public sealed class AgentPromptCatalog
         {
             AppBaseDirectory = query.AppBaseDirectory,
             UserProfileRoot = query.UserProfileRoot,
+            OtherTools = query.OtherTools,
             UserCodeAltaRoot = query.UserCodeAltaRoot,
             ProjectRoot = query.ProjectRoot,
             InheritedProjectRoots = query.InheritedProjectRoots,
@@ -751,6 +752,9 @@ public sealed class AgentPromptCatalogQuery
 
     /// <summary>Gets or initializes the user profile directory. Defaults to the current user profile.</summary>
     public string? UserProfileRoot { get; init; }
+
+    /// <summary>Gets the other tools' sources selected by the user's global settings.</summary>
+    public CodeAlta.Agent.OtherToolFolders? OtherTools { get; init; }
 
     /// <summary>Gets or initializes the CodeAlta user-global root. Defaults to <c>~/.alta</c>.</summary>
     public string? UserCodeAltaRoot { get; init; }

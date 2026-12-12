@@ -23,8 +23,7 @@ public sealed class CodeAltaInstructionSettingsDocument
     public bool? EnableImports { get; set; }
 
     /// <summary>
-    /// Gets or sets whether <c>~/.claude/CLAUDE.md</c> is included when reading user-home instructions for providers
-    /// that do not load it natively; true when absent.
+    /// Legacy global fallback for <c>other_tools.claude.instructions</c>. Migrated on the next edit of Other tools.
     /// </summary>
     [JsonPropertyName("include_claude_user_file")]
     public bool? IncludeClaudeUserFile { get; set; }

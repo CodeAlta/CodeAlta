@@ -399,6 +399,7 @@ internal sealed class AltaSessionQueryService : IAltaSessionQueryService
                     ProjectPromptResourcesTrusted = key.Trusted,
                     UserCodeAltaRoot = _userCodeAltaRoot,
                     UserProfileRoot = _userProfileRoot,
+                    OtherTools = context.Services.Get<CodeAltaConfigStore>()?.LoadOtherTools(_userProfileRoot),
                 };
                 prompts = listPrompts(query);
                 _prompts[key] = prompts;
