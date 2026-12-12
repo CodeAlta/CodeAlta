@@ -6200,7 +6200,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
           }
           invalidateCreation(); draftChoices.chooseTier(adaptiveTierOf(level));
         }} />
-        <AdaptiveSetupDialog isOpen={draftAdaptiveSetup} onClose={() => setDraftAdaptiveSetup(false)} /></>}
+        <AdaptiveSetupDialog spaceId={draftChoices.tiers?.adaptiveSpaceId} isOpen={draftAdaptiveSetup} onClose={() => setDraftAdaptiveSetup(false)} /></>}
       reasoning={<ReasoningSlider value={value.reasoningEffort ?? null} efforts={efforts} complete={!!draftModel?.effortsComplete} model={draftModel?.name} disabled={locked}
         onChange={next => change("reasoningEffort", next)} />} />;
   }

@@ -11,6 +11,13 @@ export const spaceSettingsMessages = {
   "{count} plugins": ["{count} plugins", "{count} plugins", "{count} Plugins", "プラグイン {count} 件", "{count} 个插件"],
   "Resources": ["Recursos", "Ressources", "Ressourcen", "リソース", "资源"],
   "All shared": ["Todo compartido", "Tout partagé", "Alles geteilt", "すべて共有", "全部共享"],
+  "Own Adaptive settings": ["Configuración propia de Adaptativo", "Paramètres Adaptatif propres", "Eigene Einstellungen für Adaptiv", "独自のアダプティブ設定", "自有自适应设置"],
+  "Choose the models of Adaptive in the New sessions section of this space.": [
+    "Elige los modelos de Adaptativo en la sección Nuevas sesiones de este espacio.",
+    "Choisissez les modèles d’Adaptatif dans la section Nouvelles sessions de cet espace.",
+    "Wähle die Modelle für Adaptiv im Abschnitt Neue Sitzungen dieses Bereichs aus.",
+    "このスペースの「新しいセッション」でアダプティブのモデルを選択してください。",
+    "请在此空间的“新会话”部分选择自适应模型。"],
   "Own model tiers": ["Niveles de modelo propios", "Niveaux de modèle propres", "Eigene Modellstufen", "独自のモデル階層", "自有模型层级"],
   "{count} off": ["{count} desactivadas", "{count} désactivés", "{count} aus", "{count} 件オフ", "{count} 个已关闭"],
   "None off": ["Ninguna desactivada", "Aucun désactivé", "Keines aus", "オフなし", "无关闭项"],

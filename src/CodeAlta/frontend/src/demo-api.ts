@@ -368,13 +368,16 @@ let demoGlobalTiers: Readonly<{ tiers: GlobalConfigSaveModelTiersRequest["tiers"
   fallback: { enabled: false, onQuota: true, onUnavailable: true, resume: false, maxResumes: 5 } };
 const demoSpaceTiers = new Map<string, DemoTiers>();
 let demoAdaptive: AdaptiveSetting | null = null;
+const demoSpaceAdaptive = new Map<string, AdaptiveSetting>();
 // The tiers of a space are its own once it saved some, the global ones otherwise. The demo does not know the space of a
 // session: a session reads the global ones. Adaptive is ready once it has a level, whatever its providers.
 function demoTierReply(spaceId: string | null): GlobalConfigModelTiersResponse {
   const own = spaceId ? demoSpaceTiers.get(spaceId) : undefined;
+  const custom = spaceId ? demoSpaceAdaptive.get(spaceId) : undefined;
+  const adaptive = custom ?? demoAdaptive;
   return { status: "ok", message: null, source: own ? "space" : "global", spaceId, pending: false,
     tiers: (own ?? demoGlobalTiers).tiers, fallback: own?.fallback ?? demoGlobalTiers.fallback,
-    adaptive: demoAdaptive, adaptiveReady: (demoAdaptive?.levels.length ?? 0) > 0, adaptiveProposal: null };
+    adaptiveSource: custom ? "space" : "global", adaptive, adaptiveReady: (adaptive?.levels.length ?? 0) > 0, adaptiveProposal: null };
 }
 
 // The demo has no host configuration file: the editor reports itself unavailable.
@@ -390,7 +393,12 @@ export const globalConfig = Object.freeze({
     }
     return demoTierReply(request.spaceId);
   },
-  saveAdaptive: async (request: GlobalConfigSaveAdaptiveRequest) => { demoAdaptive = request.adaptive; return demoTierReply(null); },
+  saveAdaptive: async (request: GlobalConfigSaveAdaptiveRequest) => {
+    if (!request.spaceId) demoAdaptive = request.adaptive;
+    else if (request.adaptive) demoSpaceAdaptive.set(request.spaceId, request.adaptive);
+    else demoSpaceAdaptive.delete(request.spaceId);
+    return demoTierReply(request.spaceId);
+  },
   read: async () => ({ status: "unavailable", content: null, revision: null }),
   reviewSettings: async () => ({ status: "unavailable", beforeCommit: false }),
   saveReviewSettings: async () => ({ status: "unavailable", beforeCommit: false }),

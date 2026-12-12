@@ -16,7 +16,7 @@ import { SpaceScopeChip, spaceNames, toggledSpaces } from "./SpaceChips";
 import { inSpace, noAssignments, readAssignments, resourceSpaces, spacesWith, spacesWithout } from "./spaces";
 
 const item = (id: string, projectIds: string[] = [], changes: Partial<SpaceItem> = {}): SpaceItem =>
-  ({ id, name: id[0].toUpperCase() + id.slice(1), description: null, icon: null, color: null, isDefault: id === "default", projectIds, file: id === "default" ? null : `C:\\alta\\spaces\\${id}.md`, agentPrompt: null, disabledTools: [], ownTiers: false, identityEmail: null, identityParts: [], ...changes });
+  ({ id, name: id[0].toUpperCase() + id.slice(1), description: null, icon: null, color: null, isDefault: id === "default", projectIds, file: id === "default" ? null : `C:\\alta\\spaces\\${id}.md`, agentPrompt: null, disabledTools: [], ownTiers: false, ownAdaptive: false, identityEmail: null, identityParts: [], ...changes });
 const project = (id: string, archived = false): WorkspaceProject => ({ id, name: id.toUpperCase(), path: `C:\\code\\${id}`, archived });
 const session = (id: string, scopeKind: string | null, projectId: string | null, workspacePath: string | null): WorkspaceSession => ({ id, title: id, workspacePath, providerKey: "codex",
   updatedAt: "2026-01-01T00:00:00Z", fullTitle: id, fullTitleTruncated: false, parentSessionId: null, scopeKind, projectId, lineageIssue: null, createdAt: "2026-01-01T00:00:00Z",
@@ -30,7 +30,7 @@ test("the spaces are read as the host lists them, the default one first, and wha
     item("work", ["z"]), { ...item("bad"), id: "Not An Id" }, { ...item("noname"), name: "" }, null as unknown as SpaceItem,
     item("odd", ["a", 7 as unknown as string, ""], { color: "blue", icon: "" })]);
   assert.deepEqual(spaces.map(space => space.id), ["default", "work", "odd"]);
-  assert.deepEqual(spaces[1], { id: "work", name: "Work", description: "Paid work", icon: "briefcase", color: "#2D72D2", isDefault: false, projectIds: ["a", "b"], file: "C:\\alta\\spaces\\work.md", agentPrompt: null, disabledTools: [], ownTiers: false, identityEmail: null, identityParts: [] });
+  assert.deepEqual(spaces[1], { id: "work", name: "Work", description: "Paid work", icon: "briefcase", color: "#2D72D2", isDefault: false, projectIds: ["a", "b"], file: "C:\\alta\\spaces\\work.md", agentPrompt: null, disabledTools: [], ownTiers: false, ownAdaptive: false, identityEmail: null, identityParts: [] });
   assert.deepEqual([spaces[2].projectIds, spaces[2].color, spaces[2].icon], [["a"], null, null]);
   assert.equal(spaces[0].isDefault, true);
   // A list without a default space gets one: the window always has a space that holds every project.
@@ -558,7 +558,7 @@ const resource = (key: string, name = key): AvailableResource => ({ key, name, d
 
 test("a card of the overview sums up its space on one line, and opens its page, whose sections each say what they set", () => {
   const never = () => assert.fail("rendering must not act");
-  const spaces = readSpaces([item("default"), item("work", ["alpha", "beta"], { description: "The projects of my job.", agentPrompt: "reviewer", ownTiers: true,
+  const spaces = readSpaces([item("default"), item("work", ["alpha", "beta"], { description: "The projects of my job.", agentPrompt: "reviewer", ownTiers: true, ownAdaptive: true,
     disabledTools: ["shell_command"], identityEmail: "alex@contoso.example", identityParts: ["git", "jira"] })]);
   const assignments = readAssignments({ status: "ok", providers: [{ key: "claude-business", spaces: ["work"] }, { key: "codex-work", spaces: ["work", "default"] }],
     mcpServers: [{ key: "atlassian", spaces: ["work"] }, { key: "docs", spaces: ["work"] }, { key: "gone", spaces: ["work"] }, { key: "notes", spaces: ["default"] }],
@@ -573,14 +573,14 @@ test("a card of the overview sums up its space on one line, and opens its page, 
   // A resource the configuration still names but the user no longer has is not counted once the resources are read.
   assert.deepEqual(ownResources(spaces[1], assignments, lists, "mcp"), ["atlassian", "docs"]);
   assert.deepEqual(ownResources(spaces[1], assignments, {}, "mcp"), ["atlassian", "docs", "gone"]);
-  assert.deepEqual(spaceCardSummary(spaces[1], 2, assignments, lists, t), ["2 projects", "Claude Business +1", "2 MCP", "1 skill", "alex@contoso.example"]);
+  assert.deepEqual(spaceCardSummary(spaces[1], 2, assignments, lists, t), ["2 projects", "Claude Business +1", "2 MCP", "1 skill", "Own Adaptive settings", "alex@contoso.example"]);
   assert.deepEqual(spaceCardSummary(spaces[0], 1, noAssignments, {}, t), ["1 project"], "a space that shares everything says its projects alone");
   const status = (section: Parameters<typeof spaceSectionStatus>[0], space = spaces[1], given = assignments) => spaceSectionStatus(section, space, 2, given, lists, t);
   assert.equal(status("general"), null);
   assert.equal(status("projects"), "2");
   assert.equal(status("resources"), "Claude Business +1 · 2 MCP · 1 skill");
   assert.equal(status("resources", spaces[0], noAssignments), "All shared");
-  assert.equal(status("newSessions"), "reviewer · Own model tiers");
+  assert.equal(status("newSessions"), "reviewer · Own model tiers · Own Adaptive settings");
   assert.equal(status("newSessions", spaces[0]), "Usual settings");
   assert.equal(status("tools"), "1 off");
   assert.equal(status("tools", spaces[0]), "None off");
@@ -598,7 +598,7 @@ test("a card of the overview sums up its space on one line, and opens its page, 
   assert.match(overview, /class="space-open" title="Open Work"/);
   assert.match(overview, /class="space-open" title="Open Default"/);
   assert.match(overview, /The projects of my job\./);
-  assert.match(overview, /class="space-card-count space-card-summary" title="2 projects · claude-business \+1 · 3 MCP · 1 skill · alex@contoso.example"/,
+  assert.match(overview, /class="space-card-count space-card-summary" title="2 projects · claude-business \+1 · 3 MCP · 1 skill · Own Adaptive settings · alex@contoso.example"/,
     "before the resources are read, the card names the keys the configuration gives");
   assert.doesNotMatch(overview, /space-name/, "A card is no longer where a space is named: its page is.");
 
@@ -612,7 +612,7 @@ test("a card of the overview sums up its space on one line, and opens its page, 
   const tabs = [...general.matchAll(/data-space-section="(\w+)".*?space-section-tab-title">([^<]+)<\/span>(?:<span class="space-section-tab-status">([^<]+)<\/span>)?/g)]
     .map(match => [match[1], match[2], match[3] ?? null]);
   assert.deepEqual(tabs, [["general", "General", null], ["projects", "Projects", "2"], ["resources", "Resources", "Claude Business +1 · 2 MCP · 1 skill"],
-    ["newSessions", "New sessions", "reviewer · Own model tiers"], ["tools", "Tools", "1 off"], ["identity", "Identity", "alex@contoso.example"]]);
+    ["newSessions", "New sessions", "reviewer · Own model tiers · Own Adaptive settings"], ["tools", "Tools", "1 off"], ["identity", "Identity", "alex@contoso.example"]]);
   assert.match(general, /data-space-section="general" aria-selected="true"/);
   assert.match(general, /value="Work"/);
   assert.doesNotMatch(general, /<h2[^>]*>Projects</, "Only the chosen section is shown.");

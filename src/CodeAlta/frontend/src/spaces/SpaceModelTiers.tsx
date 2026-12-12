@@ -1,20 +1,21 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { HTMLSelect } from "@blueprintjs/core";
 import { globalConfig } from "#neoastra";
+import { AdaptiveSettings } from "../AdaptiveSettings";
 import { composerTierEntries, readTierState, tierLists, tierStore, useTierReading, type TierStore } from "../modelTiers";
 import { ModelTierSettings, TiersNotRead, TiersProblem, type TierProviderSpaces } from "../ModelTierSettings";
 import { useProviderModels } from "../providerModels";
 import { SettingsField as Field } from "../SettingsField";
 import { useShellLanguage } from "../shellLanguage";
 import type { SpaceSectionProps } from "./spaceSection";
-import { resourceSpaces } from "./spaces";
+import { inSpace, resourceSpaces } from "./spaces";
 
-type Save = Pick<typeof globalConfig, "saveModelTiers">;
+type Save = Pick<typeof globalConfig, "saveModelTiers" | "saveAdaptive">;
 
 /**
  * The model tiers and the fallback of the new sessions of a space: the global ones of Settings > Models, or tiers and a
  * fallback of its own, which replace them in the space. Customizing starts from a copy of the global tiers; the fallback
- * stays the global one until it is changed here. Its tiers offer the providers the space has.
+ * stays the global one until it is changed here. Adaptive has its own source. Both offer the providers of the space.
  */
 export function SpaceModelTiers({ space, hub, canEdit, busy, api = globalConfig, store = tierStore }: SpaceSectionProps & { api?: Save; store?: TierStore }) {
   const { t } = useShellLanguage();
@@ -72,5 +73,8 @@ export function SpaceModelTiers({ space, hub, canEdit, busy, api = globalConfig,
     {tiers && invalid && <TiersProblem tiers={tiers} here={false} />}
     {/* While the choice is being saved, the tiers it leaves are not offered: a change of them would be saved after it, and bring them back. */}
     {own && epoch && !saving && <ModelTierSettings epoch={epoch} spaceId={space.id} spaces={spaces} providers={providers} models={models} api={api} store={store} />}
+    {epoch && tiers && !invalid && <AdaptiveSettings key={`${epoch}:${space.id}`} epoch={epoch} spaceId={space.id} state={tiers}
+      disabled={!canEdit || busy} providers={providers.filter(provider => inSpace(spaces.of(provider.id), space.id))}
+      models={models} api={api} store={store} onSourceChange={() => void hub.refresh()} />}
   </div>;
 }

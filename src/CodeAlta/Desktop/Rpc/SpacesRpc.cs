@@ -586,6 +586,7 @@ internal sealed class SpacesService
             AgentPrompt = members.Space.Settings.NewSessions?.AgentPrompt,
             DisabledTools = members.Space.Settings.Tools?.Disabled ?? [],
             OwnTiers = members.Space.Settings.NewSessions?.Tiers is { IsEmpty: false },
+            OwnAdaptive = members.Space.Settings.NewSessions?.Adaptive is not null,
             IdentityEmail = members.Space.Settings.Identity?.Git?.Email ?? members.Space.Settings.Identity?.Jira?.Email,
             IdentityParts = IdentityParts(members.Space.Settings.Identity),
         };
@@ -632,6 +633,9 @@ internal sealed record SpaceItem(string Id, string Name, string? Description, st
 
     /// <summary>Gets whether the space has model tiers of its own, which replace the global ones.</summary>
     public bool OwnTiers { get; init; }
+
+    /// <summary>Gets whether the space has its own settings for Adaptive.</summary>
+    public bool OwnAdaptive { get; init; }
 
     /// <summary>Gets the email the space works under: its Git email, else its Jira email; null for the usual one.</summary>
     public string? IdentityEmail { get; init; }

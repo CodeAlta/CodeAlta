@@ -20,6 +20,8 @@ export type TierState = Readonly<{
   fallback: ModelFallbackSetting;
   /** Where the tiers come from: the space's own, or the global ones. */
   source: "global" | "space";
+  /** The space that sets Adaptive, independently of the tiers; null for global settings. */
+  adaptiveSpaceId: string | null;
   /** How CodeAlta runs the turns of a session on Adaptive: its levels; null while it is not set up. */
   adaptive: AdaptiveChoice | null;
   /** Whether a session can be put on Adaptive: it is set up with a level. */
@@ -72,6 +74,7 @@ export const emptyTiers: TierState = Object.freeze({
   choices: Object.freeze({ complex: null, standard: null, quick: null }),
   fallback: Object.freeze({ enabled: false, onQuota: true, onUnavailable: true, resume: false, maxResumes: defaultMaxResumes }),
   source: "global",
+  adaptiveSpaceId: null,
   adaptive: null,
   adaptiveReady: false,
   adaptiveProposal: null,
@@ -82,7 +85,7 @@ export const emptyTiers: TierState = Object.freeze({
 export const noTiers = (state: TierState | null | undefined) => !state || tierNames.every(tier => state.tiers[tier].length === 0);
 
 /** The tiers a reply of the host gives; null for one that is not such a reading. A tier the host did not list is empty. */
-export function readTierState(reply: Pick<GlobalConfigModelTiersResponse, "tiers" | "fallback"> & Partial<Pick<GlobalConfigModelTiersResponse, "source" | "adaptive" | "adaptiveReady" | "adaptiveProposal" | "status" | "message">> | null | undefined): TierState | null {
+export function readTierState(reply: Pick<GlobalConfigModelTiersResponse, "tiers" | "fallback"> & Partial<Pick<GlobalConfigModelTiersResponse, "source" | "spaceId" | "adaptiveSource" | "adaptive" | "adaptiveReady" | "adaptiveProposal" | "status" | "message">> | null | undefined): TierState | null {
   if (!reply || !Array.isArray(reply.tiers) || !reply.fallback) return null;
   const tiers: Record<TierName, TierTarget[]> = { complex: [], standard: [], quick: [] };
   const choices: Record<TierName, ModelTierChoiceItem | null> = { complex: null, standard: null, quick: null };
@@ -98,7 +101,9 @@ export function readTierState(reply: Pick<GlobalConfigModelTiersResponse, "tiers
   }
   return { tiers, choices, fallback: { enabled: reply.fallback.enabled === true, onQuota: reply.fallback.onQuota !== false, onUnavailable: reply.fallback.onUnavailable !== false,
     resume: reply.fallback.resume === true, maxResumes: readMaxResumes(reply.fallback.maxResumes) },
-    source: reply.source === "space" ? "space" : "global", ...readAdaptive(reply.adaptive, reply.adaptiveReady),
+    source: reply.source === "space" ? "space" : "global",
+    adaptiveSpaceId: reply.adaptiveSource === "space" ? reply.spaceId ?? null : null,
+    ...readAdaptive(reply.adaptive, reply.adaptiveReady),
     adaptiveProposal: readLevels(reply.adaptiveProposal), problem: reply.status === "invalid" ? reply.message ?? "" : null };
 }
 

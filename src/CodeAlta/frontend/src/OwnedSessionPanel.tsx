@@ -1347,6 +1347,9 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
   const tierState = useTiers(headless ? null : epoch, { sessionId });
   const composerTiers = composerTierEntries(tierState, t);
   const composerAdaptive = composerAdaptiveEntry(tierState, t);
+  // A session keeps its selection when the space loses its last level, but its turns no longer run on Adaptive.
+  const onAdaptive = activeChoices?.adaptive && composerAdaptive.ready;
+  const adaptiveModel = onAdaptive ? adaptiveChoice(tierState, activeChoices.adaptiveLevel) : null;
   const [adaptiveSetup, setAdaptiveSetup] = useState(false);
   // Records the tier the session runs on, or that its model was chosen by hand; the choices then name it. A session on
   // Adaptive leaves it: its model is pinned.
@@ -1775,10 +1778,8 @@ ${value}` : value);
       summary={{ agent: activeChoices?.prompts.find(p => p.id === selected?.agentPromptId)?.name ?? "…",
         provider: selectedProviderName, providerKey: selected?.providerKey, modelId: selected?.modelId,
         // A session on Adaptive names the model its next turn runs on, the one of its level.
-        model: activeChoices?.adaptive && adaptiveChoice(tierState, activeChoices.adaptiveLevel)
-          ? `${t("Adaptive")} · ${adaptiveChoice(tierState, activeChoices.adaptiveLevel)!.modelName}`
-          : (activeChoices?.adaptive ? `${t("Adaptive")} · ` : "")
-            + (selected?.modelId ? activeChoices?.models.find(m => m.id === selected.modelId)?.name ?? selected.modelId : t(loadingChoices ? "Loading…" : "No model")),
+        model: (onAdaptive ? `${t("Adaptive")} · ` : "") + (adaptiveModel?.modelName
+          ?? (selected?.modelId ? activeChoices?.models.find(m => m.id === selected.modelId)?.name ?? selected.modelId : t(loadingChoices ? "Loading…" : "No model"))),
         reasoning: reasoning.effort ?? (loadingChoices ? t("Loading…") : null), permission: permissionSummary, review: shownReview?.effective ?? null,
         sandbox: sessionSandboxSummary(shownSandbox?.reply), subSessions: shownOptions?.subSessions ?? null, memory: sessionMemory.state?.effective ?? null,
         fastMode: sessionFastMode(selectedModel, shownOptions, reportedFastMode),
@@ -1815,12 +1816,12 @@ ${value}` : value);
         // The models an endpoint lists can change while CodeAlta runs: they are read again when the list opens, if older than two minutes.
         onOpen={activeChoices?.machineProvider ? undefined : () => void revalidateModels(120)}
         onRefresh={activeChoices?.machineProvider ? undefined : () => void revalidateModels(0)} refreshing={revalidating}
-        tiers={composerTiers} currentTier={activeChoices?.adaptive ? adaptiveTier : activeChoices?.tier ?? null} onChooseTier={tier => void chooseTier(tier)}
+        tiers={composerTiers} currentTier={onAdaptive ? adaptiveTier : activeChoices?.tier ?? null} onChooseTier={tier => void chooseTier(tier)}
         adaptive={composerAdaptive} onChooseAdaptive={level => void chooseAdaptive(level)}
-        currentAdaptiveLevel={activeChoices?.adaptive ? adaptiveLevelOf(tierState?.adaptive, activeChoices.adaptiveLevel)?.level ?? null : null}
-        title={activeChoices?.adaptive ? t("CodeAlta chooses the models of each turn") : modelNotOffered(activeChoices, selected?.modelId) ? t("The provider does not offer this model now. Choose another one.")
+        currentAdaptiveLevel={onAdaptive ? adaptiveLevelOf(tierState?.adaptive, activeChoices.adaptiveLevel)?.level ?? null : null}
+        title={onAdaptive ? t("CodeAlta chooses the models of each turn") : modelNotOffered(activeChoices, selected?.modelId) ? t("The provider does not offer this model now. Choose another one.")
           : selected?.modelId && !activeChoices?.models.some(m => m.id === selected.modelId) ? t("Saved selection; not verified by this host's observed model catalog.") : t("Model for the next Send · {provider}", { provider: selected?.providerKey ?? t("session provider") })} />
-        <AdaptiveSetupDialog isOpen={adaptiveSetup} onClose={() => setAdaptiveSetup(false)} /></>}
+        <AdaptiveSetupDialog spaceId={tierState?.adaptiveSpaceId} isOpen={adaptiveSetup} onClose={() => setAdaptiveSetup(false)} /></>}
       reasoning={<ReasoningSlider value={selected?.reasoningEffort ?? null} efforts={efforts} complete={!!selectedModel?.effortsComplete} model={selectedModel?.name} disabled={selectionDisabled}
         onChange={value => select("reasoningEffort", value)} />}
       modelOptions={selectedModel?.options?.length ? <ModelOptionFields sessionId={sessionId} options={selectedModel.options} disabled={selectionDisabled || optionBusy}

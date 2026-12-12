@@ -96,8 +96,9 @@ public sealed partial class SessionRuntimeService
     {
         // The space and the providers it has are those the sends and the provider switches of the session check.
         var (id, space) = await ResolveSpaceAsync(spaceId, projectId, cancellationToken).ConfigureAwait(false);
-        var scope = ModelTierScope.Of(LoadModelSettings(), space, LoadSpaceAssignments());
-        return scope with { SpaceId = id };
+        var models = LoadModelSettings();
+        var providers = (space?.Settings.NewSessions?.Adaptive ?? models.Adaptive) is null ? null : ProviderStates?.Invoke();
+        return ModelTierScope.Of(models, space ?? new SpaceDescriptor { Id = id }, LoadSpaceAssignments(), providers);
     }
 
     // Runs on the actor of the session, with the error of a run.

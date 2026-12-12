@@ -320,7 +320,10 @@ public sealed class SpacesRpcTests
         Assert.IsTrue((await catalog.UpdateSettingsAsync("business", settings => settings with
         {
             NewSessions = new SpaceNewSessions("reviewer", new SpaceModelTiers([target], [], []),
-                new CodeAlta.Catalog.ModelTiers.ModelFallbackSettings(true, OnQuota: true, OnUnavailable: false)),
+                new CodeAlta.Catalog.ModelTiers.ModelFallbackSettings(true, OnQuota: true, OnUnavailable: false))
+            {
+                Adaptive = CodeAlta.Catalog.ModelTiers.AdaptiveModelSettings.Empty,
+            },
             Identity = new SpaceIdentity(new SpaceGitIdentity("A. Mutel", "alex@contoso.example")),
             Tools = new SpaceTools(["shell_command"]),
         })).Succeeded);
@@ -337,6 +340,7 @@ public sealed class SpacesRpcTests
         var client = (await fixture.Service.ListAsync(new(Epoch), default)).Spaces.Single(static space => space.Id == "client");
         Assert.AreEqual("reviewer", client.AgentPrompt);
         Assert.IsTrue(client.OwnTiers);
+        Assert.IsTrue(client.OwnAdaptive);
         Assert.AreEqual(new CodeAlta.Catalog.ModelTiers.ModelFallbackSettings(true, OnQuota: true, OnUnavailable: false),
             (await catalog.GetAsync("client"))!.Settings.NewSessions!.Fallback, "The fallback goes with the tiers.");
         CollectionAssert.AreEqual(new[] { "shell_command" }, client.DisabledTools.ToArray());

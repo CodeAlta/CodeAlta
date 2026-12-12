@@ -41,7 +41,7 @@ Choose **New space…** in the space switch, or run `/new_space`.
 
 - A ready-made space sets the name, icon and color in one click: **Work**, **Personal**, **Open source**, **Experiments**, **Learning** or **Clients**. Or type a **Name** and choose an **Icon** (general icons and brand logos) and a **Color**.
 - **What it is for** is a line for you and for the agents, such as "Projects of the Contoso contract".
-- **Start from** is **Empty**, or **Copy the setup of** another space: its resources, the agent prompt, model tiers and fallback of its new sessions, and the tools it turns off. Its identity and projects are not copied.
+- **Start from** is **Empty**, or **Copy the setup of** another space: its resources, agent prompt, model tiers, fallback, Adaptive settings and the tools it turns off. Its identity and projects are not copied.
 - Tick the projects of the space.
 
 <figure class="alta-figure my-4" style="max-width: 30rem;">
@@ -91,7 +91,7 @@ Click a card to open the page of its space. Each tab of the page says what its s
 | **General** | Name, icon, color, **What it is for**, [links](#links) and [attribution](#attribution) | |
 | **Projects** | The projects of the space | How many |
 | **Resources** | The providers, MCP servers, skills, agent prompts and plugins its sessions can use (see [What a space has](#what-a-space-has)) | What it has, or **All shared** |
-| **New sessions** | The agent prompt, model tiers and fallback of its new sessions | The prompt, **Own model tiers**, or **Usual settings** |
+| **New sessions** | The agent prompt, model tiers, fallback and Adaptive settings | The prompt, **Own model tiers**, **Own Adaptive settings** or **Usual settings** |
 | **Tools** | The built-in tools its sessions do without | How many are off |
 | **Identity** | Its Git, GitHub and Jira identity and its CLI profiles (see [Identity](#identity)) | The email, or **Usual settings** |
 
@@ -158,6 +158,7 @@ Choose **Use the global settings** to remove the copy. A project cannot override
 
 - **New sessions** sets the agent prompt a new session of the space starts with, from the window, an agent, a work item, an automation or a question about the guide. A prompt you or the agent choose still wins.
 - **Model tiers** there uses the global tiers and fallback of **Settings > Models**, or tiers and a fallback of its own with **Customize** (see [Tiers of a space](model-tiers.md#tiers-of-a-space)).
+- **Adaptive** follows **Settings > Models > Adaptive** unless you choose **Customize**. You can set the default level, models and critics for this space without changing its tiers. Choose **Use the global settings** to remove the copy. See [Adaptive](model-tiers.md#adaptive).
 - **Sandbox** there runs the sessions of the space in a sandbox profile, or in none, unless their project, provider or model chooses otherwise. See [Sandbox](sessions/sandbox.md).
 - **Tools** turns off built-in tools, such as `shell_command`, for the sessions of the space. What **Settings > Permissions** turns off for every session is shown beside them. See [Tools turned off](workspace/settings.md#tools-turned-off).
 
@@ -349,6 +350,11 @@ new_sessions:
   tiers:
     quick: ["claude-code:haiku", "codex:gpt-6.1-mini@low"]
   fallback: { enabled: true }
+  adaptive:
+    level: high
+    high:
+      model: "codex:gpt-6.1-sol@high"
+      critics: ["claude-code:sonnet@high"]
 tools:
   disabled: [shell_command]
 ---
@@ -363,6 +369,7 @@ Libraries I maintain and the projects I contribute to.
 | `new_sessions.agent_prompt` | The agent prompt of **New sessions** |
 | `new_sessions.tiers` | Its own `complex`, `standard` and `quick` tiers, as in [Model tiers](model-tiers.md#in-the-file) |
 | `new_sessions.fallback` | Its fallback: `enabled`, `on` with `quota` or `unavailable` to fall back on one failure only, and `resume` with `max_resumes` to [resume when the limit resets](model-tiers.md#resume-when-the-limit-resets) |
+| `new_sessions.adaptive` | Its [Adaptive](model-tiers.md#adaptive) settings: `level` and a `model` and optional `critics` for each of `low`, `medium`, `high` and `max` |
 | `new_sessions.sandbox` | The [sandbox](sessions/sandbox.md) of its sessions: a profile, or `off` |
 | `tools.disabled` | The tools of **Tools** |
 | `attribution` | The [attribution](#attribution) of this space: `co_author`, `co_author_trailer`, `external_writing` and `external_writing_instruction` |

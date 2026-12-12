@@ -379,6 +379,38 @@ test("the window shows one space at a time: its projects, its sessions and its o
       assert.equal(await wait("document.querySelector('.space-page h1')?.textContent==='Work' && document.querySelector('.space-section-tab[aria-selected=true]')?.dataset.spaceSection==='resources'"), true);
       await evaluate("document.querySelector('.space-section-tab[data-space-section=newSessions]').click()");
       assert.equal(await wait("!!document.querySelector('.space-page .space-agent-prompt select')"), true);
+
+      // Adaptive is independent of the model tiers. Customize starts from the levels of Settings > Models.
+      const source = "document.querySelector('#space-adaptive-work')";
+      const chooseSource = (value: string) => evaluate(`(() => { const select = ${source}; select.value = '${value}';
+        select.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+      assert.equal(await wait(`${source}?.value === 'global'`), true);
+      await chooseSource("space");
+      assert.equal(await wait(`${source}?.value === 'space' && document.querySelector('.adaptive-row[data-level=high] .adaptive-default input')?.checked`), true);
+      assert.equal(await wait("document.querySelector('.space-section-tab[aria-selected=true]').textContent.includes('Own Adaptive settings')"), true);
+      assert.equal(await evaluate("document.querySelector('.adaptive-row[data-level=high] .adaptive-model-button strong').textContent"), "New model");
+      assert.equal(await evaluate("document.querySelector('#space-tiers-work').value"), "global");
+      for (const label of ["Choose the model of Low", "Add a critic to High"]) {
+        await evaluate(`document.querySelector('.adaptive-settings [aria-label="${label}"]').click()`);
+        assert.equal(await wait("!!document.querySelector('.model-tier-add .bp6-menu-item')"), true);
+        assert.equal(await evaluate("document.querySelector('.model-tier-add').textContent.includes('Claude Home')"), false);
+        await evaluate("[...document.querySelectorAll('.model-tier-add .bp6-menu-item')].find(item => item.textContent.includes('Old model')).click()");
+        assert.equal(await wait("!document.querySelector('.model-tier-add')"), true);
+      }
+      assert.equal(await wait("document.querySelectorAll('.adaptive-model-button').length === 3"), true);
+      await command("Emulation.setDeviceMetricsOverride", { width: 900, height: 650, deviceScaleFactor: 1, mobile: false });
+      for (const theme of ["light", "dark"]) {
+        await evaluate(`document.documentElement.dataset.theme = '${theme}'; document.documentElement.classList.toggle('bp6-dark', '${theme}' === 'dark')`);
+        assert.equal(await wait(`['.space-page', '.adaptive-grid', '.adaptive-critics'].every(selector => {
+          const box = document.querySelector(selector); return box.clientWidth > 0 && box.scrollWidth <= box.clientWidth + 1; })`), true, theme);
+      }
+      await command("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+      await chooseSource("global");
+      assert.equal(await wait(`${source}?.value === 'global' && !document.querySelector('.adaptive-grid')`), true);
+      await chooseSource("space");
+      assert.equal(await wait("document.querySelectorAll('.adaptive-model-button').length === 1"), true, "reset discarded the local levels");
+      await chooseSource("global");
+      assert.equal(await wait(`${source}?.value === 'global'`), true);
       await evaluate("document.querySelector('.space-page-back').click()");
       assert.equal(await wait("!document.querySelector('.space-page') && !!document.querySelector('.space-card')"), true);
       assert.equal(await evaluate("document.querySelector('[data-settings-section=spaces]').getAttribute('aria-current')"), "page");

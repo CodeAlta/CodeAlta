@@ -5,7 +5,7 @@ import { adaptiveChoice, adaptiveLevelOf, adaptiveLevelSummary, adaptiveTierOf, 
   removeTierTarget, replaceTierTarget, setTierReasoning, startingEfforts, tierLists, type TierState } from "./modelTiers";
 
 const reply = (changes: Partial<GlobalConfigModelTiersResponse> = {}): GlobalConfigModelTiersResponse => ({
-  status: "ok", message: null, source: "global", spaceId: null, adaptive: null, adaptiveReady: false, adaptiveProposal: null, pending: false,
+  status: "ok", message: null, source: "global", spaceId: null, adaptiveSource: "global", adaptive: null, adaptiveReady: false, adaptiveProposal: null, pending: false,
   fallback: { enabled: true, onQuota: true, onUnavailable: false, resume: false, maxResumes: 5 },
   tiers: [
     { tier: "complex", targets: [{ providerKey: "claude-code", modelId: "opus", reasoning: ["High", "XHigh"] }, { providerKey: "codex", modelId: "gpt-6.1", reasoning: ["XHigh"] }],
@@ -63,7 +63,11 @@ test("Adaptive is read with its levels, ready only when the host says so, and of
   assert.deepEqual(entry.levels.map(level => [level.level, level.detail]), [["medium", "GPT-6.1 Sol Low · Review by Sonnet 5.5"], ["max", null]]);
   assert.equal(adaptiveLevelSummary(ready.adaptive!.levels[1], t), "gpt-6.1-sol High · Review by sonnet, opus");
   // Set up, but the host says it has no level that can be chosen.
-  const waiting = readTierState(reply({ adaptive: { level: "medium", levels: [] }, adaptiveReady: true }))!;
+  // A space can have no levels left, independent of the global tiers. Its setup dialog opens the space, not Models.
+  const waiting = readTierState(reply({ spaceId: "work", adaptiveSource: "space", adaptive: { level: "medium", levels: [] }, adaptiveReady: true }))!;
+  assert.equal(ready.adaptiveSpaceId, null);
+  assert.equal(waiting.source, "global");
+  assert.equal(waiting.adaptiveSpaceId, "work");
   assert.equal(waiting.adaptiveReady, false);
   assert.equal(adaptiveChoice(waiting), null);
   assert.equal(composerAdaptiveEntry(waiting, t).ready, false);

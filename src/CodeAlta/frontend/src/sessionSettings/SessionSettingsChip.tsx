@@ -164,5 +164,5 @@ export function SessionSettingsChip({ id, providers, choices, value, onChange, d
       disabled={locked} onChange={sandbox => onChange({ ...value, sandbox })} />}
     options={{ changed: changedSessionOptions(value.options),
       content: <><SessionOptionsFields id={id} value={value.options} disabled={disabled} privateOption={privateOption} onChange={options => onChange({ ...value, options })} />
-        {tiered && <AdaptiveSetupDialog isOpen={adaptiveSetup} onClose={() => setAdaptiveSetup(false)} />}</> }} />;
+        {tiered && <AdaptiveSetupDialog spaceId={choices.tiers?.adaptiveSpaceId} isOpen={adaptiveSetup} onClose={() => setAdaptiveSetup(false)} />}</> }} />;
 }

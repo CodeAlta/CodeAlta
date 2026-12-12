@@ -211,6 +211,88 @@ public sealed class ModelTierSettingsTests
     }
 
     [TestMethod]
+    public void SpaceAdaptive_RoundTripsAllLevels_AndDistinguishesEmptyFromInherited()
+    {
+        var yaml = new CatalogYamlSerializer();
+        var space = new SpaceDescriptor { Id = "studio", Name = "Studio" };
+        var original = yaml.SerializeSpaceMarkdown(space);
+        Assert.DoesNotContain("adaptive", original);
+        Assert.IsTrue(yaml.DeserializeSpaceMarkdown(original).Settings.IsEmpty);
+
+        var levels = new AdaptiveModelSettings(AdaptiveLevel.High,
+        [
+            Level(AdaptiveLevel.Low, "local:small"),
+            Level(AdaptiveLevel.Medium, "codex:sol@medium", "claude:sonnet@high"),
+            Level(AdaptiveLevel.High, "codex:sol@high", "claude:opus@high", "local:large"),
+            Level(AdaptiveLevel.Max, "codex:sol@xhigh", "claude:opus", "local:large", "claude:sonnet"),
+        ]);
+        foreach (var adaptive in new[] { levels, AdaptiveModelSettings.Empty })
+        {
+            space.Settings = new SpaceSettings(new SpaceNewSessions { Adaptive = adaptive });
+            Assert.IsFalse(space.Settings.IsEmpty);
+            var written = yaml.SerializeSpaceMarkdown(space);
+            StringAssert.Contains(written, "adaptive:");
+            Assert.DoesNotContain("tiers:", written);
+            var read = yaml.DeserializeSpaceMarkdown(written).Settings.Sanitized();
+            Assert.AreEqual(space.Settings, read);
+            Assert.AreNotSame(adaptive, read.NewSessions!.Adaptive);
+            Assert.IsNull(read.Problem());
+        }
+
+        // Old keys and invalid models do not turn off other settings or cause a fallback to global levels.
+        var edited = yaml.DeserializeSpaceMarkdown("""
+            ---
+            id: studio
+            name: Studio
+            new_sessions:
+              agent_prompt: review
+              adaptive:
+                code: standard
+                escalate: complex
+                recheck: true
+                low:
+                  model: "local:small@low,high"
+                medium:
+                  model: "local:large"
+                  critics: ["invalid", "local:small@high"]
+            ---
+            """).Settings.Sanitized();
+        Assert.AreEqual("review", edited.NewSessions!.AgentPrompt);
+        Assert.AreEqual(Level(AdaptiveLevel.Medium, "local:large", "local:small@high"), edited.NewSessions.Adaptive!.Levels.Single());
+        var invalid = new SpaceSettings(new SpaceNewSessions { Adaptive = new(AdaptiveLevel.Low, [Level(AdaptiveLevel.Low, "local:small@low,high")]) });
+        Assert.IsNotNull(invalid.Problem());
+    }
+
+    [TestMethod]
+    public void SpaceAdaptive_FiltersBothSources_AndOverridesIndependentlyOfTiers()
+    {
+        var assignments = SpaceAssignments.Parse("[providers.private]\nspaces = [\"personal\"]\n");
+        var space = new SpaceDescriptor { Id = "studio", Name = "Studio" };
+        var settings = ModelSettings.Default with
+        {
+            Adaptive = new(AdaptiveLevel.High, [Level(AdaptiveLevel.Medium, "shared:usual", "private:critic", "shared:critic"),
+                Level(AdaptiveLevel.High, "private:large")]),
+        };
+        var inherited = ModelTierScope.Of(settings, space, assignments);
+        Assert.IsFalse(inherited.AdaptiveFromSpace);
+        Assert.AreEqual(Level(AdaptiveLevel.Medium, "shared:usual", "shared:critic"), inherited.Adaptive!.Resolve(null));
+        Assert.AreEqual(2, settings.Adaptive.Levels.Count);
+
+        space.Settings = new SpaceSettings(new SpaceNewSessions
+        {
+            Adaptive = new(AdaptiveLevel.Max, [Level(AdaptiveLevel.Max, "shared:own", "PRIVATE:critic")]),
+        });
+        var own = ModelTierScope.Of(settings, space, assignments);
+        Assert.IsTrue(own.AdaptiveFromSpace);
+        Assert.IsFalse(own.FromSpace);
+        Assert.AreEqual(Level(AdaptiveLevel.Max, "shared:own"), own.Adaptive!.Resolve(null));
+        space.Settings = new SpaceSettings(new SpaceNewSessions { Adaptive = new(AdaptiveLevel.Low, [Level(AdaptiveLevel.Low, "private:small")]) });
+        Assert.IsFalse(ModelTierScope.Of(settings, space, assignments).IsAdaptiveReady);
+        space.Settings = new SpaceSettings(new SpaceNewSessions { Adaptive = AdaptiveModelSettings.Empty });
+        Assert.IsFalse(ModelTierScope.Of(settings, space, assignments).IsAdaptiveReady);
+    }
+
+    [TestMethod]
     public void Adaptive_ReadsTheKeysOfItsFirstVersion_AndIgnoresThem()
     {
         // A file of October 2026 still loads; its tiers no longer drive Adaptive, which needs levels now.

@@ -52,14 +52,15 @@ internal sealed partial class GlobalConfigService
 
         var (status, space) = await FindSpaceAsync(request.SpaceId, request.SessionId, cancellationToken).ConfigureAwait(false);
         if (status is not null) return new(status, [], null, null);
-        // The global reading is for no space: every provider counts there.
-        var scope = ModelTierScope.Of(settings, space, space is null ? SpaceAssignments.Empty : assignments);
-        // One reading of the providers for the whole reply: a provider that gets ready meanwhile cannot leave a tier
-        // without a model in a reply that is not pending.
-        var states = ProviderStates?.Invoke() ?? [];
+        // One reading of the providers for the whole reply. The global editor keeps even targets that need repair.
+        var providers = ProviderStates?.Invoke();
+        var states = providers ?? [];
+        var scope = space is null ? ModelTierScope.Of(settings, null, SpaceAssignments.Empty)
+            : ModelTierScope.Of(settings, space, assignments, providers);
         return new("ok", ToItems(scope, states), ToItem(scope.Fallback), null)
         {
             Source = scope.FromSpace ? "space" : "global", SpaceId = space?.Id,
+            AdaptiveSource = scope.AdaptiveFromSpace ? "space" : "global",
             Adaptive = ToItem(scope.Adaptive, states), AdaptiveReady = scope.IsAdaptiveReady,
             AdaptiveProposal = Propose(scope, states),
             Pending = Pending(scope, states),
@@ -72,7 +73,7 @@ internal sealed partial class GlobalConfigService
     {
         var keys = CodeAlta.Catalog.ModelTiers.ModelTiers.All.SelectMany(tier => scope.Tiers.Get(tier))
             .Where(target => scope.IsProviderAvailable(target.ProviderKey)).Select(static target => target.ProviderKey)
-            .Concat(scope.Adaptive?.Levels.Select(static level => level.Model.ProviderKey) ?? [])
+            .Concat(scope.Adaptive?.Levels.SelectMany(static level => level.Critics.Prepend(level.Model)).Select(static target => target.ProviderKey) ?? [])
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         return states.Any(state => keys.Contains(state.ProviderId.Value) && state.Descriptor.IsEnabled
             && state.Availability is ModelProviderAvailability.Unknown or ModelProviderAvailability.Probing);
@@ -97,7 +98,7 @@ internal sealed partial class GlobalConfigService
 
     /// <summary>
     /// Sets up Adaptive with its levels, or takes it out with none: for each level, the model of its turns and the critics
-    /// that review its changes, and the level a session takes when none is chosen. The reply reads the global tiers again.
+    /// that review its changes, and the level a session takes when none is chosen. The reply reads the same scope again.
     /// </summary>
     [NeoRpcMethod("saveAdaptive")]
     public async Task<GlobalConfigModelTiersResponse> SaveAdaptiveAsync(GlobalConfigSaveAdaptiveRequest request, CancellationToken cancellationToken)
@@ -105,6 +106,7 @@ internal sealed partial class GlobalConfigService
         ArgumentNullException.ThrowIfNull(request);
         if (_store is null) return new("unavailable", [], null, null);
         if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return new("stale_epoch", [], null, null);
+        if (request.SpaceId is not null && Spaces is null) return new("unavailable", [], null, null);
         AdaptiveModelSettings? adaptive = null;
         if (request.Adaptive is { } chosen)
         {
@@ -115,6 +117,8 @@ internal sealed partial class GlobalConfigService
                 if (level is null || AdaptiveLevels.Parse(level.Level) is not { } name || level.Model is null || level.Critics is null
                     || level.Critics.Count > AdaptiveLevelSettings.MaximumCritics)
                     return new("invalid", [], null, "A level of Adaptive names no level, no model, or too many critics.");
+                if (AdaptiveModelSettings.LevelOf(document, name) is not null)
+                    return new("invalid", [], null, "A level of Adaptive is set twice.");
                 var written = new CodeAltaModelAdaptiveLevelDocument { Model = Written(level.Model), Critics = [.. level.Critics.Select(Written)] };
                 switch (name)
                 {
@@ -128,6 +132,21 @@ internal sealed partial class GlobalConfigService
             var errors = ModelSettings.Validate(new CodeAltaModelSettingsDocument { Adaptive = document });
             if (errors.Count > 0) return new("invalid", [], null, Bound(string.Join(" ", errors)));
             adaptive = AdaptiveModelSettings.Read(document);
+        }
+
+        if (request.SpaceId is { } spaceId)
+        {
+            try
+            {
+                if (adaptive is not null && adaptive.ForSpace(_store.LoadGlobalSpaceAssignments(), spaceId, ProviderStates?.Invoke()) != adaptive)
+                    return new("invalid", [], null, "A model of Adaptive is not available in this space.");
+            }
+            catch (Exception exception) when (exception is InvalidDataException or IOException or UnauthorizedAccessException)
+            {
+                return new("read_failed", [], null, null);
+            }
+
+            return await SaveSpaceModelsAsync(spaceId, sessions => sessions with { Adaptive = adaptive }, cancellationToken).ConfigureAwait(false);
         }
 
         lock (_gate)
@@ -251,15 +270,24 @@ internal sealed partial class GlobalConfigService
         try { lock (_gate) global = _store!.LoadGlobalModelSettings().Fallback; }
         catch (Exception exception) when (exception is InvalidDataException or IOException or UnauthorizedAccessException) { }
 
+        return await SaveSpaceModelsAsync(spaceId, sessions =>
+        {
+            var tiers = models is null ? null : SpaceModelTiers.From(models.Tiers);
+            var fallback = tiers is null ? null : sessions.Fallback is not null || models!.Fallback != global ? models!.Fallback : null;
+            return sessions with { Tiers = tiers, Fallback = fallback };
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<GlobalConfigModelTiersResponse> SaveSpaceModelsAsync(string spaceId, Func<SpaceNewSessions, SpaceNewSessions> edit,
+        CancellationToken cancellationToken)
+    {
         SpaceChange change;
         try
         {
             change = await Spaces!.UpdateSettingsAsync(spaceId, settings =>
             {
-                var sessions = settings.NewSessions ?? new SpaceNewSessions();
-                var tiers = models is null ? null : SpaceModelTiers.From(models.Tiers);
-                var fallback = tiers is null ? null : sessions.Fallback is not null || models!.Fallback != global ? models!.Fallback : null;
-                return settings with { NewSessions = sessions with { Tiers = tiers, Fallback = fallback } is { IsEmpty: false } kept ? kept : null };
+                var sessions = edit(settings.NewSessions ?? new SpaceNewSessions());
+                return settings with { NewSessions = sessions.IsEmpty ? null : sessions };
             }, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -355,7 +383,11 @@ internal sealed partial class GlobalConfigService
 /// <summary>Sets up Adaptive, or takes it out.</summary>
 /// <param name="ExpectedEpoch">The host epoch.</param>
 /// <param name="Adaptive">The levels of Adaptive, or null to take it out.</param>
-internal sealed record GlobalConfigSaveAdaptiveRequest(string ExpectedEpoch, AdaptiveSetting? Adaptive);
+internal sealed record GlobalConfigSaveAdaptiveRequest(string ExpectedEpoch, AdaptiveSetting? Adaptive)
+{
+    /// <summary>Gets the space to change, or null for global settings. A null Adaptive removes the space override.</summary>
+    public string? SpaceId { get; init; }
+}
 
 /// <summary>How CodeAlta runs the turns of a session on Adaptive: its levels, and the level a session takes when none is chosen.</summary>
 /// <param name="Level">The default level: <c>low</c>, <c>medium</c>, <c>high</c> or <c>max</c>.</param>
@@ -414,6 +446,9 @@ internal sealed record GlobalConfigModelTiersResponse(string Status, IReadOnlyLi
 
     /// <summary>Gets the space the tiers were read for, or null.</summary>
     public string? SpaceId { get; init; }
+
+    /// <summary>Gets where Adaptive comes from, independently of the tiers: <c>space</c> or <c>global</c>.</summary>
+    public string AdaptiveSource { get; init; } = "global";
 
     /// <summary>Gets the choices of Adaptive, or null when it is not set up.</summary>
     public AdaptiveSetting? Adaptive { get; init; }

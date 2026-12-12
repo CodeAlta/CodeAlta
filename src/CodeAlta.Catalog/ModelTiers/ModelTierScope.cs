@@ -1,3 +1,5 @@
+using CodeAlta.Agent;
+
 namespace CodeAlta.Catalog.ModelTiers;
 
 /// <summary>
@@ -22,11 +24,11 @@ public sealed record ModelTierScope(ModelTierSettings Tiers, bool FromSpace, str
     /// <summary>Gets whether the fallback is the space's own.</summary>
     public bool FallbackFromSpace { get; init; }
 
-    /// <summary>
-    /// Gets how CodeAlta runs the turns of a session on Adaptive, from the global settings: its levels name their models
-    /// themselves. <see langword="null"/> when it is not set up.
-    /// </summary>
+    /// <summary>Gets the levels and critics available in the space, or null when Adaptive is not set up.</summary>
     public AdaptiveModelSettings? Adaptive { get; init; }
+
+    /// <summary>Gets whether Adaptive is the space's own, even when it has no levels.</summary>
+    public bool AdaptiveFromSpace { get; init; }
 
     /// <summary>Gets whether a session of this scope can be put on Adaptive: it is set up with a level.</summary>
     public bool IsAdaptiveReady => Adaptive?.IsReady == true;
@@ -40,7 +42,8 @@ public sealed record ModelTierScope(ModelTierSettings Tiers, bool FromSpace, str
     /// <summary>
     /// Works out the tiers and the fallback of a space from the global ones and its settings. The global ones are the
     /// usual settings: those of every space without tiers of its own, the default space included. A space with tiers
-    /// of its own takes its own fallback too, or the global one while its file sets none.
+    /// of its own takes its own fallback too, or the global one while its file sets none. Adaptive is independent:
+    /// the levels of the space replace the global ones even when the tiers are global.
     /// </summary>
     /// <param name="global">The global tiers and fallback.</param>
     /// <param name="space">The space, or <see langword="null"/> when the host keeps none.</param>
@@ -48,17 +51,29 @@ public sealed record ModelTierScope(ModelTierSettings Tiers, bool FromSpace, str
     /// <returns>The scope.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="global"/> or <paramref name="assignments"/> is null.</exception>
     public static ModelTierScope Of(ModelSettings global, SpaceDescriptor? space, SpaceAssignments assignments)
+        => Of(global, space, assignments, null);
+
+    /// <summary>Resolves the scope with the configured providers and the models they offer for Adaptive.</summary>
+    /// <param name="global">The global settings.</param>
+    /// <param name="space">The space, or null for the default space.</param>
+    /// <param name="assignments">The spaces of the providers.</param>
+    /// <param name="providers">The provider catalog, or null to check assignments alone.</param>
+    /// <returns>The scope.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="global"/> or <paramref name="assignments"/> is null.</exception>
+    public static ModelTierScope Of(ModelSettings global, SpaceDescriptor? space, SpaceAssignments assignments, IReadOnlyList<ModelProviderStateSnapshot>? providers)
     {
         ArgumentNullException.ThrowIfNull(global);
         ArgumentNullException.ThrowIfNull(assignments);
-        return space?.Settings.NewSessions is { Tiers: { IsEmpty: false } own } sessions
-            ? new ModelTierScope(own.ToTierSettings(), true, space.Id, assignments)
-            {
-                Fallback = sessions.Fallback ?? global.Fallback,
-                FallbackFromSpace = sessions.Fallback is not null,
-                Adaptive = global.Adaptive,
-            }
-            : new ModelTierScope(global.Tiers, false, space?.Id, assignments) { Fallback = global.Fallback, Adaptive = global.Adaptive };
+        var sessions = space?.Settings.NewSessions;
+        var tiers = sessions?.Tiers is { IsEmpty: false } own ? own.ToTierSettings() : null;
+        var fallback = tiers is null ? null : sessions?.Fallback;
+        return new ModelTierScope(tiers ?? global.Tiers, tiers is not null, space?.Id, assignments)
+        {
+            Fallback = fallback ?? global.Fallback,
+            FallbackFromSpace = fallback is not null,
+            Adaptive = (sessions?.Adaptive ?? global.Adaptive)?.ForSpace(assignments, space?.Id, providers),
+            AdaptiveFromSpace = sessions?.Adaptive is not null,
+        };
     }
 
     /// <summary>

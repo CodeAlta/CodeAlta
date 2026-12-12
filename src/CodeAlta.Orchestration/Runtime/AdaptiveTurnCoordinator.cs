@@ -281,7 +281,7 @@ internal sealed partial class AdaptiveTurnCoordinator
             var (_, adaptive) = await _runtime.GetSessionModelChoiceAsync(session.SessionId, cancellationToken).ConfigureAwait(false);
             if (!adaptive) return selection;
             var notice = await _runtime.ReadAdaptiveNoticeAsync(session.SessionId, cancellationToken).ConfigureAwait(false);
-            if (notice is not { Adaptive: true, Scope.Adaptive: { } settings }) return selection;
+            if (notice is not { Adaptive: true, Scope.Adaptive: { IsReady: true } settings }) return selection;
             if (workFolder is not null && await Snapshot(workFolder, cancellationToken).ConfigureAwait(false) is { } tree)
             {
                 lock (_gate) _snapshots[session.SessionId] = new TreeSnapshot(workFolder, tree, Time.GetUtcNow());
@@ -317,7 +317,7 @@ internal sealed partial class AdaptiveTurnCoordinator
             }
 
             var notice = await _runtime.ReadAdaptiveNoticeAsync(sessionId, _closing.Token).ConfigureAwait(false);
-            if (notice is not { Adaptive: true, Scope.Adaptive: { } settings })
+            if (notice is not { Adaptive: true, Scope.Adaptive: { IsReady: true } settings })
             {
                 Tell(sessionId, runId, "Adaptive is not set up for the session");
                 return;

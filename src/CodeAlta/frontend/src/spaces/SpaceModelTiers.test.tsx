@@ -10,9 +10,9 @@ import { readAssignments, type Space } from "./spaces";
 import type { SpacesHub } from "./spacesHub";
 
 const never = () => assert.fail("rendering must not act");
-const space: Space = { id: "business", name: "Business", description: null, icon: null, color: null, isDefault: false, projectIds: [], file: null, agentPrompt: null, disabledTools: [], ownTiers: false, identityEmail: null, identityParts: [] };
+const space: Space = { id: "business", name: "Business", description: null, icon: null, color: null, isDefault: false, projectIds: [], file: null, agentPrompt: null, disabledTools: [], ownTiers: false, ownAdaptive: false, identityEmail: null, identityParts: [] };
 const reply = (source: "global" | "space"): GlobalConfigModelTiersResponse => ({
-  status: "ok", message: null, source, spaceId: "business", adaptive: null, adaptiveReady: false, adaptiveProposal: null, pending: false,
+  status: "ok", message: null, source, spaceId: "business", adaptiveSource: "global", adaptive: null, adaptiveReady: false, adaptiveProposal: null, pending: false,
   fallback: { enabled: true, onQuota: true, onUnavailable: true, resume: false, maxResumes: 5 },
   tiers: [
     { tier: "complex", targets: [{ providerKey: "claude-code", modelId: "opus", reasoning: ["High"] }],
@@ -27,7 +27,7 @@ function render(source: "global" | "space" | null, store = createTierStore(() =>
   const snapshot = { spaces: [space], assignments: readAssignments({ status: "ok", providers: [{ key: "codex", spaces: ["personal"] }], mcpServers: [], plugins: [], skills: [], prompts: [] }) };
   const hub = { hostEpoch: () => "epoch", subscribe: () => () => {}, getSnapshot: () => snapshot } as unknown as SpacesHub;
   return renderToStaticMarkup(createElement(ShellLanguageContext.Provider, { value: { locale: "en", choice: "en", setLanguage: never } },
-    createElement(SpaceModelTiers, { space, spaces: [space], hub, canEdit: true, busy: false, run: never, store, api: { saveModelTiers: never } })));
+    createElement(SpaceModelTiers, { space, spaces: [space], hub, canEdit: true, busy: false, run: never, store, api: { saveModelTiers: never, saveAdaptive: never } })));
 }
 
 test("a space on the global tiers says what they give, and one with tiers of its own edits them with its own fallback", () => {
@@ -44,6 +44,21 @@ test("a space on the global tiers says what they give, and one with tiers of its
   // The space has a fallback of its own beside its tiers.
   assert.match(own, /Fall back to the next model of the tier when a provider fails/);
   assert.doesNotMatch(own, /id="model-tiers-title"/);
+});
+
+test("Adaptive follows its own source, even with no levels or no tiers of the space", () => {
+  const global = render("space");
+  assert.match(global, /data-setting="spaces.adaptive"/);
+  assert.match(global, /<option value="global" selected="">Use the global settings<\/option>/);
+  assert.doesNotMatch(global, /adaptive-grid/);
+
+  const store = createTierStore(never);
+  store.set("epoch", readTierState({ ...reply("global"), adaptiveSource: "space", adaptive: { level: "high", levels: [] } })!, { spaceId: "business" });
+  const own = render(null, store);
+  assert.match(own, /id="space-adaptive-business"/);
+  assert.match(own, /class="adaptive-grid"/);
+  assert.match(own, /Give a level its model to use Adaptive/);
+  assert.doesNotMatch(own, /model-tier-columns|Set up Adaptive|models.adaptive/);
 });
 
 test("while the settings file writes the tiers wrong, a space is not offered to customize the empty tiers the host answers", () => {

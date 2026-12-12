@@ -1064,12 +1064,25 @@ public sealed class AutomationHostTests
             foreach (var (tier, expected) in new[]
                      {
                          ("complex", "The complex tier has no model: set the tiers in Settings > Models."),
-                         ("adaptive", "Adaptive is not set up: give its levels a model in Settings > Models."),
+                         ("adaptive", "Adaptive is not set up: give a level a model available in this space."),
                      })
             {
                 var refused = await runner.StartAsync(Entry(new(Id, "x") { Tier = SessionStartTier.Parse(tier) }), "run-refused", "Prompt.", null, default);
                 Assert.AreEqual((null, expected, null), (refused.SessionId, refused.Problem, refused.Completion));
             }
+
+            // The project now has Adaptive through its space, with no global settings for it.
+            Assert.IsTrue((await host.SpaceCatalog.UpdateSettingsAsync("business", settings => settings with
+            {
+                NewSessions = new SpaceNewSessions
+                {
+                    Adaptive = AdaptiveModelSettings.Read(new() { Low = new() { Model = "automation-fixture:fixture-model@low" } }),
+                },
+            })).Succeeded);
+            var adaptive = await runner.StartAsync(Entry(new(Id, "Adaptive") { Tier = SessionStartTier.Parse("adaptive") }), "run-adaptive", "Review.", null, default);
+            Assert.IsNull(adaptive.Problem, adaptive.Problem);
+            Assert.AreEqual(AutomationRun.Completed, (await adaptive.Completion!.WithinAsync(Patience)).Status);
+            Assert.AreEqual("low", (await host.RuntimeService.GetAdaptiveStatusAsync(adaptive.SessionId!)).Level);
 
             // As a chat, in no project, started by an event: what it was about names the session too.
             var chat = await runner.StartAsync(Entry(new(Id, "A chat"), inProject: false), "run-2", "Say hello.", "#12  Crash\non start", default);

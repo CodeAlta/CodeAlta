@@ -1,8 +1,15 @@
 using System.Text;
 using System.Text.Json.Serialization;
 using SharpYaml;
+using SharpYaml.Serialization;
 
 namespace CodeAlta.Catalog;
+
+[YamlSourceGenerationOptions(DefaultIgnoreCondition = YamlIgnoreCondition.WhenWritingNull)]
+[YamlSerializable(typeof(CatalogYamlSerializer.SpaceFrontMatter), TypeInfoPropertyName = "Space")]
+internal partial class SpaceYamlContext : YamlSerializerContext
+{
+}
 
 /// <summary>
 /// Serializes and deserializes project and machine metadata.
@@ -115,7 +122,7 @@ public sealed class CatalogYamlSerializer
         public string? For { get; set; }
     }
 
-    private sealed class SpaceFrontMatter
+    internal sealed class SpaceFrontMatter
     {
         [JsonPropertyName("id")]
         public string? Id { get; set; }
@@ -171,7 +178,7 @@ public sealed class CatalogYamlSerializer
         public SpaceAttributionFrontMatter? Attribution { get; set; }
     }
 
-    private sealed class SpaceAttributionFrontMatter
+    internal sealed class SpaceAttributionFrontMatter
     {
         [JsonPropertyName("co_author")]
         public bool? CoAuthor { get; set; }
@@ -188,14 +195,14 @@ public sealed class CatalogYamlSerializer
         public string? ExternalWritingInstruction { get; set; }
     }
 
-    private sealed class SpaceMemoryFrontMatter
+    internal sealed class SpaceMemoryFrontMatter
     {
         [JsonPropertyName("enabled")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public bool? Enabled { get; set; }
     }
 
-    private sealed class SpaceLinksFrontMatter
+    internal sealed class SpaceLinksFrontMatter
     {
         [JsonPropertyName("browser")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -206,7 +213,7 @@ public sealed class CatalogYamlSerializer
         public string? Profile { get; set; }
     }
 
-    private sealed class SpaceFleetFrontMatter
+    internal sealed class SpaceFleetFrontMatter
     {
         [JsonPropertyName("server")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -217,7 +224,7 @@ public sealed class CatalogYamlSerializer
         public string? Organization { get; set; }
     }
 
-    private sealed class SpaceNewSessionsFrontMatter
+    internal sealed class SpaceNewSessionsFrontMatter
     {
         [JsonPropertyName("agent_prompt")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -231,6 +238,9 @@ public sealed class CatalogYamlSerializer
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public SpaceFallbackFrontMatter? Fallback { get; set; }
 
+        [JsonPropertyName("adaptive")]
+        public CodeAltaModelAdaptiveDocument? Adaptive { get; set; }
+
         [JsonPropertyName("sandbox")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? Sandbox { get; set; }
@@ -238,7 +248,7 @@ public sealed class CatalogYamlSerializer
 
     // The fallback of a space, as [models.fallback] writes it: enabled, the failures it falls back on, and the resume
     // after a limit.
-    private sealed class SpaceFallbackFrontMatter
+    internal sealed class SpaceFallbackFrontMatter
     {
         [JsonPropertyName("enabled")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -257,7 +267,7 @@ public sealed class CatalogYamlSerializer
         public int? MaxResumes { get; set; }
     }
 
-    private sealed class SpaceTiersFrontMatter
+    internal sealed class SpaceTiersFrontMatter
     {
         [JsonPropertyName("complex")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -272,7 +282,7 @@ public sealed class CatalogYamlSerializer
         public List<string>? Quick { get; set; }
     }
 
-    private sealed class SpaceIdentityFrontMatter
+    internal sealed class SpaceIdentityFrontMatter
     {
         [JsonPropertyName("git")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -292,7 +302,7 @@ public sealed class CatalogYamlSerializer
         public Dictionary<string, SpaceCliFrontMatter?>? Cli { get; set; }
     }
 
-    private sealed class SpaceCliFrontMatter
+    internal sealed class SpaceCliFrontMatter
     {
         [JsonPropertyName("env")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -307,7 +317,7 @@ public sealed class CatalogYamlSerializer
         public string? Login { get; set; }
     }
 
-    private sealed class SpaceGitFrontMatter
+    internal sealed class SpaceGitFrontMatter
     {
         [JsonPropertyName("name")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -334,14 +344,14 @@ public sealed class CatalogYamlSerializer
         public bool? SignOff { get; set; }
     }
 
-    private sealed class SpaceGitHubFrontMatter
+    internal sealed class SpaceGitHubFrontMatter
     {
         [JsonPropertyName("config_dir")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? ConfigDir { get; set; }
     }
 
-    private sealed class SpaceJiraFrontMatter
+    internal sealed class SpaceJiraFrontMatter
     {
         [JsonPropertyName("site")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -356,14 +366,14 @@ public sealed class CatalogYamlSerializer
         public string? TokenEnv { get; set; }
     }
 
-    private sealed class SpaceSkillsFrontMatter
+    internal sealed class SpaceSkillsFrontMatter
     {
         [JsonPropertyName("folders")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public List<string>? Folders { get; set; }
     }
 
-    private sealed class SpaceToolsFrontMatter
+    internal sealed class SpaceToolsFrontMatter
     {
         [JsonPropertyName("disabled")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -506,7 +516,7 @@ public sealed class CatalogYamlSerializer
     {
         ArgumentNullException.ThrowIfNull(markdown);
         var document = ParseFrontMatter(markdown);
-        var frontMatter = YamlSerializer.Deserialize<SpaceFrontMatter>(document.FrontMatter) ?? new SpaceFrontMatter();
+        var frontMatter = YamlSerializer.Deserialize(document.FrontMatter, SpaceYamlContext.Default.Space) ?? new SpaceFrontMatter();
         var description = document.Body.Trim();
         return new SpaceDescriptor
         {
@@ -545,7 +555,10 @@ public sealed class CatalogYamlSerializer
             ? new SpaceGitIdentity(Text(g.Name), Text(g.Email), Text(g.SshKey), SpaceGitIdentity.ParseSign(g.Sign), Text(g.SigningKey), g.SignOff)
             : null;
         return new SpaceSettings(
-            sessions is null ? null : new SpaceNewSessions(Text(sessions.AgentPrompt), tiers, fallback, Text(sessions.Sandbox)),
+            sessions is null ? null : new SpaceNewSessions(Text(sessions.AgentPrompt), tiers, fallback, Text(sessions.Sandbox))
+            {
+                Adaptive = ModelTiers.AdaptiveModelSettings.Read(sessions.Adaptive),
+            },
             identity is null ? null : new SpaceIdentity(git,
                 identity.GitHub is { } github ? new SpaceGitHubIdentity(Text(github.ConfigDir)) : null,
                 identity.Jira is { } jira ? new SpaceJiraIdentity(Text(jira.Site), Text(jira.Email), Text(jira.TokenEnv)) : null,
@@ -589,6 +602,7 @@ public sealed class CatalogYamlSerializer
                         MaxResumes = fallback.MaxResumes == ModelTiers.ModelFallbackSettings.DefaultMaxResumes ? null : fallback.MaxResumes,
                     }
                     : null,
+                Adaptive = sessions.Adaptive?.ToDocument(),
                 Sandbox = sessions.Sandbox,
             };
         }
@@ -673,7 +687,7 @@ public sealed class CatalogYamlSerializer
             Order = descriptor.Order,
         };
         WriteSpaceSettings(frontMatter, descriptor.Settings);
-        var yaml = YamlSerializer.Serialize(frontMatter).Trim();
+        var yaml = YamlSerializer.Serialize(frontMatter, SpaceYamlContext.Default.Space).Trim();
         var description = descriptor.Description?.Trim();
         return string.IsNullOrEmpty(description) ? $"---\n{yaml}\n---\n" : $"---\n{yaml}\n---\n\n{description}\n";
     }

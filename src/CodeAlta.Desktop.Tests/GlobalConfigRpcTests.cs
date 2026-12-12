@@ -793,6 +793,77 @@ type = "fake-agent"
     }
 
     [TestMethod]
+    public async Task AdaptiveOfASpace_CanBeCustomizedAndReset_WithoutChangingItsTiersOrTheGlobalSettings()
+    {
+        await using var fixture = new Fixture("""
+            [providers.codex]
+            type = "codex"
+            spaces = ["personal"]
+
+            [models.adaptive.medium]
+            model = "claude:sonnet"
+            critics = ["codex:sol@high"]
+
+            [models.adaptive.high]
+            model = "codex:sol"
+            """);
+        var global = File.ReadAllText(fixture.ConfigPath);
+        var root = Path.GetDirectoryName(fixture.ConfigPath)!;
+        var spaces = new SpaceCatalog(new ProjectCatalog(new CatalogOptions { GlobalRoot = root }));
+        Assert.IsTrue((await spaces.CreateAsync("Business")).Succeeded);
+        var service = new GlobalConfigService(fixture.Store, fixture.Registry, root, Epoch)
+        {
+            Spaces = spaces,
+            ProviderStates = () =>
+            [
+                new ModelProviderStateSnapshot
+                {
+                    Descriptor = new ModelProviderDescriptor(new ModelProviderId("claude"), "Claude") { ModelVisibility = ModelVisibility.Parse(["hidden"], null) },
+                    Availability = ModelProviderAvailability.Ready,
+                    Models = [new AgentModelInfo("sonnet"), new AgentModelInfo("opus")],
+                },
+                new ModelProviderStateSnapshot
+                {
+                    Descriptor = new ModelProviderDescriptor(new ModelProviderId("codex"), "Codex"),
+                    Availability = ModelProviderAvailability.Ready,
+                    Models = [new AgentModelInfo("sol"), new AgentModelInfo("gpt-6.1-sol")],
+                },
+            ],
+            SessionSpace = (_, _) => Task.FromResult<SessionSpaceRecord?>(new("business", null)),
+        };
+        var session = new GlobalConfigModelTiersRequest(Epoch) { SessionId = "session" };
+        var inherited = ReadTiers(service, session);
+        Assert.AreEqual("global", inherited.AdaptiveSource);
+        Assert.IsTrue(inherited.AdaptiveProposal!.All(level => level.Model.ProviderKey == "claude"
+            && level.Critics.All(critic => critic.ProviderKey == "claude")));
+        Assert.IsTrue(ReadTiers(service, new(Epoch)).AdaptiveProposal!.Any(level => level.Model.ProviderKey == "codex"));
+        Assert.AreEqual(0, inherited.Adaptive!.Levels.Single().Critics.Count);
+        Assert.AreEqual(2, ReadTiers(service, new(Epoch)).Adaptive!.Levels.Count);
+        Task<GlobalConfigModelTiersResponse> Save(AdaptiveSetting? adaptive)
+            => service.SaveAdaptiveAsync(new(Epoch, adaptive) { SpaceId = "business" }, CancellationToken.None);
+        var max = new AdaptiveLevelSetting("max", new("claude", "opus", ["High"]), [new("claude", "sonnet", [])]);
+        var own = await Save(new("max", [max]));
+        Assert.AreEqual(("ok", "space", "global", true), (own.Status, own.AdaptiveSource, own.Source, own.AdaptiveReady));
+        Assert.AreEqual("max", ReadTiers(service, session).Adaptive!.Level);
+        Assert.AreEqual("invalid", (await Save(new("max", [max with { Critics = [new("codex", "sol", [])] }]))).Status);
+        Assert.AreEqual("invalid", (await Save(new("max", [max with { Model = new("codex", "sol", []) }]))).Status);
+        Assert.AreEqual("invalid", (await Save(new("max", [max with { Critics = [new("claude", "hidden", [])] }]))).Status);
+        Assert.AreEqual("invalid", (await Save(new("max", [max with { Model = new("claude", "missing", []) }]))).Status);
+        Assert.AreEqual("invalid", (await Save(new("max", [max, max]))).Status);
+        var tiers = SaveTiers(service, new(Epoch, [new("quick", [new("claude", "sonnet", [])])], new(true, true, true, false, 5)) { SpaceId = "business" });
+        Assert.AreEqual("opus", tiers.Adaptive!.Levels.Single().Model.ModelId);
+        var empty = await Save(new("medium", []));
+        Assert.AreEqual(("space", false), (empty.AdaptiveSource, empty.AdaptiveReady));
+        Assert.IsFalse(ReadTiers(service, session).AdaptiveReady);
+        var reset = await Save(null);
+        Assert.AreEqual(("global", true, "space"), (reset.AdaptiveSource, reset.AdaptiveReady, reset.Source));
+        Assert.IsTrue(reset.Fallback!.Enabled);
+        Assert.DoesNotContain("adaptive:", File.ReadAllText(Path.Combine(root, "spaces", "business.md")));
+        Assert.AreEqual(global, File.ReadAllText(fixture.ConfigPath));
+        Assert.AreEqual("not_found", (await service.SaveAdaptiveAsync(new(Epoch, null) { SpaceId = "missing" }, default)).Status);
+    }
+
+    [TestMethod]
     public async Task ModelTiersOfASpace_ReplaceTheGlobalOnes_AndTakeOnlyTheProvidersOfTheSpace()
     {
         await using var fixture = new Fixture("""

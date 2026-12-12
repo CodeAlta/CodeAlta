@@ -49,7 +49,7 @@ const refreshModels = async (request: ModelCatalogProbeRequest) => {
 };
 // The Complex tier has first-mini; the Medium level of Adaptive runs on second-mini, with first-mini as its critic.
 const target = (providerKey: string, modelId: string) => ({ providerKey, modelId, reasoning: [] });
-const tiers: GlobalConfigModelTiersResponse = { status: "ok", message: null, source: "global", spaceId: null, pending: false,
+const tiers: GlobalConfigModelTiersResponse = { status: "ok", message: null, source: "global", spaceId: null, adaptiveSource: "global", pending: false,
   fallback: { enabled: true, onQuota: true, onUnavailable: true, resume: false, maxResumes: 5 },
   tiers: [{ tier: "complex", targets: [target("first", "first-mini")], choice: null }, { tier: "standard", targets: [], choice: null }, { tier: "quick", targets: [], choice: null }],
   adaptive: { level: "medium", levels: [{ level: "medium", model: target("second", "second-mini"), critics: [target("first", "first-mini")], choice: null, criticNames: null }] },

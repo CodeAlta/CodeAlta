@@ -157,11 +157,14 @@ public sealed record SpaceFleet(string? Server = null, string? Organization = nu
 /// </param>
 public sealed record SpaceNewSessions(string? AgentPrompt = null, SpaceModelTiers? Tiers = null, ModelFallbackSettings? Fallback = null, string? Sandbox = null)
 {
+    /// <summary>Gets the levels of Adaptive for this space, or null to follow the global settings, independently of tiers.</summary>
+    public AdaptiveModelSettings? Adaptive { get; init; }
+
     /// <summary>The longest identifier of an agent prompt.</summary>
     public const int MaximumAgentPromptLength = 128;
 
     /// <summary>Gets whether nothing is set.</summary>
-    public bool IsEmpty => AgentPrompt is null && (Tiers?.IsEmpty ?? true) && Fallback is null && Sandbox is null;
+    public bool IsEmpty => AgentPrompt is null && (Tiers?.IsEmpty ?? true) && Fallback is null && Adaptive is null && Sandbox is null;
 
     /// <summary>Tells what is wrong with the settings.</summary>
     /// <returns>The first problem found, or <see langword="null"/>.</returns>
@@ -170,14 +173,14 @@ public sealed record SpaceNewSessions(string? AgentPrompt = null, SpaceModelTier
             ? $"'{AgentPrompt}' is not the identifier of an agent prompt."
             : Sandbox is not null && !IsSandboxName(Sandbox)
                 ? $"'{Sandbox}' is not the name of a sandbox profile."
-                : Tiers?.Problem();
+                : Tiers?.Problem() ?? Adaptive?.Problem();
 
     /// <summary>Keeps what is valid.</summary>
     /// <returns>The settings without their invalid values; <see langword="null"/> when nothing is left.</returns>
     public SpaceNewSessions? Sanitized()
     {
         var kept = new SpaceNewSessions(IsPromptId(AgentPrompt) ? AgentPrompt!.Trim() : null, Tiers?.Sanitized(), Fallback,
-            IsSandboxName(Sandbox) ? Sandbox!.Trim() : null);
+            IsSandboxName(Sandbox) ? Sandbox!.Trim() : null) { Adaptive = AdaptiveModelSettings.Read(Adaptive?.ToDocument()) };
         return kept.IsEmpty ? null : kept;
     }
 

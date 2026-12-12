@@ -31,8 +31,8 @@ test("a session is given another space through the host, which says what moved",
 
 test("the space a session is in is not offered as the one to move it to", () => {
   const spaces = readSpaces([
-    { id: "default", name: "Default", description: null, icon: null, color: null, isDefault: true, projectIds: [], file: null, agentPrompt: null, disabledTools: [], ownTiers: false, identityEmail: null, identityParts: [] },
-    { id: "work", name: "Work", description: null, icon: null, color: null, isDefault: false, projectIds: [], file: null, agentPrompt: null, disabledTools: [], ownTiers: false, identityEmail: null, identityParts: [] },
+    { id: "default", name: "Default", description: null, icon: null, color: null, isDefault: true, projectIds: [], file: null, agentPrompt: null, disabledTools: [], ownTiers: false, ownAdaptive: false, identityEmail: null, identityParts: [] },
+    { id: "work", name: "Work", description: null, icon: null, color: null, isDefault: false, projectIds: [], file: null, agentPrompt: null, disabledTools: [], ownTiers: false, ownAdaptive: false, identityEmail: null, identityParts: [] },
   ]);
   assert.deepEqual(spaceMoveTargets(spaces, "work").map(space => space.id), ["default"]);
   assert.deepEqual(spaceMoveTargets(spaces, "default").map(space => space.id), ["work"]);
@@ -40,7 +40,7 @@ test("the space a session is in is not offered as the one to move it to", () => 
 
 test("a session started by no window is in the space of its project when it is in exactly one", () => {
   const item = (id: string, projectIds: string[]) => ({ id, name: id, description: null, icon: null, color: null, isDefault: id === "default", projectIds, file: null, agentPrompt: null,
-    disabledTools: [], ownTiers: false, identityEmail: null, identityParts: [] });
+    disabledTools: [], ownTiers: false, ownAdaptive: false, identityEmail: null, identityParts: [] });
   const spaces = readSpaces([item("default", []), item("work", ["p1", "p2"]), item("home", ["p2"])]);
   assert.deepEqual(["p1", "p2", "p3", null].map(projectId => unattendedSessionSpace(spaces, projectId)), ["work", "default", "default", "default"]);
 });

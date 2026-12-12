@@ -108,6 +108,47 @@ public sealed record AdaptiveModelSettings(AdaptiveLevel DefaultLevel, IReadOnly
         return Levels.OrderBy(set => Math.Abs((int)set.Level - (int)wanted)).ThenBy(static set => set.Level).FirstOrDefault();
     }
 
+    // A space file is read leniently, but settings written through the catalog must pass the same checks as global ones.
+    internal string? Problem()
+    {
+        if (Levels.Any(static level => !Enum.IsDefined(level.Level)) || Levels.DistinctBy(static level => level.Level).Count() != Levels.Count)
+            return "Each level of Adaptive must be one of low, medium, high or max and appear only once.";
+        var errors = new List<string>();
+        Validate(errors, ToDocument());
+        return errors.FirstOrDefault();
+    }
+
+    /// <summary>
+    /// Keeps only levels whose turn model belongs to the space, and only critics available there.
+    /// A level left without critics rechecks its changes itself.
+    /// </summary>
+    /// <param name="assignments">The spaces of the providers.</param>
+    /// <param name="spaceId">The space; null for the default space.</param>
+    /// <param name="providers">The configured providers, or null when no model catalog is available.</param>
+    /// <returns>The levels the space can use, without changing the saved settings.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="assignments"/> is null.</exception>
+    public AdaptiveModelSettings ForSpace(SpaceAssignments assignments, string? spaceId, IReadOnlyList<ModelProviderStateSnapshot>? providers)
+    {
+        ArgumentNullException.ThrowIfNull(assignments);
+        if (assignments.Providers.Count == 0 && providers is null) return this;
+
+        bool Available(ModelTierTarget target)
+        {
+            if (!assignments.IsAvailable(SpaceResourceKind.Provider, target.ProviderKey, spaceId)) return false;
+            if (providers is null) return true;
+            var state = providers.FirstOrDefault(candidate => string.Equals(candidate.ProviderId.Value, target.ProviderKey, StringComparison.OrdinalIgnoreCase));
+            // A provider still starting can give the model later. Do not lose its levels or switch the session meanwhile.
+            return state is { Descriptor.IsEnabled: true } && state.Descriptor.ModelVisibility.Shows(target.ModelId)
+                && (state.Availability != ModelProviderAvailability.Ready || ModelTierResolver.IsReady(target, providers));
+        }
+
+        return this with
+        {
+            Levels = [.. Levels.Where(level => Available(level.Model))
+                .Select(level => level with { Critics = [.. level.Critics.Where(Available)] })],
+        };
+    }
+
     /// <summary>Gets the table as the configuration writes it.</summary>
     /// <returns>The table, every level that is set written.</returns>
     public CodeAltaModelAdaptiveDocument ToDocument()
@@ -158,12 +199,12 @@ public sealed record AdaptiveModelSettings(AdaptiveLevel DefaultLevel, IReadOnly
         };
     }
 
-    // A level whose model is not written is not set; what is not valid was refused by Validate.
+    // A space file can contain invalid targets: leave them out without losing the other settings.
     private static AdaptiveLevelSettings? ReadLevel(AdaptiveLevel level, CodeAltaModelAdaptiveLevelDocument? document)
     {
-        if (document?.Model is null || !ModelTierTarget.TryParse(document.Model, out var model, out _)) return null;
+        if (document?.Model is null || !ModelTierTarget.TryParse(document.Model, out var model, out _) || model.Reasoning.Count > 1) return null;
         var critics = (document.Critics ?? [])
-            .Select(static written => ModelTierTarget.TryParse(written, out var critic, out _) ? critic : null)
+            .Select(static written => ModelTierTarget.TryParse(written, out var critic, out _) && critic.Reasoning.Count <= 1 ? critic : null)
             .OfType<ModelTierTarget>()
             .Take(AdaptiveLevelSettings.MaximumCritics)
             .ToArray();

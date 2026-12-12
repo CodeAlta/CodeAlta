@@ -17,8 +17,8 @@ export async function readAgentPrompts(epoch: string, spaceId: string): Promise<
 
 /**
  * The section "New sessions" of the page of a space: the agent prompt its new sessions start with when none is
- * chosen, among the agent prompts of the space, the sandbox they run in, and the model tiers they use. The choice of the user in the window,
- * and the prompt an agent or an automation names, still win.
+ * chosen, the sandbox they run in, their model tiers and Adaptive levels. A prompt the user, an agent or an
+ * automation chooses still wins.
  */
 export function SpaceNewSessions({ read = readAgentPrompts, sandbox = sandboxSettings, ...section }: SpaceSectionProps & Readonly<{
   /** Reads the agent prompts; the page of Settings by default. */

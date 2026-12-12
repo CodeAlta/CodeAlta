@@ -36,7 +36,7 @@ export const spaceSettingSections: Readonly<Record<string, SpaceSection>> = Obje
   "spaces.projects": "projects",
   "spaces.links": "general", "spaces.attribution": "general", "spaces.search": "general", "spaces.server": "general",
   "spaces.resources": "resources",
-  "spaces.agent_prompt": "newSessions", "spaces.sandbox": "newSessions", "spaces.model_tiers": "newSessions",
+  "spaces.agent_prompt": "newSessions", "spaces.sandbox": "newSessions", "spaces.model_tiers": "newSessions", "spaces.adaptive": "newSessions",
   "spaces.tools.disabled": "tools",
   "spaces.identity.git": "identity", "spaces.identity.github": "identity", "spaces.identity.jira": "identity", "spaces.identity.cli": "identity",
 });
@@ -77,10 +77,10 @@ export function resourceSummary(space: Space, assignments: ResourceAssignments, 
   return parts;
 }
 
-/** The line of the card of a space: its projects, what it has by name, and the email it works under. */
+/** The line of the card of a space: its projects, resources, Adaptive override and identity. */
 export function spaceCardSummary(space: Space, projectCount: number, assignments: ResourceAssignments, lists: ResourceLists, t: Translate): readonly string[] {
   return [t(projectCount === 1 ? "1 project" : "{count} projects", { count: projectCount }), ...resourceSummary(space, assignments, lists, t),
-    ...space.identityEmail ? [space.identityEmail] : []];
+    ...space.ownAdaptive ? [t("Own Adaptive settings")] : [], ...space.identityEmail ? [space.identityEmail] : []];
 }
 
 const identityNames = { git: "Git", github: "GitHub", jira: "Jira", cli: "CLI" } as const;
@@ -93,7 +93,8 @@ export function spaceSectionStatus(section: SpaceSection, space: Space, projectC
     case "projects": return String(projectCount);
     case "resources": return resourceSummary(space, assignments, lists, t).join(" · ") || t("All shared");
     case "newSessions": {
-      const parts = [...space.agentPrompt ? [space.agentPrompt] : [], ...space.ownTiers ? [t("Own model tiers")] : []];
+      const parts = [...space.agentPrompt ? [space.agentPrompt] : [], ...space.ownTiers ? [t("Own model tiers")] : [],
+        ...space.ownAdaptive ? [t("Own Adaptive settings")] : []];
       return parts.join(" · ") || t("Usual settings");
     }
     case "tools": return space.disabledTools.length > 0 ? t("{count} off", { count: space.disabledTools.length }) : t("None off");

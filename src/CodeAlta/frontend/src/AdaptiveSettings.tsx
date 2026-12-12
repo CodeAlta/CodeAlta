@@ -2,10 +2,11 @@ import { useRef, useState, type ReactElement } from "react";
 import { Button, Callout, HTMLSelect, Radio, Switch } from "@blueprintjs/core";
 import { globalConfig, type AdaptiveLevelSetting, type ModelCatalogModel, type ModelCatalogProvider } from "#neoastra";
 import { AppIcon } from "./AppIcon";
-import { adaptiveLevelLabels, adaptiveLevelNames, maximumAdaptiveCritics, readTierState, startingEfforts,
+import { adaptiveLevelLabels, adaptiveLevelNames, composerAdaptiveEntry, maximumAdaptiveCritics, readTierState, startingEfforts,
   type AdaptiveChoice, type AdaptiveLevel, type AdaptiveLevelName, type TierState, type TierStore, type TierTarget } from "./modelTiers";
 import { TierModelPicker } from "./ModelTierSettings";
 import { ProviderIcon } from "./ProviderIcon";
+import { SettingsField as Field } from "./SettingsField";
 import { useShellLanguage } from "./shellLanguage";
 
 type SaveAdaptive = Pick<typeof globalConfig, "saveAdaptive">;
@@ -33,36 +34,39 @@ const sameLevels = (left: readonly AdaptiveLevel[], right: readonly AdaptiveLeve
  * The Adaptive tab of Settings > Models: whether it is set up, the levels CodeAlta recommends for the providers that are
  * ready, and a grid of the four levels, each with the model of its turns and its effort, the critics that review its
  * changes of code, and whether new sessions start at it. Saved at once, into the store of the tiers, which gives its state.
- * Adaptive is set up once for every space: its levels name their models, of any provider.
+ * A space can replace the global levels with its own, using only the providers of the space.
  */
-export function AdaptiveSettings({ epoch, state, api, store, providers, models }: {
+export function AdaptiveSettings({ epoch, state, api, store, providers, models, spaceId = null, disabled, onSourceChange }: {
   epoch: string; state: TierState; api: SaveAdaptive; store: TierStore;
+  spaceId?: string | null; disabled?: boolean; onSourceChange?: () => void;
   providers: readonly ModelCatalogProvider[]; models: ReadonlyMap<string, readonly ModelCatalogModel[]>;
 }) {
   const { t } = useShellLanguage();
   const [shown, setShown] = useState<AdaptiveChoice | null | undefined>(undefined);
   const [notice, setNotice] = useState<string | null>(null);
-  const adaptive = shown === undefined ? state.adaptive : shown;
+  const own = !spaceId || state.adaptiveSpaceId === spaceId;
+  const adaptive = own ? (shown === undefined ? state.adaptive : shown) : null;
+  const scope = spaceId ? { spaceId } : null;
   const proposal = state.adaptiveProposal;
 
   // The last change asked: what it shows stays until it is answered.
   const asked = useRef(0);
 
   async function save(next: AdaptiveChoice | null) {
-    // The store keeps the answers of the global settings in the order their saves were asked, those of the tiers included.
-    const ticket = store.begin(epoch);
+    // The store orders the saves of the same scope, including the tiers.
+    const ticket = store.begin(epoch, scope);
     asked.current = ticket;
     setShown(next); setNotice(null);
     let saved: TierState | null = null, problem: string | null = null;
     try {
-      const reply = await api.saveAdaptive({ expectedEpoch: epoch, adaptive: next ? { level: next.level, levels: next.levels.map(toSetting) } : null },
+      const reply = await api.saveAdaptive({ expectedEpoch: epoch, spaceId, adaptive: next ? { level: next.level, levels: next.levels.map(toSetting) } : null },
         { timeoutMilliseconds: 30_000 });
       saved = reply.status === "ok" ? readTierState(reply) : null;
       if (!saved) problem = reply.message ?? t("Adaptive was not saved ({status}).", { status: reply.status });
     } catch {
       problem = t("Adaptive was not saved ({status}).", { status: "no_answer" });
     }
-    if (saved) store.set(epoch, saved, null, ticket);
+    if (saved && store.set(epoch, saved, scope, ticket) && saved.adaptiveSpaceId !== state.adaptiveSpaceId) onSourceChange?.();
     // A later change is still asked. Showing this answer would offer Adaptive without that change, and the next one
     // would save it so: what the later change shows stays until it is answered.
     if (asked.current !== ticket) return;
@@ -107,14 +111,25 @@ export function AdaptiveSettings({ epoch, state, api, store, providers, models }
   };
 
   const usingProposal = !!adaptive && !!proposal && sameLevels(adaptive.levels, proposal);
-  return <section className="adaptive-settings" aria-labelledby="adaptive-title" data-setting="models.adaptive">
-    <header>
-      <h2 id="adaptive-title">{t("Adaptive")}</h2>
-      <p className="settings-field-help">{t("A session on Adaptive runs each turn on the model of its level. When a turn changes code, critics of another model review the change, read-only, and the session fixes what they found; a level without critics rechecks the change itself.")}</p>
-    </header>
-    <Switch className="settings-checkbox" checked={!!adaptive} label={t("Set up Adaptive")}
-      onChange={event => void save(event.currentTarget.checked ? state.adaptive ?? (proposal ? { level: "medium", levels: proposal } : noLevels) : null)} />
-    {adaptive && <div className="adaptive-body">
+  const id = spaceId ? `space-adaptive-${spaceId}` : "adaptive-title";
+  return <section className="adaptive-settings" aria-label={spaceId ? t("Adaptive") : undefined}
+    aria-labelledby={spaceId ? undefined : id} data-setting={spaceId ? "spaces.adaptive" : "models.adaptive"}>
+    {spaceId ? <Field label={t("Adaptive")} htmlFor={id}
+      notice={!own && <p className="settings-field-help">{composerAdaptiveEntry(state, t).detail}</p>}>
+      <HTMLSelect id={id} value={own ? "space" : "global"} disabled={disabled || shown !== undefined}
+        onChange={event => void save(event.currentTarget.value === "space" ? state.adaptive ?? noLevels : null)}>
+        <option value="global">{t("Use the global settings")}</option>
+        <option value="space">{t("Customize")}</option>
+      </HTMLSelect>
+    </Field> : <>
+      <header>
+        <h2 id={id}>{t("Adaptive")}</h2>
+        <p className="settings-field-help">{t("A session on Adaptive runs each turn on the model of its level. When a turn changes code, critics of another model review the change, read-only, and the session fixes what they found; a level without critics rechecks the change itself.")}</p>
+      </header>
+      <Switch className="settings-checkbox" checked={!!adaptive} label={t("Set up Adaptive")}
+        onChange={event => void save(event.currentTarget.checked ? state.adaptive ?? (proposal ? { level: "medium", levels: proposal } : noLevels) : null)} />
+    </>}
+    {adaptive && <div className="adaptive-body" inert={disabled}>
       {proposal && usingProposal && <p className="adaptive-proposal-used"><AppIcon name="check" size={14} />{t("Your levels are the recommended ones.")}</p>}
       {proposal && !usingProposal && <Callout className="adaptive-proposal" intent="primary" compact
         icon={<AppIcon name="star" size={16} />} title={t("Recommended for your accounts")}>
@@ -185,12 +200,12 @@ export function AdaptiveSettings({ epoch, state, api, store, providers, models }
       {adaptive.levels.length === 0 && <p role="status" className="adaptive-missing">{t("Give a level its model to use Adaptive.")}</p>}
     </div>}
     {notice && <p role="alert" className="error-text">{notice}</p>}
-    <details className="adaptive-guidance">
+    {own && <details className="adaptive-guidance">
       <summary>{t("How to choose the models")}</summary>
       <p>{t("Turns: a strong model that is inexpensive per task (it uses few tokens). Critics: models of another family, which see other mistakes; they read the code and run the tests, and never edit.")}</p>
       <p>{t("Tested in November 2026 on real repositories and Terminal-Bench: GPT-6.1 Sol for the turns and Claude Sonnet 5.5 as the critic matched Claude Opus 5.5 alone for about a quarter of its cost; a second critic, Claude Opus 5.5, added a little at the Max level.")}</p>
       <p>{t("To compare other models by their results on coding tasks and their price, see independent leaderboards such as")}{" "}
         <a href="https://artificialanalysis.ai/" target="_blank" rel="noreferrer">Artificial Analysis</a>.</p>
-    </details>
+    </details>}
   </section>;
 }

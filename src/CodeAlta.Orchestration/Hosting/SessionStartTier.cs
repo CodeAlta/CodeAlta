@@ -52,7 +52,7 @@ public sealed record SessionStartTier(ModelTier? Tier, bool Adaptive, AdaptiveLe
         {
             return scope.IsAdaptiveReady && scope.Adaptive!.Resolve(Level) is { } level
                 ? (new(level.Model.ProviderKey, level.Model.ModelId, level.Model.PreferredReasoning), null)
-                : (null, "Adaptive is not set up: give its levels a model in Settings > Models.");
+                : (null, "Adaptive is not set up: give a level a model available in this space.");
         }
 
         var name = ModelTiers.NameOf(Tier!.Value);

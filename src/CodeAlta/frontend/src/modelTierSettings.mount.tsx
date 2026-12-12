@@ -47,10 +47,11 @@ const following = new Set<string>();
 const state = { saved: [] as GlobalConfigSaveModelTiersRequest[], holdSaves: false, failSaves: false, pendingSaves: [] as (() => void)[] };
 const reply = (spaceId: string | null): GlobalConfigModelTiersResponse => {
   const own = spaceId && !following.has(spaceId) ? spaceId : "";
-  return { status: "ok", message: null, source: own ? "space" : "global", spaceId, fallback: fallbacks.get(own)!, tiers: held.get(own)!, adaptive: null, adaptiveReady: false, adaptiveProposal: null, pending: false };
+  return { status: "ok", message: null, source: own ? "space" : "global", spaceId, fallback: fallbacks.get(own)!, tiers: held.get(own)!, adaptiveSource: "global", adaptive: null, adaptiveReady: false, adaptiveProposal: null, pending: false };
 };
 const store = createTierStore(async request => reply(request.spaceId));
 const api = {
+  saveAdaptive: async () => { throw new Error("not used"); },
   // The host writes a save when it is asked, and its answer says what it holds then. A test holds the answers, to let
   // them through in the order it wants, or has the host refuse the save.
   saveModelTiers: async (request: GlobalConfigSaveModelTiersRequest) => {
@@ -82,7 +83,7 @@ store.set("epoch", readTierState(reply("client"))!, { spaceId: "client" });
 Object.assign(window, { tiersFixture: Object.assign(state, { writeQuick }) });
 
 // The page of a space, for its choice between the global tiers and its own.
-const client: Space = { id: "client", name: "Client", description: null, icon: null, color: null, isDefault: false, projectIds: [], file: null, agentPrompt: null, disabledTools: [], ownTiers: true, identityEmail: null, identityParts: [] };
+const client: Space = { id: "client", name: "Client", description: null, icon: null, color: null, isDefault: false, projectIds: [], file: null, agentPrompt: null, disabledTools: [], ownTiers: true, ownAdaptive: false, identityEmail: null, identityParts: [] };
 const snapshot = { spaces: [client], assignments: readAssignments({ status: "ok", providers: [], mcpServers: [], plugins: [], skills: [], prompts: [] }) };
 const hub = { hostEpoch: () => "epoch", subscribe: () => () => {}, getSnapshot: () => snapshot } as unknown as SpacesHub;
 

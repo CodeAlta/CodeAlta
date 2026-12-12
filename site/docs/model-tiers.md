@@ -62,6 +62,10 @@ In **Settings > Models**, on the **Adaptive** tab, turn on **Set up Adaptive**.
 
 To choose the models yourself: for the turns, a strong model that is inexpensive per task (one that uses few tokens, whatever its price per token); for the critics, models of another family. Independent leaderboards such as [Artificial Analysis](https://artificialanalysis.ai/) compare models by their results on coding tasks and their price.
 
+To use different models in a [space](spaces.md#new-sessions-and-tools), open **Settings > Spaces**, choose the space and go to **New sessions**. Set **Adaptive** to **Customize**. The space starts with a copy of the global levels it can use. Its choices replace all the global levels, even if you clear every row. **Use the global settings** removes the copy.
+
+Whether you customize Adaptive or not, the space skips levels and critics whose providers are outside the space. If the chosen level is missing, the session uses the nearest available level, preferring the cheaper one on a tie. With no levels, Adaptive is unavailable.
+
 ### Use Adaptive
 
 In the model list of the **Agent** chip, Adaptive comes after the tiers, with its levels and what each runs. Choose a level: the session moves to the model of that level, of another provider when it needs to, and its next turns run on it. While Adaptive is not set up, choosing it says so and offers **Open Settings**. Choosing a model or a tier yourself takes the session off Adaptive.
@@ -151,7 +155,7 @@ new_sessions:
 
 A space without `tiers` takes the tiers and the fallback of `config.toml`; one with `tiers` and no `fallback` takes the fallback of `config.toml`.
 
-Adaptive is the `[models.adaptive]` table, for every space: a table for each level, with the model of its turns and its critics, written as the targets of a tier with one reasoning effort.
+The global settings for Adaptive are in `[models.adaptive]`: a table for each level, with the model of its turns and its critics, written as the targets of a tier with one reasoning effort.
 
 ```toml
 [models.adaptive]

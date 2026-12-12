@@ -47,6 +47,72 @@ public sealed class AdaptiveTurnTests
         """;
 
     [TestMethod]
+    public async Task ProjectSpace_ChoosesTheTurnAndCritic_AndChangesToRecheckWithoutChangingGlobalSettings()
+    {
+        await using var f = await Fixture.CreateAsync(Config);
+        var spaces = f.Host.SpaceCatalog;
+        Assert.IsTrue((await spaces.CreateAsync("Studio")).Succeeded);
+        Assert.IsTrue((await spaces.AssignAsync(f.Session.ProjectRef!, ["studio"], [])).Succeeded);
+        var id = f.Session.SessionId;
+        var turn = new ModelTierTarget("prov-a", "model-c", [AgentReasoningEffort.High]);
+        var critic = new ModelTierTarget("prov-a", "model-a", [AgentReasoningEffort.Medium]);
+        async Task SetAsync(AdaptiveModelSettings? adaptive)
+            => Assert.IsTrue((await spaces.UpdateSettingsAsync("studio", settings => settings with
+            {
+                NewSessions = adaptive is null ? null : new SpaceNewSessions { Adaptive = adaptive },
+            })).Succeeded);
+
+        await SetAsync(new(AdaptiveLevel.Max, [new(AdaptiveLevel.Max, turn, [critic])]));
+        var start = await new SessionStartTier(null, true, null).ResolveModelAsync(f.Host, "studio", f.Session.ProjectRef);
+        Assert.AreEqual("model-c", start.Model!.ModelId);
+        Assert.AreEqual(AdaptiveLevel.Max, (await f.Host.Commands.SetSessionAdaptiveAsync(id)).Level!.Level);
+        var status = await f.Host.RuntimeService.GetAdaptiveStatusAsync(id);
+        Assert.AreEqual("max", status.Level);
+        Assert.AreEqual(critic.Format(), status.Critics.Single());
+        var reviews = new ConcurrentQueue<AdaptiveCriticRequest>();
+        f.Host.Commands.Adaptive.Critic = (request, _) =>
+        {
+            reviews.Enqueue(request);
+            return Task.FromResult(new AdaptiveCriticAnswer("VERDICT: APPROVE", null));
+        };
+        f.Provider.Scripts.Enqueue(run =>
+        {
+            run.Edit("src/app.cs");
+            run.During = () => f.Host.RuntimeService.RequestAdaptiveReviewAsync(new AdaptiveReviewRequest(id));
+        });
+        f.Send("change the feature");
+        Assert.AreEqual("model-c", (await f.Provider.NextSendAsync()).Options.Model);
+        Assert.AreEqual(AgentPromptProvenance.AdaptiveReview, (await f.Provider.NextSendAsync()).Provenance);
+        await f.SettleAsync();
+        Assert.AreEqual(critic, reviews.Single().Critic);
+
+        // A provider that lists no models still applies its visibility rules. Neither a turn nor a review can
+        // use model-c now: Max falls back to Low, and Low has to recheck its own change.
+        f.Host.RuntimeService.ProviderStates = () =>
+        [
+            new ModelProviderStateSnapshot
+            {
+                Descriptor = f.Provider.Descriptor with { ModelVisibility = ModelVisibility.Parse(["model-c"], null) },
+                Availability = ModelProviderAvailability.Ready,
+            },
+        ];
+        await SetAsync(new(AdaptiveLevel.Max, [new(AdaptiveLevel.Low, critic, [turn]), new(AdaptiveLevel.Max, turn, [])]));
+        var filtered = await f.Host.RuntimeService.GetAdaptiveStatusAsync(id);
+        Assert.AreEqual("low", filtered.Level);
+        Assert.AreEqual(0, filtered.Critics.Count);
+        f.Provider.Scripts.Enqueue(static run => run.Edit("src/other.cs"));
+        f.Send("change another feature", "second");
+        Assert.AreEqual("model-a", (await f.Provider.NextSendAsync()).Options.Model);
+        Assert.AreEqual(AgentPromptProvenance.AdaptiveRecheck, (await f.Provider.NextSendAsync()).Provenance);
+        await f.SettleAsync();
+        await SetAsync(AdaptiveModelSettings.Empty);
+        Assert.AreEqual("not_ready", (await f.Host.Commands.SetSessionAdaptiveAsync(id)).Status);
+        Assert.IsFalse((await f.Host.RuntimeService.GetAdaptiveStatusAsync(id)).Adaptive);
+        await SetAsync(null);
+        Assert.AreEqual("model-a", (await new SessionStartTier(null, true, null).ResolveModelAsync(f.Host, "studio", f.Session.ProjectRef)).Model!.ModelId);
+    }
+
+    [TestMethod]
     public async Task ALevelWithoutCritics_RechecksATurnThatChangedCode_OnceOnTheModelOfTheLevel()
     {
         await using var f = await Fixture.CreateAsync(Config);
@@ -516,6 +582,25 @@ public sealed class AdaptiveTurnTests
         Assert.AreEqual("model-c", opened.Session!.ModelId, "A session on Adaptive starts with the model of its level.");
         Assert.AreEqual(((ModelTier?)null, true), await f.Host.RuntimeService.GetSessionModelChoiceAsync(opened.Session.SessionId));
         Assert.AreEqual(AdaptiveLevel.High, await f.Host.RuntimeService.GetSessionAdaptiveLevelAsync(opened.Session.SessionId));
+    }
+
+    [TestMethod]
+    public async Task HeadlessChild_UsesTheParentsRecordedSpaceWhenChoosingAdaptive()
+    {
+        await using var f = await Fixture.CreateAsync(WithoutAdaptive);
+        var spaces = f.Host.SpaceCatalog;
+        Assert.IsTrue((await spaces.CreateAsync("Studio")).Succeeded);
+        var adaptive = AdaptiveModelSettings.Read(new() { High = new() { Model = "prov-a:model-c@high" } });
+        Assert.IsTrue((await spaces.UpdateSettingsAsync("studio", settings => settings with
+        {
+            NewSessions = new SpaceNewSessions { Adaptive = adaptive },
+        })).Succeeded);
+        var parent = await f.Host.Commands.CreateDraftSessionAsync(f.Host.CurrentProject, f.Provider.Descriptor, "Parent", spaceId: "studio");
+        await using var driver = new HeadlessSessionDriver(f.Host);
+        var opened = await driver.OpenAsync(new HeadlessSessionRequest { ProjectFolder = f.Project, ParentSessionId = parent.SessionId, Adaptive = true });
+        Assert.AreEqual(HeadlessOpenStatus.Created, opened.Status, opened.Message);
+        Assert.AreEqual("model-c", opened.Session!.ModelId);
+        Assert.AreEqual("high", (await f.Host.RuntimeService.GetAdaptiveStatusAsync(opened.Session.SessionId)).Level);
     }
 
     [TestMethod]

@@ -254,7 +254,7 @@ const prompt = (id: string, name: string, kind: "Agent" | "System"): AgentPrompt
   inherits: [], append: kind === "Agent", readOnly: true, shadowed: false, shadowedByScope: null, systemPromptId: null });
 const prompts = [prompt("default", "Implementation", "Agent"), prompt("plan", "Planning", "Agent"), prompt("default", "default", "System")];
 const fixtureSpace = (id: string, name: string): Space => ({ id, name, description: null, icon: null, color: null, isDefault: id === "default", projectIds: [],
-  file: null, agentPrompt: null, disabledTools: [], ownTiers: false, identityEmail: null, identityParts: [] });
+  file: null, agentPrompt: null, disabledTools: [], ownTiers: false, ownAdaptive: false, identityEmail: null, identityParts: [] });
 const promptSpaces: ResourceSpaces = { spaces: [fixtureSpace("default", "Default"), fixtureSpace("work", "Work")], assignments: noAssignments,
   assign: async (): Promise<SpaceOutcome> => ({ ok: true, status: "ok", message: null, space: null }) };
 function PromptList() {

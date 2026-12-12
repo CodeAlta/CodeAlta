@@ -110,10 +110,17 @@ test("browser demo answers the model tiers as a host where none is set, and keep
   assert.equal((await globalConfig.saveModelTiers({ expectedEpoch: "epoch", spaceId: "work", useGlobal: true, tiers: [], fallback: global })).source, "global");
   // Adaptive is ready once it has a level.
   const adaptive = { level: "medium", levels: [{ level: "medium", model: tiers[0].targets[0], critics: [], choice: null, criticNames: null }] };
-  const set = await globalConfig.saveAdaptive({ expectedEpoch: "epoch", adaptive });
+  const set = await globalConfig.saveAdaptive({ expectedEpoch: "epoch", spaceId: null, adaptive });
   assert.deepEqual([set.adaptive, set.adaptiveReady], [adaptive, true]);
-  assert.equal((await globalConfig.saveAdaptive({ expectedEpoch: "epoch", adaptive: { level: "medium", levels: [] } })).adaptiveReady, false);
-  const off = await globalConfig.saveAdaptive({ expectedEpoch: "epoch", adaptive: null });
+  assert.equal((await read("work")).adaptiveSource, "global");
+  const custom = await globalConfig.saveAdaptive({ expectedEpoch: "epoch", spaceId: "work", adaptive: { level: "medium", levels: [] } });
+  assert.deepEqual([custom.source, custom.adaptiveSource, custom.adaptiveReady], ["global", "space", false]);
+  assert.deepEqual((await read(null)).adaptive, adaptive);
+  assert.equal((await read("work")).adaptiveReady, false);
+  const reset = await globalConfig.saveAdaptive({ expectedEpoch: "epoch", spaceId: "work", adaptive: null });
+  assert.deepEqual([reset.adaptiveSource, reset.adaptive], ["global", adaptive]);
+  assert.equal((await globalConfig.saveAdaptive({ expectedEpoch: "epoch", spaceId: null, adaptive: { level: "medium", levels: [] } })).adaptiveReady, false);
+  const off = await globalConfig.saveAdaptive({ expectedEpoch: "epoch", spaceId: null, adaptive: null });
   assert.deepEqual([off.adaptive, off.adaptiveReady], [null, false]);
 });
 

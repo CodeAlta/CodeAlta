@@ -3,6 +3,7 @@ import test from "node:test";
 import type { SettingsDescriptor } from "#neoastra";
 import { builtInSettings, choiceText, isBuiltInPluginKey, isMessageKey, mergeSettings, pluginHtmlText, pluginShortText, settingText } from "./settingsCatalog";
 import { settingsGroups, settingsPages } from "./settingsPages";
+import { spaceSettingSections } from "../spaces/spaceSummary";
 import { windowSettingIds } from "./windowSettings";
 
 test("every text of the catalog is a text of the window, so the search finds a setting in every language", () => {
@@ -34,6 +35,12 @@ test("every setting is on a page of Settings, has a unique id, and has a default
     if (entry.kind === "choice" && entry.choices.length && entry.defaultValue !== null)
       assert.ok(entry.choices.some(choice => choice.value === entry.defaultValue), `the default of ${entry.id} is one of its choices`);
   }
+});
+
+test("space Adaptive opens New sessions and is read-only for agents", () => {
+  const setting = builtInSettings.find(entry => entry.id === "spaces.adaptive")!;
+  assert.deepEqual([setting.page, setting.section, setting.agents, setting.writable], ["spaces", "New sessions", "read", false]);
+  assert.equal(spaceSettingSections[setting.id], "newSessions");
 });
 
 test("the settings the window keeps are exactly those its bindings name", () => {

@@ -3,13 +3,13 @@
 import type { SpaceAssignRequest, SpaceCreateRequest, SpaceIdentityCheckRequest, SpaceIdentityItem, SpaceIdentityUpdateRequest, SpaceItem, SpaceLinksItem, SpaceLinksUpdateRequest,
   SpaceShownRequest, SpacesEvent, WorkspaceMoveToSpaceRequest, WorkspaceMoveToSpaceResponse } from "#neoastra";
 export * from "../projectFocus.neoastra.mount";
-import { mcpServers as fixtureServers, skills as fixtureSkills, workspace as fixtureWorkspace } from "../projectFocus.neoastra.mount";
+import { mcpServers as fixtureServers, modelCatalog as fixtureCatalog, skills as fixtureSkills, workspace as fixtureWorkspace } from "../projectFocus.neoastra.mount";
 // The real editor can open an in-memory file; disk and git operations remain unavailable.
 export { projectFiles, projectGit } from "../demo-api";
 import { globalConfig as demoConfig } from "../demo-api";
 
 const space = (id: string, name: string, projectIds: string[], look: Partial<SpaceItem> = {}): SpaceItem =>
-  ({ id, name, description: null, icon: null, color: null, isDefault: id === "default", projectIds, file: id === "default" ? null : `/fixture/spaces/${id}.md`, agentPrompt: null, disabledTools: [], ownTiers: false, identityEmail: null, identityParts: [], ...look });
+  ({ id, name, description: null, icon: null, color: null, isDefault: id === "default", projectIds, file: id === "default" ? null : `/fixture/spaces/${id}.md`, agentPrompt: null, disabledTools: [], ownTiers: false, ownAdaptive: false, identityEmail: null, identityParts: [], ...look });
 // The default space holds both projects of the fixture; Work has the second one.
 const listed: SpaceItem[] = [space("default", "Default", ["project", "other"]), space("work", "Work",
   localStorage.getItem("settingsFixtureEmptySpace") === "true" ? [] : ["other"], { icon: "briefcase", color: "#2d72d2" }),
@@ -37,7 +37,20 @@ export const skills = { ...fixtureSkills, list: async () => ({ status: "ok", pro
 const account = (key: string, name: string) => ({ key, type: "claude-code", enabled: true, displayName: name, effectiveName: name, model: null, reasoningEffort: null,
   apiUrl: null, effectiveApiUrl: null, apiKeyEnv: null, hasApiKey: false, defaults: { displayName: name, model: null, reasoningEffort: null, apiUrl: null, apiKeyEnv: null },
   icon: null, color: null, anthropicApiKey: null, permissionMode: null, configDir: null, command: null });
-export const globalConfig = { ...demoConfig, providers: async () => (fixture.providerReads++, { status: "ok", revision: "revision", defaultProvider: "claude-business", startingProvider: "claude-business",
+// The model list includes an account assigned to another space, which neither Adaptive picker may offer here.
+export const modelCatalog = { ...fixtureCatalog, providers: async () => {
+  const page = await fixtureCatalog.providers();
+  return { ...page, providers: [...page.providers, { ...page.providers[0], id: "claude-home", name: "Claude Home" }] };
+} };
+void demoConfig.saveAdaptive({ expectedEpoch: "epoch", spaceId: null, adaptive: { level: "high", levels: [
+  { level: "high", model: { providerKey: "fixture", modelId: "new", reasoning: ["High"] }, critics: [], choice: null, criticNames: null },
+] } });
+export const globalConfig = { ...demoConfig, saveAdaptive: async (request: Parameters<typeof demoConfig.saveAdaptive>[0]) => {
+  const result = await demoConfig.saveAdaptive(request);
+  const index = listed.findIndex(space => space.id === request.spaceId);
+  if (index >= 0) listed[index] = { ...listed[index], ownAdaptive: result.adaptiveSource === "space" };
+  return result;
+}, providers: async () => (fixture.providerReads++, { status: "ok", revision: "revision", defaultProvider: "claude-business", startingProvider: "claude-business",
   providers: [account("claude-business", "Claude Business"), account("claude-home", "Claude Home"), account("codex", "Codex")],
   providerTypes: ["claude-code"], reasoningEfforts: [], permissionModes: [], typeDefaults: [], builtIn: [], unsupported: [] }) };
 

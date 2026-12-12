@@ -65,6 +65,9 @@ public sealed class DesktopSettingsTests
             Assert.IsTrue(setting.Agents is AltaSettingAccess.ReadWrite or AltaSettingAccess.Read, setting.Id);
         }
 
+        var adaptive = catalog.Find("spaces.adaptive")!;
+        Assert.AreEqual(("spaces", AltaSettingKinds.Complex, AltaSettingAccess.Read, false),
+            (adaptive.Page, adaptive.Kind, adaptive.Agents, adaptive.Writable));
         Assert.AreEqual("Agent & models › Sessions", catalog.Find("sessions.title")!.PagePath);
     }
 

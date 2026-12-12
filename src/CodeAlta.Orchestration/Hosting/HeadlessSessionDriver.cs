@@ -131,7 +131,11 @@ public sealed class HeadlessSessionDriver : IAsyncDisposable
         try
         {
             var project = existing is not null ? null : await ResolveProjectAsync(folder!, cancellationToken).ConfigureAwait(false);
-            var model = await ResolveModelAsync(request, existing, project, cancellationToken).ConfigureAwait(false);
+            // A child takes the recorded space of its parent. Resolve the model in the same space the draft will record.
+            var spaceId = existing is null && request.ParentSessionId is { } parentId
+                ? (await runtime.GetSessionSpaceAsync(parentId, cancellationToken).ConfigureAwait(false))?.SpaceId
+                : existing?.SpaceId;
+            var model = await ResolveModelAsync(request, existing, project, spaceId, cancellationToken).ConfigureAwait(false);
             if (model.Failure is { } failure) return failure;
             // The child of a session takes the mode its creator gives the sessions it creates; the driver's own, full trust.
             var bypass = request.ParentSessionId is { } parent
@@ -142,11 +146,6 @@ public sealed class HeadlessSessionDriver : IAsyncDisposable
             SessionViewDescriptor descriptor;
             if (existing is null)
             {
-                // A child is in the space of its parent, as `alta session create` puts it: listed under its parent, not in
-                // the other spaces of its project as a session that records no space is.
-                var spaceId = request.ParentSessionId is { } parentId
-                    ? (await runtime.TryGetResumableSessionAsync(parentId, cancellationToken).ConfigureAwait(false))?.SpaceId
-                    : null;
                 descriptor = await _host.Commands.CreateDraftSessionAsync(project, model.Provider, request.Title, request.CreatedBy, worktreeDirectory: request.WorktreeDirectory is { } worktreeFolder ? Path.GetFullPath(worktreeFolder) : null,
                     spaceId, bypass, sessionId, request.ParentSessionId, request.SessionOptions).ConfigureAwait(false);
             }
@@ -224,7 +223,7 @@ public sealed class HeadlessSessionDriver : IAsyncDisposable
         var (providerKey, modelId, effort, tier) = (session.ProviderKey, session.ModelId, change.Reasoning, session.Tier);
         if (change.ModelRef is { } reference)
         {
-            var model = await ResolveModelAsync(new HeadlessSessionRequest { ModelRef = reference, Reasoning = change.Reasoning }, descriptor, null, cancellationToken)
+            var model = await ResolveModelAsync(new HeadlessSessionRequest { ModelRef = reference, Reasoning = change.Reasoning }, descriptor, null, descriptor.SpaceId, cancellationToken)
                 .ConfigureAwait(false);
             if (model.Failure is { } failure) return failure;
             (providerKey, modelId, effort, tier) = (model.Provider!.ProviderId.Value, model.ModelId, model.Effort, null);
@@ -542,7 +541,7 @@ public sealed class HeadlessSessionDriver : IAsyncDisposable
     // The provider and the model a session runs with: the model named, the first ready one of the tier named, the one of
     // the session that is resumed, or for a new session the standard tier when it has a ready model, else the default
     // provider with its model. The provider must be configured, enabled and ready, and list the model when it lists models.
-    private async Task<ModelChoice> ResolveModelAsync(HeadlessSessionRequest request, SessionViewDescriptor? existing, ProjectDescriptor? project,
+    private async Task<ModelChoice> ResolveModelAsync(HeadlessSessionRequest request, SessionViewDescriptor? existing, ProjectDescriptor? project, string? spaceId,
         CancellationToken cancellationToken)
     {
         var runtime = _host.RuntimeService;
@@ -558,16 +557,16 @@ public sealed class HeadlessSessionDriver : IAsyncDisposable
         }
         else if (request.Adaptive)
         {
-            var scope = await runtime.LoadModelTierScopeAsync(existing?.SpaceId, existing?.ProjectRef ?? project?.Id, cancellationToken).ConfigureAwait(false);
+            var scope = await runtime.LoadModelTierScopeAsync(spaceId, existing?.ProjectRef ?? project?.Id, cancellationToken).ConfigureAwait(false);
             var chosen = request.AdaptiveLevel ?? (existing is null ? null : await runtime.GetSessionAdaptiveLevelAsync(existing.SessionId, cancellationToken).ConfigureAwait(false));
             // A session on Adaptive starts with the model of its level, of whatever provider.
             if (scope.Adaptive?.Resolve(chosen) is not { } level)
-                return ModelChoice.Fail(NotReady("Adaptive is not set up: give a level of [models.adaptive] its model, or name a model or a tier."));
+                return ModelChoice.Fail(NotReady("Adaptive is not set up: give a level a model available in this space, or name a model or a tier."));
             (providerKey, modelId, effort) = (level.Model.ProviderKey, level.Model.ModelId, level.Model.PreferredReasoning);
         }
         else if (request.Tier is not null || existing is null)
         {
-            var scope = await runtime.LoadModelTierScopeAsync(existing?.SpaceId, existing?.ProjectRef ?? project?.Id, cancellationToken).ConfigureAwait(false);
+            var scope = await runtime.LoadModelTierScopeAsync(spaceId, existing?.ProjectRef ?? project?.Id, cancellationToken).ConfigureAwait(false);
             var asked = request.Tier ?? ModelTier.Standard;
             if (ModelTierSelection.SelectForNewSession(scope, asked, _host.ModelProviderInitializationService.CurrentStates, FindProvider, request.Reasoning) is { } choice)
             {

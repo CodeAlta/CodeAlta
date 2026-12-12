@@ -38,7 +38,7 @@ const fleet: MachineView[] = [
 const server: FleetServerView = { id: "s1", url: "https://fleet.northwind.example", organization: "Northwind Labs", link: "approved", connection: "online", problem: null,
   controller: true, spaces: ["work", "open-source"], recoveryKey: true, shareUrl: null, stop: null };
 const space = (id: string, name: string, icon: string | null, color: string | null): Space => ({ id, name, description: null, icon, color, isDefault: id === "default", projectIds: [],
-  file: null, agentPrompt: null, disabledTools: [], ownTiers: false, identityEmail: null, identityParts: [] });
+  file: null, agentPrompt: null, disabledTools: [], ownTiers: false, ownAdaptive: false, identityEmail: null, identityParts: [] });
 const spaces = [space("default", "Default", null, null), space("work", "Work", "briefcase", "#4c90f0"), space("open-source", "Open source", "github", "#9881f3"),
   space("personal", "Personal", "home", "#32a467")];
 
