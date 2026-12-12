@@ -1663,14 +1663,14 @@ public sealed class AcpTurnExecutorTests
                     return Task.FromResult(new AgentInteractiveAskResponse(
                         Cancelled: false,
                         [
-                            new AgentInteractiveAskAnswer(0, [1], null),
+                            new AgentInteractiveAskAnswer(0, [1], "Iced"),
                             new AgentInteractiveAskAnswer(1, [0, 2], "Purple"),
                         ]));
                 }
 
                 return Task.FromResult(new AgentInteractiveAskResponse(
                     Cancelled: false,
-                    [new AgentInteractiveAskAnswer(0, [0], "Popcorn")]));
+                    [new AgentInteractiveAskAnswer(0, [], "Popcorn")]));
             },
         };
 
@@ -1681,23 +1681,40 @@ public sealed class AcpTurnExecutorTests
         Assert.IsFalse(seenRequests[0].Questions[0].AllowMultiSelect);
         Assert.AreEqual("Other", seenRequests[0].Questions[0].Freeform?.Title);
         Assert.IsTrue(seenRequests[0].Questions[1].AllowMultiSelect);
+        Assert.IsTrue(seenRequests[0].Questions[1].IsOptional);
         Assert.AreEqual(3, seenRequests[0].Questions[1].Choices.Count);
         Assert.AreEqual("Other", seenRequests[0].Questions[1].Freeform?.Title);
 
         Assert.AreEqual("accept", firstAnswer?["action"]?.GetValue<string>());
         Assert.AreEqual("2", firstAnswer?["content"]?["q1"]?.GetValue<string>());
-        Assert.IsNull(firstAnswer?["content"]?["q1_other"]);
+        Assert.AreEqual("Iced", firstAnswer?["content"]?["q1_other"]?.GetValue<string>());
         CollectionAssert.AreEqual(new[] { "1", "3" }, firstAnswer?["content"]?["q2"]?.AsArray().Select(static n => n!.GetValue<string>()).ToArray());
         Assert.AreEqual("Purple", firstAnswer?["content"]?["q2_other"]?.GetValue<string>());
 
         Assert.AreEqual("accept", secondAnswer?["action"]?.GetValue<string>());
         Assert.AreEqual("Popcorn", secondAnswer?["content"]?["snack_other"]?.GetValue<string>());
-        Assert.IsNull(secondAnswer?["content"]?["snack"], "optional single-select omits choice when custom Other text is supplied");
+        Assert.IsNull(secondAnswer?["content"]?["snack"], "a text-only answer never adds a choice");
 
         // The tool call used the `name` field (`ask_question`) instead of sanitizing `Run ask_question`.
         var toolCall = conversation.SelectMany(static m => m.Parts).OfType<AgentMessagePart.ToolCall>().Single();
         Assert.AreEqual("ask_question", toolCall.Name);
         Assert.AreEqual("Done with answers.", Text(conversation[^1]));
+    }
+
+    [TestMethod]
+    public void Elicitation_ClosedEnumNeverSubstitutesDefaultForText()
+    {
+        using var schema = JsonDocument.Parse("""
+            {"requestedSchema":{"type":"object","required":["tier"],"properties":{
+                "tier":{"type":"string","enum":["free","pro"],"default":"free"}
+            }}}
+            """);
+        var form = AcpElicitation.ParseForm(schema.RootElement);
+        Assert.IsNotNull(form);
+        Assert.IsFalse(form.Questions.Single().IsOptional);
+        var response = new AgentInteractiveAskResponse(false, [new(0, [], "Enterprise")]);
+        Assert.IsFalse(AcpElicitation.TryBuildResponse(form, response, out _, out var error));
+        StringAssert.Contains(error, "tier");
     }
 
     [TestMethod]

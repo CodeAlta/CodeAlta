@@ -402,6 +402,7 @@ export type AskQuestion = Readonly<{
   description: string | null;
   choices: readonly Readonly<{ title: string; description: string | null }>[];
   allowMultiSelect?: boolean;
+  isOptional?: boolean;
   freeform: Readonly<{ title: string | null; placeholder: string | null }> | null;
 }>;
 

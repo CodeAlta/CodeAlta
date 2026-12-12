@@ -14,7 +14,9 @@ namespace CodeAlta.Tests;
 public sealed class AskQuestionFormViewTests
 {
     [TestMethod]
-    public void ChoiceQuestion_UsesOptionListAsInitialFocusAndSubmitsSelectedChoice()
+    [DataRow(false)]
+    [DataRow(true)]
+    public void ChoiceQuestion_StartsEmptyAndTogglesOnlyExplicitSelections(bool multi)
     {
         var form = new AskQuestionFormView(CreateQueuedAsk(new AltaAskRequest
         {
@@ -24,6 +26,7 @@ public sealed class AskQuestionFormViewTests
                 {
                     Title = "Decision",
                     Question = "Choose one.",
+                    AllowMultiSelect = multi,
                     Choices =
                     [
                         new AltaAskChoice { Title = "Recommended" },
@@ -35,13 +38,68 @@ public sealed class AskQuestionFormViewTests
         IReadOnlyList<AltaAskAnswer>? submitted = null;
         form.Submitted += (_, answers) => submitted = answers;
 
-        AssertOptionList(form.InitialFocusTarget, selectedIndex: 0);
-        Assert.IsTrue(form.InitialFocusTarget.AutoFocus);
-        SetSelectedIndex(form.InitialFocusTarget, 1);
+        var page = Assert.IsInstanceOfType<VStack>(((ScrollViewer)form.Tabs.Tabs[0].Content!).Content);
+        var choices = page.Children.OfType<CheckBox>().ToArray();
+        Assert.AreSame(choices[0], form.InitialFocusTarget);
+        Assert.IsTrue(choices.All(choice => !choice.IsChecked));
+        form.SubmitOrAdvance();
+        Assert.IsNull(submitted);
+
+        choices[0].IsChecked = true;
+        choices[1].IsChecked = true;
+        Assert.AreEqual(multi, choices[0].IsChecked);
         form.SubmitOrAdvance();
 
         Assert.IsNotNull(submitted);
-        CollectionAssert.AreEqual(new[] { 1 }, submitted[0].SelectedChoiceIndexes.ToArray());
+        CollectionAssert.AreEqual(multi ? new[] { 0, 1 } : new[] { 1 }, submitted[0].SelectedChoiceIndexes.ToArray());
+    }
+
+    [TestMethod]
+    public void ChoiceQuestion_CanClearSelectionAndSubmitOnlyTextWithoutFreeform()
+    {
+        var form = new AskQuestionFormView(CreateQueuedAsk(new AltaAskRequest
+        {
+            Questions = [new() { Question = "When?", Choices = [new() { Title = "Now" }] }],
+        }));
+        IReadOnlyList<AltaAskAnswer>? submitted = null;
+        form.Submitted += (_, answers) => submitted = answers;
+        var choice = Assert.IsInstanceOfType<CheckBox>(form.InitialFocusTarget);
+        var page = Assert.IsInstanceOfType<VStack>(((ScrollViewer)form.Tabs.Tabs[0].Content!).Content);
+        var text = page.Children.OfType<TextBox>().Single();
+        choice.IsChecked = true;
+        choice.IsChecked = false;
+        text.Text = "   ";
+        form.SubmitOrAdvance();
+        Assert.IsNull(submitted);
+
+        text.Text = "Tomorrow";
+        form.SubmitOrAdvance();
+        Assert.IsNotNull(submitted);
+        Assert.AreEqual("Tomorrow", submitted[0].FreeformText);
+        Assert.AreEqual(0, submitted[0].SelectedChoiceIndexes.Count);
+    }
+
+    [TestMethod]
+    public void ChoiceQuestions_RequireAnAnswerAcrossTabsExceptForOptionalQuestions()
+    {
+        var form = new AskQuestionFormView(CreateQueuedAsk(new AltaAskRequest
+        {
+            Questions =
+            [
+                new() { Question = "When?", Choices = [new() { Title = "Now" }] },
+                new() { Question = "Where?", Choices = [new() { Title = "Here" }], IsOptional = true },
+            ],
+        }));
+        IReadOnlyList<AltaAskAnswer>? submitted = null;
+        form.Submitted += (_, answers) => submitted = answers;
+        form.Next();
+        form.SubmitOrAdvance();
+        Assert.IsNull(submitted);
+
+        Assert.IsInstanceOfType<CheckBox>(form.InitialFocusTarget).IsChecked = true;
+        form.SubmitOrAdvance();
+        Assert.IsNotNull(submitted);
+        Assert.AreEqual(0, submitted[1].SelectedChoiceIndexes.Count);
     }
 
     [TestMethod]
@@ -258,17 +316,4 @@ public sealed class AskQuestionFormViewTests
             Caller = new AltaCallerIdentity { Kind = "agent", SourceSessionId = "session-test" },
             CreatedAt = DateTimeOffset.UtcNow,
         };
-
-    private static void AssertOptionList(Visual visual, int selectedIndex)
-    {
-        Assert.IsTrue(visual.GetType().IsGenericType);
-        Assert.AreEqual(typeof(OptionList<>), visual.GetType().GetGenericTypeDefinition());
-        Assert.AreEqual(selectedIndex, GetSelectedIndex(visual));
-    }
-
-    private static int GetSelectedIndex(Visual visual)
-        => (int)visual.GetType().GetProperty(nameof(OptionList<object>.SelectedIndex))!.GetValue(visual)!;
-
-    private static void SetSelectedIndex(Visual visual, int selectedIndex)
-        => visual.GetType().GetProperty(nameof(OptionList<object>.SelectedIndex))!.SetValue(visual, selectedIndex);
 }

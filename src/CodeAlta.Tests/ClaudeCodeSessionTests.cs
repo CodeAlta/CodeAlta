@@ -972,7 +972,9 @@ public sealed class ClaudeCodeSessionTests
     }
 
     [TestMethod]
-    public async Task Question_IsAskedThroughTheFormOfCodeAlta()
+    [DataRow("B")]
+    [DataRow("Neither, use C")]
+    public async Task Question_IsAskedThroughTheFormOfCodeAlta(string answer)
     {
         using var directory = TestTempDirectory.Create();
         var cli = new ClaudeCodeFakeCli();
@@ -991,9 +993,9 @@ public sealed class ClaudeCodeSessionTests
             process.EmitInit();
             process.EmitAssistant("msg_1", new JsonArray(ClaudeCodeFakeProcess.ToolUseBlock("toolu_1", "AskUserQuestion", input)));
             decision = await process.AskPermissionAsync("AskUserQuestion", input, "toolu_1");
-            process.EmitToolResult("toolu_1", "The user answered B.");
-            process.EmitAssistant("msg_2", new JsonArray(ClaudeCodeFakeProcess.TextBlock("B it is")));
-            process.EmitResult("B it is", user);
+            process.EmitToolResult("toolu_1", $"The user answered {answer}.");
+            process.EmitAssistant("msg_2", new JsonArray(ClaudeCodeFakeProcess.TextBlock("Understood.")));
+            process.EmitResult("Understood.", user);
         };
         AgentUserInputRequest? asked = null;
         await using var runtime = new ClaudeCodeModelProviderRuntime(cli.CreateOptions());
@@ -1006,7 +1008,7 @@ public sealed class ClaudeCodeSessionTests
             OnUserInputRequest = (request, _) =>
             {
                 asked = request;
-                return Task.FromResult(new AgentUserInputResponse(new Dictionary<string, string> { [request.Form.Prompts[0].Id] = "B" }));
+                return Task.FromResult(new AgentUserInputResponse(new Dictionary<string, string> { [request.Form.Prompts[0].Id] = answer }));
             },
         }).WithinAsync(Timeout);
 
@@ -1015,7 +1017,8 @@ public sealed class ClaudeCodeSessionTests
         Assert.AreEqual("Choice", asked.Form.Prompts[0].Header);
         CollectionAssert.AreEqual(new[] { "A", "B" }, asked.Form.Prompts[0].Options!.Select(static option => option.Label).ToArray());
         Assert.AreEqual("allow", decision!.Value.GetProperty("behavior").GetString());
-        Assert.AreEqual("B", decision.Value.GetProperty("updatedInput").GetProperty("answers").GetProperty("Which one?").GetString());
+        Assert.IsTrue(asked.Form.Prompts[0].AllowFreeform);
+        Assert.AreEqual(answer, decision.Value.GetProperty("updatedInput").GetProperty("answers").GetProperty("Which one?").GetString());
     }
 
     [TestMethod]

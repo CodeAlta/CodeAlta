@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { type InputEntry, type InputPage, type createUserInputReviewer } from "./sessionUserInput";
 import type { createMutationCapability } from "./sessionOperations";
 import { useShellLanguage } from "./shellLanguage";
+import { dotNetTrim } from "./sessionAsks";
 import { createPaletteFocusRestoration } from "./paletteActions";
 import { keptOnOutsidePress, modalDialogOpen } from "./modalDialogs";
 
@@ -99,12 +100,13 @@ export function UserInputPanel({ epoch, sessionId, reviewer, capability, canRevi
         {review.draft.entry.prompts.map(p => <div key={p.id} data-input-prompt={p.id}>
           {p.header !== null && <h4>{p.header}</h4>}<pre data-input-question>{p.question}</pre>
           {p.options.map(o => <button type="button" key={o.label} aria-pressed={review.draft.values[p.id] === o.label}
-            onClick={event => { if (!event.defaultPrevented && !composing.current) set(p.id, o.label); }}>{o.label}{o.description !== null && <span> — {o.description}</span>}</button>)}
+            onClick={event => { if (!event.defaultPrevented && !composing.current) set(p.id, review.draft.values[p.id] === o.label ? "" : o.label); }}>{o.label}{o.description !== null && <span> — {o.description}</span>}</button>)}
           {p.allowFreeform && <label>{p.id}<textarea maxLength={2048} value={Object.hasOwn(review.draft.values, p.id) ? review.draft.values[p.id] : ""}
-            onChange={event => set(p.id, event.target.value)} />
-            <button type="button" onClick={event => { if (!event.defaultPrevented && !composing.current) set(p.id, ""); }}>{t("Deliberately answer with empty text")}</button></label>}
+            placeholder={p.options.length ? t("Type your own answer…") : undefined} onChange={event => set(p.id, event.target.value)} />
+            {!p.options.length && <button type="button" onClick={event => { if (!event.defaultPrevented && !composing.current) set(p.id, ""); }}>{t("Deliberately answer with empty text")}</button>}</label>}
         </div>)}
-        <button type="button" data-input-submit disabled={!review.draft.entry.prompts.every(p => Object.hasOwn(review.draft.values, p.id))}
+        <button type="button" data-input-submit disabled={!review.draft.entry.prompts.every(p =>
+          Object.hasOwn(review.draft.values, p.id) && (!p.options.length || dotNetTrim(review.draft.values[p.id]) !== ""))}
           onClick={event => {
             if (event.defaultPrevented || composing.current || !current(review)) return;
             const d = review.draft;

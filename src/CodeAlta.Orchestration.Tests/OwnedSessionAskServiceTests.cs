@@ -10,6 +10,24 @@ namespace CodeAlta.Orchestration.Tests;
 public sealed class OwnedSessionAskServiceTests
 {
     [TestMethod]
+    public void ChoiceWithoutFreeform_CapturesTextAloneOrWithAnExplicitChoice()
+    {
+        var request = new AltaAskRequest
+        {
+            Questions = [new() { Title = "Decision", Question = "When?", Choices = [new() { Title = "Now" }] }],
+        };
+        var answer = new AltaAskAnswer { QuestionIndex = 0, FreeformText = "After review" };
+
+        var textOnly = OwnedSessionAskTool.CaptureAnswers(request, [answer]);
+        Assert.AreEqual(0, textOnly.Single().SelectedChoiceIndexes.Count);
+        var markdown = AltaAskAnswerMarkdownFormatter.Format(request, textOnly).ReplaceLineEndings("\n");
+        StringAssert.EndsWith(markdown, "1. When?\n\nAfter review\n");
+
+        var both = OwnedSessionAskTool.CaptureAnswers(request, [answer with { SelectedChoiceIndexes = [0] }]);
+        StringAssert.EndsWith(AltaAskAnswerMarkdownFormatter.Format(request, both).ReplaceLineEndings("\n"), "1. When?\n\nNow\n\nAfter review\n");
+    }
+
+    [TestMethod]
     public async Task Answer_ClaimsOnceAndRetainsPositiveEvidenceAfterReceiptFailure()
     {
         var receipt = new OwnedSessionCommandReceipt("answer", OwnedSessionCommandKind.Send, "session");

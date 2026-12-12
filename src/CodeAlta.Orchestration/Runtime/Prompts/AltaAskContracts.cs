@@ -60,7 +60,10 @@ public sealed record AltaAskQuestion
     /// <summary>Gets whether the user may select more than one choice.</summary>
     public bool AllowMultiSelect { get; init; }
 
-    /// <summary>Gets optional freeform answer configuration.</summary>
+    /// <summary>Gets whether the provider allows this question to be left unanswered.</summary>
+    public bool IsOptional { get; init; }
+
+    /// <summary>Gets the text field configuration. A choice question accepts text even without it.</summary>
     public AltaAskFreeform? Freeform { get; init; }
 }
 
@@ -96,7 +99,7 @@ public sealed record AltaAskAnswer
     /// <summary>Gets the zero-based question index.</summary>
     public int QuestionIndex { get; init; }
 
-    /// <summary>Gets selected zero-based choice indexes.</summary>
+    /// <summary>Gets selected zero-based choice indexes, empty for a text-only answer.</summary>
     public IReadOnlyList<int> SelectedChoiceIndexes { get; init; } = [];
 
     /// <summary>Gets optional freeform answer text.</summary>
@@ -534,6 +537,7 @@ public static class AltaAskValidator
             Description = description,
             Choices = choices,
             AllowMultiSelect = question.AllowMultiSelect && choices.Length > 0,
+            IsOptional = question.IsOptional,
             Freeform = freeform,
         };
     }

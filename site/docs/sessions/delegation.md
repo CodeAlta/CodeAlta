@@ -154,7 +154,7 @@ While you update the docs, keep a concise Notes checklist with major milestones.
 
 Good notes are short: 10 to 15 lines, checkboxes when useful, only current blockers and next steps.
 
-**Questions**: when your answer changes the scope, the safety, the cost or an approval, ask the agent to ask you first. It queues its questions with `alta ask` and stops. CodeAlta shows them one at a time with their choices, and sends your answers back as the next prompt.
+**Questions**: when your answer changes the scope, the safety, the cost or an approval, ask the agent to ask you first. It queues its questions with `alta ask` and stops. CodeAlta shows them one at a time with their choices, and sends your answers back as the next prompt. You can type your own answer instead of picking a choice, or add it to a choice.
 
 ```text
 Before editing, ask me whether to update only website docs or both website and internal docs. Include a short description for each choice.

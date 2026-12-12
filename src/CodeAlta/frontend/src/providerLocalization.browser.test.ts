@@ -94,6 +94,8 @@ test("provider presentation preserves literal decisions and input owners across 
     assert.equal(await evaluate("document.querySelector('[data-input-submit]').disabled"), true, "Missing freeform is not deliberate empty");
     await click("Deliberately answer with empty text");
     assert.equal(await evaluate("!document.querySelector('[data-input-submit]').disabled && document.querySelector('textarea').value===''"), true);
+    await evaluate("document.querySelector('[aria-pressed]').click()");
+    assert.equal(await evaluate("document.querySelector('[data-input-submit]').disabled"), true, "Picking the same option clears it");
     await evaluate(`document.querySelector('[aria-pressed]').click();const field=document.querySelector('textarea');field.focus();Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,'  Settings 日本語  ');field.dispatchEvent(new Event('input',{bubbles:true}))`);
     await languages();
     assert.equal(await evaluate("document.querySelector('textarea').value"), "  Settings 日本語  ");
@@ -384,6 +386,25 @@ test("provider presentation preserves literal decisions and input owners across 
     await evaluate("document.querySelector('[data-permission-decision=allow_always]').click()");
     assert.equal(await wait("providerFixture.decisions.length===1"), true);
     assert.equal(await evaluate("providerFixture.decisions[0].request.decision"), "allow_always", "Allow this skill allows it from now on");
+    // A provider such as Claude Code accepts a literal answer instead of any of its options.
+    await command("Page.navigate", { url: pathToFileURL(page).href });
+    assert.equal(await wait("!!window.providerFixture && providerFixture.permissions.length===1"), true);
+    await click("Refresh input");
+    await evaluate(`{
+      const page = structuredClone(providerFixture.inputPage);
+      page.entries[0].prompts = [{ ...page.entries[0].prompts[0], allowFreeform: true }];
+      providerFixture.inputs[0].resolve(page);
+    }`);
+    assert.equal(await wait("!!document.querySelector('[data-input-review]')"), true);
+    await openInput();
+    await evaluate("document.querySelector('textarea').focus()");
+    await command("Input.insertText", { text: "   " });
+    assert.equal(await evaluate("document.querySelector('[data-input-submit]').disabled"), true);
+    await command("Input.insertText", { text: "Neither" });
+    await click("Submit literal answers");
+    assert.equal(await wait("providerFixture.answers.length===1"), true);
+    assert.deepEqual(await evaluate("providerFixture.answers[0].request.answers"), [{ promptId: "choice", value: "   Neither" }]);
+
     for (const mode of ["replacement", "native-aba", "selection", "capability", "empty", "late", "uncertain"]) {
       t.diagnostic(`Provider input scenario: ${mode}`);
       await command("Page.navigate", { url: pathToFileURL(page).href });

@@ -36,7 +36,11 @@ public sealed record AgentInteractiveAskQuestion(
     string? Description,
     IReadOnlyList<AgentInteractiveAskChoice> Choices,
     bool AllowMultiSelect = false,
-    AgentInteractiveAskFreeform? Freeform = null);
+    AgentInteractiveAskFreeform? Freeform = null)
+{
+    /// <summary>Gets whether the provider allows this question to be left unanswered.</summary>
+    public bool IsOptional { get; init; }
+}
 
 /// <summary>
 /// A selectable choice for an <see cref="AgentInteractiveAskQuestion"/>.

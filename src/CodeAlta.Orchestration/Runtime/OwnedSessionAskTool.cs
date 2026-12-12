@@ -106,6 +106,7 @@ internal static class OwnedSessionAskTool
             {
                 Title = Bounded(question.Title, 120), Question = Bounded(question.Question, 4000), Description = Bounded(question.Description, 4000),
                 Choices = choices.AsReadOnly(),
+                IsOptional = question.IsOptional,
                 AllowMultiSelect = question.AllowMultiSelect && choices.Count > 0,
                 Freeform = question.Freeform is null ? null
                     : new() { Title = Bounded(question.Freeform.Title, 120), Placeholder = Bounded(question.Freeform.Placeholder, 500) },
@@ -135,9 +136,9 @@ internal static class OwnedSessionAskTool
                 throw new ArgumentException("Invalid choice.");
             if (answer.FreeformText is { } text)
             {
-                if (question.Freeform is null || !Text(text, 8192) || (budget -= text.Length) < 0) throw new ArgumentException("Invalid freeform answer.");
+                if (!Text(text, 8192) || (budget -= text.Length) < 0) throw new ArgumentException("Invalid freeform answer.");
             }
-            // A question may be left without a choice or text; the response then says "No answer provided."
+            // Older clients may leave an answer empty; the formatter still reports "No answer provided."
             captured[i] = answer with { SelectedChoiceIndexes = System.Array.AsReadOnly(choices) };
         }
         return System.Array.AsReadOnly(captured);

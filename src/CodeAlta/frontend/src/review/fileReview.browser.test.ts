@@ -130,7 +130,7 @@ test("a Markdown file is reviewed block by block, and a review request is answer
         ? node.querySelector("[data-thread-id]")?.dataset.threadId ?? null : node.tagName)`), ["H1", "c3", "c1", "c2"]);
     });
 
-    await t.test("a review request shows its file and its verdict, and Submit review answers with the verdict and the overall comment", async () => {
+    await t.test("a review request accepts a text-only answer to a choice alongside the verdict and overall comment", async () => {
       await away();
       await evaluate(`${f}.state.show("ask")`);
       await until(`!!document.querySelector("#ask-form .ask-form") && !!document.querySelector('#ask-file [data-thread-id="c1"]')`,
@@ -143,17 +143,37 @@ test("a Markdown file is reviewed block by block, and a review request is answer
       assert.match(await value<string>(`document.querySelector("#ask-form .ask-review-counts").textContent`), /1 comment to send/);
       assert.equal(await value(`document.querySelector("#ask-file .file-review strong").textContent`), "plan.md");
 
+      const choice = 'document.querySelector("#ask-form .ask-choice input")';
+      const disabled = 'document.querySelector("#ask-form .ask-answer").disabled';
+      assert.equal(await value(`${choice}.checked`), false);
+      assert.equal(await value(disabled), true);
+      await evaluate(`${choice}.focus()`);
+      await key("Enter");
+      assert.equal(await value(`${f}.host.answers.length`), 0);
+      await clickOn('document.querySelector("#ask-form .ask-choice")');
+      await until(`${choice}.checked && !${disabled}`);
+      await clickOn('document.querySelector("#ask-form .ask-choice")');
+      await until(`!${choice}.checked && ${disabled}`);
+      for (const checked of [true, false]) {
+        await evaluate(`${choice}.dispatchEvent(new KeyboardEvent("keydown", { key: "1", bubbles: true }))`);
+        await until(`${choice}.checked === ${checked}`);
+      }
+      await clickOn(`document.querySelector('#ask-form textarea[aria-label="Other answer"]')`);
+      await type("Tomorrow");
+      await until(`!${disabled}`);
+
       await clickOn(`document.querySelector('#ask-form .review-verdict[data-verdict="approved"]')`);
       await until(`document.querySelector("#ask-form .review-verdict input:checked")?.value === "approved"`);
       await clickOn(`document.querySelector('#ask-form textarea[aria-label="Overall comment (optional)"]')`);
       await type("Looks good, go on.");
       await until(`document.querySelector('#ask-form textarea[aria-label="Overall comment (optional)"]').value === "Looks good, go on."`);
       assert.equal(await value(`document.querySelector("#ask-form .ask-answer").textContent`), "Submit review");
+      assert.equal(await value(disabled), false);
       await clickOn(`document.querySelector("#ask-form .ask-answer")`);
       await until(`${f}.host.answers.length === 1`, `${f}.host.answers`);
       const answer = await value<{ expectedHostEpoch: string; action: { answers: unknown[]; review: unknown; handle: { askId: string } } }>(`${f}.host.answers[0]`);
       assert.deepEqual(answer.action.review, { verdict: "approved", overall: "Looks good, go on." });
-      assert.deepEqual(answer.action.answers, []);
+      assert.deepEqual(answer.action.answers, [{ questionIndex: 0, selectedChoiceIndexes: [], freeformText: "Tomorrow" }]);
       assert.equal(answer.action.handle.askId, "44444444-4444-4444-8444-444444444444");
       assert.equal(answer.expectedHostEpoch, "11111111-1111-4111-8111-111111111111");
       assert.deepEqual(await value(`${f}.host.cancels.length`), 0);

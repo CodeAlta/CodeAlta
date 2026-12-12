@@ -1,6 +1,6 @@
-import { questionTabTitle, toggleChoice } from "../askReview";
+import { questionAnswered, questionTabTitle, toggleChoice } from "../askReview";
 import {
-  askBadge, askChoices, askCommentsText, askGo, askLimits, askPrimaryLabel, askReviewWhat, askReviewWhere, askSendable, askStep, askTextRoom, askVerdict, askVerdicts,
+  askBadge, askChoices, askCommentsText, askGo, askLimits, askPrimaryLabel, askReviewSendable, askReviewWhat, askReviewWhere, askSendable, askStep, askTextRoom, askVerdict, askVerdicts,
   type AskDraft,
 } from "./ask";
 import type { Ask } from "./contract";
@@ -136,19 +136,17 @@ export function createAskView(options: Readonly<{
         });
         part.append(choices);
       }
-      if (question.freeform) {
-        const label = make("label", "ask-freeform");
-        const title = question.freeform.title ?? "Answer";
-        const box = make("textarea");
-        box.rows = 2;
-        box.maxLength = askTextRoom(ask, draft, draft.index);
-        box.dataset.field = "text";
-        box.setAttribute("aria-label", title);
-        box.placeholder = question.freeform.placeholder ?? "";
-        box.value = draft.text.get(draft.index) ?? "";
-        label.append(make("span", null, title), box, make("small", "ask-hint ask-text-hint", askTextLimitHint));
-        part.append(label);
-      }
+      const label = make("label", "ask-freeform");
+      const title = question.freeform?.title ?? (question.choices.length ? "Other answer" : "Answer");
+      const box = make("textarea");
+      box.rows = 2;
+      box.maxLength = askTextRoom(ask, draft, draft.index);
+      box.dataset.field = "text";
+      box.setAttribute("aria-label", title);
+      box.placeholder = question.freeform?.placeholder ?? (question.choices.length ? "Type your own answer…" : "");
+      box.value = draft.text.get(draft.index) ?? "";
+      label.append(make("span", null, title), box, make("small", "ask-hint ask-text-hint", askTextLimitHint));
+      part.append(label);
       form.append(part);
     }
 
@@ -216,7 +214,8 @@ export function createAskView(options: Readonly<{
     form.setAttribute("aria-busy", String(state.sending));
     for (const button of Array.from(form.querySelectorAll<HTMLButtonElement>("[data-step]"))) {
       const index = Number(button.dataset.step);
-      const current = index === draft.index, seen = draft.seen.has(index);
+      const current = index === draft.index;
+      const seen = draft.seen.has(index) && questionAnswered(ask.questions[index], draft.choices.get(index), draft.text.get(index));
       button.dataset.state = current ? "current" : seen ? "seen" : "ahead";
       button.setAttribute("aria-current", String(current));
       const mark = button.querySelector(".ask-step-mark")!;
@@ -236,7 +235,7 @@ export function createAskView(options: Readonly<{
     }
     const sendable = askSendable(ask, draft), step = askStep(ask, draft);
     const hint = form.querySelector<HTMLElement>(".ask-review-hint");
-    if (hint) hint.hidden = sendable || !ask.review;
+    if (hint) hint.hidden = askReviewSendable(ask, draft);
     // The text answers share one limit: the box of a question has what the others left.
     const text = form.querySelector<HTMLTextAreaElement>("textarea[data-field='text']");
     if (text) {
@@ -269,16 +268,8 @@ export function createAskView(options: Readonly<{
 
   root.addEventListener("change", event => {
     const target = event.target as HTMLInputElement;
-    if (!shown) return;
-    if (target.type === "checkbox" && target.dataset.choice !== undefined) {
-      const index = shown.draft.index;
-      shown.draft.multiChoices.set(index, toggleChoice(shown.draft.multiChoices.get(index), Number(target.dataset.choice), true));
-      sync();
-      return;
-    }
-    if (target.type !== "radio") return;
-    if (target.dataset.choice !== undefined) shown.draft.choices.set(shown.draft.index, Number(target.dataset.choice));
-    else if (target.dataset.verdict) shown.draft.verdict = target.dataset.verdict as AskDraft["verdict"];
+    if (!shown || !target.dataset.verdict) return;
+    shown.draft.verdict = target.dataset.verdict as AskDraft["verdict"];
     sync();
   });
   root.addEventListener("input", event => {
@@ -289,6 +280,14 @@ export function createAskView(options: Readonly<{
     sync();
   });
   root.addEventListener("click", event => {
+    // A checked radio fires click, but not change, when picked again.
+    const input = event.target;
+    if (shown && input instanceof HTMLInputElement && input.dataset.choice !== undefined) {
+      const { draft, ask } = shown;
+      draft.choices.set(draft.index, toggleChoice(draft.choices.get(draft.index), Number(input.dataset.choice), !!ask.questions[draft.index].allowMultiSelect));
+      sync();
+      return;
+    }
     const button = (event.target as Element | null)?.closest<HTMLButtonElement>("button");
     if (!shown || !button || button.disabled || !root.contains(button)) return;
     if (button.dataset.step !== undefined) go(Number(button.dataset.step));

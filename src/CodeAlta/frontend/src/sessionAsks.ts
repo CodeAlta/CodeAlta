@@ -11,6 +11,7 @@ export type AskDisposition = Readonly<{ actionId: string; handle: AskHandle; sta
 export type AskQuestion = Readonly<{ title: string; question: string; description: string | null;
   choices: readonly Readonly<{ title: string; description: string | null }>[];
   allowMultiSelect?: boolean;
+  isOptional?: boolean;
   freeform: Readonly<{ title: string | null; placeholder: string | null }> | null }>;
 /**
  * What a review request asks the user to review: a file (a path relative to the checkout, with forward slashes),
@@ -51,7 +52,7 @@ function dotNetWhitespace(code: number): boolean {
   return (code >= 0x09 && code <= 0x0d) || code === 0x20 || code === 0x85 || code === 0xa0 || code === 0x1680
     || (code >= 0x2000 && code <= 0x200a) || code === 0x2028 || code === 0x2029 || code === 0x202f || code === 0x205f || code === 0x3000;
 }
-function dotNetTrim(value: string): string {
+export function dotNetTrim(value: string): string {
   let start = 0; let end = value.length;
   while (start < end && dotNetWhitespace(value.charCodeAt(start))) start++;
   while (end > start && dotNetWhitespace(value.charCodeAt(end - 1))) end--;
@@ -183,7 +184,7 @@ export function parseAskPage(value: unknown, epoch: string, session: string): As
       }
       if (!choices.length && !freeform) throw new Error("No answer route");
       const allowMultiSelect = q.allowMultiSelect === true && choices.length > 0;
-      return Object.freeze({ title, question, description, choices: Object.freeze(choices), allowMultiSelect, freeform });
+      return Object.freeze({ title, question, description, choices: Object.freeze(choices), allowMultiSelect, isOptional: q.isOptional === true, freeform });
     });
     head = Object.freeze({ handle: Object.freeze(askWireHandle(h.handle)), request: Object.freeze({ review, questions: Object.freeze(questions) }), state: h.state as string,
       immediate: h.immediate === true });

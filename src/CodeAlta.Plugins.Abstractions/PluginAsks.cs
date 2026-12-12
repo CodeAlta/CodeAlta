@@ -117,7 +117,10 @@ public sealed record PluginAskQuestion
     /// <summary>Gets whether the user may select more than one choice.</summary>
     public bool AllowMultiSelect { get; init; }
 
-    /// <summary>Gets the text field of the question, or <see langword="null"/> for a question answered with a choice only.</summary>
+    /// <summary>Gets whether the provider allows this question to be left unanswered.</summary>
+    public bool IsOptional { get; init; }
+
+    /// <summary>Gets the optional label and placeholder of the text field. Choice questions also accept text without them.</summary>
     public PluginAskFreeform? Freeform { get; init; }
 }
 

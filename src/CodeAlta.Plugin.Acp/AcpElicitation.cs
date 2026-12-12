@@ -147,7 +147,7 @@ internal static class AcpElicitation
                     detail,
                     choices,
                     AllowMultiSelect: false,
-                    Freeform: otherFreeform));
+                    Freeform: otherFreeform) { IsOptional = !isRequired });
                 bindings.Add(new FieldBinding(key, label, FieldKind.SingleSelect, isRequired, values, otherKey, defaultValue, HasSkipChoice: hasSkip));
                 continue;
             }
@@ -166,7 +166,7 @@ internal static class AcpElicitation
                     detail,
                     [.. multiOptions.Select(static option => new AgentInteractiveAskChoice(option.Label, option.Description))],
                     AllowMultiSelect: true,
-                    Freeform: otherFreeform));
+                    Freeform: otherFreeform) { IsOptional = !isRequired });
                 bindings.Add(new FieldBinding(
                     key,
                     label,
@@ -195,7 +195,7 @@ internal static class AcpElicitation
                     : defaultFalse
                         ? ["false", "true"]
                         : ["true", "false"];
-                questions.Add(new AgentInteractiveAskQuestion(tabTitle, questionText, detail, choices));
+                questions.Add(new AgentInteractiveAskQuestion(tabTitle, questionText, detail, choices) { IsOptional = !isRequired });
                 bindings.Add(new FieldBinding(key, label, FieldKind.Boolean, isRequired, values, null, defaultValue, HasSkipChoice: hasSkip));
                 continue;
             }
@@ -427,32 +427,31 @@ internal static class AcpElicitation
         error = null;
         var freeform = string.IsNullOrWhiteSpace(answer?.FreeformText) ? null : answer!.FreeformText!.Trim();
         var selected = answer?.SelectedChoiceIndexes ?? [];
+        // Never silently drop a typed answer or substitute the schema default for it.
+        if (freeform is not null && binding.CompanionOtherKey is null
+            && binding.Kind is FieldKind.SingleSelect or FieldKind.MultiSelect or FieldKind.Boolean)
+        {
+            error = $"The provider only accepts the listed choices for '{binding.Label}'.";
+            return false;
+        }
+
         switch (binding.Kind)
         {
             case FieldKind.SingleSelect:
                 if (binding.CompanionOtherKey is { } otherKey && freeform is not null)
                 {
-                    if (binding.Required)
+                    var hasChoice = TryGetOptionValue(binding, selected, out var choice);
+                    if (binding.Required && !hasChoice)
                     {
-                        if (!TryGetOptionValue(binding, selected, out var requiredChoice))
-                        {
-                            error = $"Please select an option for '{binding.Label}'.";
-                            return false;
-                        }
-
-                        writeField = writer =>
-                        {
-                            writer.WriteString(otherKey, freeform);
-                            writer.WriteString(binding.Key, requiredChoice);
-                        };
-                    }
-                    else
-                    {
-                        // When the user supplies custom "Other" text on an optional select (such as agy's q1 + q1_other),
-                        // send the companion field rather than the radio group's implicit default option.
-                        writeField = writer => writer.WriteString(otherKey, freeform);
+                        error = $"Please select an option for '{binding.Label}'.";
+                        return false;
                     }
 
+                    writeField = writer =>
+                    {
+                        writer.WriteString(otherKey, freeform);
+                        if (hasChoice) writer.WriteString(binding.Key, choice);
+                    };
                     return true;
                 }
 

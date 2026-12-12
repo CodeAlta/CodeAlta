@@ -12,7 +12,7 @@ import { MarkdownContent } from "./MarkdownContent";
 import { AppIcon } from "./AppIcon";
 import { showToast } from "./appToaster";
 import { FileReview, type FileReviewHandle } from "./FileReview";
-import { questionTabTitle, selectedChoices, submitStep, toggleChoice } from "./askReview";
+import { questionAnswered, questionTabTitle, selectedChoices, submitStep, toggleChoice } from "./askReview";
 import { modalDialogOpen } from "./modalDialogs";
 import { ReviewVerdictPicker } from "./review/SubmitReviewForm";
 import { canSubmitReview, defaultVerdict, threadCounts, type ReviewVerdict } from "./review/reviewThreads";
@@ -200,8 +200,8 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
     if (version !== readVersion.current || scope !== previousScope.current || sourceAuthority.current !== source
       || !fieldset.isConnected || !fieldset.querySelector(`[data-ask-question="${next}"]`)) return false;
     if (focus && !modalDialogOpen()) {
-      const input = fieldset.querySelector<HTMLElement>(`[data-ask-question="${next}"] input:checked, [data-ask-question="${next}"] textarea`)
-        ?? fieldset.querySelector<HTMLElement>(`[data-ask-question="${next}"] input`);
+      const input = fieldset.querySelector<HTMLElement>(`[data-ask-question="${next}"] input:checked`)
+        ?? fieldset.querySelector<HTMLElement>(`[data-ask-question="${next}"] input, [data-ask-question="${next}"] textarea`);
       if (input?.isConnected && !input.matches(":disabled")) input.focus();
     }
     return true;
@@ -219,8 +219,11 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
       return next;
     });
   };
+  const answered = (item: AskQuestion, index: number) => questionAnswered(item, active?.choices[index], active?.text[index]);
+  const reviewSendable = !requested || canSubmitReview(reviewCounts, verdict, active?.overall ?? "");
+  const sendable = reviewSendable && head?.request.questions.every(answered);
   const submit = (kind: "answer" | "cancel") => {
-    if (blocked || reading || !pageUsable || !head || !source || sourceAuthority.current !== source
+    if ((kind === "answer" && !sendable) || blocked || reading || !pageUsable || !head || !source || sourceAuthority.current !== source
       || draftSource(epoch, sessionId, head) !== source) return;
     try {
       const answers = kind === "cancel" ? [] : head.request.questions.map((item, index) => ({
@@ -243,8 +246,7 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
     if (blocked || !head) return;
     const step = submitStep(seen, questionIndex, count);
     if (step.kind === "show") { show(step.index, origin); return; }
-    // A comment-only review needs something to say: the host would send nothing.
-    if (requested && !canSubmitReview(reviewCounts, verdict, active?.overall ?? "")) return;
+    if (!sendable) return;
     if (review.current?.dirty()) setConfirmation("submitUnsaved"); else submit("answer");
   };
   const requestCancel = () => { if (!blocked && !reading && pageUsable) setConfirmation(review.current?.dirty() ? "cancelUnsaved" : "cancel"); };
@@ -269,8 +271,7 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
     const options = currentQuestion?.choices.length ?? 0;
     if (!text && !event.ctrlKey && !event.shiftKey && /^[1-9]$/.test(event.key) && Number(event.key) <= options && !target.closest('[role="tablist"]')) {
       const value = Number(event.key) - 1;
-      const multi = currentQuestion?.allowMultiSelect === true;
-      edit(current => ({ ...current, choices: { ...current.choices, [questionIndex]: toggleChoice(current.choices[questionIndex], value, multi) } }));
+      if (!event.repeat) choose(value);
       form.current?.querySelector<HTMLElement>(`[data-ask-question] input[value="${value}"]`)?.focus();
       handled();
     } else if (event.ctrlKey && !event.shiftKey && (key === "n" || key === "p")) {
@@ -313,7 +314,7 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
     choices: { ...current.choices, [questionIndex]: toggleChoice(current.choices[questionIndex], value, multiSelect) },
   }));
   const reviewName = requested?.kind === "file" && requested.path ? requested.path.slice(requested.path.lastIndexOf("/") + 1) : null;
-  const reviewSendable = !requested || canSubmitReview(reviewCounts, verdict, active?.overall ?? "");
+  const textLabel = question?.freeform?.title ?? t(question?.choices.length ? "Other answer" : "Answer");
   const questions = asking && head && (question || requested) ? <fieldset className="ask-card ask-form" ref={form} disabled={blocked} onKeyDown={formKey} data-ask-keys=""
     data-review={requested?.kind}>
     <legend className="sr-only">{t("Original ask {id} · {state}", { id: head.handle.askId, state: t("pending") })}</legend>
@@ -328,9 +329,9 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
       }}>
         {head.request.questions.map((item, index) => <li key={index}>
           <button type="button" role="tab" aria-selected={index === questionIndex} aria-label={questionTabTitle(item.title, index, count)} title={item.title} disabled={blocked}
-            tabIndex={index === questionIndex ? 0 : -1} data-state={index === questionIndex ? "current" : seen.has(index) ? "seen" : "ahead"}
+            tabIndex={index === questionIndex ? 0 : -1} data-state={index === questionIndex ? "current" : seen.has(index) && answered(item, index) ? "seen" : "ahead"}
             onClick={event => { show(index, event.currentTarget); }}>
-            <span className="ask-step-mark">{index !== questionIndex && seen.has(index) ? <AppIcon name="check" size={12} /> : index + 1}</span>
+            <span className="ask-step-mark">{index !== questionIndex && seen.has(index) && answered(item, index) ? <AppIcon name="check" size={12} /> : index + 1}</span>
             <span className="ask-step-title">{item.title}</span>
           </button></li>)}
       </ol>}
@@ -346,15 +347,15 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
       {question.choices.length > 0 && <div className="ask-choices" role={multiSelect ? "group" : "radiogroup"} aria-label={question.title}>
         {question.choices.map((item, choiceIndex) => <label key={choiceIndex} className="ask-choice" data-selected={pickedChoices.includes(choiceIndex) || undefined}>
           <input type={multiSelect ? "checkbox" : "radio"} className="sr-only" name={`ask-${head.handle.askId}-${questionIndex}`} value={choiceIndex} checked={pickedChoices.includes(choiceIndex)} disabled={blocked}
-            onChange={() => choose(choiceIndex)} />
+            readOnly onClick={() => choose(choiceIndex)} />
           <span className="ask-choice-number" aria-hidden="true">{choiceIndex + 1}</span>
           <span className="ask-choice-text"><strong>{item.title}</strong>{item.description && <small>{item.description}</small>}</span>
           <span className="ask-choice-check" aria-hidden="true"><AppIcon name="check" size={14} /></span>
         </label>)}
       </div>}
-      {question.freeform && <label className="ask-freeform"><span>{question.freeform.title ?? t("Answer")}</span><TextArea fill autoResize rows={1} maxLength={8192} aria-label={question.freeform.title ?? t("Answer")} value={active?.text[questionIndex] ?? ""}
-        placeholder={question.freeform.placeholder ?? undefined} onChange={event => { const value = event.target.value; edit(current => ({ ...current,
-          text: { ...current.text, [questionIndex]: value } })); }} /></label>}
+      <label className="ask-freeform"><span>{textLabel}</span><TextArea fill autoResize rows={1} maxLength={8192} aria-label={textLabel} value={active?.text[questionIndex] ?? ""}
+        placeholder={question.freeform?.placeholder ?? (question.choices.length ? t("Type your own answer…") : undefined)} onChange={event => { const value = event.target.value; edit(current => ({ ...current,
+          text: { ...current.text, [questionIndex]: value } })); }} /></label>
     </div>}
     {requested && <div className="ask-review-verdict" data-ask-question={question ? undefined : 0} role="group" aria-label={t("Your review")}>
       <span className="ask-review-counts">{t("Your review")} · {reviewCounts.draft + reviewCounts.open > 0
@@ -367,11 +368,15 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
       {!reviewSendable && <small className="ask-hint">{t("Write a comment or an overall comment to send a comment-only review.")}</small>}
     </div>}
     <footer className="ask-actions">
-      <small className="ask-hint"><kbd>Enter</kbd>{t(remaining ? "next" : "send")}{question && question.choices.length > 1 && <><kbd>1</kbd>–<kbd>{Math.min(question.choices.length, 9)}</kbd>{t("choose")}</>}<kbd>Esc</kbd>{t("cancel")}</small>
+      <small className="ask-hint">
+        <kbd>Enter</kbd>{t(remaining ? "next" : "send")}
+        {question && question.choices.length > 0 && <><kbd>1</kbd>{question.choices.length > 1 && <>–<kbd>{Math.min(question.choices.length, 9)}</kbd></>}{t("select or clear")}</>}
+        <kbd>Esc</kbd>{t("cancel")}
+      </small>
       {reviewing && <Button size="small" variant="minimal" icon={<AppIcon name="fileText" size={14} />} text={t("Review file")} title="Ctrl+G Ctrl+E" onClick={() => review.current?.focus()} />}
       <Button size="small" variant="minimal" disabled={reading || !pageUsable} text={t("Cancel")} onClick={requestCancel} />
       {count > 1 && <Button size="small" variant="outlined" disabled={questionIndex === 0} icon={<AppIcon name="chevronLeft" size={14} />} text={t("Back")} onClick={event => { show(questionIndex - 1, event.currentTarget); }} />}
-      <Button className="ask-answer" intent="primary" size="small" disabled={reading || !pageUsable || !remaining && !reviewSendable} text={t(remaining ? "Next" : requested ? "Submit review" : "Submit")}
+      <Button className="ask-answer" intent="primary" size="small" disabled={reading || !pageUsable || !remaining && !sendable} text={t(remaining ? "Next" : requested ? "Submit review" : "Submit")}
         endIcon={<AppIcon name={remaining ? "chevronRight" : "send"} size={14} />} onClick={event => submitOrAdvance(event.currentTarget)} />
     </footer>
   </fieldset> : null;

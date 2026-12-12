@@ -8,7 +8,6 @@ using XenoAtom.Terminal.UI.Controls;
 using XenoAtom.Terminal.UI.Geometry;
 using XenoAtom.Terminal.UI.Input;
 using XenoAtom.Terminal.UI.Styling;
-using XenoAtom.Terminal.UI.Templating;
 
 namespace CodeAlta.Tui.Views;
 
@@ -20,8 +19,8 @@ internal sealed class AskQuestionFormView
     private readonly AltaAskRequest _request;
     private readonly State<int> _helpVersion = new(0);
     private readonly bool[] _visited;
-    private readonly OptionList<AskChoiceOption>?[] _choiceLists;
-    private readonly TextBox?[] _freeformBoxes;
+    private readonly CheckBox[][] _choices;
+    private readonly TextBox[] _freeformBoxes;
     private bool _hasFileReviewCommands;
 
     public AskQuestionFormView(AltaQueuedAsk ask)
@@ -29,8 +28,8 @@ internal sealed class AskQuestionFormView
         ArgumentNullException.ThrowIfNull(ask);
         _request = ask.Request;
         _visited = new bool[_request.Questions.Count];
-        _choiceLists = new OptionList<AskChoiceOption>?[_request.Questions.Count];
-        _freeformBoxes = new TextBox?[_request.Questions.Count];
+        _choices = new CheckBox[_request.Questions.Count][];
+        _freeformBoxes = new TextBox[_request.Questions.Count];
 
         var pages = _request.Questions
             .Select((question, index) => new TabPage(BuildQuestionTabHeader(question, index), BuildQuestionPage(question, index)))
@@ -139,7 +138,10 @@ internal sealed class AskQuestionFormView
             return;
         }
 
-        Submitted?.Invoke(this, CollectAnswers());
+        if (CanSubmit())
+        {
+            Submitted?.Invoke(this, CollectAnswers());
+        }
     }
 
     private Visual BuildQuestionTabHeader(AltaAskQuestion question, int index)
@@ -157,6 +159,7 @@ internal sealed class AskQuestionFormView
             [
                 new Button(new TextBlock(SR.T("Submit")))
                     .Tone(ControlTone.Primary)
+                    .IsEnabled(CanSubmit)
                     .Click(SubmitOrAdvance),
                 new Button(new TextBlock(SR.T("Cancel")))
                     .Tone(ControlTone.Error)
@@ -176,8 +179,8 @@ internal sealed class AskQuestionFormView
     {
         _ = _helpVersion.Value;
         return _hasFileReviewCommands
-            ? $"[dim]{SR.T("LEFT/RIGHT questions · UP/DOWN choices · ENTER select/submit · ESC cancel · Ctrl+G Ctrl+E file editor")}[/]"
-            : $"[dim]{SR.T("LEFT/RIGHT questions · UP/DOWN choices · ENTER select/submit · ESC cancel")}[/]";
+            ? $"[dim]{SR.T("LEFT/RIGHT questions · UP/DOWN choices · SPACE toggle · ENTER submit · ESC cancel · Ctrl+G Ctrl+E file editor")}[/]"
+            : $"[dim]{SR.T("LEFT/RIGHT questions · UP/DOWN choices · SPACE toggle · ENTER submit · ESC cancel")}[/]";
     }
 
     private Visual BuildQuestionPage(AltaAskQuestion question, int index)
@@ -191,53 +194,52 @@ internal sealed class AskQuestionFormView
             children.Add(CreateDimMarkup(question.Description));
         }
 
-        if (question.Choices.Count > 0)
+        var choices = _choices[index] = new CheckBox[question.Choices.Count];
+        for (var i = 0; i < choices.Length; i++)
         {
-            var choices = question.Choices
-                .Select((choice, choiceIndex) => new AskChoiceOption(choiceIndex, $"{choiceIndex + 1}. {choice.Title}", choice.Description))
-                .ToArray();
-            var choiceList = new OptionList<AskChoiceOption>(choices, selectedIndex: 0)
+            var choice = question.Choices[i];
+            var title = new TextBlock($"{i + 1}. {choice.Title}") { Wrap = true };
+            Visual label = string.IsNullOrWhiteSpace(choice.Description)
+                ? title
+                : new VStack(title, CreateDimMarkup(choice.Description)) { Spacing = 0, HorizontalAlignment = Align.Stretch };
+            var box = choices[i] = new CheckBox(label) { AutoFocus = i == 0, HorizontalAlignment = Align.Stretch };
+            if (!question.AllowMultiSelect)
             {
-                AutoFocus = true,
-                ItemTemplate = new DataTemplate<AskChoiceOption>((value, in _) =>
+                box.ValueChanged((_, e) =>
                 {
-                    var option = value.GetValue();
-                    if (string.IsNullOrWhiteSpace(option.Description))
+                    if (!e.NewValue) return;
+                    foreach (var other in choices)
                     {
-                        return new TextBlock(option.Title) { Wrap = true };
+                        if (other != box) other.IsChecked = false;
                     }
-
-                    return new VStack(
-                        new TextBlock(option.Title) { Wrap = true },
-                        CreateDimMarkup(option.Description))
-                    {
-                        Spacing = 0,
-                        HorizontalAlignment = Align.Stretch,
-                    };
-                }, null),
-                HorizontalAlignment = Align.Stretch,
-                VerticalAlignment = Align.Stretch,
-            };
-            choiceList.KeyDown((_, e) => HandleQuestionNavigationKeyDown(e));
-            choiceList.ItemActivated((_, _) => SubmitOrAdvance());
-            _choiceLists[index] = choiceList;
-            children.Add(choiceList);
-        }
-
-        if (question.Freeform is not null)
-        {
-            if (!string.IsNullOrWhiteSpace(question.Freeform.Title))
-            {
-                children.Add(new TextBlock(question.Freeform.Title) { Wrap = true });
+                });
             }
 
-            var freeform = new TextBox()
-                .Placeholder(question.Freeform.Placeholder ?? string.Empty)
-                .HorizontalAlignment(Align.Stretch);
-            freeform.AutoFocus = question.Choices.Count == 0;
-            _freeformBoxes[index] = freeform;
-            children.Add(freeform);
+            var position = i;
+            box.KeyDown((_, e) =>
+            {
+                if (e.Key is TerminalKey.Up or TerminalKey.Down)
+                {
+                    var next = Math.Clamp(position + (e.Key == TerminalKey.Up ? -1 : 1), 0, choices.Length - 1);
+                    box.App?.Focus(choices[next]);
+                    e.Handled = true;
+                }
+            });
+            children.Add(box);
         }
+
+        var fieldTitle = question.Freeform?.Title ?? (choices.Length > 0 ? SR.T("Other answer") : null);
+        if (!string.IsNullOrWhiteSpace(fieldTitle))
+        {
+            children.Add(new TextBlock(fieldTitle) { Wrap = true });
+        }
+
+        var freeform = new TextBox()
+            .Placeholder(question.Freeform?.Placeholder ?? (choices.Length > 0 ? SR.T("Type your own answer…") : string.Empty))
+            .HorizontalAlignment(Align.Stretch);
+        freeform.AutoFocus = choices.Length == 0;
+        _freeformBoxes[index] = freeform;
+        children.Add(freeform);
 
         return new ScrollViewer(new VStack(children.ToArray())
         {
@@ -310,7 +312,8 @@ internal sealed class AskQuestionFormView
             return null;
         }
 
-        return _choiceLists[questionIndex] is { } choiceList ? choiceList : _freeformBoxes[questionIndex];
+        var choices = _choices[questionIndex];
+        return choices.Length > 0 ? choices.FirstOrDefault(choice => choice.IsChecked) ?? choices[0] : _freeformBoxes[questionIndex];
     }
 
     private void FocusSelectedQuestionInput()
@@ -329,24 +332,33 @@ internal sealed class AskQuestionFormView
         }
     }
 
+    private bool CanSubmit()
+    {
+        for (var index = 0; index < _choices.Length; index++)
+        {
+            if (!_request.Questions[index].IsOptional && _choices[index].Length > 0 && !_choices[index].Any(choice => choice.IsChecked)
+                && string.IsNullOrWhiteSpace(_freeformBoxes[index].Text))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private IReadOnlyList<AltaAskAnswer> CollectAnswers()
     {
         var answers = new AltaAskAnswer[_request.Questions.Count];
         for (var index = 0; index < _request.Questions.Count; index++)
         {
-            var selectedChoices = _choiceLists[index] is { } choiceList && (uint)choiceList.SelectedIndex < (uint)choiceList.Items.Count
-                ? [choiceList.Items[choiceList.SelectedIndex].ChoiceIndex]
-                : Array.Empty<int>();
             answers[index] = new AltaAskAnswer
             {
                 QuestionIndex = index,
-                SelectedChoiceIndexes = selectedChoices,
-                FreeformText = _freeformBoxes[index]?.Text,
+                SelectedChoiceIndexes = [.. _choices[index].Index().Where(pair => pair.Item.IsChecked).Select(pair => pair.Index)],
+                FreeformText = _freeformBoxes[index].Text,
             };
         }
 
         return answers;
     }
-
-    private sealed record AskChoiceOption(int ChoiceIndex, string Title, string? Description);
 }

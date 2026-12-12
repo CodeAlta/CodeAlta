@@ -1,4 +1,4 @@
-import { selectedChoice, selectedChoices, submitStep } from "../askReview";
+import { questionAnswered, selectedChoices, submitStep } from "../askReview";
 import { canSubmitReview, defaultVerdict } from "../review/reviewThreads";
 import { isBusy, type Ask, type AskAnswerRequest, type AskMark, type AskReview, type AskVerdict, type Live } from "./contract";
 
@@ -14,8 +14,7 @@ export type AskDraft = {
   index: number;
   /** The questions shown once: Submit shows those not seen before it sends. */
   seen: Set<number>;
-  choices: Map<number, number>;
-  multiChoices: Map<number, number[]>;
+  choices: Map<number, number[]>;
   text: Map<number, string>;
   /** The verdict chosen; null keeps the one the comments give. */
   verdict: AskVerdict | null;
@@ -24,7 +23,7 @@ export type AskDraft = {
   actionId: string | null;
 };
 
-export const newAskDraft = (): AskDraft => ({ index: 0, seen: new Set([0]), choices: new Map(), multiChoices: new Map(), text: new Map(), verdict: null, overall: "", actionId: null });
+export const newAskDraft = (): AskDraft => ({ index: 0, seen: new Set([0]), choices: new Map(), text: new Map(), verdict: null, overall: "", actionId: null });
 
 /** The key of the draft of an ask of a session. */
 export const askDraftKey = (sessionId: string, ask: Pick<Ask, "id">) => `${sessionId}\n${ask.id}`;
@@ -129,9 +128,13 @@ export const askVerdicts: readonly Readonly<{ value: AskVerdict; label: string; 
 /** The verdict the answer carries: the one chosen, else changes asked when there are comments to send, approval otherwise. */
 export const askVerdict = (ask: Ask, draft: AskDraft): AskVerdict => draft.verdict ?? defaultVerdict(ask.review?.comments ?? 0);
 
-/** Whether the answer can go: its text fits, and a comment-only review needs something to say. */
+export const askReviewSendable = (ask: Ask, draft: AskDraft): boolean =>
+  !ask.review || canSubmitReview({ draft: ask.review.comments ?? 0, open: 0 }, askVerdict(ask, draft), draft.overall);
+
+/** The answers must fit, every choice question needs an answer and a comment-only review needs something to say. */
 export const askSendable = (ask: Ask, draft: AskDraft): boolean => askTextFits(ask, draft) && draft.overall.length <= askLimits.overallComment
-  && (!ask.review || canSubmitReview({ draft: ask.review.comments ?? 0, open: 0 }, askVerdict(ask, draft), draft.overall));
+  && ask.questions.every((item, index) => questionAnswered(item, draft.choices.get(index), draft.text.get(index)))
+  && askReviewSendable(ask, draft);
 
 /** What the review says of its comments, as the desktop: "Your review · 2 comments to send". */
 export function askCommentsText(comments: number | null): string {
@@ -139,21 +142,10 @@ export function askCommentsText(comments: number | null): string {
   return `Your review · ${comments === 0 ? "No comment yet" : comments === 1 ? "1 comment to send" : `${comments} comments to send`}`;
 }
 
-/** The choice a single-select question answers with: the one picked, else the first. */
-export const askChoice = (ask: Ask, draft: AskDraft, index: number): number | null => {
-  const question = ask.questions[index];
-  if (!question) return null;
-  const chosen = draft.choices.get(index);
-  return selectedChoice(question, chosen === undefined ? undefined : [chosen]);
-};
-
 /** The choices a question answers with: every checked box for a multi-select question, else the single choice. */
 export const askChoices = (ask: Ask, draft: AskDraft, index: number): number[] => {
   const question = ask.questions[index];
-  if (!question) return [];
-  if (question.allowMultiSelect) return selectedChoices(question, draft.multiChoices.get(index));
-  const choice = askChoice(ask, draft, index);
-  return choice === null ? [] : [choice];
+  return question ? selectedChoices(question, draft.choices.get(index)) : [];
 };
 
 /** What the main button does: show the first question not seen yet, else send. */

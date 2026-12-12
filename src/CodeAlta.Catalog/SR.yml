@@ -3612,18 +3612,30 @@
   fr: "Type"
   ja: "種類"
   zh: "类型"
-"LEFT/RIGHT questions · UP/DOWN choices · ENTER select/submit · ESC cancel":
-  de: "LEFT/RIGHT Fragen · UP/DOWN Auswahl · ENTER Auswählen/Absenden · ESC Abbrechen"
-  es: "LEFT/RIGHT preguntas · UP/DOWN opciones · ENTER elegir/enviar · ESC cancelar"
-  fr: "GAUCHE/DROITE questions · HAUT/BAS choix · ENTRÉE choisir/soumettre · ÉCHAP annuler"
-  ja: "LEFT/RIGHT 質問 · UP/DOWN 選択肢 · ENTER 選択/送信 · ESC キャンセル"
-  zh: "左右键切换问题 · 上下键选择 · Enter 选择/提交 · Esc 取消"
-"LEFT/RIGHT questions · UP/DOWN choices · ENTER select/submit · ESC cancel · Ctrl+G Ctrl+E file editor":
-  de: "LEFT/RIGHT Fragen · UP/DOWN Auswahl · ENTER Auswählen/Absenden · ESC Abbrechen · Ctrl+G Ctrl+E Dateieditor"
-  es: "LEFT/RIGHT preguntas · UP/DOWN opciones · ENTER elegir/enviar · ESC cancelar · Ctrl+G Ctrl+E editor de archivos"
-  fr: "GAUCHE/DROITE questions · HAUT/BAS choix · ENTRÉE choisir/soumettre · ÉCHAP annuler · Ctrl+G Ctrl+E éditeur fichier"
-  ja: "LEFT/RIGHT 質問 · UP/DOWN 選択肢 · ENTER 選択/送信 · ESC キャンセル · Ctrl+G Ctrl+E ファイルエディター"
-  zh: "左右键切换问题 · 上下键选择 · Enter 选择/提交 · Esc 取消 · Ctrl+G Ctrl+E 文件编辑器"
+"LEFT/RIGHT questions · UP/DOWN choices · SPACE toggle · ENTER submit · ESC cancel":
+  de: "LEFT/RIGHT Fragen · UP/DOWN Auswahl · LEERTASTE umschalten · ENTER Absenden · ESC Abbrechen"
+  es: "LEFT/RIGHT preguntas · UP/DOWN opciones · ESPACIO marcar/desmarcar · ENTER enviar · ESC cancelar"
+  fr: "GAUCHE/DROITE questions · HAUT/BAS choix · ESPACE cocher/décocher · ENTRÉE soumettre · ÉCHAP annuler"
+  ja: "LEFT/RIGHT 質問 · UP/DOWN 選択肢 · SPACE 選択/解除 · ENTER 送信 · ESC キャンセル"
+  zh: "左右键切换问题 · 上下键移动 · 空格键选择或取消 · Enter 提交 · Esc 取消"
+"LEFT/RIGHT questions · UP/DOWN choices · SPACE toggle · ENTER submit · ESC cancel · Ctrl+G Ctrl+E file editor":
+  de: "LEFT/RIGHT Fragen · UP/DOWN Auswahl · LEERTASTE umschalten · ENTER Absenden · ESC Abbrechen · Ctrl+G Ctrl+E Dateieditor"
+  es: "LEFT/RIGHT preguntas · UP/DOWN opciones · ESPACIO marcar/desmarcar · ENTER enviar · ESC cancelar · Ctrl+G Ctrl+E editor de archivos"
+  fr: "GAUCHE/DROITE questions · HAUT/BAS choix · ESPACE cocher/décocher · ENTRÉE soumettre · ÉCHAP annuler · Ctrl+G Ctrl+E éditeur fichier"
+  ja: "LEFT/RIGHT 質問 · UP/DOWN 選択肢 · SPACE 選択/解除 · ENTER 送信 · ESC キャンセル · Ctrl+G Ctrl+E ファイルエディター"
+  zh: "左右键切换问题 · 上下键移动 · 空格键选择或取消 · Enter 提交 · Esc 取消 · Ctrl+G Ctrl+E 文件编辑器"
+"Other answer":
+  de: "Andere Antwort"
+  es: "Otra respuesta"
+  fr: "Autre réponse"
+  ja: "その他の回答"
+  zh: "其他回答"
+"Type your own answer…":
+  de: "Eigene Antwort eingeben…"
+  es: "Escribe tu propia respuesta…"
+  fr: "Saisissez votre propre réponse…"
+  ja: "自由に回答を入力…"
+  zh: "输入自己的回答…"
 "Language":
   de: "Sprache"
   es: "Idioma"

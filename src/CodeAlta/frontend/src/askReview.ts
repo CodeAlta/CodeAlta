@@ -1,23 +1,20 @@
-import type { AskQuestion } from "./sessionAsks";
+import { dotNetTrim, type AskQuestion } from "./sessionAsks";
 
 /** A question's tab: an arrow while more questions follow, a check on the last one. */
 export function questionTabTitle(title: string, index: number, count: number): string {
   return `${title} ${index === count - 1 ? "✓" : "→"}`;
 }
 
-/**
- * The choice an answer carries: the one the user picked, or the first when the question has choices and
- * none was picked yet (a choice question always answers with a choice).
- */
+/** Only a choice the user actually picked is part of the answer. */
 export function selectedChoice(question: Pick<AskQuestion, "choices">, chosen: readonly number[] | undefined): number | null {
   if (question.choices.length === 0) return null;
   const picked = chosen?.find(index => Number.isInteger(index) && index >= 0 && index < question.choices.length);
-  return picked ?? 0;
+  return picked ?? null;
 }
 
 /**
  * The choice indexes an answer carries: all valid selected choices (sorted, deduplicated) for a multi-select question,
- * or the single picked/default choice for a single-select question.
+ * or the single picked choice for a single-select question.
  */
 export function selectedChoices(question: Pick<AskQuestion, "choices" | "allowMultiSelect">, chosen: readonly number[] | undefined): number[] {
   if (question.choices.length === 0) return [];
@@ -32,9 +29,14 @@ export function selectedChoices(question: Pick<AskQuestion, "choices" | "allowMu
   return single === null ? [] : [single];
 }
 
+/** Text-only questions may be left blank. A choice question needs a selection or the user's own answer. */
+export function questionAnswered(question: AskQuestion, chosen: readonly number[] | undefined, text: string | undefined): boolean {
+  return question.isOptional === true || !question.choices.length || !!dotNetTrim(text ?? "") || selectedChoices(question, chosen).length > 0;
+}
+
 /** Updates the selected choices when the user picks or toggles an option. */
 export function toggleChoice(chosen: readonly number[] | undefined, value: number, multiSelect: boolean): number[] {
-  if (!multiSelect) return [value];
+  if (!multiSelect) return chosen?.[0] === value ? [] : [value];
   const next = new Set(chosen ?? []);
   if (next.has(value)) next.delete(value); else next.add(value);
   return [...next].sort((a, b) => a - b);

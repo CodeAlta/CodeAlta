@@ -33,7 +33,7 @@ const mark = (ask: Ask) => ({ id: ask.id, revision: ask.revision, state: ask.sta
 // A question of a script, which waits while its turn runs.
 const scripted: Ask = {
   id: "ask4", revision: "0", state: "pending", immediate: true, review: null,
-  questions: [{ title: "Deploy", question: "Deploy the cache now?", description: null, choices: [{ title: "Yes", description: null }, { title: "Later", description: null }], freeform: { title: null, placeholder: null } }],
+  questions: [{ title: "Deploy", question: "Deploy the cache now?", description: null, choices: [{ title: "Yes", description: null }, { title: "Later", description: null }], freeform: null }],
 };
 
 const review: Ask = {
@@ -129,7 +129,7 @@ test("the phone page answers the questions and the review requests of agents as 
     assert.equal(await text("#ask .ask-question h4"), "Which database should the parser cache use?");
     assert.equal(await text("#ask .ask-question .detail"), "Both are supported by the build.");
     assert.deepEqual(await texts("#ask .ask-choice-number"), ["1", "2"]);
-    assert.deepEqual(await evaluate("[...document.querySelectorAll('#ask .ask-choice')].map(c => c.hasAttribute('data-selected'))"), [true, false], "the first choice until another is picked");
+    assert.deepEqual(await evaluate("[...document.querySelectorAll('#ask .ask-choice')].map(c => c.hasAttribute('data-selected'))"), [false, false], "nothing is preselected");
     assert.equal(await text("#ask .ask-freeform > span"), "Notes");
     assert.equal(await text("#ask .ask-answer"), "Next");
     assert.equal(await evaluate("document.querySelector('#ask .ask-back').disabled"), true);
@@ -184,22 +184,30 @@ test("the phone page answers the questions and the review requests of agents as 
     await evaluate(`location.hash = "#/session/s4"`);
     await waitFor(shown("#ask .ask-card"), "the question of the script while the turn runs");
     assert.equal(await evaluate("document.getElementById('composer').hidden"), true);
+    const disabled = "document.querySelector('#ask .ask-answer').disabled";
+    assert.equal(await evaluate(disabled), true);
+    assert.equal(await text("#ask .ask-freeform > span"), "Other answer");
     await click("#ask .ask-choice:nth-child(2) input");
+    assert.equal(await evaluate(disabled), false);
+    await click("#ask .ask-choice:nth-child(2) input");
+    assert.equal(await evaluate(disabled), true);
     await typeInto('#ask textarea[data-field="text"]', "After the release");
+    assert.equal(await evaluate(disabled), false);
     server.state.askResult = { ok: true, status: "submitting", pending: true, error: null };
     server.state.askAfter = { ...scripted, state: "submitting" };
     await click("#ask .ask-answer");
     await waitFor(shown('#ask .ask-notice[data-mode="sending"]'), "the answer on its way, read-only");
     assert.match(await text("#ask .ask-notice") ?? "", /Sending your answer/);
     assert.equal(await evaluate("document.getElementById('composer').hidden"), true, "no composer while the answer goes");
-    const first = (posts("/api/sessions/s4/ask/answer")[0].body as { actionId: string }).actionId;
+    const { actionId: first, answers } = posts("/api/sessions/s4/ask/answer")[0].body as { actionId: string; answers: unknown[] };
+    assert.deepEqual(answers, [{ question: 0, choices: [], text: "After the release" }]);
     const again: Ask = { ...scripted, revision: "1" };
     server.state.asks.set("s4", again);
     server.push({ ...server.state.sessions[3].live!, asking: mark(again) });
     await waitFor(shown("#ask .ask-answer"), "the question again, in its new revision");
     assert.equal(await text("#ask .ask-note"), "The session did not take the answer. Try again.");
     assert.equal(await evaluate(`document.querySelector('#ask textarea[data-field="text"]').value`), "After the release", "the draft is kept");
-    assert.equal(await evaluate("document.querySelector('#ask .ask-choice:nth-child(2)').hasAttribute('data-selected')"), true);
+    assert.equal(await evaluate("document.querySelector('#ask .ask-choice input:checked')"), null);
     await click("#ask .ask-answer");
     await waitFor(`document.getElementById('ask').hidden && !document.getElementById('composer').hidden`, "the composer once the session took it");
     const retried = posts("/api/sessions/s4/ask/answer")[1].body as { actionId: string; revision: string };

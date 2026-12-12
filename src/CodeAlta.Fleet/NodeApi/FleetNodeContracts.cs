@@ -947,6 +947,9 @@ public sealed record FleetAskQuestion(string? Title, string? Question, string? D
 
     /// <summary>Gets whether the user may select more than one choice.</summary>
     public bool AllowMultiSelect { get; init; }
+
+    /// <summary>Gets whether the provider allows this question to be left unanswered.</summary>
+    public bool IsOptional { get; init; }
 }
 
 /// <summary>The question of a session that waits for a person.</summary>

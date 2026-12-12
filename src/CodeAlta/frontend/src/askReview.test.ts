@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { questionTabTitle, selectedChoice, selectedChoices, submitStep, toggleChoice } from "./askReview";
+import { questionAnswered, questionTabTitle, selectedChoice, selectedChoices, submitStep, toggleChoice } from "./askReview";
 import { captureAskAction, parseAskPage } from "./sessionAsks";
 
 test("question tabs point onwards and the last one closes", () => {
@@ -9,11 +9,13 @@ test("question tabs point onwards and the last one closes", () => {
   assert.equal(questionTabTitle("Only", 0, 1), "Only ✓");
 });
 
-test("a choice question answers with the picked choice, or with its first", () => {
+test("a choice question only carries an explicit selection and picking it again clears it", () => {
   const choices = [{ title: "Yes", description: null }, { title: "No", description: null }];
-  assert.equal(selectedChoice({ choices }, undefined), 0);
+  assert.equal(selectedChoice({ choices }, undefined), null);
+  assert.deepEqual(toggleChoice([1], 1, false), []);
+  assert.deepEqual(toggleChoice([0], 1, false), [1]);
   assert.equal(selectedChoice({ choices }, [1]), 1);
-  assert.equal(selectedChoice({ choices }, [9]), 0, "a choice that does not exist is not an answer");
+  assert.equal(selectedChoice({ choices }, [9]), null, "a choice that does not exist is not an answer");
   assert.equal(selectedChoice({ choices: [] }, [0]), null);
 });
 
@@ -27,7 +29,7 @@ test("a multi-select question toggles multiple choices and defaults to none sele
   assert.deepEqual(both, [0, 2]);
   assert.deepEqual(toggleChoice(both, 2, true), [0]);
   assert.deepEqual(selectedChoices(multi, [2, 0, 2, 9]), [0, 2]);
-  assert.deepEqual(selectedChoices({ choices, allowMultiSelect: false }, undefined), [0]);
+  assert.deepEqual(selectedChoices({ choices, allowMultiSelect: false }, undefined), []);
 });
 
 test("submit shows every question once before it sends", () => {
@@ -60,6 +62,15 @@ test("a request may ask to review a file: a relative path below the checkout", (
   const multiParsed = parseAskPage(page(null, [{ ...question, allowMultiSelect: true }]), epoch, "session");
   assert.equal(multiParsed.head!.request.questions[0].allowMultiSelect, true);
   assert.equal(parseAskPage(page(null, [question]), epoch, "session").head!.request.questions[0].allowMultiSelect, false);
+});
+
+test("a required choice needs an answer, while an optional provider question may be skipped", () => {
+  const required = parseAskPage(page(null), epoch, "session").head!.request.questions[0];
+  const optional = parseAskPage(page(null, [{ ...question, isOptional: true }]), epoch, "session").head!.request.questions[0];
+  assert.equal(questionAnswered(required, [9], "  \u0085"), false);
+  assert.equal(questionAnswered(required, [], "Later"), true);
+  assert.equal(questionAnswered(required, [0], undefined), true);
+  assert.equal(questionAnswered(optional, [], undefined), true);
 });
 
 test("the answer of a review carries its verdict, the comments being in the review store", () => {

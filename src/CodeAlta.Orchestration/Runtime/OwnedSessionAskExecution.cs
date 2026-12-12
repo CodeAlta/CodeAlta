@@ -226,6 +226,7 @@ internal sealed class OwnedSessionAskExecution : AgentRunLifecycle
                 Question = text,
                 Description = description,
                 Choices = choices.AsReadOnly(),
+                IsOptional = source.IsOptional,
                 AllowMultiSelect = source.AllowMultiSelect && choices.Count > 0,
                 Freeform = freeform,
             });

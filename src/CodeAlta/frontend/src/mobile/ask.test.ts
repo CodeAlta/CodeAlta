@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  askAnswer, askBadge, askChoice, askChoices, askCommentsText, askElsewhere, askGo, askLimits, askMarkElsewhere, askMarkKey, askMode, askPrimaryLabel, askReviewWhat, askSendable, askSettled, askStep, askTextRoom,
+  askAnswer, askBadge, askChoices, askCommentsText, askElsewhere, askGo, askLimits, askMarkElsewhere, askMarkKey, askMode, askPrimaryLabel, askReviewWhat, askSendable, askSettled, askStep, askTextRoom,
   askVerdict, askWaiting, newAskDraft, newAskLocal,
 } from "./ask";
 import { maximumReviewText } from "../review/ReviewThreadCard";
@@ -83,12 +83,20 @@ test("the badge says what the agent asks for, and a review what it is of", () =>
   assert.equal(askReviewWhat({ ...file, kind: "changes", path: null }), "The uncommitted changes");
 });
 
-test("a question answers with its first choice until another is picked, and its text when it has some", () => {
-  const pending = ask([question("Database", ["Postgres", "SQLite"], true), question("Name", [], true)]);
+test("a choice question needs an explicit choice or nonblank text, even without a freeform field", () => {
+  const pending = ask([question("Database", ["Postgres", "SQLite"]), question("Name", [], true)]);
   const draft = newAskDraft();
-  assert.equal(askChoice(pending, draft, 0), 0);
-  draft.choices.set(0, 1);
+  assert.deepEqual(askChoices(pending, draft, 0), []);
+  assert.equal(askSendable(pending, draft), false);
+  draft.text.set(0, "   ");
+  assert.equal(askSendable(pending, draft), false);
+  draft.text.set(0, "DuckDB");
+  assert.equal(askSendable(pending, draft), true);
+  assert.deepEqual(askAnswer(pending, draft, "action").answers[0], { question: 0, choices: [], text: "DuckDB" });
+  draft.text.delete(0);
+  draft.choices.set(0, [1]);
   draft.text.set(1, "parser");
+  assert.equal(askSendable(pending, draft), true);
   assert.deepEqual(askAnswer(pending, draft, "action").answers, [
     { question: 0, choices: [1], text: null },
     { question: 1, choices: [], text: "parser" },
@@ -101,7 +109,9 @@ test("a multi-select question on mobile submits all checked choices and defaults
   const pending = ask([multi]);
   const draft = newAskDraft();
   assert.deepEqual(askChoices(pending, draft, 0), []);
-  draft.multiChoices.set(0, [2, 0]);
+  assert.equal(askSendable(pending, draft), false);
+  assert.equal(askSendable(ask([{ ...multi, isOptional: true }]), draft), true);
+  draft.choices.set(0, [2, 0]);
   draft.text.set(0, "Purple");
   assert.deepEqual(askChoices(pending, draft, 0), [0, 2]);
   assert.deepEqual(askAnswer(pending, draft, "action").answers, [

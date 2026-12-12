@@ -331,6 +331,7 @@ test("a session of a machine that is out of reach, that the person may not drive
     await waitFor(`document.querySelector('[data-job-action="open:j1"]')`, "the job listed");
     assert.equal(await evaluate(`document.querySelectorAll('[data-job-action^="stop:"]').length`), 1, "the stop of a machine that offers it");
     await evaluate(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+    await click("#ask .ask-choice input");
     await click("#ask .ask-answer");
     await waitUntil(() => posts("/api/machines/m2/sessions/ask1/ask/answer").length === 1, "the answer");
     assert.equal((posts("/api/machines/m2/sessions/ask1/ask/answer")[0].body as { askId: string }).askId, "a3");

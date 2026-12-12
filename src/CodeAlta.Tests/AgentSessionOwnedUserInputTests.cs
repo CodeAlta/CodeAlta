@@ -56,7 +56,7 @@ public sealed class AgentSessionOwnedUserInputTests
                         "Select all that apply",
                         [new("Red"), new("Green"), new("Blue")],
                         AllowMultiSelect: true,
-                        Freeform: new("Other", "Custom color")),
+                        Freeform: new("Other", "Custom color")) { IsOptional = true },
                 ]);
 
             var askTask = composed.OnInteractiveAsk!(request, CancellationToken.None);
@@ -64,6 +64,7 @@ public sealed class AgentSessionOwnedUserInputTests
             Assert.IsNotNull(page.Head);
             Assert.IsTrue(page.Head.Immediate);
             Assert.IsTrue(page.Head.Request.Questions[0].AllowMultiSelect);
+            Assert.IsTrue(page.Head.Request.Questions[0].IsOptional);
 
             var disposition = await owner.AnswerAsync(
                 new OwnedAskAction(
@@ -188,6 +189,32 @@ public sealed class AgentSessionOwnedUserInputTests
         {
             execution.Close();
         }
+    }
+
+    [TestMethod]
+    public async Task Copilot_UserInputToolReturnsLiteralTextOutsideTheOptions()
+    {
+        using var client = new HttpClient();
+        var tools = AgentBuiltInToolFactory.CreateDefaultTools(new AgentBuiltInToolOptions
+        {
+            ProviderId = ModelProviderIds.Copilot,
+            SessionId = "session",
+            HttpClient = client,
+            OnPermissionRequest = static (_, _) => throw new AssertFailedException(),
+            EnableUserInputTool = true,
+            OnUserInputRequest = static (request, _) =>
+            {
+                Assert.AreEqual(ModelProviderIds.Copilot, request.ProviderId);
+                var prompt = request.Form.Prompts.Single();
+                Assert.IsTrue(prompt.AllowFreeform);
+                Assert.AreEqual("Now", prompt.Options!.Single().Label);
+                return Task.FromResult(new AgentUserInputResponse(new Dictionary<string, string> { [prompt.Id] = "After review" }));
+            },
+        });
+        var tool = tools.Single(t => t.Spec.Name == "request_user_input");
+        using var args = JsonDocument.Parse("""{"prompts":[{"id":"when","question":"When?","options":[{"label":"Now"}]}]}""");
+        var result = await tool.Handler(new(ModelProviderIds.Copilot, "session", "input", "request_user_input", args.RootElement), default);
+        Assert.AreEqual("""{"when":"After review"}""", Assert.IsInstanceOfType<AgentToolResultItem.Text>(result.Items.Single()).Value);
     }
 
     [TestMethod]

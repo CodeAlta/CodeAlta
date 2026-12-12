@@ -449,6 +449,7 @@ public sealed partial class MobileServerTests
         {
             Title = "Database", Question = "Which database?", Description = "For the cache.",
             Choices = [new PluginAskChoice { Title = "SQLite" }, new PluginAskChoice { Title = "Postgres", Description = "A server." }],
+            IsOptional = true,
             Freeform = new PluginAskFreeform { Title = "Why", Placeholder = "Optional" },
         });
         var ask = JsonNode.Parse(await fixture.Client.GetStringAsync("/api/sessions/known/ask"))!["ask"]!;
@@ -456,6 +457,7 @@ public sealed partial class MobileServerTests
         var question = ask["questions"]![0]!;
         Assert.AreEqual(("Database", "Which database?", "For the cache."), ((string?)question["title"], (string?)question["question"], (string?)question["description"]));
         Assert.AreEqual(("Postgres", "A server."), ((string?)question["choices"]![1]!["title"], (string?)question["choices"]![1]!["description"]));
+        Assert.IsTrue((bool)question["isOptional"]!);
         Assert.AreEqual(("Why", "Optional"), ((string?)question["freeform"]!["title"], (string?)question["freeform"]!["placeholder"]));
         Assert.IsNull(ask["review"]);
 
