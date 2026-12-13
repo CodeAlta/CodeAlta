@@ -46,7 +46,7 @@ A script is the body of an async function: it uses `await` and `return`, in plai
 | Functions | What they are |
 | --- | --- |
 | `tools.<name>(args)` | The tools of the session, such as `tools.read_file({ path })` or `tools.shell_command({ command })` |
-| `mcp.<server>.<tool>(args)` | The tools of the [MCP servers](../plugins/mcp.md) of the session |
+| `mcp.<server>.<tool>(args)` | The tools of configured [MCP servers](../plugins/mcp.md) of the session. Cached servers are available without activation and connect on first call; `codemode.help({ path: "mcp.<server>" })` shows their instructions and tools, and `codemode.search({ query })` finds tools across servers without loading their schemas into the prompt |
 | `alta.<group>.<command>(args)` | The [`alta` commands](delegation.md#what-agents-can-use), such as `alta.session.list({ limit: 20 })`: every command the session's `alta` tool has, with its arguments and options by name. A session whose `alta` tool is turned off has none |
 | `alta.<group>.<command>.help()` | The help of a command, a group (`alta.session.help()`) or `alta` itself (`alta.help()`), as `--help` writes it |
 | `alta.run({ args, stdin })` | Any `alta` command line as it is, such as `alta.run({ args: ["session", "list", "--limit=5"] })`; it gives the exit code, the output and the records, also when the command fails |

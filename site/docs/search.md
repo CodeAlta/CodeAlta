@@ -167,8 +167,8 @@ alta search status
 - `--kind memory` searches persistent [memories](memory.md) strictly within the calling session's authorized scopes (its project, its space, and user scope; never confidential sessions or foreign scopes).
 - `--prefix` also matches the start of a word with the last word, as the search box does while you type: `pars` finds `parser`.
 - Repeat `--project` or `--space` to search several projects or recorded space ids, without going outside the calling session's scope. Use `--stdin` to read only search text, not a command such as `status`.
-- An agent sees what its space and project can see, never what is excluded, and not its own session unless it asks with `--include-current`.
-- MCP tools are found once CodeAlta has listed them; search starts no server. `alta search reindex --kind mcp` lists every enabled server once.
+- An agent sees what its space, project and sandbox can see, never what is excluded, and not its own session unless it asks with `--include-current`.
+- MCP tools are found once CodeAlta has listed them; search starts no server, skips view-only MCP App tools, and respects a session's sandbox server allowlist. `alta search reindex --kind mcp` lists every enabled server once.
 - `alta search load` gives the session the MCP tools it found, without the rest of their server, for the same turn and later. It is refused while you review the session's commands.
 
 ## Where the files are

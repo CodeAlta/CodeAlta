@@ -217,11 +217,11 @@ tool_timeout_ms = 30000
 | `startup_timeout_ms` | `30000` | Time for a server to start and list its tools. |
 | `tool_timeout_ms` | `60000` | Time for one tool call. |
 | `max_tool_output_chars` | `120000` | Output budget of a tool call before truncation. |
-| `discover_in_prompt` | `true` | Lists active and inactive servers in the prompt. |
+| `discover_in_prompt` | `true` | Lists visible servers with compact capability summaries in the prompt. |
 | `prompt_max_servers` | `10` | Most servers listed in the prompt. |
-| `prompt_max_tools` | `20` | Shown in the policy; the prompt lists servers, not tools. |
-| `direct_exposure` | `"auto"` | For a model that loads tools on demand (Claude 4.5 or later on the Claude API): which tools stay loaded instead of found by tool search. `"all"`, `"none"`, or `"allowlist"`/`"auto"` for `direct_tools` (else `allowed_tools`). |
-| `direct_tool_threshold` | `40` | Most MCP tools that stay loaded for such a model. |
+| `prompt_max_tools` | `20` | Shown in the policy; the prompt lists servers with representative tool names, not full schemas. |
+| `direct_exposure` | `"auto"` | Which cached tools stay loaded directly instead of being discovered on demand (in Code Mode `exec` or via native tool search). `"all"`, `"none"`, or `"allowlist"`/`"auto"` for `direct_tools` (else `allowed_tools`). |
+| `direct_tool_threshold` | `40` | Most cached MCP tools that stay loaded directly. |
 
 {.table}
 | Server key | Effect |
@@ -258,7 +258,13 @@ Disable the memory MCP server in project policy.
 - From a project, removing a global server needs an explicit request: "Remove the global MCP server named memory."
 - The agent never removes a [server of another tool](#servers-of-other-tools): it disables it or overrides it.
 
-**Discover and call tools.** Name the server and the tool:
+**Discover and call tools on demand.** Configured MCP servers do not flood the prompt with tool schemas:
+
+- **With Code Mode on (the default for every provider):** once CodeAlta has listed a server (**Test** in Settings, an earlier activation, or `alta mcp tool search --server <id>`), its tools are already available inside `exec` as `mcp.<server>.<tool>(args)` without loading their schemas into the conversation. The agent discovers them with `codemode.search` and `codemode.help({ path: "mcp.<server>" })`, inspects their arguments with `codemode.describe`, and calls them directly; the server starts on first call.
+- **With native tool search:** Claude 4.5+ on the Claude API, Claude Code, and GPT-5.4+ on the OpenAI API also discover cached tools natively on demand (`tool_search` / `ToolSearch`) and connect servers on first call.
+- **With Code Mode off:** the agent can still search tools with `alta mcp tool search`, inspect one with `alta mcp tool describe`, and run it with `alta mcp tool call` without loading any schemas, or activate just one tool with `alta mcp activate <server>/<tool>`.
+
+You can also ask the agent directly by server and tool name:
 
 ```text
 Describe the read_graph tool on the memory MCP server.
@@ -269,7 +275,7 @@ argument object.
 
 Results keep the server's error flag, include text, summarize images, audio and resources, hide likely secrets, and are marked truncated past `max_tool_output_chars`.
 
-**Activate servers.** A configured server gives no tools until a session activates it:
+**Activate servers.** Activation loads a server's tools (or one tool) as direct top-level tools for the session, which is useful when you want direct calls without `exec` or [views of MCP Apps](#views-of-mcp-apps):
 
 ```text
 Activate the memory and docs MCP servers.
@@ -278,8 +284,7 @@ Activate the memory and docs MCP servers.
 - The tools join the running turn, and every later turn of the session.
 - An agent can activate one tool, `alta mcp activate github/create_issue`, or load tools it found with `alta search load` in CodeAlta Desktop.
 - Activations stay with the session, also after a restart.
-- A server can publish instructions for the model on the use of its tools. The agent gets them with the activation and in its later turns, marked as coming from the server; over 16,000 characters, they are cut.
-- With a Claude API model that loads tools on demand (Claude 4.5 or later), no activation is needed: the tools of enabled servers already listed are found with `tool_search`, and a server starts at its first call. The agent has the instructions of these servers from the start. **Test** in Settings lists a server never listed.
+- A server can publish instructions for the model on the use of its tools. Agents read them on demand via `codemode.help({ path: "mcp.<server>" })`, and get them in the prompt when the server is activated or loaded natively; over 16,000 characters, they are cut.
 - Tools are named `mcp__<server>__<tool>`, with other characters than ASCII letters and digits replaced by `_`.
 - An image returned by a tool (a screenshot) reaches models that accept images. CodeAlta Desktop shows it in an **Image read** card.
 - A stdio server gets the Git and GitHub identity of the session's [space](../spaces.md#identity); sessions of two identities each start their own server.

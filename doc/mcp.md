@@ -37,28 +37,41 @@ second write of the same size; a file that cannot be read is never cached.
 
 ## Tools for agents
 
-Exposure is progressive, so a session pays in context only for the servers it uses:
+Exposure is progressive across every provider, so a session pays in context only for the tools it uses:
 
-1. The prompt lists the configured servers as active or inactive, without connecting to any.
-2. `alta mcp activate <server>|<server>/<tool>` activates a server, or one tool of it, for the session. The tools are
-   listed at once and registered into the running turn (`AgentRunTools`): the model calls them in its next step.
-   The activation is journaled (`AgentRunTools.KeepLoaded`, `local.toolLoad`) and restored at every run, also after a
-   restart.
-3. Each tool that passes policy (`enabled`, `allowed_tools`, `disabled_tools`) is an agent tool named
-   `mcp__<server>__<tool>`, sanitized with a stable hash suffix on collision. Its MCP `inputSchema` (and
-   `outputSchema`) is passed through as it is: a provider that cannot take part of a schema rewrites it when it builds
-   its request, never the plugin for every provider. For example, a choice at the root of a schema (`anyOf`, `oneOf`,
-   `allOf`), which the Anthropic API and Copilot refuse and Claude Code may skip, is merged into one object that keeps
-   every argument (`AgentToolRootChoices`) by the Anthropic, Copilot and Claude Code providers only.
+1. **Bounded directory in the prompt (`McpServerDirectory`):** the prompt lists the configured, policy-enabled, space-
+   and sandbox-visible servers with deterministic representative tool names and cache state (capped at 250 UTF-8 bytes
+   per server and 4,096 UTF-8 bytes total), without connecting to any server. Temporary sandbox restrictions hide
+   disallowed servers without clearing existing session activations.
+2. **Script-only tools in Code Mode (`AgentToolExposure.Scripts`):** when Code Mode (`exec`) is on and the provider does
+   not defer tools natively, cached model-visible MCP tools are offered only to scripts (`mcp.<server>.<tool>`), adding
+   zero JSON schemas to the model's top-level tool list by default. `codemode.search` (identifier-aware BM25F),
+   `codemode.help({ path: "mcp.<server>" })` (which also shows scoped server instructions on demand), and
+   `codemode.describe` discover and inspect tools before calling them; the server connects lazily on first call. Direct
+   model calls to script-only tools are rejected by `AgentSession`.
+3. **Cold-cache discovery and explicit activation:** `alta mcp tool search --server <id>` indexes an uncached server's
+   full eligible catalog into `McpToolListCache` and registers its tools as script-only for the next `exec` without
+   journaling an activation or changing the model's tool list. `alta mcp activate <server>|<server>/<tool>` (and
+   `alta search load`) promotes absent, script-only, or deferred tools into direct model tools through host-wrapped
+   `AgentRunTools.Promote` (preserving `PluginTool` sandbox and plugin-ownership checks) and journals the activation
+   (`AgentRunTools.KeepLoaded`, `local.toolLoad`).
+4. Each tool that passes policy (`enabled`, `allowed_tools`, `disabled_tools`) is an agent tool named
+   `mcp__<server>__<tool>`, sanitized with a stable hash suffix on collision. Its MCP `inputSchema`, `outputSchema`, and
+   `readOnlyHint` are preserved through `McpToolListCache`. A provider that cannot take part of a schema rewrites it
+   when it builds its request, never the plugin for every provider. For example, a choice at the root of a schema
+   (`anyOf`, `oneOf`, `allOf`), which the Anthropic API and Copilot refuse and Claude Code may skip, is merged into one
+   object that keeps every argument (`AgentToolRootChoices`) by the Anthropic, Copilot and Claude Code providers only.
 
-**Deferred tools.** A provider that supports tool search (see [providers](providers.md)) is offered the tools of every
-enabled server of the space, not only activated ones: deferred, grouped by server, from the tool-list cache, without
-starting any server. `direct_exposure`, `direct_tools` and `direct_tool_threshold` decide which stay loaded. A deferred
-tool connects its server on first call. A server CodeAlta never listed is not offered.
+**Deferred tools.** A provider that supports native tool search (see [providers](providers.md)) is offered the tools of
+every enabled, visible server of the space from the unified cached catalog (`McpRuntimeService.GetCachedCatalog`),
+without starting any server: `direct_exposure`, `direct_tools` and `direct_tool_threshold` (evaluated after sandbox
+filtering) decide which stay loaded, and the rest are deferred and grouped by server. A deferred tool connects its
+server on first call. A server CodeAlta never listed stays marked uncached until listed.
 
-**The tool-list cache** (`McpToolListCache`, `~/.alta/cache/mcp/tools/`) keeps each listing under the fingerprint of
-the definition and a variant of its start. It keeps the names of variables and headers, never their values. Search
-and deferred tools read it without starting servers.
+**The tool-list cache** (`McpToolListCache`, `~/.alta/cache/mcp/tools/`) keeps each listing (tools, input/output
+schemas, read-only hints, visibility, UI resource URIs, and scoped server `instructions`) under the fingerprint of
+the definition and a variant of its start. It keeps the names of variables and headers, never their values. Search,
+the prompt directory, Code Mode discovery, and deferred tools read it without starting servers.
 
 ## Runtime
 
@@ -121,4 +134,4 @@ beside the skill folders (see [skills](skills.md)): named by server and URI, nev
 ## Not supported
 
 MCP resources other than skill files, prompts, elicitation, sampling, `tools/list_changed` from servers (tools are
-listed again at each run), a server's `instructions` in the prompt, and connections shared between sessions.
+listed again at each run), and connections shared between sessions.

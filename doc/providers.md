@@ -111,9 +111,14 @@ Invariants that hold across these providers:
   payloads it refused go as text for as long as the provider runs (`AgentRefusedReasoning`), so the session goes on.
 - **Token counts.** `InputTokens` is the whole input, cache reads and writes included; `AgentInputTokenUsage.From` is
   the one rule every view and the statistics use, so a token is counted once.
-- **Deferred tools.** A provider that supports tool search (`AgentToolDeferral.IsSupported`) gets deferred tools and
-  the search tool; others get only loaded tools. Only the request changes, never the journal, so a session that
-  changes provider replays cleanly.
+- **Deferred tools.** A provider that supports native tool search (`AgentToolDeferral.IsSupported`) gets deferred tools
+  without loading their schemas up front: first-party Anthropic Messages (Claude 4.5+), first-party OpenAI Responses
+  with API keys (GPT-5.4+, using `namespace`, `defer_loading`, and client `tool_search`, never ChatGPT/Codex
+  subscriptions), and Claude Code CLI (which excludes CodeAlta's `tool_search` and defers through its built-in
+  `ToolSearch`). Providers without native deferral (local `llama.cpp`, OpenAI Chat Completions, Codex subscription,
+  Gemini, Mistral, xAI, Copilot, and compatible gateways) discover and call cached MCP tools through Code Mode `exec`
+  (`AgentToolExposure.Scripts`, zero top-level tool schemas) or selectively via `alta mcp tool search/call`. Only the
+  request changes, never the journal, so a session that changes provider replays cleanly.
 - **Retries.** SDK clients retry before a response starts. A stream that fails before any output or tool call
   (`Unavailable`, or `RateLimited` on Responses) is asked again within a small budget; a tool call is never asked
   twice, and a retry discards the draft of the failed attempt.
