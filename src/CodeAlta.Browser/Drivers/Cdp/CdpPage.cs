@@ -159,7 +159,11 @@ internal sealed partial class CdpPage : IChromiumPage
                 }));
                 _subscriptions.Add(session.Page.OnFrameStoppedLoading(item =>
                 {
-                    if (item.FrameId == Volatile.Read(ref _mainFrameId)) { Interlocked.Increment(ref _stopped); Changed(); }
+                    if (item.FrameId != Volatile.Read(ref _mainFrameId)) return;
+                    // A redirect during load can start the main frame twice with only one stop. Events arrive in
+                    // order: a stop finishes the latest start, not just the first one.
+                    Interlocked.Exchange(ref _stopped, Navigations);
+                    Changed();
                 }));
                 _subscriptions.Add(session.Page.OnNavigatedWithinDocument(item =>
                 {
@@ -448,8 +452,7 @@ internal sealed partial class CdpPage : IChromiumPage
 
     private async Task WaitForLoadAsync(long navigationsBefore, TimeSpan timeout, CancellationToken cancellationToken)
     {
-        // A document is loaded when the main frame stopped loading as often as it started: a download or a
-        // navigation that failed stops too.
+        // Wait for a stop after the latest start: a download or a navigation that failed stops too.
         var loaded = await WaitUntilAsync(
             () => IsClosed || Dialog is not null || (Navigations > navigationsBefore && Interlocked.Read(ref _stopped) >= Navigations), timeout, cancellationToken).ConfigureAwait(false);
         if (!loaded) throw new BrowserToolException("timeout", $"Navigation timeout of {(int)timeout.TotalMilliseconds} ms exceeded");

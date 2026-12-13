@@ -1,4 +1,3 @@
-using CodeAlta.Browser.Discovery;
 using CodeAlta.Browser.Tools;
 
 namespace CodeAlta.Browser.Tests;
@@ -8,28 +7,11 @@ namespace CodeAlta.Browser.Tests;
 /// the sign-in of <c>http://127.0.0.1:port</c> only, and no answer of the tool may hold one of its values.
 /// </summary>
 [TestClass]
-public sealed class BrowserLoginTests
+public sealed class BrowserLoginTests : BrowserPageTests
 {
     private const string Username = "octocat";
     private const string Password = TestSite.SignInPassword;
     private const string Code = "123456";
-
-    private BrowserTestHost? _host;
-
-    private BrowserTestHost Host => _host ?? throw new AssertInconclusiveException("No Chromium browser is installed on this computer.");
-
-    [TestInitialize]
-    public async Task StartAsync()
-    {
-        _host = await BrowserTestHost.StartAsync(BrowserEngine.Chromium);
-        if (_host is null) Assert.Inconclusive("No Chromium browser is installed on this computer.");
-    }
-
-    [TestCleanup]
-    public async Task StopAsync()
-    {
-        if (_host is not null) await _host.DisposeAsync();
-    }
 
     // The host of the tests: the sign-in of the site of the test pages, and the origins it was asked for.
     private sealed class SignIns(string site, LoginFillStatus answer = LoginFillStatus.Granted, Func<CancellationToken, Task<string?>>? readCode = null)

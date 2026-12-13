@@ -69,9 +69,9 @@ public sealed class PagePrinterTests
         {
             await PagePrinter.PrintAsync(browser, leaving, PagePrintKind.Png, TestTime.Seconds(30), CancellationToken.None);
         }
-        catch (PagePrintException)
+        catch (PagePrintException exception) when (exception.InnerException is BrowserToolException { Code: "navigation" } or Cdp.CdpException)
         {
-            // A page that went nowhere may not print: what matters is that nothing was reached.
+            // The browser may refuse the navigation, but the print must not hang until its deadline.
         }
 
         await stop.CancelAsync();

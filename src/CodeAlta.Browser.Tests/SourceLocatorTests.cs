@@ -561,13 +561,13 @@ public sealed class SourceLocatorTests
 
         public static async Task<LocalServer> StartAsync(Action<WebApplication> map)
         {
-            var port = Launch.LaunchHelpers.FreePort();
             var builder = WebApplication.CreateSlimBuilder();
             builder.Logging.ClearProviders();
-            builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, port));
+            builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
             var app = builder.Build();
             map(app);
             await app.StartAsync();
+            var port = new Uri(app.Urls.Single()).Port;
             return new LocalServer(app, port);
         }
 

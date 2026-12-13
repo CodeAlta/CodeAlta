@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using CodeAlta.Browser.Annotations;
-using CodeAlta.Browser.Discovery;
 using CodeAlta.Browser.Drivers;
 using CodeAlta.Browser.Toolbar;
 using CodeAlta.Browser.Tools;
@@ -10,7 +9,7 @@ namespace CodeAlta.Browser.Tests;
 
 /// <summary>The Draw tool of the CodeAlta toolbar in a real Chromium, headless: the user draws over the page, and the drawing becomes an annotation with its picture.</summary>
 [TestClass]
-public sealed class BrowserDrawingTests
+public sealed class BrowserDrawingTests : BrowserPageTests
 {
     // The color the Draw tool starts with, and the margin of the picture around the drawing.
     private static readonly (byte R, byte G, byte B) Red = (0xef, 0x44, 0x44);
@@ -20,23 +19,6 @@ public sealed class BrowserDrawingTests
 
     // Counts, in the page, the pointer and mouse events it gets: none of those that draw.
     private const string CountEvents = """{"function":"() => { window.__seen = 0; for (const type of ['pointerdown', 'pointermove', 'pointerup', 'mousedown', 'mouseup', 'click']) addEventListener(type, () => window.__seen++, true); return 'counting'; }"}""";
-
-    private BrowserTestHost? _host;
-
-    private BrowserTestHost Host => _host ?? throw new AssertInconclusiveException("No Chromium browser is installed on this computer.");
-
-    [TestInitialize]
-    public async Task StartAsync()
-    {
-        _host = await BrowserTestHost.StartAsync(BrowserEngine.Chromium);
-        if (_host is null) Assert.Inconclusive("No Chromium browser is installed on this computer.");
-    }
-
-    [TestCleanup]
-    public async Task StopAsync()
-    {
-        if (_host is not null) await _host.DisposeAsync();
-    }
 
     [TestMethod]
     public async Task TheUserDrawsWithRealInput_UndoesAStroke_AndSavesTheDrawingWithANote()

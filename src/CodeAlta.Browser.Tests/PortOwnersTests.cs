@@ -106,6 +106,7 @@ public sealed class PortOwnersTests
     }
 
     [TestMethod]
+    [DoNotParallelize] // nc needs a port number before it binds, and the test checks the system's listeners on both loopbacks.
     public async Task TheSystemTellsTheProgramOfAPort_ForTheAddressItListensOn()
     {
         if (OperatingSystem.IsWindows())

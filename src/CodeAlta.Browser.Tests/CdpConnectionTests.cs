@@ -32,10 +32,9 @@ public sealed class CdpConnectionTests
 
         public static async Task<FakeEndpoint> StartAsync(Func<JsonElement, Func<string, Task>, Task> onMessage, bool abortOnClose = false)
         {
-            var port = Launch.LaunchHelpers.FreePort();
             var builder = WebApplication.CreateSlimBuilder();
             builder.Logging.ClearProviders();
-            builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, port));
+            builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
             var app = builder.Build();
             app.UseWebSockets();
             app.Map("/devtools/browser/test", async (HttpContext context) =>
@@ -77,6 +76,7 @@ public sealed class CdpConnectionTests
                 }
             });
             await app.StartAsync();
+            var port = new Uri(app.Urls.Single()).Port;
             return new FakeEndpoint(app, new Uri($"ws://127.0.0.1:{port}/devtools/browser/test"));
         }
 

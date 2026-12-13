@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
 using CodeAlta.Browser.Annotations;
-using CodeAlta.Browser.Discovery;
 using CodeAlta.Browser.Drivers;
 using CodeAlta.Browser.Drivers.Cdp;
 using CodeAlta.Browser.Tools;
@@ -13,7 +12,7 @@ namespace CodeAlta.Browser.Tests;
 /// with a window does: the cursor, the glow and the label while the tools act, never in what the agent sees of the page.
 /// </summary>
 [TestClass]
-public sealed class BrowserAgentOverlayTests
+public sealed class BrowserAgentOverlayTests : BrowserPageTests
 {
     // A white page with a button that records the clicks it gets, where they land.
     private const string PageScript = """
@@ -30,23 +29,6 @@ public sealed class BrowserAgentOverlayTests
           return true;
         }
         """;
-
-    private BrowserTestHost? _host;
-
-    private BrowserTestHost Host => _host ?? throw new AssertInconclusiveException("No Chromium browser is installed on this computer.");
-
-    [TestInitialize]
-    public async Task StartAsync()
-    {
-        _host = await BrowserTestHost.StartAsync(BrowserEngine.Chromium);
-        if (_host is null) Assert.Inconclusive("No Chromium browser is installed on this computer.");
-    }
-
-    [TestCleanup]
-    public async Task StopAsync()
-    {
-        if (_host is not null) await _host.DisposeAsync();
-    }
 
     [TestMethod]
     public async Task TheCursorGoesWhereTheAgentClicks_AndTheClickLandsThere()
@@ -85,8 +67,8 @@ public sealed class BrowserAgentOverlayTests
         Assert.AreEqual(400, cursor.GetProperty("y").GetDouble(), 1);
 
         // A cursor at rest dims, and stays where the agent left it.
-        await Task.Delay(TimeSpan.FromSeconds(2));
-        Assert.IsTrue((await StateAsync(page))!.Value.GetProperty("cursor").GetProperty("idle").GetBoolean());
+        await BrowserWait.UntilAsync(async token => (await page.AgentOverlayStateAsync(token))!.Value.GetProperty("cursor").GetProperty("idle").GetBoolean(),
+            "the overlay cursor to dim", CancellationToken.None);
     }
 
     [TestMethod]
@@ -203,6 +185,7 @@ public sealed class BrowserAgentOverlayTests
         var link = BrowserToolTesting.Uid(await session.OkAsync("take_snapshot"), slowNavigation ? "link \"Go to the slow page\"" : "link \"Go to the second page\"");
         await session.OkAsync("click", $$"""{"uid":"{{link}}"}""");
         // A click can return while its page still loads; wait for the new document, without another action on it.
+        if (slowNavigation) Host.Site.ReleaseSlowPage();
         var text = slowNavigation ? "The slow page" : "The second page";
         await session.OkAsync("wait_for", $$"""{"text":["{{text}}"],"timeout":{{(int)BrowserToolTesting.Deadline.TotalMilliseconds}}}""");
         var state = (await StateAsync(page))!.Value;

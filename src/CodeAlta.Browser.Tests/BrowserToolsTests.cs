@@ -7,27 +7,8 @@ namespace CodeAlta.Browser.Tests;
 /// The tools against a real browser, headless, on the pages of <see cref="TestSite"/>. The same tests run for each
 /// engine: <see cref="ChromiumToolsTests"/> (Edge, Chrome or Chromium) and <see cref="FirefoxToolsTests"/>.
 /// </summary>
-public abstract class BrowserToolsTests
+public abstract class BrowserToolsTests : BrowserPageTests
 {
-    private BrowserTestHost? _host;
-
-    private protected abstract BrowserEngine Engine { get; }
-
-    private protected BrowserTestHost Host => _host ?? throw new AssertInconclusiveException($"No {Engine} browser is installed on this computer.");
-
-    [TestInitialize]
-    public async Task StartAsync()
-    {
-        _host = await BrowserTestHost.StartAsync(Engine);
-        if (_host is null) Assert.Inconclusive($"No {Engine} browser is installed on this computer.");
-    }
-
-    [TestCleanup]
-    public async Task StopAsync()
-    {
-        if (_host is not null) await _host.DisposeAsync();
-    }
-
     [TestMethod]
     public async Task NavigateSnapshotAndFillAForm()
     {
@@ -222,12 +203,13 @@ public abstract class BrowserToolsTests
         await session.OkAsync("navigate_page", $$"""{"url":"{{Host.Site.Url("/to-slow")}}"}""");
         var snapshot = await session.OkAsync("take_snapshot");
 
-        // The slow page answers after 5 s, longer than the 3 s a click waits for the page it leads to.
+        // Hold the response until the click has finished waiting for the page it leads to.
         var answer = await session.OkAsync("click", $$"""{"uid":"{{BrowserToolTesting.Uid(snapshot, "link \"Go to the slow page\"")}}"}""");
 
         // It says the page is still loading when it saw the navigation start, which a loaded machine may show later
         // than the click looks for it; it never names a page it did not load, such as the one it left.
         Assert.IsFalse(answer.Contains("Page navigated to", StringComparison.Ordinal), answer);
+        Host.Site.ReleaseSlowPage();
         await session.OkAsync("wait_for", $$"""{"text":["The slow page"],"timeout":{{(int)BrowserToolTesting.Deadline.TotalMilliseconds}}}""");
         StringAssert.Contains(await session.OkAsync("list_pages"), Host.Site.Url("/slow"));
     }
@@ -353,8 +335,6 @@ public abstract class BrowserToolsTests
 [TestClass]
 public sealed class ChromiumToolsTests : BrowserToolsTests
 {
-    private protected override BrowserEngine Engine => BrowserEngine.Chromium;
-
     [TestMethod]
     public async Task ATabAdoptedTwiceAtOnce_HasOneSession_AndItsRequestsLoad()
     {
@@ -399,6 +379,7 @@ public sealed class ChromiumToolsTests : BrowserToolsTests
     [TestMethod]
     [DataRow(true, DisplayName = "Isolated")]
     [DataRow(false, DisplayName = "Persistent")]
+    [TestProperty(DedicatedBrowser, "Startup and shutdown")]
     public async Task TheBrowserOfCodeAlta_StartsWithoutATabOfItsOwn_AndKeepsRunningWhenTheTabsOfASessionClose(bool isolated)
     {
         var connection = (CodeAlta.Browser.Drivers.Cdp.CdpBrowserConnection)Host.Connection;
@@ -421,6 +402,7 @@ public sealed class ChromiumToolsTests : BrowserToolsTests
     [TestMethod]
     [DataRow(true, DisplayName = "Isolated")]
     [DataRow(false, DisplayName = "Persistent")]
+    [TestProperty(DedicatedBrowser, "Persistent profile and external windows")]
     public async Task ATabBroughtToTheFrontOutsideTheTools_IsSelected_WhereTheSessionFollowsTheFront(bool isolated)
     {
         var connection = ((CodeAlta.Browser.Drivers.Cdp.CdpBrowserConnection)Host.Connection).Connection;
@@ -475,6 +457,7 @@ public sealed class ChromiumToolsTests : BrowserToolsTests
     }
 
     [TestMethod]
+    [TestProperty(DedicatedBrowser, "Tracing and throttling")]
     public async Task PerformanceTraceAndHeapSnapshot()
     {
         await using var session = Host.NewSession();

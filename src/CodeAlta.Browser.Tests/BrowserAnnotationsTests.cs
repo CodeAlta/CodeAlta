@@ -2,7 +2,6 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using CodeAlta.Browser.Annotations;
 using CodeAlta.Browser.Cdp;
-using CodeAlta.Browser.Discovery;
 using CodeAlta.Browser.Drivers;
 using CodeAlta.Browser.Toolbar;
 using CodeAlta.Browser.Tools;
@@ -11,25 +10,8 @@ namespace CodeAlta.Browser.Tests;
 
 /// <summary>The CodeAlta toolbar and its Annotate tool in a real Chromium, headless: its world, its binding, and what DevTools tells of an element.</summary>
 [TestClass]
-public sealed class BrowserAnnotationsTests
+public sealed class BrowserAnnotationsTests : BrowserPageTests
 {
-    private BrowserTestHost? _host;
-
-    private BrowserTestHost Host => _host ?? throw new AssertInconclusiveException("No Chromium browser is installed on this computer.");
-
-    [TestInitialize]
-    public async Task StartAsync()
-    {
-        _host = await BrowserTestHost.StartAsync(BrowserEngine.Chromium);
-        if (_host is null) Assert.Inconclusive("No Chromium browser is installed on this computer.");
-    }
-
-    [TestCleanup]
-    public async Task StopAsync()
-    {
-        if (_host is not null) await _host.DisposeAsync();
-    }
-
     [TestMethod]
     public async Task AUserAnnotatesElementsAndTheBrowserTellsWhereTheyComeFrom()
     {
@@ -635,6 +617,7 @@ public sealed class BrowserAnnotationsTests
     }
 
     [TestMethod]
+    [TestProperty(DedicatedBrowser, "Clipboard")]
     public async Task WhatIsTypedPastedOrDroppedInTheBar_NeverReachesThePage()
     {
         await using var session = Host.NewSession();

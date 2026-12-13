@@ -1,5 +1,6 @@
 using System.Net;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
@@ -13,6 +14,7 @@ namespace CodeAlta.Browser.Tests;
 internal sealed class TestSite : IAsyncDisposable
 {
     private readonly WebApplication _app;
+    private readonly TaskCompletionSource _slowPage = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private TestSite(WebApplication app, int port)
     {
@@ -34,9 +36,34 @@ internal sealed class TestSite : IAsyncDisposable
 
     public string OtherOrigin => $"http://localhost:{Port}";
 
+    public void ReleaseSlowPage() => _slowPage.TrySetResult();
+
     public static async Task<TestSite> StartAsync()
     {
-        var port = Launch.LaunchHelpers.FreePort();
+        // Both loopbacks need the same port for the cross-site frame. If either is taken between the
+        // probe and the bind, release the other one before asking for a different port.
+        for (var attempt = 0; ; attempt++)
+        {
+            var site = Create(Launch.LaunchHelpers.FreePort());
+            try
+            {
+                await site._app.StartAsync();
+                return site;
+            }
+            catch (IOException exception) when (exception.InnerException is AddressInUseException && attempt < 3)
+            {
+                await site.DisposeAsync();
+            }
+            catch
+            {
+                await site.DisposeAsync();
+                throw;
+            }
+        }
+    }
+
+    private static TestSite Create(int port)
+    {
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(options =>
@@ -45,13 +72,16 @@ internal sealed class TestSite : IAsyncDisposable
             options.Listen(IPAddress.IPv6Loopback, port);
         });
         var app = builder.Build();
-        TestSite? site = null;
+        var site = new TestSite(app, port);
         foreach (var (path, html) in Pages) app.MapGet(path, () => Results.Content(html.Replace("OTHER/", $"http://localhost:{port}/", StringComparison.Ordinal), "text/html; charset=utf-8"));
-        // A page that takes longer to answer than an action waits for the navigation it starts.
-        app.MapGet("/slow", async () =>
+        // The click checks the DOM before it returns. Give it a document to run in, but keep the
+        // response open so the page cannot finish loading before the test releases it.
+        app.MapGet("/slow", async (HttpContext context) =>
         {
-            await Task.Delay(TimeSpan.FromSeconds(5));
-            return Results.Content("<!doctype html><html><head><title>Slow page</title></head><body><h1>The slow page</h1></body></html>", "text/html; charset=utf-8");
+            context.Response.ContentType = "text/html; charset=utf-8";
+            await context.Response.WriteAsync("<!doctype html><html><head><title>Slow page</title></head><body>", context.RequestAborted);
+            await site._slowPage.Task.WaitAsync(context.RequestAborted);
+            await context.Response.WriteAsync("<h1>The slow page</h1></body></html>", context.RequestAborted);
         });
         app.MapGet("/api/data",() => Results.Json(new Dictionary<string, object> { ["answer"] = 42, ["items"] = new[] { "a", "b" } }));
         app.MapGet("/site.css", () => Results.Content(".record-btn {\n  color: rgb(200, 0, 0);\n  padding: 4px;\n}\n", "text/css"));
@@ -66,12 +96,10 @@ internal sealed class TestSite : IAsyncDisposable
         {
             var form = await request.ReadFormAsync();
             if (form["login"] != "octocat" || form["password"] != SignInPassword) return Results.Redirect("/login?error=1");
-            Interlocked.Increment(ref site!._signInsPosted);
+            Interlocked.Increment(ref site._signInsPosted);
             return Results.Redirect("/two-factor");
         });
         app.MapPost("/two-factor", async (HttpRequest request) => (await request.ReadFormAsync())["otp"] == "123456" ? Results.Redirect("/welcome") : Results.Redirect("/two-factor?error=1"));
-        site = new TestSite(app, port);
-        await app.StartAsync();
         return site;
     }
 

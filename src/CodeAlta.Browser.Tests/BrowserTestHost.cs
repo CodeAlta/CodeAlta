@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using CodeAlta.Browser.Discovery;
 using CodeAlta.Browser.Drivers;
@@ -8,16 +9,47 @@ using CodeAlta.Browser.Tools;
 namespace CodeAlta.Browser.Tests;
 
 /// <summary>
-/// A browser of this computer started headless for the tests of a class, with the pages of <see cref="TestSite"/>.
-/// The tests of a browser that is not installed are inconclusive, as the frontend's tests are without Edge.
+/// A test of pages, not of starting or stopping a browser. Each test has exclusive use of a browser, even
+/// when two methods of the class run together: input, focus and the clipboard belong to the browser.
 /// </summary>
+public abstract class BrowserPageTests
+{
+    private protected const string DedicatedBrowser = nameof(DedicatedBrowser);
+
+    public TestContext TestContext { get; set; } = null!;
+
+    private protected virtual BrowserEngine Engine => BrowserEngine.Chromium;
+
+    private protected BrowserTestHost Host { get; private set; } = null!;
+
+    [TestInitialize]
+    public async Task StartAsync()
+    {
+        Host = await BrowserTestHost.StartAsync(Engine, TestContext.Properties.ContainsKey(DedicatedBrowser) ? null : TestContext)
+            ?? throw new AssertInconclusiveException($"No {Engine} browser is installed on this computer.");
+    }
+
+    [TestCleanup]
+    public async Task StopAsync()
+    {
+        if (Host is not null) await Host.DisposeAsync();
+    }
+}
+
+/// <summary>A fresh site, files and isolated browser contexts per test. Only the headless process and connection can be reused.</summary>
 internal sealed class BrowserTestHost : IAsyncDisposable
 {
-    private BrowserTestHost(IBrowserConnection connection, TestSite site, string folder)
+    // At most one connection per worker. On a change of engine, close the previous browser rather
+    // than keeping separate sets of idle Chromium and Firefox processes until assembly cleanup.
+    private static readonly ConcurrentStack<IBrowserConnection> Idle = new();
+    private readonly TestContext? _reusableTest;
+
+    private BrowserTestHost(IBrowserConnection connection, TestSite site, string folder, TestContext? reusableTest)
     {
         Connection = connection;
         Site = site;
         Folder = folder;
+        _reusableTest = reusableTest;
     }
 
     public IBrowserConnection Connection { get; }
@@ -41,25 +73,53 @@ internal sealed class BrowserTestHost : IAsyncDisposable
         return order.Select(id => browsers.FirstOrDefault(browser => browser.Id == id)).FirstOrDefault(static browser => browser is not null);
     }
 
-    public static async Task<BrowserTestHost?> StartAsync(BrowserEngine engine)
+    public static async Task<BrowserTestHost?> StartAsync(BrowserEngine engine, TestContext? reusableTest = null)
     {
         if (Find(engine) is not { } browser) return null;
-        var folder = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "codealta-browser-tests", Guid.NewGuid().ToString("N")[..8])).FullName;
-        var site = await TestSite.StartAsync();
-        // A browser that starts cold on a busy CI machine can take more than the 30 seconds a desktop gives it.
-        var options = new BrowserLaunchOptions { Executable = browser.ExecutablePath, ProfileDirectory = Path.Combine(folder, "profile"), Headless = true, StartTimeout = TimeSpan.FromMinutes(2) };
-        IBrowserConnection connection;
-        if (engine == BrowserEngine.Firefox)
+        var folder = Directory.CreateTempSubdirectory("codealta-browser-tests-").FullName;
+        TestSite? site = null;
+        try
         {
-            connection = await Drivers.BiDi.BiDiBrowserConnection.LaunchAsync(browser, options, CancellationToken.None);
-        }
-        else
-        {
-            var launch = await ChromiumLauncher.LaunchAsync(options, CancellationToken.None);
-            connection = await CdpBrowserConnection.ConnectAsync(browser, launch.Endpoint, launch.Process, CancellationToken.None);
-        }
+            site = await TestSite.StartAsync();
+            if (reusableTest is not null && Idle.TryPop(out var idle))
+            {
+                if (!idle.IsClosed && idle.Browser.Engine == engine) return new BrowserTestHost(idle, site, folder, reusableTest);
+                await idle.DisposeAsync();
+            }
 
-        return new BrowserTestHost(connection, site, folder);
+            return new BrowserTestHost(await LaunchAsync(browser), site, folder, reusableTest);
+        }
+        catch
+        {
+            if (site is not null) await site.DisposeAsync();
+            await BrowserProcess.DeleteDirectoryAsync(folder);
+            throw;
+        }
+    }
+
+    private static async Task<IBrowserConnection> LaunchAsync(InstalledBrowser browser)
+    {
+        // The process owns the temporary profile. It must outlive the files of the test that first started it.
+        var profile = Path.Combine(Path.GetTempPath(), "codealta-browser-tests", Guid.NewGuid().ToString("N"));
+        var options = new BrowserLaunchOptions { Executable = browser.ExecutablePath, ProfileDirectory = profile, Headless = true, StartTimeout = TimeSpan.FromMinutes(2) };
+        if (browser.Engine == BrowserEngine.Firefox)
+            return await Drivers.BiDi.BiDiBrowserConnection.LaunchAsync(browser, options, CancellationToken.None);
+
+        var launch = await ChromiumLauncher.LaunchAsync(options, CancellationToken.None);
+        try
+        {
+            return await CdpBrowserConnection.ConnectAsync(browser, launch.Endpoint, launch.Process, CancellationToken.None);
+        }
+        catch
+        {
+            await launch.Process.DisposeAsync();
+            throw;
+        }
+    }
+
+    internal static async Task CloseIdleAsync()
+    {
+        while (Idle.TryPop(out var connection)) await connection.DisposeAsync();
     }
 
     /// <summary>
@@ -72,6 +132,7 @@ internal sealed class BrowserTestHost : IAsyncDisposable
         var files = new BrowserFiles(Folder, [Folder], [Folder], Path.Combine(Folder, "tmp"));
         var options = new BrowserContextOptions { Isolated = isolated, DownloadDirectory = Path.Combine(Folder, "downloads") };
         if (context is not null) options = context(options);
+        if (!options.Isolated && _reusableTest is not null) Assert.Fail("A test using the browser's own profile needs a dedicated browser.");
         return new BrowserSession(new BrowserSessionOptions
         {
             OpenContext = cancellationToken => Connection.CreateContextAsync(options, cancellationToken),
@@ -85,11 +146,20 @@ internal sealed class BrowserTestHost : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        await Connection.DisposeAsync();
-        await Site.DisposeAsync();
-        try { Directory.Delete(Folder, recursive: true); }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        try
+        {
+            await Site.DisposeAsync();
+            await BrowserProcess.DeleteDirectoryAsync(Folder);
+        }
+        catch
+        {
+            await Connection.DisposeAsync();
+            throw;
+        }
+
+        // A failed test may have left a tab, a dialog or an unfinished operation behind.
+        if (_reusableTest?.CurrentTestOutcome == UnitTestOutcome.Passed && !Connection.IsClosed) Idle.Push(Connection);
+        else await Connection.DisposeAsync();
     }
 }
 
