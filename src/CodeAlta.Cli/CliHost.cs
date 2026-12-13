@@ -4,6 +4,7 @@ using CodeAlta.Agent.ModelCatalog;
 using CodeAlta.Catalog;
 using CodeAlta.Hosting;
 using CodeAlta.LiveTool;
+using CodeAlta.LiveTool.Scripts;
 using CodeAlta.Orchestration.Hosting;
 using CodeAlta.Orchestration.Runtime;
 using CodeAlta.Orchestration.Runtime.Plugins;
@@ -258,6 +259,17 @@ internal sealed class CliHost : IAsyncDisposable
             {
                 Registry = altaRegistry,
                 CodeMode = request.CodeMode,
+                McpMetadata = async (request, token) =>
+                {
+                    var plugin = host.PluginRuntime.ActivePlugins.Select(static item => item.Instance).OfType<McpPlugin>().FirstOrDefault();
+                    if (plugin is null) return CodeModeMcpMetadata.Empty;
+                    var allowed = await host.RuntimeService.GetSandboxMcpServersAsync(request.SessionId, token).ConfigureAwait(false);
+                    var spaceId = request.SpaceId ?? await host.RuntimeService.GetSessionSpaceIdAsync(request.SessionId, token).ConfigureAwait(false);
+                    var snapshot = await plugin.GetCachedDirectorySnapshotAsync(request.SessionId, request.ProjectDirectory, spaceId, allowed, token).ConfigureAwait(false);
+                    return new CodeModeMcpMetadata(snapshot.Servers.ToDictionary(static server => server.ServerKey,
+                        static server => new CodeModeMcpServerMetadata(server.ServerKey, server.Summary, server.Instructions, server.UiToolNames), StringComparer.Ordinal),
+                        snapshot.UncachedServers);
+                },
                 ShowsArtifacts = request.ShowsArtifacts,
             }).Dispatcher;
             // The MCP plugin that runs: one that was created but did not start is not used.

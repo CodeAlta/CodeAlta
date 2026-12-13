@@ -429,51 +429,53 @@ public sealed partial class McpPlugin : PluginBase
         return await runtime.ListToolsForServersAsync(request, servers, cancellationToken).ConfigureAwait(false);
     }
 
-    // For a provider that defers tools, the tools of every enabled server of the space that CodeAlta listed before, without
-    // starting any: the few the policy keeps loaded, and the others deferred, found with the tool search of the session. A
-    // deferred tool starts its server at its first call. The tools the session activated keep their place before them.
-    // With them, what their servers said of their tools when they were listed, which tells the model when to look for them.
+    // Explicit activations come first. The remaining tools cost no schemas up front unless the policy keeps them
+    // loaded: providers with native search defer them, other providers can use them only from a script.
     private async ValueTask<CachedRunTools> CreateCachedToolsAsync(PluginBeforeAgentRunContext context, string? projectPath, IReadOnlyList<AgentToolDefinition> activeTools,
         CancellationToken cancellationToken)
     {
-        if (!context.ProviderDefersTools)
+        if (!context.ProviderDefersTools && !context.HasCodeMode)
         {
             return CachedRunTools.None;
         }
 
-        // The identity of the session says which instructions kept with a list are its own.
-        var environment = await SessionEnvironmentAsync(context.SessionId, cancellationToken).ConfigureAwait(false);
-        McpCachedToolsResult cached;
-        await using (var runtime = _connections.CreateRuntime(_home))
-        {
-            try
-            {
-                cached = runtime.ListCachedTools(new McpRuntimeRequest { ProjectDirectory = projectPath, SpaceId = context.SpaceId, Environment = environment });
-            }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
-            {
-                return CachedRunTools.None;
-            }
-        }
+        var catalog = await ReadCatalogAsync(context.SessionId, projectPath, context.SpaceId, context.SandboxMcpServers, cancellationToken).ConfigureAwait(false);
+        if (catalog is null) return CachedRunTools.None;
 
         var active = activeTools.Select(static tool => tool.Spec.Name).ToHashSet(StringComparer.Ordinal);
-        AgentToolDefinition Create(McpRuntimeTool tool) => CreateAgentTool(tool, projectPath, _home, _connections, context.SpaceId, SessionEnvironmentAsync);
-        AgentToolDefinition Defer(McpRuntimeTool tool)
+        var loaded = new List<AgentToolDefinition>();
+        var onDemand = new List<AgentToolDefinition>();
+        var instructions = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var server in catalog.VisibleServers)
         {
-            var definition = Create(tool);
-            return definition with { Spec = definition.Spec with { Deferred = true, Group = tool.Server } };
+            var offered = false;
+            foreach (var tool in server.Loaded)
+            {
+                if (active.Contains(tool.Alias)) continue;
+                loaded.Add(CreateAgentTool(tool, projectPath, _home, _connections, context.SpaceId, SessionEnvironmentAsync));
+                offered = true;
+            }
+
+            foreach (var tool in server.Deferred)
+            {
+                if (active.Contains(tool.Alias)) continue;
+                var definition = CreateAgentTool(tool, projectPath, _home, _connections, context.SpaceId, SessionEnvironmentAsync);
+                onDemand.Add(definition with
+                {
+                    Spec = definition.Spec with
+                    {
+                        Deferred = context.ProviderDefersTools,
+                        Exposure = context.ProviderDefersTools ? AgentToolExposure.Direct : AgentToolExposure.Scripts,
+                    },
+                });
+                offered |= context.ProviderDefersTools;
+            }
+
+            // A script-only server gives its instructions on demand in codemode.help, not in every prompt.
+            if (offered && catalog.DiscoverInPrompt && server.Instructions is { } text) instructions.Add(server.ServerKey, text);
         }
 
-        // A sandboxed session is offered the tools of the servers of its profile only.
-        bool Offered(McpRuntimeTool tool) => !active.Contains(tool.Alias)
-            && (context.SandboxMcpServers is not { } sandboxServers || sandboxServers.Contains(tool.Server, StringComparer.Ordinal));
-        var offered = cached.Loaded.Concat(cached.Deferred).Where(Offered).Select(static tool => tool.Server).ToHashSet(StringComparer.Ordinal);
-        return new CachedRunTools(
-            [
-                .. cached.Loaded.Where(Offered).Select(Create),
-                .. cached.Deferred.Where(Offered).Select(Defer),
-            ],
-            cached.Instructions.Where(pair => offered.Contains(pair.Key)).ToDictionary(StringComparer.Ordinal));
+        return new CachedRunTools([.. loaded, .. onDemand], instructions);
     }
 
     private static PluginBeforeAgentRunResult? CachedToolsResult(CachedRunTools cached)
@@ -505,66 +507,52 @@ public sealed partial class McpPlugin : PluginBase
         if (tools.Count > 0) _activationState.ActivateTools(activationScope, tools);
     }
 
-    private ValueTask<string?> CreatePromptDiscoveryAsync(PluginSystemPromptContext context, CancellationToken cancellationToken)
+    private async ValueTask<string?> CreatePromptDiscoveryAsync(PluginSystemPromptContext context, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(context);
-        cancellationToken.ThrowIfCancellationRequested();
         var projectPath = ResolveProjectPath(context.ProjectPath, context.Services.Workspace.SelectedProjectPath, null);
-        // The servers and the policy as a refresh of the management snapshot reads them, from the files read last unless one
-        // changed: a policy that cannot be read is the default one here, as in the snapshot.
-        var config = _configCache.Discover(projectPath, _home);
-        McpPolicyOptions snapshotPolicy;
+        var catalog = await ReadCatalogAsync(context.SessionId, projectPath, context.SpaceId, context.SandboxMcpServers, cancellationToken).ConfigureAwait(false);
+        if (catalog is null) return null;
+
+        // A sandbox hides servers temporarily. Forget only servers that left the configuration or the session's space.
+        var activationScope = ResolveActivationScopeKey(context, projectPath);
+        var configuredKeys = catalog.ConfiguredServerKeys.ToHashSet(StringComparer.Ordinal);
+        _activationState.RetainServers(activationScope, configuredKeys.Contains);
+        if (!catalog.DiscoverInPrompt || catalog.VisibleServers.Count == 0) return null;
+
+        return McpServerDirectory.Format(catalog, _activationState.GetUsedServers(activationScope), context);
+    }
+
+    /// <summary>Reads the session's MCP directory for script discovery without starting any server.</summary>
+    /// <param name="sessionId">The session whose identity scopes server instructions.</param>
+    /// <param name="projectPath">The project of the session.</param>
+    /// <param name="spaceId">The session's space, or null without a space filter.</param>
+    /// <param name="sandboxMcpServers">The allowed servers, or null outside a sandbox.</param>
+    /// <param name="cancellationToken">Cancels the read.</param>
+    /// <exception cref="ArgumentException">The session id is blank.</exception>
+    public async ValueTask<McpDirectorySnapshot> GetCachedDirectorySnapshotAsync(string sessionId, string? projectPath, string? spaceId,
+        IReadOnlyCollection<string>? sandboxMcpServers, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        var catalog = await ReadCatalogAsync(sessionId, projectPath, spaceId, sandboxMcpServers, cancellationToken).ConfigureAwait(false);
+        return McpServerDirectory.Snapshot(catalog?.VisibleServers ?? []);
+    }
+
+    private async ValueTask<McpCachedCatalog?> ReadCatalogAsync(string? sessionId, string? projectPath, string? spaceId,
+        IReadOnlyCollection<string>? sandboxMcpServers, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var environment = await SessionEnvironmentAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        await using var runtime = _connections.CreateRuntime(_home);
         try
         {
-            snapshotPolicy = LoadPolicy(projectPath);
+            return runtime.GetCachedCatalog(new McpRuntimeRequest { ProjectDirectory = projectPath, SpaceId = spaceId, Environment = environment }, sandboxMcpServers);
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or Tomlyn.TomlException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or Tomlyn.TomlException)
         {
-            snapshotPolicy = new McpPolicyOptions();
+            // Do not guess which servers are eligible, or discard activations, when the policy cannot be read.
+            return null;
         }
-
-        if (!snapshotPolicy.DiscoverInPrompt || config.EffectiveServers.Count == 0)
-        {
-            return new ValueTask<string?>((string?)null);
-        }
-
-        // The space first: a server of another space is not offered, and its activation is forgotten below.
-        var policy = context.SpaceId is null ? null : LoadPolicy(projectPath);
-        // A configured server is one the policy does not turn off: its own `enabled`, or else the one of MCP.
-        var configuredServers = config.EffectiveServers
-            .Select(static server => server.Definition.Key)
-            .Where(key => policy?.IsServerInSpace(key, context.SpaceId) != false)
-            .Where(key => snapshotPolicy.Servers.TryGetValue(key, out var serverPolicy) ? serverPolicy.Enabled ?? snapshotPolicy.Enabled : snapshotPolicy.Enabled)
-            .Order(StringComparer.Ordinal)
-            .ToArray();
-        if (configuredServers.Length == 0)
-        {
-            return new ValueTask<string?>((string?)null);
-        }
-
-        var activationScope = ResolveActivationScopeKey(context, projectPath);
-        var activeKeys = _activationState.GetActiveServers(activationScope).ToHashSet(StringComparer.Ordinal);
-        var configuredKeys = configuredServers.ToHashSet(StringComparer.Ordinal);
-        if (_activationState.GetUsedServers(activationScope).Any(server => !configuredKeys.Contains(server)))
-        {
-            _activationState.RetainServers(activationScope, configuredKeys.Contains);
-            activeKeys = _activationState.GetActiveServers(activationScope).ToHashSet(StringComparer.Ordinal);
-        }
-
-        var activeServers = configuredServers.Where(activeKeys.Contains).ToArray();
-        var inactiveServers = configuredServers.Where(server => !activeKeys.Contains(server)).ToArray();
-        var maxServers = Math.Max(1, snapshotPolicy.PromptMaxServers);
-        var builder = new StringBuilder();
-        builder.AppendLine("MCP servers:");
-        builder.Append("- Active: ");
-        AppendServerList(builder, activeServers, maxServers);
-        builder.AppendLine();
-        builder.Append("- Inactive (`alta mcp activate <id>*`): ");
-        AppendServerList(builder, inactiveServers, maxServers);
-        builder.AppendLine();
-        builder.Append("- Activation registers the tools in the current turn: call them in your next step, without ending the turn.");
-
-        return new ValueTask<string?>(builder.ToString().TrimEnd());
     }
 
     private McpPolicyOptions LoadPolicy(string? projectPath)
@@ -636,36 +624,6 @@ public sealed partial class McpPlugin : PluginBase
         try { identities = Services.Identity; }
         catch (InvalidOperationException) { return AgentProcessEnvironment.Empty; }
         return (await identities.GetIdentityAsync(sessionId, cancellationToken).ConfigureAwait(false)).Environment;
-    }
-
-    private static void AppendServerList(
-        StringBuilder builder,
-        IReadOnlyList<string> servers,
-        int maxServers)
-    {
-        if (servers.Count == 0)
-        {
-            builder.Append("(none)");
-            return;
-        }
-
-        var displayed = servers.Take(maxServers).ToArray();
-        for (var index = 0; index < displayed.Length; index++)
-        {
-            if (index > 0)
-            {
-                builder.Append(", ");
-            }
-
-            builder.Append('`').Append(displayed[index]).Append('`');
-        }
-
-        if (servers.Count > displayed.Length)
-        {
-            builder.Append(", …(+");
-            builder.Append((servers.Count - displayed.Length).ToString(System.Globalization.CultureInfo.InvariantCulture));
-            builder.Append(')');
-        }
     }
 
     private static string CreateToolDescription(McpRuntimeTool tool)

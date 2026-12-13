@@ -18,6 +18,7 @@ public sealed partial class McpPlugin
     {
         ArgumentNullException.ThrowIfNull(context);
         cancellationToken.ThrowIfCancellationRequested();
+        if (context.SandboxMcpServers is { Count: 0 }) return null;
         var projectPath = ResolveProjectPath(context.ProjectPath, context.Services.Workspace.SelectedProjectPath, null);
         IReadOnlyList<McpCachedSkillList> lists;
         McpPolicyOptions policy;
@@ -32,6 +33,11 @@ public sealed partial class McpPlugin
             {
                 return null;
             }
+        }
+
+        if (context.SandboxMcpServers is { } allowed)
+        {
+            lists = [.. lists.Where(list => allowed.Contains(list.Server, StringComparer.Ordinal))];
         }
 
         return FormatSkillsPrompt(lists, policy);

@@ -100,11 +100,11 @@ public sealed partial class McpRuntimeServiceTests
     }
 
     [TestMethod]
-    public async Task ThePrompt_ListsTheServersAManagementSnapshotListed()
+    public async Task ThePrompt_UsesTheCachedDirectoryAndCurrentPolicyWithoutStartingServers()
     {
         using var project = TempDirectory.Create();
-        WriteServers(McpConfigDiscovery.GetProjectConfigPath(project.Path), "a", "b", "c");
-        var plugin = new McpPlugin(createPresentation: null, _home.Path);
+        WriteServers(McpConfigDiscovery.GetProjectConfigPath(project.Path), "c", "a", "b");
+        await using var plugin = new McpPlugin(createPresentation: null, _home.Path);
 
         async Task<string?> PromptAsync(string? spaceId = null) => await plugin.GetSystemPromptContributions().Single().Content(new PluginSystemPromptContext
         {
@@ -114,40 +114,33 @@ public sealed partial class McpRuntimeServiceTests
             SpaceId = spaceId,
         }, CancellationToken.None);
 
-        // What the prompt listed before: the configured servers of a management snapshot, the ones the policy does not turn off.
-        string Expected(int maxServers)
-        {
-            var snapshot = new McpManagementService(_home.Path).RefreshSnapshot(new McpManagementRequest { ProjectDirectory = project.Path });
-            var keys = snapshot.Servers.Where(static server => server.State == McpManagementServerState.Configured && server.PolicyEnabled != false)
-                .Select(static server => server.Key).Order(StringComparer.Ordinal).ToArray();
-            var shown = string.Join(", ", keys.Take(maxServers).Select(static key => $"`{key}`")) + (keys.Length > maxServers ? $", …(+{keys.Length - maxServers})" : "");
-            return $"- Inactive (`alta mcp activate <id>*`): {shown}";
-        }
-
-        StringAssert.Contains(await PromptAsync(), Expected(10));
-        StringAssert.Contains(await PromptAsync(), "`a`, `b`, `c`");
+        var prompt = await PromptAsync();
+        StringAssert.Contains(prompt, "`a` (not yet cached)\n- Inactive: `b` (not yet cached)\n- Inactive: `c` (not yet cached)");
+        Assert.DoesNotContain("alta mcp", prompt!);
 
         WriteProjectPolicy(project.Path, "[plugins.mcp.servers.b]\nenabled = false\n");
-        StringAssert.Contains(await PromptAsync(), Expected(10));
-        StringAssert.Contains(await PromptAsync(), "): `a`, `c`");
+        prompt = await PromptAsync();
+        StringAssert.Contains(prompt, "`a` (not yet cached)");
+        StringAssert.Contains(prompt, "`c` (not yet cached)");
+        Assert.DoesNotContain("`b`", prompt!);
 
-        // MCP turned off, one server turned on by its own policy: that one is listed, as the snapshot lists it.
+        // A server cannot override a disabled runtime.
         WriteProjectPolicy(project.Path, "[plugins.mcp]\nenabled = false\n\n[plugins.mcp.servers.c]\nenabled = true\n");
-        StringAssert.Contains(await PromptAsync(), Expected(10));
-        StringAssert.Contains(await PromptAsync(), "): `c`");
+        Assert.IsNull(await PromptAsync());
 
         WriteProjectPolicy(project.Path, "[plugins.mcp]\nprompt_max_servers = 1\n");
-        StringAssert.Contains(await PromptAsync(), Expected(1));
-        StringAssert.Contains(await PromptAsync(), "): `a`, …(+2)");
+        prompt = await PromptAsync();
+        StringAssert.Contains(prompt, "`a` (not yet cached)");
+        Assert.DoesNotContain("`b`", prompt!);
+        StringAssert.Contains(prompt, "… (more servers)");
 
         WriteProjectPolicy(project.Path, "[plugins.mcp]\ndiscover_in_prompt = false\n");
         Assert.IsNull(await PromptAsync());
 
-        // A policy that cannot be read is the default one for the list, and fails a session of a space, as before.
+        // A policy that cannot be read cannot establish visibility, even outside a space.
         WriteProjectPolicy(project.Path, "[plugins.mcp\n");
-        StringAssert.Contains(await PromptAsync(), Expected(10));
-        StringAssert.Contains(await PromptAsync(), "): `a`, `b`, `c`");
-        await Assert.ThrowsExactlyAsync<Tomlyn.TomlException>(async () => await PromptAsync("business"));
+        Assert.IsNull(await PromptAsync());
+        Assert.IsNull(await PromptAsync("business"));
     }
 
     [TestMethod]

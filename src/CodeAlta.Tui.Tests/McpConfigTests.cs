@@ -1203,10 +1203,11 @@ public sealed class McpConfigTests
         Assert.IsNotNull(content);
         StringAssert.Contains(content, "MCP servers:");
         StringAssert.Contains(content, "docs");
-        StringAssert.Contains(content, "Inactive (`alta mcp activate <id>*`): `docs`");
-        StringAssert.Contains(content, "Activation registers the tools in the current turn: call them in your next step, without ending the turn.");
+        StringAssert.Contains(content, "`docs` (not yet cached)");
+        StringAssert.Contains(content, "alta mcp tool search --server <id> --query <words>");
+        StringAssert.Contains(content, "alta mcp activate <id>/<tool>");
         Assert.IsFalse(content.Contains("http/sse", StringComparison.Ordinal));
-        Assert.IsFalse(content.Contains("alta mcp tool search", StringComparison.Ordinal));
+        Assert.DoesNotContain("`exec`", content);
         Assert.IsFalse(content.Contains("runtime deferred", StringComparison.OrdinalIgnoreCase));
     }
 
@@ -1431,6 +1432,7 @@ public sealed class McpConfigTests
     private static PluginSystemPromptContext CreatePromptContext(string projectPath)
         => new()
         {
+            HasAlta = true,
             Plugin = CreatePluginDescriptor(),
             Services = NoopPluginServices.Create(),
             Scope = PluginScope.Global,

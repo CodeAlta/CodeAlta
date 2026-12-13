@@ -513,6 +513,7 @@ public sealed partial class AltaLiveToolTests
         var prompt = await plugin.GetSystemPromptContributions().Single().Content(
             new PluginSystemPromptContext
             {
+                HasAlta = true,
                 Plugin = CreatePluginDescriptor("mcp"),
                 Services = NoopPluginServices.Create(),
                 ProjectPath = project.Path,
@@ -526,8 +527,8 @@ public sealed partial class AltaLiveToolTests
         Assert.AreEqual(1, activation.GetProperty("activeToolCount").GetInt32());
         Assert.IsNotNull(prompt);
         StringAssert.Contains(prompt, "- Active: `memory`");
-        StringAssert.Contains(prompt, "- Inactive (`alta mcp activate <id>*`): (none)");
-        StringAssert.Contains(prompt, "- Activation registers the tools in the current turn: call them in your next step, without ending the turn.");
+        Assert.DoesNotContain("- Inactive:", prompt);
+        StringAssert.Contains(prompt, "alta mcp activate <id>/<tool>");
     }
 
     [TestMethod]

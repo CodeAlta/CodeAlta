@@ -2202,7 +2202,7 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
     private static bool MatchesServer(string server, string? serverFilter)
         => string.IsNullOrWhiteSpace(serverFilter) || string.Equals(server, serverFilter.Trim(), StringComparison.Ordinal);
 
-    private static bool MatchesQuery(McpRuntimeTool tool, string? query)
+    internal static bool MatchesQuery(McpRuntimeTool tool, string? query)
     {
         if (string.IsNullOrWhiteSpace(query))
         {

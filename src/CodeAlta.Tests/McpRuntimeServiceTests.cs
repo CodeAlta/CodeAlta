@@ -219,6 +219,7 @@ public sealed partial class McpRuntimeServiceTests
         var prompt = await plugin.GetSystemPromptContributions().Single().Content(
             new PluginSystemPromptContext
             {
+                HasAlta = true,
                 Plugin = CreatePluginDescriptor(),
                 Services = NoopPluginServices.Create(),
                 ProjectPath = project.Path,
@@ -226,8 +227,8 @@ public sealed partial class McpRuntimeServiceTests
             CancellationToken.None);
         Assert.IsNotNull(prompt);
         StringAssert.Contains(prompt, "- Active: `tiny`");
-        StringAssert.Contains(prompt, "- Inactive (`alta mcp activate <id>*`): (none)");
-        StringAssert.Contains(prompt, "- Activation registers the tools in the current turn: call them in your next step, without ending the turn.");
+        Assert.DoesNotContain("- Inactive:", prompt);
+        StringAssert.Contains(prompt, "alta mcp activate <id>/<tool>");
     }
 
     [TestMethod]
@@ -410,6 +411,7 @@ public sealed partial class McpRuntimeServiceTests
         var prompt = await plugin.GetSystemPromptContributions().Single().Content(
             new PluginSystemPromptContext
             {
+                HasAlta = true,
                 Plugin = CreatePluginDescriptor(),
                 Services = NoopPluginServices.Create(),
                 ProjectPath = project.Path,
@@ -418,8 +420,8 @@ public sealed partial class McpRuntimeServiceTests
             CancellationToken.None);
         Assert.IsNotNull(prompt);
         StringAssert.Contains(prompt, "- Active: `tiny`");
-        StringAssert.Contains(prompt, "- Inactive (`alta mcp activate <id>*`): (none)");
-        StringAssert.Contains(prompt, "- Activation registers the tools in the current turn: call them in your next step, without ending the turn.");
+        Assert.DoesNotContain("- Inactive:", prompt);
+        StringAssert.Contains(prompt, "alta mcp activate <id>/<tool>");
     }
 
     [TestMethod]

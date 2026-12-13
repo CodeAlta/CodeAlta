@@ -24,6 +24,9 @@ public sealed record HeadlessAltaToolsOptions
     /// </summary>
     public string? CodeMode { get; init; }
 
+    /// <summary>Gets the host's session-scoped MCP directory for script discovery, if available.</summary>
+    public Func<CodeModeMcpMetadataRequest, CancellationToken, ValueTask<CodeModeMcpMetadata>>? McpMetadata { get; init; }
+
     /// <summary>
     /// Gets whether the scripts of Code Mode keep values across runs (<c>store</c> and <c>load</c>) in the state root of the
     /// host. False, the default: a host that leaves its state root as it is keeps none.
@@ -207,6 +210,7 @@ public sealed class HeadlessAltaTools : IAsyncDisposable
         var tools = options.CodeMode is { } fixedMode
             ? new CodeModeSessionTools(codeModeOptions, () => fixedMode)
             : new CodeModeSessionTools(codeModeOptions, (providerKey, modelId) => CodeModeSessionTools.ResolveMode(store, providerKey, modelId));
+        if (options.McpMetadata is { } metadata) tools = tools.WithMcpMetadata(metadata);
         var runtime = host.RuntimeService;
         return options.ReadsSessionSpaces
             ? tools.WithSpaces(async (sessionId, token) => await runtime.GetSessionSpaceFilterAsync(sessionId, token).ConfigureAwait(false))

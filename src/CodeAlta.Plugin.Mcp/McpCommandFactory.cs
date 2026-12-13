@@ -101,8 +101,10 @@ internal static class McpCommandFactory
                 return WriteError(context, "missing_server", "Specify at least one MCP server id to activate.");
             }
 
+            var sandboxServers = await SandboxServersAsync(context).ConfigureAwait(false);
             var snapshot = Discover(context, options);
             var configured = snapshot.EffectiveServers
+                .Where(server => sandboxServers is null || sandboxServers.Contains(server.Definition.Key, StringComparer.Ordinal))
                 .Select(static server => server.Definition.Key)
                 .ToHashSet(StringComparer.Ordinal);
             // An id is a server, or a server and one of its tools: a tool name of MCP has no '/', a server key may.
@@ -119,6 +121,7 @@ internal static class McpCommandFactory
 
             if (missing.Count > 0)
             {
+                if (RefuseOutsideSandbox(context, missing, sandboxServers) is { } unlisted) return unlisted;
                 return WriteError(context, "server_not_found", "MCP server(s) are not configured: " + string.Join(", ", missing.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)));
             }
 
@@ -132,7 +135,6 @@ internal static class McpCommandFactory
             var scopeKey = ResolveActivationScopeKey(context, projectDirectory);
             var request = await CreateRuntimeRequestAsync(context, options).ConfigureAwait(false);
             // The servers a sandboxed session activated before its sandbox are not started for it.
-            var sandboxServers = context.ResolveSourceSandboxMcpServersAsync is { } sandboxOf ? await sandboxOf(context.CancellationToken).ConfigureAwait(false) : null;
             var listed = await ListActivatedToolsAsync(
                     context,
                     options,
@@ -175,10 +177,10 @@ internal static class McpCommandFactory
             // in its journal: a resumed session has them again.
             var requested = direct.Tools.Where(tool => serverKeys.Contains(tool.Server, StringComparer.Ordinal) || toolKeys.Contains((tool.Server, tool.Name))).ToArray();
             // They are called as the tools of the session's runs are: on its server, with its identity.
-            var registered = context.RunTools?.Add(
+            var registered = context.RunTools?.Promote(
                 requested.Select(tool => McpPlugin.CreateAgentTool(tool, projectDirectory, options.Home, options.Connections, request.SpaceId, options.SessionEnvironment)).ToArray()) ?? [];
             context.RunTools?.KeepLoaded([.. serverKeys.Select(McpToolReference.OfServer), .. toolKeys.Select(static key => McpToolReference.OfTool(key.Server, key.Tool))]);
-            var availableNow = context.RunTools is { } runTools && requested.Length > 0 && requested.All(tool => runTools.Contains(tool.Alias));
+            var availableNow = context.RunTools is { } runTools && requested.Length > 0 && requested.All(tool => runTools.IsDirect(tool.Alias));
             // What the servers of these tools say of them to the model: the run that activates them reads it here, the next
             // runs of the session in their prompt. A text that would not leave room for the record in the result is left to the prompt.
             var instructions = McpServerInstructions.ForRecord(listed.Instructions.Where(pair => requested.Any(tool => string.Equals(tool.Server, pair.Key, StringComparison.Ordinal))))
@@ -192,7 +194,7 @@ internal static class McpCommandFactory
                 correlationId = context.CorrelationId,
                 activatedServers = serverKeys.Order(StringComparer.Ordinal).ToArray(),
                 activatedTools = toolKeys.Count == 0 ? null : toolKeys.Select(static key => key.Server + "/" + key.Tool).Order(StringComparer.Ordinal).ToArray(),
-                activeServers = activated,
+                activeServers = sandboxServers is null ? activated : activated.Where(key => sandboxServers.Contains(key, StringComparer.Ordinal)).ToArray(),
                 activeToolCount = direct.Tools.Count,
                 diagnosticCount = direct.Diagnostics.Count,
                 toolsAvailable = availableNow ? "now" : "next_run",
@@ -221,7 +223,7 @@ internal static class McpCommandFactory
         var command = Leaf("list", "List configured MCP servers without connecting to them.");
         command.Add(async (_, _) =>
         {
-            var snapshot = Discover(context, options);
+            var snapshot = await DiscoverVisibleAsync(context, options).ConfigureAwait(false);
             // A session lists the servers of its space.
             var spaceId = await SourceSpaceAsync(context).ConfigureAwait(false);
             var policy = spaceId is null ? null : LoadPolicy(context, options);
@@ -265,7 +267,7 @@ internal static class McpCommandFactory
         command.Add("server=", "Filter by MCP server key.", value => server = value);
         command.Add(async (_, _) =>
         {
-            var snapshot = Discover(context, options);
+            var snapshot = await DiscoverVisibleAsync(context, options).ConfigureAwait(false);
             foreach (var effective in snapshot.EffectiveServers.Where(item => string.IsNullOrWhiteSpace(server) || string.Equals(item.Definition.Key, server, StringComparison.Ordinal)))
             {
                 WriteRecord(context.Stdout, await CreateOAuthStatusRecordAsync(context, effective.Definition, options.Home).ConfigureAwait(false));
@@ -284,6 +286,7 @@ internal static class McpCommandFactory
         command.Add(async (_, _) =>
         {
             var serverKey = RequireServerKey(server);
+            if (await RefuseOutsideSandboxAsync(context, [serverKey]).ConfigureAwait(false) is { } unlisted) return unlisted;
             var definition = Discover(context, options).EffectiveServers.FirstOrDefault(item => string.Equals(item.Definition.Key, serverKey, StringComparison.Ordinal))?.Definition;
             if (definition is null)
             {
@@ -351,18 +354,19 @@ internal static class McpCommandFactory
         string? server = null;
         var command = Leaf("logout", "Delete CodeAlta-owned cached OAuth tokens for one HTTP MCP server.");
         command.Add("<server>", "MCP HTTP server key.", value => server = value);
-        command.Add((_, _) =>
+        command.Add(async (_, _) =>
         {
             var serverKey = RequireServerKey(server);
+            if (await RefuseOutsideSandboxAsync(context, [serverKey]).ConfigureAwait(false) is { } unlisted) return unlisted;
             var definition = Discover(context, options).EffectiveServers.FirstOrDefault(item => string.Equals(item.Definition.Key, serverKey, StringComparison.Ordinal))?.Definition;
             if (definition is null)
             {
-                return ValueTask.FromResult(WriteError(context, "server_not_found", $"MCP server '{serverKey}' is not configured."));
+                return WriteError(context, "server_not_found", $"MCP server '{serverKey}' is not configured.");
             }
 
             if (definition.Transport != McpTransportKind.Http)
             {
-                return ValueTask.FromResult(WriteError(context, "unsupported_transport", $"MCP server '{serverKey}' does not use HTTP/SSE transport; OAuth tokens are only available for remote HTTP MCP servers."));
+                return WriteError(context, "unsupported_transport", $"MCP server '{serverKey}' does not use HTTP/SSE transport; OAuth tokens are only available for remote HTTP MCP servers.");
             }
 
             var cache = new McpOAuthTokenCache(McpOAuthTokenCache.GetTokenPath(options.Home, definition.Key, definition.Url));
@@ -376,7 +380,7 @@ internal static class McpCommandFactory
                 server = serverKey,
                 removed = existed,
             });
-            return ValueTask.FromResult(0);
+            return 0;
         });
         AddHelpText(command, "Example: `alta mcp auth logout docs`.");
         return command;
@@ -394,29 +398,40 @@ internal static class McpCommandFactory
         command.Add(async (_, _) =>
         {
             // A sandboxed session searches the servers of its profile alone: the others would start outside its sandbox.
-            var sandboxServers = context.ResolveSourceSandboxMcpServersAsync is { } sandboxOf ? await sandboxOf(context.CancellationToken).ConfigureAwait(false) : null;
-            if (server is not null && await RefuseOutsideSandboxAsync(context, [server]).ConfigureAwait(false) is { } unlisted)
+            var sandboxServers = await SandboxServersAsync(context).ConfigureAwait(false);
+            if (server is not null && RefuseOutsideSandbox(context, [server], sandboxServers) is { } unlisted)
             {
                 return unlisted;
             }
 
             await using var runtime = CreateRuntime(options);
             var request = await CreateRuntimeRequestAsync(context, options).ConfigureAwait(false);
-            var result = new McpRuntimeToolSearchResult();
+            var tools = new List<McpRuntimeTool>();
+            var diagnostics = new List<McpRuntimeDiagnostic>();
             foreach (var searched in server is null && sandboxServers is not null ? sandboxServers.Select(static key => (string?)key) : [server])
             {
-                var found = await runtime.SearchToolsAsync(request, searched, query, context.CancellationToken, useCache: !refresh).ConfigureAwait(false);
-                result = result with { Tools = [.. result.Tools, .. found.Tools], Diagnostics = [.. result.Diagnostics, .. found.Diagnostics] };
+                // A blank search filter means all servers to the runtime, never a sandbox grant.
+                if (sandboxServers is not null && (string.IsNullOrWhiteSpace(searched) || searched != searched.Trim())) continue;
+                var found = await runtime.SearchToolsAsync(request, searched, query: null, context.CancellationToken, useCache: !refresh).ConfigureAwait(false);
+                tools.AddRange(found.Tools);
+                diagnostics.AddRange(found.Diagnostics);
             }
 
-            foreach (var diagnostic in result.Diagnostics)
+            foreach (var diagnostic in diagnostics)
             {
                 WriteRecord(context.Stdout, CreateDiagnosticRecord(context, diagnostic));
             }
 
-            foreach (var tool in result.Tools)
+            // SearchToolsAsync returns only enabled, model-visible tools from successful listings. The query limits
+            // the answer, not the next script. Unlike activation, discovery never journals a load or replaces a tool.
+            var indexed = context.RunTools?.AddScriptTools([.. tools.Select(tool => McpPlugin.CreateAgentTool(
+                tool, request.ProjectDirectory, options.Home, options.Connections, request.SpaceId, options.SessionEnvironment))]);
+            var matching = 0;
+            foreach (var tool in tools)
             {
+                if (!McpRuntimeService.MatchesQuery(tool, query)) continue;
                 WriteRecord(context.Stdout, CreateToolRecord("alta.mcp.tool", context, tool));
+                matching++;
             }
 
             WriteRecord(context.Stdout, new
@@ -426,8 +441,9 @@ internal static class McpCommandFactory
                 correlationId = context.CorrelationId,
                 server,
                 query,
-                matchingToolCount = result.Tools.Count,
-                diagnosticCount = result.Diagnostics.Count,
+                matchingToolCount = matching,
+                diagnosticCount = diagnostics.Count,
+                note = indexed is { Count: > 0 } ? "Indexed tools are available in the next `exec` without activation." : null,
             });
             return 0;
         });
@@ -555,7 +571,7 @@ internal static class McpCommandFactory
         command.Add("server=", "Filter by MCP server key.", value => serverFilter = value);
         command.Add(async (_, _) =>
         {
-            var snapshot = Discover(context, options);
+            var snapshot = await DiscoverVisibleAsync(context, options).ConfigureAwait(false);
             var effective = snapshot.EffectiveServers
                 .Where(item => string.IsNullOrWhiteSpace(serverFilter) || string.Equals(item.Definition.Key, serverFilter, StringComparison.Ordinal))
                 .ToArray();
@@ -604,9 +620,9 @@ internal static class McpCommandFactory
         var command = Leaf("sources", "Show the global/project MCP config sources, the files of other tools that are read, and overlay diagnostics.");
         command.Add("include-missing", "Include missing fixed config files in output.", value => includeMissing = value is not null);
         command.Add("scope=", "Source scope to show: all, project, or global.", value => scope = ValidateScope(value));
-        command.Add((_, _) =>
+        command.Add(async (_, _) =>
         {
-            var snapshot = Discover(context, options);
+            var snapshot = await DiscoverVisibleAsync(context, options).ConfigureAwait(false);
             foreach (var source in AllSources(snapshot).Where(source => ShouldEmitSource(source, includeMissing, scope)))
             {
                 WriteRecord(context.Stdout, CreateSourceRecord("alta.mcp.config.source", context, source, snapshot));
@@ -646,7 +662,7 @@ internal static class McpCommandFactory
 
             WriteSkippedServers(context, snapshot, scope);
 
-            return ValueTask.FromResult(0);
+            return 0;
         });
         AddHelpText(command, "Examples: `alta mcp config sources --include-missing`; `alta mcp config sources --scope project`.");
         return command;
@@ -908,6 +924,28 @@ internal static class McpCommandFactory
         });
     }
 
+    // All configuration listings, including status and source details, must hide servers outside the sandbox.
+    private static async ValueTask<McpConfigSnapshot> DiscoverVisibleAsync(PluginAltaCommandContext context, McpCommandFactoryOptions options)
+    {
+        var snapshot = Discover(context, options);
+        if (await SandboxServersAsync(context).ConfigureAwait(false) is not { } allowed) return snapshot;
+        bool Visible(string key) => allowed.Contains(key, StringComparer.Ordinal);
+        McpConfigSource Filter(McpConfigSource source) => source with
+        {
+            Servers = [.. source.Servers.Where(server => Visible(server.Key))],
+            SkippedServers = [.. source.SkippedServers.Where(server => Visible(server.Key))],
+            Diagnostic = null, // A file diagnostic can name any server of the file.
+        };
+
+        return snapshot with
+        {
+            EffectiveServers = [.. snapshot.EffectiveServers.Where(server => Visible(server.Definition.Key))],
+            ShadowedServers = [.. snapshot.ShadowedServers.Where(server => Visible(server.Definition.Key))],
+            Sources = [.. snapshot.Sources.Select(Filter)],
+            ExternalSources = [.. snapshot.ExternalSources.Select(Filter)],
+        };
+    }
+
     // A session's call uses the project of the session's runs, which their servers were started for.
     internal static string? ResolveProjectDirectory(PluginAltaCommandContext context, McpCommandFactoryOptions options)
         => options.SessionProjectDirectory ?? McpPlugin.ResolveProjectPath(
@@ -1044,11 +1082,16 @@ internal static class McpCommandFactory
             : WriteError(context, "server_not_in_space", string.Join(" ", outside.Select(key => McpRuntimeService.NotInSpaceMessage(key, spaceId))));
     }
 
+    private static ValueTask<IReadOnlyList<string>?> SandboxServersAsync(PluginAltaCommandContext context)
+        => context.ResolveSourceSandboxMcpServersAsync?.Invoke(context.CancellationToken) ?? default;
+
     // Refuses, for a sandboxed session, the servers its sandbox profile does not list.
     internal static async ValueTask<int?> RefuseOutsideSandboxAsync(PluginAltaCommandContext context, IEnumerable<string> keys)
+        => RefuseOutsideSandbox(context, keys, await SandboxServersAsync(context).ConfigureAwait(false));
+
+    private static int? RefuseOutsideSandbox(PluginAltaCommandContext context, IEnumerable<string> keys, IReadOnlyList<string>? sandboxServers)
     {
-        if (context.ResolveSourceSandboxMcpServersAsync is not { } sandboxOf || await sandboxOf(context.CancellationToken).ConfigureAwait(false) is not { } sandboxServers)
-            return null;
+        if (sandboxServers is null) return null;
         var unlisted = keys.Where(key => !sandboxServers.Contains(key, StringComparer.Ordinal)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
         return unlisted.Length == 0 ? null
             : WriteError(context, "server_not_in_sandbox",

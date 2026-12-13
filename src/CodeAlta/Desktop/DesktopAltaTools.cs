@@ -6,6 +6,7 @@ using CodeAlta.LiveTool.Scripts;
 using CodeAlta.Orchestration.Hosting;
 using CodeAlta.Orchestration.Runtime;
 using CodeAlta.Orchestration.Runtime.Prompts;
+using CodeAlta.Plugin.Mcp;
 
 namespace CodeAlta.Desktop;
 
@@ -85,7 +86,17 @@ internal static class DesktopAltaTools
         var codeMode = CodeModeSessionTools.FromSettings(host.CodeModeRuns, host.CatalogOptions, scratchpadRoot: null,
             new CodeAlta.Orchestration.Runtime.Scripts.DeferredCodeModeAgents(() => host.CodeModeAgents), host.CodeModeScripts, host.CodeModeQuestions)
             .WithSourcesOf(host.RuntimeService)
-            .WithSpaces(async (sessionId, token) => await host.RuntimeService.GetSessionSpaceFilterAsync(sessionId, token).ConfigureAwait(false));
+            .WithSpaces(async (sessionId, token) => await host.RuntimeService.GetSessionSpaceFilterAsync(sessionId, token).ConfigureAwait(false))
+            .WithMcpMetadata(async (request, token) =>
+            {
+                var plugin = host.PluginRuntime.ActivePlugins.Select(static item => item.Instance).OfType<McpPlugin>().FirstOrDefault();
+                if (plugin is null) return CodeModeMcpMetadata.Empty;
+                var allowed = await host.RuntimeService.GetSandboxMcpServersAsync(request.SessionId, token).ConfigureAwait(false);
+                var snapshot = await plugin.GetCachedDirectorySnapshotAsync(request.SessionId, request.ProjectDirectory, request.SpaceId, allowed, token).ConfigureAwait(false);
+                return new CodeModeMcpMetadata(snapshot.Servers.ToDictionary(static server => server.ServerKey,
+                    static server => new CodeModeMcpServerMetadata(server.ServerKey, server.Summary, server.Instructions, server.UiToolNames), StringComparer.Ordinal),
+                    snapshot.UncachedServers);
+            });
         if (notifications is not null) codeMode = codeMode.WithNotifications(notifications);
         var dispatcher = Compose(host, reminders, changes, editor, terminals, automations, worktrees, plugins, workItems, appearance, spaces, commands, canvases, documentation, documentationView, bookmarks, search,
             reviews, reviewPolicy, windows, codeMode, settings, machineMoves, fleet, releaseNotes, modelServers, providers, artifactView);
