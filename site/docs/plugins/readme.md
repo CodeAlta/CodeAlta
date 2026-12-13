@@ -69,6 +69,11 @@ altatui --plugins-status
 
 ## Install from Git
 
+<figure class="alta-figure my-4">
+  <img src="{{site.basepath}}/img/alta-desktop-plugins-git.webp" alt="Settings > Plugins showing the Install from Git panel and external project plugins awaiting approval" loading="lazy">
+  <figcaption class="small text-secondary mt-2">Install plugins from a Git repository in Settings > Plugins, filter external or pending entries, and review exact revisions before building.</figcaption>
+</figure>
+
 1. In CodeAlta Desktop, open **Settings > Plugins**. Choose **Global** for your own plugins or **Project** to share a plugin with the team. Click **Install from Git** and check which `config.toml` will change.
 2. Enter the HTTPS or SSH repository address. Leave **Branch** blank for the default branch, or specify a branch, tag or full commit SHA. Click **Inspect** and verify your identity with your operating system to allow contact with the repository.
 3. Select the folders you want from the list, including **Repository root** if offered. You can change the suggested plugin ids. For a team, keep **Pin commit** checked (the project default) so everyone gets the same revision.
