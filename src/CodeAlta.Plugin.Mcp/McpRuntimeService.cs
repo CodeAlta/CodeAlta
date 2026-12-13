@@ -1347,6 +1347,23 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
 
     private static Uri CreateDefaultOAuthRedirectUri()
     {
+        // Pick a random free port below all OS ephemeral port ranges (Linux >= 32768, macOS/Windows >= 49152)
+        // so concurrent outbound connections or ephemeral bind(0)+close() calls do not reclaim the port
+        // between OAuth discovery and HttpListener.Start().
+        for (var attempt = 0; attempt < 16; attempt++)
+        {
+            var candidate = Random.Shared.Next(20000, 32000);
+            try
+            {
+                using var probe = new TcpListener(IPAddress.Loopback, candidate);
+                probe.Start();
+                return new Uri($"http://127.0.0.1:{candidate}/mcp/oauth/callback", UriKind.Absolute);
+            }
+            catch (SocketException)
+            {
+            }
+        }
+
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;

@@ -199,8 +199,11 @@ public sealed class ArtifactBrowserServerTests
 
         using (var posted = await client.PostAsync(address, new StringContent("x"))) Assert.AreEqual(HttpStatusCode.MethodNotAllowed, posted.StatusCode);
         // A page elsewhere that reaches this server under another name is not answered.
+        // Use a separate client so the synthetic Host override does not share the loopback keep-alive pool: on Linux,
+        // managed HttpListener rejects an unmatched Host with 400 and can emit an empty 200 if that socket is reused.
+        using (var namedClient = new HttpClient())
         using (var named = new HttpRequestMessage(HttpMethod.Get, address) { Headers = { Host = "localhost:" + address.Port } })
-        using (var reply = await client.SendAsync(named)) Assert.AreNotEqual(HttpStatusCode.OK, reply.StatusCode);
+        using (var reply = await namedClient.SendAsync(named)) Assert.AreNotEqual(HttpStatusCode.OK, reply.StatusCode);
 
         // An artifact whose manifest does not read, or names a first document a page may not load, has no page to frame.
         foreach (var (name, manifest) in new[] { ("unreadable", "{ not json"), ("outside", Manifest("../outside.txt")), ("code", Manifest("plugin/plugin.cs")), ("none", Manifest("none.html")) })

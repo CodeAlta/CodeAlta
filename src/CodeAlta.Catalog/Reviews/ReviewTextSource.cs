@@ -278,26 +278,53 @@ public static class GitSnapshot
 
             // Git renames its lock to the fresh output, not over the file a filter is holding. Starting from HEAD
             // instead would lose staged additions (and restore staged removals) under an ignore rule.
-            var seed = await Git(["read-tree", "--reset", "-i", "--no-sparse-checkout", $"--index-output={fallbackIndex}", emptyId, emptyId]).ConfigureAwait(false);
-            if (!seed.Succeeded)
+            for (var attempt = 0; ; attempt++)
             {
-                return Finish(null, firstFailure, GitFailure(stage, seed));
-            }
-
-            environment["GIT_INDEX_FILE"] = fallbackIndex;
-            if (unmerged.Output.Length > 0)
-            {
-                stage = "git update-index";
-                var restored = await GitWorktreeService.RunGitAsync(checkoutRoot, ["update-index", "--index-info"],
-                    Timeout, environment, unmerged.Output, cancellationToken).ConfigureAwait(false);
-                if (!restored.Succeeded)
+                environment["GIT_INDEX_FILE"] = index;
+                var seed = await Git(["read-tree", "--reset", "-i", "--no-sparse-checkout", $"--index-output={fallbackIndex}", emptyId, emptyId]).ConfigureAwait(false);
+                if (!seed.Succeeded)
                 {
-                    return Finish(null, firstFailure, GitFailure(stage, restored));
-                }
-            }
+                    var seedFailure = GitFailure(stage, seed);
+                    if (OperatingSystem.IsWindows() && seedFailure.IndexUnwritable && attempt < 3)
+                    {
+                        DeleteTemporaryIndex(fallbackIndex);
+                        await Task.Delay(50 * (attempt + 1), cancellationToken).ConfigureAwait(false);
+                        continue;
+                    }
 
-            var (retried, fallbackFailure) = await WriteTreeAsync().ConfigureAwait(false);
-            return Finish(retried, firstFailure, fallbackFailure);
+                    return Finish(null, firstFailure, seedFailure);
+                }
+
+                environment["GIT_INDEX_FILE"] = fallbackIndex;
+                if (unmerged.Output.Length > 0)
+                {
+                    stage = "git update-index";
+                    var restored = await GitWorktreeService.RunGitAsync(checkoutRoot, ["update-index", "--index-info"],
+                        Timeout, environment, unmerged.Output, cancellationToken).ConfigureAwait(false);
+                    if (!restored.Succeeded)
+                    {
+                        var restoreFailure = GitFailure(stage, restored);
+                        if (OperatingSystem.IsWindows() && restoreFailure.IndexUnwritable && attempt < 3)
+                        {
+                            DeleteTemporaryIndex(fallbackIndex);
+                            await Task.Delay(50 * (attempt + 1), cancellationToken).ConfigureAwait(false);
+                            continue;
+                        }
+
+                        return Finish(null, firstFailure, restoreFailure);
+                    }
+                }
+
+                var (retried, fallbackFailure) = await WriteTreeAsync().ConfigureAwait(false);
+                if (fallbackFailure is { IndexUnwritable: true } && OperatingSystem.IsWindows() && attempt < 3)
+                {
+                    DeleteTemporaryIndex(fallbackIndex);
+                    await Task.Delay(50 * (attempt + 1), cancellationToken).ConfigureAwait(false);
+                    continue;
+                }
+
+                return Finish(retried, firstFailure, fallbackFailure);
+            }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
