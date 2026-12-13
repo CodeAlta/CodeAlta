@@ -4021,6 +4021,12 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
                 new SessionInUseException(info.Session.SessionId, holder.OwnerKind, holder.ProcessId).Message + " It can take a prompt here once that process ends.");
         }
 
+        if (!targetsCallingAgentSession && PromptProvenanceOf(context) is null or AgentPromptProvenance.AgentSession
+            && runtime.IsScriptChildBusy(info.Session.SessionId))
+        {
+            return Unsupported(context, "session.scriptBusy", SessionRuntimeService.ScriptChildBusyMessage);
+        }
+
         var inputText = kind is PromptDispatchKind.Message or PromptDispatchKind.Request
             ? BuildPeerAgentMessage(context, info.Session, options, promptResult.Prompt!)
             : promptResult.Prompt!;
@@ -4206,7 +4212,8 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
                 // Receipt/provenance failure after accepted steering must not deliver the input again.
                 if (steeredRunId is { } acceptedRunId)
                 {
-                    await PersistPromptProvenanceAsync(context, info.Session, acceptedRunId.Value, queued: false, kind, inputText).ConfigureAwait(false);
+                    await runtime.RecordPromptSubmissionAsync(info.Session, acceptedRunId.Value, kind.ToString().ToLowerInvariant(), inputText,
+                        CreateProvenance(context), steered: true, context.CancellationToken).ConfigureAwait(false);
                     WritePromptResult(context, "alta.session.steered", info.Session, acceptedRunId.Value, null, queued: false, kind, inputText, withdrawalId);
                     return AltaExitCodes.Success;
                 }
@@ -4227,15 +4234,15 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             if (detach && await WaitForAgentSubmissionAckAsync(runtime, info.Session, sendTask, context.CancellationToken).ConfigureAwait(false) && !sendTask.IsCompleted)
             {
                 _ = ObserveDetachedPromptSubmissionAsync(sendTask);
-                await runtime.PersistSessionLocalStateAsync(info.Session, CancellationToken.None).ConfigureAwait(false);
-                await PersistPromptProvenanceAsync(context, info.Session, runId: null, queued: false, kind, inputText).ConfigureAwait(false);
+                await runtime.RecordPromptSubmissionAsync(info.Session, runId: null, kind.ToString().ToLowerInvariant(), inputText,
+                    CreateProvenance(context), steered: false, CancellationToken.None).ConfigureAwait(false);
                 WritePromptResult(context, kind is PromptDispatchKind.Message or PromptDispatchKind.Request ? "alta.session.message.sent" : "alta.session.submitted", info.Session, runId: null, queueItemId: null, queued: false, kind, inputText);
                 return AltaExitCodes.Success;
             }
 
             var submittedRunId = await context.ObserveOriginalAsync(sendTask).ConfigureAwait(false);
-            await runtime.PersistSessionLocalStateAsync(info.Session, context.CancellationToken).ConfigureAwait(false);
-            await PersistPromptProvenanceAsync(context, info.Session, submittedRunId.Value, queued: false, kind, inputText).ConfigureAwait(false);
+            await runtime.RecordPromptSubmissionAsync(info.Session, submittedRunId.Value, kind.ToString().ToLowerInvariant(), inputText,
+                CreateProvenance(context), steered: false, context.CancellationToken).ConfigureAwait(false);
             WritePromptResult(context, kind is PromptDispatchKind.Message or PromptDispatchKind.Request ? "alta.session.message.sent" : "alta.session.submitted", info.Session, submittedRunId.Value, null, queued: false, kind, inputText);
             return AltaExitCodes.Success;
         }
@@ -7198,58 +7205,6 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         }
     }
 
-    private static async Task PersistPromptProvenanceAsync(
-        AltaCommandContext context,
-        SessionViewDescriptor session,
-        string? runId,
-        bool queued,
-        PromptDispatchKind kind,
-        string prompt)
-    {
-        if (context.Services.Get<SessionViewCatalog>() is not { } sessionCatalog)
-        {
-            return;
-        }
-
-        SessionViewLocalState? localState = null;
-        try
-        {
-            localState = await sessionCatalog.JournalStore
-                .ReadLatestStateAsync(session.SessionId, session.CreatedAt, context.CancellationToken)
-                .ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or System.Text.Json.JsonException)
-        {
-        }
-
-        localState ??= new SessionViewLocalState();
-        localState.ProviderKey = session.ResolvedProviderKey;
-        localState.ModelId = session.ModelId;
-        localState.ReasoningEffort = session.ReasoningEffort;
-        localState.MessageCount = session.MessageCount;
-        localState.ParentSessionId = session.ParentSessionId;
-        localState.CreatedBy = session.CreatedBy;
-        localState.PromptProvenance ??= [];
-        localState.PromptProvenance.Add(new SessionViewPromptProvenance
-        {
-            PromptId = "prompt-" + Guid.NewGuid().ToString("N"),
-            Kind = kind.ToString().ToLowerInvariant(),
-            RunId = runId,
-            Queued = queued,
-            PromptPreview = prompt.Length <= 160 ? prompt : prompt[..160],
-            SubmittedBy = CreateProvenance(context),
-            CreatedAt = DateTimeOffset.UtcNow,
-        });
-
-        const int MaxPromptProvenanceRecords = 200;
-        if (localState.PromptProvenance.Count > MaxPromptProvenanceRecords)
-        {
-            localState.PromptProvenance.RemoveRange(0, localState.PromptProvenance.Count - MaxPromptProvenanceRecords);
-        }
-
-        await sessionCatalog.JournalStore.AppendStateAsync(session, localState, context.CancellationToken).ConfigureAwait(false);
-    }
-
     private static bool IsAgentCaller(AltaCommandContext context)
         => string.Equals(context.Caller.Kind, "agent", StringComparison.OrdinalIgnoreCase);
 
@@ -7973,7 +7928,8 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
 
     private static void WritePromptResult(AltaCommandContext context, string type, SessionViewDescriptor session, string? runId, string? queueItemId, bool queued, PromptDispatchKind kind, string prompt, string? withdrawalId = null)
     {
-        var parentNotificationExpected = IsAgentCaller(context) && !string.IsNullOrWhiteSpace(session.ParentSessionId);
+        var parentNotificationExpected = IsAgentCaller(context) && SessionRuntimeService.CanNotifyParent(session)
+            && string.Equals(context.Caller.SourceSessionId, session.ParentSessionId, StringComparison.OrdinalIgnoreCase);
         AltaJsonlWriter.WriteRecord(context.Stdout, new
         {
             type,
@@ -7995,7 +7951,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             recommendedAction = parentNotificationExpected ? "stop" : null,
             forbiddenWaitActions = parentNotificationExpected ? NotificationFollowUpForbiddenWaitActions : null,
             nextStep = !parentNotificationExpected ? null : context.Caller.ScriptRunId is null ? NotificationFollowUpNextStep : ScriptSendNextStep,
-            notification = CreatePromptNotificationPayload(context, session),
+            notification = parentNotificationExpected ? CreatePromptNotificationPayload(session) : null,
             submittedBy = CreateProvenance(context),
             promptPreview = prompt.Length <= 160 ? prompt : prompt[..160],
         });
@@ -8061,24 +8017,22 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         });
     }
 
-    private static object? CreatePromptNotificationPayload(AltaCommandContext context, SessionViewDescriptor session)
-        => IsAgentCaller(context) && !string.IsNullOrWhiteSpace(session.ParentSessionId)
-            ? new
-            {
-                parentSessionId = session.ParentSessionId,
-                automaticParentNotification = true,
-                expected = true,
-                shouldPoll = false,
-                shouldYield = true,
-                activeWaitAllowed = false,
-                waitForCompletion = false,
-                followUpMode = "notification",
-                recommendedAction = "stop",
-                forbiddenWaitActions = NotificationFollowUpForbiddenWaitActions,
-                nextStep = NotificationFollowUpNextStep,
-                guidance = NotificationFollowUpGuidance,
-            }
-            : null;
+    private static object CreatePromptNotificationPayload(SessionViewDescriptor session)
+        => new
+        {
+            parentSessionId = session.ParentSessionId,
+            automaticParentNotification = true,
+            expected = true,
+            shouldPoll = false,
+            shouldYield = true,
+            activeWaitAllowed = false,
+            waitForCompletion = false,
+            followUpMode = "notification",
+            recommendedAction = "stop",
+            forbiddenWaitActions = NotificationFollowUpForbiddenWaitActions,
+            nextStep = NotificationFollowUpNextStep,
+            guidance = NotificationFollowUpGuidance,
+        };
 
     private static void WriteSkill(
         AltaCommandContext context,

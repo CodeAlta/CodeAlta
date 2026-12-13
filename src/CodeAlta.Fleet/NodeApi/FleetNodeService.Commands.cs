@@ -388,6 +388,7 @@ public sealed partial class FleetNodeService
         RequireNotHalted();
         RequirePrompt(parameters.Text, parameters.AttachmentIds);
         var session = await RequireWorktreeAsync(await RequireSessionAsync(parameters.SessionId, cancellationToken).ConfigureAwait(false), isolate).ConfigureAwait(false);
+        if (_host.RuntimeService.IsScriptChildBusy(session.SessionId)) return new FleetCommandResult("busy", Code: "busy");
         RequirePolicySelection(session, parameters.Selection);
         var selection = await CheckedSelectionAsync(session, parameters.Selection, cancellationToken).ConfigureAwait(false);
         var files = await AttachmentsAsync(device, session, parameters.AttachmentIds, selection?.ModelId, cancellationToken).ConfigureAwait(false);
@@ -401,6 +402,8 @@ public sealed partial class FleetNodeService
         RequireNotHalted();
         RequirePrompt(parameters.Text, parameters.AttachmentIds);
         var session = await RequireWorktreeAsync(await RequireSessionAsync(parameters.SessionId, CancellationToken.None).ConfigureAwait(false), isolate).ConfigureAwait(false);
+        if (_host.RuntimeService.IsScriptChildBusy(session.SessionId))
+            throw new FleetException(FleetErrorCodes.ServerBusy, FleetErrorHints.Retry, SessionRuntimeService.ScriptChildBusyMessage);
         RequirePolicySelection(session, parameters.Selection);
         var selection = await CheckedSelectionAsync(session, parameters.Selection, CancellationToken.None).ConfigureAwait(false);
         var files = await AttachmentsAsync(device, session, parameters.AttachmentIds, selection?.ModelId, CancellationToken.None).ConfigureAwait(false);

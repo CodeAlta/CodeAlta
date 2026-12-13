@@ -418,6 +418,11 @@ public sealed partial class FleetNodeService : IAsyncDisposable
         _host.RuntimeService.SessionDeleted -= ForgetPrincipalOfDeleted;
         await _worktreeCleanup.DisposeAsync().ConfigureAwait(false);
         await Seats.DisposeAsync().ConfigureAwait(false);
+        lock (_scriptAdmission)
+        {
+            foreach (var child in _resumingScriptChildren.Values) child.Dispose();
+            _resumingScriptChildren.Clear();
+        }
         foreach (var caller in _callers.Values)
         {
             try { await caller.Connection.CloseAsync("node_stopping").ConfigureAwait(false); }

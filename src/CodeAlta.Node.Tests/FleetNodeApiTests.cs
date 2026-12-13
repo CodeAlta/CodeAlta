@@ -19,6 +19,61 @@ public sealed class FleetNodeApiTests
     public TestContext TestContext { get; set; } = null!;
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task AfterRestart_OnlyAnUnsentScriptPromptStillOwnsItsChild(bool waitingForSeat)
+    {
+        var token = TestContext.CancellationToken;
+        using var root = new NodeTestRoot();
+        var provider = new ScriptedNodeProvider();
+        var options = root.Options() with { ConfigureModelProviders = provider.Register };
+        var operation = Guid.NewGuid();
+        var parent = Guid.NewGuid().ToString();
+        string id;
+        await using (var first = await NodeHost.StartAsync(options, token))
+        {
+            var session = await first.Host.Commands.CreateDraftSessionAsync(null, provider.Descriptor, "Script", new CodeAlta.Catalog.AltaActorProvenance
+            {
+                Kind = CodeAlta.Catalog.AltaActorProvenance.WorkflowKind, SourceSessionId = parent, SourceMachineId = "desktop",
+            }, null, null, null, null, parent);
+            id = session.SessionId;
+            var catalog = first.Host.CatalogOptions;
+            new FleetAgentSessions(catalog.FleetRoot).Add(new FleetAgentChild(id, parent, "desktop", "Desktop", "default", [], "nonce", DateTimeOffset.UtcNow)
+                { ScriptOperationId = operation });
+            if (waitingForSeat)
+            {
+                var held = new FleetHeldSends(Path.Combine(catalog.FleetRoot, "held-sends.json"), new CodeAlta.Catalog.Secrets.LocalSecretStore(catalog.GlobalRoot));
+                held.Add(new FleetHeldSend("script", id, "Original.", null, "nonce", null, null, null, null, DateTimeOffset.UtcNow)
+                    { Reason = FleetHeldSend.QueueReason, ScriptOperationId = operation });
+            }
+        }
+
+        await using var node = await NodeHost.StartAsync(options, token);
+        using var identity = DeviceIdentity.LoadOrCreate(Path.Combine(root.Root, "node-key"));
+        await using var service = new FleetNodeService(new FleetNodeServiceOptions
+        {
+            Host = node.Host, Identity = identity, Name = "test-node",
+            TrustedDevices = new TrustedDeviceStore(Path.Combine(root.Root, "trusted"), TimeProvider.System),
+        });
+        var runtime = node.Host.RuntimeService;
+        Assert.AreEqual(waitingForSeat, runtime.IsScriptChildBusy(id));
+        service.ResumeHeldSends();
+        var outbox = service.AgentSessions;
+        var result = await WaitForAsync(() => Task.FromResult(runtime.IsScriptChildBusy(id) ? null : outbox.Take("desktop", 10).SingleOrDefault()), token);
+        Assert.AreEqual(operation.ToString("N"), result.ContentId);
+        Assert.AreEqual(waitingForSeat ? "answer" : "error", result.Kind, result.Body);
+        Assert.IsNull(outbox.Find(id)!.ScriptOperationId, "A late cancellation must no longer be able to stop the child.");
+
+        var receipt = node.Host.Commands.AdmitSend(new("direct", id, "Continue.")).Receipt!;
+        await receipt.Completion.WithinAsync(Patience, token);
+        await runtime.WhenSettledAsync(id, token).WithinAsync(Patience, token);
+        StringAssert.StartsWith(provider.LastUserText, "Continue.");
+        var direct = outbox.Take("desktop", 10).Skip(1).Single();
+        Assert.AreNotEqual(operation.ToString("N"), direct.ContentId);
+        Assert.AreEqual("answer", direct.Kind);
+    }
+
+    [TestMethod]
     public async Task TheToolsThePolicyTurnsOffForWorkOfTheFleet_ReachEveryDescendant_AndALineageThatCannotBeFollowedIsRefused()
     {
         var token = TestContext.CancellationToken;

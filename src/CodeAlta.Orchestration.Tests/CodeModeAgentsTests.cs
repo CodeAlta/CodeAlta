@@ -1,7 +1,9 @@
+using System.Text.Json;
 using CodeAlta.Agent;
 using CodeAlta.Catalog;
 using CodeAlta.CodeMode;
 using CodeAlta.Orchestration.Hosting;
+using CodeAlta.Orchestration.Runtime;
 using CodeAlta.Orchestration.Runtime.Scripts;
 
 namespace CodeAlta.Orchestration.Tests;
@@ -27,7 +29,7 @@ public sealed class CodeModeAgentsTests
     }
 
     [TestMethod]
-    public async Task AChildAnswersTheScript_NeverItsParent_AndIsRecordedAsCreatedByAWorkflow()
+    public async Task AChildAnswersOnlyTheScript_AndIsRecordedAsCreatedByAWorkflow()
     {
         var (root, provider, host, driver, parent) = await CreateAsync();
         await using var scope = root;
@@ -46,6 +48,179 @@ public sealed class CodeModeAgentsTests
         Assert.AreEqual(AltaActorProvenance.WorkflowKind, child.CreatedBy?.Kind);
         Assert.AreEqual("workflow:run-1/review", child.CreatedBy?.CorrelationId);
         Assert.AreEqual(parentRequests, provider.RequestsOf(parent.SessionId).Length, "the answer of the child is not a prompt of its parent");
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ADirectPromptAfterTheScript_ReportsProgressAndTheAnswerToTheParent(bool human)
+    {
+        var (root, provider, host, driver, parent) = await CreateAsync();
+        await using var scope = root;
+        await using var closing = driver;
+        provider.Turns.Enqueue(ScriptedTurnProvider.Reply("<notify-parent>Private progress.</notify-parent>Private answer."));
+        var result = await host.CodeModeAgents.RunAsync(parent.SessionId, new CodeModeAgentRequest("Start.") { RunId = "direct" }, default).WithinAsync(Hang);
+        Assert.IsTrue(result.Succeeded, result.Failure);
+        var runtime = host.RuntimeService;
+        var child = (await runtime.TryGetResumableSessionAsync(result.SessionId!))!;
+        provider.Script(child.SessionId, ScriptedTurnProvider.Reply("<notify-parent>Public progress.</notify-parent>Public answer."));
+        await runtime.SendAsync(child, HeadlessTestRoot.Options(provider, root.ProjectRoot), new AgentSendOptions
+        {
+            Input = AgentInput.Text("Continue."),
+            SourceSessionId = human ? null : parent.SessionId,
+            Provenance = human ? null : AgentPromptProvenance.AgentSession,
+        }).WithinAsync(Hang);
+        await runtime.WhenSettledAsync(parent.SessionId).WithinAsync(Hang);
+
+        var messages = JsonSerializer.Serialize(provider.RequestsOf(parent.SessionId).Last().Conversation);
+        StringAssert.Contains(messages, "Public progress.");
+        StringAssert.Contains(messages, "Public answer.");
+        Assert.IsFalse(messages.Contains("Private", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    public async Task AQueuedContinuationAfterCancellation_RunsAndReportsItsOwnFailure()
+    {
+        var (root, provider, host, driver, parent) = await CreateAsync();
+        await using var scope = root;
+        await using var closing = driver;
+        using var cancel = new CancellationTokenSource();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        provider.Turns.Enqueue(ScriptedTurnProvider.WaitThenReply(new TaskCompletionSource().Task, "Never.", entered));
+        var pending = host.CodeModeAgents.RunAsync(parent.SessionId, new CodeModeAgentRequest("Start.") { RunId = "cancel" }, cancel.Token);
+        await entered.Task.WithinAsync(Hang);
+        await cancel.CancelAsync();
+        var result = await pending.WithinAsync(Hang);
+        Assert.AreEqual("aborted", result.Status);
+        var runtime = host.RuntimeService;
+        var child = (await runtime.TryGetResumableSessionAsync(result.SessionId!))!;
+        Assert.AreEqual(1, provider.RequestsOf(parent.SessionId).Length);
+        provider.Script(child.SessionId, ScriptedTurnProvider.Fail(AgentFailureKind.Other, "Follow-up failed."));
+        await runtime.QueuePromptAsync(child, "Continue.", "queue", new AltaActorProvenance { Kind = "agent", SourceSessionId = parent.SessionId });
+        await runtime.WhenSettledAsync(parent.SessionId).WithinAsync(Hang);
+        Assert.AreEqual(2, provider.RequestsOf(child.SessionId).Length);
+        var messages = provider.RequestsOf(parent.SessionId);
+        Assert.AreEqual(2, messages.Length);
+        StringAssert.Contains(JsonSerializer.Serialize(messages.Last().Conversation), "Follow-up failed.");
+    }
+
+    [TestMethod]
+    public async Task AKeptChildAndItsNestedWork_SwitchRecipientOnlyOnTheFirstDirectTurn()
+    {
+        var (root, provider, host, driver, parent) = await CreateAsync();
+        await using var scope = root;
+        await using var closing = driver;
+        var runtime = host.RuntimeService;
+        var agents = (CodeModeAgents)host.CodeModeAgents;
+        var opened = await agents.OpenAsync(parent.SessionId, new CodeModeAgentRequest("") { RunId = "nested" }, default).WithinAsync(Hang);
+        var id = opened.SessionId!;
+        var options = HeadlessTestRoot.Options(provider, root.ProjectRoot);
+        async Task DelegateAsync()
+        {
+            var grandchild = await runtime.CreateProjectSessionAsync(host.CurrentProject, options, "Grandchild", id, null, null, null, Guid.CreateVersion7().ToString());
+            provider.Script(grandchild.SessionId, ScriptedTurnProvider.Reply("Grandchild result."));
+            _ = runtime.SendAsync(grandchild, options, new AgentSendOptions { Input = AgentInput.Text("Investigate.") });
+        }
+
+        provider.Script(id, ScriptedTurnProvider.DoThenReply(DelegateAsync, "Checking."), ScriptedTurnProvider.Reply("Private conclusion."));
+        var answer = await agents.AskAsync("nested", id, "Start.", null, null, default).WithinAsync(Hang);
+        Assert.AreEqual("Private conclusion.", answer.Answer, answer.Failure);
+        Assert.IsTrue(runtime.IsScriptChildBusy(id), "The script still keeps this idle child.");
+        await agents.ForgetRunAsync("nested");
+        Assert.IsFalse(runtime.IsScriptChildBusy(id));
+
+        // No driver remains, but a delayed host prompt still belongs to the script's work.
+        provider.Script(id, ScriptedTurnProvider.Reply("Private reminder."));
+        await runtime.DeliverHostPromptAsync(id, "Reminder.", SessionPromptProvenance.ReminderPromptKind);
+        await runtime.WhenSettledAsync(parent.SessionId).WithinAsync(Hang);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        provider.Script(id, ScriptedTurnProvider.WaitThenReply(release.Task, "Private job result.", entered));
+        var job = runtime.DeliverHostPromptAsync(id, "Job done.", SessionRuntimeService.JobPromptKind);
+        try
+        {
+            await entered.Task.WithinAsync(Hang);
+            var active = (await runtime.TryGetResumableSessionAsync(id))!;
+            await Assert.ThrowsAsync<InvalidOperationException>(() => runtime.SteerAsync(active, options, new AgentSteerOptions
+            {
+                Input = AgentInput.Text("Too soon."), SourceSessionId = parent.SessionId, Provenance = AgentPromptProvenance.AgentSession,
+            }));
+        }
+        finally { release.TrySetResult(); }
+        await job.WithinAsync(Hang);
+        await runtime.WhenSettledAsync(parent.SessionId).WithinAsync(Hang);
+        Assert.AreEqual(1, provider.RequestsOf(parent.SessionId).Length);
+        Assert.IsTrue(await runtime.DetachRuntimeSessionAsync(id).WithinAsync(Hang));
+
+        var child = (await runtime.TryGetResumableSessionAsync(id))!;
+        provider.Script(id, ScriptedTurnProvider.DoThenReply(DelegateAsync, "Checking again."), ScriptedTurnProvider.Reply("Public conclusion."));
+        await runtime.QueuePromptAsync(child, "Continue.", "message", new AltaActorProvenance { Kind = "agent", SourceSessionId = parent.SessionId });
+        await runtime.WhenSettledAsync(id).WithinAsync(Hang);
+        await runtime.WhenSettledAsync(parent.SessionId).WithinAsync(Hang);
+        StringAssert.Contains(JsonSerializer.Serialize(provider.RequestsOf(parent.SessionId).Last().Conversation), "Public conclusion.");
+        Assert.IsTrue(await runtime.DetachRuntimeSessionAsync(id).WithinAsync(Hang));
+
+        // A continuation that reattaches for the result of a job or reminder must not revert to script delivery.
+        provider.Script(id, ScriptedTurnProvider.Reply("Public job result."), ScriptedTurnProvider.Reply("Public reminder."));
+        await runtime.DeliverHostPromptAsync(id, "Later job.", SessionRuntimeService.JobPromptKind);
+        await runtime.WhenSettledAsync(id).WithinAsync(Hang);
+        await runtime.WhenSettledAsync(parent.SessionId).WithinAsync(Hang);
+        await runtime.DeliverHostPromptAsync(id, "Reminder.", SessionPromptProvenance.ReminderPromptKind);
+        await runtime.WhenSettledAsync(parent.SessionId).WithinAsync(Hang);
+        var messages = JsonSerializer.Serialize(provider.RequestsOf(parent.SessionId).Last().Conversation);
+        StringAssert.Contains(messages, "Public job result.");
+        StringAssert.Contains(messages, "Public reminder.");
+        Assert.IsFalse(messages.Contains("Private", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    public async Task AStopThatOutlivesTheDriversGrace_StillGuardsTheChild()
+    {
+        var (root, _, host, driver, parent) = await CreateAsync();
+        await using var scope = root;
+        await using var closing = driver;
+        var runtime = host.RuntimeService;
+        var agents = (CodeModeAgents)host.CodeModeAgents;
+        var id = (await agents.OpenAsync(parent.SessionId, new CodeModeAgentRequest("") { RunId = "stop" }, default)).SessionId!;
+        var stop = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancel = runtime.CancelOwnedSend;
+        runtime.CancelOwnedSend = sessionId => sessionId == id ? stop.Task : cancel?.Invoke(sessionId);
+        using var grace = new CancellationTokenSource();
+        try
+        {
+            var abort = runtime.AbortTreeAsync(id, "timeout", grace.Token);
+            await grace.CancelAsync();
+            await Assert.ThrowsAsync<OperationCanceledException>(() => abort.WithinAsync(Hang));
+            await agents.ForgetRunAsync("stop");
+            Assert.AreEqual(OwnedSessionCommandAdmissionKind.Busy, host.Commands.AdmitSend(new("early", id, "Continue.")).Kind);
+        }
+        finally
+        {
+            runtime.CancelOwnedSend = cancel;
+            stop.TrySetResult();
+        }
+    }
+
+    [TestMethod]
+    public async Task ClosingAKeptSessionDuringAnAsk_DoesNotReleaseItUntilTheAskStops()
+    {
+        var (root, provider, host, driver, parent) = await CreateAsync();
+        await using var scope = root;
+        await using var closing = driver;
+        var agents = (CodeModeAgents)host.CodeModeAgents;
+        var id = (await agents.OpenAsync(parent.SessionId, new CodeModeAgentRequest("") { RunId = "closing" }, default)).SessionId!;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cancel = new CancellationTokenSource();
+        provider.Script(id, ScriptedTurnProvider.WaitThenReply(new TaskCompletionSource().Task, "Never.", entered));
+        var pending = agents.AskAsync("closing", id, "Start.", null, null, cancel.Token);
+        await entered.Task.WithinAsync(Hang);
+        await agents.ForgetRunAsync("closing");
+        Assert.IsTrue(host.RuntimeService.IsScriptChildBusy(id));
+        await cancel.CancelAsync();
+        Assert.AreEqual("aborted", (await pending.WithinAsync(Hang)).Status);
+        Assert.IsFalse(host.RuntimeService.IsScriptChildBusy(id));
+        await host.RuntimeService.WhenSettledAsync(parent.SessionId).WithinAsync(Hang);
+        Assert.AreEqual(1, provider.RequestsOf(parent.SessionId).Length);
     }
 
     [TestMethod]
@@ -231,7 +406,7 @@ public sealed class CodeModeAgentsTests
         Assert.AreEqual("""{"count": 3}""", corrected.Value);
         var requests = provider.RequestsOf(corrected.SessionId!);
         Assert.AreEqual(2, requests.Length, "one corrective prompt");
-        StringAssert.Contains(System.Text.Json.JsonSerializer.Serialize(requests[0].Conversation), "only one JSON value");
+        StringAssert.Contains(JsonSerializer.Serialize(requests[0].Conversation), "only one JSON value");
 
         provider.Turns.Enqueue(ScriptedTurnProvider.Reply("Three."));
         provider.Turns.Enqueue(ScriptedTurnProvider.Reply("Still three."));
@@ -240,6 +415,8 @@ public sealed class CodeModeAgentsTests
 
         Assert.IsFalse(missed.Succeeded);
         StringAssert.Contains(missed.Failure, "does not match the schema");
+        await host.RuntimeService.WhenSettledAsync(parent.SessionId).WithinAsync(Hang);
+        Assert.AreEqual(1, provider.RequestsOf(parent.SessionId).Length, "Neither the first answers nor the schema retries went to the parent.");
     }
 
     [TestMethod]

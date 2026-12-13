@@ -73,6 +73,7 @@ public sealed partial class FleetNodeService
         var request = new OwnedTextSendRequest(held.RunId, held.SessionId, held.Text)
         {
             Selection = selection, Attachments = held.Attachments?.Select(static file => file.Input()).ToArray(),
+            Provenance = held.ScriptOperationId is null ? null : CodeAlta.Agent.AgentPromptProvenance.Workflow,
         };
         OwnedSessionCommandAdmission admission;
         if (held.ScriptOperationId is { } operation)
@@ -211,6 +212,7 @@ public sealed partial class FleetNodeService
                 if (await _host.RuntimeService.TryGetRecoverableSessionAsync(held.SessionId).ConfigureAwait(false) is not { } session)
                 {
                     HeldSends.Remove(held.HoldId);
+                    FailScriptSend(held, "The session is no longer available.");
                     continue;
                 }
 
@@ -221,6 +223,7 @@ public sealed partial class FleetNodeService
                 {
                     case true:
                         HeldSends.Remove(held.HoldId);
+                        FailScriptSend(held, "The machine restarted during the script's prompt.");
                         LogInfo($"The held prompt {held.HoldId} of the session {held.SessionId} was sent before the restart.");
                         continue;
                     case null:
@@ -234,6 +237,9 @@ public sealed partial class FleetNodeService
                     : await WithinBudgetAsync(session, held.Title, held).ConfigureAwait(false);
                 // Nobody waits for this answer: a session at work takes the prompt into its queue rather than lose it.
                 if (result.Status == "busy" && held.ScriptOperationId is null) result = await QueueInSessionAsync(held).ConfigureAwait(false);
+                // A prompt whose journal could not be read stays reserved, just as a protected prompt we
+                // could not open does. Only hand off after the seat or the runtime has taken ownership.
+                if (held.ScriptOperationId is { } operation) ReleaseResumingScript(operation);
                 LogInfo($"The held prompt {held.HoldId} of the session {held.SessionId} was taken again after a restart ({result.Status}).");
             }
             catch (Exception exception) when (exception is IOException or InvalidOperationException or ObjectDisposedException or UnauthorizedAccessException

@@ -263,7 +263,10 @@ public sealed partial class SessionRuntimeService
             if (ScriptRuns is { } scripts) stops.Add(scripts.StopAsync(sessionId));
         }
 
-        await Task.WhenAll(stops).WaitAsync(cancellationToken).ConfigureAwait(false);
+        var stopping = Task.WhenAll(stops);
+        if (cancellationToken.CanBeCanceled && !stopping.IsCompleted && IsScriptChildBusy(rootSessionId))
+            stopping = HoldDuringScriptAbortAsync(rootSessionId, stopping);
+        await stopping.WaitAsync(cancellationToken).ConfigureAwait(false);
         foreach (var (sessionId, runId, lastRunId) in atWork)
         {
             await WhenRunEndedAsync(sessionId, cancellationToken).ConfigureAwait(false);
@@ -279,6 +282,14 @@ public sealed partial class SessionRuntimeService
     /// <returns>The reason, or <see langword="null"/> when no abort holds the session.</returns>
     public string? GetAbortReason(string sessionId)
         => !string.IsNullOrWhiteSpace(sessionId) && _abortHolds.TryGetValue(sessionId, out var reason) ? reason : null;
+
+    // The grace limits the driver's wait, not the stop operations. A late stop could abort the continuation
+    // or restore the abort hold on its queue (CancelOwnedSendAsync).
+    private async Task HoldDuringScriptAbortAsync(string sessionId, Task stopping)
+    {
+        using var child = HoldScriptChild(sessionId);
+        await stopping.ConfigureAwait(false);
+    }
 
     // The number of the last abort, which a send takes when it is admitted (ClaimRunAfterAborts).
     private long CaptureAbortSequence()

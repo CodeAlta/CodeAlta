@@ -178,12 +178,12 @@ public sealed partial class AgentHub : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(options);
 
-        return await RunAsync(sessionHandleId, () => options, cancellationToken).ConfigureAwait(false);
+        return await RunWhenReadyAsync(sessionHandleId, () => ValueTask.FromResult<AgentSendOptions?>(options), cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<AgentRunId> RunAsync(
+    internal async Task<AgentRunId> RunWhenReadyAsync(
         AgentSessionHandleId sessionHandleId,
-        Func<AgentSendOptions?> takeOptions,
+        Func<ValueTask<AgentSendOptions?>> takeOptions,
         CancellationToken cancellationToken)
     {
         var entry = await AcquireSessionEntryAsync(sessionHandleId, cancellationToken).ConfigureAwait(false);
@@ -191,7 +191,7 @@ public sealed partial class AgentHub : IAsyncDisposable
     }
 
     private async Task<AgentRunId> RunAsync(SessionEntry entry, AgentSessionHandleId sessionHandleId,
-        Func<AgentSendOptions?> takeOptions, CancellationToken cancellationToken)
+        Func<ValueTask<AgentSendOptions?>> takeOptions, CancellationToken cancellationToken)
     {
         var original = entry.Lifetime.RecordRun(() => entry.Coordinator.RunAsync(sessionHandleId, takeOptions, _events, cancellationToken));
         try
@@ -213,7 +213,7 @@ public sealed partial class AgentHub : IAsyncDisposable
     {
         try
         {
-            await RunAsync(entry, sessionHandleId, session.TakeProviderInitiatedRun, CancellationToken.None).ConfigureAwait(false);
+            await RunAsync(entry, sessionHandleId, () => ValueTask.FromResult(session.TakeProviderInitiatedRun()), CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception)
         {
@@ -1044,7 +1044,7 @@ public sealed partial class AgentHub : IAsyncDisposable
         // when a run that was waiting before it read the turn of the provider, and then does not start.
         public async Task<AgentRunId> RunAsync(
             AgentSessionHandleId sessionHandleId,
-            Func<AgentSendOptions?> takeOptions,
+            Func<ValueTask<AgentSendOptions?>> takeOptions,
             BoundedRuntimeEventStream<OrchestrationEvent> events,
             CancellationToken cancellationToken)
         {
@@ -1052,7 +1052,7 @@ public sealed partial class AgentHub : IAsyncDisposable
             var invocation = new OwnedSessionCommandService.OriginalInvocation();
             try
             {
-                if (takeOptions() is not { } options) return default;
+                if (await takeOptions().ConfigureAwait(false) is not { } options) return default;
                 var runId = await _failureOwner.RunAsync(invocation, () => _session.SendAsync(options, cancellationToken)).ConfigureAwait(false);
                 events.TryPublish(new RunStartedEvent(DateTimeOffset.UtcNow, sessionHandleId, runId));
                 events.TryPublish(new RunCompletedEvent(DateTimeOffset.UtcNow, sessionHandleId, runId));

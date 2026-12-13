@@ -86,6 +86,13 @@ public sealed class CodeModeAgents : ICodeModeAgents, IAsyncDisposable
         var (opened, refusal, warning) = await OpenCoreAsync(parentSessionId, request, state, cancellationToken).ConfigureAwait(false);
         if (opened is null) return refusal! with { Warning = warning };
         state.Kept[opened.SessionId] = (opened, request.StepId);
+        // ForgetRun may have closed the run while the host was preparing this child.
+        if (!_runs.TryGetValue(request.RunId, out var current) || current != state)
+        {
+            state.Kept.TryRemove(opened.SessionId, out _);
+            await _driver.CloseAsync(opened.Session).ConfigureAwait(false);
+            return new(opened.SessionId, false, "refused", null, "The script already ended.", SessionUsageTotals.None, TimeSpan.Zero);
+        }
         return new CodeModeAgentResult(opened.SessionId, true, "opened", null, null, SessionUsageTotals.None, TimeSpan.Zero)
         {
             Warning = warning,

@@ -198,7 +198,11 @@ public sealed class FleetAgentSessions : IRemoteParentNotifications
             // Only to the device that started the session, for the parent it named.
             var child = _state.Children.FirstOrDefault(value => string.Equals(value.ChildSessionId, notification.ChildSessionId, StringComparison.OrdinalIgnoreCase));
             if (child is null || !string.Equals(child.ParentSessionId, notification.ParentSessionId, StringComparison.OrdinalIgnoreCase)) return Task.CompletedTask;
-            Save(WithDelivery(_state, child, notification.ChildProjectId, notification.Kind, notification.Body, notification.RunId, notification.ContentId));
+            // A bare GUID as an answer/error id is reserved for EndScript, even when a provider chose
+            // such a content id. Older desktops recorded script lineage without the operation id.
+            var contentId = notification.Kind is "answer" or "error" && Guid.TryParseExact(notification.ContentId, "N", out _)
+                ? "turn:" + notification.ContentId : notification.ContentId;
+            Save(WithDelivery(_state, child, notification.ChildProjectId, notification.Kind, notification.Body, notification.RunId, contentId));
         }
 
         return Task.CompletedTask;

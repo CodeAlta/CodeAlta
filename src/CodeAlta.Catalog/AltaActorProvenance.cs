@@ -9,8 +9,8 @@ public sealed record AltaActorProvenance
     public const string AutomationKind = "automation";
 
     /// <summary>
-    /// The <see cref="Kind"/> of a script of Code Mode: a session its <c>agent()</c> creates names it, and the answer of that
-    /// session goes to the script, never to the session that runs the script.
+    /// The <see cref="Kind"/> of a child created for a script or an Adaptive review. A script gets its own
+    /// answer; after the script closes the child a direct prompt can continue it as an ordinary sub-agent.
     /// </summary>
     public const string WorkflowKind = "workflow";
 

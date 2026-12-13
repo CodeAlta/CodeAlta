@@ -2651,6 +2651,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         {
             WorktreeDirectory = worktree,
             SideForkOpened = session.SideForkOpened,
+            WorkflowContinued = savedLocalState?.WorkflowContinued == true,
             ForkedFrom = session.ForkedFrom,
             SpaceId = session.SpaceId,
             SessionKind = session.SessionKind,
@@ -2789,6 +2790,9 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(sendOptions);
+        if (session.CreatedBy?.Kind == AltaActorProvenance.WorkflowKind && IsScriptChildBusy(session.SessionId)
+            && IsDirectPrompt(session.SessionId, sendOptions.SourceSessionId, sendOptions.Provenance, queueKind: null))
+            throw new InvalidOperationException(ScriptChildBusyMessage);
         if (SendStarting is { } starting) await starting(session.SessionId, cancellationToken).ConfigureAwait(false);
         // A send cancelled before it got here (an abort of its tree after its admission) starts nothing, and lifts no hold.
         cancellationToken.ThrowIfCancellationRequested();
@@ -2817,39 +2821,36 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             {
             var candidate = await ResolveCoordinatorEntryAsync(session, options, ownedCommand: ownedCommand, failureCapture: failureCapture).ConfigureAwait(false);
             GetActorForWork(session.SessionId);
-            var sessionStateUpdated = false;
-            var sessionHandleId = await _sessionActors.GetOrCreate(session.SessionId).QueryAsync(
+            var sessionStateUpdated = await _sessionActors.GetOrCreate(session.SessionId).QueryAsync(
                     async actorCancellationToken =>
                     {
                         await Task.CompletedTask.ConfigureAwait(false);
                         if (!_entries.TryGetValue(session.SessionId, out var current) || !ReferenceEquals(current, candidate)
                             || !candidate.Matches(options, NormalizeOptionalText(candidate.PendingAgentPromptId)
                                 ?? NormalizeOptionalText(options.AgentPromptId) ?? NormalizeOptionalText(session.AgentPromptId)))
-                            return default(AgentSessionHandleId);
+                            return false;
                         handleUse = candidate.Attachment.TryAcquireWorkUse();
-                        if (handleUse is null) return default(AgentSessionHandleId);
+                        if (handleUse is null) return false;
                         // Matches deliberately ignores callbacks. Reject before taking ownership of
                         // any run/start/prompt state; a different caller may already have an active run.
                         if (ownedCommand && !HasOwnedCommandDefaults(candidate))
                         {
                             ownedDefaultsRejected = true;
-                            return default(AgentSessionHandleId);
+                            return false;
                         }
                         // An abort of the tree after the admission wins: the run is claimed on the actor, as the abort
                         // finds it. A prompt sent to a session an abort held lets its queue drain again after this run.
                         if (!ClaimRunAfterAborts(session, admittedAbortSequence))
                         {
                             abortedBeforeRun = true;
-                            return default(AgentSessionHandleId);
+                            return false;
                         }
                         candidate.PendingAgentPromptId = null;
                         // This send runs with the model of the attachment, which it chose.
                         candidate.PendingModel = null;
                         capturedEntry = candidate;
                         session.MarkStarted(DateTimeOffset.UtcNow);
-                        sessionStateUpdated = true;
-
-                        return candidate.SessionHandleId;
+                        return true;
                     },
                     coordinationCancellationToken)
                 .ConfigureAwait(false);
@@ -2857,12 +2858,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 throw new InvalidOperationException("Owned command requires matching host-owned session defaults.");
             if (abortedBeforeRun)
                 throw new OperationCanceledException("The session was aborted after this prompt was sent, before its run started.");
-            if (handleUse is null) continue;
-
-            if (sessionStateUpdated)
-            {
-                PublishSessionCatalogEvent(session);
-            }
+            if (!sessionStateUpdated) continue;
+            PublishSessionCatalogEvent(session);
 
             if (RunClaimed is { } claimed) await claimed(session.SessionId).ConfigureAwait(false);
             var runStartedAt = DateTimeOffset.UtcNow;
@@ -2938,7 +2935,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 sendOptions = WithArtifactViewNote(session.SessionId, sendOptions, out var artifactViewNoted);
 
                 Task<AgentRunId>? runOriginal = null;
-                runInvocation.Launch(() => runOriginal = RunCapturedAsync(sessionHandleId, sendOptions, execution.Token));
+                runInvocation.Launch(() => runOriginal = RunCapturedAsync(candidate, sendOptions, execution.Token));
                 if (await runInvocation.Outcome.ConfigureAwait(false) is { } runFailure) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(runFailure);
                 runId = await runOriginal!.ConfigureAwait(false);
                 askSubmission?.RecordRunReturned(runId);
@@ -3167,8 +3164,36 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         => ReferenceEquals(candidate.OnPermissionRequest, Permissions.OwnedDefaultPermissionHandler)
             && ReferenceEquals(candidate.OnUserInputRequest, Permissions.OwnedDefaultUserInputHandler);
 
-    private Task<AgentRunId> RunCapturedAsync(AgentSessionHandleId sessionHandleId, AgentSendOptions sendOptions, CancellationToken cancellationToken)
-        => _agentHub.RunAsync(sessionHandleId, sendOptions, cancellationToken);
+    // Change the recipient only when the direct prompt gets the run gate. A send can wait behind a script's
+    // cancelled turn; that turn must stay private, and the new one can fail before even writing a user message.
+    private Task<AgentRunId> RunCapturedAsync(RuntimeSessionEntry entry, AgentSendOptions sendOptions, CancellationToken cancellationToken,
+        string? queueKind = null)
+    {
+        if (!entry.AwaitingDirectPrompt || !IsDirectPrompt(entry.SessionId, sendOptions.SourceSessionId, sendOptions.Provenance, queueKind))
+            return _agentHub.RunAsync(entry.SessionHandleId, sendOptions, cancellationToken);
+
+        return _agentHub.RunWhenReadyAsync(entry.SessionHandleId, async () =>
+        {
+            await GetActorForWork(entry.SessionId).QueryAsync(async token =>
+            {
+                if (!entry.WorkflowContinued)
+                {
+                    var session = entry.ToDescriptor();
+                    var state = await _sessionViewCatalog.JournalStore.ReadLatestStateAsync(entry.SessionId, entry.CreatedAt, token).ConfigureAwait(false);
+                    if (state is null)
+                    {
+                        state = new SessionViewLocalState();
+                        CopySessionMetadata(session, state);
+                    }
+                    state.WorkflowContinued = true;
+                    await _sessionViewCatalog.JournalStore.AppendStateAsync(session, state, token).ConfigureAwait(false);
+                    entry.WorkflowContinued = true;
+                }
+                return true;
+            }, cancellationToken).ConfigureAwait(false);
+            return sendOptions;
+        }, cancellationToken);
+    }
 
     /// <summary>
     /// Persists a prompt in the queue of a session. It is sent when the session has nothing in flight: at once for a
@@ -3236,7 +3261,18 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     private async Task<SessionViewQueuedPrompt> QueueThenDrainAsync(SessionViewDescriptor session, string prompt, string kind,
         AltaActorProvenance? submittedBy, IReadOnlyList<SessionViewQueuedPromptImage>? images)
     {
+        ArgumentNullException.ThrowIfNull(session);
+        // Like an explicit send, a new prompt can resume a stopped script child. Host deliveries and a queue
+        // admitted before the abort must not release its hold.
+        long? resume = null;
+        if (session.CreatedBy?.Kind == AltaActorProvenance.WorkflowKind && CanNotifyParent(session)
+            && IsDirectPrompt(session.SessionId, AgentSource(submittedBy), SessionPromptProvenance.Of(kind, submittedBy), kind))
+        {
+            if (IsScriptChildBusy(session.SessionId)) throw new InvalidOperationException(ScriptChildBusyMessage);
+            resume = CaptureAbortSequence();
+        }
         var item = await QueuePromptOwnedBodyAsync(session, prompt, kind, submittedBy, images, CancellationToken.None).ConfigureAwait(false);
+        if (resume is { } sequence) ClaimRunAfterAborts(session, sequence);
         ScheduleQueueDrain(session.SessionId);
         return item;
     }
@@ -3614,8 +3650,15 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         SessionExecutionOptions options,
         AgentSteerOptions steerOptions,
         CancellationToken cancellationToken = default)
-        => await AdmitAsync(() => SteerOwnedBodyAsync(session, options, steerOptions, cancellationToken), cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        ArgumentNullException.ThrowIfNull(steerOptions);
+        if (session.CreatedBy?.Kind == AltaActorProvenance.WorkflowKind && IsScriptTurn(session.SessionId)
+            && IsDirectPrompt(session.SessionId, steerOptions.SourceSessionId, steerOptions.Provenance, queueKind: null))
+            throw new InvalidOperationException("This turn answers a script. Send a new prompt instead of steering it.");
+        return await AdmitAsync(() => SteerOwnedBodyAsync(session, options, steerOptions, cancellationToken), cancellationToken)
             .WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
 
     private async Task<AgentRunId> SteerOwnedBodyAsync(SessionViewDescriptor session, SessionExecutionOptions options,
         AgentSteerOptions steerOptions, CancellationToken cancellationToken)
@@ -4282,9 +4325,10 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     }
 
     private static string? BuildParentNotificationGuidance(SessionViewDescriptor session)
-        => string.IsNullOrWhiteSpace(session.ParentSessionId)
-            ? null
-            : $"Parent session: `{session.ParentSessionId}`. CodeAlta auto-forwards your final assistant reply. For progress/intermediate parent updates, include `<notify-parent>update text</notify-parent>` in an assistant reply.";
+        => !CanNotifyParent(session) ? null
+            : session.CreatedBy?.Kind == AltaActorProvenance.WorkflowKind
+                ? $"Parent session: `{session.ParentSessionId}`. While the script drives this session, answer the script directly. If continued directly after the script, CodeAlta forwards your final reply and `<notify-parent>update text</notify-parent>` updates to the parent."
+                : $"Parent session: `{session.ParentSessionId}`. CodeAlta auto-forwards your final assistant reply. For progress/intermediate parent updates, include `<notify-parent>update text</notify-parent>` in an assistant reply.";
 
     // What a session titled by its model is asked. The session adds it to the developer instructions of a run
     // while that is its mode and nobody named it, so a change of mode reaches the next prompt without attaching the
@@ -5389,7 +5433,9 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                         projector.Entry.CreatedBy?.SourceSessionId);
                 return actor.QueryAsync(async _ =>
                 {
-                    if (arrivedOnOpenActivity) ObserveAdmittedActivity(sessionId, projector.Entry!, @event);
+                    // A stale idle would clear the new run's streamed content even before the notification check.
+                    if (projector.Entry!.IsLateScriptEvent(@event)) return true;
+                    if (arrivedOnOpenActivity) ObserveAdmittedActivity(sessionId, projector.Entry, @event);
                     // Projection clears the active run before its effects forward a child's answer or drain the
                     // queue. Keep that handoff visible without treating unrelated provider callbacks as work.
                     handingOff = (projector.Entry!.HasActiveRun && IsQueueDrainTrigger(@event))
@@ -5405,7 +5451,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                         RunEventObserver?.Invoke(envelope);
                         mark(envelope);
                     }
-                    notifications = projector.Entry!.TakeParentNotifications(sanitized);
+                    notifications = projector.Entry.TakeParentNotifications(sanitized);
                     startedQueueItemId = projector.Entry.TakeQueueItemStartedBy(@event);
                     // A failure the session goes on from with the next model of its tier is not told to the parent,
                     // and its queue waits for the run that continues: both are held until the fallback settles.
@@ -5618,7 +5664,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                     };
                     if (askExecution is not null) sendOptions = ComposeRunAsk(askExecution, work.Entry, sendOptions);
                     sendOptions = WithWorkFolderNote(sessionId, sendOptions, out var workFolderNoted);
-                    var runId = await _agentHub.RunAsync(work.SessionHandleId, sendOptions, work.Entry.Attachment.Cancellation.Token)
+                    var runId = await RunCapturedAsync(work.Entry, sendOptions, work.Entry.Attachment.Cancellation.Token, work.Prompt.Kind)
                         .ConfigureAwait(false);
                     WorkFolderNoted(sessionId, workFolderNoted);
                     await MarkQueuedPromptSubmittedAsync(work.Entry, work.Prompt.QueueItemId, runId, runStartedAt, DateTimeOffset.UtcNow).ConfigureAwait(false);
@@ -5708,7 +5754,6 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                         ClearDeferredQueueDrain(sessionId);
                     }
 
-                    var sessionHandleId = entry.SessionHandleId;
                     // What waits in the queue is run by the attachment of the session, without a send that prepares
                     // it. A session whose worktree was removed meanwhile is attached again first, in the folder of
                     // its project: the answer a child forwards to it is then read, and not lost to a run that
@@ -5726,7 +5771,6 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                         entry = prepared.Entry!;
                         // The attachment runs with the pending model now.
                         entry.PendingModel = null;
-                        sessionHandleId = entry.SessionHandleId;
                     }
 
                     var use = entry.Attachment.TryAcquireHandleUse();
@@ -5742,7 +5786,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                     await _sessionViewCatalog.JournalStore.AppendStateAsync(entry.ToDescriptor(), localState, actorCancellationToken).ConfigureAwait(false);
                     entry.BeginQueueDrain(item.QueueItemId);
                     PublishQueueChanged(sessionId, localState, item, timestamp, isEnqueued: false);
-                    return new QueuedPromptDrainWork(sessionHandleId, CloneQueuedPrompt(item), entry, use);
+                    return new QueuedPromptDrainWork(CloneQueuedPrompt(item), entry, use);
                     }
                     catch { use.Dispose(); throw; }
                 },
@@ -6280,6 +6324,34 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)),
             OnUserInputRequest = static (_, _) => Task.FromResult(new AgentUserInputResponse(new Dictionary<string, string>(StringComparer.Ordinal))),
         };
+
+    /// <summary>Records a prompt sent or steered by a command, on the same actor that records the start of its turn.</summary>
+    /// <param name="session">The session that took the prompt.</param>
+    /// <param name="runId">The run when known, or null for a detached submission.</param>
+    /// <param name="kind">The command that submitted the prompt.</param>
+    /// <param name="prompt">The prompt as submitted.</param>
+    /// <param name="submittedBy">Who sent it.</param>
+    /// <param name="steered">Whether the prompt joined an existing run instead of starting one.</param>
+    /// <param name="cancellationToken">Cancels the submission record.</param>
+    /// <returns>A task that completes when the prompt is recorded.</returns>
+    public Task RecordPromptSubmissionAsync(SessionViewDescriptor session, string? runId, string kind, string prompt,
+        AltaActorProvenance submittedBy, bool steered, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        ArgumentException.ThrowIfNullOrWhiteSpace(kind);
+        ArgumentNullException.ThrowIfNull(prompt);
+        ArgumentNullException.ThrowIfNull(submittedBy);
+        return AdmitAsync(async () =>
+        {
+            using var work = ClaimRetentionWork(session.SessionId, session.ParentSessionId, session.CreatedBy?.SourceSessionId);
+            using var lease = HoldForWrite(session.SessionId);
+            if (!steered) await _agentSessionCatalog.NotifySessionUpdatedAsync(session.SessionId, cancellationToken).ConfigureAwait(false);
+            // A detached send can still be waiting at the run gate. A separate read and write of its state
+            // outside the actor could put back the script recipient just after the direct prompt took over.
+            await PersistPromptProvenanceAsync(session, runId, queued: false, kind, prompt, submittedBy, cancellationToken).ConfigureAwait(false);
+            if (!steered) PublishSessionAgentConfigurationEvent(session);
+        }, cancellationToken);
+    }
 
     private async Task PersistPromptProvenanceAsync(
         SessionViewDescriptor session,
@@ -7239,6 +7311,24 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
 
         public bool ActiveRunFromQueue { get; private set; }
 
+        public volatile bool WorkflowContinued;
+
+        public bool AwaitingDirectPrompt => !WorkflowContinued && CreatedBy?.Kind == AltaActorProvenance.WorkflowKind
+            && CanNotifyParent(ParentSessionId, CreatedBy);
+
+        private HashSet<string>? _scriptRunIds;
+
+        // A provider can return an id before it publishes anything, or fail before it returns one. Remember
+        // both sources on this attachment. A delayed terminal event must not end or restart the new turn.
+        private void RememberScriptRun(AgentRunId runId)
+        {
+            if (AwaitingDirectPrompt)
+                (_scriptRunIds ??= new(StringComparer.Ordinal)).Add(runId.Value);
+        }
+
+        public bool IsLateScriptEvent(AgentEvent @event)
+            => WorkflowContinued && @event.RunId is { } run && _scriptRunIds?.Contains(run.Value) == true && ShouldTrackRunId(@event);
+
         private ParentFinalNotificationCandidate? _lastParentFinalCandidate;
 
         private string? _lastParentIdleRunId;
@@ -7350,6 +7440,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
 
             if (@event.RunId is { } runId && ShouldTrackRunId(@event))
             {
+                if (LastRunId != runId) RememberScriptRun(runId);
                 // A run that goes on after a failed one makes that failure a thing of the past.
                 if (ActiveRunId is null && @event is not AgentErrorEvent) LastRunFailed = false;
                 // What was suggested answered the turn before the run that starts.
@@ -7479,12 +7570,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
 
         public IReadOnlyList<ParentNotificationWork> TakeParentNotifications(AgentEvent? @event)
         {
-            // A session a script created answers the script, which waits for its outcome: its parent is told nothing.
-            if (string.IsNullOrWhiteSpace(ParentSessionId) || @event is null
-                || string.Equals(CreatedBy?.Kind, AltaActorProvenance.WorkflowKind, StringComparison.Ordinal))
-            {
-                return [];
-            }
+            if (@event is null || !CanNotifyParent(ParentSessionId, CreatedBy) || AwaitingDirectPrompt) return [];
 
             if (@event is AgentContentCompletedEvent { Kind: AgentContentKind.Assistant } completed)
             {
@@ -7571,6 +7657,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
 
         public bool MarkActiveRunIfStillInFlight(AgentRunId runId, DateTimeOffset runStartedAt, bool fromQueue = false)
         {
+            RememberScriptRun(runId);
             if (LastTerminalEventAt >= runStartedAt)
             {
                 return false;
@@ -7626,7 +7713,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
 
     }
 
-    private sealed record QueuedPromptDrainWork(AgentSessionHandleId SessionHandleId, SessionViewQueuedPrompt Prompt,
+    private sealed record QueuedPromptDrainWork(SessionViewQueuedPrompt Prompt,
         RuntimeSessionEntry Entry, OwnedProviderEventForwarding.Use Use);
 
     private sealed record ParentNotificationPayload(string Kind, string Body);

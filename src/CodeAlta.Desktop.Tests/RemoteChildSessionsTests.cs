@@ -284,6 +284,54 @@ public sealed class RemoteChildSessionsTests
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
+    public async Task AfterAScriptTimeoutAndRestart_OnlyTheDirectContinuationReachesTheParent(bool legacy)
+    {
+        var token = TestContext.CancellationToken;
+        await using var two = await TwoHosts.StartAsync(token, startDeliveries: false);
+        var parent = await two.CreateParentAsync(token);
+        var outbox = two.Node.Service.AgentSessions;
+        outbox.WritePolicy(new FleetAgentPolicyInfo(["default"]));
+        var prompts = RecordPrompts(two.ParentProvider, 4);
+        two.Node.Provider.Turns.Enqueue((_, _) => Task.FromResult(ScriptedFleetProvider.Answer("Script only.")));
+        var created = await two.Children.CreateAsync(Request(parent.SessionId, "Start.") with { ForScript = true }, token);
+        Assert.AreEqual("created", created.Status, created.Message);
+        var id = created.SessionId!;
+        await WaitForAsync(() => outbox.Take(two.Fleet.DeviceId, 10).Count == 1, "the script outcome to be ready", token);
+        Assert.AreEqual("timeout", (await two.Children.WaitForAnswerAsync(id, TimeSpan.Zero, token)).Status);
+        await WaitForAsync(() => two.Machine.Listing.Sessions.Any(session => session.Id == id && session.State == "idle"), "the child to be idle", token);
+
+        if (legacy)
+        {
+            var path = Path.Combine(two.Desktop.CatalogOptions.FleetRoot, "agents", "children.json");
+            var children = System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(path, token))!.AsArray();
+            Assert.IsTrue(children.Single()!.AsObject().Remove("scriptOperationId"));
+            await File.WriteAllTextAsync(path, children.ToJsonString(), token);
+        }
+        await using var restarted = new DesktopRemoteChildren(two.Desktop, two.Fleet, "desktop-pc");
+        Assert.AreEqual(!legacy, restarted.Children.Single().ScriptOperationId.HasValue);
+        two.Node.Provider.Turns.Enqueue((_, _) => Task.FromResult(ScriptedFleetProvider.Answer("<notify-parent>Progress.</notify-parent>Direct answer.")));
+        var sent = await restarted.SendAsync(new RemoteMessageRequest(parent.SessionId, id, "Continue.", "send")
+            { SpaceId = "default", Floor = await two.Desktop.RuntimeService.GetFleetFloorAsync(parent.SessionId, token) }, token);
+        Assert.AreEqual("accepted", sent.Status, sent.Message);
+        await WaitForAsync(() => two.Node.Provider.Prompts.Count == 2, "the direct turn to run", token);
+        await two.Node.Host.RuntimeService.WhenSettledAsync(id, token).WithinAsync(Patience, token);
+        Assert.AreEqual(3, outbox.Take(two.Fleet.DeviceId, 10).Count);
+        // A provider can give a direct reply a GUID of its own. It must not look like the script operation.
+        await outbox.EnqueueAsync(new RemoteParentNotification(id, null, parent.SessionId, two.Fleet.DeviceId, "error",
+            "Direct failure.", "another-run", Guid.NewGuid().ToString("N")));
+        Assert.AreEqual(3, await restarted.DeliverOnceAsync(token));
+        Assert.AreEqual(0, outbox.Take(two.Fleet.DeviceId, 10).Count, "the late script result was acknowledged too");
+        await two.Desktop.RuntimeService.WhenSettledAsync(parent.SessionId, token).WithinAsync(Patience, token);
+        var delivered = string.Join("\n", prompts);
+        StringAssert.Contains(delivered, "Progress.");
+        StringAssert.Contains(delivered, "Direct answer.");
+        StringAssert.Contains(delivered, "Direct failure.");
+        Assert.IsFalse(delivered.Contains("Script only.", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public async Task EndingTheScriptWait_StopsItsRemoteChildAndForgetsTheWaiter(bool timeout)
     {
         var token = TestContext.CancellationToken;
@@ -310,12 +358,32 @@ public sealed class RemoteChildSessionsTests
             Assert.AreEqual("created", created.Status, created.Message);
             await entered.Task.WithinAsync(Patience, token);
             var id = created.SessionId!;
+            await WaitForAsync(() => two.Machine.Listing.Sessions.Any(session => session.Id == id), "the child to be listed", token);
+            var prompt = new RemoteMessageRequest(parent.SessionId, id, "Continue.", "queue")
+                { SpaceId = "default", Floor = await two.Desktop.RuntimeService.GetFleetFloorAsync(parent.SessionId, token) };
+            var busy = await two.Children.SendAsync(prompt, token);
+            Assert.AreEqual("refused", busy.Status, busy.Message);
+            StringAssert.Contains(busy.Message, "script");
+            var client = await two.Machine.WaitOnlineAsync(token);
+            var personal = await client.SendAsync(new FleetSendParams(id, "Interfere.", new FleetModelSelection(ModelId: "other")), Guid.NewGuid().ToString("N"), token);
+            Assert.AreEqual("busy", personal.Status);
+            var refused = await Assert.ThrowsExactlyAsync<FleetException>(() => client.QueueAsync(new FleetQueueParams(id, "Interfere.") { Selection = new FleetModelSelection(ModelId: "other") }, Guid.NewGuid().ToString("N"), token));
+            Assert.AreEqual(FleetErrorCodes.ServerBusy, refused.Error.Code);
             if (timeout) Assert.AreEqual("timeout", (await two.Children.WaitForAnswerAsync(id, TimeSpan.Zero, token)).Status);
             else await Assert.ThrowsAsync<OperationCanceledException>(() => two.Children.WaitForAnswerAsync(id, null, new CancellationToken(true)));
 
             Assert.AreEqual("refused", (await two.Children.WaitForAnswerAsync(id, TimeSpan.Zero, token)).Status, "no abandoned answer entry");
             Assert.AreEqual("cancelled", two.Node.Host.RuntimeService.GetAbortReason(id), "the node aborted the child tree");
             await stopped.Task.WithinAsync(Patience, token);
+            Assert.AreEqual(0, two.Node.Service.AgentSessions.Take(two.Fleet.DeviceId, 10).Count);
+            var prompts = RecordPrompts(two.ParentProvider, 2);
+            two.Node.Provider.Turns.Enqueue((_, _) => Task.FromResult(ScriptedFleetProvider.Answer("Direct answer.")));
+            var sent = await two.Children.SendAsync(prompt, token);
+            Assert.AreEqual("queued", sent.Status, sent.Message);
+            await two.Node.Host.RuntimeService.WhenSettledAsync(id, token).WithinAsync(Patience, token);
+            Assert.AreEqual(1, await two.Children.DeliverOnceAsync(token));
+            await two.Desktop.RuntimeService.WhenSettledAsync(parent.SessionId, token).WithinAsync(Patience, token);
+            StringAssert.Contains(prompts.Single(), "Direct answer.");
         }
         finally
         {
@@ -343,6 +411,7 @@ public sealed class RemoteChildSessionsTests
             await entered.Task.WithinAsync(Patience, token);
             var created = await two.Children.CreateAsync(Request(parent.SessionId, "This must not run.") with { ForScript = true }, token);
             Assert.AreEqual(1, created.QueuedPosition, created.Message);
+            Assert.IsTrue(two.Node.Host.RuntimeService.IsScriptChildBusy(created.SessionId!));
             if (byNode)
             {
                 var queued = (await client.ListSeatsAsync(token)).Queue.Single();

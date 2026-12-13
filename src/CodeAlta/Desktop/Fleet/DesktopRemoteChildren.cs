@@ -16,10 +16,14 @@ namespace CodeAlta.Desktop.Fleet;
 /// <param name="MachineId">The device id of the machine.</param>
 /// <param name="MachineName">Its name.</param>
 /// <param name="ParentSessionId">The session of the agent, here.</param>
-/// <param name="ForScript">Whether a script waits for its answer, rather than its parent.</param>
+/// <param name="ForScript">Whether a script started the child.</param>
 /// <param name="CreatedAt">When it was started.</param>
 internal sealed record DesktopRemoteChild(string ChildSessionId, string MachineId, string MachineName, string ParentSessionId, bool ForScript,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt)
+{
+    // Keep the operation after its waiter leaves: its result can arrive after a timeout or a restart.
+    public Guid? ScriptOperationId { get; init; }
+}
 
 /// <summary>
 /// The sessions the agents of this computer start on other machines and the prompts they send there
@@ -183,7 +187,10 @@ internal sealed class DesktopRemoteChildren : IRemoteChildSessions, IAsyncDispos
                     if (created.ScriptOperationId is not { } operation) return Refused("unavailable", $"{name} did not accept a script child.", name);
                     _answers.TryAdd(created.SessionId, new ScriptWaiter(host, operation));
                 }
-                Remember(new DesktopRemoteChild(created.SessionId, host.MachineId!, name, request.ParentSessionId, request.ForScript, _time.GetUtcNow()));
+                Remember(new DesktopRemoteChild(created.SessionId, host.MachineId!, name, request.ParentSessionId, request.ForScript, _time.GetUtcNow())
+                {
+                    ScriptOperationId = request.ForScript ? created.ScriptOperationId : null,
+                });
             }
             finally
             {
@@ -492,12 +499,13 @@ internal sealed class DesktopRemoteChildren : IRemoteChildSessions, IAsyncDispos
             return false;
         }
 
-        if (child.ForScript)
+        // Only the operation's own delivery is for the script. Older children.json files recorded only
+        // ForScript: EndScript used a bare N-format GUID, unlike ordinary answer and error content ids.
+        if (child.ForScript && delivery.Kind is "answer" or "error" && Guid.TryParseExact(delivery.ContentId, "N", out var operation)
+            && (child.ScriptOperationId is null || child.ScriptOperationId == operation))
         {
-            if (delivery.Kind is "answer" or "error" && _answers.TryGetValue(child.ChildSessionId, out var waiter)
-                && delivery.ContentId == waiter.Operation.ToString("N"))
-                waiter.Answer.TrySetResult(delivery.Kind == "answer" ? new RemoteChildAnswer("completed", delivery.Body, null) : new RemoteChildAnswer("failed", null, delivery.Body));
-            return true;
+            return _answers.TryGetValue(child.ChildSessionId, out var waiter) && waiter.Operation == operation
+                && waiter.Answer.TrySetResult(delivery.Kind == "answer" ? new RemoteChildAnswer("completed", delivery.Body, null) : new RemoteChildAnswer("failed", null, delivery.Body));
         }
 
         try

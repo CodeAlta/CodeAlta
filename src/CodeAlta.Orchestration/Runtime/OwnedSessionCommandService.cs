@@ -624,7 +624,8 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
             }
             // A session attached again for its queue, or already running/draining a queued turn, runs that first.
             if (_active.ContainsKey(request.SessionId) || _attachingForQueue.Contains(request.SessionId)
-                || _runtime.IsSessionBusyForSend(request.SessionId))
+                || _runtime.IsSessionBusyForSend(request.SessionId)
+                || (request.Provenance is null or AgentPromptProvenance.AgentSession && _runtime.IsScriptChildBusy(request.SessionId)))
                 return new(OwnedSessionCommandAdmissionKind.Busy);
             if (request.Selection is not null && (_compacting.Contains(request.SessionId)
                 || _steering.Contains(request.SessionId) || _abortingRuns.Contains(request.SessionId)))
@@ -714,7 +715,7 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
             if (_closed || _retained) return new(OwnedSessionCommandAdmissionKind.Closed);
             if (Retiring(request.SessionId)) return new(OwnedSessionCommandAdmissionKind.Busy);
             if (!HasRoom()) return new(OwnedSessionCommandAdmissionKind.Capacity);
-            if (_steering.Contains(request.SessionId)) return new(OwnedSessionCommandAdmissionKind.Busy);
+            if (_steering.Contains(request.SessionId) || _runtime.IsScriptTurn(request.SessionId)) return new(OwnedSessionCommandAdmissionKind.Busy);
             var receipt = new OwnedSessionCommandReceipt(request.ClientRequestId, OwnedSessionCommandKind.Steer, request.SessionId);
             operation = new(request, receipt);
             Keep(new ReceiptEntry(receipt, Steer: request, Release: operation.ReleaseDecision));

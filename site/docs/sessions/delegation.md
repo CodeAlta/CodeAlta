@@ -35,7 +35,7 @@ In CodeAlta Desktop:
 
 - The sub-agents of a session are listed under it in the Explorer, and the session shows how many it started. Click its arrow to hide or show them.
 - The 4 most recent are listed, and **Show more…** lists the others. **Settings > Appearance** sets that number.
-- A sub-agent is an ordinary session: open it to follow its work, or to write to it.
+- Open a sub-agent to follow its work or write to it. A sub-agent started by a [script](code-mode.md) answers the script. Once the script lets it go, even after a timeout or cancellation, you or the parent can continue it directly. Its replies then go to the parent.
 - What agents send each other is shown as an **Agent message**, in its own color, with the name of the session it comes from. Click the name to open that session.
 - What CodeAlta sends a session by itself is titled by what it is, not **You**: **Reminder**, **Background job**, **User review**, **User answer**, **Automation**, **Model fallback**. CodeAlta TUI says the same in place of **User Prompt**.
 

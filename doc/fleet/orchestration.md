@@ -213,6 +213,8 @@ editor says why another one is refused:
 - The workflow's run stays owned by the session that runs the script. Its signed start asks for a script child, not
   per-turn notifications. The node delivers one outcome after the child and its work settle; the delivery waits while
   the parent is offline. The start receipt identifies the operation the parent can stop, even between turns or in the seat queue.
+  Desktop keeps that id with the child: a late outcome of that operation never reaches the parent, but a reply
+  to a later direct prompt does.
 - The run's graph (the Code Mode graph already drawn by the desktop) spans machines; one trace follows it
   ([observability](observability.md#traces)).
 - Scripts used by unattended runs are **approved versions**: an automation pins the hash it was allowed with (as

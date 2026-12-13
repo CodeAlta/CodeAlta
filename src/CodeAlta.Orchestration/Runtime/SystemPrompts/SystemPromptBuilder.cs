@@ -1038,7 +1038,7 @@ public sealed class SystemPromptBuilder
     internal const string CodeModeOnlyGuidance = "The tools of CodeAlta that are not in your tool list are called from scripts in `exec`, as `tools.<name>(args)`, the commands of `alta` as `alta.<group>.<command>(args)` and the tools of MCP servers as `mcp.<server>.<tool>(args)`: batch them in one script instead of one `exec` per call.";
 
     /// <summary>The line added for a session a script started: each level of sub-agents is a whole session more.</summary>
-    internal const string CodeModeSubAgentGuidance = "You are a sub-agent of a script: do your part yourself, with direct calls or a script of tool calls; start sub-agents only when your part is itself large and splits.";
+    internal const string CodeModeSubAgentGuidance = "As a sub-agent, do your part yourself, with direct calls or a script of tool calls; start sub-agents only when your part is itself large and splits.";
 
     // The section of a session that has exec, or null for one that has not.
     private static string? BuildCodeModeGuidance(SystemPromptBuildRequest request, IReadOnlySet<string> disabledTools)

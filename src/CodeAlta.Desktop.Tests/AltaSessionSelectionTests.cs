@@ -5,6 +5,7 @@ using CodeAlta.Catalog;
 using CodeAlta.LiveTool;
 using CodeAlta.Orchestration.Hosting;
 using CodeAlta.Orchestration.Runtime;
+using CodeAlta.Orchestration.Runtime.Scripts;
 
 namespace CodeAlta.Desktop.Tests;
 
@@ -129,6 +130,80 @@ public sealed class AltaSessionSelectionTests
         var user = await commands.InvokeAsync(["session", "queue", target.SessionId, "--message", "later", "--permission-mode", SessionPermissionModes.Bypass], caller: AltaCallerIdentity.Cli);
         Assert.AreEqual(AltaExitCodes.Success, user.ExitCode, user.Transcript);
         Assert.AreEqual(SessionPermissionPolicy.Approve, host.RuntimeService.GetPermissionPolicy(target.SessionId));
+    }
+
+    [TestMethod]
+    public async Task AScriptChild_RefusesDirectCommandsWhileKept_AndPromisesNotificationsAfterClose()
+    {
+        using var temp = new TempFolder();
+        var provider = new GatedProvider();
+        await using var host = await CreateHostAsync(temp, provider, inherit: () => false);
+        var parent = await host.Commands.CreateDraftSessionAsync(host.CurrentProject, provider.Descriptor, "Parent");
+        var commands = DesktopAltaTools.Attach(host, new AltaReminderService(new AltaServiceCollection()));
+        var caller = new AltaCallerIdentity { Kind = "agent", SourceSessionId = parent.SessionId };
+        var agents = (CodeModeAgents)host.CodeModeAgents;
+        var opened = await agents.OpenAsync(parent.SessionId, new CodeModeAgentRequest("") { RunId = "kept" }, default);
+        Assert.IsNotNull(opened.SessionId, opened.Failure);
+        var id = opened.SessionId;
+        foreach (var command in new[] { "send", "message", "queue", "steer" })
+        {
+            var refused = await commands.InvokeAsync(["session", command, id, "--stdin"], stdin: "Too soon.", caller: caller);
+            Assert.AreEqual(AltaExitCodes.Unsupported, refused.ExitCode, refused.Transcript);
+            StringAssert.Contains(refused.Transcript, "session.scriptBusy");
+            Assert.IsFalse(refused.Transcript.Contains("shouldYield", StringComparison.Ordinal));
+        }
+
+        Assert.IsTrue((await agents.AskAsync("kept", id, "Start.", null, null, default)).Succeeded);
+        await agents.CloseAsync("kept", id);
+        var gate = provider.Hold();
+        try
+        {
+            var sent = await commands.InvokeAsync(["session", "message", id, "--stdin"], stdin: "Continue.", caller: caller);
+            Assert.AreEqual(AltaExitCodes.Success, sent.ExitCode, sent.Transcript);
+            using var record = Record(sent, "alta.session.message.sent");
+            Assert.IsTrue(record.RootElement.GetProperty("notification").GetProperty("automaticParentNotification").GetBoolean());
+            Assert.IsTrue(record.RootElement.GetProperty("shouldYield").GetBoolean());
+            var steered = await commands.InvokeAsync(["session", "steer", id, "--stdin"], stdin: "Also check.", caller: caller);
+            Assert.AreEqual(AltaExitCodes.Success, steered.ExitCode, steered.Transcript);
+            using var steer = Record(steered, "alta.session.steered");
+            Assert.IsTrue(steer.RootElement.GetProperty("notificationExpected").GetBoolean());
+            var queued = await commands.InvokeAsync(["session", "send", id, "--queue-if-busy", "--stdin"], stdin: "Last.", caller: caller);
+            Assert.AreEqual(AltaExitCodes.Success, queued.ExitCode, queued.Transcript);
+            using var queue = Record(queued, "alta.session.queued");
+            Assert.IsTrue(queue.RootElement.GetProperty("notificationExpected").GetBoolean());
+        }
+        finally { gate.TrySetResult(); }
+        await host.RuntimeService.WhenSettledAsync(parent.SessionId).WithinAsync(TestTime.Seconds(20));
+        var journal = new SessionViewJournalStore(host.CatalogOptions);
+        var state = await journal.ReadLatestStateAsync(parent.SessionId, parent.CreatedAt);
+        Assert.AreEqual(2, state!.PromptProvenance.Count(prompt => prompt.SubmittedBy?.SourceSessionId == id));
+        var child = (await host.RuntimeService.TryGetResumableSessionAsync(id))!;
+        var continued = await journal.ReadLatestStateAsync(id, child.CreatedAt);
+        Assert.IsTrue(continued!.WorkflowContinued);
+        Assert.AreEqual(3, continued.PromptProvenance.Count(prompt => prompt.SubmittedBy?.SourceSessionId == parent.SessionId));
+    }
+
+    [TestMethod]
+    public async Task AnAdaptiveCritic_NeverForwardsOrPromisesItsReplies_EvenWhenAUserContinuesIt()
+    {
+        using var temp = new TempFolder();
+        var provider = new GatedProvider();
+        await using var host = await CreateHostAsync(temp, provider, inherit: () => false);
+        var parent = await host.Commands.CreateDraftSessionAsync(host.CurrentProject, provider.Descriptor, "Reviewed");
+        var critic = await host.Commands.CreateDraftSessionAsync(host.CurrentProject, provider.Descriptor, "Critic",
+            new AltaActorProvenance { Kind = AltaActorProvenance.WorkflowKind, PromptProvenance = AgentPromptProvenance.AdaptiveReview },
+            null, null, null, null, parent.SessionId);
+        var commands = DesktopAltaTools.Attach(host, new AltaReminderService(new AltaServiceCollection()));
+        var caller = new AltaCallerIdentity { Kind = "agent", SourceSessionId = parent.SessionId };
+        var result = await commands.InvokeAsync(["session", "send", critic.SessionId, "--stdin"], stdin: "Review.", caller: caller);
+        Assert.AreEqual(AltaExitCodes.Success, result.ExitCode, result.Transcript);
+        Assert.IsFalse(result.Transcript.Contains("automaticParentNotification", StringComparison.Ordinal));
+        Assert.IsFalse(result.Transcript.Contains("shouldYield", StringComparison.Ordinal));
+        await host.RuntimeService.WhenSettledAsync(parent.SessionId).WithinAsync(TestTime.Seconds(20));
+        var receipt = host.Commands.AdmitSend(new(Guid.NewGuid().ToString("N"), critic.SessionId, "Explain.")).Receipt!;
+        Assert.AreEqual(OwnedSessionCommandOutcome.Completed, (await receipt.Completion.WithinAsync(TestTime.Seconds(20))).Outcome);
+        await host.RuntimeService.WhenSettledAsync(parent.SessionId).WithinAsync(TestTime.Seconds(20));
+        Assert.AreEqual(2, provider.Turns.Count, "Neither reply started the reviewed session.");
     }
 
     [TestMethod]

@@ -120,7 +120,8 @@ public sealed class HeadlessSessionDriver : IAsyncDisposable
         IDisposable lease;
         try
         {
-            lease = runtime.HoldSession(sessionId);
+            lease = existing is null && request.CreatedBy?.PromptProvenance == AgentPromptProvenance.Workflow
+                ? runtime.HoldScriptChildSession(sessionId) : runtime.HoldSession(sessionId);
         }
         catch (SessionInUseException inUse)
         {
@@ -282,6 +283,9 @@ public sealed class HeadlessSessionDriver : IAsyncDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(prompt.Text, nameof(prompt));
         if (timeout is { } limit) ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(limit, TimeSpan.Zero, nameof(timeout));
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        // A kept session may close while its prompt is still unwinding. Acquire before checking it is open:
+        // either the prompt keeps ownership until its abort finishes, or it cannot start.
+        using var child = prompt.Provenance == AgentPromptProvenance.Workflow ? _host.RuntimeService.HoldScriptChild(session.SessionId) : null;
         if (!_open.ContainsKey(session.SessionId)) throw new ArgumentException($"Session '{session.SessionId}' is not open in this driver.", nameof(session));
         var stopwatch = Stopwatch.StartNew();
         var startedAt = DateTimeOffset.UtcNow;

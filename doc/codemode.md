@@ -93,9 +93,13 @@ Runs belong to the host (`CodeModeRunRegistry`, owned by `CodeAltaHost`), not to
 ## Sessions of a script
 
 `agent()` and `session()` start sessions of their own (`CodeModeAgents`, in `CodeAlta.Orchestration/Hosting`, through
-the host's `HeadlessSessionDriver`). They are children of the script's session, created by kind `workflow`, and their
-answers go back to the script, never to the parent: `TakeParentNotifications` gives nothing for a session created by
-that kind, on every path, because `CreatedBy` is durable. A child has at most the tools of its creator and at least
+the host's `HeadlessSessionDriver`). They are children of the script's session, created by kind `workflow`. The script
+gets the settled answer, not a notification per turn. Its hold spans prompts of a kept session and cancellation.
+Once it lets go, the first direct prompt (also one from the queue) switches the child to parent notifications at
+the run gate, before the provider can fail. The session keeps that choice across attachments without changing
+`CreatedBy`; callbacks of earlier runs still belong to the script. Adaptive review critics never make this switch.
+
+A child has at most the tools of its creator and at least
 its restrictions (review, permission mode, sandbox: a script turns a sandbox on, never off), as a session the model
 creates with `alta session create`. A run has 8 sessions at work at once and 3 levels of sessions started by scripts, and
 no count of sessions in all: research over many topics needs them, and `budget_tokens` bounds their cost. A tier the script asks for that is not set up gives the parent's model, with a warning: scripts are

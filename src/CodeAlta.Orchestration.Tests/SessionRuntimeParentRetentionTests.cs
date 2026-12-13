@@ -80,6 +80,46 @@ public sealed partial class SessionRuntimeForwardingLifetimeTests
     }
 
     [TestMethod]
+    public Task AWorkflowTurnCannotReportLate_AndTheDirectRunCanFailBeforeItsUserMessage() => Fixture.Run(async f =>
+    {
+        var parent = f.NewSession();
+        await f.Persist(parent);
+        f.Session.ParentSessionId = parent.SessionId;
+        f.Session.CreatedBy = new AltaActorProvenance { Kind = AltaActorProvenance.WorkflowKind, SourceSessionId = parent.SessionId };
+        await f.Persist(f.Session);
+        await f.Wait(f.Runtime.EnsureCoordinatorSessionAsync(f.Session, f.Options));
+        var post = ParentEventPoster(f, _ => { });
+        var provider = f.Provider.Descriptor.ProviderId;
+        var id = f.Session.SessionId;
+        var script = new AgentRunId("old");
+        await f.Wait(post(new AgentContentCompletedEvent(provider, id, DateTimeOffset.UtcNow, script, AgentContentKind.User,
+            "script", null, "Private.", Provenance: AgentPromptProvenance.Workflow)));
+        await f.Wait(post(new AgentSessionUpdateEvent(provider, id, DateTimeOffset.UtcNow, script, AgentSessionUpdateKind.Idle, "idle")));
+        // A provider can start another turn without a send, for example when its own background command ends.
+        var nested = new AgentRunId("provider");
+        await f.Wait(post(new AgentContentCompletedEvent(provider, id, DateTimeOffset.UtcNow, nested, AgentContentKind.User,
+            "provider", null, "Command finished.", Provenance: AgentPromptProvenance.Provider)));
+        await f.Wait(post(new AgentContentCompletedEvent(provider, id, DateTimeOffset.UtcNow, nested, AgentContentKind.Assistant,
+            "nested", null, "Private result.")));
+        await f.Wait(post(new AgentSessionUpdateEvent(provider, id, DateTimeOffset.UtcNow, nested, AgentSessionUpdateKind.Idle, "idle")));
+        var direct = f.Track(f.Runtime.SendAsync(f.Session, f.Options, new AgentSendOptions
+        {
+            Input = AgentInput.Text("Continue."), Provenance = AgentPromptProvenance.AgentSession, SourceSessionId = parent.SessionId,
+        }));
+        await f.Wait(f.Provider.SendStarted.Task);
+        await f.Wait(post(new AgentContentCompletedEvent(provider, id, DateTimeOffset.UtcNow, script, AgentContentKind.Assistant, "late", null,
+            "<notify-parent>Private progress.</notify-parent>Private answer.")));
+        await f.Wait(post(new AgentErrorEvent(provider, id, DateTimeOffset.UtcNow, "Old cancellation.", exception: null, runId: script)));
+        await f.Wait(post(new AgentSessionUpdateEvent(provider, id, DateTimeOffset.UtcNow, script, AgentSessionUpdateKind.Idle, "late")));
+        await f.Wait(post(new AgentErrorEvent(provider, id, DateTimeOffset.UtcNow, "New failure.", exception: null, runId: new AgentRunId("fixture-1"))));
+        f.Provider.ReleaseSend.TrySetResult();
+        await f.Wait(direct);
+        var queued = (await f.Wait(f.Journal.ReadLatestStateAsync(parent.SessionId, parent.CreatedAt)))!.QueuedPrompts;
+        Assert.AreEqual(1, queued.Count);
+        StringAssert.Contains(queued.Single().Prompt, "New failure.");
+    });
+
+    [TestMethod]
     [DataRow("progress")]
     [DataRow("handoff")]
     [DataRow("answer")]

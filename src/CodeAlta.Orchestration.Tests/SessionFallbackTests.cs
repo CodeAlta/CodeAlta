@@ -31,9 +31,18 @@ public sealed class SessionFallbackTests
         """;
 
     [TestMethod]
-    public async Task ExhaustedQuota_GoesOnWithTheNextProvider_AndTheParentIsNotToldOfTheReplacedError()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ExhaustedQuota_GoesOnWithTheNextProvider_AndTheParentIsNotToldOfTheReplacedError(bool scriptChild)
     {
         await using var f = await Fixture.CreateAsync(Tiers);
+        if (scriptChild)
+        {
+            var initial = await f.ChildStateAsync();
+            initial.CreatedBy = new AltaActorProvenance { Kind = AltaActorProvenance.WorkflowKind, SourceSessionId = f.Parent.SessionId };
+            await f.Journal.AppendStateAsync(f.Child, initial);
+            await f.RestartAsync();
+        }
         f.A.Outcomes.Enqueue(Outcome.Fail(new AgentFailureInfo(AgentFailureKind.QuotaExhausted, DateTimeOffset.UtcNow.AddHours(2))));
 
         f.Send("do the work");
@@ -55,12 +64,38 @@ public sealed class SessionFallbackTests
         StringAssert.Contains(card.Message, "continuing on PROV-B model-b high");
         var state = await f.ChildStateAsync();
         Assert.AreEqual("prov-b", state.ProviderKey);
+        Assert.AreEqual(scriptChild, state.WorkflowContinued, "A model fallback keeps the recipient of the direct send.");
         Assert.AreEqual("standard", state.Tier, "A model found in a tier makes the session run on that tier.");
 
         // The run that continues answers: the parent hears the answer, never the error that was replaced.
         var told = await f.WaitForParentAsync(static prompts => prompts.Count > 0);
         Assert.IsFalse(told.Any(static prompt => prompt.Contains("failed or was cancelled", StringComparison.Ordinal)), string.Join("\n", told));
         Assert.AreEqual(1, f.Host.Commands.LastFallbacks.Count);
+        if (scriptChild)
+        {
+            await f.Host.RuntimeService.WhenSettledAsync(f.Parent.SessionId).WithinAsync(Timeout);
+            await f.RestartAsync();
+            await f.Host.RuntimeService.DeliverHostPromptAsync(f.Child.SessionId, "A job ended.", SessionRuntimeService.JobPromptKind);
+            await f.WaitForParentAsync(static prompts => prompts.Count == 2);
+        }
+    }
+
+    [TestMethod]
+    public async Task AModelFallbackOfAScriptTurn_StillAnswersOnlyTheScript()
+    {
+        await using var f = await Fixture.CreateAsync(Tiers);
+        var initial = await f.ChildStateAsync();
+        initial.CreatedBy = new AltaActorProvenance { Kind = AltaActorProvenance.WorkflowKind, SourceSessionId = f.Parent.SessionId };
+        await f.Journal.AppendStateAsync(f.Child, initial);
+        await f.RestartAsync();
+        f.A.Outcomes.Enqueue(Outcome.Fail(new AgentFailureInfo(AgentFailureKind.QuotaExhausted, DateTimeOffset.UtcNow.AddHours(2))));
+        using var hold = f.Host.RuntimeService.HoldScriptChild(f.Child.SessionId);
+        var send = f.Host.Commands.AdmitSend(new("script", f.Child.SessionId, "Start.") { Provenance = AgentPromptProvenance.Workflow });
+        Assert.AreEqual(OwnedSessionCommandAdmissionKind.Accepted, send.Kind);
+        Assert.AreEqual(AgentPromptProvenance.ModelFallback, (await f.NextSendAsync(f.B)).Provenance);
+        await f.Host.RuntimeService.WhenSettledAsync(f.Parent.SessionId).WithinAsync(Timeout);
+        Assert.IsEmpty(f.ParentProvider.Texts);
+        Assert.IsFalse((await f.ChildStateAsync()).WorkflowContinued);
     }
 
     [TestMethod]

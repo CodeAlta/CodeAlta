@@ -16,6 +16,16 @@ public sealed partial class FleetNodeService
     // Orders the handoff of a seated script prompt to the runtime against cancellation of that operation.
     private readonly Lock _scriptAdmission = new();
 
+    // On a restart a script prompt still waiting for a seat is reserved before the node takes requests,
+    // until ResumeHeldSends hands it to the seat queue or the runtime.
+    private readonly Dictionary<Guid, IDisposable> _resumingScriptChildren = [];
+
+    private void ReleaseResumingScript(Guid operation)
+    {
+        lock (_scriptAdmission)
+            if (_resumingScriptChildren.Remove(operation, out var reservation)) reservation.Dispose();
+    }
+
     /// <summary>Gets what the node keeps of the sessions agents of other machines started on it: its owner's policy, their lineage and their outbox.</summary>
     public FleetAgentSessions AgentSessions => _agents;
 
@@ -148,6 +158,7 @@ public sealed partial class FleetNodeService
             throw Refused($"The tools the policy of the organization turns off do not read: {invalidTools}");
         var sessionId = Guid.NewGuid().ToString();
         Guid? scriptOperation = request.Kind == FleetAgentRequestKinds.StartScript ? Guid.NewGuid() : null;
+        using var child = scriptOperation is null ? null : _host.RuntimeService.HoldScriptChild(sessionId);
         var createdBy = new AltaActorProvenance
         {
             Kind = scriptOperation is null ? "agent" : AltaActorProvenance.WorkflowKind,
@@ -208,17 +219,21 @@ public sealed partial class FleetNodeService
 
     private void FailScriptSend(FleetHeldSend held, string failure)
     {
-        if (held.ScriptOperationId is { } operation) _agents.EndScript(held.SessionId, operation, failure: failure);
+        if (held.ScriptOperationId is not { } operation) return;
+        _agents.EndScript(held.SessionId, operation, failure: failure);
+        ReleaseResumingScript(operation);
     }
 
     private async Task<FleetCommandResult> StopScriptChildAsync(string sessionId, Guid operation, CancellationToken cancellationToken)
     {
+        using var child = _host.RuntimeService.HoldScriptChild(sessionId);
         lock (_scriptAdmission)
         {
             if (!_agents.EndScript(sessionId, operation)) return new FleetCommandResult("unknown_target");
             var holdId = operation.ToString("N");
             Seats.Cancel(holdId);
             HeldSends.Remove(holdId);
+            ReleaseResumingScript(operation);
         }
 
         await _host.RuntimeService.AbortTreeAsync(sessionId, "cancelled", cancellationToken).ConfigureAwait(false);
@@ -226,9 +241,10 @@ public sealed partial class FleetNodeService
     }
 
     // Called once the first prompt was actually admitted, not when its creation merely queued it for a seat.
-    // The workflow provenance keeps ordinary per-turn parent notifications off. Only the settled outcome is delivered.
+    // Keep ownership across every nested turn until the node has recorded the one settled outcome.
     private async Task ReportScriptChildAsync(string sessionId, Guid operation, Task<OwnedSessionCommandResult> first)
     {
+        using var child = _host.RuntimeService.HoldScriptChild(sessionId);
         try
         {
             var sent = await first.ConfigureAwait(false);
@@ -350,6 +366,8 @@ public sealed partial class FleetNodeService
             throw new FleetException(FleetNodeErrorCodes.AgentRequestDenied, null, "An agent reaches only the sessions of its own space.");
         // The mode the session runs in, not the one it records: without one of its own, it runs in its provider's.
         var mode = await RequireAgentFloorAsync(session.SessionId, request.Floor!, cancellationToken).ConfigureAwait(false);
+        if (_host.RuntimeService.IsScriptChildBusy(session.SessionId))
+            throw new FleetException(FleetNodeErrorCodes.AgentRequestDenied, null, SessionRuntimeService.ScriptChildBusyMessage);
         var child = _agents.Find(session.SessionId);
         var ownChild = child is not null && string.Equals(child.ParentSessionId, request.ParentSessionId, StringComparison.OrdinalIgnoreCase)
             && child.ParentDeviceId == call.Caller.DeviceId;
@@ -396,8 +414,21 @@ public sealed partial class FleetNodeService
     // The restrictions of the sessions agents started here are held by the runtime only: they are given again at each start.
     private void RestoreAgentRestrictions()
     {
-        foreach (var child in _agents.Children.Where(static child => child.DisabledTools.Count > 0))
+        IReadOnlyCollection<string>? held = null;
+        foreach (var child in _agents.Children)
         {
+            if (child.ScriptOperationId is { } operation && !_host.RuntimeService.IsScriptChildBusy(child.ChildSessionId))
+            {
+                // A running prompt did not survive the process. Retire its cancellation key before a new
+                // prompt can start: a late timeout of the old waiter must not abort that prompt.
+                held ??= HeldSends.Snapshot().HoldIds;
+                if (held.Contains(operation.ToString("N")))
+                    _resumingScriptChildren[operation] = _host.RuntimeService.HoldScriptChild(child.ChildSessionId);
+                else
+                    _agents.EndScript(child.ChildSessionId, operation, failure: "The machine restarted during the script's prompt.");
+            }
+
+            if (child.DisabledTools.Count == 0) continue;
             try { _host.RuntimeService.SetDisabledToolPatterns(child.ChildSessionId, child.DisabledTools); }
             catch (ArgumentException exception) { LogWarn($"The tools session {child.ChildSessionId} does without could not be restored: {exception.Message}"); }
         }

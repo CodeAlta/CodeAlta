@@ -130,6 +130,7 @@ public sealed partial class FleetNodeService
             {
                 Seats.Release(id);
                 HeldSends.Remove(id);
+                FailScriptSend(held, halt.Describe(_options.Name));
                 throw new FleetException(FleetNodeErrorCodes.FleetStopped, null, halt.Describe(_options.Name));
             }
 
@@ -204,6 +205,7 @@ public sealed partial class FleetNodeService
 
     private async Task SendOnceSeatedAsync(string id, string sessionId, Task admitted, FleetHeldSend held)
     {
+        using var child = held.ScriptOperationId is null ? null : _host.RuntimeService.HoldScriptChild(sessionId);
         try
         {
             try

@@ -737,6 +737,7 @@ public sealed partial class SessionViewJournalStore
             MessageCount = state.MessageCount,
             ParentSessionId = state.ParentSessionId,
             CreatedBy = state.CreatedBy,
+            WorkflowContinued = state.WorkflowContinued,
             PromptProvenance = compactProvenance,
             QueuedPrompts = compactQueue,
             Cloud = state.Cloud,

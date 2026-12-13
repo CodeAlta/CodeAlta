@@ -460,6 +460,11 @@ public sealed class SessionViewLocalState
     [JsonPropertyName("created_by")]
     public AltaActorProvenance? CreatedBy { get; set; }
 
+    /// <summary>Whether a direct prompt continued a script child as an ordinary child of its parent.</summary>
+    [JsonPropertyName("workflow_continued")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool WorkflowContinued { get; set; }
+
     /// <summary>
     /// Gets or sets durable prompt/queue/steering provenance for restart-time timeline reconstruction.
     /// </summary>

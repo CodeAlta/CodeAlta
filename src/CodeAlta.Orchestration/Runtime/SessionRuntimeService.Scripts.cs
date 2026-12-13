@@ -1,4 +1,5 @@
 using CodeAlta.Agent;
+using CodeAlta.Catalog;
 
 namespace CodeAlta.Orchestration.Runtime;
 
@@ -56,6 +57,73 @@ public sealed partial class SessionRuntimeService
     /// running one are at work when CodeAlta asks before exiting. Null for a host without them.
     /// </summary>
     public ISessionScriptRuns? ScriptRuns { get; set; }
+
+    // Ownership spans the gaps between turns (including a kept session and a Fleet seat). The driver can still
+    // be aborting a prompt after the script has stopped waiting for it, so each holds the child independently.
+    private readonly Dictionary<string, int> _scriptChildren = new(StringComparer.OrdinalIgnoreCase);
+
+    internal IDisposable HoldScriptChildSession(string sessionId) => new LeaseList([HoldSession(sessionId), HoldScriptChild(sessionId)]);
+
+    /// <summary>Reserves a child for a script until the driver releases it.</summary>
+    /// <param name="sessionId">The child session.</param>
+    /// <returns>The reservation, released on disposal.</returns>
+    public IDisposable HoldScriptChild(string sessionId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        lock (_scriptChildren) _scriptChildren[sessionId] = _scriptChildren.GetValueOrDefault(sessionId) + 1;
+        return new ScriptChildHold(this, sessionId);
+    }
+
+    /// <summary>Whether a script still owns the child, even between turns or while stopping it.</summary>
+    /// <param name="sessionId">The child session.</param>
+    /// <returns>True while direct prompts would interfere with the script's result or its cancellation.</returns>
+    public bool IsScriptChildBusy(string sessionId)
+    {
+        lock (_scriptChildren) return _scriptChildren.ContainsKey(sessionId);
+    }
+
+    private sealed class ScriptChildHold(SessionRuntimeService runtime, string sessionId) : IDisposable
+    {
+        private bool _released;
+
+        public void Dispose()
+        {
+            lock (runtime._scriptChildren)
+            {
+                if (_released) return;
+                _released = true;
+                if (--runtime._scriptChildren[sessionId] == 0) runtime._scriptChildren.Remove(sessionId);
+            }
+        }
+    }
+
+    /// <summary>The refusal of a prompt that would interfere with a script or its cancellation.</summary>
+    public const string ScriptChildBusyMessage = "A script still owns this session. Continue it directly after the script closes it or finishes stopping it.";
+
+    /// <summary>Whether a direct prompt can report back to this session's parent. A review critic never does.</summary>
+    /// <param name="session">The session taking the prompt.</param>
+    /// <returns>True for an ordinary child or a script child continued directly.</returns>
+    public static bool CanNotifyParent(SessionViewDescriptor session)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        return CanNotifyParent(session.ParentSessionId, session.CreatedBy);
+    }
+
+    private static bool CanNotifyParent(string? parentSessionId, AltaActorProvenance? createdBy)
+        => !string.IsNullOrWhiteSpace(parentSessionId)
+            && createdBy is not { Kind: AltaActorProvenance.WorkflowKind, PromptProvenance: AgentPromptProvenance.AdaptiveReview };
+
+    // The host queues the answers of grandchildren under AgentSession too. Unlike a direct message, those
+    // prompts, jobs, reminders and model fallbacks inherit the recipient; they never change it.
+    private static bool IsDirectPrompt(string sessionId, string? sourceSessionId, string? provenance, string? queueKind)
+        => !string.Equals(sessionId, sourceSessionId, StringComparison.OrdinalIgnoreCase)
+            && provenance is null or AgentPromptProvenance.AgentSession
+            && queueKind is null or "queue" or "send" or "message" or "request" or "steer";
+
+    // A steer joins a run; it cannot change who that run answers. Once the driver is gone, a send can
+    // queue behind a last private turn, but must not be steered into it.
+    internal bool IsScriptTurn(string sessionId)
+        => IsScriptChildBusy(sessionId) || (_entries.TryGetValue(sessionId, out var entry) && entry.AwaitingDirectPrompt);
 
     /// <summary>Writes a record of a run of a script in the journal of its session; a session that is not known gets nothing.</summary>
     /// <param name="sessionId">The session that runs the script.</param>
