@@ -154,10 +154,13 @@ public sealed class WebPreviewServerTests
         }
 
         // A page of a site that reaches the port under a name of its own is refused too, whatever its other headers say.
+        // Use a separate client so the synthetic Host override does not share the loopback keep-alive pool: on Linux,
+        // managed HttpListener rejects an unmatched Host with 400 and can emit an empty 200 if that socket is reused.
+        using (var renamedBrowser = Browser())
         using (var renamed = new HttpRequestMessage(HttpMethod.Get, address))
         {
             renamed.Headers.Host = $"evil.example:{address.Port}";
-            using var refused = await browser.SendAsync(renamed, token);
+            using var refused = await renamedBrowser.SendAsync(renamed, token);
             Assert.AreNotEqual(HttpStatusCode.OK, refused.StatusCode);
         }
 
@@ -170,6 +173,7 @@ public sealed class WebPreviewServerTests
             request.Headers.TryAddWithoutValidation(name, value);
             using var allowed = await browser.SendAsync(request, token);
             Assert.AreEqual(HttpStatusCode.OK, allowed.StatusCode, $"{name}: {value}");
+            Assert.AreEqual("ok", await allowed.Content.ReadAsStringAsync(token), $"{name}: {value}");
         }
 
         Assert.AreEqual(4, calls);
