@@ -118,6 +118,7 @@ internal sealed partial class AcpAgentSession
         private int _segments;
         private int _promptActive;
         private int _closed;
+        private string? _unexpectedExit;
 
         public Connection(AcpClient client, AcpAgentCapabilities capabilities, string workingDirectory, string launchKey)
         {
@@ -170,7 +171,11 @@ internal sealed partial class AcpAgentSession
         public string? SessionTitle { get; set; }
 
         /// <summary>Gets or sets the exit description when the agent process stopped unexpectedly during an active prompt.</summary>
-        public string? UnexpectedExit { get; set; }
+        public string? UnexpectedExit
+        {
+            get => Volatile.Read(ref _unexpectedExit);
+            set => Volatile.Write(ref _unexpectedExit, value);
+        }
 
         public HashSet<string> Commands { get; } = new(StringComparer.OrdinalIgnoreCase);
 
@@ -397,16 +402,18 @@ internal sealed partial class AcpAgentSession
     private void OnConnectionClosed(Connection connection)
     {
         var exitMessage = connection.DescribeExit();
-        var wasActive = connection.PromptActive;
+        var isCurrent = ReferenceEquals(_connection, connection);
+        if (isCurrent && connection.PromptActive)
+        {
+            // Record the unexpected exit before MarkClosed clears PromptActive so a follow-up turn
+            // that sees PromptActive == false cannot miss UnexpectedExit and restart silently.
+            connection.UnexpectedExit = exitMessage;
+        }
+
         connection.MarkClosed();
         RetirePrompt(connection);
-        if (ReferenceEquals(_connection, connection))
+        if (isCurrent)
         {
-            if (wasActive)
-            {
-                connection.UnexpectedExit = exitMessage;
-            }
-
             // Unblock any tool-call wait in AgentSession immediately instead of waiting for the event loop to read ClosedEvent.
             _bridge.FailOutstanding(exitMessage);
         }

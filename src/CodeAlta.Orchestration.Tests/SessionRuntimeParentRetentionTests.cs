@@ -112,11 +112,13 @@ public sealed partial class SessionRuntimeForwardingLifetimeTests
         await f.Wait(post(new AgentErrorEvent(provider, id, DateTimeOffset.UtcNow, "Old cancellation.", exception: null, runId: script)));
         await f.Wait(post(new AgentSessionUpdateEvent(provider, id, DateTimeOffset.UtcNow, script, AgentSessionUpdateKind.Idle, "late")));
         await f.Wait(post(new AgentErrorEvent(provider, id, DateTimeOffset.UtcNow, "New failure.", exception: null, runId: new AgentRunId("fixture-1"))));
-        f.Provider.ReleaseSend.TrySetResult();
-        await f.Wait(direct);
+        // Verify the full queued prompt before ReleaseSend allows the parent drain to mark it submitted and compact its text to the 160-char preview.
         var queued = (await f.Wait(f.Journal.ReadLatestStateAsync(parent.SessionId, parent.CreatedAt)))!.QueuedPrompts;
         Assert.AreEqual(1, queued.Count);
         StringAssert.Contains(queued.Single().Prompt, "New failure.");
+        f.Provider.ReleaseSend.TrySetResult();
+        await f.Wait(direct);
+        Assert.AreEqual(1, (await f.Wait(f.Journal.ReadLatestStateAsync(parent.SessionId, parent.CreatedAt)))!.QueuedPrompts.Count);
     });
 
     [TestMethod]
