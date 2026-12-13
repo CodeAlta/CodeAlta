@@ -25,7 +25,11 @@ public sealed class DesktopSecretPromptsTests
         using var broker = profile.Broker();
         var service = new SecretsService(new LocalSecretStore(profile.Root), Epoch) { Credentials = broker };
         var notices = 0;
-        broker.PendingUsesChanged += (_, _) => Interlocked.Increment(ref notices);
+        var reachedFour = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        broker.PendingUsesChanged += (_, _) =>
+        {
+            if (Interlocked.Increment(ref notices) >= 4) reachedFour.TrySetResult();
+        };
 
         var empty = await service.PendingAsync(new SecretsRequest(Epoch), CancellationToken.None);
         Assert.AreEqual(("ok", 0, true), (empty.Status, empty.Pending.Length, empty.CanConfirm));
@@ -48,6 +52,8 @@ public sealed class DesktopSecretPromptsTests
         Assert.AreEqual(SecretConfirmationOutcome.Confirmed, await waiting.WithinAsync(TestTime.Seconds(30)));
         Assert.AreEqual("ok", service.DeclineUse(new SecretUseRequest(Epoch, "DEPLOY", "provider anthropic")).Status);
         Assert.IsEmpty((await service.PendingAsync(new SecretsRequest(Epoch), CancellationToken.None)).Pending);
+        // AuthorizeUse queues PendingUsesChanged on the thread pool; wait for those callbacks before asserting.
+        await reachedFour.Task.WithinAsync(TestTime.Seconds(10));
         Assert.IsGreaterThanOrEqualTo(4, Volatile.Read(ref notices), "the page is told as the uses start and stop waiting");
 
         // A page of another host gets nothing.
