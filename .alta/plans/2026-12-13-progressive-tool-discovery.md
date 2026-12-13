@@ -1,223 +1,268 @@
 ---
 title: Cross-provider progressive tool discovery
-status: draft
+status: in-progress
 created: 2026-12-13
-summary: Progressive MCP tool discovery across every CodeAlta provider without front-loading tool schemas or breaking prompt KV caches. Adds compact bounded MCP server summaries and capability-aware discovery hints in the prompt (Layer 0), makes cached MCP tools universally discoverable and callable through Code Mode `exec` with zero top-level schema overhead and field-weighted BM25 search (Layer 1A), and completes native provider deferral and cache-preserving incremental tool updates for Claude Code and OpenAI Responses / ChatGPT subscription (Layer 2).
+summary: Progressive MCP tool discovery across every CodeAlta provider without front-loading tool schemas or busting prompt prefixes. Fixes runtime tool-promotion, dynamic grant parity, and direct/nested dispatch invariants (Wave 1); adds a bounded UTF-8 MCP server directory with capability-aware hints (Layer 0) and universal zero-schema MCP discovery through Code Mode `exec` with collision-safe namespaces and ranked search (Layer 1A, Wave 2); completes native deferral for Claude Code and OpenAI Responses API key with harness audits (Layer 2, Wave 3); gates Responses Lite incremental `additional_tools` behind a live probe and benchmarks end-to-end on `codex:gpt-6.2-sol@high` (Wave 4).
 ---
 
 # Cross-provider progressive tool discovery
 
 Issue: [#620](https://github.com/CodeAlta/CodeAlta/issues/620) (related: [modelcontextprotocol/csharp-sdk#2092](https://github.com/modelcontextprotocol/csharp-sdk/issues/2092)).
 
+*Revision 2 (2026-12-13): incorporates architectural review findings from `codex:gpt-6.3-astra@xhigh` (`session:01a270ee-2bf5-7776-8390-3ff58721003c`).*
+
 ## Problem
 
-Today, native deferred MCP tool discovery only works on **first-party Anthropic Messages with Claude 4.5+**. Every other provider in CodeAlta — local `llama.cpp` models (like GLM 5.3 Flash in #620), OpenAI Chat Completions, OpenAI Responses (API key and ChatGPT/Codex subscription), Gemini, Mistral, xAI, OpenRouter, Copilot, and even Claude Code CLI — hits an all-or-nothing cliff:
+Today, native deferred MCP tool discovery only works on **first-party Anthropic Messages with Claude 4.5+**. Every other provider in CodeAlta — local `llama.cpp` models (like GLM 5.3 Flash in #620), OpenAI Chat Completions, OpenAI Responses (API key and ChatGPT/Codex subscription), Gemini, Mistral, xAI, OpenRouter, Copilot, and Claude Code CLI — hits an all-or-nothing cliff:
 
-1. **Before activation**, `McpPlugin.CreateCachedToolsAsync` returns empty when `!context.ProviderDefersTools`. The prompt only prints bare server IDs (`Inactive (alta mcp activate <id>*): roslynk`) with no summary of what the server provides, no cached `McpServerInstructions`, no `mcp.<server>.*` functions in Code Mode `exec`, and no mention of selective discovery (`alta search --kind mcp`, `alta mcp tool search`, `alta mcp activate <server>/<tool>`, `alta mcp tool call`). Models ignore the MCP server and fall back to `grep`.
-2. **After eager activation**, all tool JSON schemas of the server are injected into the top-level `tools` array on every turn — jumping from 17,645 to 31,265 input tokens (+13,620 tokens even for `"1+1="` in #620) and invalidating prompt KV caches whenever a server is activated mid-session.
-3. **Half-wired native providers:**
-   - **Claude Code CLI** already omits `anthropic/alwaysLoad` for MCP tools in `ClaudeCodeSession.Requests.cs`, so the CLI's built-in `ToolSearch` can defer them, but `ClaudeCodeModelProviderRuntime` does not advertise `SupportsToolDeferral = true` and `ClaudeCodeTurnExecutor` does not implement `IModelProviderToolDeferral`.
-   - **OpenAI Responses (API key, GPT-5.4+)** never completed step 4.6 of `.alta/plans/2026-10-17-local-search-and-tool-search.md`, even though the wire contract is already documented in `OpenAIToolSearchLiveProbeTests.cs`.
-   - **ChatGPT / Codex subscription (`codex` provider)** rejects OpenAI's hosted `tool_search` tool (`400 subscription_sharing_unsupported_capability`), and `CodexResponsesLiteRequestBuilder` rewrites the single index-0 `additional_tools` item whenever tools are added mid-session, busting the KV cache from token 0.
+1. **Before activation**, `McpPlugin.CreateCachedToolsAsync` returns empty when `!context.ProviderDefersTools`. The prompt only prints bare server IDs (`Inactive (alta mcp activate <id>*): roslynk`) with no summary of what the server provides, no `mcp.<server>.*` functions in Code Mode `exec`, and no mention of selective discovery (`alta search --kind mcp`, `alta mcp tool search`, `alta mcp activate <server>/<tool>`, `alta mcp tool call`). Models ignore the MCP server and fall back to `grep`.
+2. **After eager activation**, all tool JSON schemas of the server are injected into the top-level `tools` array on every turn — jumping from 17,645 to 31,265 input tokens (+13,620 tokens even for `"1+1="` in #620) and invalidating prompt caches whenever a server is activated mid-session.
+3. **Half-wired native providers and runtime gaps:**
+   - **Claude Code CLI** omits `anthropic/alwaysLoad` for MCP tools in `ClaudeCodeSession.Requests.cs`, so the CLI's built-in `ToolSearch` can defer them, but `ClaudeCodeModelProviderRuntime` does not set `SupportsToolDeferral = true`, `ClaudeCodeTurnExecutor` does not implement `IModelProviderToolDeferral`, and `ClaudeCodeSession._exposedToolsSignature` only hashes tool names and description lengths.
+   - **OpenAI Responses (API key, GPT-5.4+)** never completed step 4.6 of `.alta/plans/2026-10-17-local-search-and-tool-search.md`, and the pinned `OpenAI` 2.15.0 SDK does not generate first-class `tool_search` / `namespace` types (requiring a clean public `JsonPatch`/`Kind` wire codec).
+   - **ChatGPT / Codex subscription (`codex` provider)** rejects OpenAI's hosted `tool_search` (`400 subscription_sharing_unsupported_capability`), and `CodexResponsesLiteRequestBuilder` replaces the entire `$.input` array without live continuation state.
+   - **Headless hosts (`altacli`)** omit `AgentToolSearch`, leaving run-local deferred tools without a search tool when native API deferral runs in `altacli`.
 
-## Design principles (informed by CodeAlta, Codex, and OpenCode)
+## Design principles
 
-- **Zero top-level schema bloat by default:** An unactivated MCP server with 30–100 tools adds **0** JSON schemas to the LLM's top-level `tools` array on `"1+1="`.
-- **KV-cache preservation:** Progressive discovery and MCP tool execution must not mutate the prompt prefix or the top-level `tools` array. All prompt directory output uses deterministic ordering (`StringComparer.Ordinal`), bounded budgets, and static guidance strings.
-- **Universal first, native second:** Layer 0 + Layer 1A (Code Mode `exec`) give every provider in CodeAlta — local, direct API, subscription, or harness — first-class progressive MCP discovery out of the box. Layer 2 adds native wire-level deferral and incremental tool loading where providers support it.
-- **Same security & policy invariants everywhere:** Space filtering (`SpaceId`), sandbox server allowlists (`SandboxMcpServers`), tool enablement policies, MCP Apps visibility (`McpApps.IsVisibleToModel`), scoped server instructions (`InstructionsScope`), permission prompts, and plugin tool hooks (`OnToolCallAsync` / `OnToolResultAsync`) apply identically across all layers.
-- **Desktop + `altacli` parity, TUI green:** Features work in CodeAlta Desktop and `altacli` (including `altacli run --isolated`); CodeAlta TUI stays building and passing its tests.
+- **Zero top-level schema bloat by default:** Under default `direct_exposure = "auto"` with no `direct_tools`, an unactivated cached MCP server with 30–100 tools adds **0** JSON schemas to the model's top-level `tools` array on `"1+1="`.
+- **Prompt-prefix and tool-list stability:** Discovery and script invocation preserve the serialized provider tool list and stable instruction prefix while the effective catalog, configuration, policy, and session context remain unchanged. All prompt output uses deterministic ordering (`StringComparer.Ordinal`), measurable UTF-8 byte budgets, and static guidance strings. Newly learned details live in tool results rather than mutating shared instructions mid-run.
+- **Universal first, native second:** Layer 0 + Layer 1A (Code Mode `exec`) solve #620 across every provider in CodeAlta. Layer 2 adds native wire-level deferral for Claude Code and OpenAI Responses API key. Incremental Responses Lite `additional_tools` is gated behind an independent live feasibility probe and does not block #620.
+- **No silent startup connections:** `McpPolicyOptions.ConnectOnStartup` remains untouched; CodeAlta never silently launches stdio or OAuth servers just to populate summaries.
+- **Security & policy parity everywhere:** Space filtering (`SpaceId`), sandbox server allowlists (`SandboxMcpServers`, preserving `null` vs `[]` fail-closed semantics), tool enablement/disabled patterns, MCP Apps visibility (`McpApps.IsVisibleToModel`), scoped server instructions (`InstructionsScope`), permission checks, and plugin tool hooks (`OnToolCallAsync` / `OnToolResultAsync`) apply identically across before-run, dynamic registration, direct calls, script calls, and `alta search`.
+- **Desktop + `altacli` parity, TUI green:** Features work in CodeAlta Desktop and `altacli`; CodeAlta TUI stays building and passing its tests without unrelated TUI feature work.
 
-## Architecture: Three layers
+## Architecture
 
 ```mermaid
 flowchart TD
-    L0["Layer 0: Bounded MCP Directory & Hints<br/>All providers, Code Mode on or off<br/>(<=250 chars/server, <=4 KB total, sandbox+space filtered)"]
-    L1A["Layer 1A: Code Mode exec (mcp.*)<br/>Universal zero-schema progressive discovery<br/>AgentToolExposure.Scripts + Field-Weighted BM25 + Lazy Connect"]
-    L2A["Layer 2a: Claude Code CLI<br/>IModelProviderToolDeferral + CLI ToolSearch<br/>(exclude CodeAlta tool_search)"]
-    L2B["Layer 2b: OpenAI Responses<br/>API key: namespace + defer_loading + client tool_search<br/>Codex sub (useResponsesLite): incremental additional_tools"]
-    L2C["Existing: Anthropic Messages<br/>Claude 4.5+ native defer_loading + tool_search"]
+    W1["Wave 1: Runtime, Catalog & Capability Foundations<br/>Tool promotion · Dynamic grant wrapper · Direct/script dispatch gate<br/>Single cached catalog projection · Full capability context · Headless tool_search"]
+    L0["Layer 0 (Wave 2): Bounded MCP Directory & Hints<br/>UTF-8 budgeted <=250B/server, <=4 KiB total · sandbox+space filtered"]
+    L1A["Layer 1A (Wave 2): Code Mode exec (mcp.*)<br/>AgentToolExposure.Scripts · Collision-safe identifiers · Ranked search · Lazy connect"]
+    L2A["Layer 2a (Wave 3A): Claude Code CLI & Harnesses<br/>IModelProviderToolDeferral · Exclude SearchesDeferredTools · Full tool signature"]
+    L2B["Layer 2b (Wave 3B): OpenAI Responses API Key<br/>Public JsonPatch wire codec · namespace + defer_loading + client tool_search"]
+    L2C["Phase 3C (Gated Probe): Responses Lite Incremental Tools<br/>Live probe on codex:gpt-6.2-sol first; implement only if endpoint proves support"]
 
-    L0 --> L1A
-    L0 --> L2A
-    L0 --> L2B
-    L0 --> L2C
+    W1 --> L0
+    W1 --> L1A
+    W1 --> L2A
+    W1 --> L2B
+    L2B -. gated .-> L2C
 ```
 
-### Layer 0 — Compact bounded MCP server directory and capability-aware hints
+### Wave 1 — Runtime invariants, unified MCP catalog, and host capability plumbing
 
-Applies to **every provider** (whether Code Mode is on or off, and whether native tool deferral is supported or not).
+Must land first so Layers 0, 1A, and 2 build on sound security and lifecycle guarantees.
 
-1. **Preserve read-only and output-schema metadata in `McpToolListCache`** (`src/CodeAlta.Plugin.Mcp/McpToolListCache.cs`, `McpRuntimeService.cs`):
-   - Add optional, backward-compatible nullable properties `OutputSchema` (`JsonElement?`) and `ReadOnly` (`bool?`) to `McpCachedTool`.
-   - Persist them in `McpToolListCache.Write`, include them in `ToolComparer`, and hydrate them in `McpRuntimeService.ListCachedTools` (and `CachedTools`).
-   - Why: cached tools used through `exec` or native deferral currently default to `ReadOnly = false` and `OutputSchema = null`, losing idempotency/read-only permission semantics and TypeScript return types.
-2. **Expose run capabilities to system-prompt contributors** (`src/CodeAlta.Plugins.Abstractions/PluginContexts.cs`, `src/CodeAlta.Orchestration/Runtime/Plugins/PluginOrchestrationBridge.cs`):
-   - Add optional init properties to `PluginSystemPromptContext` (binary/source-compatible defaults):
-     - `bool HasCodeMode { get; init; }` (true when `exec` is in the run's active tools and not disabled)
-     - `bool ProviderDefersTools { get; init; }`
-     - `IReadOnlyList<string>? SandboxMcpServers { get; init; }`
-   - Populate them in `PluginOrchestrationBridge.BuildAugmentationAsync` before calling `BuildSystemPromptPartsAsync`.
-   - Fix existing sandbox gap: `McpPlugin.CreatePromptDiscoveryAsync` must filter `configuredServers` by `context.SandboxMcpServers` when non-null so sandboxed sessions are never advertised servers outside their sandbox profile.
-3. **Compact, deterministic, bounded MCP server summaries** (`src/CodeAlta.Plugin.Mcp/McpPlugin.cs`, `McpServerInstructions.cs`):
-   - Read cached tool metadata from `McpToolListCache` (no server process started!) for each configured server in scope.
-   - For each server, compute a compact one-line summary (capped at **250 characters** per server, **4,096 characters** total across all listed servers, ordered by `StringComparer.Ordinal`):
-     - Prefer a normalized single-line excerpt of the server's cached `Instructions` **only when `InstructionsScope` matches the current project/environment** (preserving cross-project/identity isolation).
-     - Fall back to a compact tool-count and representative tool-name summary when the server has cached tools but no scoped instructions (e.g., `28 tools: get_symbol_info, find_references, get_diagnostics, …`).
-     - When a server has no valid cache entry (cold cache or stale fingerprint), label it explicitly as `(not yet cached)`.
-   - Categorize configured servers clearly:
-     - **Active** (activated in this session, tools currently in top-level `tools`),
-     - **Available in `exec`** (when `HasCodeMode && !ProviderDefersTools`, cached servers already callable as `mcp.<server>.*` with zero top-level schema cost) or **Deferred** (when `ProviderDefersTools`, searchable via native tool search and `mcp.<server>.*`),
-     - **Not yet cached** (or **Inactive** when neither Code Mode nor native deferral is active).
-4. **Capability-aware discovery instructions in `MCP servers` prompt block:**
-   - **When Code Mode (`exec`) is active (Layer 1A):** Tell the model explicitly that cached servers are already available inside `exec` as `mcp.<server>.<tool>(args)` without activation — discover them with `codemode.search({ query })` or `codemode.help({ path: "mcp.<server>" })`, inspect arguments with `codemode.describe({ path: "mcp.<server>.<tool>" })`, and call them directly (connecting lazily on first call). For uncached servers, run `alta mcp tool search --server <id>` to cache and expose them in `exec`, or activate individual tools with `alta mcp activate <id>/<tool>`.
-   - **When native deferral is active (`ProviderDefersTools`):** Tell the model that deferred servers are discovered on demand with native tool search (and inside `exec` as `mcp.<server>.*` when Code Mode is on), without needing eager `alta mcp activate`.
-   - **When neither Code Mode nor native deferral is active (`code_mode = "off"` on a non-deferring provider):** Guide selective progressive discovery without blowing up context: search tools with `alta mcp tool search --server <id> --query <words>` (or `alta search --kind mcp` when Desktop search is present), inspect with `alta mcp tool describe`, and either run one-shot `alta mcp tool call` (0 schema overhead, cache-preserving) or load only the needed tool(s) with `alta mcp activate <id>/<tool>` instead of the whole server.
+#### 1A+1C — Runtime invariants & host capability plumbing
 
-### Layer 1A — Code Mode (`exec`) as universal cache-preserving progressive MCP discovery
+1. **Explicit tool registration transitions and promotion (`src/CodeAlta.Agent/AgentRunTools.cs`, `AgentSession.cs`):**
+   - Today `AgentRunTools.Add()` skips names already registered and callers treat `Contains()` as proof of model visibility — so activating a tool already present as `Scripts` or `Deferred` silently fails to promote it.
+   - Define explicit transitions:
 
-Chosen primary architecture for all non-deferring providers (and complementary alongside native deferral).
+     | Current state | Operation | Result |
+     | --- | --- | --- |
+     | Absent | Cold discovery (`alta mcp tool search`) | `Scripts`, non-deferred (no `KeepLoaded`) |
+     | `Scripts` | Explicit activation (`alta mcp activate` / `alta search load`) | `Both`, non-deferred (promoted via replacement) |
+     | `Deferred` | Explicit activation | `Both`, non-deferred (promoted via replacement) |
+     | Direct (`Both` / `Model`) | Cold discovery / refresh | Remains direct (never demoted) |
+     | Explicitly activated | Next run / reload | Restored via `KeepLoaded` |
 
-1. **Offer cached MCP tools to scripts with `AgentToolExposure.Scripts`** (`src/CodeAlta.Plugin.Mcp/McpPlugin.cs`):
-   - Extend `McpPlugin.CreateCachedToolsAsync` to run when `context.ProviderDefersTools || HasCodeMode(context)` (checking `context.ActiveToolNames` for `exec`, or a dedicated `PluginBeforeAgentRunContext.HasCodeMode` property populated by `PluginOrchestrationBridge`).
-   - **When `context.ProviderDefersTools == true`:** Keep existing behavior (`Loaded` tools eager per `StaysLoaded` up to `DirectToolThreshold`, remaining cached tools `Deferred = true` with `Exposure = Both`, plus full `McpServerInstructions`).
-   - **When `!context.ProviderDefersTools && HasCodeMode`:**
-     - Emit cached tools that would otherwise be deferred with `Exposure = AgentToolExposure.Scripts` (and `Deferred = false`, so `AgentToolDeferral.Apply` does not strip them, while `AgentSession.ModelTools` keeps them out of the LLM's top-level `tools` array!).
-     - Respect explicit `StaysLoaded` (`direct_exposure = "all"` or explicit `direct_tools = [...]`, capped by `DirectToolThreshold`): under the default `direct_exposure = "auto"` with empty `direct_tools`, `StaysLoaded` is `false` for every tool, so **0** MCP schemas enter top-level `tools` and **100%** of cached tools are exposed cleanly via `mcp.<server>.<tool>` inside `exec`!
-     - Do **not** dump full 16 KB / 48 KB `McpServerInstructions` into the developer prompt for unactivated script-only servers (that would re-introduce token bloat on `"1+1="`). Instead, surface compact bounded summaries in Layer 0 AND attach the full scoped instructions to script-level discovery (`codemode.help({ path: "mcp.<server>" })`) so the model reads full server instructions only when it inspects that server!
-   - **Why this works automatically on every provider and harness:**
-     - `AgentSession.ModelTools` (`AgentSession.cs:2937-2942`) already filters out `AgentToolExposure.Scripts`.
-     - `NestedToolInvoker.ListTools()` (`AgentSession.cs:2050-2055`) already includes `AgentToolExposure.Scripts` — in **both** raw-API sessions (`AgentSession.cs:1378`) and external harnesses (`RunUnmatchedProviderToolAsync`, `AgentSession.cs:1662`)!
-     - `ToolScriptBinding` (`ToolScriptBinding.cs:38-68`) already binds any tool with `Spec.Group` under `mcp.<server>.<tool>(args)` and invokes it through `NestedToolInvoker.InvokeAsync` -> `AgentSession.RunNestedToolCallAsync` -> `PluginTool.Wrap()` -> `McpPlugin.InvokeDirectToolAsync(...)`, which connects lazily on first call and enforces permissions, sandbox, space, and tool hooks!
-2. **Pass server-level metadata (instructions & uncached server list) into `CodeModeDiscovery`** (`src/CodeAlta.Agent/AgentToolDefinition.cs` or `ToolScriptBinding.cs`, `src/CodeAlta.LiveTool/Scripts/CodeModeDiscovery.cs`, `CodeModeToolFactory.cs`):
-   - Attach optional `GroupDescription` (or scoped server instructions summary / full text) on `AgentToolSpec` or via a lightweight namespace-metadata table built from `ToolScriptBinding` so:
-     - `codemode.help({ path: "mcp" })` lists each `mcp.<server>` namespace with its tool count and 1-line summary (instead of bare `mcp.roslynk (28 functions)`).
-     - `codemode.help({ path: "mcp.<server>" })` displays the server's scoped instructions (capped reasonably for tool output) followed by its tools (`mcp.<server>.<tool> — <first line>`).
-   - Keep `GroupDescription` out of the wire schema sent to providers (`AgentToolSpec` internal/metadata property only) so provider wire payloads stay untouched.
-3. **Cold-cache same-turn ergonomics** (`src/CodeAlta.Plugin.Mcp/McpCommandFactory.cs`, `McpPlugin.cs`):
-   - When `alta mcp tool search --server <id>` (or `alta mcp tool list`) connects to an uncached server during a session run, `McpRuntimeService` writes the server's tools to `McpToolListCache`.
-   - When `exec` is active on that run (`runTools` is present and the server is not already activated as top-level tools), register the newly cached tools into `runTools` with `Exposure = AgentToolExposure.Scripts`!
-   - Result: on a cold cache (like a freshly configured server or `altacli run --isolated`), a single `alta mcp tool search --server roslynk` caches the server AND makes `mcp.roslynk.*` callable in the very next `exec` of the same turn — with **zero** changes to the LLM's top-level `tools` array and **zero** KV-cache invalidation!
-4. **Upgrade `CodeModeDiscovery.Search` to field-weighted BM25** (`src/CodeAlta.LiveTool/Scripts/CodeModeDiscovery.cs`):
-   - Replace naive substring `Score()` with an AOT-friendly, deterministic **field-weighted BM25** scorer over all functions (`tools.*`, `alta.*`, `mcp.*`), globals, and library scripts (`workflow:*`):
-     - **Identifier-aware tokenization:** split `camelCase`, `PascalCase`, `snake_case`, kebab-case, dots, slashes, colons (e.g., `findSymbolReferences` -> `find`, `symbol`, `references`, plus the normalized compound token).
-     - **Weighted fields:** function/tool leaf name (`3.5`), namespace/server (`2.5`), description (`1.5`), server/namespace summary (`1.2`), parameter names and parameter descriptions (`1.0`).
-     - **Exact/prefix match bonus & brevity tiebreaker:** prefer exact leaf matches and concise tool paths when scores tie.
-     - **Zero-hit recovery:** on no matches, compute closest candidate paths (`Did you mean ...?`) and remind the model about `codemode.help({ path: "mcp" })` and uncached servers via `alta.mcp.tool.search({ server: "<id>" })` (replacing the outdated message at `CodeModeDiscovery.cs:239` that currently says *"Only the tools of active MCP servers are functions"*).
-   - Keep the return schema (`{ path: string; description: string }[] | string`) identical for compatibility.
-5. **Clear, cache-constant prompt & `exec` description hints** (`src/CodeAlta.LiveTool/Scripts/CodeModeToolFactory.cs`, `src/CodeAlta.Orchestration/Runtime/SystemPrompts/SystemPromptBuilder.cs`):
-   - Update `CodeModeToolFactory.ExecDescriptionStart` (`mcp.<server>.<tool>(args)` bullet):
-     - Explain clearly that cached MCP servers configured for the session are already available under `mcp.<server>.<tool>(args)` and connect lazily on first call — no `alta.mcp.activate` needed. Use `codemode.search({ query })`, `codemode.help({ path: "mcp.<server>" })`, and `codemode.describe({ path: "mcp.<server>.<tool>" })` to discover and inspect them before calling. Mention that a server not yet cached can be listed once with `alta.mcp.tool.search({ server: "<id>" })` (making it available in `mcp` from the next `exec`).
-   - Update `SystemPromptBuilder.CodeModeGuidance` and `CodeModeGuidanceWithoutSubAgents`:
-     - Add a concise, action-oriented bullet for **MCP tools**: when a configured MCP server matches the task (check `MCP servers`), discover and call its tools through `exec` (`codemode.search` / `codemode.help({ path: "mcp.<server>" })` -> `codemode.describe` -> `mcp.<server>.<tool>(args)`) rather than falling back to plain text search or activating the whole server.
-   - Both strings remain **compile-time constants** per session mode — zero prompt-cache churn.
+   - Add ownership-checked promotion/registration helpers on `AgentRunTools` (e.g., `AddScriptTools` that only adds absent names as `Scripts`, `Promote` / `SetOwned` that replaces only tools owned by the same plugin/group or absent names, plus `IsDirect(toolName)` so callers never conflate `Contains()` with model visibility).
+2. **Host-controlled dynamic registration wrapper (grant parity) (`src/CodeAlta.Agent/AgentRunTools.cs`, `src/CodeAlta.Orchestration/Runtime/Plugins/PluginOrchestrationBridge.cs`, `src/CodeAlta.LiveTool/PluginAltaCommandContributor.cs`):**
+   - Today `PluginOrchestrationBridge` wraps before-run tools in `PluginTool` (revalidating plugin ownership/availability, session identity, current sandbox access, and exact `SandboxMcpServers` grants), whereas dynamic registration in `McpCommandFactory` bypasses `PluginTool`.
+   - Attach a host-supplied plugin-tool wrapper (`Func<string, AgentToolDefinition, AgentToolDefinition?>` or dedicated dynamic registration context on `AgentRunTools`, populated by `PluginOrchestrationBridge` with the active plugin instance and sandbox grant set) so **both** explicit activation and cold-cache discovery wrap dynamically registered plugin tools with the exact same `PluginTool` checks!
+   - Preserve `PluginAltaCommandContributor`'s existing restriction on which command origins receive `RunTools`.
+3. **Separate direct-call eligibility from nested-call eligibility (`src/CodeAlta.Agent/Runtime/AgentSession.cs`):**
+   - Keep `AgentToolExposure.Scripts` tools in `toolMap` for `NestedToolInvoker` (`exec`), but reject direct model calls to any `Scripts`-only tool in `RunToolCallsAsync` and exclude `Scripts`-only tool names from unknown-tool suggestions.
+   - Preserve deliberately callable deferred tools and harness-native routing.
+4. **Session attachment signature completeness (`src/CodeAlta.Orchestration/Runtime/SessionRuntimeService.cs`):**
+   - Extend `CreateToolSignatures` (L6931–6947) to include `Exposure`, `ReadOnly`, canonical `OutputSchema` JSON/hash, `Group`, and `ScriptName`, so promoting a tool from `Scripts` to `Both` or updating cached metadata refreshes attachments without including timestamps or cache noise.
+5. **Complete effective run capability plumbing (`src/CodeAlta.Plugins.Abstractions/PluginContexts.cs`, `src/CodeAlta.Plugins/PluginContributionAdapters.cs`, `src/CodeAlta.Orchestration/Runtime/Plugins/PluginOrchestrationBridge.cs`):**
+   - Compute effective capabilities **after** disabled-tool filtering and `code_mode` / automation takeover resolution:
+     - `HasCodeMode` (`exec` is effectively available on this run),
+     - `HasAlta` (`alta` is effectively available on this run),
+     - `ProviderDefersTools`,
+     - `UsesHarnessToolSearch` (true for providers like Claude Code CLI that use their own CLI `ToolSearch` rather than CodeAlta's `tool_search`),
+     - `SandboxMcpServers` (`null` = unrestricted, empty `[]` = fail-closed no servers),
+     - `IsRun` (false during session-attachment creation where before-run hooks are skipped, so attachment prompts do not advertise tools only added at run time).
+   - Propagate these fields through `PluginAdapterOperationOptions`, `PluginContributionAdapters.CreateSystemPromptContext` and `CreateBeforeAgentRunContext`, and **both** main and temporary prompt builders in `PluginOrchestrationBridge` (including L745–765).
+   - Keep `CodeAlta.Tui`'s `PluginHostBridge` building and accurate.
+6. **Register `AgentToolSearch` in headless hosts (`src/CodeAlta.LiveTool/HeadlessAltaTools.cs`) and fix sandbox MCP search leak (`src/CodeAlta.LiveTool/BuiltInAltaCommandContributor.Search.cs`):**
+   - Register `AgentToolSearch.Create(...)` in `HeadlessAltaTools` with an empty external search handler so its existing `MatchWords` fallback searches run-local deferred tools in `altacli` and headless runs with no Desktop SQLite dependency.
+   - Enforce `SandboxMcpServers` filtering on `alta search --kind mcp` results when a session is sandboxed.
 
-### Layer 2 — Native provider deferral and cache-preserving incremental tool loading
+#### 1B — Unified MCP cache & policy-filtered catalog projection
 
-#### Layer 2a — Claude Code CLI & harness audit
+1. **Preserve `OutputSchema` and `ReadOnly` in `McpToolListCache` (`src/CodeAlta.Plugin.Mcp/McpToolListCache.cs`, `McpRuntimeService.cs`):**
+   - Add backward-compatible nullable `OutputSchema` (`JsonElement?`) and `ReadOnly` (`bool?`) to `McpCachedTool`.
+   - Clone `JsonElement` values, compare `OutputSchema` by canonical JSON content in `ToolComparer`, and hydrate both `ListCachedTools` and `CachedTools`.
+   - Keep `ReadOnly` strictly distinct from `Idempotent` (`ReadOnly` governs read-only session eligibility; `Idempotent` governs script replay; missing metadata in older cache files stays conservative `false` / `null`).
+2. **Single policy-filtered cached-directory projection (`src/CodeAlta.Plugin.Mcp/McpRuntimeService.cs`):**
+   - Introduce one internal `McpCachedCatalog` projection reused by Layer 0 prompt summaries, Layer 1A script exposure, and Layer 2 native deferral — eliminating divergent cache readers.
+   - Apply space filtering, server enablement, **and `SandboxMcpServers` filtering BEFORE `DirectToolThreshold`** so ineligible sandboxed servers never consume the eager-tool budget.
+   - Distinguish per configured server: `Cached` (with eligible tools, scoped instructions when `InstructionsScope` matches, and UI-capable flags), `CachedEmpty` (valid cache, 0 model-visible enabled tools), `Uncached` (missing or mismatched fingerprint).
+   - Do **not** blindly enforce the 24h search TTL on this projection (because `McpToolListCache.Write` intentionally avoids rewriting unchanged files and their timestamps).
+   - Keep `McpApps.IsVisibleToModel(tool.Visibility)` enforced consistently here and also fix `src/CodeAlta/Desktop/Search/DesktopSearchSources.cs` (L670–685) so app-only MCP tools are never indexed in Desktop search!
 
-1. **Wire Claude Code native deferral** (`src/CodeAlta.Agent.Claude/ClaudeCodeModelProviderRuntime.cs`, `ClaudeCodeTurnExecutor.cs`, `ClaudeCodeSession.cs`, `ClaudeCodeSession.Requests.cs`):
-   - Set `SupportsToolDeferral = true` in `ClaudeCodeModelProviderRuntime`'s `AgentProviderProfile`.
-   - Implement `IModelProviderToolDeferral` on `ClaudeCodeTurnExecutor` (`DefersTools` respects `request.Provider.Profile?.SupportsToolDeferral ?? true`).
-   - In `ClaudeCodeSession.SetExposedTools`:
-     - Skip tools where `definition.Spec.SearchesDeferredTools` is `true` (do not expose CodeAlta's `tool_search` because Claude Code uses its own CLI `ToolSearch`).
-     - Skip tools where `definition.Spec.Exposure == AgentToolExposure.Scripts` (belt-and-suspenders safety alongside `ModelTools`).
-   - In `ClaudeCodeSession.Requests.cs` (`tools/list`):
-     - Keep `anthropic/alwaysLoad: true` on `AlwaysLoadedTools` (`alta`, `exec`) **and** on explicitly non-deferred tools (`!definition.Spec.Deferred`) so explicitly activated servers or `direct_tools` stay loaded while cached deferred MCP tools (`definition.Spec.Deferred == true`) omit `anthropic/alwaysLoad` and are deferred behind Claude Code's native `ToolSearch`.
-     - Verify deterministic ordering of `tools/list` output so `_exposedToolsSignature` never triggers spurious `notifications/tools/list_changed`.
-2. **Audit other external harnesses** (`src/CodeAlta.Plugin.CodexCli/CodexCliSession.cs`, `src/CodeAlta.Plugin.Acp/AcpAgentSession.cs`, `src/CodeAlta.Plugin.CopilotSdk/CopilotSdkToolBridge.cs`):
-   - Confirm `AgentToolExposure.Scripts` tools are never exposed as top-level bridged tools in any harness, while remaining callable inside `exec` via `RunUnmatchedProviderToolAsync` -> `NestedToolInvoker`.
-   - Verify `CodexCliSession` and `AcpAgentSession` receive Layer 0 compact summaries + Layer 1A `exec` discovery cleanly.
+### Wave 2 — Layer 0 (Bounded MCP directory & hints) and Layer 1A (Code Mode `exec` progressive discovery)
 
-#### Layer 2b — OpenAI Responses (API key `tool_search` + ChatGPT subscription incremental `additional_tools`)
+#### 2A — Core Layer 1A in `McpPlugin`, cold-cache ergonomics, Layer 0 directory & system prompt hints
 
-1. **Native `tool_search` for OpenAI Responses API key (`gpt-5.4+`)** (`src/CodeAlta.Agent/Runtime/AgentToolDeferral.cs`, `src/CodeAlta.Agent.OpenAI/OpenAIResponsesTurnExecutor.cs`, `OpenAIResponsesToolDeferral.cs`):
-   - Add `AgentToolDeferral.IsOpenAIModelWithToolSearch(string? modelId)` (supporting `gpt-5.4`+, `gpt-6`+ on official OpenAI Responses endpoints when `CodexSubscription is null`, overridable via `Profile.SupportsToolDeferral`).
-   - Update `AgentToolDeferral.IsSupported(ModelProviderRuntimeDescriptor, string?)` to return `true` for official OpenAI Responses with tool-search models (never for `CodexSubscription` / ChatGPT plan usage, which returns `400 subscription_sharing_unsupported_capability`).
-   - Implement `IModelProviderToolDeferral` on `OpenAIResponsesTurnExecutor`.
-   - Serialize deferred tools in `CreateRequestPayloadAsync`:
-     - Group tools with `Spec.Deferred == true` by `Spec.Group` (sanitized namespace name, fallback `"tools"`) into `{"type": "namespace", "name": "...", "description": "...", "tools": [{"type": "function", ..., "defer_loading": true}]}`.
-     - Emit `{"type": "tool_search", "execution": "client"}` in place of CodeAlta's `tool_search` function spec (`Spec.SearchesDeferredTools == true`).
-     - Keep non-deferred tools (built-ins, `alta`, `exec`, `StaysLoaded`, explicitly activated tools) as normal top-level `function` / `custom` tools.
-   - Parse streaming & terminal `tool_search_call` output items in `ProcessStreamAsync` / `MapAssistantMessage` into `AgentMessagePart.ToolCall` invoking `AgentToolSearch.ToolName` (preserving call ID and query/arguments).
-   - Serialize `AgentToolResult` for `tool_search_call` (containing `AgentToolResultItem.ToolReference` items) back into `{"type": "tool_search_output", "call_id": ..., "status": "completed", "tools": [...]}` with matched tool definitions coalesced into `namespace` objects (matching the wire contract in `OpenAIToolSearchLiveProbeTests.cs` and `codex-rs`).
-   - Ensure cross-provider session switching / replay converts `ToolReference` items to plain text seamlessly when switching away from OpenAI Responses, and never replays an OpenAI `tool_search_call` / `tool_search_output` to a non-supporting provider or `CodexSubscription`.
-2. **Cache-preserving incremental `additional_tools` for `useResponsesLite` (`CodexResponsesLiteRequestBuilder.cs`)**:
-   - Currently, `CodexResponsesLiteRequestBuilder.Apply` puts **all** local tools into a single `{"type": "additional_tools", "role": "developer", "tools": [...]}` item at index 0 of `input`. When a tool is activated mid-session (e.g., via `alta mcp activate` when Code Mode is off), index 0 changes and the entire prompt KV cache is invalidated.
-   - Add incremental delta support: track the initial tool set sent at index 0 (and subsequent delta tool sets with their conversation boundary index) in per-session continuation state / deterministic conversation replay:
-     - Index 0 keeps the exact baseline `additional_tools` array byte-for-byte.
-     - Newly added tools (e.g., after an `alta mcp activate` tool result) are emitted in a new `{"type": "additional_tools", "role": "developer", "tools": [<new tools only>]}` item inserted at that turn boundary in `input`!
-     - If a tool is removed or modified (cannot be represented additively), fall back cleanly to rewriting index 0.
-   - Verify with a live test on `codex:gpt-6.2-sol@high` that the endpoint accepts incremental `additional_tools` items and preserves cached input tokens (if the endpoint rejects multiple `additional_tools` items, keep the capability guarded and document the live probe evidence).
+1. **Expose cached MCP tools to scripts in `McpPlugin.CreateCachedToolsAsync` (`src/CodeAlta.Plugin.Mcp/McpPlugin.cs`):**
+   - Run against the unified cached-directory projection whenever `context.ProviderDefersTools || context.HasCodeMode`.
+   - **When `context.ProviderDefersTools == true`:** Keep native deferral (`StaysLoaded` tools eager up to `DirectToolThreshold`; remaining cached tools `Deferred = true, Exposure = Both`; preserve existing scoped `McpServerInstructions` behavior for compatibility with existing Anthropic tests).
+   - **When `!context.ProviderDefersTools && context.HasCodeMode` (Layer 1A):**
+     - Honor explicit `StaysLoaded` (`direct_exposure = "all"` or explicit `direct_tools = [...]`, capped by `DirectToolThreshold` — using the `ListCachedTools` rule, NOT the small-server auto-exposure rule; under default `direct_exposure = "auto"` with empty `direct_tools`, **0** tools stay eager!).
+     - Respect `code_mode = "only"` (takeover remains governed by `AgentSession.ModelTools`).
+     - Emit all remaining cached tools with `Exposure = AgentToolExposure.Scripts` and `Deferred = false`.
+     - Do **not** inject full 16 KB / 48 KB `McpServerInstructions` into the developer prompt for unactivated script-only servers; full scoped instructions stay on demand via `codemode.help({ path: "mcp.<server>" })` (and are injected when a server is explicitly activated).
+2. **Cold-cache discovery via `alta mcp tool search --server <id>` (`src/CodeAlta.Plugin.Mcp/McpCommandFactory.cs`):**
+   - Note: CodeAlta has `alta mcp tool search`, `describe`, and `call` (no `tool list` subcommand).
+   - When `alta mcp tool search --server <id>` succeeds during an active run with Code Mode (`runTools` available), register the server's **full eligible tool catalog** (not only the `--query`-filtered subset!) through the host-wrapped `AddScriptTools` path with `Exposure = AgentToolExposure.Scripts`:
+     - Never calls `KeepLoaded`.
+     - Never demotes an already-direct tool.
+     - Does not report availability on failure.
+     - Available starting at the **next `exec`** (not mid-script).
+   - Upgrade `alta mcp activate` (and therefore `alta search load`) to use host-wrapped promotion (`Promote`/`SetOwned`) instead of `RunTools.Add()`, and check `IsDirect()` rather than `Contains()` for reporting!
+   - Enforce `SandboxMcpServers` filtering in `McpPlugin.Skills.cs` (L17–47) and `McpCommandFactory` (`alta mcp list` / `tool search` / `activate`) so sandboxed sessions cannot discover or list out-of-sandbox servers.
+3. **Layer 0 compact, deterministic, UTF-8 byte-budgeted MCP directory (`src/CodeAlta.Plugin.Mcp/McpPlugin.cs`):**
+   - Separate `configuredAndSpaceServers` (used for `_activationState.RetainServers` cleanup so temporary sandbox restrictions NEVER permanently deactivate servers!) from `visibleServers` (filtered by `context.SandboxMcpServers` when non-null).
+   - Preserve `McpPolicyOptions.PromptMaxServers`.
+   - Enforce measurable UTF-8 byte budgets: **ceiling 250 bytes per server** (targeting ~100–160 chars), **4,096 UTF-8 bytes total** for the entire MCP directory block (including labels and truncation notes; safe UTF-8 / surrogate-pair truncation tested with multilingual text).
+   - Derive concise capability summaries per server from cached tools (tool count + representative capability/tool names, optionally enriched with a brief first-sentence excerpt from scoped `Instructions` when `InstructionsScope` matches — never dumping raw untrusted prose). Label cold-cache servers explicitly as `(not yet cached)`.
+   - Emit capability-aware, concise guidance matching the run's **effective** capabilities (only advertising `exec` when `context.HasCodeMode && context.IsRun`, native `tool_search` vs CLI `ToolSearch` when `context.ProviderDefersTools`, and selective `alta mcp tool search` / `describe` / `call` / `activate <id>/<tool>` when neither applies — and omitting `alta` commands when `!context.HasAlta`).
+4. **Non-repetitive static steering in `SystemPromptBuilder.cs`:**
+   - Add one crisp, compile-time-constant steering bullet to `CodeModeGuidance` and `CodeModeGuidanceWithoutSubAgents` directing the model to prefer matching configured MCP servers over plain text search and discover/call them through `exec` (`codemode.search` / `codemode.describe` -> `mcp.<server>.<tool>`). Put the detailed mechanics in `CodeModeToolFactory.ExecDescriptionStart` (Phase 2B) so instructions are not duplicated verbatim across three places.
 
-### Cross-provider support matrix
+#### 2B — Code Mode collision safety, namespace metadata, ranked search & `exec` hints
 
-| Provider / Runtime | Layer 0 (Bounded Directory + Hints) | Layer 1A (`exec` `mcp.*`, 0 top-level schemas) | Layer 2 (Native Deferral / Incremental) | Code Mode OFF fallback |
+1. **Deterministic JS identifier collision resolution (`src/CodeAlta.LiveTool/Scripts/ToolScriptBinding.cs`):**
+   - Allocate server namespaces and tool leaf names independently with stable raw-name hash suffixes (following `McpRuntimeService.cs:2162-2200`) whenever two distinct servers (`my-server` vs `my_server`) or two distinct tools normalize to the same identifier, or collide with JS reserved/prototype-sensitive names (`constructor`, `__proto__`, `toString`, leading digits, Unicode/punctuation).
+   - Guarantee deterministic allocation independent of enumeration order and use the exact same mapping across `help`, `search`, `describe`, and invocation.
+2. **Run-scoped namespace metadata projection (`src/CodeAlta.LiveTool/Scripts/CodeModeNamespaceMetadata.cs`, `CodeModeDiscovery.cs`, `CodeModeToolFactory.cs`):**
+   - Pass run-scoped MCP namespace metadata (compact summary, eligible tool count, scoped server instructions for explicit `codemode.help({ path: "mcp.<server>" })`, UI-capable tool annotations, and list of uncached configured servers) alongside `CodeModeApi` — **without** duplicating full server instructions onto every `AgentToolSpec`.
+   - Mark UI-capable tools (`UiResourceUri != null`) in `codemode.help` / `codemode.describe` with a short note that rendered views require a direct call or `alta mcp tool call` (since nested `exec` calls strip `App`/`Display` at `AgentSession.cs:1896`).
+3. **Identifier-aware ranked search in `CodeModeDiscovery.Search` (`src/CodeAlta.LiveTool/Scripts/CodeModeDiscovery.cs`):**
+   - Replace naive substring `Score()` with deterministic, AOT-friendly identifier-aware tokenization (`camelCase`, `PascalCase`, `snake_case`, kebab-case, dots, slashes, colons) + field-weighted BM25 scoring across leaf name, namespace/server, description, namespace summary, and parameter names/descriptions, with exact/prefix boosts and deterministic brevity tie-breaking.
+   - Keep the existing return type (`{ path: string; description: string }[] | string`) and avoid rebuilding heavy external indexes or importing SQLite search.
+   - Replace the stale zero-hit message (`CodeModeDiscovery.cs:239`) with closest `"Did you mean?"` candidates, `codemode.help({ path: "mcp" })`, and targeted `alta.mcp.tool.search({ server: "<id>" })` guidance for uncached servers.
+   - Verify ranking quality with a concrete relevance test corpus (multi-server Roslynk/GitHub/filesystem queries).
+4. **Update `CodeModeToolFactory.ExecDescriptionStart` (L119–120):**
+   - State the exact mechanics clearly and statically: cached configured MCP servers are already bound under `mcp.<server>.<tool>(args)` and connect lazily on first call; use `codemode.search({ query })`, `codemode.help({ path: "mcp.<server>" })`, and `codemode.describe({ path: "mcp.<server>.<tool>" })`; an uncached server can be indexed with `alta.mcp.tool.search({ server: "<id>" })` for the next `exec` (and `alta.mcp.activate` is only needed if direct top-level calls or rendered MCP App views are wanted).
+
+### Wave 3 — Native provider deferral & harness audits (Layer 2)
+
+#### 3A — Claude Code CLI native deferral & harness audit
+
+1. **Claude Code native deferral (`src/CodeAlta.Agent.Claude/`):**
+   - Set `SupportsToolDeferral = true` on `ClaudeCodeModelProviderRuntime`'s `AgentProviderProfile` and implement `IModelProviderToolDeferral` on `ClaudeCodeTurnExecutor` (honoring explicit `SupportsToolDeferral = false`).
+   - Exclude `definition.Spec.SearchesDeferredTools` and `definition.Spec.Exposure == AgentToolExposure.Scripts` in `ClaudeCodeSession.SetExposedTools`.
+   - Fix `_exposedToolsSignature` (`ClaudeCodeSession.cs:1515`) to hash the full normalized serialized tool definition (name, description, merged input schema, and `alwaysLoad` flag) in deterministic order so deferred-to-direct promotions, same-length description edits, and schema changes reliably emit `notifications/tools/list_changed`.
+   - In `ClaudeCodeSession.Requests.cs` (`tools/list`), emit `anthropic/alwaysLoad: true` for `AlwaysLoadedTools` (`alta`, `exec`) and explicitly eager MCP tools (non-deferred MCP tools, NOT indiscriminately every unrelated plugin tool), while leaving `Deferred == true` MCP tools without `alwaysLoad` so Claude Code defers them behind its native `ToolSearch`. Deliberately update `ClaudeCodeTurnExecutorTests.cs:1243-1267`.
+   - Keep detached `exec` calls failing closed when invoked outside an active run's nested-tool context.
+   - Test `tools/list` scaling (30, 200, 500 tools), `tools/list_changed`, resume, fork, sandbox restart, and mid-run activation.
+2. **External harness & direct-provider audits:**
+   - **Copilot SDK (`src/CodeAlta.Plugin.CopilotSdk/CopilotSdkToolBridge.cs`):** add defensive `Exposure != AgentToolExposure.Scripts` filter and verify bridged `exec` calls (noting standalone mode exposes no host tools).
+   - **Codex CLI (`src/CodeAlta.Plugin.CodexCli/CodexCliSession.cs`):** verify matched/unmatched `exec` calls and same-turn script registration.
+   - **ACP (`src/CodeAlta.Plugin.Acp/AcpAgentSession.cs`, `AcpAgentSession.Connection.cs`):** ensure host tools are not advertised in prompt capabilities when the connected ACP agent lacks `McpHttp` capability.
+   - **Copilot Direct, Gemini, Mistral, xAI, OpenAI Chat / llama.cpp:** add targeted tests confirming `Scripts` tools never leak into top-level provider tool lists and no compatible/proxy provider accidentally inherits official OpenAI native deferral.
+
+#### 3B — OpenAI Responses API key native `tool_search`
+
+1. **Strict shared capability predicate (`src/CodeAlta.Agent/Runtime/AgentToolDeferral.cs`, `src/CodeAlta.Agent.OpenAI/OpenAIResponsesTurnExecutor.cs`):**
+   - Add `AgentToolDeferral.IsOpenAIModelWithToolSearch(string? modelId)` (explicit version policy for `gpt-5.4+` / `gpt-6+`).
+   - Define a shared predicate agreed by orchestration and `OpenAIResponsesTurnExecutor`: only official OpenAI Responses API-key endpoints (`CodexSubscription is null`, `!IsAzureOpenAI`, `ProtocolFamily != "codex"`, official OpenAI host) with a supported model — explicitly excluding ChatGPT subscription, Azure, xAI, Mistral, local llama.cpp Responses, and Copilot Direct inner executors unless an explicit compatible override is allowed on a supported transport!
+2. **Isolated wire codec over public `OpenAI` 2.15.0 SDK APIs (`src/CodeAlta.Agent.OpenAI/OpenAIResponsesToolDeferral.cs`):**
+   - Build on supported public `JsonPatch` and `ResponseItem.Kind` APIs (zero dependency on SDK internal `InternalUnknownItemResource` / `InternalUnknownTool`).
+   - Request serialization (`CreateRequestPayloadAsync`):
+     - Group `Deferred == true` tools by sanitized `Spec.Group` (fallback `"tools"`) into `{"type": "namespace", "name": "...", "description": "...", "tools": [{"type": "function", ..., "defer_loading": true}]}`.
+     - Emit `{"type": "tool_search", "execution": "client", "description": "...", "parameters": {...}}` in place of `SearchesDeferredTools` (matching `OpenAIToolSearchLiveProbeTests.cs:100-152`).
+   - Streaming & terminal parsing (`ProcessStreamAsync`, `IsToolCallResponseItem` at L4438, `MapAssistantMessage` at L2158):
+     - Detect `tool_search_call` items (both SSE `added`/`done` and terminal response), treat them as tool calls for interrupted-stream protection, and distinguish JSON-object search arguments from JSON-string function arguments (and retain optional function call namespace).
+   - Replay & `tool_search_output`:
+     - Serialize `tool_search_call` results as `{"type": "tool_search_output", "call_id": "...", "execution": "client", "status": "completed", "tools": [...]}` with eligible matched tools coalesced by `namespace` (including empty `tools: []` for zero-match searches).
+     - Store durable provider-neutral metadata (or call-kind marker) so replay distinguishes native `tool_search_call` from an ordinary function call even on zero-match results, and converts cleanly when switching providers (OpenAI Responses <-> Anthropic <-> Chat Completions).
+   - **`previous_response_id` / `CloneResponseOptions` safety (`OpenAIResponsesTurnExecutor.cs:1176-1222`):**
+     - `CloneResponseOptions` currently drops raw top-level `JsonPatch` (`$.tools`). Either propagate the codec patch faithfully through `CloneResponseOptions` + `OpenAIResponsesRequestFingerprint`, or safely disable `previous_response_id` live continuation on native-search requests (prompt caching still works via `prompt_cache_key`!) and verify original, retry, and HTTP-fallback payloads with wire tests.
+
+### Wave 4 — Gated Phase 3C probe, live benchmarking (`codex:gpt-6.2-sol@high` + local model), docs & CI
+
+#### Phase 3C (Separately gated) — Responses Lite incremental `additional_tools` feasibility
+- Run a focused live probe against `codex:gpt-6.2-sol@high` sending two separated `{"type": "additional_tools", "role": "developer", "tools": [...]}` items in `input` over both WebSocket and HTTP, invoking a tool from each block, and measuring `cached_input_tokens`.
+- **Gate:** Only if the live probe proves endpoint acceptance AND cache preservation, implement durable baseline + ordered delta serialization (resetting cleanly on removal, schema/policy/model change, compaction, or truncation, and tested for duplicate-delta retry safety). Otherwise document the verified probe outcome and rely on Layer 1A (which already avoids top-level tool mutations).
+
+#### Phase 4 — Live benchmarking, documentation, verification, push & CI
+- **Isolated live benchmarks (`altacli run --isolated` with controlled clean profile/cache dir, never polluting Desktop sidebar):**
+  - Build a realistic Roslynk-scale (~28 C# semantic tools + server instructions) local MCP server test fixture (in scratchpad/tmp, never committed).
+  - Benchmark **`codex:gpt-6.2-sol@high`** across:
+    1. Cold cache (uncached server): verify model discovers & indexes server via `alta mcp tool search --server <id>` and calls `mcp.<server>.<tool>` in next `exec`.
+    2. Warm cache (Layer 0 + Layer 1A, Code Mode ON): measure `"1+1="` input tokens (verify ~0 schema bloat vs eager), C# semantic query tool selection (verify `exec` + `mcp.<server>.*` instead of `grep`), discovery call count, latency, and multi-turn `cachedInputTokens`.
+    3. Eager activation baseline (all 28 tools): measure exact `"1+1="` token jump.
+    4. Selective fallback (Code Mode OFF): verify `alta mcp tool search` + `alta mcp activate <id>/<tool>` or `alta mcp tool call`.
+  - Also run a local Chat Completions model benchmark if one of the configured local `llama-pc-ai-*` servers is reachable, validating local-model tool selection directly against #620's scenario.
+- **Documentation updates:** `doc/mcp.md`, `doc/providers.md`, `site/docs/plugins/mcp.md`, `site/docs/sessions/code-mode.md`, `site/docs/search.md`.
+- **Full verification:** `dotnet build -c Debug` (while Release `alta.exe` runs), parallel `dotnet test -c Debug --no-build` and `npm test`, `lunet build`, WSL Linux test precheck for affected projects.
+- **Release & CI:** Mark plan `done`, clear sticky notes, push `main` to `origin`, comment on & close `#620` (with CodeAlta attribution footer), and watch CI via `alta job start` until green.
+
+## Cross-provider support matrix
+
+| Provider / Runtime | Layer 0 (Bounded Directory + Hints) | Layer 1A (`exec` `mcp.*`, 0 default direct schemas) | Layer 2 (Native Deferral) | Code Mode OFF fallback |
 | --- | --- | --- | --- | --- |
-| **Anthropic Messages (Claude 4.5+)** | Yes | Yes (BM25 + `mcp.*`) | Existing native `defer_loading` + `tool_search` | Native `tool_search` |
-| **Claude Code CLI** | Yes | Yes (BM25 + `mcp.*`) | **New:** `SupportsToolDeferral` + CLI `ToolSearch` | CLI `ToolSearch` |
-| **OpenAI Responses (API key, GPT-5.4+)** | Yes | Yes (BM25 + `mcp.*`) | **New:** `namespace` + `defer_loading` + client `tool_search` | Native `tool_search` |
-| **OpenAI Codex / ChatGPT Sub (`codex:gpt-6.2-sol`)** | Yes | **Primary:** Yes (0 top-level schemas, 100% KV cache) | **New:** Incremental `additional_tools` on `useResponsesLite` | Selective `alta mcp tool search/call` or `activate <id>/<tool>` + incremental `additional_tools` |
-| **OpenAI Chat / Local `llama.cpp` (GLM, Qwen) / OpenRouter / DeepSeek / Kimi / MiniMax / ZAI / Alibaba / Xiaomi** | Yes | **Primary:** Yes (0 top-level schemas, 100% KV cache) | N/A (protocol limitation) | Selective `alta mcp tool search/call` or `activate <id>/<tool>` |
-| **Google Gemini / Mistral / xAI / Copilot Direct** | Yes | **Primary:** Yes (0 top-level schemas, 100% KV cache) | N/A (no wire deferral yet) | Selective `alta mcp tool search/call` or `activate <id>/<tool>` |
-| **Codex CLI / ACP / Copilot SDK harnesses** | Yes | Yes (`exec` bridged via `NestedToolInvoker`) | Harness-managed (verified `Scripts` excluded) | `alta mcp tool search/call` or `activate <id>/<tool>` |
+| **Anthropic Messages (Claude 4.5+)** | Yes | Yes (collision-safe + ranked search) | Existing native `defer_loading` + `tool_search` | Native `tool_search` |
+| **Claude Code CLI** | Yes | Yes (when bridged) | **New:** `SupportsToolDeferral` + CLI `ToolSearch` | CLI `ToolSearch` |
+| **OpenAI Responses (API key, GPT-5.4+)** | Yes | Yes (collision-safe + ranked search) | **New:** `namespace` + `defer_loading` + client `tool_search` | Native `tool_search` |
+| **OpenAI Codex / ChatGPT Sub (`codex:gpt-6.2-sol`)** | Yes | **Primary:** Yes (0 default direct schemas) | Gated Phase 3C live probe (optional) | Selective `alta mcp tool search/call` or `activate <id>/<tool>` |
+| **OpenAI Chat / local `llama.cpp` (GLM, Qwen) / OpenRouter / DeepSeek / Kimi / MiniMax / ZAI / Alibaba / Xiaomi** | Yes | **Primary:** Yes (0 default direct schemas) | N/A | Selective `alta mcp tool search/call` or `activate <id>/<tool>` |
+| **Google Gemini / Mistral / xAI / Copilot Direct** | Yes | **Primary:** Yes (0 default direct schemas) | N/A | Selective `alta mcp tool search/call` or `activate <id>/<tool>` |
+| **Codex CLI / ACP (with `McpHttp`) / Copilot SDK (bridged)** | Yes (capability-gated) | Yes (`exec` via `NestedToolInvoker`) | Harness-managed (`Scripts` excluded) | `alta mcp tool search/call` or `activate <id>/<tool>` |
 
-## Execution phases
-
-Each implementation phase is delegated to a `codex:gpt-6.3-astra@xhigh` sub-session in its own git worktree, then integrated onto `main`, reviewed, tested (`-c Debug` while Release Desktop runs), and its worktree/branch cleaned up.
+## Execution checklist
 
 ### Phase 0 — Plan review & finalization
-- [ ] Commit first draft of this plan on `main`.
-- [ ] Delegate read-only review/improvement of this plan to `codex:gpt-6.3-astra@xhigh` with full context (#620, csharp-sdk#2092, Codex/OpenCode findings, Layer 1A choice).
-- [ ] Review proposals, refine this plan, set status `in-progress`, and commit updated plan.
+- [x] Commit first draft of this plan on `main` (`70ee073fe`).
+- [x] Delegate read-only review/improvement to `codex:gpt-6.3-astra@xhigh` (`session:01a270ee-2bf5-7776-8390-3ff58721003c`).
+- [x] Incorporate all blocking findings and commit finalized plan.
 
-### Phase 1 — Cache metadata & Layer 0 (Bounded MCP directory + capability-aware prompt hints)
-- [ ] Add backward-compatible `OutputSchema` and `ReadOnly` to `McpCachedTool` in `McpToolListCache.cs` and hydrate in `McpRuntimeService.cs`.
-- [ ] Add `HasCodeMode`, `ProviderDefersTools`, and `SandboxMcpServers` to `PluginSystemPromptContext` and wire them in `PluginOrchestrationBridge`.
-- [ ] Upgrade `McpPlugin.CreatePromptDiscoveryAsync` with deterministic, sandbox-filtered, space-filtered, bounded summaries (`<=250` chars/server, `<=4 KB` total) and capability-aware discovery hints (Code Mode on, native deferral, fallback when both off).
-- [ ] Add unit tests covering cache round-trip (`ReadOnly`/`OutputSchema`), backward compatibility with old cache JSON, summary truncation & 4 KB budget, `InstructionsScope` isolation, sandbox filtering, and all three prompt-hint modes.
+### Wave 1 — Foundations (parallel non-overlapping worktrees)
+- [ ] **Phase 1A+1C (Runtime invariants & host capability plumbing):**
+  - [ ] Explicit tool promotion transitions + host-wrapped dynamic plugin registration on `AgentRunTools` / `PluginOrchestrationBridge` / `PluginAltaCommandContributor`.
+  - [ ] Direct vs nested dispatch eligibility (`Scripts` rejected on direct calls & excluded from unknown-tool suggestions) in `AgentSession`.
+  - [ ] `SessionRuntimeService.CreateToolSignatures` includes `Exposure`, `ReadOnly`, canonical `OutputSchema`, `Group`, `ScriptName`.
+  - [ ] Full effective capability plumbing (`HasCodeMode`, `HasAlta`, `ProviderDefersTools`, `UsesHarnessToolSearch`, `SandboxMcpServers`, `IsRun`) across `PluginContexts`, `PluginContributionAdapters`, and `PluginOrchestrationBridge` (main + temporary prompt paths).
+  - [ ] `HeadlessAltaTools` registers `AgentToolSearch` with empty external search handler; `BuiltInAltaCommandContributor.Search` enforces `SandboxMcpServers` on `alta search --kind mcp`; TUI builds & passes.
+  - [ ] Unit tests for promotion, direct-call rejection of `Scripts`, dynamic grant parity (sandbox change, plugin reload, disabled tools, background scripts), attachment signature changes, headless `tool_search`, and sandboxed `alta search`.
+- [ ] **Phase 1B (MCP cache & unified policy-filtered catalog projection):**
+  - [ ] Add backward-compatible `OutputSchema` & `ReadOnly` to `McpCachedTool` (`McpToolListCache`) with content-based `ToolComparer` and hydration in `McpRuntimeService` (keeping `ReadOnly` distinct from `Idempotent`).
+  - [ ] Implement unified policy-filtered cached-directory projection in `McpRuntimeService` (applying `SandboxMcpServers` BEFORE `DirectToolThreshold`, distinguishing `Cached`/`CachedEmpty`/`Uncached`, without breaking unchanged cache files with a 24h TTL).
+  - [ ] Filter app-only MCP Apps tools out of `DesktopSearchSources` indexing.
+  - [ ] Unit tests for cache round-trip, old-cache compatibility, `OutputSchema` content equality, sandbox-before-threshold budgeting, `InstructionsScope` isolation, and app-only visibility exclusion.
 
-### Phase 2 — Layer 1A (Code Mode universal progressive MCP discovery + BM25 + hints)
-- [ ] Extend `McpPlugin.CreateCachedToolsAsync` to emit unactivated cached MCP tools with `Exposure = AgentToolExposure.Scripts` when `!ProviderDefersTools && HasCodeMode` (respecting `SandboxMcpServers`, `SpaceId`, `McpApps.IsVisibleToModel`, and explicit `StaysLoaded`), without injecting full 16 KB/48 KB server instructions into the developer prompt.
-- [ ] Attach scoped server instructions / group summaries so `codemode.help({ path: "mcp" })` shows compact server summaries and `codemode.help({ path: "mcp.<server>" })` shows full scoped server instructions + tool list.
-- [ ] Upgrade `CodeModeDiscovery.Search` to field-weighted BM25 (camelCase/snake_case tokenization, field weights, exact/prefix boost, brevity tiebreaker, `"Did you mean?"` and uncached-server guidance on misses).
-- [ ] Add cold-cache same-turn registration: `alta mcp tool search --server <id>` populates `McpToolListCache` and registers `AgentToolExposure.Scripts` tools on `runTools` when Code Mode is active (zero top-level schema changes).
-- [ ] Update static prompt hints in `CodeModeToolFactory.ExecDescriptionStart` and `SystemPromptBuilder.CodeModeGuidance` / `CodeModeGuidanceWithoutSubAgents`.
-- [ ] Verify host parity across Desktop, `altacli` (`CliHost` / `HeadlessAltaTools`), TUI, and Automations.
-- [ ] Add comprehensive unit & integration tests (zero top-level MCP schemas on non-deferring provider with Code Mode on; `codemode.search` BM25 ranking; `codemode.help` / `codemode.describe` / `mcp.<server>.<tool>` lazy connection & invocation; sandbox/space enforcement; cold-cache same-turn discovery; TUI build & tests).
+### Wave 2 — Layer 0 & Layer 1A (worktrees after Wave 1 merges)
+- [ ] **Phase 2A (Layer 1A MCP exposure, cold-cache discovery, Layer 0 directory & prompt hints):**
+  - [ ] Expose unactivated cached MCP tools with `Exposure = AgentToolExposure.Scripts` in `McpPlugin.CreateCachedToolsAsync` when `!ProviderDefersTools && HasCodeMode` (honoring explicit `StaysLoaded`, zero eager tools under default `"auto"`, no full 16 KB/48 KB server instructions in prompt).
+  - [ ] Upgrade `alta mcp activate` to host-wrapped promotion + `IsDirect()` check; wire `alta mcp tool search --server <id>` cold-cache same-turn `Scripts` registration (full eligible catalog, no `KeepLoaded`, never demoting direct tools); enforce `SandboxMcpServers` in `McpPlugin.Skills` and `McpCommandFactory`.
+  - [ ] Upgrade `McpPlugin.CreatePromptDiscoveryAsync` with separate configured/space vs sandbox sets, measurable UTF-8 byte budget (`<=250B`/server, `<=4 KiB` total), `PromptMaxServers`, concise summaries, and capability-aware hints.
+  - [ ] Add concise static MCP steering sentence in `SystemPromptBuilder.CodeModeGuidance` / `CodeModeGuidanceWithoutSubAgents`.
+  - [ ] Unit & integration tests covering warm/cold discovery, promotion `Scripts -> Both -> reload`, byte-for-byte tool-list & instruction-prefix stability, UTF-8 multilingual truncation, temporary sandbox non-deactivation, and all capability hint modes.
+- [ ] **Phase 2B (Code Mode collision safety, namespace metadata, ranked search & `exec` hints):**
+  - [ ] Deterministic stable-hash JS identifier collision resolution for server namespaces and tool leaves (including reserved/prototype/leading-digit/Unicode names) in `ToolScriptBinding`.
+  - [ ] Run-scoped namespace metadata projection wired into `CodeModeDiscovery` (`codemode.help({ path: "mcp" })` summaries, `codemode.help({ path: "mcp.<server>" })` scoped instructions + tool list, UI-capable tool markers).
+  - [ ] Identifier-aware tokenization + field-weighted BM25 ranking in `CodeModeDiscovery.Search`, updated zero-hit recovery (`"Did you mean?"` + uncached server hint), and relevance corpus tests.
+  - [ ] Update static `CodeModeToolFactory.ExecDescriptionStart` mechanics.
 
-### Phase 3 — Layer 2a (Claude Code native deferral & harness exposure audit)
-- [ ] Set `SupportsToolDeferral = true` on `ClaudeCodeModelProviderRuntime` and implement `IModelProviderToolDeferral` on `ClaudeCodeTurnExecutor`.
-- [ ] Exclude `Spec.SearchesDeferredTools` and `AgentToolExposure.Scripts` in `ClaudeCodeSession.SetExposedTools`; set `anthropic/alwaysLoad: true` for `AlwaysLoadedTools` and non-deferred tools in `ClaudeCodeSession.Requests.cs` while keeping deferred MCP tools deferrable by CLI `ToolSearch`.
-- [ ] Audit & add tests for `CodexCliSession`, `AcpAgentSession`, and `CopilotSdkToolBridge` confirming `AgentToolExposure.Scripts` tools are never exposed top-level while working inside `exec`.
-- [ ] Add unit tests in `ClaudeCodeSessionTests` / `ClaudeCodeTurnExecutorTests` covering deferred MCP tool exposure, `tool_search` exclusion, `anthropic/alwaysLoad` gating, and deterministic ordering.
+### Wave 3 — Native provider deferral & harness audits (parallel worktrees after Wave 2 merges)
+- [ ] **Phase 3A (Claude Code CLI native deferral & harness audits):**
+  - [ ] `ClaudeCodeModelProviderRuntime` (`SupportsToolDeferral = true`), `ClaudeCodeTurnExecutor` (`IModelProviderToolDeferral`), `ClaudeCodeSession` (exclude `SearchesDeferredTools` & `Scripts`, full serialized `_exposedToolsSignature`), `ClaudeCodeSession.Requests` (selective `anthropic/alwaysLoad`).
+  - [ ] Defensive `Scripts` filter in `CopilotSdkToolBridge`; audit & tests for `CodexCliSession`, `AcpAgentSession` (`McpHttp` gate), Copilot Direct, Gemini, Mistral, xAI, OpenAI Chat / llama.cpp.
+  - [ ] Tests for Claude Code `tools/list`, `alwaysLoad`, `notifications/tools/list_changed`, scale (30/200/500 tools), resume/fork/restart, and detached `exec` fail-closed.
+- [ ] **Phase 3B (OpenAI Responses API key native `tool_search`):**
+  - [ ] Shared official-OpenAI capability predicate (`IsOpenAIModelWithToolSearch`, excluding `CodexSubscription`/Azure/xAI/Mistral/llama/Copilot).
+  - [ ] Isolated `OpenAIResponsesToolDeferral` wire codec using public `OpenAI` 2.15.0 `JsonPatch`/`Kind` APIs (`namespace` + `defer_loading`, client `tool_search` with description/parameters, `tool_search_call` streaming + `IsToolCallResponseItem` + terminal mapping, `tool_search_output` with `execution: "client"`, durable replay, `previous_response_id` / `CloneResponseOptions` safety).
+  - [ ] Recorded-wire tests (original, continuation/retry/HTTP fallback, zero-match, parallel calls, incomplete stream, provider switch OpenAI <-> Anthropic <-> Chat).
 
-### Phase 4 — Layer 2b (OpenAI Responses native `tool_search` + Codex subscription incremental `additional_tools`)
-- [ ] Add `AgentToolDeferral.IsOpenAIModelWithToolSearch` and update `AgentToolDeferral.IsSupported` for official OpenAI Responses (`gpt-5.4+`, never `CodexSubscription`).
-- [ ] Implement `IModelProviderToolDeferral` on `OpenAIResponsesTurnExecutor` with grouped `namespace` + `defer_loading: true` tool serialization, `{"type": "tool_search", "execution": "client"}`, streaming/completed `tool_search_call` mapping, and `tool_search_output` coalesced namespace serialization.
-- [ ] Implement cache-preserving incremental `additional_tools` deltas in `CodexResponsesLiteRequestBuilder` / `OpenAIResponsesTurnExecutor` when new tools are added mid-conversation on `useResponsesLite` models.
-- [ ] Add thorough unit & recorded-wire tests (request serialization, streaming `tool_search_call` handling, `tool_search_output` serialization, provider-switch replay Anthropic <-> OpenAI <-> Chat Completions, `CodexSubscription` never sends `tool_search`, incremental `additional_tools` prefix stability).
-
-### Phase 5 — Live benchmarking & cross-provider verification (`codex:gpt-6.2-sol@high`)
-- [ ] Run isolated benchmarks via `altacli run --isolated` with `codex:gpt-6.2-sol@high` against a realistic Roslynk-scale (~28 tool) C# MCP server fixture:
-  - Measure input tokens on `"1+1="`: before (inactive), eager activation (all 28 tools), and after (Layer 0 + Layer 1A cached).
-  - Measure C# semantic query behavior: verify `codex:gpt-6.2-sol@high` chooses `exec` -> `codemode.search`/`help`/`describe` -> `mcp.<server>.<tool>` instead of falling back to `grep`, and verify KV cache hit rate across turns.
-  - Verify Code Mode OFF fallback (`alta mcp tool search` + selective `activate <id>/<tool>` or `tool call`) and verify incremental `additional_tools` acceptance on `codex:gpt-6.2-sol@high`.
-- [ ] Exercise other available providers (e.g., Anthropic / Claude Code / local llama if running) and verify zero regressions.
-- [ ] Tune prompt hints or BM25 weights if benchmark telemetry reveals any friction.
-
-### Phase 6 — Documentation, full verification, push, issue #620 & CI
-- [ ] Update developer & user documentation: `doc/mcp.md`, `doc/providers.md`, `site/docs/plugins/mcp.md`, `site/docs/sessions/code-mode.md`, `site/docs/search.md` (concise end-user style in `site/docs/`).
-- [ ] Run full build & verification: `dotnet build -c Debug`, parallel `dotnet test -c Debug --no-build` and `npm test`, `lunet build`, plus WSL Linux test precheck for affected test projects.
-- [ ] Mark this plan `done` (`alta plan status 2026-12-13-progressive-tool-discovery done`) and clear sticky notes.
-- [ ] Push `main` to `origin`, post detailed summary + benchmark evidence on [#620](https://github.com/CodeAlta/CodeAlta/issues/620) (with CodeAlta attribution footer), and close `#620`.
-- [ ] Watch CI via `alta job start` (`gh run watch <id> --exit-status`) and fix any failures until CI is green.
-
-## Risks & open questions for plan review
-
-1. **Cold cache vs background warmup:** Should `McpPolicyOptions.ConnectOnStartup` (currently unused) remain unused to avoid surprise stdio process spawns / OAuth popups on session start, relying instead on cache-on-first-list + same-turn script registration via `alta mcp tool search --server <id>`? Or should non-OAuth local servers ever warm in the background?
-2. **`StaysLoaded` under Layer 1A (`!ProviderDefersTools && HasCodeMode`):** Under default `direct_exposure = "auto"`, `StaysLoaded` is `false` for all tools, so 0 schemas are loaded eagerly. If a user explicitly sets `direct_tools = ["foo"]` or `direct_exposure = "all"`, should Layer 1A honor `StaysLoaded` (eagerly loading those specific tools up to `DirectToolThreshold` even on non-deferring providers), or keep all unactivated cached tools script-only until explicitly activated?
-3. **Incremental `additional_tools` on `useResponsesLite`:** Does the ChatGPT/Codex Responses Lite endpoint reliably accept multiple `additional_tools` developer items at different offsets in `input` (as `codex-rs` sends), and how should replay state survive session reload without breaking prefix stability?
-4. **Tool name / namespace collisions in `mcp.*`:** If two MCP servers sanitize to the same JS identifier (e.g., `my-server` and `my_server`) or a server has tools with colliding sanitized names, how should `ToolScriptBinding` and `CodeModeDiscovery` disambiguate them cleanly?
-5. **Claude Code `tools/list` size:** If a user has 10 cached MCP servers (200+ tools), exposing all cached deferred tools through the `codealta` MCP bridge to Claude Code CLI — does Claude Code's built-in `ToolSearch` defer them smoothly with zero context cost, or is there an upper bound / threshold where `codealta`'s `tools/list` response should cap or warn?
-6. **Prompt length / discoverability balance:** Is 250 chars/server + 4 KB total the right budget for Layer 0 summaries, and are the `# Code Mode` + `MCP servers` hints concise enough not to distract models on unrelated prompts (`"1+1="`) while strong enough to steer models away from `grep` when an MCP server like Roslynk fits?
+### Wave 4 — Gated Phase 3C probe, live benchmarking, docs & CI
+- [ ] **Phase 3C (Gated live probe):** Test multi-item `additional_tools` on `codex:gpt-6.2-sol@high` (HTTP & WebSocket + cache metrics); implement durable deltas only if proven.
+- [ ] **Phase 4A (Live benchmark):** Run controlled `altacli run --isolated` Roslynk-scale benchmark on `codex:gpt-6.2-sol@high` (cold, warm, eager, Code Mode OFF) + local `llama.cpp` model if reachable; tune hints/ranking if needed.
+- [ ] **Phase 4B (Docs & full verification):** Update `doc/mcp.md`, `doc/providers.md`, `site/docs/plugins/mcp.md`, `site/docs/sessions/code-mode.md`, `site/docs/search.md`; run `dotnet build -c Debug`, parallel `dotnet test -c Debug --no-build` & `npm test`, `lunet build`, WSL Linux test precheck.
+- [ ] **Phase 4C (Release & CI):** Mark plan `done`, clear sticky notes, push `main`, comment & close `#620`, watch CI until green.
