@@ -50,6 +50,7 @@ public sealed class ClaudeCodeModelProviderRuntime : IAgentModelProviderRuntime,
             {
                 SupportsReasoningEffort = true,
                 SupportsToolResultImages = true,
+                SupportsToolDeferral = true,
                 PermissionModes = ClaudeCodeModelProviderRuntimeOptions.PermissionModes,
             },
             // The CLI keeps the context of a session and compacts it itself.

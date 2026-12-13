@@ -971,6 +971,87 @@ public sealed class ClaudeCodeSessionTests
         Assert.AreEqual(AgentActivityPhase.Completed, activities[^1].Phase);
     }
 
+    private static async Task<JsonElement> AnnounceAndCallAsync(ClaudeCodeFakeProcess process, string name, JsonObject input)
+    {
+        process.EmitBlockStart("msg_1", 0, "tool_use");
+        process.EmitAssistant("msg_1", new JsonArray(ClaudeCodeFakeProcess.ToolUseBlock("toolu_1", $"mcp__codealta__{name}", input)));
+        process.EmitMessageStop("tool_use");
+        var result = await process.CallMcpToolAsync(name, input, "toolu_1");
+        process.EmitToolResult("toolu_1", result.GetProperty("content")[0].GetProperty("text").GetString()!, result.GetProperty("isError").GetBoolean());
+        process.EmitAssistant("msg_2", new JsonArray(ClaudeCodeFakeProcess.TextBlock("done")));
+        return result;
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task AnnouncedCallToAHiddenTool_IsNotDispatchedFromTheRunToolMap(bool search)
+    {
+        using var directory = TestTempDirectory.Create();
+        var cli = new ClaudeCodeFakeCli();
+        JsonElement result = default;
+        var hidden = search ? SearchTool() : ExposureTools.Lookup;
+        hidden = hidden with { Handler = static (_, _) => Task.FromResult(new AgentToolResult(true, [])) };
+        cli.OnUserMessage = async (process, user) =>
+        {
+            process.EmitInit();
+            result = await AnnounceAndCallAsync(process, hidden.Spec.Name, new JsonObject { ["query"] = "lookup" });
+            process.EmitResult("done", user);
+        };
+        await using var runtime = new ClaudeCodeModelProviderRuntime(cli.CreateOptions());
+        await using var session = await CreateSessionAsync(runtime, directory, tools: search ? [hidden, DeferredLookup()] : [hidden]);
+
+        await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("search") }).WithinAsync(Timeout);
+
+        Assert.IsTrue(result.GetProperty("isError").GetBoolean());
+        StringAssert.Contains(result.GetProperty("content")[0].GetProperty("text").GetString(), "not available");
+    }
+
+    private static AgentToolDefinition DeferredLookup()
+        => ExposureTools.Lookup with { Spec = ExposureTools.Lookup.Spec with { Exposure = AgentToolExposure.Direct, Deferred = true } };
+
+    private static AgentToolDefinition SearchTool()
+        => AgentToolSearch.Create(static (_, _) => ValueTask.FromResult<IReadOnlyList<AgentToolSearchHit>>([]));
+
+    private static async Task<JsonElement> ListedLookupAsync(ClaudeCodeFakeProcess process)
+    {
+        var tools = (await process.McpAsync("tools/list")).GetProperty("result").GetProperty("tools").EnumerateArray().ToArray();
+        Assert.IsFalse(tools.Any(static tool => tool.GetProperty("name").GetString() == AgentToolSearch.ToolName));
+        return tools.Single(static tool => tool.GetProperty("name").GetString() == ExposureTools.Lookup.Spec.Name);
+    }
+
+    [TestMethod]
+    public async Task ActivationDuringTheRun_PinsThePreviouslyDeferredToolOnTheSameConnection()
+    {
+        using var directory = TestTempDirectory.Create();
+        var cli = new ClaudeCodeFakeCli();
+        var lookup = DeferredLookup();
+        var activate = new AgentToolDefinition(
+            new AgentToolSpec("activate", "Activate tracker.", JsonElement.Parse("""{"type":"object"}""")),
+            (invocation, _) =>
+            {
+                invocation.RunTools!.Promote([lookup]);
+                return Task.FromResult(new AgentToolResult(true, [new AgentToolResultItem.Text("activated")]));
+            });
+        JsonElement before = default;
+        cli.OnUserMessage = async (process, user) =>
+        {
+            process.EmitInit();
+            before = await ListedLookupAsync(process);
+            await AnnounceAndCallAsync(process, "activate", new JsonObject());
+            process.EmitResult("done", user);
+        };
+        await using var runtime = new ClaudeCodeModelProviderRuntime(cli.CreateOptions());
+        await using var session = await CreateSessionAsync(runtime, directory, tools: [activate, lookup, SearchTool()]);
+
+        await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("activate") }).WithinAsync(Timeout);
+
+        var process = SessionProcesses(cli).Single();
+        Assert.IsFalse(before.TryGetProperty("_meta", out _));
+        Assert.IsTrue((await ListedLookupAsync(process)).GetProperty("_meta").GetProperty("anthropic/alwaysLoad").GetBoolean());
+        Assert.AreEqual(1, ClaudeCodeTurnExecutorTests.ListChanges(process));
+    }
+
     [TestMethod]
     [DataRow("B")]
     [DataRow("Neither, use C")]
@@ -1921,9 +2002,11 @@ public sealed class ClaudeCodeSessionTests
 
         await using var resumedRuntime = new ClaudeCodeModelProviderRuntime(cli.CreateOptions());
         await using var resumed = await resumedRuntime.ResumeSessionAsync(sessionId, CreateResumeOptions(directory));
-        await resumed.SendAsync(new AgentSendOptions { Input = AgentInput.Text("second") }).WithinAsync(Timeout);
+        await resumed.SendAsync(new AgentSendOptions { Input = AgentInput.Text("second"), AdditionalTools = [DeferredLookup(), SearchTool()] }).WithinAsync(Timeout);
 
         var process = SessionProcess(cli);
+        Assert.IsFalse((await ListedLookupAsync(process)).TryGetProperty("_meta", out _));
+        Assert.AreEqual(0, ClaudeCodeTurnExecutorTests.ListChanges(process));
         Assert.AreEqual(claudeSessionId, process.ResumedSessionId);
         Assert.AreEqual("second", ClaudeCodeFakeProcess.UserText(process.UserMessages.Single()), "The CLI already holds the conversation.");
     }
@@ -1966,9 +2049,11 @@ public sealed class ClaudeCodeSessionTests
         await using (var fork = await forkRuntime.ResumeSessionAsync(forkId, CreateResumeOptions(directory)))
         {
             var events = Collect(fork);
-            await fork.SendAsync(new AgentSendOptions { Input = AgentInput.Text("another second") }).WithinAsync(Timeout);
+            await fork.SendAsync(new AgentSendOptions { Input = AgentInput.Text("another second"), AdditionalTools = [DeferredLookup(), SearchTool()] }).WithinAsync(Timeout);
 
             var process = SessionProcess(cli);
+            Assert.IsFalse((await ListedLookupAsync(process)).TryGetProperty("_meta", out _));
+            Assert.AreEqual(0, ClaudeCodeTurnExecutorTests.ListChanges(process));
             Assert.AreEqual(claudeSessionId, process.ResumedSessionId);
             Assert.IsTrue(process.ForksSession, "The conversation of the source is not written.");
             Assert.AreEqual(firstAnswer, process.ResumedAt);

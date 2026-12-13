@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text.Json;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Agent.Runtime.Tools;
@@ -526,53 +527,17 @@ internal sealed partial class ClaudeCodeSession
                 RespondMcp(requestId, id, static _ => { });
                 return false;
             case "tools/list":
-                IReadOnlyDictionary<string, AgentToolDefinition> tools;
+                ReadOnlyMemory<byte> tools;
                 lock (_gate)
                 {
-                    tools = _exposedTools;
+                    tools = _exposedToolsSignature;
                     _mcpInitialized = true;
                 }
 
                 RespondMcp(requestId, id, writer =>
                 {
-                    writer.WriteStartArray("tools");
-                    foreach (var (name, definition) in tools)
-                    {
-                        writer.WriteStartObject();
-                        writer.WriteString("name", name);
-                        writer.WriteString("description", definition.Spec.Description);
-                        writer.WritePropertyName("inputSchema");
-                        if (definition.Spec.InputSchema.ValueKind == JsonValueKind.Object)
-                        {
-                            // Claude Code merges a choice at the root of a schema (which the Anthropic API refuses) only
-                            // behind a gate of its own, and otherwise skips the tool: it gets the schema merged.
-                            var inputSchema = AgentToolRootChoices.TryMerge(definition.Spec.InputSchema, out var merged)
-                                ? merged
-                                : definition.Spec.InputSchema;
-                            inputSchema.WriteTo(writer);
-                        }
-                        else
-                        {
-                            writer.WriteStartObject();
-                            writer.WriteString("type", "object");
-                            writer.WriteEndObject();
-                        }
-
-                        // Claude Code defers the tools of an MCP server behind its own tool search once they are many.
-                        // `alta` is always loaded: it is how a session finds and uses everything else; so are the tools of
-                        // Code Mode. The other tools (of MCP servers, of plugins, of the window) are left to the CLI, which
-                        // loads them all while they are few and lets the model search them when they are many.
-                        if (AlwaysLoadedTools.Contains(name))
-                        {
-                            writer.WriteStartObject("_meta");
-                            writer.WriteBoolean("anthropic/alwaysLoad", true);
-                            writer.WriteEndObject();
-                        }
-
-                        writer.WriteEndObject();
-                    }
-
-                    writer.WriteEndArray();
+                    writer.WritePropertyName("tools");
+                    writer.WriteRawValue(tools.Span, skipInputValidation: true);
                 });
                 return false;
             case "tools/call":
@@ -592,6 +557,50 @@ internal sealed partial class ClaudeCodeSession
                 }));
                 return false;
         }
+    }
+
+    private static ReadOnlyMemory<byte> SerializeExposedTools(IReadOnlyDictionary<string, AgentToolDefinition> tools)
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartArray();
+            foreach (var (name, definition) in tools.OrderBy(static pair => pair.Key, StringComparer.Ordinal))
+            {
+                var spec = definition.Spec;
+                writer.WriteStartObject();
+                writer.WriteString("name", name);
+                writer.WriteString("description", spec.Description);
+                writer.WritePropertyName("inputSchema");
+                if (spec.InputSchema.ValueKind == JsonValueKind.Object)
+                {
+                    // Claude Code can skip a tool with a choice at the root unless it gets the schema merged.
+                    var schema = AgentToolRootChoices.TryMerge(spec.InputSchema, out var merged) ? merged : spec.InputSchema;
+                    schema.WriteTo(writer);
+                }
+                else
+                {
+                    writer.WriteStartObject();
+                    writer.WriteString("type", "object");
+                    writer.WriteEndObject();
+                }
+
+                // Pin the gateway, Code Mode and explicitly eager MCP tools. Leave ordinary plugins and
+                // deferred MCP tools to the CLI's own ToolSearch.
+                if (AlwaysLoadedTools.Contains(name) || (spec.Group is { Length: > 0 } && !spec.Deferred))
+                {
+                    writer.WriteStartObject("_meta");
+                    writer.WriteBoolean("anthropic/alwaysLoad", true);
+                    writer.WriteEndObject();
+                }
+
+                writer.WriteEndObject();
+            }
+
+            writer.WriteEndArray();
+        }
+
+        return buffer.WrittenMemory;
     }
 
     private bool HandleMcpToolCall(string requestId, JsonElement? id, JsonElement parameters)
@@ -653,9 +662,19 @@ internal sealed partial class ClaudeCodeSession
             _exposedTools.TryGetValue(name, out definition);
         }
 
+        owner?.Started.TrySetResult();
+        // An announced call resolves against the run's full tool map, which also holds hidden tools.
+        // Refuse it on both sides rather than waiting for a handler the session may not run.
+        if (definition is null || (owner is not null && !string.Equals(owner.Name, name, StringComparison.Ordinal)))
+        {
+            var failure = Failure($"Tool '{name}' is not available in this session.");
+            owner?.Result.TrySetResult(failure);
+            _ = RespondToolResultAsync(call, failure);
+            return owner is not null;
+        }
+
         if (owner is not null)
         {
-            owner.Started.TrySetResult();
             owner.McpCall.TrySetResult(call);
             return true;
         }
@@ -664,26 +683,19 @@ internal sealed partial class ClaudeCodeSession
         return false;
     }
 
-    private async Task RunDetachedToolAsync(McpToolCall call, AgentToolDefinition? definition)
+    private async Task RunDetachedToolAsync(McpToolCall call, AgentToolDefinition definition)
     {
         AgentToolResult result;
-        if (definition is null)
+        try
         {
-            result = Failure($"Tool '{call.Name}' is not available in this session.");
+            result = await definition.Handler(
+                    new AgentToolInvocation(_providerId, _sessionId, $"claude-mcp-{Guid.NewGuid():N}", definition.Spec.Name, call.Arguments),
+                    _lifetime.Token)
+                .ConfigureAwait(false);
         }
-        else
+        catch (Exception ex)
         {
-            try
-            {
-                result = await definition.Handler(
-                        new AgentToolInvocation(_providerId, _sessionId, $"claude-mcp-{Guid.NewGuid():N}", definition.Spec.Name, call.Arguments),
-                        _lifetime.Token)
-                    .ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                result = Failure($"Tool '{call.Name}' failed: {ex.Message}");
-            }
+            result = Failure($"Tool '{call.Name}' failed: {ex.Message}");
         }
 
         await RespondToolResultAsync(call, result).ConfigureAwait(false);

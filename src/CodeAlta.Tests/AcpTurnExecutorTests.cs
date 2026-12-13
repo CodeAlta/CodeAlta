@@ -221,7 +221,7 @@ public sealed class AcpTurnExecutorTests
             },
         };
         // `alta ui activate` registers the UI tools in the running turn.
-        var tools = new List<AgentToolDefinition>();
+        var tools = new List<AgentToolDefinition> { ExposureTools.Lookup };
         tools.Add(Tool("alta", _ =>
         {
             tools.Add(Tool("take_screenshot", static _ => new AgentToolResult(true, [new AgentToolResultItem.Text("picture")])));
@@ -1319,15 +1319,25 @@ public sealed class AcpTurnExecutorTests
     }
 
     [TestMethod]
-    public async Task AgentWithoutHttpMcp_RunsWithoutTheToolsOfCodeAlta_AndIsToldSo()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task AgentWithoutHttpMcp_RunsWithoutTheToolsOfCodeAlta_AndIsToldSo(bool systemPrompt)
     {
-        var agent = new AcpFakeAgent { McpHttp = false };
-        await using var fixture = new Fixture(agent);
+        var agent = new AcpFakeAgent { McpHttp = false, SystemPrompt = systemPrompt };
+        await using var fixture = new Fixture(agent)
+        {
+            Tools = [Tool("alta", static _ => throw new InvalidOperationException()), Tool("exec", static _ => throw new InvalidOperationException()), ExposureTools.Lookup],
+        };
 
         await fixture.RunAsync([User("hello")]);
 
-        Assert.AreEqual(0, agent.RequestsOf("session/new").Single()!["mcpServers"]!.AsArray().Count);
-        StringAssert.Contains(PromptText(agent.RequestsOf("session/prompt").Single()), "are not available in this session");
+        var created = agent.RequestsOf("session/new").Single()!;
+        Assert.IsEmpty(created["mcpServers"]!.AsArray());
+        var instructions = systemPrompt ? created["systemPrompt"]!["content"]![0]!["text"]!.GetValue<string>()
+            : PromptText(agent.RequestsOf("session/prompt").Single());
+        StringAssert.Contains(instructions, "`exec` and its `mcp.*` functions, are not available in this session");
+        Assert.DoesNotContain("the MCP server named `codealta`", instructions);
+        Assert.DoesNotContain("`alta session`", instructions);
     }
 
     [TestMethod]

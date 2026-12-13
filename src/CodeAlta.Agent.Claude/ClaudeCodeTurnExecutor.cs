@@ -9,6 +9,7 @@ namespace CodeAlta.Agent.Claude;
 /// </summary>
 internal sealed class ClaudeCodeTurnExecutor :
     IModelProviderTurnExecutor,
+    IModelProviderToolDeferral,
     IAgentProviderToolHost,
     IAgentProviderKeptConversation,
     IAgentProviderSessionCleanup,
@@ -39,6 +40,13 @@ internal sealed class ClaudeCodeTurnExecutor :
         var configRoot = options.ResolveConfigRoot();
         LiveSessions = new ClaudeCodeLiveSessions(configRoot, OwnProcesses, probe, TimeProvider.System);
         ExternalConversations = new ClaudeCodeExternalConversations(configRoot, LiveSessions, options.ExternalConversationHeaders);
+    }
+
+    /// <inheritdoc />
+    public bool DefersTools(AgentTurnRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return request.Provider.Profile?.SupportsToolDeferral ?? true;
     }
 
     /// <summary>Gets the CLI processes the sessions of the executors of these options run, this one's included.</summary>

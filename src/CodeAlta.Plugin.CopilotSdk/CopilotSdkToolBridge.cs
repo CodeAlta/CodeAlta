@@ -12,7 +12,10 @@ namespace CodeAlta.Plugin.CopilotSdk;
 internal static class CopilotSdkToolBridge
 {
     public static IReadOnlyDictionary<string, AgentToolDefinition> Exposed(IReadOnlyList<AgentToolDefinition> tools)
-        => AgentToolBridge.CreateDefinitionMap(tools).Where(pair => !AgentBuiltInToolFactory.BuiltInToolNames.Contains(pair.Key, StringComparer.Ordinal)).ToFrozenDictionary(StringComparer.Ordinal);
+        => AgentToolBridge.CreateDefinitionMap(tools)
+            .Where(static pair => pair.Value.Spec.Exposure != AgentToolExposure.Scripts
+                && !AgentBuiltInToolFactory.BuiltInToolNames.Contains(pair.Key, StringComparer.Ordinal))
+            .ToFrozenDictionary(StringComparer.Ordinal);
 
     // Copilot's edit/create argument spellings differ from the names used on CodeAlta's file-change cards.
     public static JsonElement Arguments(string name, JsonElement? arguments)

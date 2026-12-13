@@ -140,7 +140,8 @@ internal sealed partial class ClaudeCodeSession : IAsyncDisposable
     private ModelProviderId _providerId;
     private AgentProviderRunContext? _run;
     private IReadOnlyDictionary<string, AgentToolDefinition> _exposedTools = new Dictionary<string, AgentToolDefinition>(StringComparer.Ordinal);
-    private string _exposedToolsSignature = string.Empty;
+    // The UTF-8 array sent in tools/list doubles as its exact signature.
+    private ReadOnlyMemory<byte> _exposedToolsSignature = "[]"u8.ToArray();
     private bool _mcpInitialized;
     private Task? _interrupt;
     private bool _showReasoning = true;
@@ -227,7 +228,7 @@ internal sealed partial class ClaudeCodeSession : IAsyncDisposable
             _conversationCount = request.Conversation.Count + earlierUsers + earlierAssistants;
             var newUserMessages = BindConversation(request);
             // Before the process starts: the tools the CLI lists when it connects are the ones of this request.
-            var toolsChanged = SetExposedTools(request.Tools, ClaudeCodeLauncher.CommandsThroughCodeAlta(request.ProcessHost));
+            var notify = SetExposedTools(request.Tools, ClaudeCodeLauncher.CommandsThroughCodeAlta(request.ProcessHost));
             bool showsOwnTurn, starts, hasOwnTurn;
             lock (_gate)
             {
@@ -263,9 +264,10 @@ internal sealed partial class ClaudeCodeSession : IAsyncDisposable
                 }
             }
 
-            if (toolsChanged)
+            // A replacement process already listed the new tools at startup.
+            if (notify is not null && notify == _connection)
             {
-                await AnnounceToolsAsync().ConfigureAwait(false);
+                await AnnounceToolsAsync(notify).ConfigureAwait(false);
             }
 
             if (newUserMessages.Count > 0)
@@ -1498,13 +1500,18 @@ internal sealed partial class ClaudeCodeSession : IAsyncDisposable
         }
     }
 
-    // Returns whether the CLI listed other tools than these: it then has to be told to list them again.
-    private bool SetExposedTools(IReadOnlyList<AgentToolDefinition> tools, bool commandsThroughCodeAlta = false)
+    // Returns the connection that listed different tools and needs to be told to list them again.
+    private ClaudeCodeConnection? SetExposedTools(IReadOnlyList<AgentToolDefinition> tools, bool commandsThroughCodeAlta = false)
     {
         var exposed = new Dictionary<string, AgentToolDefinition>(StringComparer.Ordinal);
-        var signature = new System.Text.StringBuilder();
         foreach (var (name, definition) in AgentToolBridge.CreateDefinitionMap(tools))
         {
+            // Claude Code searches the deferred tools itself, with its native ToolSearch.
+            if (definition.Spec.SearchesDeferredTools || definition.Spec.Exposure == AgentToolExposure.Scripts)
+            {
+                continue;
+            }
+
             // The commands of a CLI whose own shell cannot run where it is run with the shell of CodeAlta.
             if (ClaudeCodePrompts.ReplacedTools.Contains(name) && !(commandsThroughCodeAlta && name == ShellCommandTool))
             {
@@ -1512,33 +1519,21 @@ internal sealed partial class ClaudeCodeSession : IAsyncDisposable
             }
 
             exposed[name] = definition;
-            signature.Append(name).Append('\u001f').Append(definition.Spec.Description.Length).Append('\u001e');
         }
 
+        var signature = SerializeExposedTools(exposed);
         lock (_gate)
         {
-            var changed = _mcpInitialized && !string.Equals(_exposedToolsSignature, signature.ToString(), StringComparison.Ordinal);
+            var changed = _mcpInitialized && !_exposedToolsSignature.Span.SequenceEqual(signature.Span);
             _exposedTools = exposed;
-            _exposedToolsSignature = signature.ToString();
-            return changed;
+            _exposedToolsSignature = signature;
+            return changed ? _connection : null;
         }
     }
 
     // A tool was registered during the run (the UI tools, an MCP server of CodeAlta): the CLI lists again.
-    private async Task AnnounceToolsAsync()
+    private async Task AnnounceToolsAsync(ClaudeCodeConnection connection)
     {
-        ClaudeCodeConnection? connection;
-        lock (_gate)
-        {
-            // A process that started meanwhile lists the tools by itself.
-            connection = _mcpInitialized ? _connection : null;
-        }
-
-        if (connection is null)
-        {
-            return;
-        }
-
         try
         {
             await connection.RequestAsync(

@@ -392,7 +392,13 @@ internal sealed class CodexFakeConnection
     }
 
     /// <summary>Calls a tool of the MCP server the thread was given, over HTTP, as Codex does.</summary>
-    public async Task<JsonNode?> CallMcpToolAsync(string name, JsonObject arguments)
+    public Task<JsonNode?> CallMcpToolAsync(string name, JsonObject arguments)
+        => PostMcpAsync("tools/call", new JsonObject { ["name"] = name, ["arguments"] = arguments });
+
+    public async Task<string[]> ListMcpToolNamesAsync()
+        => [.. (await PostMcpAsync("tools/list", new JsonObject()))!["tools"]!.AsArray().Select(static tool => tool!["name"]!.GetValue<string>())];
+
+    private async Task<JsonNode?> PostMcpAsync(string method, JsonObject parameters)
     {
         var server = McpServer ?? throw new InvalidOperationException("The thread was given no MCP server.");
         using var client = new HttpClient();
@@ -403,7 +409,7 @@ internal sealed class CodexFakeConnection
         }
 
         request.Content = new StringContent(
-            new JsonObject { ["jsonrpc"] = "2.0", ["id"] = 1, ["method"] = "tools/call", ["params"] = new JsonObject { ["name"] = name, ["arguments"] = arguments } }.ToJsonString(),
+            new JsonObject { ["jsonrpc"] = "2.0", ["id"] = 1, ["method"] = method, ["params"] = parameters }.ToJsonString(),
             Encoding.UTF8,
             "application/json");
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));

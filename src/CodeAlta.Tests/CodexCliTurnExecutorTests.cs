@@ -205,6 +205,57 @@ public sealed class CodexCliTurnExecutorTests
     }
 
     [TestMethod]
+    public async Task McpServer_ExcludesScriptToolsEvenWhenGivenTheFullToolSet()
+    {
+        var server = new CodexAppServerFake();
+        await using var fixture = new Fixture(server)
+        {
+            Tools = [Tool("exec", static _ => new AgentToolResult(true, [])), ExposureTools.Lookup],
+        };
+
+        await fixture.RunAsync([User("hello")]);
+
+        CollectionAssert.AreEqual(new[] { "exec" }, await server.Connections.Single().ListMcpToolNamesAsync());
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task Exec_DiscoversAndCallsToolsRegisteredInTheSameTurn_OnlyThroughScripts(bool announced)
+    {
+        JsonNode? result = null, direct = null;
+        string[]? listed = null;
+        var server = new CodexAppServerFake
+        {
+            OnTurn = async turn =>
+            {
+                // No intervening model request: the next exec must see the pending script registration.
+                await turn.Connection.CallMcpToolAsync("discover", new JsonObject());
+                listed = await turn.Connection.ListMcpToolNamesAsync();
+                direct = await turn.Connection.CallMcpToolAsync(ExposureTools.Lookup.Spec.Name, new JsonObject());
+                var input = new JsonObject { ["code"] = ExposureTools.Script };
+                result = announced
+                    ? await turn.CallCodeAltaToolAsync("exec", input)
+                    : await turn.Connection.CallMcpToolAsync("exec", input);
+                await turn.SendTextAsync("done");
+            },
+        };
+        await using var fixture = new Fixture(server);
+        await using var tools = new ExposureTools(fixture.WorkingDirectory);
+        var discover = Tool("discover", invocation =>
+        {
+            invocation.RunTools!.AddScriptTools([ExposureTools.Lookup]);
+            return new AgentToolResult(true, [new AgentToolResultItem.Text("registered")]);
+        });
+
+        await tools.SendAsync(fixture.Runtime, [tools.Exec, discover]);
+
+        CollectionAssert.AreEquivalent(new[] { "discover", "exec" }, listed);
+        Assert.IsTrue(direct?["isError"]?.GetValue<bool>() == true);
+        StringAssert.Contains(result?["content"]?[0]?["text"]?.GetValue<string>(), "found through exec");
+    }
+
+    [TestMethod]
     public async Task AWaitOfCodex_IsACallOfTheSession_WithItsDuration()
     {
         var server = new CodexAppServerFake

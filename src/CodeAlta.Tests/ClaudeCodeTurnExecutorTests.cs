@@ -1,3 +1,5 @@
+using System.IO.Pipelines;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using CodeAlta.Agent;
@@ -1251,20 +1253,208 @@ public sealed class ClaudeCodeTurnExecutorTests
             process.EmitTextTurn("msg_2", "ok", user);
             return Task.CompletedTask;
         };
-        await ExecuteAsync(executor, CreateRequest([User("one"), first.AssistantMessage, User("two")], first) with { Tools = [Tool("alta"), Tool("first_tool"), Tool("second_tool"), Tool("exec")] });
+        await ExecuteAsync(executor, CreateRequest([User("one"), first.AssistantMessage, User("two")], first) with
+        {
+            Tools =
+            [
+                Tool("alta"), Tool("first_tool"), Tool("exec"), Tool("mcp__tracker__update", group: "tracker"),
+                Tool("mcp__tracker__find", group: "tracker", deferred: true),
+                Tool("script_only", exposure: AgentToolExposure.Scripts), Tool("tool_search", search: true),
+            ],
+        });
 
-        var notification = cli.Last.Received.Single(static message =>
-            message.GetProperty("type").GetString() == "control_request" &&
-            message.GetProperty("request").GetProperty("subtype").GetString() == "mcp_message");
-        Assert.AreEqual("notifications/tools/list_changed", notification.GetProperty("request").GetProperty("message").GetProperty("method").GetString());
+        Assert.AreEqual(1, ListChanges(cli.Last));
         var tools = (await cli.Last.McpAsync("tools/list")).GetProperty("result").GetProperty("tools").EnumerateArray().ToArray();
-        CollectionAssert.AreEqual(new[] { "alta", "first_tool", "second_tool", "exec" }, tools.Select(static tool => tool.GetProperty("name").GetString()).ToArray());
+        CollectionAssert.AreEqual(new[] { "alta", "exec", "first_tool", "mcp__tracker__find", "mcp__tracker__update" },
+            tools.Select(static tool => tool.GetProperty("name").GetString()).ToArray());
 
-        // Claude Code defers the tools of a server behind its tool search once they are many: `alta` and the tool of
-        // Code Mode are always loaded, the others are left to the CLI.
-        CollectionAssert.AreEqual(new[] { "alta", "exec" }, tools.Where(static tool => tool.TryGetProperty("_meta", out var meta)
+        // The gateway, Code Mode and explicitly eager MCP tools stay loaded. The CLI decides when to load
+        // deferred MCP tools and ordinary plugins, using its own ToolSearch, never CodeAlta's search tool.
+        CollectionAssert.AreEqual(new[] { "alta", "exec", "mcp__tracker__update" }, tools.Where(static tool => tool.TryGetProperty("_meta", out var meta)
             && meta.GetProperty("anthropic/alwaysLoad").GetBoolean()).Select(static tool => tool.GetProperty("name").GetString()).ToArray());
-        Assert.IsTrue(tools.Where(static tool => tool.GetProperty("name").GetString() is "first_tool" or "second_tool").All(static tool => !tool.TryGetProperty("_meta", out _)));
+        Assert.IsTrue(tools.Where(static tool => tool.GetProperty("name").GetString() is "first_tool" or "mcp__tracker__find").All(static tool => !tool.TryGetProperty("_meta", out _)));
+    }
+
+    [TestMethod]
+    public async Task NativeToolSearch_IsEnabledByDefault_AndHonorsAnExplicitOptOut()
+    {
+        await using var runtime = new ClaudeCodeModelProviderRuntime(new ClaudeCodeFakeCli().CreateOptions());
+        var provider = runtime.RuntimeDescriptor;
+        var request = CreateRequest([User("hello")]);
+        Assert.IsTrue(AgentToolDeferral.IsSupported(provider, null));
+        var executor = (IModelProviderToolDeferral)runtime.CreateTurnExecutor();
+        Assert.IsTrue(executor.DefersTools(request));
+        var disabled = provider with { Profile = provider.Profile! with { SupportsToolDeferral = false } };
+        Assert.IsFalse(AgentToolDeferral.IsSupported(disabled, null));
+        Assert.IsFalse(executor.DefersTools(request with { Provider = disabled }));
+    }
+
+    [TestMethod]
+    public async Task SandboxRestart_ListsTheNewToolsAtStartup_AndOnlyAnnouncesLaterChanges()
+    {
+        var cli = new ClaudeCodeFakeCli { ListsToolsAtStart = true };
+        var sandbox = new Sandbox(cli);
+        await using var executor = new ClaudeCodeTurnExecutor(cli.CreateOptions());
+        var first = await ExecuteAsync(executor, CreateRequest([User("one")]) with
+        {
+            Tools = [Tool("shell_command"), Tool("before_sandbox")],
+        });
+        var before = cli.Last;
+        var second = await ExecuteAsync(executor, CreateRequest([User("one"), first.AssistantMessage, User("two")], first) with
+        {
+            ProcessHost = sandbox, Tools = [Tool("shell_command"), Tool("lookup", group: "tracker", deferred: true)],
+        });
+
+        var restarted = cli.Last;
+        Assert.AreEqual(before.SessionId, restarted.ResumedSessionId);
+        CollectionAssert.AreEqual(OperatingSystem.IsWindows() ? new[] { "lookup", "shell_command" } : new[] { "lookup" },
+            await restarted.ToolsListedAtStart.WithinAsync(Timeout));
+        Assert.AreEqual(0, ListChanges(restarted), "The new process already listed its tools while connecting.");
+
+        await ExecuteAsync(executor, CreateRequest([User("one"), first.AssistantMessage, User("two"), second.AssistantMessage, User("three")], second) with
+        {
+            ProcessHost = sandbox, Tools = [Tool("shell_command"), Tool("lookup", group: "tracker")],
+        });
+        Assert.AreSame(restarted, cli.Last);
+        Assert.AreEqual(1, ListChanges(restarted));
+    }
+
+    // Route the hosted transport's standard streams to the same fake CLI as the non-sandboxed turn.
+    private sealed class Sandbox(ClaudeCodeFakeCli cli) : IAgentProcessHost
+    {
+        public string Key => "sandbox";
+
+        public Task<IAgentHostedProcess> StartAsync(AgentProcessLaunch launch, CancellationToken cancellationToken)
+            => Task.FromResult<IAgentHostedProcess>(new Process(cli.Start(new ClaudeCodeLaunch(
+                launch.FileName, launch.Arguments, launch.WorkingDirectory, launch.Environment))));
+
+        private sealed class Process : IAgentHostedProcess
+        {
+            public Process(IClaudeCodeTransport transport)
+            {
+                var input = new Pipe();
+                var output = new Pipe();
+                StandardInput = input.Writer.AsStream();
+                StandardOutput = output.Reader.AsStream();
+                Exited = RunAsync(transport, input.Reader.AsStream(), output.Writer.AsStream());
+            }
+
+            public int Id => 1;
+            public Stream StandardInput { get; }
+            public Stream StandardOutput { get; }
+            public Stream StandardError => Stream.Null;
+            public Task<int> Exited { get; }
+
+            private static async Task<int> RunAsync(IClaudeCodeTransport transport, Stream input, Stream output)
+            {
+                var writing = WriteOutputAsync(transport, output);
+                await using (transport)
+                using (var reader = new StreamReader(input))
+                {
+                    while (await reader.ReadLineAsync() is { } line)
+                        await transport.WriteLineAsync(Encoding.UTF8.GetBytes(line), CancellationToken.None);
+                }
+
+                await writing;
+                return 0;
+            }
+
+            private static async Task WriteOutputAsync(IClaudeCodeTransport transport, Stream output)
+            {
+                await using var writer = new StreamWriter(output) { AutoFlush = true };
+                while (await transport.ReadLineAsync(CancellationToken.None) is { } line)
+                    await writer.WriteLineAsync(line);
+            }
+
+            public void Kill() => StandardInput.Close();
+
+            public async ValueTask DisposeAsync()
+            {
+                Kill();
+                await Exited;
+                await StandardOutput.DisposeAsync();
+            }
+        }
+    }
+
+    [TestMethod]
+    public async Task DetachedExec_IsRefusedBeforeStartingAScript()
+    {
+        using var root = TestTempDirectory.Create();
+        var cli = new ClaudeCodeFakeCli();
+        await using var tools = new ExposureTools(root.Path);
+        await using var executor = new ClaudeCodeTurnExecutor(cli.CreateOptions());
+        var request = CreateRequest([User("one")]) with { Tools = [tools.Exec] };
+        await ExecuteAsync(executor, request);
+
+        var result = await cli.Last.CallMcpToolAsync("exec", new JsonObject { ["code"] = "return 7;" });
+
+        Assert.IsTrue(result.GetProperty("isError").GetBoolean());
+        StringAssert.Contains(result.GetProperty("content")[0].GetProperty("text").GetString(), "outside a turn of its session");
+        Assert.IsEmpty(tools.Runs.List(request.SessionId));
+    }
+
+    [TestMethod]
+    public async Task ToolsChanged_FollowsTheListedDefinition_NotTheOrderOrTheHandler()
+    {
+        var cli = new ClaudeCodeFakeCli { ListsToolsAtStart = true };
+        await using var executor = new ClaudeCodeTurnExecutor(cli.CreateOptions());
+        var conversation = new List<AgentConversationMessage>();
+        AgentTurnResponse? previous = null;
+        async Task<JsonElement> SendAsync(int expectedChanges, params AgentToolDefinition[] tools)
+        {
+            conversation.Add(User("next"));
+            previous = await ExecuteAsync(executor, CreateRequest(conversation.ToArray(), previous) with { Tools = tools });
+            conversation.Add(previous.AssistantMessage);
+            Assert.AreEqual(expectedChanges, ListChanges(cli.Last));
+            return (await cli.Last.McpAsync("tools/list")).GetProperty("result").GetProperty("tools")[1];
+        }
+
+        var deferred = Tool("lookup", group: "tracker", deferred: true);
+        var listed = await SendAsync(0, deferred, Tool("alta"));
+        Assert.IsFalse(listed.TryGetProperty("_meta", out _));
+        await SendAsync(0, Tool("alta"), deferred with { Handler = static (_, _) => throw new InvalidOperationException() });
+        var direct = deferred with { Spec = deferred.Spec with { Deferred = false } };
+        listed = await SendAsync(1, Tool("alta"), direct);
+        Assert.IsTrue(listed.GetProperty("_meta").GetProperty("anthropic/alwaysLoad").GetBoolean());
+
+        var edited = direct with { Spec = direct.Spec with { Description = direct.Spec.Description.Replace("tool", "verb", StringComparison.Ordinal) } };
+        listed = await SendAsync(2, edited, Tool("alta"));
+        Assert.AreEqual(edited.Spec.Description, listed.GetProperty("description").GetString());
+        var schema = JsonElement.Parse("""{"type":"object","properties":{"id":{"type":"number"}}}""");
+        var changed = edited with { Spec = edited.Spec with { InputSchema = schema } };
+        listed = await SendAsync(3, changed, Tool("alta"));
+        Assert.IsTrue(JsonElement.DeepEquals(schema, listed.GetProperty("inputSchema")));
+        await SendAsync(3, Tool("alta"), changed, Tool("tool_search", search: true));
+    }
+
+    internal static int ListChanges(ClaudeCodeFakeProcess process)
+        => process.Received.Count(static message => message.GetProperty("type").GetString() == "control_request" &&
+            message.GetProperty("request").GetProperty("subtype").GetString() == "mcp_message" &&
+            message.GetProperty("request").GetProperty("message").GetProperty("method").GetString() == "notifications/tools/list_changed");
+
+    [TestMethod]
+    [DataRow(30)]
+    [DataRow(200)]
+    [DataRow(500)]
+    public async Task ToolsList_ContainsEveryDeferredTool_InStableOrdinalOrder(int count)
+    {
+        var cli = new ClaudeCodeFakeCli();
+        await using var executor = new ClaudeCodeTurnExecutor(cli.CreateOptions());
+        var schema = JsonElement.Parse("""{"type":"object","properties":{"query":{"type":"string","description":"Symbol name."}},"required":["query"]}""");
+        var names = Enumerable.Range(1, count).Select(static i => $"mcp__index__lookup_{i}").ToArray();
+        var tools = names.Select(name => Tool(name, group: "index", deferred: true, schema: schema)).ToArray();
+        var first = await ExecuteAsync(executor, CreateRequest([User("one")]) with { Tools = tools });
+        var response = await cli.Last.McpAsync("tools/list");
+        var result = response.GetProperty("result");
+        var listed = result.GetProperty("tools").EnumerateArray().ToArray();
+        CollectionAssert.AreEqual(names.Order(StringComparer.Ordinal).ToArray(), listed.Select(static tool => tool.GetProperty("name").GetString()).ToArray());
+        Assert.IsTrue(listed.All(static tool => !tool.TryGetProperty("_meta", out _)));
+        Console.WriteLine($"{count} deferred tools: tools/list result {Encoding.UTF8.GetByteCount(result.GetRawText())} bytes; JSON-RPC response {Encoding.UTF8.GetByteCount(response.GetRawText())} bytes.");
+
+        await ExecuteAsync(executor, CreateRequest([User("one"), first.AssistantMessage, User("two")], first) with { Tools = [.. tools.Reverse()] });
+        Assert.AreEqual(0, ListChanges(cli.Last));
+        Assert.AreEqual(result.GetRawText(), (await cli.Last.McpAsync("tools/list")).GetProperty("result").GetRawText());
     }
 
     // Claude Code merges the choice at the root of an MCP tool schema only behind a gate of its own
@@ -1287,10 +1477,17 @@ public sealed class ClaudeCodeTurnExecutorTests
             new AgentToolSpec("mcp__tracker__findIssue", "Finds an issue.", schema.RootElement.Clone()),
             static (_, _) => Task.FromResult(new AgentToolResult(true, [])));
 
-        await ExecuteAsync(executor, CreateRequest([User("one")]) with { Tools = [Tool("alta"), tool] });
+        var first = await ExecuteAsync(executor, CreateRequest([User("one")]) with { Tools = [Tool("alta"), tool] });
 
         var findIssue = listed.EnumerateArray().Single(static item => item.GetProperty("name").GetString() == "mcp__tracker__findIssue");
-        AgentToolRootChoicesTests.AssertMergedChoice(findIssue.GetProperty("inputSchema"));
+        var merged = findIssue.GetProperty("inputSchema");
+        AgentToolRootChoicesTests.AssertMergedChoice(merged);
+
+        await ExecuteAsync(executor, CreateRequest([User("one"), first.AssistantMessage, User("two")], first) with
+        {
+            Tools = [Tool("alta"), tool with { Spec = tool.Spec with { InputSchema = merged } }],
+        });
+        Assert.AreEqual(0, ListChanges(cli.Last), "A server returning the merged schema already did not change what the CLI sees.");
     }
 
     [TestMethod]
@@ -1942,9 +2139,13 @@ public sealed class ClaudeCodeTurnExecutorTests
     private static AgentConversationMessage User(string text)
         => new(AgentConversationRole.User, [new AgentMessagePart.Text(text)]);
 
-    private static AgentToolDefinition Tool(string name)
+    private static AgentToolDefinition Tool(string name, string? group = null, bool deferred = false, bool search = false,
+        AgentToolExposure exposure = AgentToolExposure.Direct, JsonElement? schema = null)
         => new(
-            new AgentToolSpec(name, $"The tool {name}.", JsonDocument.Parse("""{"type":"object"}""").RootElement.Clone()),
+            new AgentToolSpec(name, $"The tool {name}.", schema ?? JsonElement.Parse("""{"type":"object"}"""))
+            {
+                Group = group, Deferred = deferred, SearchesDeferredTools = search, Exposure = exposure,
+            },
             static (_, _) => Task.FromResult(new AgentToolResult(true, [])));
 
     private static AgentTurnRequest CreateRequest(IReadOnlyList<AgentConversationMessage> conversation, AgentTurnResponse? previous = null)

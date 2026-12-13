@@ -242,7 +242,7 @@ public sealed class CopilotSdkTurnExecutorTests
     {
         await using var f = new Fixture();
         var alta = Tool("alta");
-        f.Request = f.Request with { Tools = [Tool("read_file"), alta], DisabledTools = new HashSet<string> { "shell_command" } };
+        f.Request = f.Request with { Tools = [Tool("read_file"), alta, ExposureTools.Lookup], DisabledTools = new HashSet<string> { "shell_command" } };
         f.Fake.Script = async (_, ct) =>
         {
             var options = f.Fake.Config!;
@@ -266,6 +266,34 @@ public sealed class CopilotSdkTurnExecutorTests
         f.Request = f.Request with { Tools = [alta, Tool("browser_click")], Conversation = [.. f.Request.Conversation, User("also verify it")] };
         await f.NextAsync();
         Assert.AreEqual(("immediate", "also verify it"), (f.Fake.Messages[^1].Mode, f.Fake.Messages[^1].Prompt));
+    }
+
+    [TestMethod]
+    public async Task BridgedExec_DiscoversAndCallsScriptToolsWithoutExposingThemToCopilot()
+    {
+        await using var f = new Fixture();
+        await using var tools = new ExposureTools(f.Request.WorkingDirectory!);
+        string? text = null;
+        f.Fake.Script = async (_, ct) =>
+        {
+            var exec = (AIFunction)f.Fake.Config!.Tools.Definitions!.Single();
+            Assert.AreEqual("exec", exec.Name);
+            var call = new ToolInvocation
+            {
+                SessionId = "sdk", ToolName = "exec", ToolCallId = "tool1",
+                Arguments = JsonSerializer.SerializeToElement(new { code = ExposureTools.Script }),
+            };
+            var result = (ToolResultAIContent)(await exec.InvokeAsync(new()
+            {
+                Context = new Dictionary<object, object?> { [typeof(ToolInvocation)] = call },
+            }, ct))!;
+            text = result.Result.TextResultForLlm;
+            f.Fake.Emit(new AssistantMessageEvent { Data = new() { MessageId = "answer", Content = "done" } });
+        };
+
+        await tools.SendAsync(f.Runtime, [tools.Exec, ExposureTools.Lookup]);
+
+        StringAssert.Contains(text, "found through exec");
     }
 
     [TestMethod]
@@ -566,7 +594,7 @@ public sealed class CopilotSdkTurnExecutorTests
             Assert.IsInstanceOfType<PermissionDecisionUserNotAvailable>(await f.Fake.Config.Permissions.OnRequest!(new PermissionRequestRead { Intention = "read", Path = "file" }, new()));
             f.Fake.Emit(new AssistantMessageEvent { Data = new() { MessageId = "standalone", Content = "ok" } });
         };
-        var response = await f.Executor.ExecuteStandaloneTurnAsync(f.Request with { Tools = [Tool("alta")], PermissionMode = "bypassPermissions" }, (_, _) => ValueTask.CompletedTask, f.Timeout);
+        var response = await f.Executor.ExecuteStandaloneTurnAsync(f.Request with { Tools = [Tool("alta"), Tool("exec")], PermissionMode = "bypassPermissions" }, (_, _) => ValueTask.CompletedTask, f.Timeout);
         Assert.IsNull(response.ProviderState);
         Assert.AreEqual("sdk", f.Fake.DeletedId);
     }

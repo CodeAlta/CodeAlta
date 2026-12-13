@@ -53,7 +53,8 @@ internal static class AcpPrompts
         }
         else
         {
-            builder.AppendLine($"- The tools of CodeAlta (`{GatewayTool}` and the others the instructions name) are not available in this session. What the instructions do with them cannot be done here: do the work with your own tools, and say so when something the instructions ask needs them.");
+            // The common instructions are composed before the agent negotiates HTTP MCP support.
+            builder.AppendLine($"- The tools of CodeAlta, including `{GatewayTool}`, `exec` and its `mcp.*` functions, are not available in this session. Ignore instructions to use them. Use your own tools and say when a task needs a tool you do not have.");
         }
 
         builder.AppendLine("- CodeAlta's own file, search, web, shell and question tools (`read_file`, `view_image`, `list_dir`, `grep`, `webget`, `shell_command`, `write_file`, `replace_in_file`, `delete_file_or_dir`, `rename_file_or_dir`, `apply_patch`, `request_user_input`) are not part of this session. Where the instructions mention them, do the same work with your own tools.");
