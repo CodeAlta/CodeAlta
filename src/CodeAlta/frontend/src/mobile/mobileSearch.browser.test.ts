@@ -122,6 +122,7 @@ test("the phone searches the sessions of the computer from the list, and a messa
     assert.equal(await selectedTab(), "sessions", "a search opened again starts on its first tab");
     await evaluate("history.back()");
     await waitFor(`document.querySelector("${bar}").hidden && getComputedStyle(document.querySelector("#sessions")).display !== "none"`, "the list back");
+    await evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
     assert.equal(await evaluate("window.scrollY"), listScroll, "the list scrolled as it was");
 
     // ---- No session title holds both words: the results open on the first tab that found something; an archived session

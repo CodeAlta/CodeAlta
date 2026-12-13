@@ -1028,7 +1028,7 @@ public sealed class DiskUsageRpcTests
         if (OperatingSystem.IsMacOS()) Assert.AreEqual(0, RunTool("codesign", "-s", "-", "-f", program));
         // What it prints goes nowhere: a pipe that nobody reads would stop it once full.
         using (var nothing = File.OpenNullHandle())
-        using (Process running = Process.Start(new ProcessStartInfo(program, arguments) { StandardOutputHandle = nothing, InheritedHandles = [] })!)
+        using (Process running = await StartCopiedProgramAsync(new ProcessStartInfo(program, arguments) { StandardOutputHandle = nothing, InheritedHandles = [] }))
         {
             try
             {
@@ -1043,6 +1043,24 @@ public sealed class DiskUsageRpcTests
             {
                 running.Kill(entireProcessTree: true);
                 await running.WaitForExitStatusAsync().WithinAsync(Patience);
+            }
+        }
+    }
+
+    // On Linux, a concurrent fork() in another parallel test can briefly inherit the write descriptor from File.Copy
+    // until that child calls execve(), causing execve() on the copied binary to fail with ETXTBSY (26).
+    private static async Task<Process> StartCopiedProgramAsync(ProcessStartInfo startInfo)
+    {
+        const int Etxtbsy = 26;
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                return Process.Start(startInfo)!;
+            }
+            catch (System.ComponentModel.Win32Exception ex) when (OperatingSystem.IsLinux() && ex.NativeErrorCode == Etxtbsy && attempt < 20)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(25)); // not a limit
             }
         }
     }

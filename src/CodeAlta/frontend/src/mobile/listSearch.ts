@@ -166,7 +166,14 @@ export function createListSearch(options: Readonly<{
     if (shown) listScroll = window.scrollY;
     home.classList.toggle("searching", shown);
     results.hidden = !shown;
-    window.scrollTo(0, shown ? 0 : listScroll);
+    const target = shown ? 0 : listScroll;
+    window.scrollTo(0, target);
+    if (!shown) {
+      // Closing search via history.back() runs in popstate; browsers may apply history scroll restoration right after.
+      window.requestAnimationFrame(() => {
+        if (!home.classList.contains("searching") && options.onList()) window.scrollTo(0, target);
+      });
+    }
   }
 
   function cancel() {
@@ -371,7 +378,7 @@ export function createListSearch(options: Readonly<{
     window.history.pushState({ ...(window.history.state as object | null ?? {}), [historyKey]: true }, "");
     window.addEventListener("popstate", popped);
     place();
-    input.focus();
+    input.focus({ preventScroll: true });
     input.select();
     typed();
   }

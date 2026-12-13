@@ -56,8 +56,12 @@ public sealed class CodeModeAskTests
     [TestMethod]
     public async Task TheTimeLimit_DoesNotCountTheTimeTheUserTakes_AlsoInAScriptWorkflowStarts()
     {
-        var timeout = TestTime.Milliseconds(500);
-        var waitMilliseconds = (int)(timeout * 2).TotalMilliseconds;
+        // Warm Jint and the script prelude before starting the timed runs so cold JIT under parallel load is not charged to the timeout.
+        var warmup = await RunAsync("return 1;", User(new()));
+        Assert.AreEqual(CodeModeRunStatus.Completed, warmup.Status, warmup.Error?.Message);
+
+        var timeout = TestTime.Seconds(1);
+        var waitMilliseconds = TestTime.MillisecondsInt(1500);
         var limits = CodeModeLimits.Default with { Timeout = timeout };
         var options = new CodeModeRunOptions
         {
