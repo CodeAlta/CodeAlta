@@ -24,11 +24,21 @@ public sealed record McpCachedTool(string Name, string Alias, string? Title, str
     /// <summary>Gets its input schema as the server listed it, so that it can be declared or described without starting the server; null in a list of an older version.</summary>
     public JsonElement? InputSchema { get; init; }
 
+    /// <summary>Gets its output schema, or null when the server gave none or the list predates it.</summary>
+    public JsonElement? OutputSchema { get; init; }
+
+    /// <summary>Gets whether the server marked it read-only, or null in an older list. This says nothing about replaying a call.</summary>
+    public bool? ReadOnly { get; init; }
+
     /// <summary>Gets the <c>ui://</c> resource of the view its server shows for its calls (MCP Apps), or null.</summary>
     public string? UiResourceUri { get; init; }
 
     /// <summary>Gets who may call it, <c>model</c>, <c>app</c> or both; null when the server does not say, which is both.</summary>
     public IReadOnlyList<string>? Visibility { get; init; }
+
+    /// <summary>Gets whether the tool may be offered to the model, not just to its server's view.</summary>
+    [JsonIgnore]
+    public bool IsVisibleToModel => McpApps.IsVisibleToModel(Visibility);
 }
 
 /// <summary>The tools of one MCP server, as CodeAlta last listed them.</summary>
@@ -163,7 +173,8 @@ public sealed class McpToolListCache
             [.. tools.Select(static tool => new McpCachedTool(tool.Name, tool.Alias, tool.Title, tool.Description, ArgumentsOf(tool.InputSchema),
                 Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(tool.InputSchema.GetRawText())))[..32], tool.Enabled)
                 {
-                    InputSchema = tool.InputSchema.Clone(), UiResourceUri = tool.UiResourceUri, Visibility = tool.Visibility,
+                    InputSchema = tool.InputSchema.Clone(), OutputSchema = tool.OutputSchema?.Clone(), ReadOnly = tool.ReadOnly,
+                    UiResourceUri = tool.UiResourceUri, Visibility = tool.Visibility,
                 })]) { Variant = variant, ServerVersion = tools.FirstOrDefault()?.ServerVersion, Instructions = instructions, InstructionsScope = instructionsScope };
         var path = PathOf(definition.Key);
         // A list with the same tools is not written again: its time would only wake the readers for nothing.
@@ -202,6 +213,8 @@ public sealed class McpToolListCache
             => left is not null && right is not null && left.Name == right.Name && left.Alias == right.Alias && left.Title == right.Title
                 && left.Description == right.Description && left.SchemaHash == right.SchemaHash && left.Enabled == right.Enabled
                 && left.Arguments.SequenceEqual(right.Arguments) && left.InputSchema.HasValue == right.InputSchema.HasValue
+                && left.ReadOnly == right.ReadOnly
+                && (left.OutputSchema is { } output ? right.OutputSchema is { } other && JsonElement.DeepEquals(output, other) : right.OutputSchema is null)
                 && left.UiResourceUri == right.UiResourceUri && (left.Visibility ?? []).SequenceEqual(right.Visibility ?? [])
                 && left.Visibility is null == right.Visibility is null;
 

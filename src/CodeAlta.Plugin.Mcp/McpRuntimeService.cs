@@ -117,6 +117,30 @@ internal sealed record McpRuntimeToolSearchResult
     public IReadOnlyDictionary<string, string> Instructions { get; init; } = McpServerInstructions.None;
 }
 
+internal enum McpCachedServerStatus
+{
+    Uncached,
+    CachedEmpty,
+    Cached,
+}
+
+internal sealed record McpCachedServer(string ServerKey, McpCachedServerStatus Status)
+{
+    public IReadOnlyList<McpRuntimeTool> Loaded { get; init; } = [];
+    public IReadOnlyList<McpRuntimeTool> Deferred { get; init; } = [];
+    public int EligibleToolCount => Loaded.Count + Deferred.Count;
+    public IReadOnlyList<string> RepresentativeToolNames { get; init; } = [];
+    public bool HasUiTools { get; init; }
+    public string? Instructions { get; init; }
+}
+
+// Retain activations against ConfiguredServerKeys, not VisibleServers: a sandbox grant can be temporary.
+internal sealed record McpCachedCatalog(
+    IReadOnlyList<string> ConfiguredServerKeys,
+    IReadOnlyList<McpCachedServer> VisibleServers,
+    bool DiscoverInPrompt,
+    int PromptMaxServers);
+
 // The tools of the servers as CodeAlta last listed them, for a provider that defers tools: those the policy keeps loaded and
 // those that are deferred.
 internal sealed record McpCachedToolsResult(IReadOnlyList<McpRuntimeTool> Loaded, IReadOnlyList<McpRuntimeTool> Deferred)
@@ -777,56 +801,89 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
         return new RuntimeContext(request, config, policy, CreateServerAliasPartMap(config.EffectiveServers));
     }
 
-    /// <summary>
-    /// Lists the tools of the enabled servers of the space as CodeAlta last listed them with their definition of now, without
-    /// starting any: a server never listed has none. For a provider that defers tools, the policy keys of direct exposure
-    /// decide which stay loaded: <c>all</c> keeps every tool of a server, <c>none</c> none, <c>allowlist</c> and <c>auto</c>
-    /// those of <c>direct_tools</c> (or of <c>allowed_tools</c> when it has none), and at most <c>direct_tool_threshold</c> tools
-    /// stay loaded in all. The others are deferred. The list is in the order of the servers and of the tools, so that it is
-    /// the same from one run to the next. The instructions of the servers are those kept for the identity of the request
-    /// (<see cref="McpRuntimeRequest.Environment"/>).
-    /// </summary>
-    public McpCachedToolsResult ListCachedTools(McpRuntimeRequest request)
+    /// <summary>The tools of the cached directory for a provider that defers tools, with the instructions allowed in the prompt.</summary>
+    public McpCachedToolsResult ListCachedTools(McpRuntimeRequest request) => ListCachedTools(request, null);
+
+    internal McpCachedToolsResult ListCachedTools(McpRuntimeRequest request, IReadOnlyCollection<string>? sandboxMcpServers)
     {
-        ArgumentNullException.ThrowIfNull(request);
-        var context = LoadContext(request);
-        var cache = new McpToolListCache(McpToolListCache.FolderOf(context.Request.Home));
+        var catalog = GetCachedCatalog(request, sandboxMcpServers);
         var loaded = new List<McpRuntimeTool>();
         var deferred = new List<McpRuntimeTool>();
         Dictionary<string, string>? instructions = null;
-        if (!context.Policy.Enabled) return new McpCachedToolsResult(loaded, deferred);
-        var maximumLoaded = Math.Max(0, context.Policy.DirectToolThreshold);
-        foreach (var effective in context.Config.EffectiveServers.OrderBy(static server => server.Definition.Key, StringComparer.Ordinal))
+        foreach (var server in catalog.VisibleServers)
         {
-            var key = effective.Definition.Key;
-            if (!context.Policy.IsServerInSpace(key, context.Request.SpaceId) || !IsServerEnabled(context.Policy, key, out var serverPolicy)) continue;
-            if (cache.Read(key, McpToolListCache.Fingerprint(effective.Definition)) is not { } list) continue;
-            var offered = loaded.Count + deferred.Count;
-            foreach (var tool in list.Tools.OrderBy(static tool => tool.Name, StringComparer.Ordinal))
+            loaded.AddRange(server.Loaded);
+            deferred.AddRange(server.Deferred);
+            if (catalog.DiscoverInPrompt && server.Instructions is { } text)
             {
-                // A tool only the view of its server calls (MCP Apps) is not offered to the model.
-                if (tool.InputSchema is not { } schema || GetToolDisabledReason(key, tool.Name, serverPolicy) is not null || !McpApps.IsVisibleToModel(tool.Visibility)) continue;
-                var runtimeTool = new McpRuntimeTool
-                {
-                    Server = key, Name = tool.Name, Alias = tool.Alias, Title = tool.Title, Description = tool.Description, InputSchema = schema,
-                    UiResourceUri = tool.UiResourceUri, Visibility = tool.Visibility, ServerVersion = list.ServerVersion,
-                };
-                if (StaysLoaded(context.Policy, serverPolicy, tool.Name) && loaded.Count < maximumLoaded) loaded.Add(runtimeTool);
-                else deferred.Add(runtimeTool);
-            }
-
-            // The instructions of a server whose tools are offered tell the model when to look for them: those the server
-            // gave to this project and this identity, never the ones another gave under the same key. The file is read as it
-            // is: its text is brought back to what is kept.
-            if (context.Policy.DiscoverInPrompt && loaded.Count + deferred.Count > offered
-                && string.Equals(list.InstructionsScope, InstructionsScopeOf(effective.Definition, context.Request.Environment), StringComparison.Ordinal)
-                && McpServerInstructions.Normalize(list.Instructions) is { } text)
-            {
-                (instructions ??= new Dictionary<string, string>(StringComparer.Ordinal))[key] = text;
+                (instructions ??= new Dictionary<string, string>(StringComparer.Ordinal))[server.ServerKey] = text;
             }
         }
 
         return new McpCachedToolsResult(loaded, deferred) { Instructions = instructions ?? McpServerInstructions.None };
+    }
+
+    /// <summary>
+    /// The enabled servers of the space and the tools visible to this run, without starting a server. A null sandbox
+    /// list permits every server, an empty one none. Only visible tools share the budget for staying loaded.
+    /// </summary>
+    internal McpCachedCatalog GetCachedCatalog(McpRuntimeRequest request, IReadOnlyCollection<string>? sandboxMcpServers = null)
+    {
+        const int RepresentativeToolLimit = 3;
+        ArgumentNullException.ThrowIfNull(request);
+        var context = LoadContext(request);
+        var policy = context.Policy;
+        var configured = new List<string>();
+        var visible = new List<McpCachedServer>();
+        var cache = new McpToolListCache(McpToolListCache.FolderOf(context.Request.Home));
+        var remaining = Math.Max(0, policy.DirectToolThreshold);
+        foreach (var effective in context.Config.EffectiveServers.OrderBy(static server => server.Definition.Key, StringComparer.Ordinal))
+        {
+            var key = effective.Definition.Key;
+            if (!policy.IsServerInSpace(key, context.Request.SpaceId) || !IsServerEnabled(policy, key, out var serverPolicy)) continue;
+            configured.Add(key);
+            if (sandboxMcpServers is not null && !sandboxMcpServers.Contains(key, StringComparer.Ordinal)) continue;
+
+            // Unlike a search, the directory cannot refresh a list. An unchanged list keeps its original ListedAt.
+            if (cache.Read(key, McpToolListCache.Fingerprint(effective.Definition)) is not { } list)
+            {
+                visible.Add(new McpCachedServer(key, McpCachedServerStatus.Uncached));
+                continue;
+            }
+
+            var loaded = new List<McpRuntimeTool>();
+            var deferred = new List<McpRuntimeTool>();
+            var names = new List<string>(RepresentativeToolLimit);
+            var hasUiTools = false;
+            foreach (var tool in list.Tools.OrderBy(static tool => tool.Name, StringComparer.Ordinal))
+            {
+                if (tool.InputSchema is not { } schema || !tool.IsVisibleToModel || GetToolDisabledReason(key, tool.Name, serverPolicy) is not null) continue;
+                if (names.Count < RepresentativeToolLimit) names.Add(tool.Name);
+                hasUiTools |= tool.UiResourceUri is not null;
+                var runtimeTool = HydrateCachedTool(list, tool, schema, disabledReason: null);
+                if (remaining > 0 && StaysLoaded(policy, serverPolicy, tool.Name))
+                {
+                    loaded.Add(runtimeTool);
+                    remaining--;
+                }
+                else deferred.Add(runtimeTool);
+            }
+
+            // A matching fingerprint alone does not mean the instructions belong to this project and identity.
+            var status = loaded.Count + deferred.Count == 0 ? McpCachedServerStatus.CachedEmpty : McpCachedServerStatus.Cached;
+            visible.Add(new McpCachedServer(key, status)
+            {
+                Loaded = loaded,
+                Deferred = deferred,
+                RepresentativeToolNames = names,
+                HasUiTools = hasUiTools,
+                Instructions = status == McpCachedServerStatus.Cached && list.Instructions is not null
+                    && string.Equals(list.InstructionsScope, InstructionsScopeOf(effective.Definition, context.Request.Environment), StringComparison.Ordinal)
+                    ? McpServerInstructions.Normalize(list.Instructions) : null,
+            });
+        }
+
+        return new McpCachedCatalog(configured, visible, policy.DiscoverInPrompt, policy.PromptMaxServers);
     }
 
     private static bool StaysLoaded(McpPolicyOptions policy, McpServerPolicyOptions? serverPolicy, string toolName)
@@ -852,17 +909,17 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
         var variant = VariantOf(definition, serverAliasPart, context.Request.Environment);
         var list = new McpToolListCache(McpToolListCache.FolderOf(context.Request.Home)).Read(key, McpToolListCache.Fingerprint(effective.Definition));
         if (list is null || list.Variant != variant || DateTimeOffset.UtcNow - list.ListedAt > CachedToolsLifetime || list.Tools.Any(static tool => tool.InputSchema is null)) return null;
-        return [.. list.Tools.Select(tool =>
-        {
-            var disabledReason = GetToolDisabledReason(key, tool.Name, serverPolicy);
-            return new McpRuntimeTool
-            {
-                Server = key, Name = tool.Name, Alias = tool.Alias, Title = tool.Title, Description = tool.Description, InputSchema = tool.InputSchema!.Value,
-                Enabled = disabledReason is null && context.Policy.Enabled, DisabledReason = disabledReason,
-                UiResourceUri = tool.UiResourceUri, Visibility = tool.Visibility, ServerVersion = list.ServerVersion,
-            };
-        })];
+        return [.. list.Tools.Select(tool => HydrateCachedTool(list, tool, tool.InputSchema!.Value, GetToolDisabledReason(key, tool.Name, serverPolicy)))];
     }
+
+    private static McpRuntimeTool HydrateCachedTool(McpCachedToolList list, McpCachedTool tool, JsonElement schema, string? disabledReason)
+        => new()
+        {
+            Server = list.Server, Name = tool.Name, Alias = tool.Alias, Title = tool.Title, Description = tool.Description,
+            InputSchema = schema.Clone(), OutputSchema = tool.OutputSchema?.Clone(), ReadOnly = tool.ReadOnly ?? false,
+            Enabled = disabledReason is null, DisabledReason = disabledReason,
+            UiResourceUri = tool.UiResourceUri, Visibility = tool.Visibility, ServerVersion = list.ServerVersion,
+        };
 
     // The variant of a start: a server told that the host shows views may list other tools, so its list is another one.
     private string VariantOf(McpServerDefinition definition, string serverAliasPart, CodeAlta.Agent.AgentProcessEnvironment? environment)

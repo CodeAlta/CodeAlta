@@ -673,6 +673,7 @@ internal sealed class DesktopSearchSources
                 if (toolLists.Read(server.Key, fingerprint) is not { } list) continue;
                 foreach (var tool in list.Tools)
                 {
+                    if (!tool.IsVisibleToModel) continue;
                     var toolReference = projectId is null ? $"mcp:{server.Key}/{tool.Name}" : $"mcp:{server.Key}@{projectId}/{tool.Name}";
                     var description = new StringBuilder();
                     if (tool.Title is not null) description.AppendLine(tool.Title);

@@ -5,6 +5,7 @@ using CodeAlta.Desktop.Rpc;
 using CodeAlta.Desktop.Search;
 using CodeAlta.LiveTool;
 using CodeAlta.Orchestration.Hosting;
+using CodeAlta.Plugin.Mcp;
 using CodeAlta.Search;
 
 namespace CodeAlta.Desktop.Tests;
@@ -144,6 +145,32 @@ public sealed class DesktopSearchTests
         var read = await DesktopSearchSources.PlansOf(new SearchProjectInfo("p1", "Project", project, false)).ReadAsync(null, CancellationToken.None);
 
         CollectionAssert.AreEqual(new[] { "plan:p1/2026-10-26-real" }, read!.Documents.Select(static document => document.Ref).ToArray());
+    }
+
+    [TestMethod]
+    public async Task McpSearch_IndexesOnlyToolsVisibleToTheModel()
+    {
+        using var temp = new TempFolder();
+        var global = Directory.CreateDirectory(Path.Combine(temp.Path, ".alta")).FullName;
+        File.WriteAllText(Path.Combine(global, "mcp.json"), """{"mcpServers":{"docs":{"command":"docs-server"}}}""");
+        var definition = new McpConfigCache().Discover(null, new McpHome(temp.Path, null)).EffectiveServers.Single().Definition;
+        static McpRuntimeTool Tool(string name, IReadOnlyList<string>? visibility) => new()
+        {
+            Server = "docs", Name = name, Alias = $"mcp__docs__{name}", Visibility = visibility,
+            InputSchema = JsonElement.Parse("""{"type":"object"}"""),
+        };
+        new McpToolListCache(McpToolListCache.FolderOf(temp.Path)).Write(definition,
+            [Tool("hidden", ["app"]), Tool("model", ["model"]), Tool("both", ["model", "app"]), Tool("default", null)]);
+        await using var host = await CodeAltaHost.CreateAsync(new CodeAltaHostOptions
+        {
+            GlobalRoot = global, CurrentProjectPath = Directory.CreateDirectory(Path.Combine(temp.Path, "project")).FullName, IsHeadless = true,
+        }, CancellationToken.None);
+        var sources = new DesktopSearchSources(host, new DesktopSearchHost(host), null, temp.Path, [], null);
+
+        var read = await sources.List().Single(static source => source.Key == "mcp").ReadAsync(null, CancellationToken.None);
+
+        CollectionAssert.AreEquivalent(new[] { "mcp:docs", "mcp:docs/model", "mcp:docs/both", "mcp:docs/default" },
+            read!.Documents.Select(static document => document.Ref).ToArray());
     }
 
     [TestMethod]
