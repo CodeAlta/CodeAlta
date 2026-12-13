@@ -175,7 +175,7 @@ public sealed class PluginInventory
         }
     }
 
-    private static bool ValidGeneration(string path, string id)
+    internal static bool ValidGeneration(string path, string id)
     {
         var generation = new DirectoryInfo(path);
         for (var directory = generation; directory is not null; directory = directory.Parent)

@@ -23,6 +23,7 @@
     <InternalsVisibleTo Include="CodeAlta.Browser.Tests" />
     <InternalsVisibleTo Include="CodeAlta.Browser" />
     <InternalsVisibleTo Include="CodeAlta.Plugin.Browser" />
+    <InternalsVisibleTo Include="CodeAlta.Plugins" />
     <InternalsVisibleTo Include="CodeAlta.Sandbox" />
     <InternalsVisibleTo Include="CodeAlta.Cli.Tests" />
   </ItemGroup>
