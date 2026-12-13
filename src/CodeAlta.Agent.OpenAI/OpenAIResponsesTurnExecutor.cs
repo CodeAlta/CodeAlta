@@ -23,7 +23,7 @@ namespace CodeAlta.Agent.OpenAI;
 internal sealed class OpenAIResponsesTurnExecutor(
     OpenAIProviderOptions provider,
     CodexSubscriptionConcurrencyLimiter? codexSubscriptionConcurrencyLimiter = null,
-    TimeProvider? timeProvider = null) : IModelProviderTurnExecutor, IModelProviderModelCatalog, IAgentProviderSessionCleanup, IAsyncDisposable
+    TimeProvider? timeProvider = null) : IModelProviderTurnExecutor, IModelProviderModelCatalog, IModelProviderToolDeferral, IAgentProviderSessionCleanup, IAsyncDisposable
 {
     private static readonly Logger Logger = LogManager.GetLogger("CodeAlta.Agent.OpenAI");
     private static readonly ResponseReasoningEffortLevel XHighReasoningEffortLevel = new("xhigh");
@@ -47,6 +47,13 @@ internal sealed class OpenAIResponsesTurnExecutor(
     private readonly ConcurrentDictionary<OpenAIResponsesTurnStateKey, CodexTurnState> _codexTurnStates = new();
 
     internal int LiveContinuationCount => _liveContinuations.Count;
+
+    public bool DefersTools(AgentTurnRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return provider.CodexSubscription is null && !provider.IsAzureOpenAI &&
+            AgentToolDeferral.SupportsOpenAIResponses(request.Provider, request.ModelId, provider.BaseUri, provider.Profile);
+    }
 
     public Task<IReadOnlyList<AgentModelInfo>> ListModelsAsync(
         ModelProviderRuntimeDescriptor providerDescriptor,
@@ -1501,12 +1508,11 @@ internal sealed class OpenAIResponsesTurnExecutor(
     {
         var freeformTools = OpenAIResponsesFreeformTools.Select(provider, request);
         var allowStrictTools = request.Provider.Profile?.SupportsStrictTools ?? provider.Profile?.SupportsStrictTools ?? false;
-        var toolDefinitions = request.Tools.Select(tool => CreateTool(tool, freeformTools, allowStrictTools)).ToArray();
+        var deferral = DefersTools(request) ? new OpenAIResponsesToolDeferral(request, allowStrictTools) : null;
         var options = new CreateResponseOptions
         {
             Model = request.ModelId,
             Instructions = AgentInstructionText.ComposeShared(request),
-            ParallelToolCallsEnabled = toolDefinitions.Length > 0,
             StoredOutputEnabled = request.Provider.Profile?.SupportsStore == false ? null : false,
             PreviousResponseId = null,
             StreamingEnabled = true,
@@ -1543,17 +1549,20 @@ internal sealed class OpenAIResponsesTurnExecutor(
             imageDetail = new ResponseImageDetailLevel("original");
         }
 
-        foreach (var inputItem in CreateConversationItems(conversation, freeformTools, imageDetail))
+        foreach (var inputItem in CreateConversationItems(conversation, freeformTools, imageDetail, deferral))
         {
             options.InputItems.Add(inputItem);
         }
 
-        foreach (var tool in toolDefinitions)
+        foreach (var tool in request.Tools)
         {
-            options.Tools.Add(tool);
+            if (deferral is not null && (tool.Spec.Deferred || tool.Spec.SearchesDeferredTools)) continue;
+            options.Tools.Add(CreateTool(tool, freeformTools, allowStrictTools));
         }
 
-        if (toolDefinitions.Length > 0)
+        deferral?.AddTools(options, request.Tools);
+        options.ParallelToolCallsEnabled = options.Tools.Count > 0;
+        if (options.Tools.Count > 0)
         {
             options.ToolChoice = ResponseToolChoice.CreateAutoChoice();
         }
@@ -1802,7 +1811,8 @@ internal sealed class OpenAIResponsesTurnExecutor(
     private IReadOnlyList<ResponseItem> CreateConversationItems(
         IReadOnlyList<AgentConversationMessage> messages,
         IReadOnlyDictionary<string, AgentToolFreeformInput>? freeformTools,
-        ResponseImageDetailLevel? imageDetail)
+        ResponseImageDetailLevel? imageDetail,
+        OpenAIResponsesToolDeferral? deferral)
     {
         var items = new List<ResponseItem>();
         // The output of a call goes back in the kind of the call: a custom_tool_call_output for a custom_tool_call.
@@ -1826,10 +1836,10 @@ internal sealed class OpenAIResponsesTurnExecutor(
 
                     break;
                 case AgentConversationRole.Assistant:
-                    items.AddRange(CreateAssistantItems(message.Parts, freeformTools, customCallIds));
+                    items.AddRange(CreateAssistantItems(message.Parts, freeformTools, customCallIds, deferral));
                     break;
                 case AgentConversationRole.Tool:
-                    items.AddRange(CreateToolResultItems(message.Parts, customCallIds, imageDetail));
+                    items.AddRange(CreateToolResultItems(message.Parts, customCallIds, imageDetail, deferral));
                     break;
             }
         }
@@ -1846,7 +1856,8 @@ internal sealed class OpenAIResponsesTurnExecutor(
     private IEnumerable<ResponseItem> CreateAssistantItems(
         IReadOnlyList<AgentMessagePart> parts,
         IReadOnlyDictionary<string, AgentToolFreeformInput>? freeformTools,
-        HashSet<string>? customCallIds)
+        HashSet<string>? customCallIds,
+        OpenAIResponsesToolDeferral? deferral = null)
     {
         var items = new List<ResponseItem>();
         var contentParts = new List<ResponseContentPart>();
@@ -1887,6 +1898,9 @@ internal sealed class OpenAIResponsesTurnExecutor(
 
                     items.Add(reasoningItem);
                     break;
+                case AgentMessagePart.ToolCall { IsToolSearch: true } search when deferral is not null:
+                    items.Add(deferral.CreateSearchCall(search));
+                    break;
                 case AgentMessagePart.ToolCall toolCall:
                     var registeredName = AgentToolBridge.GetRegisteredToolName(toolCall.Name);
                     if (OpenAIResponsesFreeformTools.TryGetReplayText(toolCall, registeredName, freeformTools, out var freeformText))
@@ -1896,11 +1910,14 @@ internal sealed class OpenAIResponsesTurnExecutor(
                         break;
                     }
 
-                    items.Add(
-                        ResponseItem.CreateFunctionCallItem(
-                            toolCall.CallId,
-                            registeredName,
-                            BinaryData.FromString(toolCall.Arguments.GetRawText())));
+                    var function = ResponseItem.CreateFunctionCallItem(
+                        toolCall.CallId, registeredName, BinaryData.FromString(toolCall.Arguments.GetRawText()));
+                    if (deferral is not null && toolCall.ToolNamespace is { Length: > 0 } toolNamespace)
+                    {
+                        function.Patch.Set("$.namespace"u8, toolNamespace);
+                    }
+
+                    items.Add(function);
                     break;
             }
         }
@@ -1929,11 +1946,19 @@ internal sealed class OpenAIResponsesTurnExecutor(
     private static IEnumerable<ResponseItem> CreateToolResultItems(
         IReadOnlyList<AgentMessagePart> parts,
         HashSet<string> customCallIds,
-        ResponseImageDetailLevel? imageDetail)
+        ResponseImageDetailLevel? imageDetail,
+        OpenAIResponsesToolDeferral? deferral)
     {
         foreach (var part in parts.OfType<AgentMessagePart.ToolResult>())
         {
-            var item = ResponseItem.CreateFunctionCallOutputItem(part.CallId, RenderToolResult(part.Result));
+            if (deferral?.CreateSearchOutput(part) is { } output)
+            {
+                yield return output;
+                continue;
+            }
+
+            var result = AgentToolDeferral.ReferencesAsText(part.Result);
+            var item = ResponseItem.CreateFunctionCallOutputItem(part.CallId, RenderToolResult(result));
             if (customCallIds.Contains(part.CallId))
             {
                 // OpenAI 2.15 consumes a patch to CustomToolCallOutputItem's array on the first write.
@@ -1941,10 +1966,10 @@ internal sealed class OpenAIResponsesTurnExecutor(
                 item.Patch.Set("$.type"u8, "custom_tool_call_output");
             }
 
-            if (part.Result.Items.Any(static item => item is AgentToolResultItem.Image))
+            if (result.Items.Any(static item => item is AgentToolResultItem.Image))
             {
                 // The output of a function call is a string or a list of input parts: the list carries the images.
-                item.Patch.Set("$.output"u8, CreateFunctionOutputParts(part.Result, imageDetail));
+                item.Patch.Set("$.output"u8, CreateFunctionOutputParts(result, imageDetail));
             }
 
             yield return item;
@@ -2156,10 +2181,16 @@ internal sealed class OpenAIResponsesTurnExecutor(
 
                     break;
                 case FunctionCallResponseItem toolCall:
+                    // The function name is the registered alias, not a qualified namespace.name.
+                    toolCall.Patch.TryGetValue("$.namespace"u8, out string? toolNamespace);
                     parts.Add(new AgentMessagePart.ToolCall(
                         toolCall.CallId,
                         toolCall.FunctionName,
-                        DeserializeJson(toolCall.FunctionArguments)));
+                        DeserializeJson(toolCall.FunctionArguments)) { ToolNamespace = toolNamespace });
+                    partContentIds.Add(null);
+                    break;
+                case ResponseItem search when OpenAIResponsesToolDeferral.IsSearchCall(search):
+                    parts.Add(OpenAIResponsesToolDeferral.ReadSearchCall(search));
                     partContentIds.Add(null);
                     break;
                 case CustomToolCallItem customToolCall:
@@ -4436,7 +4467,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
             message.Contains("context window", StringComparison.OrdinalIgnoreCase));
 
     private static bool IsToolCallResponseItem(ResponseItem item)
-        => item is FunctionCallResponseItem or CustomToolCallItem;
+        => item is FunctionCallResponseItem or CustomToolCallItem || OpenAIResponsesToolDeferral.IsSearchCall(item);
 
     private sealed class OpenAIResponsesStreamErrorException(
         string message,

@@ -112,6 +112,12 @@ public abstract record AgentMessagePart
         /// a call with JSON arguments.
         /// </summary>
         public bool? Freeform { get; init; }
+
+        /// <summary>Gets or initializes whether this was a native tool search, even if it found no tools.</summary>
+        public bool? IsToolSearch { get; init; }
+
+        /// <summary>Gets or initializes the namespace of a function call for providers that replay it.</summary>
+        public string? ToolNamespace { get; init; }
     }
 
     /// <summary>

@@ -25,7 +25,26 @@ public sealed class AgentToolDeferralTests
         => Assert.AreEqual(expected, AgentToolDeferral.IsClaudeModelWithToolSearch(model), model);
 
     [TestMethod]
-    public void OnlyTheClaudeApi_DefersTools_UnlessTheProfileSays()
+    [DataRow("gpt-5.4", true)]
+    [DataRow("gpt-5.4-mini", true)]
+    [DataRow("gpt-5.5-2026-06-01", true)]
+    [DataRow("gpt-5.10", true)]
+    [DataRow("gpt-6", true)]
+    [DataRow("gpt-6.2-sol", true)]
+    [DataRow("gpt-7.0", true)]
+    [DataRow("gpt-4.9", false)]
+    [DataRow("gpt-5", false)]
+    [DataRow("gpt-5.2", false)]
+    [DataRow("gpt-5.3-codex", false)]
+    [DataRow("gpt-5.4x", false)]
+    [DataRow("other-gpt-6.2", false)]
+    [DataRow("claude-opus-5-5", false)]
+    [DataRow(null, false)]
+    public void OpenAIModels_FromVersion54_TakeDeferredTools(string? model, bool expected)
+        => Assert.AreEqual(expected, AgentToolDeferral.IsOpenAIModelWithToolSearch(model), model);
+
+    [TestMethod]
+    public void AnthropicMessages_DefersOnTheClaudeApi_UnlessTheProfileSays()
     {
         static ModelProviderRuntimeDescriptor Provider(AgentTransportKind transport, Uri? baseUri = null, bool? supports = null) => new()
         {
@@ -38,6 +57,7 @@ public sealed class AgentToolDeferralTests
         Assert.IsFalse(AgentToolDeferral.IsSupported(Provider(AgentTransportKind.AnthropicMessages), "claude-3-7-sonnet"));
         Assert.IsFalse(AgentToolDeferral.IsSupported(Provider(AgentTransportKind.AnthropicMessages, new Uri("https://gateway.example/anthropic")), "claude-sonnet-4-5"));
         Assert.IsFalse(AgentToolDeferral.IsSupported(Provider(AgentTransportKind.OpenAIResponses), "claude-sonnet-4-5"));
+        Assert.IsTrue(AgentToolDeferral.IsSupported(Provider(AgentTransportKind.ClaudeCodeCli, supports: true), "any"));
         Assert.IsTrue(AgentToolDeferral.IsSupported(Provider(AgentTransportKind.AnthropicMessages, new Uri("https://gateway.example/anthropic"), supports: true), "any"));
         Assert.IsFalse(AgentToolDeferral.IsSupported(Provider(AgentTransportKind.AnthropicMessages, supports: false), "claude-sonnet-4-5"));
     }

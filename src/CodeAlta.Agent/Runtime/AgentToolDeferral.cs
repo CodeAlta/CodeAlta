@@ -24,9 +24,8 @@ public static partial class AgentToolDeferral
     private const string ToolReferenceMarker = "tool_reference";
 
     /// <summary>
-    /// Gets whether a provider defers tools for a model. <see cref="AgentProviderProfile.SupportsToolDeferral"/> decides when it
-    /// is set; otherwise only the Claude API (Anthropic Messages, first party) with a Claude 4.5 model or later does, the
-    /// models of its tool search.
+    /// Gets whether a provider defers tools for a model. The Claude and OpenAI APIs default to their models with tool
+    /// search; a compatible endpoint can opt in through <see cref="AgentProviderProfile.SupportsToolDeferral"/>.
     /// </summary>
     /// <param name="provider">The provider.</param>
     /// <param name="modelId">The model, or null when not known.</param>
@@ -35,10 +34,45 @@ public static partial class AgentToolDeferral
     public static bool IsSupported(ModelProviderRuntimeDescriptor provider, string? modelId)
     {
         ArgumentNullException.ThrowIfNull(provider);
+        if (provider.TransportKind == AgentTransportKind.OpenAIResponses)
+        {
+            return SupportsOpenAIResponses(provider, modelId);
+        }
+
+        if (provider.TransportKind == AgentTransportKind.OpenAIChatCompletions) return false;
         if (provider.Profile?.SupportsToolDeferral is { } supported) return supported;
         return provider.TransportKind == AgentTransportKind.AnthropicMessages
             && (provider.BaseUri is null || string.Equals(provider.BaseUri.Host, "api.anthropic.com", StringComparison.OrdinalIgnoreCase))
             && IsClaudeModelWithToolSearch(modelId);
+    }
+
+    // The executor also knows the actual endpoint of a delegated request (such as Copilot Direct).
+    internal static bool SupportsOpenAIResponses(
+        ModelProviderRuntimeDescriptor provider, string? modelId, Uri? endpoint = null, AgentProviderProfile? profile = null)
+    {
+        // The ChatGPT plan shares the API host, but rejects even client-executed tool search.
+        if (provider.TransportKind != AgentTransportKind.OpenAIResponses ||
+            string.Equals(provider.ProtocolFamily, "codex", StringComparison.OrdinalIgnoreCase) ||
+            provider.ProtocolFamily is "azure-openai" or "xai" or "mistral" or "mistral-responses" or "llama-cpp" or "llama.cpp" or "copilot")
+        {
+            return false;
+        }
+
+        endpoint ??= provider.BaseUri;
+        return provider.Profile?.SupportsToolDeferral ?? profile?.SupportsToolDeferral ??
+            ((endpoint is null || string.Equals(endpoint.Host, "api.openai.com", StringComparison.OrdinalIgnoreCase))
+                && IsOpenAIModelWithToolSearch(modelId));
+    }
+
+    /// <summary>Gets whether an OpenAI model id names GPT-5.4 or later, which take client tool search.</summary>
+    /// <param name="modelId">The model id, such as <c>gpt-5.4-mini</c> or <c>gpt-6.2</c>.</param>
+    /// <returns>True for GPT-5.4 or later; false for an older or unknown model.</returns>
+    public static bool IsOpenAIModelWithToolSearch(string? modelId)
+    {
+        if (string.IsNullOrWhiteSpace(modelId)) return false;
+        var match = OpenAIVersion().Match(modelId);
+        if (!match.Success || !int.TryParse(match.Groups["major"].ValueSpan, out var major)) return false;
+        return major > 5 || (major == 5 && int.TryParse(match.Groups["minor"].ValueSpan, out var minor) && minor >= 4);
     }
 
     /// <summary>Gets whether a model id names a Claude model of version 4.5 or later, which take deferred tools.</summary>
@@ -117,6 +151,16 @@ public static partial class AgentToolDeferral
             .SelectMany(static part => part.Result.Items)
             .OfType<AgentToolResultItem.ToolReference>();
 
+    // Also used for ordinary function outputs replayed to a provider with its own native search call kind.
+    internal static AgentToolResult ReferencesAsText(AgentToolResult result)
+        => result.Items.Any(static item => item is AgentToolResultItem.ToolReference)
+            ? result with
+            {
+                Items = [.. result.Items.Select(static item => item is AgentToolResultItem.ToolReference reference
+                    ? new AgentToolResultItem.Text(LoadedToolText(reference.ToolName)) : item)],
+            }
+            : result;
+
     private static AgentConversationMessage ReferencesAsText(AgentConversationMessage message)
     {
         if (message.Role != AgentConversationRole.Tool
@@ -128,16 +172,13 @@ public static partial class AgentToolDeferral
         return message with
         {
             Parts = [.. message.Parts.Select(static part => part is AgentMessagePart.ToolResult result
-                ? result with
-                {
-                    Result = result.Result with
-                    {
-                        Items = [.. result.Result.Items.Select(static item => item is AgentToolResultItem.ToolReference reference ? new AgentToolResultItem.Text(LoadedToolText(reference.ToolName)) : item)],
-                    },
-                }
+                ? result with { Result = ReferencesAsText(result.Result) }
                 : part)],
         };
     }
+
+    [GeneratedRegex(@"^gpt-(?<major>[1-9][0-9]?)(?:\.(?<minor>[0-9]{1,2}))?(?:-|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex OpenAIVersion();
 
     // claude-<family>-<major>[-<minor>], the minor of one or two digits: a date (-20250514) is no minor.
     [GeneratedRegex(@"claude-(?:[a-z]+-)?(?<major>\d{1,2})(?:[-.](?<minor>\d{1,2})(?!\d))?(?!\d)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
