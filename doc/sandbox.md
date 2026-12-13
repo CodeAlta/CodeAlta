@@ -39,12 +39,17 @@ folders of the session and the computer (`SandboxHost`) into a `SandboxPolicy`:
   what the session writes and its repositories, never into a folder of secrets; a folder of secrets itself, the home
   folder, a folder that holds it or a disk is never granted this way. Nothing else of `~/.alta` is
   granted.
-- **Protected**: the entries of the working tree that other programs run later (git hooks and configuration, the
-  `.alta` settings and plugins, the folders of editors and coding agents). One that exists is read-only, one that
-  does not is denied, which keeps it from being created. A missing file that a program reads and fails on when it is
-  denied, rather than missing (the `config.worktree` git reads with `extensions.worktreeConfig`), is made empty before
-  the start, so that it is read-only.
-- **Denied**: the user's secrets wherever a grant would reach them.
+- **Protected**: git hooks and configuration, `.alta/config.toml` (including plugin sources), `.alta/mcp.json`,
+  `.alta/plugins` and the folders of editors and coding agents. This covers writable project roots, worktrees and
+  known nested projects. An existing entry is read-only; a missing one is denied so it cannot be created. When
+  Git expects `config.worktree` (`extensions.worktreeConfig`), a missing file is made empty before startup so
+  Git can read it instead of failing on access denied.
+- **Denied**: the user's secrets wherever a grant would reach them. `PrivatePluginPaths` also keeps grants disjoint
+  from `external-plugins/` and `cache/plugins/` under the profile. A more specific grant could defeat a parent deny,
+  so it checks paths in both directions, logically and physically: no ancestor, descendant or link into a store,
+  including through a redirected parent or store. An unresolved path fails closed. A broad read of the home
+  directory is allowed only if denies still cover the private trees. Host-side skill, prompt and Code Mode script
+  discovery also checks private paths: those files can be read without going through the worker.
 - **Environment**: built from scratch. Variables named like a secret pass only when the profile names them. A profile also sets variables; the references of their values (a secret, a variable of the store) are read on the host from the values of the machine, the same for every session of a profile since they share its home folder, and nothing starts in the sandbox while one has no value.
 - **Secrets of the project**: the identity of a session (`SessionIdentityResolver`) names the variables it assigns from a secret. Those whose secrets only the project gets (`IProjectSecretLookup`: limited to projects in the store, or given by the fleet for the project) and that hold no variable of the application enter the sandbox whatever their name (`SandboxProjectSecrets`). The home and the caches are then those of the project (`projects/<id>` under the folder of the profile, or of the agent's own home), so that a session of another project leaves nothing there that reads them. The session's own project names that folder, not the one a secret is limited to: a sub-project may get secrets its repository does not. The other variables assigned from a secret never enter (`WithheldVariables`): a repository names secrets in its own `[env]`, and would bring any secret of the machine in under another name. The account folder of Claude Code and the CODEX_HOME of Codex CLI stay shared between projects, with what their agents write there.
 
@@ -150,16 +155,29 @@ with the private, link-local and multicast networks denied by the container and 
 `alta`, plugins and MCP servers run in CodeAlta with the rights of the user, outside the container. A sandboxed caller
 is therefore limited where they run:
 
-- **`alta` is an allow list** (`AltaSandboxGate`), checked once in `AltaCommandRegistry` after parsing, which also
-  runs the command in the folder of the caller's session: the commands of plugins are refused unless listed, and no
-  plugin takes the name of a listed command. Sessions are reached only when the caller created them, directly or
-  through its children (`ResolveSessionInfoAsync`, `fork`, `--parent`), and when they run in its profile, so that a
+- **`alta` is an allow list.** `AltaCommandRegistry` resolves the caller's sandbox **before parsing** and uses
+  the session's folder. Even help and command descriptions can run factories: `PluginAltaCommandContributor`
+  filters by host origin first, so no external command factory runs. Only the designated built-in MCP plugin
+  can supply the reserved `mcp` commands. `AltaSandboxGate` checks the resolved command path after parsing.
+  Sessions are reached only when the caller created them, directly or through its children
+  (`ResolveSessionInfoAsync`, `fork`, `--parent`), and when they run in its profile, so that a
   child the user made less sandboxed is not driven by it; jobs, reminders and the conversations found by `alta search`
   are filtered the same way, and what belongs to another project (its sessions, skills, prompts, diffs) is refused. An
   agent turns a sandbox on, never off, and a sandboxed agent chooses none: what it creates or forks has its profile.
-- **Plugin tools** reach a sandboxed session only when marked `SafeInSandbox`; the tools a before-run hook adds only
-  when the hook says they follow the sandbox. The MCP plugin gives the tools of the servers the profile lists
-  (`SandboxMcpServers`) and refuses the others in its commands.
+- **Plugin management** allows `alta plugin api` and summaries from `plugin list` and `plugin status`. Even with
+  `list --detailed` the only plugin fields are `id`, `scope`, `origin`, `state` and cached `update`, filtered by
+  project and space. No source paths, remotes or diagnostics. `plugin inspect`, `check-updates`, `add`, `upgrade`
+  and `remove` require a verified unrestricted caller before parsing. A refused call cannot start Git, invoke a
+  credential helper or request Desktop review.
+- **External plugins have no sandbox exception.** Desktop and TUI check the [host origin](plugins.md#source-plugins-build-and-load)
+  (`PluginOrigin`), not the name or claims of a tool. Only built-in and local plugins can offer tools marked
+  `SafeInSandbox` or add tools from a before-run hook with `AdditionalToolsFollowSandbox`. The built-in MCP plugin
+  further limits servers to `SandboxMcpServers`. An empty list still means sandboxed, even with unrestricted network access.
+- **Session callbacks** follow the same origin check, including prompt processing, temporary prompt contributions,
+  tool hooks and agent events. `PluginOrchestrationBridge` rechecks ownership and session policy at invocation:
+  a tool retained across a reload or a change of sandbox cannot carry its old permission. Shared registries have
+  no unrestricted session to check, so they exclude external Code Mode scripts, skill and prompt roots, model
+  providers and credential providers altogether.
 - **The window** (`alta ui`, its tools) is refused.
 - **Persistent memory** (`alta memory`) is narrowed to `list`, `read`, `search`, and `save` in the session's project scope only; saves always route to `pending/` for human review, and `delete` / `promote` / foreign scopes are refused.
 - **Other machines** are never a way out ([remote execution](fleet/security-and-privacy.md#remote-execution), rule 8).

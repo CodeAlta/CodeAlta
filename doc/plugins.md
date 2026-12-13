@@ -1,20 +1,20 @@
 # Plugins
 
-A plugin is trusted local .NET code loaded into the CodeAlta process. It adds commands, agent tools, `alta` commands,
+A plugin is trusted .NET code loaded into the CodeAlta process. It adds commands, agent tools, `alta` commands,
 prompt text, model provider types, issue trackers, artifact types/exporters/stores, and in CodeAlta Desktop tabs
 (canvases), artifact editor scripts, buttons, landing cards and scripts that draw with the window's own components.
 Plugins are how CodeAlta extends itself too: Artifacts, Slides, Design System, Artifact Drives, Git, Jira, MCP,
 Statistics, ACP and Search are built-in plugins on the same contracts.
 
 Plugins are not sandboxed. Building one runs SDK, NuGet and MSBuild logic, and loading one runs its code in the
-process; a sandbox would give users a false sense of safety. The boundaries that exist are about stability and about
-text from outside: a plugin cannot break the window it runs in, and nothing a plugin shows as HTML becomes script.
+process. A [sandboxed session](sandbox.md#what-a-sandboxed-session-does-with-codealta) cannot use external plugin
+code. This limits what the session can invoke, not what an installed plugin can do on the host.
 
 | Project | Owns |
 | --- | --- |
 | `src/CodeAlta.Plugins.Abstractions` | The public authoring API: `PluginBase`, contribution records, contexts, `IPluginServices`, `PluginHtml`, `PluginScript`, canvas RPC. No dependency on a frontend, NeoAstra or terminal UI |
 | `src/CodeAlta.Plugins.Tui` | Optional terminal authoring types (`PluginTui`: native visuals, dialogs, prompt-editor hosts, key mapping) |
-| `src/CodeAlta.Plugins` | Discovery, generated build files, builds, loading, activation, the contribution registry and adapters, diagnostics, reload (`PluginRuntimeManager`), state and database services, `PluginApiReference` |
+| `src/CodeAlta.Plugins` | Inventory, Git acquisition and installation, generated build files, builds, loading, activation, the contribution registry and adapters, diagnostics, reload (`PluginRuntimeManager`), state and database services, `PluginApiReference` |
 | `src/CodeAlta.Orchestration/Runtime/Plugins` | `PluginOrchestrationBridge`: plugin tools, prompt parts and hooks for agent runs, the tool hooks of sessions; `PluginRunEndHooks` |
 | `src/CodeAlta.Hosting` | `PluginModelProviderTypes`: providers of plugin types in the provider registry |
 | `src/CodeAlta/Desktop` | The desktop host: `DesktopPlugins` (built-ins), `DesktopPluginUi`, `DesktopCanvases`, `DesktopCanvasRpc`, `DesktopPluginModules` |
@@ -134,10 +134,10 @@ security boundary.
 the one place they run: `AgentSession` wraps each tool of its table with the `AgentToolInterceptor` of its options
 (built-ins, plugin and MCP tools, tools registered during a run, the nested calls of Code Mode, the tools of CodeAlta an
 agent CLI calls over MCP), and `SessionRuntimeService` makes it from `PluginOrchestrationBridge.CreateToolInterceptor`
-for every host. A plugin tool's own wrapper keeps only its checks (`StartsPrograms`, `SafeInSandbox`), so its hooks run
-once. A turn executor whose agent runs its own tools asks the same interceptor before them: Claude Code from a
-`PreToolUse` callback for every tool (block, the model reads why; approve, below), an ACP agent when it asks permission
-(block only; the protocol carries no reason). Their results are not hooked.
+for every host. The plugin tool wrapper checks the current owner and session policy (`StartsPrograms`, `SafeInSandbox`)
+without running the hooks a second time. A turn executor whose agent runs its own tools asks the same interceptor
+before them: Claude Code from a `PreToolUse` callback for every tool (block, the model reads why; approve, below),
+an ACP agent when it asks permission (block only; the protocol carries no reason). Their results are not hooked.
 
 The order is an invariant: **plugin before-hooks → host guards (`AgentCommandGuard`, `AgentWriteGuard`, disabled
 tools, `StartsPrograms`) → permission prompt → sandbox router → the tool → plugin after-hooks.** The guards and the
@@ -183,9 +183,20 @@ plugin nor be refused.
 
 ## Source plugins: build and load
 
+Startup, refresh, explicit changes, Settings and CLI requirements share one resolver, `PluginInventory`. It considers
+local folders (`~/.alta/plugins/`, `<project>/.alta/plugins/`) alongside [Git declarations](catalog-and-config.md#plugin-sources)
+(`[plugin_sources.<id>]`). It chooses the nearest project owner by ID before reading package files, independently of
+the global scope. A pending or conflicting entry has diagnostics but no package to build. An external ID cannot take
+a built-in's name. Explicit operations recheck the current inventory: neither an old path nor another activation
+with the same ID proves ownership.
+
+The host assigns each activation and registration a `PluginOrigin`. Its `PluginOriginKind` is `Local`, `BuiltIn` or
+`External`. For external packages the origin carries the declaring root and approved generation, not the consuming
+project or an ID supplied by the plugin. Local and admitted external packages share the build and load path:
+
 ```mermaid
 flowchart LR
-    Discover["discover roots<br/>~/.alta/plugins, project/.alta/plugins"] --> Generate[generate root build files]
+    Inventory["PluginInventory<br/>admitted, enabled packages"] --> Generate[generate root build files]
     Generate --> Build["dotnet build plugin.cs"]
     Build --> Load[collectible load context]
     Load --> Activate[activate, startup hooks]
@@ -228,10 +239,80 @@ whose plugin was rebuilt calls the new code, and `alta plugin reload` registers 
 This is how an agent writes a plugin from a session: `alta plugin create|build|reload|status|api` and the built-in
 `codealta-plugin-runtime` skill.
 
+## External plugins
+
+The declaration travels with the project; the approval stays on the machine. Under the global profile,
+`external-plugins/state.json` binds the physical profile, scope, declaring root and ID to the repository and host
+authentication context, folder, selector, pin, resolved commit, Git tree, digest and generation. Only a matching,
+intact snapshot in `external-plugins/packages/<generation>/<id>/` is admitted. Startup and listing never contact
+Git. A changed declaration, missing approval or modified file requires review, not fallback to an older copy.
+
+### Acquisition and review
+
+- Desktop's `PluginsService` uses `IUserPresenceVerifier` to confirm contact before inspecting a repository or
+  fetching a pending declaration. This is separate from confirming installation. No system verification means no
+  new approval. Upgrades and revocations also require verification. Settings and live requests use the same
+  `ExternalPluginManager`.
+- `ExternalPluginGit` runs host Git non-interactively against a bare cache in `cache/plugins/git/`, limited to
+  HTTPS and SSH, with redirects, URL rewrites, hooks and submodule recursion excluded. `PluginGitRepository`
+  walks the selected tree with `ls-tree -z` and reads raw blobs with `cat-file --batch`, without a checkout or
+  working-tree filters. The bounded export accepts portable, non-colliding regular files, not links, submodules,
+  LFS pointers or build settings supplied by the package.
+- `ExternalPluginSnapshot` checks every C# file for directives. It accepts `#:package` and restricts `#:include`,
+  `#:exclude` and `#:ref` to C# paths within the source file's directory. Its `v1:` SHA-256 digest covers sorted,
+  length-prefixed UTF-8 paths and file bytes, including scripts and images. Desktop shows the staged changes
+  before asking the operating system to verify the user again. The review expires after ten minutes and can be
+  used only once. The host rechecks the caller, scope, config revision, previous approval, target and staged bytes.
+- `ExternalPluginUpdateChecker` contacts only unchanged, verified sources with an update channel, on request.
+  It shares ref listings by repository and authentication context and fetches each target once. An unchanged
+  subtree needs no upgrade. Results in `cache/plugins/checks/` are tied to the approval, never a grant of trust.
+  An inherited source can be checked in a child but upgraded only at its owner. An upgrade requires a verified
+  fast-forward without warnings, checked within the last 24 hours.
+
+### Publication and retirement
+
+1. `ChangeExternalAsync` enters the runtime change gate once. Under ordered installation locks the publisher moves
+   each reviewed package to a fresh generation that the inventory cannot yet admit. For each enabled package
+   selected by this host's startup roots, it **builds before retiring the old version**. A failed build leaves
+   that entry's config, approval and running code intact. Disabled packages and those outside the startup roots
+   are installed without a build.
+2. Build attempts use fresh directories under `cache/plugins/build/<generation>/`, outside the immutable sources.
+   `ExternalPluginOutput` hashes the output directory including dependencies and runtime files. Reusing a manifest
+   requires its separate SHA-256 receipt and matching package and output. Publication and load recheck integrity.
+3. Under the approval writer lock the publisher revalidates the successful entries, makes any config edit once
+   for the owner and replaces the approval records. These are separate writes: a pending marker blocks stale
+   approval after an interruption between them. The batch reports each outcome separately.
+4. After publication the transition completes despite cancellation. Outside the publication locks but still inside
+   the change gate, `TransitionExternalAsync` resolves the winner again, retires all old keys for that scope and ID
+   and activates the matching prepared build. It never re-enters `ReloadPackageAsync`. A startup failure is not a
+   compile failure: the host reports what runs rather than rolling back code that may have had side effects.
+
+`ExternalPluginGenerations` leases snapshots across processes during reads, builds and active use. Another host may
+keep the previous generation until it refreshes or restarts. Cleanup requires an ownership receipt, no current
+approval for that generation and an exclusive lock; deferred deletes are retried on lease release and startup.
+Disabling keeps approval. Forgetting approval revokes it locally; removing a source also edits its declaring file.
+Neither deletes the plugin's settings or data.
+
+### Live commands
+
+`alta plugin list [--detailed]` and `alta plugin status <id> [--global | --project]` read the inventory and cached
+results without Git or `AltaPluginWorkshop`. They include pending sources. The `origin` field distinguishes
+`builtin`, `local` and `git`.
+The Git operations require an interactive, unrestricted Desktop agent session with shell commands enabled and
+without command review. Scope and visibility come from the calling session's catalog project and space, not its
+working directory. A worktree session cannot target the original project.
+
+- `check-updates [<id>] [--global | --project]` checks approved sources without building or installing.
+- `inspect <repo>` lists candidate folders without building. `add <repo> --id <id>` selects one folder, the root
+  by default. Both accept `--path <dir>` and at most one of `--branch <name>`, `--tag <name>` or `--commit <sha>`.
+- `add`, `upgrade <id>...` and `remove <id>` require exactly one of `--global` and `--project`. They request
+  Desktop review, never grant approval. `reviewRequested` is distinct from the result of applying the change.
+
 ## Enablement, spaces and safe mode
 
-- Source plugins are enabled by default; `[plugins.<id>] enabled = false` keeps one from building or loading. Each
-  built-in has its own default (`BuiltInPluginDefinition.EnabledByDefault`); a switch applies at once.
+- Source plugins default to enabled; enablement never substitutes for approval. `[plugins.<id>] enabled = false`
+  keeps one from building or loading. Each built-in has its own default (`BuiltInPluginDefinition.EnabledByDefault`);
+  a switch applies at once.
 - `[plugins.<id>] spaces` in the global configuration assigns a plugin to spaces. Plugins load once per process, so a
   space only hides what a plugin contributes to the sessions and panes of other spaces
   (`PluginContributionAdapterService.IsAvailableInSpace`, checked before the project). Observers and background work

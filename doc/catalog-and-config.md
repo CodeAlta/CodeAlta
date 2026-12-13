@@ -29,6 +29,7 @@ per-project provider preferences.
 | `auth/` | Provider auth managers: subscription credentials, token caches. |
 | `projects/`, `spaces/`, `labels/` | `ProjectCatalog`, `SpaceCatalog`, `LabelCatalog`: one Markdown file per project, space or label. |
 | `prompts/`, `skills/`, `plugins/`, `plugin-data/` | Prompt resources, skills, source plugins, what plugins store with `Services.State`. |
+| `external-plugins/` | Installed [Git plugins](plugins.md#external-plugins) and local approvals, including those of projects. `ProfileStorageScanner` counts them under `extensions`. |
 | `cache/` | Rebuildable data: model metadata, plugin builds, downloaded tools and models (`speech/`, `search/`, `runtime/`). |
 | `worktrees/`, `color-schemes/` | Session worktrees (by default), desktop color schemes. |
 
@@ -71,7 +72,8 @@ Skills are also read from `.agents/skills/` of the project and of the home folde
 | Table | Holds |
 | --- | --- |
 | `[chat]`, `[providers.<key>]` | Default provider; provider definitions (`type`, `enabled`, `model`, credentials by environment variable name). |
-| `[plugins.<id>]` | Enablement, the settings the plugin declares (one key each, written by `PluginSettingsStore`), plus plugin-owned policy (`[plugins.mcp]`, `[plugins.mcp.servers.*]`) the store does not model. |
+| `[plugin_sources.<package-id>]` | The Git repository, folder and revision of an external plugin (below). |
+| `[plugins.<id>]` | Enablement, `required`, the settings the plugin declares (one key each, written by `PluginSettingsStore`), plus plugin-owned policy (`[plugins.mcp]`, `[plugins.mcp.servers.*]`) the store does not model. |
 | `[skills]`, `[tools]` | Disabled skills and the folders of skills added for every space; tools every session does without. |
 | `[sessions]`, `[review]`, `[commits]`, `[external_writing]`, `[work_items]` | Title mode, prompt suggestions and archive policies; review before commit; co-author trailer; the attribution of what agents write in other systems; tasks and plans. |
 | `[worktrees]`, `[storage]`, `[speech]`, `[search]` | Where worktrees go; scratchpad and session retention; desktop speech and search. |
@@ -110,6 +112,35 @@ Skills are also read from `.agents/skills/` of the project and of the home folde
   the result. Why options and not a mode of the process: a headless run reads the user's settings without changing
   them while Desktop runs on the same file. A plugin that reads its own table of the file (MCP and `[plugins.mcp]`)
   is given the text the store composes (`McpPluginOptions.GlobalConfigContent`), so that the overlays reach it too.
+
+### Plugin sources
+
+A source declares **what to install**. It grants no permission to build it. `PluginSourceConfig` reads one table per
+package from the profile's `config.toml` or a project's `.alta/config.toml`. Overlays cannot declare sources. A project
+sharing the profile file has no second claim on it. IDs must be unique ignoring case and portable across filesystems.
+Use 1–64 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit. Quote an ID containing
+dots: `[plugin_sources."team.notes"]`.
+
+Only these lowercase keys are accepted. `PluginSourceSpec` validates their string values:
+
+- `git` (required): HTTPS or SSH, without embedded credentials, query, fragment or local path. An SSH user is allowed.
+- `path`: a literal, case-sensitive relative directory with portable names and `/` separators, no glob or `..`.
+  Omitted or empty means the repository root. One file cannot name the same normalized repository and path twice.
+- `branch` or `tag`: at most one short Git name, not a `refs/` path or revision expression. With neither and no pin,
+  installation resolves the remote's `HEAD`.
+- `commit`: a full 40-digit hexadecimal commit ID. It fixes the install revision even beside a branch or tag, which
+  still tells the update checker where to look. A commit alone has no update channel.
+
+Project inheritance replaces a **whole entry** by ID, never individual fields. `PluginSourceOwner` keeps the declaring
+root, scope, file and revision of its unmerged text. The nearest project claim wins, even an invalid or pending one;
+a local folder and declaration at the same root conflict rather than override each other. Global scope stays separate.
+The ordinary `[plugins.<id>]` policy still applies: an ancestor's `enabled = false` survives a nearer declaration, and
+`RemovePluginEnabled` clears the override without dropping `required`.
+
+`CodeAltaConfigStore.SavePluginSources` edits explicit tables in one owning file under its config lock. It rereads
+and checks the expected revision, validates the batch and rechecks the file before replacement, preserving unrelated
+text and plugin settings. It refuses linked paths, stale, ignored or read-only files, edits through an inheriting
+child and new IDs already claimed by local folders.
 
 ### Shared-file rules
 

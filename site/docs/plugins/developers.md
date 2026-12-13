@@ -110,7 +110,7 @@ In CodeAlta Desktop, **Settings > Plugins** is where you work on a source plugin
   <figcaption class="small text-secondary mt-2">The card of a source plugin has a button to build and reload it and one to edit it.</figcaption>
 </figure>
 
-The card of a source plugin has:
+The card of a local source plugin has:
 
 - **Build and reload**: builds the plugin and replaces the running one. Its commands, shortcuts, status items and pickers change at once.
 - **Edit in the code editor**: opens the plugin folder in a **Plugin** tab.
@@ -125,6 +125,20 @@ A failed build shows the compiler errors under the plugin, with their line, and 
 </figure>
 
 A reload starts the plugin again, with new fields. Keep data with `Services.State` (see [Lifecycle and data](#lifecycle-and-data)).
+
+### Share plugins through Git
+
+For one plugin, put `plugin.cs` at the repository root or in a folder of its own. For several, use separate folders such as `plugins/notes/plugin.cs` and `plugins/review/plugin.cs`. Don't nest one plugin inside another. People can [install several folders from one repository](readme.md#install-from-git).
+
+CodeAlta copies only the selected folder. Keep it self-contained:
+
+- Include C# files, scripts and images as regular files. CodeAlta rejects symlinks, submodules, Git LFS pointers and names that differ only by case.
+- Don't rely on a repository-wide `Directory.Build.props`. Keep it, `Directory.Build.targets`, `Directory.Packages.props` and `global.json` out of the plugin folder. CodeAlta supplies the build settings.
+- Save C# as UTF-8. Keep `#:include`, `#:exclude` and `#:ref` paths under the file's own directory. Use `#:include "helpers/**/*.cs"`, not `#:include "../shared/*.cs"`. A `#:ref` must name a single C# file. Use `#:package` for NuGet dependencies.
+
+Tag stable releases as `v1.2.0`, or use a prefix per plugin, such as `notes/v1.2.0`. Keep the same prefix and spelling: a check for `notes/v1.2.0` can suggest `notes/v1.3.0`, not `review/v2.0.0` or a prerelease. Publish a new tag rather than moving an old one.
+
+For a team, select the branch or tag in **Install from Git** and keep **Pin commit** on. Commit the resulting `[plugin_sources.<id>]` entry in `.alta/config.toml`. Everyone installs the same commit and can still check for updates on that branch or tag.
 
 ## One plugin, two apps
 
