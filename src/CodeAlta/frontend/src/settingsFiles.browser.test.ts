@@ -209,6 +209,8 @@ test("a settings page says where its files are, and opens, copies and shows them
       await act(`${all}.click(); ${fixture}.state.holdGit = true`);
       await act(`${byText("Upgrade selected (1)")}.click()`);
       assert.deepEqual(await evaluate(`${calls("git")}.at(-1).selection.map(r => r.id)`), ["second"]);
+      assert.equal(await evaluate(`!!document.querySelector(".plugin-git-progress [role=status]") && !document.querySelector("progress") && ${byText("Cancel")}.disabled === false`), true,
+        "what runs is said beside a Cancel button that stays active");
       await act(`${fixture}.setProjectId("another")`);
       await act(`${fixture}.state.pendingGit()`);
       assert.equal(await evaluate('document.body.textContent.includes("stale-owner")'), false);

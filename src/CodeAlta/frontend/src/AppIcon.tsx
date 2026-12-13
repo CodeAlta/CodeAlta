@@ -135,6 +135,8 @@ import {
   Settings,
   ShieldQuestion,
   Shield,
+  ShieldCheck,
+  ShieldOff,
   LockKeyhole,
   TriangleAlert,
   Sparkles,
@@ -345,6 +347,8 @@ const icons = {
   backgroundTasks: Cog,
   question: ShieldQuestion,
   shield: Shield,
+  shieldCheck: ShieldCheck,
+  shieldOff: ShieldOff,
   // A setting the policy of the organization decides.
   lock: LockKeyhole,
   warning: TriangleAlert,

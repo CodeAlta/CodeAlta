@@ -3,7 +3,7 @@
 /* The search and the filters stay in view while the cards scroll under them. */
 .plugin-toolbar { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: -6px 0; padding: 6px 0; background: var(--panel); }
 .plugin-toolbar-search.bp6-input-group { flex: 1 1 220px; min-width: 0; }
-.plugin-toolbar-search-icon { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; color: var(--muted); }
+.plugin-toolbar-search-icon, .plugin-git-input-icon { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; color: var(--muted); }
 .plugin-toolbar-images.bp6-control { flex: none; margin: 0 0 0 4px; color: var(--muted); font-size: 12.5px; }
 .plugin-none.bp6-non-ideal-state { padding: 36px 0; }
 
@@ -59,20 +59,114 @@
 .plugin-card-actions { display: flex; flex: none; align-items: center; gap: 2px; }
 .plugin-card-actions .bp6-switch { margin: 0 0 0 6px; }
 
-.plugin-git, .plugin-git-panel { display: grid; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
-.plugin-git { font-size: 12px; }
-.plugin-git small, .plugin-git summary { color: var(--muted); font-size: 12px; }
-.plugin-git summary, .plugin-git-panel summary { cursor: pointer; }
-.plugin-git code, .plugin-git-panel code, .plugin-git-panel pre { user-select: text; white-space: pre-wrap; overflow-wrap: anywhere; }
-.plugin-git-panel { grid-template-columns: minmax(0, 1fr); padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); }
-.plugin-git-panel pre { max-height: 36vh; overflow: auto; margin: 0; padding: 8px; background: var(--panel); }
-.plugin-git-row { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
-.plugin-git-row > * { min-width: 0; max-width: 100%; }
-.plugin-git-row .bp6-input-group { flex: 1 1 12em; }
-.plugin-git-row label { display: inline-flex; gap: 4px; align-items: center; }
-.plugin-git-row input[type=checkbox] { flex: none; }
-.plugin-git-row .bp6-button-text { white-space: normal; }
-.plugin-git-panel .plugin-git-files { max-height: 24vh; overflow: auto; }
+/* External plugins of a Git repository. A card says the state of its plugin and when it was checked, where it comes from
+   behind a line that opens, then what can be done with it: the decision at the start, the quiet buttons at the end. */
+.plugin-git { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; font-size: 12px; overflow-wrap: anywhere; }
+.plugin-git-status { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; min-height: 24px; }
+.plugin-git-status .bp6-tag { font-size: 11.5px; }
+.plugin-git-select.bp6-control { flex: none; margin: 0 -4px 0 0; }
+.plugin-git-checked { display: inline-flex; align-items: center; gap: 2px; margin-inline-start: auto; color: var(--muted); }
+.plugin-git-checked > small { font-size: 11.5px; }
+.plugin-git-details > summary { display: flex; align-items: flex-start; gap: 4px; min-width: 0; border-radius: 4px; color: var(--muted); cursor: pointer; list-style: none; }
+.plugin-git-details > summary::-webkit-details-marker { display: none; }
+.plugin-git-details > summary:hover { color: var(--text); }
+.plugin-git-details > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.plugin-git-details > summary > span { min-width: 0; }
+.plugin-git-chevron { flex: none; margin-top: 2px; transition: transform .12s ease; }
+.plugin-git-details[open] > summary > .plugin-git-chevron { transform: rotate(90deg); }
+.plugin-git-facts { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin: 6px 0 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: color-mix(in srgb, var(--panel-2) 55%, transparent); }
+.plugin-git-facts > div { display: grid; gap: 1px; min-width: 0; }
+.plugin-git-facts dt { display: flex; align-items: center; gap: 4px; min-height: 18px; color: var(--muted); font-size: 10.5px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; }
+.plugin-git-facts dt > .bp6-button { min-width: 18px; min-height: 18px; padding: 0; }
+.plugin-git-facts dd { display: flex; align-items: center; gap: 2px 6px; min-width: 0; margin: 0; }
+.plugin-git-facts dd > span { flex: none; font-weight: 600; }
+.plugin-git-facts code { min-width: 0; color: color-mix(in srgb, var(--text) 80%, var(--muted)); font-size: 11px; user-select: text; }
+.plugin-git-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; margin-top: 2px; }
+.plugin-git-actions > .bp6-button.bp6-outlined.bp6-intent-primary { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.plugin-git-actions > .bp6-button.bp6-outlined.bp6-intent-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.plugin-git-tools { display: inline-flex; align-items: center; gap: 2px; margin-inline-start: auto; }
+.plugin-git-tools:empty { display: none; }
+
+/* The panels above the cards (install, source, review) are sections, as the forms of the other pages: where the change
+   is stored under the title, the fields, then the buttons at the end of the foot. */
+.plugin-git-panel.bp6-section { flex: none; min-width: 0; overflow-wrap: anywhere; }
+.plugin-git-panel > .bp6-section-header { gap: 10px; }
+.plugin-git-panel .bp6-section-header-left { flex: 1 1 auto; gap: 10px; min-width: 0; }
+.plugin-git-panel .bp6-section-header-left > div { min-width: 0; }
+.plugin-git-panel .bp6-section-header-right { flex: none; gap: 6px; }
+.plugin-git-panel-icon { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 7px; color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.plugin-git-target { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; max-width: 100%; font-size: 12px; }
+.plugin-git-target > code { min-width: 0; padding: 0 6px; border: 1px solid var(--line); border-radius: 5px; font-size: 11.5px; user-select: text; }
+.plugin-git-panel code, .plugin-git-panel pre { overflow-wrap: anywhere; }
+.plugin-git-panel .plugin-failure, .plugin-git-bulk .plugin-failure { color: var(--red); font-size: 12px; }
+.plugin-git-form.bp6-section-card { display: flex; flex-wrap: wrap; gap: 10px 16px; }
+.plugin-git-form > .bp6-form-group { min-width: 0; margin: 0; }
+.plugin-git-form .bp6-label { margin-bottom: 4px; }
+.plugin-git-repo { flex: 3 1 300px; }
+.plugin-git-ref { flex: 2 1 260px; }
+.plugin-git-ref .bp6-input-group { min-width: 0; }
+.plugin-git-found.bp6-section-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.plugin-git-none { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12.5px; }
+.plugin-git-candidates { display: grid; grid-template-columns: minmax(0, 1fr); border: 1px solid var(--line); border-radius: 6px; }
+.plugin-git-candidate { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; min-width: 0; padding: 6px 10px; }
+.plugin-git-candidate + .plugin-git-candidate { border-top: 1px solid var(--line); }
+.plugin-git-candidate[data-selected] { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.plugin-git-candidate > .bp6-checkbox { flex: 1 1 12em; min-width: 0; margin: 0; }
+.plugin-git-candidate > .bp6-checkbox code { font-size: 12px; }
+.plugin-git-id { display: flex; flex: 1 1 14em; align-items: center; gap: 8px; min-width: 0; color: var(--muted); font-size: 12px; }
+.plugin-git-id > span { flex: none; }
+.plugin-git-id > .bp6-input-group { flex: 1 1 auto; min-width: 0; }
+.plugin-git-sha { flex: none; padding: 1px 8px; border-radius: 999px; color: var(--muted); background: var(--panel-3); font-size: 11.5px; }
+.plugin-git-options { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+.plugin-git-options .bp6-switch { margin: 0; }
+.plugin-git-panel.bp6-section > .plugin-git-foot.bp6-section-card { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; padding-block: 10px; background: color-mix(in srgb, var(--panel-2) 55%, transparent); }
+.plugin-git-foot > .plugin-git-progress { margin-inline-end: auto; }
+
+/* What runs: in the foot of the panel that started it, or on a line of its own. */
+.plugin-git-progress, .plugin-git-progress > [role=status] { display: inline-flex; align-items: center; gap: 8px; min-width: 0; color: var(--muted); font-size: 12.5px; }
+.plugin-git-working { display: flex; align-items: center; min-height: 36px; padding: 4px 6px 4px 12px; border: 1px solid var(--line); border-radius: 6px; }
+.plugin-git-working > .plugin-git-progress { flex: 1 1 auto; justify-content: space-between; }
+.plugin-git-notice.bp6-callout { overflow-wrap: anywhere; }
+
+/* The review: a card per plugin with its revisions, what changes in the configuration file and in its files, then its files. */
+.plugin-git-changes.bp6-section-card, .plugin-git-warnings.bp6-section-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.plugin-git-change { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: color-mix(in srgb, var(--bg) 35%, transparent); }
+.plugin-git-change > header { display: grid; gap: 1px; min-width: 0; }
+.plugin-git-change > header > strong { font-size: 14px; }
+.plugin-git-change > header > small { color: var(--muted); font-size: 12px; }
+.plugin-git-revisions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; color: var(--muted); }
+.plugin-git-revisions > svg { flex: none; }
+.plugin-git-revision { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; min-width: 0; max-width: 100%; padding: 2px 10px; border: 1px solid var(--line); border-radius: 12px; font-size: 12px; }
+.plugin-git-revision > span { color: var(--text); font-weight: 600; }
+.plugin-git-revision > code { min-width: 0; font-size: 11.5px; user-select: text; }
+.plugin-git-revision[data-tone=new] { border-color: color-mix(in srgb, var(--green) 45%, var(--line)); background: color-mix(in srgb, var(--green) 9%, transparent); }
+.plugin-git-revision[data-tone=danger] { border-color: color-mix(in srgb, var(--red) 45%, var(--line)); background: color-mix(in srgb, var(--red) 9%, transparent); }
+.plugin-git-baseline.bp6-tag { justify-self: start; }
+.plugin-git-review .plugin-git-details > summary { align-items: center; color: var(--text); font-size: 12.5px; font-weight: 600; }
+.plugin-git-review .plugin-git-chevron { margin-top: 0; }
+.plugin-git-diff { display: inline-flex; gap: 8px; margin-inline-start: 6px; font: 600 11.5px var(--code-font); font-variant-numeric: tabular-nums; }
+.plugin-git-diff > [data-kind=added] { color: var(--green); }
+.plugin-git-diff > [data-kind=removed] { color: var(--red); }
+.plugin-git-diff > [data-kind=changed] { color: var(--yellow); }
+.plugin-git-code { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; margin: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 6px; }
+.plugin-git-code[data-tone=new] { border-inline-start: 3px solid var(--green); }
+.plugin-git-code[data-tone=danger] { border-inline-start: 3px solid var(--red); }
+.plugin-git-code > figcaption { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 4px 10px; border-bottom: 1px solid var(--line); color: var(--muted); background: color-mix(in srgb, var(--panel-2) 55%, transparent); font-size: 11.5px; }
+.plugin-git-code > figcaption > svg, .plugin-git-code > figcaption > .bp6-tag { flex: none; }
+.plugin-git-code > figcaption > .bp6-tag { font-size: 11px; }
+.plugin-git-code > figcaption > code { min-width: 0; }
+.plugin-git-code > pre, .plugin-git-details > pre { max-height: 36vh; margin: 0; padding: 8px 10px; overflow: auto; font: 12px/1.6 var(--code-font); white-space: pre-wrap; user-select: text; }
+.plugin-git-details > pre { margin-top: 6px; border: 1px solid var(--line); border-radius: 6px; }
+.plugin-git-source { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; }
+.plugin-git-source-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.plugin-git-files { display: flex; flex-wrap: wrap; gap: 2px 4px; max-height: 24vh; padding: 4px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
+.plugin-git-files > .bp6-button { min-width: 0; max-width: 100%; font: 11.5px var(--code-font); }
+.plugin-git-files .bp6-button-text { text-align: start; white-space: normal; }
+
+/* The line above the cards that selects them: what is selected at its start, what is done with it at its end. */
+.plugin-git-bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; min-width: 0; min-height: 36px; padding: 4px 6px 4px 12px; border: 1px solid var(--line); border-radius: 6px; font-size: 12.5px; }
+.plugin-git-bulk > .bp6-checkbox { margin: 0; }
+.plugin-git-bulk-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 8px; min-width: 0; margin-inline-start: auto; }
 @media (max-width: 640px) {
   .plugin-toolbar { position: static; }
   .plugin-toolbar .bp6-segmented-control { flex-wrap: wrap; max-width: 100%; }

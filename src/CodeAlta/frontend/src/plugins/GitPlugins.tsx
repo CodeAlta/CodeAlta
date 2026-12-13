@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import { Button, InputGroup, Tag } from "@blueprintjs/core";
+import { useEffect, useId, useRef, useState, type Dispatch, type KeyboardEvent, type ReactNode, type SetStateAction } from "react";
+import { AnchorButton, Button, Callout, Checkbox, ControlGroup, FormGroup, HTMLSelect, InputGroup, Section, SectionCard, SegmentedControl, Switch, Tag, type Intent } from "@blueprintjs/core";
 import type { plugins, PluginsEntry, PluginsGitCandidate, PluginsGitChange, PluginsGitInfo, PluginsGitRequest, PluginsGitResponse, PluginsGitReview, PluginsGitSelection, PluginsListResponse } from "#neoastra";
+import { ActivitySpinner } from "../ActivitySpinner";
+import { AppIcon, type IconName } from "../AppIcon";
 import type { MessageKey } from "../localization";
 import { useShellLanguage } from "../shellLanguage";
 import type { SettingsScope } from "../settingsEditing";
@@ -27,6 +29,7 @@ const filters: Record<GitFilter, MessageKey> = { external: "External", updates: 
 const failures: Record<string, MessageKey> = { unavailable: "System verification unavailable.", stale: "Plugin selection changed. Refresh and review again.",
   stale_epoch: "Plugin selection changed. Refresh and review again.", exists: "A plugin with this id already exists.", busy: "Plugin review already open.",
   invalid: "Invalid", binary: "This file is binary or too large to display." };
+const selectorIcons: Record<string, IconName> = { branch: "branch", tag: "tag", commit: "goto" };
 
 export type GitControls = {
   selected: readonly string[];
@@ -44,7 +47,9 @@ export function upgradeCandidate(entry: PluginsEntry, now = Date.now()) {
 }
 
 const selection = (entry: PluginsEntry): PluginsGitSelection => ({ id: entry.id, key: entry.git!.key, path: null, target: entry.git!.latest });
+const copyText = (text: string) => void navigator.clipboard?.writeText(text).catch(() => { /* The text stays shown: it can be selected. */ });
 
+/** What a card says of its external plugin: its state and when it was checked, where it comes from, then what can be done with it. */
 export function GitPluginCard({ entry, git, controls, disabled }: { entry: PluginsEntry; git: PluginsGitInfo; controls?: GitControls; disabled: boolean }) {
   const { t, locale } = useShellLanguage();
   const [later, setLater] = useState(false);
@@ -61,29 +66,47 @@ export function GitPluginCard({ entry, git, controls, disabled }: { entry: Plugi
     : entry.runtime === "stopped" ? "Not started" : null;
   const update = git.admission === "Verified" && (git.update !== "Current" || minutes >= 0 && minutes < 1440) ? checkLabels[git.update] : null;
   const run = (operation: string) => controls?.run(operation, [entry]);
+  const can = (action: string) => git.actions.includes(action);
+  const blocked = disabled || !controls;
+  const approve = can("approve") && !later, upgrade = can("upgrade") && upgradeCandidate(entry);
+  const tool = (action: string, icon: IconName, intent: Intent = "none") => can(action) && <Button variant="minimal" size="small" intent={intent}
+    icon={<AppIcon name={icon} size={15} />} aria-label={t(actions[action])} title={t(actions[action])} disabled={blocked} onClick={() => run(action)} />;
   return <div className="plugin-git">
-    <div className="plugin-git-row">
-      {git.actions.includes("check") && <input type="checkbox" aria-label={t("Select {name}", { name: `${entry.id} · ${git.owner}` })} disabled={disabled || !controls?.eligible.includes(git.key)}
+    <div className="plugin-git-status">
+      {can("check") && <Checkbox className="plugin-git-select" aria-label={t("Select {name}", { name: `${entry.id} · ${git.owner}` })} disabled={disabled || !controls?.eligible.includes(git.key)}
         checked={!!controls?.selected.includes(git.key)} onChange={() => controls?.choose(git.key)} />}
-      {state && <Tag minimal round intent={state === "Disabled" ? "none" : "warning"}>{t(state)}</Tag>}
-      {update && update !== state && <Tag minimal round>{t(update)}</Tag>}
-      {age && <small title={git.checkedAt!}>{t("Checked {age}", { age })}</small>}
+      {state && <Tag minimal round intent={state === "Disabled" ? "none" : state === "Failed" ? "danger" : "warning"}>{t(state)}</Tag>}
+      {update && update !== state && <Tag minimal round intent={git.update === "Available" ? "primary" : "none"}>{t(update)}</Tag>}
+      {(age || can("check")) && <span className="plugin-git-checked">
+        {age && <small title={git.checkedAt!}>{t("Checked {age}", { age })}</small>}
+        {tool("check", "refresh")}
+      </span>}
     </div>
-    <details><summary>{[repo, git.path, git.selector, commit?.slice(0, 7)].filter(Boolean).join(" · ") || entry.id}</summary>
-      <code>{git.owner}</code>
-      {commit && <div className="plugin-git-row"><code>{commit}</code><Button size="small" minimal onClick={() => void navigator.clipboard.writeText(commit)}>{t("Copy")}</Button></div>}
-      {git.latest && git.latest !== commit && <code>→ {git.latestTag} {git.latest}</code>}
+    <details className="plugin-git-details">
+      <summary><AppIcon name="chevronRight" size={13} className="plugin-git-chevron" /><span>{[repo, git.path, git.selector, commit?.slice(0, 7)].filter(Boolean).join(" · ") || entry.id}</span></summary>
+      <dl className="plugin-git-facts">
+        <div><dt>{t("Configuration file")}</dt><dd><code>{git.owner}</code></dd></div>
+        {commit && <div><dt>{t("Commit SHA")}
+          <Button variant="minimal" size="small" icon={<AppIcon name="copy" size={13} />} aria-label={`${t("Copy")}: ${commit}`} title={t("Copy")} onClick={() => copyText(commit)} /></dt>
+          <dd><code>{commit}</code></dd></div>}
+        {git.latest && git.latest !== commit && <div><dt>{t("Latest")}</dt><dd>{git.latestTag && <span>{git.latestTag}</span>}<code>{git.latest}</code></dd></div>}
+      </dl>
     </details>
     {git.reason && <small className="plugin-failure">{t(reasons[git.reason] ?? "Git operation failed")}</small>}
-    <div className="plugin-git-row">
-      {url ? <a className="bp6-button bp6-minimal bp6-small" href={url} target="_blank" rel="noopener noreferrer">{t("View source")}</a>
-        : git.actions.includes("source") && <Button minimal size="small" disabled={disabled} onClick={() => run("source")}>{t("View source")}</Button>}
-      {git.actions.filter(a => a in actions && (a !== "upgrade" || upgradeCandidate(entry)) && (a !== "approve" || !later)).map(action =>
-        <Button key={action} size="small" minimal intent={action === "approve" || action === "upgrade" ? "primary" : "none"}
-          disabled={disabled || !controls} onClick={() => run(action)}>{t(actions[action])}</Button>)}
-      {git.actions.includes("approve") && !later && <Button minimal size="small" onClick={() => setLater(true)}>{t("Not now")}</Button>}
-      {later && <Button minimal size="small" onClick={() => setLater(false)}>{t("Review")}</Button>}
-    </div>
+    {(approve || upgrade || later || url || can("source") || can("forget") || can("remove")) && <div className="plugin-git-actions">
+      {approve && <Button size="small" variant="outlined" intent="primary" icon={<AppIcon name="shieldCheck" size={14} />} disabled={blocked} onClick={() => run("approve")}>{t(actions.approve)}</Button>}
+      {upgrade && <Button size="small" variant="outlined" intent="primary" icon={<AppIcon name="arrowUp" size={14} />} disabled={blocked} onClick={() => run("upgrade")}>{t(actions.upgrade)}</Button>}
+      {approve && <Button variant="minimal" size="small" onClick={() => setLater(true)}>{t("Not now")}</Button>}
+      {later && <Button variant="minimal" size="small" onClick={() => setLater(false)}>{t("Review")}</Button>}
+      <span className="plugin-git-tools">
+        {url ? <AnchorButton variant="minimal" size="small" href={url} target="_blank" rel="noopener noreferrer"
+            icon={<AppIcon name="openExternal" size={15} />} aria-label={t("View source")} title={t("View source")} />
+          : can("source") && <Button variant="minimal" size="small" icon={<AppIcon name="fileCode" size={15} />} aria-label={t("View source")} title={t("View source")}
+            disabled={disabled} onClick={() => run("source")} />}
+        {tool("forget", "shieldOff")}
+        {tool("remove", "trash", "danger")}
+      </span>
+    </div>}
   </div>;
 }
 
@@ -91,8 +114,32 @@ type GitInput = Partial<PluginsGitRequest> & Pick<PluginsGitRequest, "operation"
 type Run = (input: GitInput) => Promise<PluginsGitResponse | null>;
 type Folder = PluginsGitCandidate & { selected: boolean };
 
-function Install({ destination, project, busy, run, cancel }: { destination: string; project: boolean; busy: boolean; run: Run; cancel: () => void }) {
+/** The head of a panel: where its changes are stored under its title, and the button that closes it. */
+function panelHead(t: ReturnType<typeof useShellLanguage>["t"], icon: IconName, owner?: string | null, context?: ReactNode, onClose?: () => void) {
+  return {
+    compact: true, icon: <span className="plugin-git-panel-icon"><AppIcon name={icon} size={16} /></span>,
+    subtitle: owner ? <span className="plugin-git-target"><span>{t("Stored in")}</span><code>{owner}</code></span> : undefined,
+    rightElement: context || onClose ? <>
+      {context}
+      {onClose && <Button variant="minimal" size="small" icon={<AppIcon name="close" size={15} />} aria-label={t("Close")} title={t("Close")} onClick={onClose} />}
+    </> : undefined,
+  };
+}
+
+/** What runs now, beside the buttons it holds back; with `onCancel`, the button that ends it. */
+function GitProgress({ label, onCancel }: { label: string; onCancel?: () => void }) {
   const { t } = useShellLanguage();
+  return <span className="plugin-git-progress"><span role="status"><ActivitySpinner size={14} />{label}</span>
+    {onCancel && <Button size="small" variant="minimal" onClick={onCancel}>{t("Cancel")}</Button>}</span>;
+}
+
+function Install({ destination, project, busy, run, abort, close, progress }: {
+  destination: string; project: boolean; busy: boolean; run: Run;
+  /** Ends what runs and keeps the form; `close` ends it and closes the panel. */
+  abort: () => void; close: () => void; progress: ReactNode;
+}) {
+  const { t } = useShellLanguage();
+  const id = useId();
   const [repo, setRepo] = useState("");
   const [selector, setSelector] = useState("branch");
   const [ref, setRef] = useState("");
@@ -101,38 +148,57 @@ function Install({ destination, project, busy, run, cancel }: { destination: str
   const [folders, setFolders] = useState<Folder[]>([]);
   const selected = folders.filter(folder => folder.selected);
   const edit = (index: number, patch: Partial<Folder>) => setFolders(current => current.map((item, i) => i === index ? { ...item, ...patch } : item));
+  const ready = !busy && !!repo.trim() && (selector === "branch" || !!ref.trim());
   async function inspect() {
     const result = await run({ operation: "inspect", repo: repo.trim(), [selector]: ref.trim() || null });
     if (!result?.token) return;
     setToken(result.token); setFolders((result.candidates ?? []).map(item => ({ ...item, selected: false })));
   }
-  return <div className="plugin-git-panel">
-    <strong>{t("Install from Git")}</strong><code>{destination}</code>
-    <div className="plugin-git-row">
-      <InputGroup placeholder={t("Repository")} aria-label={t("Repository")} value={repo} spellCheck={false} disabled={busy}
-        onChange={event => { setRepo(event.target.value); setToken(null); }} />
-      <select value={selector} aria-label={t("Review revision")} disabled={busy} onChange={event => { setSelector(event.target.value); setRef(""); setToken(null); }}>
-        <option value="branch">{t("Branch")}</option><option value="tag">{t("Tag")}</option><option value="commit">{t("Commit SHA")}</option>
-      </select>
-      <InputGroup value={ref} aria-label={t("Review revision")} placeholder={selector === "branch" ? "HEAD" : ""} disabled={busy} spellCheck={false}
-        onChange={event => { setRef(event.target.value); setToken(null); }} />
-      <Button disabled={busy || !repo.trim() || selector !== "branch" && !ref.trim()} onClick={() => void inspect()}>{t("Inspect")}</Button>
-    </div>
-    {token && <>
-      {!folders.length && <small>{t("No plugin folders found.")}</small>}
-      {folders.map((folder, index) => <div className="plugin-git-row" key={folder.path}>
-        <label><input type="checkbox" disabled={busy} checked={folder.selected} onChange={() => edit(index, { selected: !folder.selected })} />{folder.path || t("Repository root")}</label>
-        <InputGroup value={folder.id} aria-label={`${t("Plugin id")} · ${folder.path || t("Repository root")}`} spellCheck={false} disabled={busy}
-          onChange={event => edit(index, { id: event.target.value })} /><code>{folder.commit}</code>
-      </div>)}
-      {selector !== "commit" && <label><input type="checkbox" disabled={busy} checked={pin} onChange={() => setPin(!pin)} /> {t("Pin commit")}</label>}
-      {selected.length > 16 && <small>{t("Select up to 16 plugins from one scope.")}</small>}
-    </>}
-    <div className="plugin-git-row"><Button onClick={cancel}>{t("Cancel")}</Button>
-      {token && <Button intent="primary" disabled={busy || !selected.length || selected.length > 16 || selected.some(s => !s.id.trim())}
-        onClick={() => void run({ operation: "add", pin, token, selection: selected.map(item => ({ id: item.id.trim(), path: item.path, target: item.commit, key: null })) })}>{t("Review changes")}</Button>}
-    </div>
-  </div>;
+  const onEnter = (event: KeyboardEvent) => { if (event.key === "Enter" && ready) void inspect(); };
+  return <Section className="plugin-git-panel" role="region" aria-label={t("Install from Git")} title={t("Install from Git")} {...panelHead(t, "branch", destination, undefined, close)}>
+    <SectionCard className="plugin-git-form">
+      <FormGroup className="plugin-git-repo" label={t("Repository")} labelFor={`${id}repo`}>
+        <InputGroup id={`${id}repo`} placeholder="https://github.com/owner/repository" aria-label={t("Repository")} value={repo} spellCheck={false} disabled={busy}
+          leftElement={<span className="plugin-git-input-icon"><AppIcon name="globe" size={14} /></span>}
+          onChange={event => { setRepo(event.target.value); setToken(null); }} onKeyDown={onEnter} />
+      </FormGroup>
+      <FormGroup className="plugin-git-ref" label={t("Revision")} labelFor={`${id}ref`}>
+        <ControlGroup fill>
+          <HTMLSelect className="bp6-fixed" value={selector} aria-label={t("Review revision")} disabled={busy} onChange={event => { setSelector(event.target.value); setRef(""); setToken(null); }}>
+            <option value="branch">{t("Branch")}</option><option value="tag">{t("Tag")}</option><option value="commit">{t("Commit SHA")}</option>
+          </HTMLSelect>
+          <InputGroup id={`${id}ref`} value={ref} aria-label={t("Review revision")} placeholder={selector === "branch" ? "HEAD" : ""} disabled={busy} spellCheck={false}
+            leftElement={<span className="plugin-git-input-icon"><AppIcon name={selectorIcons[selector]} size={14} /></span>}
+            onChange={event => { setRef(event.target.value); setToken(null); }} onKeyDown={onEnter} />
+        </ControlGroup>
+      </FormGroup>
+    </SectionCard>
+    {token && <SectionCard className="plugin-git-found">
+      {!folders.length && <span className="plugin-git-none"><AppIcon name="folderSearch" size={15} />{t("No plugin folders found.")}</span>}
+      {!!folders.length && <div className="plugin-git-candidates" role="group" aria-label={t("Plugins")}>
+        {folders.map((folder, index) => <div className="plugin-git-candidate" key={folder.path} data-selected={folder.selected ? "" : undefined}>
+          <Checkbox disabled={busy} checked={folder.selected} onChange={() => edit(index, { selected: !folder.selected })}>
+            {folder.path ? <code>{folder.path}</code> : <Tag minimal round icon={<AppIcon name="folder" size={12} />}>{t("Repository root")}</Tag>}</Checkbox>
+          <span className="plugin-git-id"><span aria-hidden="true">{t("Plugin id")}</span>
+            <InputGroup size="small" value={folder.id} aria-label={`${t("Plugin id")} · ${folder.path || t("Repository root")}`} spellCheck={false} disabled={busy}
+              onChange={event => edit(index, { id: event.target.value })} /></span>
+          <code className="plugin-git-sha" title={folder.commit}>{folder.commit.slice(0, 7)}</code>
+        </div>)}
+      </div>}
+      {(selector !== "commit" || selected.length > 16) && <div className="plugin-git-options">
+        {selector !== "commit" && <Switch disabled={busy} checked={pin} label={t("Pin commit")} onChange={() => setPin(!pin)} />}
+        {selected.length > 16 && <small className="plugin-failure">{t("Select up to 16 plugins from one scope.")}</small>}
+      </div>}
+    </SectionCard>}
+    <SectionCard className="plugin-git-foot">
+      {progress}
+      <Button onClick={busy ? abort : close}>{t("Cancel")}</Button>
+      {token && <Button icon={<AppIcon name="refresh" size={15} />} disabled={!ready} onClick={() => void inspect()}>{t("Inspect")}</Button>}
+      {token ? <Button intent="primary" endIcon={<AppIcon name="arrowRight" size={15} />} disabled={busy || !selected.length || selected.length > 16 || selected.some(s => !s.id.trim())}
+          onClick={() => void run({ operation: "add", pin, token, selection: selected.map(item => ({ id: item.id.trim(), path: item.path, target: item.commit, key: null })) })}>{t("Review changes")}</Button>
+        : <Button intent="primary" icon={<AppIcon name="search" size={15} />} disabled={!ready} onClick={() => void inspect()}>{t("Inspect")}</Button>}
+    </SectionCard>
+  </Section>;
 }
 
 function configChange(change: PluginsGitChange) {
@@ -142,7 +208,8 @@ function configChange(change: PluginsGitChange) {
   return lines.join("\n");
 }
 
-function SourceFiles({ run, request, close }: { run: Run; request: GitInput; close?: () => void }) {
+/** The files of a plugin, read only: their names, then the text of the one that is chosen. */
+function SourceFiles({ run, request }: { run: Run; request: GitInput }) {
   const { t } = useShellLanguage();
   const [files, setFiles] = useState<readonly string[]>([]);
   const [text, setText] = useState<string | null>(null);
@@ -156,43 +223,63 @@ function SourceFiles({ run, request, close }: { run: Run; request: GitInput; clo
     if (result.files) setFiles(result.files);
     setText(result.text);
   }
-  return <div className="plugin-git">
-    <div className="plugin-git-row">
-      <Button size="small" onClick={() => void open(null, false)}>{t("View files")}</Button>
-      {request.previous && <Button size="small" onClick={() => void open(null, true)}>{t("Previous")}</Button>}
-      {close && <Button size="small" onClick={close}>{t("Close")}</Button>}
+  return <div className="plugin-git-source">
+    <div className="plugin-git-source-bar">
+      <Button size="small" icon={<AppIcon name="files" size={14} />} active={!!files.length && !previous} onClick={() => void open(null, false)}>{t("View files")}</Button>
+      {request.previous && <Button size="small" icon={<AppIcon name="history" size={14} />} active={!!files.length && previous} onClick={() => void open(null, true)}>{t("Previous")}</Button>}
     </div>
-    {!!files.length && <div className="plugin-git-files">{files.map(file => <Button minimal key={file} size="small" active={name === file}
+    {!!files.length && <div className="plugin-git-files" role="group" aria-label={t("Files")}>{files.map(file => <Button variant="minimal" key={file} size="small" active={name === file}
       onClick={() => void open(file, previous)}>{file}</Button>)}</div>}
-    {text !== null && <><code>{previous ? t("Previous") : t("Source")} · {name}</code><pre>{text}</pre></>}
+    {text !== null && <figure className="plugin-git-code">
+      <figcaption><Tag minimal round>{previous ? t("Previous") : t("Source")}</Tag><code>{name}</code></figcaption><pre>{text}</pre></figure>}
   </div>;
 }
 
-export function GitReview({ review, run, busy }: { review: PluginsGitReview; run: Run; busy: boolean }) {
+/** One side of the change of a revision: its tag or its branch, then its commit. */
+function Revision({ name, commit, tone }: { name?: string | null; commit?: string | null; tone?: "new" | "danger" }) {
+  return <span className="plugin-git-revision" data-tone={tone}>{name && <span>{name}</span>}{commit && <code>{commit}</code>}</span>;
+}
+
+export function GitReview({ review, run, busy, progress }: { review: PluginsGitReview; run: Run; busy: boolean; progress?: ReactNode }) {
   const { t } = useShellLanguage();
   const request = { token: review.token, projectId: review.projectId };
   const revoke = review.operation === "remove" || review.operation === "forget";
-  return <section className="plugin-git-panel" aria-label={t("Review changes")}>
-    <strong>{t("Review changes")}</strong><code>{review.owner}</code>
-    {review.changes.map(change => <div key={change.id} className="plugin-git">
-      <strong>{change.id}</strong><code>{change.repo} · {change.path || t("Repository root")}</code>
-      <code>{change.previousTag} {change.previous} → {change.tag ?? change.branch} {change.commit ?? t(actions[review.operation])}</code>
-      {change.editsConfig && <pre>{review.operation === "remove" ? "− " : ""}{configChange(change)}</pre>}
-      {!revoke && <>
-        {change.baselineUnavailable && <strong>{t("Previous files unavailable")}</strong>}
-        <details open><summary>{t("Changes")} · +{change.added} −{change.removed} ~{change.changed}</summary>
-          <pre>{[...change.files, ...change.directives].join("\n")}</pre></details>
-        <SourceFiles run={run} request={{ ...request, operation: "file", selection: [{ id: change.id, key: null, path: null, target: change.commit }], previous: !!change.previous && !change.baselineUnavailable }} />
-      </>}
-    </div>)}
-    {review.sessions > 0 && <strong>{review.sessions === 1 ? t("A session runs with its agents: its turn is stopped. It can go on later.")
-      : t("{count} sessions run with its agents: their turns are stopped. They can go on later.", { count: review.sessions })}</strong>}
-    {!revoke && <strong>{t("External plugin: builds and runs with your permissions, outside the sandbox.")}</strong>}
-    <div className="plugin-git-row">
+  const operation = t(actions[review.operation] ?? "Install");
+  return <Section className="plugin-git-panel plugin-git-review" role="region" aria-label={t("Review changes")} title={t("Review changes")}
+    {...panelHead(t, "shieldCheck", review.owner, <Tag minimal round intent={revoke ? "danger" : "primary"}>{operation}</Tag>)}>
+    <SectionCard className="plugin-git-changes">
+      {review.changes.map(change => <article key={change.id} className="plugin-git-change">
+        <header><strong>{change.id}</strong><small>{change.repo} · {change.path || t("Repository root")}</small></header>
+        <div className="plugin-git-revisions">
+          {(change.previous || change.previousTag) && <><Revision name={change.previousTag} commit={change.previous} /><AppIcon name="arrowRight" size={14} /></>}
+          <Revision name={change.tag ?? change.branch} commit={change.commit ?? operation} tone={revoke ? "danger" : "new"} />
+        </div>
+        {change.editsConfig && <figure className="plugin-git-code" data-tone={review.operation === "remove" ? "danger" : "new"}>
+          <figcaption><AppIcon name="config" size={13} /><code>{review.owner.split(/[\\/]/u).pop()}</code></figcaption>
+          <pre>{review.operation === "remove" ? "− " : ""}{configChange(change)}</pre></figure>}
+        {!revoke && <>
+          {change.baselineUnavailable && <Tag className="plugin-git-baseline" minimal intent="warning" icon={<AppIcon name="warning" size={12} />}>{t("Previous files unavailable")}</Tag>}
+          <details open className="plugin-git-details">
+            <summary><AppIcon name="chevronRight" size={13} className="plugin-git-chevron" /><span>{t("Changes")}</span>
+              <span className="plugin-git-diff"><b data-kind="added">+{change.added}</b><b data-kind="removed">−{change.removed}</b><b data-kind="changed">~{change.changed}</b></span></summary>
+            <pre>{[...change.files, ...change.directives].join("\n")}</pre></details>
+          <SourceFiles run={run} request={{ ...request, operation: "file", selection: [{ id: change.id, key: null, path: null, target: change.commit }], previous: !!change.previous && !change.baselineUnavailable }} />
+        </>}
+      </article>)}
+    </SectionCard>
+    {(review.sessions > 0 || !revoke) && <SectionCard className="plugin-git-warnings">
+      {review.sessions > 0 && <Callout compact intent="warning" icon={<AppIcon name="chat" size={16} className="bp6-icon" />}>
+        {review.sessions === 1 ? t("A session runs with its agents: its turn is stopped. It can go on later.")
+          : t("{count} sessions run with its agents: their turns are stopped. They can go on later.", { count: review.sessions })}</Callout>}
+      {!revoke && <Callout compact intent="warning" icon={<AppIcon name="warning" size={16} className="bp6-icon" />}>{t("External plugin: builds and runs with your permissions, outside the sandbox.")}</Callout>}
+    </SectionCard>}
+    <SectionCard className="plugin-git-foot">
+      {progress}
       <Button disabled={busy} onClick={() => void run({ ...request, operation: "cancel" })}>{t("Not now")}</Button>
-      <Button disabled={busy} intent={revoke ? "danger" : "primary"} onClick={() => void run({ ...request, operation: "apply" })}>{t(actions[review.operation] ?? "Install")}</Button>
-    </div>
-  </section>;
+      <Button disabled={busy} intent={revoke ? "danger" : "primary"} icon={<AppIcon name={revoke ? "trash" : "shieldCheck"} size={15} />}
+        onClick={() => void run({ ...request, operation: "apply" })}>{operation}</Button>
+    </SectionCard>
+  </Section>;
 }
 
 export function usePluginGit({ api, epoch, projectId, listing, scope, filters: view, setFilters, facts, shown, reload, disabled }: {
@@ -204,7 +291,7 @@ export function usePluginGit({ api, epoch, projectId, listing, scope, filters: v
   const [preview, setPreview] = useState<PluginsGitReview | null>(null);
   const [source, setSource] = useState<PluginsEntry | null>(null);
   const [progress, setProgress] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<Readonly<{ text: string; intent: Intent }> | null>(null);
   const [checked, setChecked] = useState<string[]>([]);
   const [upgrades, setUpgrades] = useState(false);
   const destination = scope === "Global" ? listing?.globalConfig : listing?.projectConfig;
@@ -242,15 +329,15 @@ export function usePluginGit({ api, epoch, projectId, listing, scope, filters: v
       }
       if (input.operation === "apply" || input.operation === "cancel") { pending.current = null; setPreview(null); reload(); }
       if (reply.review) { pending.current = reply.review; setPreview(reply.review); setInstalling(false); setSource(null); }
-      if (reply.outcomes?.length) setNotice(reply.outcomes.map(item => {
+      if (reply.outcomes?.length) setNotice({ intent: "primary", text: reply.outcomes.map(item => {
         const owner = item.owner && reply.outcomes!.some(other => other.id === item.id && other.owner !== item.owner) ? item.owner : null;
         const reason = input.operation === "check" && item.reason ? t(reasons[item.reason] ?? "Git operation failed") : item.reason;
         return [owner, `${item.id}: ${t(checkLabels[item.status] ?? "Failed")}`, item.runningPrevious && t("Running previous version"), reason].filter(Boolean).join(" · ");
-      }).join(" · "));
-      else if (!["ok", "applied", "declined"].includes(reply.status)) setNotice(t(reply.reason ? reasons[reply.reason] ?? "Git operation failed" : failures[reply.status] ?? "Failed"));
+      }).join(" · ") });
+      else if (!["ok", "applied", "declined"].includes(reply.status)) setNotice({ intent: "warning", text: t(reply.reason ? reasons[reply.reason] ?? "Git operation failed" : failures[reply.status] ?? "Failed") });
       if (input.operation === "check" || reply.status === "stale") reload();
       return reply;
-    } catch { if (!controller.signal.aborted) setNotice(t("Failed")); return null; }
+    } catch { if (!controller.signal.aborted) setNotice({ intent: "danger", text: t("Failed") }); return null; }
     finally { if (!controller.signal.aborted) setProgress(null); }
   };
   const abort = () => { active.current?.abort(); active.current = null; setProgress(null); };
@@ -262,27 +349,33 @@ export function usePluginGit({ api, epoch, projectId, listing, scope, filters: v
       void run({ operation, selection: entries.map(selection) });
     },
   };
+  const install = installing && !!destination && !review;
+  // What runs is said in the panel that started it, beside its buttons; without a panel, on a line of its own.
+  const working = (cancel: boolean) => busy && <GitProgress label={t(progress === "check" ? "Checking for updates…" : "Checking…")} onCancel={cancel ? abort : undefined} />;
   return {
     busy: busy || !!review, controls,
-    install: destination && <Button disabled={blocked} onClick={() => { setInstalling(!installing); setSource(null); }}>{t("Install from Git")}</Button>,
+    install: destination && <Button icon={<AppIcon name="branch" size={15} />} active={install} disabled={blocked} onClick={() => { setInstalling(!installing); setSource(null); }}>{t("Install from Git")}</Button>,
     panel: <>
-      {installing && destination && !review && <Install key={destination} destination={destination} project={scope === "Project"} busy={busy} run={run} cancel={() => { abort(); setInstalling(false); }} />}
-      {source && !review && <div className="plugin-git-panel"><strong>{source.id}</strong><SourceFiles key={source.git!.key} run={run} request={{ operation: "source", selection: [selection(source)] }} close={() => setSource(null)} /></div>}
-      {review && <GitReview key={review.token} review={review} run={run} busy={busy} />}
-      {busy && <div className="plugin-git-row" role="status"><progress /> {t(progress === "check" ? "Checking for updates…" : "Checking…")}<Button size="small" minimal onClick={abort}>{t("Cancel")}</Button></div>}
-      {notice && <div className="plugin-git" role="status">{notice}</div>}
+      {install && <Install key={destination} destination={destination} project={scope === "Project"} busy={busy} run={run} abort={abort} close={() => { abort(); setInstalling(false); }} progress={working(false)} />}
+      {source && !review && <Section className="plugin-git-panel" role="region" aria-label={t("View source")} title={source.id}
+        {...panelHead(t, "fileCode", null, <Tag minimal round>{t("Source")}</Tag>, () => setSource(null))}>
+        <SectionCard><SourceFiles key={source.git!.key} run={run} request={{ operation: "source", selection: [selection(source)] }} /></SectionCard></Section>}
+      {review && <GitReview key={review.token} review={review} run={run} busy={busy} progress={working(true)} />}
+      {busy && !install && !review && <div className="plugin-git-working">{working(true)}</div>}
+      {notice && <Callout compact className="plugin-git-notice" intent={notice.intent} role="status">{notice.text}</Callout>}
     </>,
-    filters: (!!view.git || facts.some(f => f.external)) && <div className="plugin-git-row">
-      {(Object.keys(filters) as GitFilter[]).map(key => <Button size="small" key={key} active={view.git === key} aria-pressed={view.git === key}
-        onClick={() => setFilters(current => ({ ...current, git: current.git === key ? undefined : key }))}>{t(filters[key])} {counts[key]}</Button>)}
-    </div>,
-    selection: shown.some(entry => entry.git!.actions.includes("check")) && <div className="plugin-git-row">
-      <label><input type="checkbox" checked={upgrades} disabled={blocked} onChange={() => setUpgrades(!upgrades)} />{t("Updates")} · {t(scope === "Project" ? "Project" : "User")}</label>
-      <label><input type="checkbox" checked={!!eligible.length && selected.length === eligible.length} disabled={blocked || !eligible.length}
-        onChange={event => setChecked(event.target.checked ? eligible.map(entry => entry.git!.key) : [])} />{t("Select visible")}</label>
-      <Button disabled={blocked || !selected.length} onClick={() => controls.run("check", selected)}>{t("Check updates")} ({selected.length})</Button>
-      <Button disabled={blocked || !candidates.length || !valid} onClick={() => controls.run("upgrade", candidates)}>{t("Upgrade selected ({count})", { count: candidates.length })}</Button>
-      {!valid && <small>{t("Select up to 16 plugins from one scope.")}</small>}
+    filters: (!!view.git || facts.some(f => f.external)) && <SegmentedControl size="small" role="group" aria-label={t("External")} value={view.git ?? ""}
+      onValueChange={value => setFilters(current => ({ ...current, git: current.git === value ? undefined : value as GitFilter }))}
+      options={(Object.keys(filters) as GitFilter[]).map(key => ({ label: `${t(filters[key])} ${counts[key]}`, value: key }))} />,
+    selection: shown.some(entry => entry.git!.actions.includes("check")) && <div className="plugin-git-bulk" role="group" aria-label={t("Updates")}>
+      <Checkbox checked={!!eligible.length && selected.length === eligible.length} indeterminate={!!selected.length && selected.length < eligible.length} disabled={blocked || !eligible.length}
+        onChange={event => setChecked(event.currentTarget.checked ? eligible.map(entry => entry.git!.key) : [])}>{t("Select visible")}</Checkbox>
+      <Checkbox checked={upgrades} disabled={blocked} onChange={() => setUpgrades(!upgrades)}>{t("Updates")} · {t(scope === "Project" ? "Project" : "User")}</Checkbox>
+      <span className="plugin-git-bulk-actions">
+        {!valid && <small className="plugin-failure">{t("Select up to 16 plugins from one scope.")}</small>}
+        <Button size="small" icon={<AppIcon name="refresh" size={14} />} disabled={blocked || !selected.length} onClick={() => controls.run("check", selected)}>{t("Check updates")} ({selected.length})</Button>
+        <Button size="small" intent="primary" icon={<AppIcon name="arrowUp" size={14} />} disabled={blocked || !candidates.length || !valid} onClick={() => controls.run("upgrade", candidates)}>{t("Upgrade selected ({count})", { count: candidates.length })}</Button>
+      </span>
     </div>,
   };
 }
