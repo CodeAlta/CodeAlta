@@ -37,6 +37,9 @@ public sealed record PluginInventoryEntry(string PackageId, PluginRoot Root, Plu
 
     /// <summary>Gets the host's approval and disk-integrity decision for a declaration.</summary>
     public ExternalPluginAdmission Admission { get; internal init; }
+
+    // Only the allowlisted status is carried by LastInventory for sandboxed reads.
+    internal PluginUpdateStatus? CachedUpdate { get; init; }
 }
 
 /// <summary>One resolution of the host's local and declared packages. Listing it does not calculate source stamps.</summary>
@@ -65,6 +68,24 @@ public sealed class PluginInventory
     /// <summary>Finds the winning claim within a scope, including a claim without a package.</summary>
     public PluginInventoryEntry? Find(PluginScope scope, string id)
         => Entries.FirstOrDefault(entry => entry.Root.Scope == scope && string.Equals(entry.PackageId, id, StringComparison.OrdinalIgnoreCase));
+
+    // Sandboxed list/status can only consult the last host snapshot. Never copy a foreign
+    // project's rows, or apply the result for a generation that has since been replaced.
+    internal PluginInventory WithChecks(IReadOnlyList<PluginCheckRow> rows)
+    {
+        List<PluginInventoryEntry>? updated = null;
+        for (var i = 0; i < Entries.Count; i++)
+        {
+            var entry = Entries[i];
+            if (entry.Admission != ExternalPluginAdmission.Verified) continue;
+            var check = rows.FirstOrDefault(row => row.CheckedAt is not null && row.Entry.Declaration == entry.Declaration
+                && row.Entry.Origin == entry.Origin);
+            if (check?.Result is not { } result || entry.CachedUpdate == result.Status) continue;
+            updated ??= [.. Entries];
+            updated[i] = entry with { CachedUpdate = result.Status };
+        }
+        return updated is null ? this : new(Config, updated, [.. Diagnostics]);
+    }
 
     internal SourcePluginPackage RequireCurrent(SourcePluginPackage requested)
     {
@@ -184,6 +205,7 @@ public sealed class PluginInventory
         try
         {
             string? generation;
+            PluginUpdateStatus? cachedUpdate = null;
             if (options.ApprovedGeneration is { } lookup)
             {
                 generation = lookup(options.GlobalRoot, declaration);
@@ -205,6 +227,8 @@ public sealed class PluginInventory
                 if (approval is null) return Pending(ExternalPluginAdmission.ApprovalRequired, "Approval required.");
                 approval.Verify(options.CreateGit(), declaration, CancellationToken.None);
                 generation = approval.Generation;
+                cachedUpdate = declaration.Spec is { Branch: null, Tag: null, Commit: not null }
+                    ? PluginUpdateStatus.Pinned : new ExternalPluginCheckStore(options.GlobalRoot).Read(approval)?.Result.Status;
             }
 
             if (generation is null) return Pending(ExternalPluginAdmission.ApprovalRequired, "Approval required.");
@@ -215,7 +239,7 @@ public sealed class PluginInventory
             var package = SourcePluginDiscoveryService.DiscoverPackage(installed, Path.Combine(path, id));
             return package is null || package.Diagnostics.Count > 0
                 ? Pending(ExternalPluginAdmission.Modified, Modified)
-                : new(id, installed, declaration, package, null) { Admission = ExternalPluginAdmission.Verified };
+                : new(id, installed, declaration, package, null) { Admission = ExternalPluginAdmission.Verified, CachedUpdate = cachedUpdate };
         }
         catch (ExternalPluginException error) when (error.Problem == ExternalPluginProblem.TargetChanged)
         {

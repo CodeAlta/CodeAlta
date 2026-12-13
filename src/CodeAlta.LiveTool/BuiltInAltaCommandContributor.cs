@@ -374,6 +374,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         if (bookmarks) policies.AddRange(BookmarkPolicies);
         if (reviews) policies.AddRange(ReviewPolicies);
         if (issues) policies.AddRange(IssuePolicies);
+        if (OffersPluginGit(context)) policies.AddRange(PluginGitVerbs.Select(static verb => Mutating("plugin " + verb)));
         if (!context.RestrictPlugins && workshop is not null) policies.AddRange(PluginWorkshopPolicies);
         if (!context.RestrictPlugins && workshop?.OpenEditor is not null) policies.Add(PluginOpenPolicy);
         if (changes) policies.Add(DiffShowPolicy);
@@ -4191,6 +4192,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
                             Input = agentInput, SourceSessionId = IsAgentCaller(context) ? context.Caller.SourceSessionId : null,
                             Provenance = PromptProvenanceOf(context), WithdrawalId = withdrawalId,
                             IsNonHumanCaller = IsNonHumanCaller(context),
+                            IsRelayed = context.Caller.OnBehalfOfUser,
                         },
                         context.CancellationToken)).ConfigureAwait(false);
                 }
@@ -4229,6 +4231,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
                     Input = agentInput, SourceSessionId = IsAgentCaller(context) ? context.Caller.SourceSessionId : null,
                     Provenance = PromptProvenanceOf(context),
                     IsNonHumanCaller = IsNonHumanCaller(context),
+                    IsRelayed = context.Caller.OnBehalfOfUser,
                 },
                 detach ? CancellationToken.None : context.CancellationToken);
 

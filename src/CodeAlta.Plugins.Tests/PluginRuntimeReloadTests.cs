@@ -103,6 +103,22 @@ public sealed class PluginRuntimeReloadTests
 
     [TestMethod]
     [TestCategory("RequiresDotNet10FileBuild")]
+    public async Task AProviderSessionThatStartedDuringCompilationPreventsRetirement()
+    {
+        using var temp = new TestTempDirectory();
+        var file = WritePlugin(temp, "notes", Source("notes", "first"));
+        await using var runtime = await StartAsync(temp);
+        var package = Single(runtime, "notes");
+        SkipWithoutFileBuilds(package);
+        File.WriteAllText(file, Source("notes", "second"));
+        await Assert.ThrowsExactlyAsync<PluginStopRefusedException>(async () =>
+            await runtime.ReloadPackageAsync(package.Package, false, default, candidate => package.Package.Matches(candidate)));
+        Assert.IsTrue(Single(runtime, "notes").Build!.Succeeded);
+        CollectionAssert.AreEqual(new[] { "first" }, Commands(runtime));
+    }
+
+    [TestMethod]
+    [TestCategory("RequiresDotNet10FileBuild")]
     public async Task ABuildThatFails_LeavesThePluginThatRuns_AndSaysWhere()
     {
         using var temp = new TestTempDirectory();

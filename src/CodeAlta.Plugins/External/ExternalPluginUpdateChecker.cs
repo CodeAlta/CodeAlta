@@ -9,6 +9,27 @@ internal sealed record PluginCheckRow(PluginInventoryEntry Entry, ExternalPlugin
     DateTimeOffset? CheckedAt = null)
 {
     internal bool BulkEligible => !Entry.Root.Inherited && Result?.BulkEligible == true;
+
+    internal bool CanCheck => Entry.Admission == ExternalPluginAdmission.Verified && Approval is not null
+        && Entry.Declaration?.Spec is not { Branch: null, Tag: null, Commit: not null };
+
+    internal bool CanUpgrade => CanCheck && BulkEligible && Result!.Target != Approval!.Commit
+        && CheckedAt is { } time && time >= DateTimeOffset.UtcNow.AddDays(-1)
+        && time <= DateTimeOffset.UtcNow;
+
+    internal string Admission => Entry.Admission == ExternalPluginAdmission.None ? "Invalid" : Entry.Admission.ToString();
+    internal string Update => Result?.Status.ToString() ?? "Unchecked";
+    internal string? Reason => Result is { Error: not ExternalPluginProblem.None } error ? error.Error.ToString()
+        : Result is { Warning: not PluginUpdateWarning.None } warning ? warning.Warning.ToString()
+        : Result is { Status: PluginUpdateStatus.Available, History: not PluginHistory.FastForward } result ? result.History.ToString() : null;
+
+    internal ExternalPluginSelection Upgrade()
+    {
+        if (!CanUpgrade || Entry.Declaration?.Spec is not { } source) throw new ExternalPluginException(ExternalPluginProblem.TargetChanged);
+        // Resolve the moving channel again at review and confirmation. A commit passed as input
+        // would be authoritative even after the branch moved. Pin the verified output instead.
+        return new(Entry.PackageId, new(source.Git, source.Path, source.Branch, Result!.Tag ?? source.Tag), source.Commit is not null);
+    }
 }
 
 // The host supplies the visible inventory scope and credential context, never a URL or
@@ -81,13 +102,15 @@ internal sealed class ExternalPluginUpdateChecker(PluginRuntimeManagerOptions op
         return rows;
     }
 
-    internal async Task<IReadOnlyList<PluginCheckRow>> CheckAsync(Func<PluginInventoryEntry, bool>? visible, CancellationToken token)
+    internal async Task<IReadOnlyList<PluginCheckRow>> CheckAsync(Func<PluginInventoryEntry, bool>? visible, CancellationToken token,
+        Func<CancellationToken, ValueTask>? revalidate = null)
     {
         var started = _clock.GetUtcNow();
         var rows = Resolve(visible, token);
         var results = new Dictionary<PluginInstallation, PluginCheckResult>();
         foreach (var group in rows.Where(row => row.Result is null).GroupBy(row => row.Approval!.Source.Repository))
         {
+            if (revalidate is not null) await revalidate(token).ConfigureAwait(false);
             var declaration = group.First().Entry.Declaration!;
             try
             {
@@ -141,6 +164,7 @@ internal sealed class ExternalPluginUpdateChecker(PluginRuntimeManagerOptions op
 
         // A concurrent edit, replacement, revocation or visibility change invalidates this run.
         if (results.Count == 0) return rows;
+        if (revalidate is not null) await revalidate(token).ConfigureAwait(false);
         var current = Resolve(visible, token);
         var inputs = rows.Where(row => row.Result is null).ToDictionary(row => row.Approval!.Owner, row => row.Approval!);
         for (var index = 0; index < current.Count; index++)

@@ -1,3 +1,4 @@
+using CodeAlta.Agent;
 using CodeAlta.Catalog;
 using CodeAlta.Desktop.Rpc;
 using CodeAlta.LiveTool;
@@ -93,6 +94,66 @@ public sealed class DesktopPluginWorkshopTests
     }
 
     [TestMethod]
+    public async Task InteractiveSessionChecksOnlyItsApprovedSourcesAndRequestsDesktopReview()
+    {
+        using var temp = new TempFolder();
+        var global = Directory.CreateDirectory(Path.Combine(temp.Path, "global")).FullName;
+        var project = Directory.CreateDirectory(Path.Combine(temp.Path, "project")).FullName;
+        Directory.CreateDirectory(Path.Combine(project, ".alta"));
+        File.WriteAllText(Path.Combine(project, ".alta", "config.toml"), "[plugin_sources.team]\ngit = \"https://example.org/team/notes\"\n");
+        var provider = new ScriptedProvider();
+        var pluginAlta = new PluginAltaServiceBridge();
+        await using var host = await CodeAltaHost.CreateAsync(new CodeAltaHostOptions
+        {
+            GlobalRoot = global, CurrentProjectPath = project, IsHeadless = true, AutoApproveOwnedPermissions = true, OwnedCommandReceiptCapacity = 32,
+            PluginServices = new DesktopPluginServices(pluginAlta, new DesktopPluginUi()),
+            ConfigureModelProviders = registry => registry.RegisterOrReplace(provider.Descriptor, () => provider),
+        }, CancellationToken.None);
+        var editor = new DesktopEditorView();
+        var service = new PluginsService(host.ProjectCatalog, Epoch, host.PluginRuntime);
+        DesktopAltaTools.Attach(host, new AltaReminderService(new AltaServiceCollection()), pluginAlta, editor: editor,
+            plugins: DesktopPlugins.Workshop(host.PluginRuntime, editor, service));
+        var session = await host.Commands.CreateDraftSessionAsync(host.CurrentProject, provider.Descriptor, "Check plugins");
+        provider.Script(Call("alta", """{"args":["plugin","check-updates","--project"],"cwd":"elsewhere"}"""),
+            Call("alta", """{"args":["plugin","remove","team","--project"]}"""), Say("done"));
+        await SendAsync(host, session, "Check plugins");
+        StringAssert.Contains(provider.Requests[1].LastToolResult, "ApprovalRequired");
+        StringAssert.Contains(provider.Requests[2].LastToolResult, "\"reviewRequested\":false");
+        StringAssert.Contains(provider.Requests[2].LastToolResult, "unavailable");
+
+        foreach (var args in new[]
+        {
+            """["plugin","upgrade","--project","--all"]""",
+            """["plugin","remove","team","--project","--yes"]""",
+            """["plugin","add","https://example.org/team/notes","--id","new","--project","--branch","main~1"]""",
+            """["plugin","upgrade","team"]""",
+            """["plugin","upgrade","--project","a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p","q"]""",
+        })
+        {
+            provider.Script(Call("alta", "{\"args\":" + args + "}"), Say("done"));
+            await SendAsync(host, session, "Check selection");
+            var result = provider.Requests[^1].LastToolResult;
+            Assert.IsNotNull(result);
+            Assert.IsFalse(result.Contains("reviewRequested", StringComparison.Ordinal), result);
+            Assert.IsFalse(result.Contains("unavailable", StringComparison.Ordinal), result);
+        }
+
+        foreach (var provenance in new[] { AgentPromptProvenance.Automation, AgentPromptProvenance.Reminder, null })
+        {
+            provider.Script(Call("alta", """{"args":["plugin","check-updates","--project"]}"""), Say("done"));
+            await host.RuntimeService.SendAsync(session, new()
+            {
+                ProviderId = provider.Descriptor.ProviderId, WorkingDirectory = project,
+                Tools = host.Commands.SessionTools!(new(session.SessionId, host.CurrentProject!.Id, project, provider.RuntimeDescriptor.ProviderKey)),
+                OnPermissionRequest = host.RuntimeService.Permissions.OwnedDefaultPermissionHandler,
+            },
+                new() { Input = AgentInput.Text("Check plugins"), Provenance = provenance, IsRelayed = provenance is null });
+            StringAssert.Contains(provider.Requests[^1].LastToolResult, "plugin.denied");
+        }
+        Assert.IsFalse(Directory.Exists(Path.Combine(global, "cache", "plugins")));
+    }
+
+    [TestMethod]
     public async Task TheFolderOfAPlugin_IsNamedByAnId_ThatTheHostResolves()
     {
         using var temp = new TempFolder();
@@ -115,6 +176,8 @@ public sealed class DesktopPluginWorkshopTests
 
         Assert.AreEqual(("ok", Path.Combine(projects.Options.GlobalRoot, "plugins", "notes")), await global.ResolveAsync(projects, default));
         Assert.AreEqual(("ok", Path.Combine(project.ProjectPath, ".alta", "plugins", "local.one")), await local.ResolveAsync(projects, default));
+        File.WriteAllText(projects.Options.ConfigPath, "[plugin_sources.notes]\ngit = \"https://example.org/team/notes\"\n");
+        Assert.AreEqual(("project_unavailable", (string?)null), await global.ResolveAsync(projects, default), "An old editor ID cannot open a conflicting Git declaration.");
         Assert.AreEqual(("project_unavailable", (string?)null), await new PluginFolder(null, "gone").ResolveAsync(projects, default));
         Assert.AreEqual(("unknown_project", (string?)null), await new PluginFolder("no-such-project", "notes").ResolveAsync(projects, default));
     }

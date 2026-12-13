@@ -134,26 +134,31 @@ public sealed class DesktopPluginsTests
         try
         {
             var pluginAlta = new PluginAltaServiceBridge();
+            var provider = new DesktopUiToolsTests.ScriptedProvider();
             await using var host = await CodeAltaHost.CreateAsync(new CodeAltaHostOptions
             {
                 GlobalRoot = global, CurrentProjectPath = project, IsHeadless = true,
+                ConfigureModelProviders = registry => registry.RegisterOrReplace(provider.Descriptor, () => provider),
                 PluginBuiltIns = [new BuiltInPluginDefinition { Id = "fixture", DisplayName = "Fixture", PluginType = typeof(FixturePlugin), Factory = static () => new FixturePlugin() }],
                 PluginServices = new DesktopPluginServices(pluginAlta, new DesktopPluginUi()),
             }, CancellationToken.None);
             var before = await pluginAlta.InvokeAsync(["fixture-echo"]);
 
             DesktopAltaTools.Attach(host, new AltaReminderService(new AltaServiceCollection()), pluginAlta);
-            var tool = host.Commands.SessionTools!(new("session-1", host.CurrentProject.Id, project, "provider")).Single(static t => t.Spec.Name == "alta");
+            // Unknown sessions do not establish an unrestricted caller for plugin commands.
+            var first = await host.Commands.CreateDraftSessionAsync(host.CurrentProject, provider.Descriptor, "First");
+            var second = await host.Commands.CreateDraftSessionAsync(host.CurrentProject, provider.Descriptor, "Second");
+            var tool = host.Commands.SessionTools!(new(first.SessionId, host.CurrentProject.Id, project, provider.RuntimeDescriptor.ProviderKey)).Single(static t => t.Spec.Name == "alta");
             using var arguments = System.Text.Json.JsonDocument.Parse("""{"args":["fixture-echo"]}""");
-            var fromSession = await tool.Handler(new(new("provider"), "session-1", "call", "alta", arguments.RootElement.Clone()), default);
-            var fromPlugin = await pluginAlta.InvokeAsync(["fixture-echo"], options: new PluginAltaInvocationOptions { SourceSessionId = "session-2" });
+            var fromSession = await tool.Handler(new(provider.Descriptor.ProviderId, first.SessionId, "call", "alta", arguments.RootElement.Clone()), default);
+            var fromPlugin = await pluginAlta.InvokeAsync(["fixture-echo"], options: new PluginAltaInvocationOptions { SourceSessionId = second.SessionId });
 
             // Before the alta services exist a plugin gets a refusal, never an exception.
             Assert.AreEqual(AltaExitCodes.ServiceUnavailable, before.ExitCode);
             Assert.IsTrue(fromSession.Success, fromSession.Error);
-            StringAssert.Contains(string.Concat(fromSession.Items.OfType<CodeAlta.Agent.AgentToolResultItem.Text>().Select(static item => item.Value)), "fixture:session-1");
+            StringAssert.Contains(string.Concat(fromSession.Items.OfType<CodeAlta.Agent.AgentToolResultItem.Text>().Select(static item => item.Value)), "fixture:" + first.SessionId);
             Assert.AreEqual(0, fromPlugin.ExitCode, fromPlugin.Error);
-            StringAssert.Contains(fromPlugin.TranscriptJsonl, "fixture:session-2");
+            StringAssert.Contains(fromPlugin.TranscriptJsonl, "fixture:" + second.SessionId);
         }
         finally
         {

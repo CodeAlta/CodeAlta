@@ -240,7 +240,8 @@ public sealed class PluginManagementModelBuilder
             var state = GetState(enablement.Enabled, safeMode, packageDiagnostics, changed, contributionLookup[key].Any());
             entries.Add(new PluginManagementEntry
             {
-                Key = key,
+                Key = source.Declaration is { } declaration
+                    ? $"git:{scope}:{declaration.Owner.Root}:{id}:{source.Origin.Generation ?? declaration.Owner.Revision}" : key,
                 Source = source,
                 PluginId = id,
                 DisplayName = id,

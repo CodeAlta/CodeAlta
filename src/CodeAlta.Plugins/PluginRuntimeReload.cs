@@ -3,6 +3,11 @@ using CodeAlta.Plugins.Abstractions;
 
 namespace CodeAlta.Plugins;
 
+// The host checks again at the retirement boundary: another session can start while a build runs.
+internal sealed class PluginStopRefusedException() : InvalidOperationException("Running provider sessions changed. Review the plugin in Settings.")
+{
+}
+
 /// <summary>What the running host does with a source plugin package.</summary>
 public enum PluginPackageState
 {
@@ -141,6 +146,12 @@ public sealed partial class PluginRuntimeManager
     /// <summary>Last host discovery snapshot. Reading this property never visits plugin directories or checks stamps.</summary>
     public PluginInventory? LastInventory => Volatile.Read(ref _lastInventory);
 
+    internal void RememberChecks(IReadOnlyList<PluginCheckRow> rows)
+    {
+        if (LastInventory is { } current)
+            Interlocked.CompareExchange(ref _lastInventory, current.WithChecks(rows), current);
+    }
+
     private PluginInventory ReadInventory(PluginRuntimeManagerOptions options)
     {
         var inventory = PluginInventory.Resolve(options);
@@ -188,7 +199,10 @@ public sealed partial class PluginRuntimeManager
     /// <returns>How the change ended, and the package after it.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="package"/> is null.</exception>
     /// <exception cref="InvalidOperationException">The package is stale or unavailable, or the runtime cannot accept changes.</exception>
-    public async ValueTask<PluginPackageChangeResult> ReloadPackageAsync(SourcePluginPackage package, bool force = false, CancellationToken cancellationToken = default)
+    public ValueTask<PluginPackageChangeResult> ReloadPackageAsync(SourcePluginPackage package, bool force = false, CancellationToken cancellationToken = default)
+        => ReloadPackageAsync(package, force, cancellationToken, refuseStop: null);
+
+    internal async ValueTask<PluginPackageChangeResult> ReloadPackageAsync(SourcePluginPackage package, bool force, CancellationToken cancellationToken, Func<SourcePluginPackage?, bool>? refuseStop)
     {
         ArgumentNullException.ThrowIfNull(package);
         PluginPackageChangeResult? result = null;
@@ -201,12 +215,13 @@ public sealed partial class PluginRuntimeManager
             foreach (var previous in RemovedPackages(inventory.Packages).Where(previous => previous.Root.Scope == package.Root.Scope
                          && string.Equals(previous.PackageId, package.PackageId, StringComparison.OrdinalIgnoreCase)))
             {
+                if (refuseStop?.Invoke(previous) == true) throw new PluginStopRefusedException();
                 await RetireRemovedAsync(previous, inventory.Packages).ConfigureAwait(false);
                 retired = true;
             }
 
             result = await ChangePackageAsync(options, inventory.Config, package, inventory.Packages, force, onlyWhenChanged: false,
-                retired ? CancellationToken.None : cancellationToken).ConfigureAwait(false);
+                retired ? CancellationToken.None : cancellationToken, refuseStop: refuseStop).ConfigureAwait(false);
         }, cancellationToken).ConfigureAwait(false);
         if (retired) RaiseChanged([package.PackageId]);
         else Notify([result!]);
@@ -222,7 +237,10 @@ public sealed partial class PluginRuntimeManager
     /// <returns><see cref="PluginPackageChange.Stopped"/> when plugins of the package were running, <see cref="PluginPackageChange.Unchanged"/> otherwise.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="package"/> is null.</exception>
     /// <exception cref="InvalidOperationException">The package is stale or unavailable, or the runtime cannot accept changes.</exception>
-    public async ValueTask<PluginPackageChangeResult> StopPackageAsync(SourcePluginPackage package, CancellationToken cancellationToken = default)
+    public ValueTask<PluginPackageChangeResult> StopPackageAsync(SourcePluginPackage package, CancellationToken cancellationToken = default)
+        => StopPackageAsync(package, cancellationToken, refuseStop: null);
+
+    internal async ValueTask<PluginPackageChangeResult> StopPackageAsync(SourcePluginPackage package, CancellationToken cancellationToken, Func<SourcePluginPackage?, bool>? refuseStop)
     {
         ArgumentNullException.ThrowIfNull(package);
         PluginPackageChangeResult? result = null;
@@ -232,6 +250,7 @@ public sealed partial class PluginRuntimeManager
             package = inventory.RequireCurrent(package);
             var packages = inventory.Packages;
             var running = ActiveOf(package).Length > 0;
+            if (refuseStop?.Invoke(package) == true) throw new PluginStopRefusedException();
             await RetireRemovedAsync(package, packages).ConfigureAwait(false);
             result = new()
             {
@@ -252,7 +271,10 @@ public sealed partial class PluginRuntimeManager
     /// <param name="cancellationToken">Stops the builds.</param>
     /// <returns>One result per package, those that did not change included.</returns>
     /// <exception cref="InvalidOperationException">The runtime has not started, is closing, or the caller is a plugin that is being started or a callback of a plugin.</exception>
-    public async ValueTask<IReadOnlyList<PluginPackageChangeResult>> RefreshPackagesAsync(CancellationToken cancellationToken = default)
+    public ValueTask<IReadOnlyList<PluginPackageChangeResult>> RefreshPackagesAsync(CancellationToken cancellationToken = default)
+        => RefreshPackagesAsync(cancellationToken, refuseStop: null);
+
+    internal async ValueTask<IReadOnlyList<PluginPackageChangeResult>> RefreshPackagesAsync(CancellationToken cancellationToken, Func<SourcePluginPackage?, bool>? refuseStop)
     {
         var results = new List<PluginPackageChangeResult>();
         await ChangeAsync(async options =>
@@ -264,6 +286,7 @@ public sealed partial class PluginRuntimeManager
             _diagnostics.AddRange(inventory.Diagnostics.Where(static diagnostic => diagnostic.Source == PluginRuntimeDiagnosticSource.Inventory));
             foreach (var removed in RemovedPackages(packages))
             {
+                if (refuseStop?.Invoke(removed) == true) throw new PluginStopRefusedException();
                 await RetireRemovedAsync(removed, packages).ConfigureAwait(false);
                 results.Add(new() { Change = PluginPackageChange.Stopped, Status = new() { Package = removed, State = PluginPackageState.Stopped } });
             }
@@ -271,7 +294,7 @@ public sealed partial class PluginRuntimeManager
             foreach (var package in packages)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                results.Add(await ChangePackageAsync(options, config, package, packages, force: false, onlyWhenChanged: true, cancellationToken).ConfigureAwait(false));
+                results.Add(await ChangePackageAsync(options, config, package, packages, force: false, onlyWhenChanged: true, cancellationToken, refuseStop: refuseStop).ConfigureAwait(false));
             }
         }, cancellationToken).ConfigureAwait(false);
         Notify(results);
@@ -292,7 +315,10 @@ public sealed partial class PluginRuntimeManager
     /// </returns>
     /// <exception cref="ArgumentException"><paramref name="id"/> is empty.</exception>
     /// <exception cref="InvalidOperationException">The runtime has not started, is closing, or the caller is a plugin that is being started or a callback of a plugin.</exception>
-    public async ValueTask<PluginPackageChange> ApplyBuiltInAsync(string id, CancellationToken cancellationToken = default)
+    public ValueTask<PluginPackageChange> ApplyBuiltInAsync(string id, CancellationToken cancellationToken = default)
+        => ApplyBuiltInAsync(id, cancellationToken, refuseStop: null);
+
+    internal async ValueTask<PluginPackageChange> ApplyBuiltInAsync(string id, CancellationToken cancellationToken, Func<SourcePluginPackage?, bool>? refuseStop)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
         var change = PluginPackageChange.Unchanged;
@@ -314,6 +340,7 @@ public sealed partial class PluginRuntimeManager
                     return;
                 }
 
+                if (refuseStop?.Invoke(null) == true) throw new PluginStopRefusedException();
                 await RetireAsync(running, builtIn.Id, path: null, diagnostics).ConfigureAwait(false);
                 change = PluginPackageChange.Stopped;
             }
@@ -429,13 +456,15 @@ public sealed partial class PluginRuntimeManager
         bool onlyWhenChanged,
         CancellationToken cancellationToken,
         PluginBuildResult? prepared = null,
-        List<PluginRuntimeDiagnostic>? transition = null)
+        List<PluginRuntimeDiagnostic>? transition = null,
+        Func<SourcePluginPackage?, bool>? refuseStop = null)
     {
         PluginPackageChangeResult Result(PluginPackageChange change) => new() { Change = change, Status = Describe(options, config, package, packages) };
         var running = ActiveOf(package);
         if (!IsEnabled(options, config, package))
         {
             if (running.Length == 0) return Result(PluginPackageChange.Disabled);
+            if (refuseStop?.Invoke(package) == true) throw new PluginStopRefusedException();
             var stopped = await RetireAsync(package, []).ConfigureAwait(false);
             ReplaceDiagnostics(package, packages, stopped, buildOnly: false, []);
             Forget(package);
@@ -470,6 +499,7 @@ public sealed partial class PluginRuntimeManager
             return Result(PluginPackageChange.BuildFailed);
         }
 
+        if (running.Length > 0 && refuseStop?.Invoke(package) == true) throw new PluginStopRefusedException();
         // From here the change runs to its end, whatever happens to the caller.
         var previousKeys = await RetireAsync(package, diagnostics).ConfigureAwait(false);
         var started = await LoadAndActivateAsync(options, _hostInfo!, build, stamp, diagnostics, CancellationToken.None).ConfigureAwait(false);

@@ -19,7 +19,7 @@ namespace CodeAlta.Desktop.Rpc;
 /// host is started or stopped at once, and the plugin runtime reads the rest when the host starts.
 /// </remarks>
 [NeoRpcService("plugins", Version = 1)]
-internal sealed class PluginsService
+internal sealed partial class PluginsService
 {
     /// <summary>Largest number of plugins returned by one listing.</summary>
     internal const int MaximumPlugins = 256;
@@ -80,10 +80,10 @@ internal sealed class PluginsService
     public PluginsProviderSessionsResponse ProviderSessions(PluginsProviderSessionsRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (_runtime is null || ProviderTypes is not { } types || Sessions is not { } sessions) return new("unavailable", 0, []);
+        if (_runtime is null || ProviderTypes is null || Sessions is not { } sessions) return new("unavailable", 0, []);
         if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return new("stale_epoch", 0, []);
         if (!ValidId(request.Id)) return new("invalid", 0, []);
-        var providers = types.GetProvidersOf(_runtime.GetModelProviderTypes(request.Id!));
+        var providers = Providers(request.Id!, request.Scope, request.Key);
         if (providers.Count == 0) return new("ok", 0, []);
         var running = sessions().Where(session => session.Running && session.ProviderKey is { } key && providers.Contains(key, StringComparer.OrdinalIgnoreCase)).ToArray();
         return new("ok", running.Length, [.. running.Select(static session => session.ProviderKey!).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal).Take(16)]);
@@ -145,6 +145,7 @@ internal sealed class PluginsService
                 problems.Add(new("runtime", null, Clean(exception.Message)));
             }
 
+            var checks = inventory.Entries.Any(entry => entry.Declaration is not null) ? GitRows(options.ProjectContext) : [];
             var plugins = new List<PluginsEntry>();
             var omitted = 0;
             foreach (var entry in entries)
@@ -183,11 +184,18 @@ internal sealed class PluginsService
                 var directory = discovered ? Path.GetDirectoryName(entry.SourcePath) : null;
                 // How its card looks: what the plugin says while it runs, what its source says otherwise.
                 var written = running is null && entry.SourcePath is not null ? PluginPresentation.ReadSource(entry.SourcePath) : default;
+                var git = entry.Source?.Declaration is { } claim
+                    ? GitInfo(entry.Source, checks.FirstOrDefault(row => row.Entry.Declaration == claim && row.Entry.Origin == entry.Source.Origin), status) : null;
+                if (git is not null && enabled && _runtime?.ActivePlugins.Any(p => p.SourcePackage is { } active
+                    && active.Root.Scope == entry.Scope && active.PackageId == id && active.Origin.OwnerRoot == entry.Source!.Origin.OwnerRoot
+                    && active.Origin.Generation != entry.Source.Origin.Generation) == true) runtime = "previous";
                 plugins.Add(new(id, Text(running?.DisplayName) ?? entry.DisplayName, description, discovered ? "Source" : "Config",
                     fromAncestor ? InheritedScope : entry.Scope.ToString(), enabledGlobal, enabledProject, enabled,
                     discovered ? entry.State.ToString() : enabled ? "Configured" : nameof(PluginManagementState.Disabled), runtime, message,
-                    folder?.Id, directory, status is not null, status?.SourceChanged ?? false, Errors(status))
+                    folder?.Id, git is null ? directory : null, status is not null, status?.SourceChanged ?? false, Errors(status))
                 {
+                    Origin = git is not null ? "git" : discovered ? "local" : "config",
+                    Git = git,
                     DisabledByRepository = (entry.Scope == PluginScope.Project || fromAncestor) && Configured(inherited, id) == false,
                     Icon = running is null ? written.Icon : PluginPresentation.Icon(running.Icon),
                     Color = running is null ? written.Color : PluginPresentation.Color(running.Color),
@@ -198,7 +206,12 @@ internal sealed class PluginsService
                 });
             }
 
-            return new("ok", request.ProjectId, plugins, omitted, problems);
+            return new("ok", request.ProjectId, plugins, omitted, problems)
+            {
+                GlobalConfig = CanManage && !options.Config.IgnoreUserConfig ? _store.ConfigPath : null,
+                ProjectConfig = CanManage && project.Root is { } rootPath && !_store.IsGlobalConfigOfProject(rootPath) ? Path.Combine(rootPath, ".alta", "config.toml") : null,
+                Review = LiveReview(),
+            };
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -246,6 +259,22 @@ internal sealed class PluginsService
         var project = await SettingsProjectScope.ResolveAsync(_projects, request.ProjectId, cancellationToken).ConfigureAwait(false);
         if (project.Status != "ok") return new(project.Status, null);
         if (projectScope && project.Root is null) return new("invalid", "The project scope requires a project.");
+        var selectedScope = projectScope ? PluginScope.Project : PluginScope.Global;
+        var selected = FindClaim(project.Project, selectedScope, request.Id!);
+        if (selected is { Declaration: not null } external)
+        {
+            if (external.Root.Inherited || external.Admission != ExternalPluginAdmission.Verified || !CanManage
+                || !MatchesKey(external, request.Key)) return new("read_only", null);
+        }
+        else if (request.Key is not null) return new("stale", null);
+        bool StillSelected()
+        {
+            var current = FindClaim(project.Project, selectedScope, request.Id!);
+            return current?.Origin == selected?.Origin && current?.Declaration == selected?.Declaration;
+        }
+        var guard = request.Enabled ? default : await ProtectAsync(request.Id!, projectScope ? "Project" : null, project.Root,
+            cancellationToken, StillSelected).ConfigureAwait(false);
+        if (guard.Refusal is { } refusal) return new(refusal, null);
         try
         {
             lock (_gate)
@@ -286,9 +315,10 @@ internal sealed class PluginsService
         {
             try
             {
-                await _runtime!.ReloadPackageAsync(package.Package, force: false, cancellationToken).ConfigureAwait(false);
+                await _runtime!.ReloadPackageAsync(package.Package, force: false, cancellationToken, guard.RefuseStop ?? WouldInterrupt).ConfigureAwait(false);
                 applied = true;
             }
+            catch (PluginStopRefusedException) { return new("stale", null); }
             catch (Exception exception) when (exception is InvalidOperationException or ObjectDisposedException)
             {
                 // The host is closing: the saved configuration is read at the next start.
@@ -300,9 +330,10 @@ internal sealed class PluginsService
         {
             try
             {
-                await _runtime.ApplyBuiltInAsync(request.Id!, cancellationToken).ConfigureAwait(false);
+                await _runtime.ApplyBuiltInAsync(request.Id!, cancellationToken, guard.RefuseStop).ConfigureAwait(false);
                 applied = true;
             }
+            catch (PluginStopRefusedException) { return new("stale", null); }
             catch (Exception exception) when (exception is InvalidOperationException or ObjectDisposedException)
             {
                 // The host is closing: the saved configuration is read at the next start.
@@ -325,18 +356,24 @@ internal sealed class PluginsService
         var (status, root) = await RootAsync(request.ProjectId, request.Scope, cancellationToken).ConfigureAwait(false);
         if (root is null) return new(status, null);
         if (!ValidId(request.Id)) return new("invalid", null);
-        var file = Path.Combine(root.RootPath, request.Id!, "plugin.cs");
-        if (PluginInventory.IsManagedPath(_projects.Options.GlobalRoot, file)) return new("read_only", null);
-        if (!File.Exists(file)) return new("unknown", null);
+        var claim = await ClaimAsync(request, cancellationToken).ConfigureAwait(false);
+        if (claim?.Declaration is not null && (!CanManage || !MatchesKey(claim, request.Key) || claim.Package is null)
+            || claim?.Declaration is null && request.Key is not null) return new("read_only", null);
+        var file = claim?.Package?.EntryFilePath ?? Path.Combine(root.RootPath, request.Id!, "plugin.cs");
+        if (claim?.Declaration is null && PluginInventory.IsManagedPath(_projects.Options.GlobalRoot, file)) return new("read_only", null);
+        if (claim?.Root.Inherited == true || !File.Exists(file)) return new("unknown", null);
         if (Hosted().FirstOrDefault(package => PathComparer.Equals(package.Package.EntryFilePath, Path.GetFullPath(file))) is not { } hosted)
         {
             // Plugins that were not started for this run, or a plugin of a project the host was not started in.
             return new(_runtime.StartOptions is null ? "unavailable" : "not_loaded", null);
         }
 
+        var guard = await ProtectAsync(request.Id!, root.Scope.ToString(), root.ProjectPath, cancellationToken,
+            () => Hosted().Any(p => p.Package.Matches(hosted.Package))).ConfigureAwait(false);
+        if (guard.Refusal is { } refusal) return new(refusal, null);
         try
         {
-            var result = await _runtime.ReloadPackageAsync(hosted.Package, force: false, cancellationToken).ConfigureAwait(false);
+            var result = await _runtime.ReloadPackageAsync(hosted.Package, force: false, cancellationToken, guard.RefuseStop).ConfigureAwait(false);
             return result.Change switch
             {
                 PluginPackageChange.BuildFailed => new("build_failed", Errors(result.Status).FirstOrDefault() ?? RuntimeState(result.Status).Message),
@@ -345,6 +382,7 @@ internal sealed class PluginsService
                 _ => new("ok", null, true),
             };
         }
+        catch (PluginStopRefusedException) { return new("stale", null); }
         catch (Exception exception) when (exception is InvalidOperationException or ObjectDisposedException)
         {
             return new("unavailable", null);
@@ -375,7 +413,7 @@ internal sealed class PluginsService
         {
             try
             {
-                await _runtime!.ReloadPackageAsync(hosted.Package, force: false, cancellationToken).ConfigureAwait(false);
+                await _runtime!.ReloadPackageAsync(hosted.Package, force: false, cancellationToken, WouldInterrupt).ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is InvalidOperationException or ObjectDisposedException)
             {
@@ -404,10 +442,15 @@ internal sealed class PluginsService
         if (!ValidId(request.Id)) return new("invalid", null);
         var id = request.Id!;
         var folder = Path.Combine(root.RootPath, id);
-        if (PluginInventory.IsManagedPath(_projects.Options.GlobalRoot, folder)) return new("read_only", null);
+        if (request.Key is not null || (await ClaimAsync(request, cancellationToken).ConfigureAwait(false))?.Declaration is not null
+            || PluginInventory.IsManagedPath(_projects.Options.GlobalRoot, folder)
+            || PluginInventory.IsManagedPath(_projects.Options.GlobalRoot, Path.Combine(folder, "plugin.cs"))) return new("read_only", null);
         var file = Path.GetFullPath(Path.Combine(folder, "plugin.cs"));
         if (!File.Exists(file)) return new("unknown", null);
         if (!_trash.Available) return new("trash_unavailable", null);
+        var guard = await ProtectAsync(id, root.Scope.ToString(), root.ProjectPath, cancellationToken,
+            () => !PluginInventory.IsManagedPath(_projects.Options.GlobalRoot, file)).ConfigureAwait(false);
+        if (guard.Refusal is { } refusal) return new(refusal, null);
 
         // Stopped first, as turning it off does: nothing of it runs while its folder goes.
         var hosted = Hosted().FirstOrDefault(package => PathComparer.Equals(package.Package.EntryFilePath, file));
@@ -416,9 +459,10 @@ internal sealed class PluginsService
         {
             try
             {
-                await _runtime!.StopPackageAsync(hosted.Package, cancellationToken).ConfigureAwait(false);
+                await _runtime!.StopPackageAsync(hosted.Package, cancellationToken, guard.RefuseStop).ConfigureAwait(false);
                 stopped = true;
             }
+            catch (PluginStopRefusedException) { return new("stale", null); }
             catch (Exception exception) when (exception is InvalidOperationException or ObjectDisposedException)
             {
                 // The host is closing: nothing of the plugin is started the next time.
@@ -478,13 +522,22 @@ internal sealed class PluginsService
         if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return new("stale_epoch");
         try
         {
+            if (!ValidId(request.Id)) return new("invalid");
+            var claim = await ClaimAsync(request, cancellationToken).ConfigureAwait(false);
+            using var lease = claim?.Package is { } selected ? ExternalPluginGenerations.Lease(selected) : null;
             string directory;
-            if (IsInheritedScope(request.Scope))
+            if (claim?.Declaration is not null)
+            {
+                if (claim.Package is not { } managed || !MatchesKey(claim, request.Key)) return new("unknown");
+                directory = managed.PackageDirectory;
+            }
+            else if (request.Key is not null) return new("unknown");
+            else if (IsInheritedScope(request.Scope))
             {
                 var project = await SettingsProjectScope.ResolveAsync(_projects, request.ProjectId, cancellationToken).ConfigureAwait(false);
                 if (project.Status != "ok") return new(project.Status);
                 if (!ValidId(request.Id)) return new("invalid");
-                if (FindProjectClaim(project.Project, request.Id!) is not { Root.Inherited: true, Package: { } package }) return new("unknown");
+                if (FindProjectClaim(project.Project, request.Id!) is not { Root.Inherited: true, Declaration: null, Package: { } package }) return new("unknown");
                 directory = package.PackageDirectory;
             }
             else
@@ -553,6 +606,7 @@ internal sealed class PluginsService
             Config = _projects.Options.Config,
             BuiltIns = _runtime?.StartOptions?.BuiltIns ?? DesktopPlugins.BuiltIns,
             ApprovedGeneration = _runtime?.StartOptions?.ApprovedGeneration,
+            GitOverride = _runtime?.StartOptions?.GitOverride,
             SafeMode = _runtime?.StartOptions?.SafeMode ?? DesktopPlugins.SafeMode,
             ProjectContext = project is null ? null : new PluginProjectContext
             {
@@ -563,7 +617,20 @@ internal sealed class PluginsService
         };
 
     private PluginInventoryEntry? FindProjectClaim(ProjectDescriptor? project, string id)
-        => PluginInventory.Resolve(InventoryOptions(project)).Find(PluginScope.Project, id);
+        => FindClaim(project, PluginScope.Project, id);
+
+    private PluginInventoryEntry? FindClaim(ProjectDescriptor? project, PluginScope scope, string id)
+        => PluginInventory.Resolve(InventoryOptions(project)).Find(scope, id);
+
+    private async Task<PluginInventoryEntry?> ClaimAsync(PluginsPackageRequest request, CancellationToken token)
+    {
+        var global = string.Equals(request.Scope, "Global", StringComparison.OrdinalIgnoreCase);
+        if (!global && !IsInheritedScope(request.Scope) && !string.Equals(request.Scope, "Project", StringComparison.OrdinalIgnoreCase)) return null;
+        var project = await SettingsProjectScope.ResolveAsync(_projects!, request.ProjectId, token).ConfigureAwait(false);
+        if (project.Status != "ok") return null;
+        var claim = FindClaim(project.Project, global ? PluginScope.Global : PluginScope.Project, request.Id!);
+        return claim?.Root.Inherited == IsInheritedScope(request.Scope) ? claim : null;
+    }
 
     // The local plugin folder a request names by its scope, or why it cannot be changed.
     private async Task<(string Status, PluginRoot? Root)> RootAsync(string? projectId, string? scope, CancellationToken cancellationToken)
@@ -614,7 +681,7 @@ internal sealed class PluginsService
 internal sealed record PluginsListRequest(string? ExpectedEpoch, string? ProjectId);
 
 /// <summary>Names a plugin by the id configuration names it by.</summary>
-internal sealed record PluginsProviderSessionsRequest(string? ExpectedEpoch, string? Id);
+internal sealed record PluginsProviderSessionsRequest(string? ExpectedEpoch, string? Id, string? Scope = null, string? Key = null);
 
 /// <summary>How many sessions run now with a provider of the plugin, and the keys of those providers.</summary>
 internal sealed record PluginsProviderSessionsResponse(string Status, int Sessions, IReadOnlyList<string> Providers);
@@ -622,7 +689,12 @@ internal sealed record PluginsProviderSessionsResponse(string Status, int Sessio
 /// <summary>The plugins that could be listed, and what could not be read.</summary>
 /// <param name="Omitted">How many plugins are neither listed nor named by a problem: past the limit, or an id of configuration that is no plugin id.</param>
 /// <param name="Problems">What could not be read; the plugins beside it are listed.</param>
-internal sealed record PluginsListResponse(string Status, string? ProjectId, IReadOnlyList<PluginsEntry> Plugins, int Omitted, IReadOnlyList<PluginsProblem>? Problems = null);
+internal sealed record PluginsListResponse(string Status, string? ProjectId, IReadOnlyList<PluginsEntry> Plugins, int Omitted, IReadOnlyList<PluginsProblem>? Problems = null)
+{
+    public string? GlobalConfig { get; init; }
+    public string? ProjectConfig { get; init; }
+    public PluginsGitReview? Review { get; init; }
+}
 
 /// <summary>
 /// One thing the listing could not read. The kind is <c>config</c> (a configuration file that cannot be read or
@@ -654,6 +726,9 @@ internal sealed record PluginsEntry(string Id, string Name, string? Description,
     /// <summary>Gets whether the repository supplied the effective off for this project plugin.</summary>
     public bool DisabledByRepository { get; init; }
 
+    public string? Origin { get; init; }
+    public PluginsGitInfo? Git { get; init; }
+
     /// <summary>The name of the icon of a source package, as its plugin gives it (a Lucide icon); null for the icon of plugins.</summary>
     public string? Icon { get; init; }
 
@@ -678,10 +753,10 @@ internal sealed record PluginsEntry(string Id, string Name, string? Description,
 
 /// <summary>The picture of the card of a source package, in base64, with its media type and the token of the listing.</summary>
 internal sealed record PluginsImageResponse(string Status, string? Mime = null, string? Data = null, string? Token = null);
-internal sealed record PluginsSetEnabledRequest(string? ExpectedEpoch, string? ProjectId, string? Scope, string? Id, bool Enabled);
+internal sealed record PluginsSetEnabledRequest(string? ExpectedEpoch, string? ProjectId, string? Scope, string? Id, bool Enabled, string? Key = null);
 
 /// <summary>Names a source package: the scope is <c>Global</c> or <c>Project</c>, the project the one of a project package.</summary>
-internal sealed record PluginsPackageRequest(string? ExpectedEpoch, string? ProjectId, string? Scope, string? Id);
+internal sealed record PluginsPackageRequest(string? ExpectedEpoch, string? ProjectId, string? Scope, string? Id, string? Key = null);
 
 /// <summary>Asks for a new source package; the description is the sentence its README and its plugin start with.</summary>
 internal sealed record PluginsCreateRequest(string? ExpectedEpoch, string? ProjectId, string? Scope, string? Id, string? Description);

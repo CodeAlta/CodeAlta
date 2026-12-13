@@ -543,14 +543,14 @@ test("the folder of a plugin is read from the id the host gave, and nothing else
 });
 
 test("what a tab can do about a plugin that does not run comes from the plugins the host lists", async () => {
-  const entry = (fields: Partial<PluginsEntry>): PluginsEntry => ({ changed: false, description: null, enabled: true, enabledGlobal: null, enabledProject: null, disabledByRepository: false, errors: null, folder: "plugin:global:notes",
+  const entry = (fields: Partial<PluginsEntry>): PluginsEntry => ({ origin: "local", git: null, changed: false, description: null, enabled: true, enabledGlobal: null, enabledProject: null, disabledByRepository: false, errors: null, folder: "plugin:global:notes",
     id: "notes", kind: "Source", loadable: true, name: "Notes", path: "/home/.alta/plugins/notes", runtime: "stopped", runtimeMessage: null, scope: "Global", state: "Ready",
     icon: null, color: null, version: null, author: null, tags: null, image: null, ...fields });
   const reloads: unknown[] = [];
   let entries: PluginsEntry[] = [entry({})];
   let reload: { status: string; message: string | null } = { status: "ok", message: null };
   const api: CanvasPluginApi = {
-    list: async request => ({ status: "ok", projectId: request.projectId, plugins: entries, omitted: 0, problems: null }),
+    list: async request => ({ status: "ok", projectId: request.projectId, plugins: entries, omitted: 0, problems: null, globalConfig: null, projectConfig: null, review: null }),
     reload: async request => { reloads.push(request); return { status: reload.status, message: reload.message, applied: reload.status === "ok" }; },
   };
 
@@ -570,11 +570,11 @@ test("what a tab can do about a plugin that does not run comes from the plugins 
   assert.deepEqual(await control.rebuild(), { ok: true, message: null });
   reload = { status: "build_failed", message: "error CS0103" };
   assert.deepEqual(await control.rebuild(), { ok: false, message: "error CS0103" });
-  assert.deepEqual(reloads[0], { expectedEpoch: "epoch", projectId: null, scope: "Global", id: "notes" });
+  assert.deepEqual(reloads[0], { expectedEpoch: "epoch", projectId: null, scope: "Global", id: "notes", key: null });
   // A plugin of a project is asked for with its project.
   const project = createCanvasPluginControl(api, "epoch", "plugin:project:p1:notes")!;
   await project.rebuild();
-  assert.deepEqual(reloads.at(-1), { expectedEpoch: "epoch", projectId: "p1", scope: "Project", id: "notes" });
+  assert.deepEqual(reloads.at(-1), { expectedEpoch: "epoch", projectId: "p1", scope: "Project", id: "notes", key: null });
 });
 
 test("a watch that was ended does not end the connections of the watch made after it", async () => {

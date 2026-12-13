@@ -8,7 +8,7 @@
 .plugin-none.bp6-non-ideal-state { padding: 36px 0; }
 
 /* The cards fill the page in columns of one width: a row has as many as the page has room for. */
-.plugin-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); align-items: stretch; gap: 14px; }
+.plugin-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(290px, 100%), 1fr)); align-items: stretch; gap: 14px; }
 .plugin-card.bp6-card { position: relative; display: flex; flex-direction: column; min-width: 0; padding: 0; overflow: hidden; border-radius: 10px;
   transition: border-color .12s ease, box-shadow .12s ease, transform .12s ease; }
 .plugin-card.bp6-card:hover { border-color: color-mix(in srgb, var(--plugin-accent) 55%, var(--line)); box-shadow: 0 4px 18px rgba(0, 0, 0, .22); }
@@ -35,7 +35,7 @@
 .plugin-card-title > strong { overflow: hidden; font-size: 14.5px; line-height: 1.25; text-overflow: ellipsis; white-space: nowrap; }
 .plugin-card-title > small { overflow: hidden; color: var(--muted); font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
 .plugin-card[data-off] .plugin-card-title > strong { color: var(--muted); }
-.plugin-card-kind { flex: none; align-self: flex-end; padding-bottom: 2px; }
+.plugin-card-kind { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; max-width: 46%; flex: none; align-self: flex-end; padding-bottom: 2px; }
 .plugin-card[data-compact] .plugin-card-kind { align-self: center; padding-bottom: 0; }
 .plugin-card-kind .bp6-tag { font-size: 11px; }
 .plugin-card-description { display: -webkit-box; flex: none; margin: 2px 0 0; overflow: hidden; color: var(--muted); font-size: 12.5px; line-height: 1.45; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
@@ -46,7 +46,7 @@
 .plugin-card .plugin-failure { display: block; color: var(--red); font-size: 12px; white-space: normal; overflow-wrap: anywhere; }
 .plugin-card .settings-file-location { min-width: 0; margin-top: 2px; font-size: 11.5px; }
 /* Without pictures the cards are compact: more of them in a row, two lines of description, a lower foot. */
-.plugin-cards:has(> .plugin-card[data-compact]) { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+.plugin-cards:has(> .plugin-card[data-compact]) { grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); gap: 10px; }
 .plugin-card[data-compact] .plugin-card-description { -webkit-line-clamp: 2; }
 .plugin-card[data-compact] .plugin-card-body { padding-bottom: 8px; }
 .plugin-card[data-compact] .plugin-card-foot { min-height: 34px; padding-block: 3px; }
@@ -58,3 +58,23 @@
 .plugin-card-foot-start .space-scope-picker, .plugin-card-foot-start .space-scope-button.bp6-button { min-width: 0; max-width: 100%; }
 .plugin-card-actions { display: flex; flex: none; align-items: center; gap: 2px; }
 .plugin-card-actions .bp6-switch { margin: 0 0 0 6px; }
+
+.plugin-git, .plugin-git-panel { display: grid; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+.plugin-git { font-size: 12px; }
+.plugin-git small, .plugin-git summary { color: var(--muted); font-size: 12px; }
+.plugin-git summary, .plugin-git-panel summary { cursor: pointer; }
+.plugin-git code, .plugin-git-panel code, .plugin-git-panel pre { user-select: text; white-space: pre-wrap; overflow-wrap: anywhere; }
+.plugin-git-panel { grid-template-columns: minmax(0, 1fr); padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); }
+.plugin-git-panel pre { max-height: 36vh; overflow: auto; margin: 0; padding: 8px; background: var(--panel); }
+.plugin-git-row { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
+.plugin-git-row > * { min-width: 0; max-width: 100%; }
+.plugin-git-row .bp6-input-group { flex: 1 1 12em; }
+.plugin-git-row label { display: inline-flex; gap: 4px; align-items: center; }
+.plugin-git-row input[type=checkbox] { flex: none; }
+.plugin-git-row .bp6-button-text { white-space: normal; }
+.plugin-git-panel .plugin-git-files { max-height: 24vh; overflow: auto; }
+@media (max-width: 640px) {
+  .plugin-toolbar { position: static; }
+  .plugin-toolbar .bp6-segmented-control { flex-wrap: wrap; max-width: 100%; }
+  .plugin-card-foot { flex-wrap: wrap; }
+}

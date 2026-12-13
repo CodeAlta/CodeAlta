@@ -510,6 +510,11 @@ public sealed class RemoteSessionHostTests
         Assert.AreEqual("taken", await host.TryWithdrawSteerAsync(created.SessionId, "steer-back", token).WithinAsync(Patience, token), "It was taken back already.");
         var kept = host.AdmitSteer(Steer("steer-kept", "Kept steer"), token);
         Assert.AreEqual(OwnedSessionCommandOutcome.Completed, (await kept.Receipt!.Completion.WithinAsync(Patience, token)).Outcome);
+        // The remote receipt acknowledges admission, not delivery. Wait for the same operation on the node
+        // before letting the model finish; otherwise the run can end while the steer is still on its way.
+        var node = fixture.Host.Commands.AdmitSteer(Steer($"fleet:{fixture.ViewerIdentity.DeviceId}:steer-kept", "Kept steer"), token);
+        Assert.AreEqual(OwnedSessionCommandAdmissionKind.Replay, node.Kind);
+        Assert.AreEqual(state.Entry!.ActiveRunId, (await node.Receipt!.Completion.WithinAsync(Patience, token)).RunId?.Value);
 
         // Two steers can be drained into the same model request; inspecting only its last user prompt misses the first.
         var nextRequest = new TaskCompletionSource<AgentTurnRequest>(TaskCreationOptions.RunContinuationsAsynchronously);

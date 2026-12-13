@@ -2878,6 +2878,9 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                         AskId = sendOptions.AskId,
                         SourceSessionId = sendOptions.SourceSessionId,
                         Provenance = sendOptions.Provenance,
+                        IsNonHumanCaller = sendOptions.IsNonHumanCaller,
+                        IsRelayed = sendOptions.IsRelayed,
+                        IsProviderInitiated = sendOptions.IsProviderInitiated,
                         AdditionalTools = sendOptions.AdditionalTools,
                         ModelOverride = sendOptions.ModelOverride,
                         ReasoningEffortOverride = sendOptions.ReasoningEffortOverride,
@@ -5661,6 +5664,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                         Input = QueuedInput(work.Prompt), SourceSessionId = AgentSource(work.Prompt.SubmittedBy),
                         Provenance = SessionPromptProvenance.Of(work.Prompt.Kind, work.Prompt.SubmittedBy),
                         IsNonHumanCaller = IsNonHumanActor(work.Prompt.SubmittedBy),
+                        IsRelayed = work.Prompt.SubmittedBy?.OnBehalfOfUser == true,
                     };
                     if (askExecution is not null) sendOptions = ComposeRunAsk(askExecution, work.Entry, sendOptions);
                     sendOptions = WithWorkFolderNote(sessionId, sendOptions, out var workFolderNoted);

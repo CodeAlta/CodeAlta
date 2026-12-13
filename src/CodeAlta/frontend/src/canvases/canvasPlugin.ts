@@ -49,7 +49,7 @@ export function createCanvasPluginControl(api: CanvasPluginApi, epoch: string | 
     },
     async rebuild() {
       try {
-        const reply = await api.reload({ expectedEpoch: epoch, projectId: folder.projectId, scope: folder.scope, id: folder.packageId }, { timeoutMilliseconds: 120_000 });
+        const reply = await api.reload({ expectedEpoch: epoch, projectId: folder.projectId, scope: folder.scope, id: folder.packageId, key: null }, { timeoutMilliseconds: 120_000 });
         return { ok: reply.status === "ok", message: reply.message };
       } catch { return { ok: false, message: null }; }
     },

@@ -334,6 +334,18 @@ public sealed class AltaCommandRegistry
                     AltaSandboxGate.Refusal(sandbox ?? new AltaSessionSandbox("unknown", []), what));
                 return CaptureResult(AltaExitCodes.PolicyDenied, context, stopwatch.Elapsed, isHelp: false, error: what);
             }
+            if (unrestricted && context.Services.Get<AltaPluginWorkshop>()?.RequestReview is not null
+                && (args.Count == 0 || args[0].ToLowerInvariant() is "plugin" or "help" or "capabilities" or "--help"))
+            {
+                context = context with { PluginGitAllowed = await BuiltInAltaCommandContributor.CanManageGitAsync(context).ConfigureAwait(false) };
+                if (!context.PluginGitAllowed && args.Count >= 2 && args[0].Equals("plugin", StringComparison.OrdinalIgnoreCase)
+                    && BuiltInAltaCommandContributor.PluginGitVerbs.Contains(args[1], StringComparer.OrdinalIgnoreCase))
+                {
+                    const string reason = "Git plugin management requires an interactive, unrestricted Desktop session.";
+                    AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "plugin.denied", AltaExitCodes.PolicyDenied, reason);
+                    return CaptureResult(AltaExitCodes.PolicyDenied, context, stopwatch.Elapsed, isHelp: false, error: reason);
+                }
+            }
             var parseApp = CreateCommandApp(context);
             var parseResult = parseApp.Parse(args, new CommandRunConfig { Out = TextWriter.Null, Error = TextWriter.Null });
             if (parseResult.HasErrors)

@@ -36,6 +36,9 @@ public sealed class AgentSendOptions
     /// </summary>
     public bool IsNonHumanCaller { get; init; }
 
+    /// <summary>Whether a client relayed this input on the user's behalf rather than the local composer.</summary>
+    public bool IsRelayed { get; init; }
+
     /// <summary>
     /// Gets or initializes an optional permission callback for this send.
     /// </summary>
@@ -146,6 +149,7 @@ public sealed class AgentSendOptions
             ContextSizeOverride = ContextSizeOverride,
             IsProviderInitiated = IsProviderInitiated,
             IsNonHumanCaller = IsNonHumanCaller,
+            IsRelayed = IsRelayed,
         };
     }
 }

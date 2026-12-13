@@ -41,6 +41,8 @@ internal sealed partial class BuiltInAltaCommandContributor
         group.Add(CreatePluginListCommand(context));
         group.Add(CreatePluginStatusCommand(context));
         group.Add(CreatePluginApiCommand(context));
+        if (OffersPluginGit(context))
+            foreach (var verb in PluginGitVerbs) group.Add(CreatePluginGitCommand(context, verb));
         if (workshop is null) return group;
         group.Add(CreatePluginCreateCommand(context));
         group.Add(CreatePluginBuildCommand(context, reload: false));
@@ -65,7 +67,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         command.Add("detailed", context.RestrictPlugins ? "Emit one summary record per visible plugin."
             : "Emit one record per plugin, with its folder, its last build and its diagnostics.", value => detailed = value is not null);
         command.Add((_, _) => context.RestrictPlugins
-            ? RestrictedPluginsAsync(context, detailed, null) : ValueTask.FromResult(HandlePluginList(context, detailed)));
+            ? RestrictedPluginsAsync(context, detailed, null) : ListPluginsAsync(context, detailed, null));
         AddHelpText(command, "`scope` is `builtin`, `global` or `project`. `state` is `running`, `failed` (not built or not started: `alta plugin status <id>` says why), `disabled`, `unsupported` (made for the other application) or `stopped` (not started yet).");
         return command;
     }
@@ -77,7 +79,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             : "Show one plugin: its folder, its state, its last build with the compiler errors and warnings, and what it contributes.");
         AddPluginTarget(command, target);
         command.Add((_, _) => context.RestrictPlugins
-            ? RestrictedPluginsAsync(context, true, target) : ValueTask.FromResult(HandlePluginStatus(context, target)));
+            ? RestrictedPluginsAsync(context, true, target) : ListPluginsAsync(context, true, target));
         return command;
     }
 
@@ -206,7 +208,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         command.Add("file=", "File to open, relative to the folder of the plugin. Defaults to `plugin.cs`.", value => file = value);
         command.Add("line=", "1-based line to go to in the file.", value => line = value);
         command.Add("column=", "1-based column on that line.", value => column = value);
-        command.Add((_, _) => ValueTask.FromResult(HandlePluginOpen(context, target, file, line, column)));
+        command.Add(async (_, _) => await HandlePluginOpenAsync(context, target, file, line, column).ConfigureAwait(false));
         AddHelpText(command, "The editor is where the user reads and edits the plugin: use it to show them a file, not to read one yourself.");
         return command;
     }
@@ -253,17 +255,19 @@ internal sealed partial class BuiltInAltaCommandContributor
             var inventory = runtime.LastInventory;
             foreach (var entry in inventory?.Entries ?? [])
             {
+                if (filter?.Allows(SpaceResourceKind.Plugin, entry.PackageId) == false) continue;
                 if (entry.Root.Scope == PluginScope.Project)
                 {
                     if (target?.Global == true || project is null || !string.Equals(project, runtime.StartOptions?.ProjectContext?.ProjectId, StringComparison.OrdinalIgnoreCase)) continue;
                 }
-                else if (target?.Project == true || filter?.Allows(SpaceResourceKind.Plugin, entry.PackageId) == false) continue;
+                else if (target?.Project == true) continue;
 
                 var keys = active.Where(plugin => entry.Package?.Matches(plugin.SourcePackage) == true)
                     .Select(static plugin => plugin.Descriptor.RuntimeKey).ToArray();
                 var state = keys.Length > 0 ? "running" : entry.Package is null ? "unavailable"
                     : PluginStateName(runtime.CachedState(inventory!, entry.Package));
-                Add(entry.PackageId, PluginScopeName(entry.Root.Scope), entry.Origin.Kind.ToString().ToLowerInvariant(), state, keys);
+                Add(entry.PackageId, PluginScopeName(entry.Root.Scope), entry.Declaration is null ? "local" : "git", state, keys,
+                    entry.Declaration is null ? null : entry.CachedUpdate?.ToString() ?? "Unchecked");
             }
         }
 
@@ -280,84 +284,96 @@ internal sealed partial class BuiltInAltaCommandContributor
         }
         return AltaExitCodes.Success;
 
-        void Add(string id, string scope, string origin, string state, string[] keys)
+        void Add(string id, string scope, string origin, string state, string[] keys, string? update = null)
         {
             if (!PluginSourceSpec.IsValidPackageId(id)) return;
             if (target is not null && !string.Equals(reference, id, StringComparison.OrdinalIgnoreCase)
                 && !keys.Contains(reference, StringComparer.OrdinalIgnoreCase)) return;
-            rows.Add(detailed ? new { type = target is null ? "alta.plugin.item" : "alta.plugin.status", id, scope, origin, state }
-                : new { id, scope, origin, state });
+            rows.Add(detailed ? new { type = target is null ? "alta.plugin.item" : "alta.plugin.status", id, scope, origin, state, update }
+                : new { id, scope, origin, state, update });
         }
     }
 
-    private static int HandlePluginList(AltaCommandContext context, bool detailed)
+    private static async ValueTask<int> ListPluginsAsync(AltaCommandContext context, bool detailed, PluginTarget? target)
     {
+        if (target is { Global: true, Project: true }) return AmbiguousPlugin(context, target, "alta plugin status");
         var runtime = PluginRuntime(context);
-        var packages = runtime?.GetPackages() ?? [];
-        // With the packages of the host, the catalog adds the plugins that have none: the built-in ones.
-        var plugins = (context.Services.Get<IAltaPluginCatalog>()?.ListPlugins() ?? [])
-            .Where(plugin => runtime is null || string.Equals(plugin.Scope, "builtin", StringComparison.Ordinal))
-            .ToArray();
-        if (!detailed)
+        var scoped = context.Caller.SourceSessionId is not null && context.Services.Get<SessionRuntimeService>() is not null;
+        var caller = scoped ? await ResolvePluginCallerAsync(context).ConfigureAwait(false) : null;
+        if (scoped && caller is null) return NotFound(context, "plugin.unavailable", "No active session.");
+        var project = scoped ? caller?.Project : runtime?.StartOptions?.ProjectContext;
+        bool Visible(string id) => caller is null || PluginSourceSpec.IsValidPackageId(id) && caller.Filter.Allows(SpaceResourceKind.Plugin, id);
+        var catalog = (context.Services.Get<IAltaPluginCatalog>()?.ListPlugins() ?? [])
+            .Where(item => (runtime is null || item.Scope == "builtin") && Visible(PluginId(item.RuntimeKey))).ToArray();
+        var rows = new List<(PluginInventoryEntry Entry, PluginPackageStatus? Package, PluginCheckRow? Check)>();
+        if (runtime?.StartOptions is { } options)
         {
-            AltaJsonlWriter.WriteRecord(context.Stdout, new
+            var hosted = runtime.GetPackages(out var inventory);
+            if (scoped && project?.ProjectPath != options.ProjectContext?.ProjectPath)
+                inventory = PluginInventory.Resolve(options with { ProjectContext = project });
+            using var manager = new ExternalPluginManager(runtime, static () => 0, static () => false);
+            var checks = inventory!.Entries.Any(entry => entry.Declaration is not null)
+                ? manager.ReadCached(project, entry => Visible(entry.PackageId)) : [];
+            foreach (var entry in inventory.Entries)
             {
-                type = "alta.plugin.refs",
-                plugins = plugins.Select(static plugin => new { id = PluginId(plugin.RuntimeKey), scope = plugin.Scope, state = PluginState(plugin.State), runtimeKey = (string?)plugin.RuntimeKey })
-                    .Concat(packages.Select(static package => new
-                    {
-                        id = package.Package.PackageId,
-                        scope = (string?)PluginScopeName(package.Package.Root.Scope),
-                        state = (string?)PluginStateName(package.State),
-                        runtimeKey = package.Plugins.Count == 1 ? package.Plugins[0].RuntimeKey : null,
-                    }))
-                    .ToArray(),
-            });
-            return AltaExitCodes.Success;
-        }
-
-        foreach (var plugin in plugins)
-        {
-            WritePlugin(context, "alta.plugin.item", plugin);
-        }
-
-        foreach (var package in packages)
-        {
-            WritePluginPackage(context, runtime!, "alta.plugin.item", package, change: null, contributions: false);
-        }
-
-        WriteSummary(context, "alta.plugin.summary", plugins.Length + packages.Count, truncated: false);
-        return AltaExitCodes.Success;
-    }
-
-    private static int HandlePluginStatus(AltaCommandContext context, PluginTarget target)
-    {
-        if (string.IsNullOrWhiteSpace(target.Reference))
-        {
-            return UsageError(context, "usage.missingPlugin", "A plugin id is required.", "alta plugin status");
-        }
-
-        if (PluginRuntime(context) is { } runtime)
-        {
-            var (package, failure) = FindPluginPackage(context, runtime, target, "alta plugin status");
-            if (failure is { } code) return code;
-            if (package is not null)
-            {
-                WritePluginPackage(context, runtime, "alta.plugin.status", package, change: null, contributions: true);
-                return AltaExitCodes.Success;
+                if (!Visible(entry.PackageId) || entry.Root.Scope == PluginScope.Project && caller?.Worktree == true) continue;
+                var status = entry.Package is not { } package ? null : hosted.FirstOrDefault(row => package.Matches(row.Package))
+                    ?? new PluginPackageStatus { Package = package, State = PluginPackageState.Stopped,
+                        Enabled = PluginRuntimeConfigResolver.ResolveSourcePlugin(entry.PackageId, entry.Root.Scope,
+                            inventory.Config.GlobalConfig ?? new(), inventory.Config.ProjectConfig, options.SafeMode).Enabled };
+                rows.Add((entry, status, checks.FirstOrDefault(row => row.Entry.Declaration == entry.Declaration && entry.Declaration is not null)));
             }
         }
-
-        // A plugin without a package: a built-in one, by its runtime key or its id.
-        var catalog = context.Services.Get<IAltaPluginCatalog>();
-        var plugin = catalog?.GetPlugin(target.Reference) ?? catalog?.GetPlugin("builtin:" + target.Reference);
-        if (plugin is null)
+        if (scoped && !(await AltaSandboxGate.ResolveAsync(context, context.Caller.SourceSessionId).ConfigureAwait(false)).Unrestricted)
+            return await RestrictedPluginsAsync(context, detailed, target).ConfigureAwait(false);
+        if (target is not null)
         {
-            return NotFound(context, "plugin.notFound", $"Plugin '{target.Reference}' was not found. `alta plugin list` shows the plugins.");
+            var reference = target.Reference?.Trim();
+            var matches = rows.Where(row => (!target.Global || row.Entry.Root.Scope == PluginScope.Global)
+                && (!target.Project || row.Entry.Root.Scope == PluginScope.Project)
+                && (string.Equals(row.Entry.PackageId, reference, StringComparison.OrdinalIgnoreCase)
+                    || row.Package?.Plugins.Any(p => string.Equals(p.RuntimeKey, reference, StringComparison.OrdinalIgnoreCase)) == true)).ToArray();
+            if (matches.Length > 1) return AmbiguousPlugin(context, target, "alta plugin status");
+            if (matches.Length == 1) WriteRow(matches[0]);
+            else if (!target.Project && catalog.FirstOrDefault(p => string.Equals(p.RuntimeKey, reference, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(PluginId(p.RuntimeKey), reference, StringComparison.OrdinalIgnoreCase)) is { } plugin)
+                WritePlugin(context, "alta.plugin.status", plugin);
+            else return NotFound(context, "plugin.notFound", "No visible plugin matches this id.");
+            return AltaExitCodes.Success;
         }
-
-        WritePlugin(context, "alta.plugin.status", plugin);
+        if (!detailed)
+        {
+            var refs = catalog.Select(p => (object)new { id = PluginId(p.RuntimeKey), p.Scope, state = PluginState(p.State),
+                origin = p.Scope == "builtin" ? "builtin" : "local", p.RuntimeKey }).ToList();
+            foreach (var (entry, package, check) in rows)
+                refs.Add(new { id = entry.PackageId, scope = PluginScopeName(entry.Root.Scope), origin = entry.Declaration is null ? "local" : "git",
+                    state = package is null ? "unavailable" : PluginStateName(package.State), admission = check?.Admission, update = check?.Update,
+                    runtimeKey = package?.Plugins.Count == 1 ? package.Plugins[0].RuntimeKey : null });
+            AltaJsonlWriter.WriteRecord(context.Stdout, new { type = "alta.plugin.refs", plugins = refs });
+            return AltaExitCodes.Success;
+        }
+        foreach (var plugin in catalog) WritePlugin(context, "alta.plugin.item", plugin);
+        foreach (var row in rows) WriteRow(row);
+        WriteSummary(context, "alta.plugin.summary", catalog.Length + rows.Count, truncated: false);
         return AltaExitCodes.Success;
+
+        void WriteRow((PluginInventoryEntry Entry, PluginPackageStatus? Package, PluginCheckRow? Check) row)
+        {
+            var (entry, package, check) = row;
+            var type = target is null ? "alta.plugin.item" : "alta.plugin.status";
+            if (package is not null && entry.Declaration is null)
+                WritePluginPackage(context, runtime!, type, package, null, target is not null);
+            else
+            {
+                var spec = entry.Declaration?.Spec;
+                AltaJsonlWriter.WriteRecord(context.Stdout, new { type, version = 1, correlationId = context.CorrelationId, id = entry.PackageId,
+                    scope = PluginScopeName(entry.Root.Scope), origin = entry.Declaration is null ? "local" : "git",
+                    state = package is null ? "unavailable" : PluginStateName(package.State), enabled = package?.Enabled,
+                    admission = check?.Admission, update = check?.Update, reason = check?.Reason, repo = spec?.Git, path = spec?.Path,
+                    selector = spec?.Branch ?? spec?.Tag ?? spec?.Commit, owner = entry.Declaration?.Owner.ConfigPath,
+                    installedCommit = check?.Approval?.Commit, latestCommit = check?.Result?.Target, checkedAt = check?.CheckedAt });
+            }
+        }
     }
 
     private static async ValueTask<int> HandlePluginBuildAsync(AltaCommandContext context, PluginTarget target, bool force, bool reload)
@@ -376,6 +392,7 @@ internal sealed partial class BuiltInAltaCommandContributor
 
         try
         {
+            if (await WorkshopRestrictedAsync(context, package.Package).ConfigureAwait(false)) return PluginBuildDenied(context);
             if (!reload)
             {
                 var built = await workshop.Runtime.BuildPackageAsync(package.Package, force, context.CancellationToken).ConfigureAwait(false);
@@ -383,7 +400,9 @@ internal sealed partial class BuiltInAltaCommandContributor
                 return built.Build is { Succeeded: true } ? AltaExitCodes.Success : AltaExitCodes.Failure;
             }
 
-            var result = await workshop.Runtime.ReloadPackageAsync(package.Package, force, context.CancellationToken).ConfigureAwait(false);
+            if (workshop.WouldInterrupt?.Invoke(package.Package) == true)
+                return PermissionDenied(context, "plugin.running", "This would stop running provider sessions. Reload in Settings > Plugins.");
+            var result = await workshop.Runtime.ReloadPackageAsync(package.Package, force, context.CancellationToken, workshop.WouldInterrupt).ConfigureAwait(false);
             var started = result.Change is PluginPackageChange.Reloaded or PluginPackageChange.Started;
             WritePluginPackage(context, workshop.Runtime, "alta.plugin.reload", result.Status, result.Change, contributions: true, started ? await OfferPluginToolsAsync(context, workshop, result.Status).ConfigureAwait(false) : null);
             return started ? AltaExitCodes.Success : AltaExitCodes.Failure;
@@ -401,7 +420,8 @@ internal sealed partial class BuiltInAltaCommandContributor
         if (await ShellTurnedOffAsync(context).ConfigureAwait(false)) return PluginShellDenied(context);
         try
         {
-            var results = await workshop.Runtime.RefreshPackagesAsync(context.CancellationToken).ConfigureAwait(false);
+            if (await WorkshopRestrictedAsync(context, null, refresh: true).ConfigureAwait(false)) return PluginBuildDenied(context);
+            var results = await workshop.Runtime.RefreshPackagesAsync(context.CancellationToken, workshop.WouldInterrupt).ConfigureAwait(false);
             AltaJsonlWriter.WriteRecord(context.Stdout, new
             {
                 type = "alta.plugin.refresh",
@@ -451,6 +471,10 @@ internal sealed partial class BuiltInAltaCommandContributor
                 $"CodeAlta loads the project plugins of the folder it was started in, '{loaded}'. This session works in '{caller.ProjectPath}': create a global plugin (without --project), or start CodeAlta in that folder.");
         }
 
+        if (await WorkshopRestrictedAsync(context, null, refresh: project).ConfigureAwait(false)) return PluginBuildDenied(context);
+        if (context.Caller.SourceSessionId is not null && context.Services.Get<SessionRuntimeService>() is not null
+            && (await ResolvePluginCallerAsync(context).ConfigureAwait(false) is not { } source
+                || !source.Filter.Allows(SpaceResourceKind.Plugin, id.Trim()))) return PluginBuildDenied(context);
         var created = SourcePluginScaffold.Create(root, id.Trim(), name, description);
         if (created.Package is not { } package)
         {
@@ -468,7 +492,7 @@ internal sealed partial class BuiltInAltaCommandContributor
                 return AltaExitCodes.Success;
             }
 
-            var result = await workshop.Runtime.ReloadPackageAsync(package, force: false, context.CancellationToken).ConfigureAwait(false);
+            var result = await workshop.Runtime.ReloadPackageAsync(package, force: false, context.CancellationToken, workshop.WouldInterrupt).ConfigureAwait(false);
             WritePluginPackage(context, workshop.Runtime, "alta.plugin.created", result.Status, result.Change, contributions: true, await OfferPluginToolsAsync(context, workshop, result.Status).ConfigureAwait(false));
             return AltaExitCodes.Success;
         }
@@ -478,7 +502,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         }
     }
 
-    private static int HandlePluginOpen(AltaCommandContext context, PluginTarget target, string? file, string? line, string? column)
+    private static async ValueTask<int> HandlePluginOpenAsync(AltaCommandContext context, PluginTarget target, string? file, string? line, string? column)
     {
         const string CommandPath = "alta plugin open";
         if (!TryGetPluginWorkshop(context, out var workshop)) return AltaExitCodes.ServiceUnavailable;
@@ -488,7 +512,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         if (failure is { } code) return code;
         if (status is null) return NotFound(context, "plugin.notFound", $"No source plugin '{target.Reference}' was found. `alta plugin list` shows the plugins.");
         var package = status.Package;
-        if (package.Origin.Kind != PluginOriginKind.Local)
+        if (package.Origin.Kind != PluginOriginKind.Local || await WorkshopRestrictedAsync(context, package).ConfigureAwait(false))
             return Unsupported(context, "plugin.readOnly", "Only local plugins can be opened in the editor.");
 
         int? lineNumber = null;
@@ -525,6 +549,8 @@ internal sealed partial class BuiltInAltaCommandContributor
             return NotFound(context, "file.notFound", $"The plugin has no file '{relative}'.");
         }
 
+        if (PluginInventory.IsManagedPath(workshop.Runtime.StartOptions!.GlobalRoot, Path.Combine(package.PackageDirectory, relative)))
+            return Unsupported(context, "plugin.readOnly", "Managed files cannot be opened in the editor.");
         if (!open(package, relative, lineNumber, columnNumber))
         {
             AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "view.unavailable", AltaExitCodes.ServiceUnavailable, "No CodeAlta window is open to show the plugin.");
@@ -655,13 +681,14 @@ internal sealed partial class BuiltInAltaCommandContributor
         if (context.Caller is { Kind: "agent", RunTools: { } runTools } && context.Services.Get<PluginOrchestrationBridge>() is { } bridge)
         {
             // Only a session of the CodeAlta runtime has the tools of its turn.
-            registered = runTools.Set(await bridge.CreateAgentToolsAsync(new PluginAdapterOperationOptions
+            var tools = await bridge.CreateAgentToolsAsync(new PluginAdapterOperationOptions
             {
                 ProjectId = NormalizeOptionalText(context.Caller.SourceProjectId),
                 ProjectPath = NormalizeOptionalText(context.Cwd),
                 SessionId = NormalizeOptionalText(context.Caller.SourceSessionId),
                 IsCodeAltaManagedProvider = true,
-            }, keys, context.CancellationToken).ConfigureAwait(false));
+            }, keys, context.CancellationToken).ConfigureAwait(false);
+            if (!await WorkshopRestrictedAsync(context, status.Package).ConfigureAwait(false)) registered = runTools.Set(tools);
         }
 
         return new
@@ -688,6 +715,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             correlationId = context.CorrelationId,
             id = package.PackageId,
             scope = PluginScopeName(package.Root.Scope),
+            origin = package.Origin.Kind == PluginOriginKind.External ? "git" : "local",
             change = change is { } changed ? PluginChangeName(changed) : null,
             state = PluginStateName(status.State),
             enabled = status.Enabled,
@@ -834,6 +862,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             plugin.DisplayName,
             pluginVersion = plugin.Version,
             plugin.Scope,
+            origin = plugin.Scope == "builtin" ? "builtin" : "local",
             state = PluginState(plugin.State),
             plugin.Diagnostics,
         });

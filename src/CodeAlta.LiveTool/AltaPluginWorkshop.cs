@@ -25,6 +25,9 @@ public sealed class AltaPluginWorkshop
     /// <summary>Gets the plugin runtime of the host.</summary>
     public PluginRuntimeManager Runtime { get; }
 
+    internal Func<PluginGitRequest, CancellationToken, Task<PluginGitReply>>? RequestReview { get; init; }
+    internal Func<SourcePluginPackage?, bool>? WouldInterrupt { get; init; }
+
     /// <summary>
     /// Gets what shows a file of a package to the user in the code editor of the host: the package, the file
     /// relative to its folder (null for the folder alone), then the 1-based line and column. It returns false

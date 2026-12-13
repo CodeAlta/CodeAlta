@@ -871,7 +871,13 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                 userInputRequestHandler, options.EnableUserInputTool), options.AdditionalTools)));
             var modelInfo = await ResolveModelInfoAsync(isModelOverridden ? runModelId : null, options.ContextSizeOverride, linkedCts.Token).ConfigureAwait(false);
             var toolMap = AgentToolBridge.CreateDefinitionMap(allTools);
-            var runTools = new AgentRunTools(toolMap.Keys, allTools.Where(static tool => tool.Spec.Deferred).Select(static tool => tool.Spec));
+            var runTools = new AgentRunTools(toolMap.Keys, allTools.Where(static tool => tool.Spec.Deferred).Select(static tool => tool.Spec))
+            {
+                Interactive = !options.IsNonHumanCaller && !options.IsRelayed && !options.IsProviderInitiated
+                    && options.SourceSessionId is null && options.Provenance is null && options.AskId is null,
+            };
+            run.Tools = runTools;
+            if (run.Relayed) runTools.Interactive = false;
             var toolRun = new ToolCallRun(runId, fileChangeTracker, instructionBundle, modelInfo, runTools, linkedCts.Token) { Tools = toolMap, Intercept = InterceptedTool };
             using var endToolRun = new ToolRunEnd(toolRun);
             providerToolHost?.AttachRun(new AgentProviderRunContext(SessionId, runId, permissionRequestHandler,
@@ -2060,7 +2066,11 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     /// <summary>Marks a run ended when its loop leaves: the scripts of its calls that go on stop adding to it.</summary>
     private sealed class ToolRunEnd(ToolCallRun run) : IDisposable
     {
-        public void Dispose() => run.Ended = true;
+        public void Dispose()
+        {
+            run.RunTools.Interactive = false;
+            run.Ended = true;
+        }
     }
 
     /// <inheritdoc />
@@ -2086,6 +2096,12 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                     $"Local raw-API steering expected run '{expectedRunId.Value}', but active run is '{activeRunId.Value}'.");
             }
 
+            // A steer can change who directs a turn, including while a host confirmation is open.
+            if (_activeRun is { } run && (options.IsNonHumanCaller || options.IsRelayed || options.SourceSessionId is not null || options.Provenance is not null))
+            {
+                run.Relayed = true;
+                if (run.Tools is { } tools) tools.Interactive = false;
+            }
             _pendingSteerInputs.Enqueue(options);
             return activeRunId;
         }
@@ -2487,6 +2503,8 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     private sealed class ActiveRun
     {
         private readonly TaskCompletionSource<bool> _cancel = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal volatile AgentRunTools? Tools;
+        internal volatile bool Relayed;
         internal ActiveRun(AgentRunId id) { Id = id; CancellationWork = CancelAsync(); }
         internal AgentRunId Id { get; }
         internal CancellationTokenSource Cancellation { get; } = new();

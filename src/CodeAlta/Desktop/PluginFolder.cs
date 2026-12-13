@@ -35,8 +35,14 @@ internal readonly record struct PluginFolder(string? ProjectId, string PackageId
     internal static PluginFolder Of(SourcePluginPackage package, string? projectId)
     {
         ArgumentNullException.ThrowIfNull(package);
+        if (package.Origin.Kind != PluginOriginKind.Local) throw new InvalidOperationException("Only a local plugin has an editor folder.");
         return new(package.Root.Scope == PluginScope.Project ? projectId ?? package.Root.ProjectId : null, package.PackageId);
     }
+
+    internal static string JoinKey(SourcePluginPackage package)
+        => package.Origin.Kind == PluginOriginKind.External
+            ? $"managed:{package.Root.Scope}:{package.Origin.OwnerRoot}:{package.PackageId}:{package.Origin.Generation}"
+            : Of(package, package.Root.ProjectId).Id;
 
     /// <summary>Reads an id of a plugin folder; false for anything else, the id of a project included.</summary>
     internal static bool TryParse(string? id, out PluginFolder folder)
@@ -75,6 +81,7 @@ internal readonly record struct PluginFolder(string? ProjectId, string PackageId
     {
         ArgumentNullException.ThrowIfNull(projects);
         string plugins;
+        string? projectRoot = null;
         if (ProjectId is null)
         {
             plugins = Path.Combine(projects.Options.GlobalRoot, "plugins");
@@ -83,10 +90,20 @@ internal readonly record struct PluginFolder(string? ProjectId, string PackageId
         {
             var project = await SettingsProjectScope.ResolveAsync(projects, ProjectId, cancellationToken).ConfigureAwait(false);
             if (project.Root is null) return (project.Status == "ok" ? "unknown_project" : project.Status, null);
-            plugins = Path.Combine(project.Root, ".alta", "plugins");
+            projectRoot = project.Root;
+            plugins = Path.Combine(projectRoot, ".alta", "plugins");
         }
 
         var directory = Path.Combine(plugins, PackageId);
+        var store = new CodeAltaConfigStore(projects.Options);
+        var id = PackageId;
+        try
+        {
+            var claims = projectRoot is null ? store.LoadGlobalPluginSources() : store.LoadProjectPluginSources(projectRoot);
+            if (claims.Declarations.Any(claim => string.Equals(claim.PackageId, id, StringComparison.OrdinalIgnoreCase))
+                || PluginInventory.IsManagedPath(projects.Options.GlobalRoot, Path.Combine(directory, "plugin.cs"))) return ("project_unavailable", null);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { return ("project_unavailable", null); }
         return Directory.Exists(directory) && !PluginInventory.IsManagedPath(projects.Options.GlobalRoot, directory)
             ? ("ok", Path.GetFullPath(directory)) : ("project_unavailable", null);
     }

@@ -25,7 +25,7 @@ internal readonly record struct CanvasIdentity(string PluginKey, string CanvasId
 /// <summary>A canvas that an active plugin declares.</summary>
 /// <param name="Plugin">The active plugin that declares it.</param>
 /// <param name="Canvas">The declaration.</param>
-/// <param name="Package">The id of the folder of the plugin package (<see cref="PluginFolder.Id"/>), or null for a built-in plugin.</param>
+/// <param name="Package">The join key of the plugin package (<see cref="PluginFolder.JoinKey"/>), or null for a built-in plugin.</param>
 internal sealed record CanvasDeclaration(ActivePluginInstance Plugin, PluginCanvasContribution Canvas, string? Package)
 {
     /// <summary>The runtime key of the plugin.</summary>
@@ -219,7 +219,7 @@ internal sealed class DesktopCanvases : IPluginCanvasRuntimeService, ICanvasRpcC
             var plugin = active.FirstOrDefault(candidate => candidate.Instance is not null && candidate.RuntimeContext.IsValid
                 && string.Equals(candidate.Descriptor.RuntimeKey, registration.Handle.PluginRuntimeKey, StringComparison.Ordinal));
             if (plugin is null || found.Any(known => ReferenceEquals(known.Plugin, plugin) && string.Equals(known.Canvas.Id, canvas.Id, StringComparison.Ordinal))) continue;
-            found.Add(new CanvasDeclaration(plugin, canvas, plugin.SourcePackage is { } package ? PluginFolder.Of(package, package.Root.ProjectId).Id : null));
+            found.Add(new CanvasDeclaration(plugin, canvas, plugin.SourcePackage is { } package ? PluginFolder.JoinKey(package) : null));
         }
 
         return found;

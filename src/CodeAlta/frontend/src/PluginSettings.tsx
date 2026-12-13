@@ -8,6 +8,7 @@ import { BrandIcon } from "./BrandIcon";
 import { pluginBrand } from "./brands";
 import { PluginButtonSwitches } from "./pluginButtons/PluginButtonSwitches";
 import { PluginIcon } from "./pluginButtons/PluginIcon";
+import { GitPluginCard, usePluginGit, type GitControls } from "./plugins/GitPlugins";
 import { PluginCard } from "./plugins/PluginCard";
 import { hasPluginFilters, matchesPluginFilters, noPluginFilters, pluginAccent, pluginSourceCounts, usePluginViewPreferences,
   type PluginFacts, type PluginFilters, type PluginSourceFilter, type PluginStateFilter } from "./plugins/pluginView";
@@ -68,14 +69,15 @@ export type PluginRow = Readonly<{ id: string; name: string; description: string
   color: string; cover?: string | null }>;
 
 /** What tells a row from the others: a source plugin of a project and one of the user can have the same id. */
-export const pluginRowKey = (row: PluginRow) => `${row.entry?.scope ?? ""}:${row.id}`;
+const entryKey = (entry: PluginsEntry) => entry.git?.key ?? `${entry.scope}:${entry.id}`;
+export const pluginRowKey = (row: PluginRow) => row.builtIn ? `builtin:${row.id}` : row.entry ? entryKey(row.entry) : row.id;
 
 /**
  * The rows of what the host lists: the plugins that ship with CodeAlta first, enabled until configuration says
  * otherwise. A source plugin that has the id of one of them keeps a row of its own, with its actions.
  */
 export function pluginRows(listed: readonly PluginsEntry[], t: (key: MessageKey) => string): PluginRow[] {
-  const source = (entry: PluginsEntry) => entry.kind === "Source";
+  const source = (entry: PluginsEntry) => !!entry.git || entry.kind === "Source";
   return [
     ...builtIn.map(plugin => {
       // The runtime reads only the global override for a built-in, even if this id also names a source plugin.
@@ -92,8 +94,14 @@ const projectPluginScope = (scope: string | undefined) => scope === "Project" ||
 
 /** What the filters and the search of the page read of a row: its words are its author, its tags and the titles of its canvases. */
 export function pluginFacts(row: PluginRow, canvases: readonly CanvasItem[] = []): PluginFacts {
-  return { id: row.id, name: row.name, description: row.description, enabled: row.enabled, builtIn: row.builtIn, project: !row.builtIn && projectPluginScope(row.entry?.scope),
-    words: [row.entry?.author, ...(row.entry?.tags ?? []), ...pluginCanvases(row, canvases).map(canvas => canvas.title)] };
+  const git = row.entry?.git;
+  const words = [row.entry?.author, ...(row.entry?.tags ?? []), ...pluginCanvases(row, canvases).map(canvas => canvas.title)];
+  const facts = { id: row.id, name: row.name, description: row.description, enabled: row.enabled, builtIn: row.builtIn,
+    project: !row.builtIn && projectPluginScope(row.entry?.scope), words };
+  if (!git) return facts;
+  words.push(git.repo, git.path, git.selector, git.installed, git.commit, git.latestTag);
+  return { ...facts, external: true, updates: git.update === "Available",
+    pending: ["ApprovalRequired", "ConfiguredRevisionChanged", "Modified", "Interrupted"].includes(git.admission) };
 }
 
 /**
@@ -101,7 +109,7 @@ export function pluginFacts(row: PluginRow, canvases: readonly CanvasItem[] = []
  * A plugin that does not run declares none, so its row lists none.
  */
 export function pluginCanvases(row: PluginRow, canvases: readonly CanvasItem[]): readonly CanvasItem[] {
-  const folder = row.entry?.kind === "Source" && !row.builtIn ? row.entry.folder : null;
+  const folder = row.entry?.kind === "Source" && !row.builtIn ? row.entry.git?.package ?? row.entry.folder : null;
   return canvases.filter(canvas => row.builtIn ? canvas.pluginKey === `builtin:${row.id}` : !!folder && canvas.package === folder);
 }
 
@@ -139,7 +147,8 @@ export function PluginProblems({ problems, omitted, files }: { problems: readonl
  * reported; it is built again in the running application while it is turned on, and opened in the code editor.
  */
 export function PluginRows({ rows, disabled, onToggle, onReload, onEdit, onDelete, platform, onReveal, canvases = [], buttons, spaceScope = null, onOpenSettings, question = null, typedSettings,
-  showImages = true, images }: {
+  showImages = true, images, git }: {
+  git?: GitControls;
   rows: readonly PluginRow[]; disabled: boolean;
   /** A question about one row (stopping a plugin whose agents are at work), shown beside it: the key of the row and the question. */
   question?: Readonly<{ key: string; node: ReactNode }> | null;
@@ -167,7 +176,7 @@ export function PluginRows({ rows, disabled, onToggle, onReload, onEdit, onDelet
 }) {
   const { t } = useShellLanguage();
   return <div className="plugin-cards" role="list" aria-label={t("Plugins")} data-setting="plugins.list">
-    {rows.map(row => { const entry = row.entry; const source = entry?.kind === "Source" && !row.builtIn ? entry : null; const errors = entry?.errors ?? [];
+    {rows.map(row => { const entry = row.entry; const source = entry && (entry.kind === "Source" || entry.git) && !row.builtIn ? entry : null; const errors = entry?.errors ?? [];
       const inherited = entry?.scope === "Inherited";
       const settings = !inherited && row.enabled && onOpenSettings ? pluginSettingsPageOf(row, canvases) ?? typedSettings?.get(row.id) ?? null : null;
       const key = pluginRowKey(row);
@@ -180,9 +189,10 @@ export function PluginRows({ rows, disabled, onToggle, onReload, onEdit, onDelet
       return <PluginCard key={key} id={row.id} name={row.name} byline={byline} description={row.description} accent={row.color} off={!row.enabled}
         showCover={showImages} cover={row.cover ?? images?.get(key) ?? null} plainCover={builtInCover("plugin")} icon={icon(20)}
         overlay={question?.key === key ? question.node : null}
-        kind={<Tag minimal round>{t(inherited ? "Inherited" : row.builtIn ? "Built-in" : entry?.scope === "Project" ? "Project" : "User")}</Tag>}
+        kind={<>{entry?.git && <Tag minimal round intent="primary">{t("External")}</Tag>}<Tag minimal round>{t(inherited ? "Inherited" : row.builtIn ? "Built-in" : entry?.scope === "Project" ? "Project" : "User")}</Tag></>}
         status={<>
-          {(entry && entry.kind === "Source" && entry.state !== "Enabled" && entry.state !== "Disabled" || entry?.runtime && runtimeTag[entry.runtime] && !(entry.runtime === "failed" && entry.state === "Failed")
+          {entry?.git && <GitPluginCard entry={entry} git={entry.git} controls={git} disabled={disabled} />}
+          {!entry?.git && (entry && entry.kind === "Source" && entry.state !== "Enabled" && entry.state !== "Disabled" || entry?.runtime && runtimeTag[entry.runtime] && !(entry.runtime === "failed" && entry.state === "Failed")
             || source?.changed && source.runtime === "running") && <div className="plugin-card-status">
             {entry && entry.kind === "Source" && entry.state !== "Enabled" && entry.state !== "Disabled"
               && <Tag minimal round intent={stateIntent[entry.state] ?? "none"}>{entry.state}</Tag>}
@@ -196,15 +206,15 @@ export function PluginRows({ rows, disabled, onToggle, onReload, onEdit, onDelet
         </>}
         footStart={!projectPluginScope(entry?.scope) ? <ResourceSpaceChip scope={spaceScope} kind="plugin" resourceKey={row.id} name={row.name} disabled={disabled} /> : null}
         actions={<>
-          {!inherited && source?.loadable && row.enabled && <Button variant="minimal" size="small" icon={<AppIcon name="refresh" size={15} />} disabled={disabled}
+          {!inherited && source?.loadable && (!source.git || source.git.actions.includes("reload")) && row.enabled && <Button variant="minimal" size="small" icon={<AppIcon name="refresh" size={15} />} disabled={disabled}
             aria-label={t("Reload {name}", { name: row.name })} title={t("Build and reload")} onClick={() => onReload(source, row)} />}
-          {!inherited && source?.folder && source.path && onEdit && <Button variant="minimal" size="small" icon={<AppIcon name="code" size={15} />}
+          {!inherited && !source?.git && source?.folder && source.path && onEdit && <Button variant="minimal" size="small" icon={<AppIcon name="code" size={15} />}
             aria-label={t("Edit {name}", { name: row.name })} title={t("Edit in the code editor")}
             onClick={() => onEdit({ id: source.folder!, path: source.path!, name: source.id })} />}
-          {!inherited && source && onDelete && <RemoveButton name={row.name} disabled={disabled} onRemove={() => onDelete(source)} />}
+          {!inherited && source && !source.git && onDelete && <RemoveButton name={row.name} disabled={disabled} onRemove={() => onDelete(source)} />}
           {settings && <Button variant="minimal" size="small" icon={<AppIcon name="settings" size={15} />} aria-label={t("Settings of {name}", { name: row.name })}
             title={t("Settings of {name}", { name: row.name })} onClick={() => onOpenSettings?.(settings)} />}
-          <Switch checked={row.enabled} disabled={disabled || inherited || entry?.disabledByRepository} aria-label={t("Enable {name}", { name: row.name })} onChange={event => onToggle(row.id, event.currentTarget.checked, row)} />
+          <Switch checked={row.enabled} disabled={disabled || inherited || entry?.disabledByRepository || !!entry?.git && !entry.git.actions.includes("enable")} aria-label={t("Enable {name}", { name: row.name })} onChange={event => onToggle(row.id, event.currentTarget.checked, row)} />
         </>}>
         {(tabs.length > 0 || own.length > 0 || (source?.tags?.length ?? 0) > 0) && <div className="plugin-card-chips">
           {tabs.map(canvas => <Tag key={canvas.id} minimal className="plugin-canvas" icon={<AppIcon name="canvases" size={12} />}>{t("Canvas: {title} ({scope})", { title: canvas.title, scope: t(canvasScope(canvas)) })}</Tag>)}
@@ -214,7 +224,7 @@ export function PluginRows({ rows, disabled, onToggle, onReload, onEdit, onDelet
           </PopoverNext>}
           {source?.tags?.map(tag => <Tag key={tag} minimal round className="plugin-card-tag">{tag}</Tag>)}
         </div>}
-        {source?.path && <SettingsFileLocation path={source.path} platform={platform}
+        {!source?.git && source?.path && <SettingsFileLocation path={source.path} platform={platform}
           onReveal={source.folder && onReveal ? () => onReveal({ id: source.folder!, path: source.path!, name: source.id }) : undefined} />}
       </PluginCard>; })}
   </div>;
@@ -228,24 +238,24 @@ function usePluginImages(api: Pick<typeof plugins, "image">, epoch: string | nul
   const [images, setImages] = useState<ReadonlyMap<string, string>>(new Map());
   // What was read, by the row and the token of its picture.
   const read = useRef(new Map<string, string>());
-  const wantedKey = listed.filter(entry => entry.kind === "Source" && entry.image).map(entry => `${entry.scope}:${entry.id}:${entry.image}`).join("\n");
+  const wantedKey = listed.filter(entry => entry.kind === "Source" && entry.image).map(entry => `${epoch}:${projectId}:${entryKey(entry)}:${entry.image}`).join("\n");
   useEffect(() => {
     if (!wanted || !epoch) return;
     const abort = new AbortController();
     const withPicture = listed.filter(entry => entry.kind === "Source" && entry.image);
     const publish = () => { if (!abort.signal.aborted) setImages(new Map(withPicture.flatMap(entry => {
-      const data = read.current.get(`${entry.scope}:${entry.id}:${entry.image}`);
-      return data ? [[`${entry.scope}:${entry.id}`, data] as const] : [];
+      const data = read.current.get(`${epoch}:${projectId}:${entryKey(entry)}:${entry.image}`);
+      return data ? [[entryKey(entry), data] as const] : [];
     }))); };
     publish();
     void (async () => {
       for (const entry of withPicture) {
-        const key = `${entry.scope}:${entry.id}:${entry.image}`;
+        const key = `${epoch}:${projectId}:${entryKey(entry)}:${entry.image}`;
         if (read.current.has(key)) continue;
         try {
-          const reply = await api.image({ expectedEpoch: epoch, projectId, scope: entry.scope, id: entry.id }, { signal: abort.signal, timeoutMilliseconds: 15000 });
+          const reply = await api.image({ expectedEpoch: epoch, projectId, scope: entry.scope, id: entry.id, key: entry.git?.key ?? null }, { signal: abort.signal, timeoutMilliseconds: 15000 });
           if (abort.signal.aborted) return;
-          if (reply.status === "ok" && reply.mime && reply.data) { read.current.set(key, `data:${reply.mime};base64,${reply.data}`); publish(); }
+          if (reply.status === "ok" && reply.mime && reply.data && reply.token === entry.image) { read.current.set(key, `data:${reply.mime};base64,${reply.data}`); publish(); }
         } catch { /* The card draws the picture of a plugin that has none. */ }
       }
     })();
@@ -292,7 +302,6 @@ export function PluginSettings({ epoch, project, revision = 0, onEdit, onOpenFil
   const [working, setWorking] = useState(false);
   const [draft, setDraft] = useState<{ id: string; description: string } | null>(null);
   const writeScope: SettingsScope = project ? scope : "Global";
-  const disabled = busy || working;
   const listed = listing?.plugins ?? [];
   const rows = pluginRows(listed, t);
   // The pictures of the cards are on or off, as the user left them; the search and the filters start empty each time.
@@ -302,6 +311,9 @@ export function PluginSettings({ epoch, project, revision = 0, onEdit, onOpenFil
   const facts = rows.map(row => pluginFacts(row, canvases));
   const shown = rows.filter((_, index) => matchesPluginFilters(facts[index], filters));
   const counts = pluginSourceCounts(facts, filters);
+  const git = usePluginGit({ api, epoch, projectId, listing, scope: writeScope, filters, setFilters, facts,
+    shown: shown.flatMap(row => row.entry?.git ? [row.entry] : []), reload, disabled: busy || working || loading });
+  const disabled = busy || working || git.busy;
   const images = usePluginImages(api, epoch, projectId, listed, view.images);
   // The buttons that running plugins put in the window, to be shown or hidden here.
   const buttonsHost = useContext(PluginButtonsContext);
@@ -337,21 +349,21 @@ export function PluginSettings({ epoch, project, revision = 0, onEdit, onOpenFil
     if (!askBeforeStop || !epoch) { go(); return; }
     let sessions = 0;
     try {
-      const reply = await api.providerSessions({ expectedEpoch: epoch, id: row.id }, { timeoutMilliseconds: 8000 });
+      const reply = await api.providerSessions({ expectedEpoch: epoch, id: row.id, scope: row.builtIn ? "BuiltIn" : row.entry?.scope ?? null, key: row.entry?.git?.key ?? null }, { timeoutMilliseconds: 8000 });
       sessions = reply.status === "ok" ? reply.sessions : 0;
     } catch { /* Not known: nothing to ask about. */ }
     if (sessions > 0) setStopping({ key: pluginRowKey(row), name: row.name, sessions, reload, go });
     else go();
   }
-  const setEnabled = (id: string, enabled: boolean, scope: SettingsScope) => void change(
-    () => api.setEnabled({ expectedEpoch: epoch, projectId, scope, id, enabled }, { timeoutMilliseconds: 120000 }),
+  const setEnabled = (id: string, enabled: boolean, scope: SettingsScope, key: string | null) => void change(
+    () => api.setEnabled({ expectedEpoch: epoch, projectId, scope, id, enabled, key }, { timeoutMilliseconds: 120000 }),
     result => result.applied ? "Saved." : "Saved. Plugin changes apply the next time CodeAlta starts.");
   const toggle = (id: string, enabled: boolean, row: PluginRow) => {
-    const apply = () => setEnabled(id, enabled, row.builtIn ? "Global" : writeScope);
+    const apply = () => setEnabled(id, enabled, row.builtIn ? "Global" : row.entry?.git ? row.entry.scope === "Project" ? "Project" : "Global" : writeScope, row.entry?.git?.key ?? null);
     if (enabled) apply(); else void guard(row, false, apply);
   };
   const reloadEntry = (entry: PluginsEntry) => void change(
-    () => api.reload({ expectedEpoch: epoch, projectId, scope: entry.scope === "Project" ? "Project" : "Global", id: entry.id }, { timeoutMilliseconds: 180000 }),
+    () => api.reload({ expectedEpoch: epoch, projectId, scope: entry.scope === "Project" ? "Project" : "Global", id: entry.id, key: entry.git?.key ?? null }, { timeoutMilliseconds: 180000 }),
     () => "Plugin reloaded.");
   const rebuild = (entry: PluginsEntry, row?: PluginRow) => row ? void guard(row, true, () => reloadEntry(entry)) : reloadEntry(entry);
   const question = stopping && {
@@ -364,7 +376,7 @@ export function PluginSettings({ epoch, project, revision = 0, onEdit, onOpenFil
       onCancel={() => setStopping(null)} />,
   };
   const remove = (entry: PluginsEntry) => void change(
-    () => api.delete({ expectedEpoch: epoch, projectId, scope: entry.scope === "Project" ? "Project" : "Global", id: entry.id }, { timeoutMilliseconds: 120000 }),
+    () => api.delete({ expectedEpoch: epoch, projectId, scope: entry.scope === "Project" ? "Project" : "Global", id: entry.id, key: null }, { timeoutMilliseconds: 120000 }),
     () => "Removed.");
   const draftId = draft?.id.trim() ?? "";
   const draftProblem: MessageKey | null = !draft ? null : !pluginId.test(draftId) ? "Use letters, digits, dots, dashes or underscores for the plugin id."
@@ -382,7 +394,7 @@ export function PluginSettings({ epoch, project, revision = 0, onEdit, onOpenFil
 
   return <SettingsPage className="plugin-settings" label={t("Plugins")} group="Extensions" title="Plugins" description="Extensions that add tools and integrations to CodeAlta."
     notice={notice} loading={loading} busy={disabled} onReload={() => { reload(); spaceScope?.refresh?.(); }}
-    actions={<PopoverNext placement="bottom-end" isOpen={!!draft} onInteraction={open => setDraft(open ? draft ?? { id: "", description: "" } : null)}
+    actions={<>{git.install}<PopoverNext placement="bottom-end" isOpen={!!draft} onInteraction={open => setDraft(open ? draft ?? { id: "", description: "" } : null)}
       content={<div className="settings-editor-popover">
         <FormGroup label={t("Plugin id")} labelFor="plugin-id"><InputGroup id="plugin-id" autoFocus value={draft?.id ?? ""} spellCheck={false} placeholder="my-plugin"
           onChange={event => setDraft(current => current && { ...current, id: event.target.value })} /></FormGroup>
@@ -391,11 +403,12 @@ export function PluginSettings({ epoch, project, revision = 0, onEdit, onOpenFil
         {draftProblem && draft?.id && <span className="settings-editor-problem" role="alert">{t(draftProblem)}</span>}
         <Button intent="primary" disabled={!!draftProblem || disabled} onClick={() => void create()}>{t(writeScope === "Project" ? "Create in project" : "Create")}</Button>
       </div>}>
-      <Button intent="primary" icon={<AppIcon name="plus" size={15} />} disabled={!listing || disabled}>{t("New plugin")}</Button></PopoverNext>}>
+      <Button intent="primary" icon={<AppIcon name="plus" size={15} />} disabled={!listing || disabled}>{t("New plugin")}</Button></PopoverNext></>}>
     {!listing ? <SettingsUnavailable loading={loading} icon="plugin" title="Plugins unavailable" /> : <>
       {project && <div className="settings-editor-toolbar"><ScopeChoice value={scope} project={project} disabled={disabled} onChange={setScope} /></div>}
       <SettingsFileLocations files={files} disabled={disabled} />
       <PluginProblems problems={listing.problems ?? []} omitted={listing.omitted} files={files} />
+      {git.panel}
       <div className="plugin-toolbar" role="search" aria-label={t("Find a plugin")}>
         <InputGroup className="plugin-toolbar-search" type="search" value={filters.query} placeholder={t("Search plugins")} aria-label={t("Search plugins")}
           leftElement={<span className="plugin-toolbar-search-icon"><AppIcon name="search" size={14} /></span>}
@@ -407,10 +420,12 @@ export function PluginSettings({ epoch, project, revision = 0, onEdit, onOpenFil
         <SegmentedControl size="small" aria-label={t("Whether the plugins are turned on")} value={filters.state}
           onValueChange={value => setFilters(current => ({ ...current, state: value as PluginStateFilter }))}
           options={[{ label: t("Any state"), value: "all" }, { label: t("On"), value: "on" }, { label: t("Off"), value: "off" }]} />
+        {git.filters}
         <div data-setting="plugins.pictures"><Switch className="plugin-toolbar-images" checked={view.images} label={t("Pictures")} alignIndicator="end" onChange={event => showImages(event.currentTarget.checked)} /></div>
       </div>
+      {git.selection}
       {shown.length > 0
-        ? <PluginRows spaceScope={spaceScope} rows={shown} canvases={canvases} disabled={disabled || !!stopping} question={question} onToggle={toggle} onReload={rebuild} onEdit={onEdit} onDelete={remove} platform={files.platform} onReveal={revealPlugin} buttons={buttons} onOpenSettings={onOpenSettings} typedSettings={typedSettings}
+        ? <PluginRows git={git.controls} spaceScope={spaceScope} rows={shown} canvases={canvases} disabled={disabled || !!stopping} question={question} onToggle={toggle} onReload={rebuild} onEdit={onEdit} onDelete={remove} platform={files.platform} onReveal={revealPlugin} buttons={buttons} onOpenSettings={onOpenSettings} typedSettings={typedSettings}
             showImages={view.images} images={images} />
         : <NonIdealState className="plugin-none" icon={<AppIcon name="search" size={32} />} title={t("No plugin matches")}
             action={hasPluginFilters(filters) ? <Button onClick={() => setFilters(noPluginFilters)}>{t("Clear the search and the filters")}</Button> : undefined} />}

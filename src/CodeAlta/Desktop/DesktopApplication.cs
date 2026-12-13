@@ -410,6 +410,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         public Speech.SherpaRuntime SherpaRuntime = null!;
         public ScratchpadStartupCleanup StartupScratchpadCleanup = null!;
         public PluginAltaServiceBridge? PluginAlta;
+        public PluginsService PluginManagement = null!;
         public CodeAlta.Plugins.PrivateNetworks.PrivateNetworkRegistry PrivateNetworks = null!;
         public DesktopStartupStatus StartupStatus = null!;
         public SessionRetentionProtection RetentionProtection = null!;
@@ -986,6 +987,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             ("sessions", async () => { if (state.Workspace is not null) await Task.WhenAll(state.Workspace.CloseImportsAsync(), state.Workspace.CloseSessionsAsync()); }),
             ("automations", async () => { if (state.Automations is not null) await state.Automations.DisposeAsync(); }), // Nothing more is started; sessions end with the host.
             ("terminals", async () => { if (state.Terminals is not null) await state.Terminals.CloseAsync(); }), // The programs of the terminals end with the application.
+            ("plugin reviews", () => { state.PluginManagement?.CloseReviews(); return ValueTask.CompletedTask; }),
             ("reminders", async () => { if (state.Reminders is not null) await state.Reminders.DisposeAsync(); }),
             ("providers", async () => { if (state.Providers is not null) await state.Providers.DrainAsync(); }),
             ("pseudonymizer models", () => { _pseudonymizerModels?.Dispose(); return ValueTask.CompletedTask; }), // A download stops; the workers of the models end.
@@ -1107,6 +1109,10 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         var sessionBrowsers = state.Browsers!;
 
         DesktopPlugins.LogStartupDiagnostics(host.PluginRuntime);
+        if (host.PluginRuntime.LastInventory is { } inventory)
+            state.PluginUi.NotifyPendingApprovals(inventory.Entries.Count(entry => entry.Admission is
+                ExternalPluginAdmission.ApprovalRequired or ExternalPluginAdmission.ConfiguredRevisionChanged
+                or ExternalPluginAdmission.Modified or ExternalPluginAdmission.Interrupted));
         if (DesktopPlugins.DescribeStartupFailures(host.PluginRuntime.Diagnostics) is { } pluginFailures) state.PluginUi.NotifyProblem(pluginFailures);
         // A session whose background job runs is at work too: exiting ends the command.
         shell.RunningSessions = host.RuntimeService.CountSessionsAtWork;
@@ -1328,7 +1334,15 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         // and loading a plugin runs code: a host that has the user review the commands of its sessions does not let
         // a session do it with an alta command.
         if (state.PluginAlta is not null) host.PluginRuntime.Changed += (_, _) => shell.NotifyPluginsChanged();
-        var pluginWorkshop = state.PluginAlta is null || options.ReviewOwnedCommandPermissions ? null : DesktopPlugins.Workshop(host.PluginRuntime, editorView);
+        var management = state.PluginManagement = new PluginsService(host.ProjectCatalog, epoch, host.PluginRuntime)
+        {
+            ProviderTypes = state.PluginProviderTypes,
+            Sessions = host.RuntimeService.ListOverview,
+            Verifier = host.Credentials?.Verifier,
+            ShowReview = session => state.DesktopSettings.Open("plugins", null, session),
+            Notify = shell.NotifyPluginsChanged,
+        };
+        var pluginWorkshop = state.PluginAlta is null || options.ReviewOwnedCommandPermissions ? null : DesktopPlugins.Workshop(host.PluginRuntime, editorView, management);
         // The tasks and the plans of the projects: files of each project, and the sessions of this instance that proposed or run them.
         var workItems = state.WorkItems = new CodeAlta.Catalog.WorkItems.WorkItemService(worktreeConfig, host.CatalogOptions.StateRoot);
         // A plan that is deleted takes its review with it.
@@ -1698,11 +1712,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             SkillUses = spaceId => _skillUsage?.UsesFor(spaceId) ?? new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase),
         };
         builder.AddSkillsService(skills);
-        builder.AddPluginsService(new PluginsService(host.ProjectCatalog, epoch, host.PluginRuntime)
-        {
-            ProviderTypes = state.PluginProviderTypes,
-            Sessions = host.RuntimeService.ListOverview,
-        });
+        builder.AddPluginsService(state.PluginManagement);
         builder.AddApplicationLogsService(applicationLogs);
         state.Providers = new ModelCatalogService(host.ModelProviderRegistry, host.ModelProviderInitializationService, epoch, new DesktopDefaultProvider(host.CatalogOptions), state.ModelsDev);
         _ = state.Providers.StartInitialization(state.Shown.Shown); // Retained and joined by providers.DrainAsync.

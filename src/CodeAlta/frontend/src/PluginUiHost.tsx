@@ -63,6 +63,10 @@ export function PluginUiHost({ epoch, onPrompt, onDraft, onOpenSession, api = pl
           const requestId = event.requestId;
           if (event.kind === "notify" && (event.message || event.title)) {
             showToast(noticeToast(event, handlers.current.t("Open"), id => handlers.current.onOpenSession(id)));
+          } else if (event.kind === "plugin-approvals" && event.text) {
+            showToast({ intent: "none", icon: "info-sign", timeout: 8000,
+              message: event.text === "1" ? handlers.current.t("An external plugin needs approval.")
+                : handlers.current.t("{count} external plugins need approval.", { count: Number(event.text) }) }, "plugin-approvals");
           } else if (event.kind === "ask" && requestId) {
             setAsks(current => current.some(ask => ask.requestId === requestId) ? current : [...current, { ...event, requestId }]);
           } else if (event.kind === "close" && requestId) {

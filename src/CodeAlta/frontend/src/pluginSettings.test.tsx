@@ -5,11 +5,12 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { CanvasItem, PluginsEntry } from "#neoastra";
 import { locales, translate } from "./localization";
 import { PluginProblems, PluginRows, pluginCanvases, pluginFacts, pluginFailure, pluginRows, pluginSettingsPageOf } from "./PluginSettings";
+import { GitReview, upgradeCandidate } from "./plugins/GitPlugins";
 import { ShellLanguageContext } from "./shellLanguage";
 
 const never = () => assert.fail("rendering must not act");
 const entry = (id: string, change: Partial<PluginsEntry> = {}): PluginsEntry => ({
-  id, name: id, description: null, kind: "Source", scope: "Global", state: "Enabled", enabled: true, enabledGlobal: null, enabledProject: null,
+  id, name: id, description: null, kind: "Source", origin: "local", git: null, scope: "Global", state: "Enabled", enabled: true, enabledGlobal: null, enabledProject: null,
   runtime: "running", runtimeMessage: null, folder: `plugin:global:${id}`, path: `/home/.alta/plugins/${id}`, loadable: true, changed: false, errors: null,
   icon: null, color: null, version: null, author: null, tags: null, image: null, disabledByRepository: false, ...change,
 });
@@ -33,6 +34,37 @@ test("the plugins that ship with CodeAlta come first and are on until configurat
   assert.equal(rows[1].entry?.id, "git");
   assert.equal(rows[9].description, "Keeps notes.");
   assert.deepEqual(pluginRows([], english).map(row => row.id), ["mcp", "git", "jira", "statistics", "landing", "ui", "acp", "mobile", "pseudonymizer"]);
+});
+
+test("Git cards and reviews are distinct, localized, and never an editor or trash target", () => {
+  const git = { key: "team:notes:2", owner: "/project/.alta/config.toml", generation: "2", package: "managed:notes:2", admission: "Verified",
+    repo: "https://github.com/team/tools", path: "plugins/notes", selector: "notes/v2.0.0", commit: null, installed: "b".repeat(40), latest: "c".repeat(40),
+    latestTag: "notes/v3.0.0", update: "Available", reason: null, checkedAt: new Date().toISOString(), actions: ["upgrade", "check", "source"] };
+  const managed = entry("notes", { origin: "git", git, folder: null, path: null });
+  const rows = pluginRows([managed, entry("git", { kind: "Config", origin: "git", git: { ...git, key: "team:git" } })], english);
+  assert.equal(rows.filter(row => row.id === "git").length, 2);
+  assert.deepEqual(pluginCanvases(rows.find(r => r.id === "notes")!, [{ package: git.package } as CanvasItem]).map(c => c.package), [git.package]);
+  assert.ok(upgradeCandidate(managed));
+  for (const patch of [{ reason: "MovedTag" }, { checkedAt: "2001-01-01" }, { admission: "Modified" }, { commit: git.installed, selector: null }, { actions: [] }])
+    assert.equal(upgradeCandidate({ ...managed, git: { ...git, ...patch } }), false);
+  assert.equal(upgradeCandidate({ ...managed, scope: "Inherited" }), false);
+  for (const locale of locales) {
+    const html = card(render([managed], { locale }), "notes");
+    assert.ok(html.includes(translate(locale, "External")));
+    const moved = card(render([{ ...managed, git: { ...git, update: "ReviewRequired", reason: "MovedTag", actions: ["check"] } }], { locale }), "notes");
+    assert.ok(moved.includes(translate(locale, "Tag moved")));
+    assert.doesNotMatch(moved, /MovedTag/);
+    assert.match(html, /github\.com\/team\/tools · plugins\/notes · notes\/v2\.0\.0 · bbbbbbb/);
+    assert.doesNotMatch(html, /Edit notes|Remove notes|outside the sandbox/);
+    assert.match(html, /type="checkbox"/);
+    const review = renderToStaticMarkup(createElement(ShellLanguageContext.Provider, { value: { locale, choice: locale, setLanguage: never } },
+      createElement(GitReview, { busy: false, run: never, review: { token: "secret", operation: "upgrade", owner: git.owner, sessions: 2, projectId: "team",
+        changes: [{ id: "notes", repo: git.repo, path: git.path, branch: null, tag: git.latestTag, pin: git.latest, previous: git.installed, previousTag: git.selector,
+          commit: git.latest, editsConfig: true, baselineUnavailable: false, added: 0, removed: 0, changed: 1, files: ["plugin.cs"], directives: [] }] } })));
+    assert.ok(review.includes(translate(locale, "External plugin: builds and runs with your permissions, outside the sandbox.")));
+    assert.ok(review.includes(git.latest) && review.includes(git.installed) && review.includes(git.owner) && review.includes("plugin.cs"));
+    assert.doesNotMatch(review, /secret/);
+  }
 });
 
 test("an inherited plugin is visible as a read-only project plugin", () => {

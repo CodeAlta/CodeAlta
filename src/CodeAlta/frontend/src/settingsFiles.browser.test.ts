@@ -121,7 +121,7 @@ test("a settings page says where its files are, and opens, copies and shows them
     assert.deepEqual(await evaluate(calls("delete")), [], "Nothing is removed before it is confirmed.");
     // The folder could not be moved: the page says so, and the plugin stays listed.
     await act(`${fixture}.state.deleteStatus = "trash_failed"; ${confirm}.querySelector('button').click()`);
-    assert.deepEqual(await evaluate(calls("delete")), [{ expectedEpoch: "epoch", projectId: "p", scope: "Global", id: "commits" }]);
+    assert.deepEqual(await evaluate(calls("delete")), [{ expectedEpoch: "epoch", projectId: "p", scope: "Global", id: "commits", key: null }]);
     await until(`document.querySelector('[role=alert].bp6-callout')?.textContent === ${JSON.stringify(translate("en", "It could not be moved to the Trash."))}`, "the failure is said");
     assert.equal(await evaluate(`${card("commits")} !== undefined`), true);
     // Confirmed again, it is removed: the list is read again without it, and the other plugin stays.
@@ -177,7 +177,41 @@ test("a settings page says where its files are, and opens, copies and shows them
       await act(`${projectScope}.click()`);
       await act(`${card("Jira")}.querySelector('.bp6-switch input').click()`);
       await until(`${calls("setEnabled")}.length === 4`);
-      assert.deepEqual(await evaluate(`${calls("setEnabled")}.at(-1)`), { expectedEpoch: "epoch", projectId: "p", scope: "Global", id: "jira", enabled: false });
+      assert.deepEqual(await evaluate(`${calls("setEnabled")}.at(-1)`), { expectedEpoch: "epoch", projectId: "p", scope: "Global", id: "jira", enabled: false, key: null });
+    });
+
+    await t.test("Git selection is visible and current, with no default folders or stale reviews", async () => {
+      const byText = (text: string) => `[...document.querySelectorAll("button")].find(button => button.textContent.trim() === ${JSON.stringify(text)})`;
+      const fill = (selector: string, value: string) => `const field = document.querySelector('${selector}');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, ${JSON.stringify(value)});
+        field.dispatchEvent(new Event("input", { bubbles: true }))`;
+      await act(`const f = ${fixture}; f.setWidth(430);
+        f.state.listed = ["first", "second"].map(id => ({ ...f.state.listed[0], id, name: id, scope: "Project", folder: null, path: null,
+          origin: "git", git: { key: id, owner: "project/config.toml", repo: "https://github.com/team/tools", path: "plugins/" + id,
+            selector: "main", installed: "b".repeat(40), latest: "a".repeat(40), checkedAt: new Date().toISOString(),
+            admission: "Verified", update: "Available", actions: ["upgrade","check","source"] } })); f.setEpoch("git")`);
+      await until(`document.querySelectorAll(".plugin-git input").length === 2`);
+      await act(`${byText("Install from Git")}.click()`);
+      assert.equal(await evaluate('document.querySelector(".plugin-git-panel code").textContent'), work.replace(/plugins$/, "config.toml"));
+      await act(fill(".plugin-git-panel input", "https://github.com/team/tools"));
+      await act(`${byText("Inspect")}.click()`);
+      assert.deepEqual(await evaluate(`[...document.querySelectorAll(".plugin-git-panel input[type=checkbox]")].map(c => c.checked)`), [false, false, true]);
+      assert.equal(await evaluate(`${byText("Review changes")}.disabled`), true);
+      assert.equal(await evaluate(`[...document.querySelectorAll(".plugin-git-panel, .plugin-git")].every(e => e.scrollWidth <= e.clientWidth + 1)`), true);
+      await act(`document.querySelector(".plugin-git-panel input[type=checkbox]").click()`);
+      assert.equal(await evaluate(`${byText("Review changes")}.disabled`), false);
+      await act(`${byText("Install from Git")}.click()`);
+      const all = '[...document.querySelectorAll("label")].find(l => l.textContent === "Select visible").querySelector("input")';
+      await act(`${all}.click()`);
+      assert.equal(await evaluate(`${byText("Upgrade selected (2)")}.disabled`), false);
+      await act(fill(".plugin-toolbar-search input", "second"));
+      assert.equal(await evaluate('document.querySelectorAll(".plugin-git input:checked").length'), 0);
+      await act(`${all}.click(); ${fixture}.state.holdGit = true`);
+      await act(`${byText("Upgrade selected (1)")}.click()`);
+      assert.deepEqual(await evaluate(`${calls("git")}.at(-1).selection.map(r => r.id)`), ["second"]);
+      await act(`${fixture}.setProjectId("another")`);
+      await act(`${fixture}.state.pendingGit()`);
+      assert.equal(await evaluate('document.body.textContent.includes("stale-owner")'), false);
     });
 
     // The Skills page, when the configuration file of the user does not parse: the skills are listed all the same,

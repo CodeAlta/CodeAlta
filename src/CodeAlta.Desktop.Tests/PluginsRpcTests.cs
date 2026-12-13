@@ -1,7 +1,9 @@
 using System.Security.AccessControl;
 using System.Security.Principal;
 using CodeAlta.Catalog;
+using CodeAlta.Credentials;
 using CodeAlta.Desktop.Rpc;
+using CodeAlta.Plugins.Tests;
 using CodeAlta.Plugins;
 using CodeAlta.Plugins.Abstractions;
 
@@ -551,20 +553,33 @@ public sealed class PluginsRpcTests
             var types = new CodeAlta.Hosting.PluginModelProviderTypes(endpoints);
             types.Attach(runtime.GetModelProviderTypes);
             types.RegisterOrReplace(new CodeAlta.Agent.ModelProviderRegistry(), new CodeAltaConfigStore(projects.Options), projects.Options.GlobalRoot, includeDisabled: false);
+            var presence = new Presence();
+            var anotherRunning = false;
             var service = new PluginsService(projects, Epoch, runtime)
             {
+                Verifier = presence,
                 ProviderTypes = types,
-                Sessions = static () =>
+                Sessions = () =>
                 [
                     new("s1", null, "With the agent", Running: true, 0, false) { ProviderKey = "agent-one" },
                     new("s2", null, "With the other agent", Running: true, 0, false) { ProviderKey = "AGENT-TWO" },
-                    new("s3", null, "Idle with the agent", Running: false, 0, false) { ProviderKey = "agent-one" },
+                    new("s3", null, "Idle with the agent", Running: anotherRunning, 0, false) { ProviderKey = "agent-one" },
                     new("s4", null, "With another provider", Running: true, 0, false) { ProviderKey = "codex" },
                 ],
             };
 
             var agents = service.ProviderSessions(new(Epoch, "Agents"));
             Assert.AreEqual(("ok", 2), (agents.Status, agents.Sessions));
+            Assert.AreEqual(0, service.ProviderSessions(new(Epoch, "agents", "Project")).Sessions);
+            Assert.AreEqual(0, service.ProviderSessions(new(Epoch, "agents", "Global", "wrong-generation")).Sessions);
+            Assert.IsTrue(service.WouldInterrupt(null));
+            Assert.AreEqual("unavailable", (await service.SetEnabledAsync(new(Epoch, null, "Global", "agents", false), default)).Status,
+                "A forged switch cannot dismiss the host-side check when other sessions are running.");
+            presence.Available = true;
+            presence.DuringChallenge = () => anotherRunning = true;
+            Assert.AreEqual("stale", (await service.SetEnabledAsync(new(Epoch, null, "Global", "agents", false), default)).Status,
+                "A session that started while confirming the previous set was not reviewed.");
+            Assert.AreEqual(3, service.ProviderSessions(new(Epoch, "agents", "BuiltIn")).Sessions);
             CollectionAssert.AreEqual(new[] { "AGENT-TWO", "agent-one" }, agents.Providers.ToArray());
             Assert.AreEqual(("ok", 0), (service.ProviderSessions(new(Epoch, "quiet")).Status, service.ProviderSessions(new(Epoch, "quiet")).Sessions), "A plugin without providers.");
             Assert.AreEqual(0, service.ProviderSessions(new(Epoch, "missing")).Sessions);
@@ -577,6 +592,205 @@ public sealed class PluginsRpcTests
             try { Directory.Delete(root, recursive: true); }
             catch (IOException) { /* Best-effort cleanup of a temporary directory. */ }
         }
+    }
+
+    private sealed class Presence : IUserPresenceVerifier
+    {
+        public bool Available { get; set; }
+        public Action? DuringChallenge { get; set; }
+        public int Challenges { get; private set; }
+
+        public ValueTask<UserPresenceAvailability> GetAvailabilityAsync(CancellationToken cancellationToken) => ValueTask.FromResult(new UserPresenceAvailability(Available, null));
+        public ValueTask<UserPresenceResult> VerifyAsync(string message, CancellationToken cancellationToken)
+        {
+            Challenges++;
+            DuringChallenge?.Invoke();
+            return ValueTask.FromResult(UserPresenceResult.Verified);
+        }
+    }
+
+    [TestMethod]
+    public async Task GitReviewIsBoundToOwnerConfigRefAndUserPresenceAndCanOnlyBeAppliedOnce()
+    {
+        using var repo = new ExternalPluginRepository();
+        repo.Write("plugin.cs", "// one");
+        var picture = new byte[] { 0x52, 0x49, 0x46, 0x46, 0, 1, 2, 3 };
+        repo.Write("plugin.webp", picture);
+        repo.Commit();
+        var catalog = new ProjectCatalog(new CatalogOptions { GlobalRoot = repo.Profile });
+        var elsewhere = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(repo.Profile)!, "elsewhere")).FullName;
+        var project = await catalog.UpsertFromPathAsync(elsewhere);
+        await using var runtime = new PluginRuntimeManager();
+        await runtime.StartAsync(repo.Options with { GitOverride = repo.Client });
+        var verifier = new Presence();
+        var service = new PluginsService(catalog, Epoch, runtime) { Verifier = verifier };
+        var inspect = new PluginsGitRequest(Epoch, project.Id, "inspect", "Project", Repo: ExternalPluginRepository.Url, Branch: "main");
+        Assert.AreEqual("stale_epoch", (await service.GitAsync(inspect with { ExpectedEpoch = "old" }, default)).Status);
+        Assert.AreEqual("unavailable", (await service.GitAsync(inspect, default)).Status);
+        Assert.IsEmpty(repo.Advertisements);
+        Assert.AreEqual(0, verifier.Challenges);
+        verifier.Available = true;
+        async Task<PluginsGitRequest> Prepare()
+        {
+            var inspected = await service.GitAsync(inspect, default);
+            Assert.AreEqual("ok", inspected.Status, inspected.Reason);
+            var candidate = inspected.Candidates!.Single();
+            Assert.AreEqual("", candidate.Path);
+            var ready = await service.GitAsync(new(Epoch, project.Id, "add", "Project",
+                [new("team", Path: "", Target: candidate.Commit)], Token: inspected.Token), default);
+            Assert.AreEqual("ok", ready.Status, ready.Reason);
+            Assert.AreEqual(candidate.Commit, ready.Review!.Changes.Single().Pin);
+            Assert.AreEqual(Path.Combine(elsewhere, ".alta", "config.toml"), ready.Review.Owner);
+            var apply = new PluginsGitRequest(Epoch, project.Id, "apply", Token: ready.Review.Token);
+            Assert.AreEqual("stale", (await service.GitAsync(apply with { ProjectId = null }, default)).Status);
+            return apply;
+        }
+        var config = Path.Combine(Directory.CreateDirectory(Path.Combine(elsewhere, ".alta")).FullName, "config.toml");
+        var changed = await Prepare();
+        File.WriteAllText(config, "# Do not lose this edit.\n");
+        Assert.AreEqual("stale", (await service.GitAsync(changed, default)).Status);
+        Assert.AreEqual("# Do not lose this edit.\n", File.ReadAllText(config));
+        var moved = await Prepare();
+        verifier.DuringChallenge = () => { repo.Write("plugin.cs", "// two"); repo.Commit(); };
+        Assert.AreEqual("stale", (await service.GitAsync(moved, default)).Status);
+        verifier.DuringChallenge = null;
+        var install = await Prepare();
+        var applied = await service.GitAsync(install, default);
+        Assert.AreEqual("applied", applied.Status, applied.Reason);
+        Assert.AreEqual("NotStarted", applied.Outcomes!.Single().Status);
+        var challenges = verifier.Challenges;
+        Assert.AreEqual("stale", (await service.GitAsync(install, default)).Status);
+        Assert.AreEqual(challenges, verifier.Challenges);
+        Assert.IsEmpty(runtime.ActivePlugins);
+        var row = (await service.ListAsync(new(Epoch, project.Id), default)).Plugins.Single();
+        Assert.AreEqual("Verified", row.Git!.Admission);
+        Assert.IsNull(row.Folder);
+        Assert.IsNull(row.Path);
+        Assert.IsFalse(PluginFolder.TryParse(row.Git.Package, out _));
+        var forged = new PluginsPackageRequest(Epoch, project.Id, "Project", row.Id);
+        Assert.IsNull((await new PluginFolder(project.Id, row.Id).ResolveAsync(catalog, default)).Root);
+        Assert.AreEqual("unknown", (await service.ImageAsync(forged, default)).Status);
+        var imageRequest = forged with { Key = row.Git.Key };
+        var image = await service.ImageAsync(imageRequest, default);
+        Assert.AreEqual("ok", image.Status);
+        Assert.AreEqual(row.Image, image.Token);
+        CollectionAssert.AreEqual(picture, Convert.FromBase64String(image.Data!));
+        Assert.AreEqual("read_only", (await service.DeleteAsync(forged, default)).Status);
+        Assert.AreEqual("read_only", (await service.ReloadAsync(forged, default)).Status);
+        Assert.AreEqual("// two", (await service.GitAsync(new(Epoch, project.Id, "source", Selection: [new(row.Id, row.Git.Key)], File: "plugin.cs"), default)).Text);
+        var original = File.ReadAllText(config);
+        var check = new PluginsGitRequest(Epoch, project.Id, "check", Selection: [new(row.Id, row.Git.Key)]);
+        Assert.AreEqual("Current", (await service.GitAsync(check, default)).Outcomes!.Single().Status);
+        Assert.AreEqual(original, File.ReadAllText(config));
+
+        // A project pin tracks a branch. It must not turn a moving upstream into unconditional consent.
+        repo.Write("plugin.cs", "// three");
+        var third = repo.Commit();
+        Assert.AreEqual("Available", (await service.GitAsync(check, default)).Outcomes!.Single().Status);
+        var upgrade = check with { Operation = "upgrade", Selection = [new(row.Id, row.Git.Key, Target: third)] };
+        var proposed = await service.GitAsync(upgrade, default);
+        Assert.AreEqual("ok", proposed.Status, proposed.Reason);
+        Assert.AreEqual(third, proposed.Review!.Changes.Single().Pin);
+        repo.Write("plugin.cs", "// four");
+        var fourth = repo.Commit();
+        Assert.AreEqual("stale", (await service.GitAsync(new(Epoch, project.Id, "apply", Token: proposed.Review.Token), default)).Status);
+        Assert.AreEqual(original, File.ReadAllText(config));
+        Assert.AreEqual("Available", (await service.GitAsync(check, default)).Outcomes!.Single().Status);
+        Assert.AreEqual("stale", (await service.GitAsync(upgrade, default)).Status);
+        proposed = await service.GitAsync(upgrade with { Selection = [new(row.Id, row.Git.Key, Target: fourth)] }, default);
+        Assert.AreEqual("ok", proposed.Status, proposed.Reason);
+        Assert.AreEqual("applied", (await service.GitAsync(new(Epoch, project.Id, "apply", Token: proposed.Review!.Token), default)).Status);
+        original = File.ReadAllText(config);
+        StringAssert.Contains(original, fourth);
+        Assert.AreEqual("unknown", (await service.ImageAsync(imageRequest, default)).Status, "The image belongs to the reviewed generation.");
+        Assert.AreEqual("stale", (await service.GitAsync(check, default)).Status);
+
+        // A live review belongs to the calling turn. A sandbox switch during the OS prompt invalidates it.
+        var visible = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var interactive = true;
+        var live = new PluginsService(catalog, Epoch, runtime) { Verifier = verifier, ShowReview = visible.TrySetResult };
+        var job = live.RequestReviewAsync(new("remove", "caller", project.Id, false, [row.Id], null, false,
+            () => Task.FromResult(interactive)), default);
+        Assert.AreEqual("caller", await visible.Task.WithinAsync(TestTime.Seconds(5)));
+        var pending = (await live.ListAsync(new(Epoch, project.Id), default)).Review!;
+        verifier.DuringChallenge = () => interactive = false;
+        Assert.AreEqual("stale", (await live.GitAsync(new(Epoch, project.Id, "apply", Token: pending.Token), default)).Status);
+        var refused = await job;
+        Assert.AreEqual(("stale", true), (refused.Status, refused.ReviewRequested));
+        Assert.AreEqual(original, File.ReadAllText(config));
+    }
+
+    [TestMethod]
+    public async Task GitBatchReportsBuildFailureWithoutLosingSuccessfulSelection()
+    {
+        using var repo = new ExternalPluginRepository();
+        repo.Write("good/plugin.cs", "using CodeAlta.Plugins.Abstractions; [Plugin(\"good\")] public sealed class Good : PluginBase { }");
+        repo.Write("bad/plugin.cs", "#error bad");
+        repo.Commit();
+        var catalog = new ProjectCatalog(new CatalogOptions { GlobalRoot = repo.Profile });
+        await using var runtime = new PluginRuntimeManager();
+        await runtime.StartAsync(repo.Options with { IsHeadless = true, GitOverride = repo.Client, Frontend = PluginFrontends.Desktop });
+        var verifier = new Presence { Available = true };
+        var service = new PluginsService(catalog, Epoch, runtime) { Verifier = verifier };
+        var inspected = await service.GitAsync(new(Epoch, null, "inspect", "Global", Repo: ExternalPluginRepository.Url), default);
+        Assert.AreEqual("ok", inspected.Status);
+        var selected = inspected.Candidates!.Select(c => new PluginsGitSelection(c.Path, Path: c.Path, Target: c.Commit)).ToArray();
+        Assert.HasCount(2, selected);
+        var preview = await service.GitAsync(new(Epoch, null, "add", "Global", selected, inspected.Token), default);
+        Assert.AreEqual("ok", preview.Status);
+        var applied = await service.GitAsync(new(Epoch, null, "apply", Token: preview.Review!.Token), default);
+        Assert.AreEqual("partial", applied.Status, applied.Reason);
+        Assert.AreEqual("BuildFailed", applied.Outcomes!.Single(r => r.Id == "bad").Status);
+        Assert.AreEqual("Running", applied.Outcomes!.Single(r => r.Id == "good").Status);
+        Assert.AreEqual(2, verifier.Challenges, "One contact decision and one confirmation for both folders.");
+        Assert.AreEqual("good", new CodeAltaConfigStore(catalog.Options).LoadGlobalPluginSources().Declarations.Single().PackageId);
+        var good = (await service.ListAsync(new(Epoch, null), default)).Plugins.Single();
+        var check = await service.GitAsync(new(Epoch, null, "check", Selection: [new(good.Id, good.Git!.Key)]), default);
+        Assert.AreEqual("Current", check.Outcomes!.Single().Status);
+        Assert.AreEqual(PluginUpdateStatus.Current, runtime.LastInventory!.Entries.Single().CachedUpdate,
+            "Sandboxed readers see the checked state without touching a file or resolving a foreign project.");
+    }
+
+    [TestMethod]
+    public async Task InheritedApprovalPreservesTeamDeclarationAndDisablement()
+    {
+        using var repo = new ExternalPluginRepository();
+        repo.Write("plugin.cs", "// shared");
+        repo.Commit();
+        var projects = new ProjectCatalog(new CatalogOptions { GlobalRoot = repo.Profile });
+        var root = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(repo.Profile)!, "team")).FullName;
+        Directory.CreateDirectory(Path.Combine(root, "app"));
+        Directory.CreateDirectory(Path.Combine(root, ".alta"));
+        File.WriteAllText(ProjectManifest.PathOf(root), "[projects.app]\npath = \"app\"\n");
+        await projects.UpsertFromPathAsync(root);
+        var project = (await projects.LoadAsync()).Single(p => p.DeclaredKey == "app");
+        var config = Path.Combine(root, ".alta", "config.toml");
+        var original = $"[plugins.notes]\nenabled = false\n[plugin_sources.notes]\ngit = \"{ExternalPluginRepository.Url}\"\n";
+        File.WriteAllText(config, original);
+        await using var runtime = new PluginRuntimeManager();
+        await runtime.StartAsync(repo.Options with { GitOverride = repo.Client });
+        var presence = new Presence { Available = true };
+        var service = new PluginsService(projects, Epoch, runtime) { Verifier = presence };
+        var row = (await service.ListAsync(new(Epoch, project.Id), default)).Plugins.Single();
+        Assert.AreEqual(("Inherited", config), (row.Scope, row.Git!.Owner));
+        Assert.DoesNotContain("remove", row.Git.Actions);
+        var approve = new PluginsGitRequest(Epoch, project.Id, "approve", Selection: [new(row.Id, row.Git.Key)]);
+        var preview = await service.GitAsync(approve, default);
+        Assert.AreEqual("ok", preview.Status, preview.Reason);
+        var nearer = Path.Combine(Directory.CreateDirectory(Path.Combine(root, "app", ".alta")).FullName, "config.toml");
+        presence.DuringChallenge = () => File.WriteAllText(nearer, original);
+        Assert.AreEqual("stale", (await service.GitAsync(new(Epoch, project.Id, "apply", Token: preview.Review!.Token), default)).Status);
+        presence.DuringChallenge = null;
+        File.Delete(nearer);
+        preview = await service.GitAsync(approve, default);
+        Assert.AreEqual("ok", preview.Status, preview.Reason);
+        Assert.IsFalse(preview.Review!.Changes.Single().EditsConfig);
+        Assert.AreEqual("applied", (await service.GitAsync(new(Epoch, project.Id, "apply", Token: preview.Review.Token), default)).Status);
+        Assert.AreEqual(original, File.ReadAllText(config));
+        var installed = (await service.ListAsync(new(Epoch, project.Id), default)).Plugins.Single();
+        Assert.IsFalse(installed.Enabled);
+        Assert.AreEqual("Verified", installed.Git!.Admission);
+        Assert.IsFalse(File.Exists(Path.Combine(root, "app", ".alta", "config.toml")));
     }
 
     /// <summary>A built-in plugin that contributes nothing.</summary>

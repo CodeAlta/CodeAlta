@@ -29,7 +29,7 @@ import { SkillSettings } from "./SkillSettings";
 const home = "C:\\Users\\someone-with-a-long-name\\.alta\\plugins";
 const work = "D:\\work\\a-project-with-a-long-name\\.alta\\plugins";
 const entry = (id: string, scope: "Global" | "Project", change: Partial<PluginsEntry> = {}): PluginsEntry => ({
-  id, name: id, description: `What ${id} does.`, kind: "Source", scope, enabledGlobal: null, enabledProject: null, enabled: true, state: "Enabled", runtime: "running",
+  id, name: id, description: `What ${id} does.`, kind: "Source", origin: "local", git: null, scope, enabledGlobal: null, enabledProject: null, enabled: true, state: "Enabled", runtime: "running",
   runtimeMessage: null, folder: scope === "Project" ? `plugin:project:p:${id}` : `plugin:global:${id}`, path: `${scope === "Project" ? work : home}\\${id}`,
   loadable: true, changed: false, errors: null,
   icon: null, color: null, version: null, author: null, tags: null, image: null, disabledByRepository: false, ...change });
@@ -69,6 +69,7 @@ const origins = [
 const state = {
   calls: [] as { method: string; request: unknown }[], opened: 0, edited: [] as string[], copied: [] as string[], openStatus: "ok", deleteStatus: "ok",
   listed: [entry("commits", "Global"), entry("local", "Project")] as PluginsEntry[],
+  pendingGit: null as (() => void) | null, holdGit: false,
   problems: [{ kind: "config", path: "D:\\work\\a-project-with-a-long-name\\.alta\\config.toml", message: "(2,1): expected ]", scope: "Project" }] as PluginsProblem[],
   skills: invalidSkills ? [
     skill("broken-first", "", "ProjectAlta", { title: "Broken first", valid: false, folder: null }),
@@ -155,7 +156,14 @@ const mcpApi = {
   },
 } satisfies typeof mcpServers;
 const api = {
-  list: called("list", () => ({ status: "ok", projectId: "p", plugins: state.listed, omitted: 0, problems: state.problems })),
+  list: called("list", request => ({ status: "ok", projectId: request.projectId, plugins: state.listed, omitted: 0, problems: state.problems,
+    globalConfig: home.replace(/plugins$/, "config.toml"), projectConfig: work.replace(/plugins$/, "config.toml"), review: null })),
+  git: called("git", async request => {
+    if (state.holdGit) await new Promise<void>(resolve => { state.pendingGit = resolve; });
+    return { status: "ok", token: "inspection", candidates: request.operation === "inspect"
+      ? [{ id: "root", path: "", commit: "a".repeat(40) }, { id: "deploy", path: "plugins/deploy", commit: "a".repeat(40) }] : null,
+      review: request.operation === "upgrade" ? { token: "old", operation: "upgrade", owner: "stale-owner", changes: [], sessions: 0 } : null };
+  }),
   setEnabled: called("setEnabled", () => ({ status: "ok", message: null, applied: true })),
   reload: called("reload", () => ({ status: "ok", message: null, applied: true })),
   create: called("create", () => ({ status: "ok", message: null, folder: null, path: null, name: null })),
@@ -280,7 +288,7 @@ function Fixture() {
       {query.has("mcp") ? <McpServerSettings epoch={epoch} project={{ id: projectId, name: "a-project" }} api={mcpApi} filesApi={filesApi} onOpenFile={() => { state.opened++; }} />
         : query.has("prompts") ? <PromptList /> : showsSkills ? <SkillSettings epoch={epoch} project={{ id: projectId, name: "a-project" }} api={skillsApi} filesApi={filesApi} reveal={reveal}
           onEdit={folder => state.edited.push(folder.id)} onOpenFile={() => { state.opened++; }} />
-        : <PluginSettings epoch="epoch" project={{ id: "p", name: "a-project" }} api={api} filesApi={filesApi} reveal={reveal}
+        : <PluginSettings epoch={epoch} project={{ id: projectId, name: "a-project" }} api={api} filesApi={filesApi} reveal={reveal}
           askBeforeStop={askBeforeStop} onStopQuestionDismissed={() => { state.stopQuestionDismissed = true; setAskBeforeStop(false); }}
           onEdit={folder => state.edited.push(folder.id)} onOpenFile={() => { state.opened++; }} />}
     </div>

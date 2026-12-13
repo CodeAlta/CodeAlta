@@ -250,13 +250,16 @@ internal static class DesktopPlugins
     /// <param name="runtime">The plugin runtime of the host.</param>
     /// <param name="editor">Where the window is asked to open its code editor.</param>
     /// <exception cref="ArgumentNullException"><paramref name="runtime"/> or <paramref name="editor"/> is null.</exception>
-    internal static CodeAlta.LiveTool.AltaPluginWorkshop Workshop(PluginRuntimeManager runtime, DesktopEditorView editor)
+    /// <param name="management">The trusted review and disruption checks of this host.</param>
+    internal static CodeAlta.LiveTool.AltaPluginWorkshop Workshop(PluginRuntimeManager runtime, DesktopEditorView editor, Rpc.PluginsService? management = null)
     {
         ArgumentNullException.ThrowIfNull(runtime);
         ArgumentNullException.ThrowIfNull(editor);
         return new(runtime)
         {
-            OpenEditor = (package, file, line, column) => editor.OpenFolder(PluginFolder.Of(package, projectId: null), package.PackageDirectory, file, line, column),
+            RequestReview = management is null ? null : management.RequestReviewAsync,
+            WouldInterrupt = management is null ? null : management.WouldInterrupt,
+            OpenEditor = (package, file, line, column) => package.Origin.Kind == PluginOriginKind.Local && editor.OpenFolder(PluginFolder.Of(package, projectId: null), package.PackageDirectory, file, line, column),
         };
     }
 

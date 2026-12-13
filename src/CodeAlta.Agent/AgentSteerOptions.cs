@@ -40,6 +40,9 @@ public sealed class AgentSteerOptions
     /// </summary>
     public bool IsNonHumanCaller { get; init; }
 
+    /// <summary>Whether a client relayed this input on the user's behalf rather than the local composer.</summary>
+    public bool IsRelayed { get; init; }
+
     /// <summary>
     /// Gets what is called when the run that accepted the input ended without giving it to the model: the run failed
     /// or was aborted before its next request. The input is then neither in the conversation nor in a later run, and

@@ -70,12 +70,14 @@ export function usePluginViewPreferences(): readonly [PluginViewPreferences, typ
 export type PluginSourceFilter = "all" | "builtIn" | "user" | "project";
 /** Whether a plugin is turned on, as the page filters it. */
 export type PluginStateFilter = "all" | "on" | "off";
-export type PluginFilters = Readonly<{ query: string; source: PluginSourceFilter; state: PluginStateFilter }>;
+export type GitFilter = "external" | "updates" | "pending";
+export type PluginFilters = Readonly<{ query: string; source: PluginSourceFilter; state: PluginStateFilter; git?: GitFilter }>;
 export const noPluginFilters: PluginFilters = { query: "", source: "all", state: "all" };
 
 /** What the filters and the search read of a plugin. */
 export type PluginFacts = Readonly<{
   id: string; name: string; description: string | null; enabled: boolean; builtIn: boolean; project: boolean;
+  external?: boolean; updates?: boolean; pending?: boolean;
   /** What else names it: its author, its tags, the titles of its canvases. */
   words?: readonly (string | null | undefined)[];
 }>;
@@ -97,7 +99,7 @@ export function matchesPluginQuery(plugin: PluginFacts, query: string): boolean 
 export function matchesPluginFilters(plugin: PluginFacts, filters: PluginFilters): boolean {
   return (filters.source === "all" || pluginSource(plugin) === filters.source)
     && (filters.state === "all" || plugin.enabled === (filters.state === "on"))
-    && matchesPluginQuery(plugin, filters.query);
+    && (!filters.git || !!plugin[filters.git]) && matchesPluginQuery(plugin, filters.query);
 }
 
 /** How many plugins each source has, for the labels of the filter: counted among those the search and the state keep. */
@@ -110,9 +112,33 @@ export function pluginSourceCounts(plugins: readonly PluginFacts[], filters: Plu
   return counts;
 }
 
+/** Git filters are independent of the scope and enablement filters. */
+export function pluginGitCounts(plugins: readonly PluginFacts[], filters: PluginFilters) {
+  const counts = { external: 0, updates: 0, pending: 0 };
+  for (const plugin of plugins) {
+    if (!matchesPluginFilters(plugin, { ...filters, git: undefined })) continue;
+    if (plugin.external) counts.external++;
+    if (plugin.updates) counts.updates++;
+    if (plugin.pending) counts.pending++;
+  }
+  return counts;
+}
+
+/** Never turn a remote supplied by a project into a link to an arbitrary host. */
+export function pluginSourceLink(repo: string | null, path: string | null, commit: string | null): string | null {
+  const match = /^(?:https:\/\/|ssh:\/\/git@|git@)(github\.com|gitlab\.com|bitbucket\.org)[/:]([\w.+-]+(?:\/[\w.+-]+)+)$/u.exec(repo ?? "");
+  if (!match || !commit || !/^[a-f0-9]{40}$/u.test(commit)) return null;
+  const [, host, project] = match;
+  const parts = project.replace(/\.git$/u, "").split("/");
+  const folder = path ? path.split("/") : [];
+  if ([...parts, ...folder].some(part => !part || part === "." || part === "..")) return null;
+  const route = host === "gitlab.com" ? "-/tree" : host === "bitbucket.org" ? "src" : "tree";
+  return `https://${host}/${parts.map(encodeURIComponent).join("/")}/${route}/${[commit, ...folder].map(encodeURIComponent).join("/")}`;
+}
+
 /** Whether any filter narrows the list. */
 export function hasPluginFilters(filters: PluginFilters): boolean {
-  return filters.query.trim().length > 0 || filters.source !== "all" || filters.state !== "all";
+  return !!filters.git || filters.query.trim().length > 0 || filters.source !== "all" || filters.state !== "all";
 }
 
 /**

@@ -405,6 +405,8 @@ internal sealed record BootClosing(string? Step, int Seconds, bool CanForceExit)
 [JsonSerializable(typeof(SettingsFileRequest))]
 [JsonSerializable(typeof(SettingsFileResponse))]
 [JsonSerializable(typeof(PluginsListRequest))]
+[JsonSerializable(typeof(PluginsGitRequest))]
+[JsonSerializable(typeof(PluginsGitResponse))]
 [JsonSerializable(typeof(PluginsProviderSessionsRequest))]
 [JsonSerializable(typeof(PluginsProviderSessionsResponse))]
 [JsonSerializable(typeof(PluginsListResponse))]

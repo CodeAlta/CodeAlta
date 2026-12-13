@@ -54,6 +54,17 @@ internal sealed partial class ExternalPluginManager : IDisposable
         _clock = clock ?? TimeProvider.System;
     }
 
+    // A live caller's scope and sandbox can change during Git or compilation. Run asynchronous
+    // policy checks outside the configuration writer; the synchronous gate still guards publication.
+    internal Func<Task<bool>>? StillAllowed { get; init; }
+
+    private async ValueTask RevalidateAsync(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (StillAllowed is { } check && !await check().ConfigureAwait(false)) throw Stale();
+        RequireAuthorized();
+    }
+
     // Fault injection at the only non-atomic boundary. No asynchronous work under the writer.
     internal Action? AfterConfigWrite { get; init; }
 
@@ -68,9 +79,10 @@ internal sealed partial class ExternalPluginManager : IDisposable
     {
         RequireAuthorized();
         var epoch = _epoch();
-        var rows = await Updates(project).CheckAsync(visible, token).ConfigureAwait(false);
-        RequireAuthorized();
+        var rows = await Updates(project).CheckAsync(visible, token, RevalidateAsync).ConfigureAwait(false);
+        await RevalidateAsync(token).ConfigureAwait(false);
         if (epoch != _epoch()) throw Stale();
+        _runtime.RememberChecks(rows);
         return rows;
     }
 
@@ -79,10 +91,13 @@ internal sealed partial class ExternalPluginManager : IDisposable
         RequireAuthorized();
         var epoch = _epoch();
         var candidates = await _git.InspectAsync(source, discover, token).ConfigureAwait(false);
-        RequireAuthorized();
+        await RevalidateAsync(token).ConfigureAwait(false);
         if (epoch != _epoch()) throw Stale();
         return candidates;
     }
+
+    internal static bool CanManage(PluginRuntimeManager? runtime)
+        => runtime?.StartOptions is { SafeMode: false, ReadOnlyGlobalState: false, Config.ReadOnly: false };
 
     private void RequireAuthorized()
     {
@@ -143,8 +158,7 @@ internal sealed partial class ExternalPluginManager : IDisposable
         {
             foreach (var selection in requested)
             {
-                token.ThrowIfCancellationRequested();
-                RequireAuthorized();
+                await RevalidateAsync(token).ConfigureAwait(false);
                 if (_epoch() != epoch) throw Stale();
                 var id = selection.Id;
                 var existing = declarations.GetValueOrDefault(id);
@@ -223,7 +237,7 @@ internal sealed partial class ExternalPluginManager : IDisposable
             Validate(pending);
             foreach (var candidate in pending.Candidates)
             {
-                RequireAuthorized();
+                await RevalidateAsync(token).ConfigureAwait(false);
                 if (pending.Epoch != _epoch()) throw Stale();
                 var source = candidate.Requested;
                 if (source is not { Commit: not null, Tag: null, Branch: null })
@@ -241,6 +255,22 @@ internal sealed partial class ExternalPluginManager : IDisposable
             return pending.Candidates.Select(candidate => results[candidate.Id]).ToArray();
         }
         finally { Discard(pending.Staging); }
+    }
+
+    // Never open a path supplied by the page. Select bytes from the same verified snapshot as the review.
+    internal ExternalPluginSnapshot ReviewSnapshot(string previewToken, string id, bool previous, CancellationToken token)
+    {
+        Pending pending;
+        lock (_pending)
+        {
+            if (!_pending.TryGetValue(previewToken, out pending!)) throw Stale();
+        }
+        Validate(pending);
+        var candidate = pending.Candidates.Single(c => c.Id == id);
+        if (previous) return candidate.Previous?.ReadInstalled(id, token) ?? throw Stale();
+        var snapshot = ExternalPluginSnapshot.ReadDisk(Path.Combine(candidate.Staged, id), candidate.Next.Tree, token);
+        if (snapshot.Digest != candidate.Next.Digest) throw Stale();
+        return snapshot;
     }
 
     internal void Cancel(string previewToken)

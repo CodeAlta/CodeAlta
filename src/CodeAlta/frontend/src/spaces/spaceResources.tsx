@@ -67,7 +67,7 @@ export const readResources: ReadResources = async (epoch, t) => {
     plugin: !ok(pluginList) ? null : pluginRows(pluginList.plugins, t).filter(row => row.entry?.scope !== "Project").map(row => ({
       key: row.id, name: row.name, detail: row.description, source: (row.builtIn ? "Built-in" : "User") as MessageKey, enabled: row.enabled,
       logo: pluginBrand(row.id) ? <BrandIcon name={pluginBrand(row.id)!} size={18} /> : <AppIcon name="plugin" size={16} />,
-      turnOff: async () => (await plugins.setEnabled({ expectedEpoch: epoch, projectId: null, scope: "Global", id: row.id, enabled: false }, { timeoutMilliseconds: 120_000 })).status === "ok",
+      turnOff: async () => (await plugins.setEnabled({ expectedEpoch: epoch, projectId: null, scope: "Global", id: row.id, enabled: false, key: row.entry?.git?.key ?? null }, { timeoutMilliseconds: 120_000 })).status === "ok",
     })),
   };
 };

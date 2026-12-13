@@ -310,7 +310,8 @@ public sealed class AltaPluginCommandTests
             var result = await dispatcher.InvokeAsync(args, caller: caller, cwd: project);
             Assert.AreEqual(AltaExitCodes.Success, result.ExitCode, result.Stderr);
             StringAssert.Contains(result.Stdout, "notes");
-            StringAssert.Contains(result.Stdout, "external");
+            StringAssert.Contains(result.Stdout, "\"origin\":\"git\"");
+            StringAssert.Contains(result.Stdout, "\"update\":\"Unchecked\"");
             foreach (var forbidden in new[] { "foreign", "private", "example.org", "revision", "other-name", "note_version", "plugin.cs", "diagnostics", "runtimeKey", "contributions", "folder", "https:" })
                 Assert.IsFalse(result.Stdout.Contains(forbidden, StringComparison.OrdinalIgnoreCase), result.Stdout);
         }
@@ -345,6 +346,50 @@ public sealed class AltaPluginCommandTests
         servers = null;
         await runtime.StopPackageAsync(runtime.LastInventory!.Packages.Single());
         Assert.AreNotEqual("private-result", await CallAsync(tool));
+    }
+
+    [TestMethod]
+    public async Task PendingAndConflictingDeclarationsAreVisibleWithoutAWorkshop()
+    {
+        using var temp = new TempFolder();
+        await using var runtime = await StartAsync(temp);
+        var dispatcher = Dispatcher(new AltaServiceCollection().Add(runtime));
+        File.WriteAllText(Path.Combine(temp.Path, "home", "config.toml"), "[plugin_sources.notes]\ngit = \"https://example.org/team/notes\"\nbranch = \"main\"\n");
+        var listed = Record(await dispatcher.InvokeAsync(["plugin", "list"]), "alta.plugin.refs").GetProperty("plugins")[0];
+        Assert.AreEqual(("git", "ApprovalRequired"), (Text(listed, "origin"), Text(listed, "admission")));
+        Assert.IsFalse(listed.TryGetProperty("repo", out _));
+        var status = Record(await dispatcher.InvokeAsync(["plugin", "status", "notes", "--global"]), "alta.plugin.status");
+        Assert.AreEqual("main", Text(status, "selector"));
+        Assert.AreEqual("https://example.org/team/notes", Text(status, "repo"));
+        Directory.CreateDirectory(Path.Combine(temp.Path, "home", "plugins", "notes"));
+        Assert.AreEqual("Invalid", Text(Record(await dispatcher.InvokeAsync(["plugin", "list", "--detailed"]), "alta.plugin.item"), "admission"));
+        Assert.AreEqual(AltaExitCodes.Success, (await dispatcher.InvokeAsync(["plugin", "api"])).ExitCode);
+        Assert.IsFalse(Directory.Exists(Path.Combine(temp.Path, "home", "cache", "plugins")));
+    }
+
+    [TestMethod]
+    public async Task GitVerbsRequireAnInteractiveUnrestrictedSessionBeforeInvokingDesktop()
+    {
+        using var temp = new TempFolder();
+        await using var runtime = await StartAsync(temp);
+        var workshop = new AltaPluginWorkshop(runtime) { RequestReview = (_, _) => throw new AssertFailedException("No contact or review.") };
+        var dispatcher = Dispatcher(new AltaServiceCollection().Add(workshop)
+            .Add(new AltaSandboxedSessions((_, _) => Task.FromResult<AltaSessionSandbox?>(null)))
+            .Add(new AltaCommandReviewPolicy(true) { AcceptsCommandsOf = id => id != "review" })
+            .Add(new AltaDisabledTools((id, _) => Task.FromResult<IReadOnlySet<string>>(id == "noshell" ? new HashSet<string> { "shell_command" } : new HashSet<string>()))));
+        var agent = new AltaCallerIdentity { Kind = "agent", SourceSessionId = "session", RunTools = new AgentRunTools { Interactive = true } };
+        foreach (var caller in new[] { agent with { SourceSessionId = "review" }, agent with { SourceSessionId = "noshell" },
+            agent with { RunTools = new AgentRunTools() }, agent with { Kind = "plugin" }, agent with { Kind = "automation" },
+            agent with { Kind = "mcp" }, agent with { Kind = "reminder" }, agent with { OnBehalfOfUser = true }, agent with { PluginRuntimeKey = "mobile" } })
+        {
+            foreach (var verb in new[] { "inspect", "check-updates", "add", "remove", "upgrade" })
+            {
+                var response = await dispatcher.InvokeAsync(["plugin", verb, "--yes"], caller: caller);
+                Assert.AreEqual(AltaExitCodes.PolicyDenied, response.ExitCode, response.Stderr);
+                Assert.DoesNotContain(verb, (await dispatcher.InvokeAsync(["plugin", "--help"], caller: caller)).Stdout.Split('\n')
+                    .Select(line => line.Trim().Split(' ')[0]).ToArray());
+            }
+        }
     }
 
     private static async Task<PluginRuntimeManager> StartAsync(TempFolder temp, bool safeMode = false)

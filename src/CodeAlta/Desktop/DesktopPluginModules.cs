@@ -238,7 +238,9 @@ internal sealed class DesktopPluginModules : INeoResourceProvider
         try { pluginKey = Encoding.UTF8.GetString(Base64Url.DecodeFromChars(key)); }
         catch (Exception exception) when (exception is FormatException or ArgumentException) { return NeoResourceResponse.Empty(404, "Not Found"); }
         var plugin = _activePlugins().FirstOrDefault(candidate => string.Equals(candidate.RuntimeKey, pluginKey, StringComparison.Ordinal));
-        if (plugin is null) return NeoResourceResponse.Empty(404, "Not Found");
+        // The runtime key can be reused by the next generation. Never serve its files through an old module URL.
+        if (plugin is null || !_activations.TryGetValue(plugin.Activation, out var activation)
+            || !stamp.StartsWith(activation, StringComparison.Ordinal)) return NeoResourceResponse.Empty(404, "Not Found");
         // Modules the plugin gave as text.
         if (segments.Length == 1)
         {
@@ -357,7 +359,7 @@ internal sealed class DesktopPluginModules : INeoResourceProvider
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
         }
 
-        return Hash(Encoding.UTF8.GetBytes(builder.ToString()));
+        return activation + Hash(Encoding.UTF8.GetBytes(builder.ToString()));
     }
 
     private static string MemoryStamp(string activation, Dictionary<string, byte[]> files)
@@ -370,7 +372,7 @@ internal sealed class DesktopPluginModules : INeoResourceProvider
             hash.AppendData(bytes);
         }
 
-        return Base64Url.EncodeToString(hash.GetHashAndReset().AsSpan(0, 12));
+        return activation + Base64Url.EncodeToString(hash.GetHashAndReset().AsSpan(0, 12));
     }
 
     private static string Hash(byte[] bytes) => Base64Url.EncodeToString(SHA256.HashData(bytes).AsSpan(0, 12));

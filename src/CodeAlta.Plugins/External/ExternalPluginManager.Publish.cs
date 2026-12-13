@@ -57,7 +57,7 @@ internal sealed partial class ExternalPluginManager
                 var inventory = PluginInventory.Resolve(claimsOnly);
                 foreach (var candidate in pending.Candidates)
                 {
-                    token.ThrowIfCancellationRequested();
+                    await RevalidateAsync(token).ConfigureAwait(false);
                     var plan = PlanFor(candidate, inventory);
                     var next = candidate.Next with { ApprovedAt = _clock.GetUtcNow() };
                     leases.Add(ExternalPluginGenerations.Lease(next.Owner.Profile, next.Generation));
@@ -102,6 +102,7 @@ internal sealed partial class ExternalPluginManager
                         var latest = PluginInventory.Resolve(claimsOnly);
                         if (prepared.Any(p => PlanFor(p.Candidate, latest) != p.Plan)) throw Stale();
                     }
+                    await RevalidateAsync(token).ConfigureAwait(false);
                     try
                     {
                         await publication.ReplaceAsync(_state, changes, Recheck,
@@ -215,6 +216,7 @@ internal sealed partial class ExternalPluginManager
                 try
                 {
                     await publication.AcquireAsync([installation], token).ConfigureAwait(false);
+                    await RevalidateAsync(token).ConfigureAwait(false);
                     void ValidateRemoval()
                     {
                         ReadOwner(owner);
@@ -230,6 +232,7 @@ internal sealed partial class ExternalPluginManager
                     result = new(id, ExternalPluginOutcome.RevocationIncomplete, Warning: "Local approval revocation is incomplete. Refresh and retry.");
                 }
             }
+            if (result is not null) await RevalidateAsync(token).ConfigureAwait(false);
             var diagnostics = new List<PluginRuntimeDiagnostic>();
             PluginPackageStatus? status = null;
             if (selected || active)

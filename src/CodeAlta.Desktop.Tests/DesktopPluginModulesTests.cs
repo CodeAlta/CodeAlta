@@ -40,6 +40,25 @@ public sealed class DesktopPluginModulesTests
     }
 
     [TestMethod]
+    public void SameIdInANewGenerationCannotServeThePreviousCanvasScript()
+    {
+        using var first = new Package();
+        using var next = new Package();
+        first.Write("ui/board.js", "export default 1;");
+        next.Write("ui/board.js", "export default 2;");
+        var owners = new List<PluginModuleOwner> { new(Key, first.Root, new object()) };
+        var modules = new DesktopPluginModules(() => owners);
+        var script = PluginScript.File("ui/board.js");
+        var old = modules.PublishFor(Key, script)!;
+        Assert.AreEqual(200, modules.GetResponse(Request(old))!.StatusCode);
+        owners[0] = new(Key, next.Root, new object());
+        var current = modules.PublishFor(Key, script)!;
+        Assert.AreNotEqual(old, current);
+        Assert.AreNotEqual(200, modules.GetResponse(Request(old))?.StatusCode);
+        Assert.AreEqual(200, modules.GetResponse(Request(current))!.StatusCode);
+    }
+
+    [TestMethod]
     public void OneRead_LooksAtThePackageFolderOnce_AndTheNextReadSeesWhatChanged()
     {
         using var package = new Package();
@@ -139,6 +158,7 @@ public sealed class DesktopPluginModulesTests
         var owner = new PluginModuleOwner(Key, package.Root, new object());
         var modules = new DesktopPluginModules(() => [owner]);
         var key = DesktopPluginModules.KeySegment(Key);
+        var stamp = modules.PublishFor(Key, PluginScript.File("ui/board.js"))!.Split('/')[3];
 
         foreach (var attack in new[]
         {
@@ -147,15 +167,15 @@ public sealed class DesktopPluginModulesTests
             "ui/", "ui", "", "plugin.cs", "bin/Plugin.dll", "ui/board.js/../board.js/x.js",
         })
         {
-            var response = modules.GetResponse(Request($"/plugin/{key}/stamp/{attack}"));
+            var response = modules.GetResponse(Request($"/plugin/{key}/{stamp}/{attack}"));
             Assert.IsTrue(response is null || response.StatusCode == 404 || response.StatusCode == 400 || response.StatusCode == 405,
                 $"{attack}: {response?.StatusCode}");
             Assert.IsFalse(response is not null && response.Bytes.Length > 0 && Encoding.UTF8.GetString(response.Bytes.Span).Contains("secret", StringComparison.Ordinal), attack);
         }
 
-        Assert.AreEqual(404, modules.GetResponse(Request($"/plugin/{key}/stamp/plugin.cs"))!.StatusCode, "no source");
-        Assert.AreEqual(404, modules.GetResponse(Request($"/plugin/{key}/stamp/bin/Plugin.dll"))!.StatusCode, "no binary");
-        Assert.AreEqual(200, modules.GetResponse(Request($"/plugin/{key}/stamp/ui/board.js"))!.StatusCode, "what is allowed still is");
+        Assert.AreEqual(404, modules.GetResponse(Request($"/plugin/{key}/{stamp}/plugin.cs"))!.StatusCode, "no source");
+        Assert.AreEqual(404, modules.GetResponse(Request($"/plugin/{key}/{stamp}/bin/Plugin.dll"))!.StatusCode, "no binary");
+        Assert.AreEqual(200, modules.GetResponse(Request($"/plugin/{key}/{stamp}/ui/board.js"))!.StatusCode, "what is allowed still is");
     }
 
     [TestMethod]
@@ -172,9 +192,10 @@ public sealed class DesktopPluginModulesTests
         var owner = new PluginModuleOwner(Key, package.Root, new object());
         var modules = new DesktopPluginModules(() => [owner]);
         var key = DesktopPluginModules.KeySegment(Key);
+        var stamp = modules.PublishFor(Key, PluginScript.File("ui/board.js"))!.Split('/')[3];
 
-        Assert.AreEqual(404, modules.GetResponse(Request($"/plugin/{key}/s/link/secret.js"))!.StatusCode, "a linked folder");
-        if (File.Exists(Path.Combine(package.Root, "ui", "alias.js"))) Assert.AreEqual(404, modules.GetResponse(Request($"/plugin/{key}/s/ui/alias.js"))!.StatusCode, "a linked file");
+        Assert.AreEqual(404, modules.GetResponse(Request($"/plugin/{key}/{stamp}/link/secret.js"))!.StatusCode, "a linked folder");
+        if (File.Exists(Path.Combine(package.Root, "ui", "alias.js"))) Assert.AreEqual(404, modules.GetResponse(Request($"/plugin/{key}/{stamp}/ui/alias.js"))!.StatusCode, "a linked file");
         Assert.IsNull(modules.Publish(owner, new PluginScript { Path = "link/secret.js" }));
     }
 
@@ -188,16 +209,17 @@ public sealed class DesktopPluginModulesTests
         var owners = new List<PluginModuleOwner> { new(Key, package.Root, new object()) };
         var modules = new DesktopPluginModules(() => owners);
         var key = DesktopPluginModules.KeySegment(Key);
+        var stamp = modules.PublishFor(Key, PluginScript.File("ui/small.js"))!.Split('/')[3];
 
-        Assert.AreEqual(404, modules.GetResponse(Request($"/plugin/{key}/s/ui/large.js"))!.StatusCode);
-        Assert.AreEqual(200, modules.GetResponse(Request($"/plugin/{key}/s/ui/edge.js"))!.StatusCode);
+        Assert.AreEqual(404, modules.GetResponse(Request($"/plugin/{key}/{stamp}/ui/large.js"))!.StatusCode);
+        Assert.AreEqual(200, modules.GetResponse(Request($"/plugin/{key}/{stamp}/ui/edge.js"))!.StatusCode);
         Assert.IsNull(modules.Publish(owners[0], new PluginScript { Path = "ui/large.js" }));
         Assert.AreEqual(404, modules.GetResponse(Request($"/plugin/{DesktopPluginModules.KeySegment("plugin:other")}/s/ui/small.js"))!.StatusCode, "a plugin that is not active");
         Assert.AreEqual(404, modules.GetResponse(Request("/plugin/not*base64/s/ui/small.js"))!.StatusCode);
         Assert.AreEqual(404, modules.GetResponse(Request($"/plugin/{key}/s"))!.StatusCode, "no file");
         Assert.AreEqual(404, modules.GetResponse(Request("/other/x.js"))!.StatusCode);
         owners.Clear();
-        Assert.AreEqual(404, modules.GetResponse(Request($"/plugin/{key}/s/ui/small.js"))!.StatusCode, "a plugin that stopped serves nothing");
+        Assert.AreEqual(404, modules.GetResponse(Request($"/plugin/{key}/{stamp}/ui/small.js"))!.StatusCode, "a plugin that stopped serves nothing");
     }
 
     [TestMethod]

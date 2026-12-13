@@ -324,6 +324,11 @@ internal sealed class DesktopPluginUi : IPluginUiRuntimeService, IPluginSessionS
         }
     }
 
+    internal void NotifyPendingApprovals(int count)
+    {
+        if (count > 0) Post(new PluginUiEvent("plugin-approvals") { Text = count.ToString(System.Globalization.CultureInfo.InvariantCulture) }, routed: true);
+    }
+
     /// <summary>Shows a notification with the tone of a problem.</summary>
     internal void NotifyProblem(string message)
         => Post(new PluginUiEvent("notify") { Message = Cut(message, MaximumMessageUnits), Tone = "warning" }, routed: true);

@@ -13,6 +13,10 @@ namespace CodeAlta.Agent;
 /// </remarks>
 public sealed class AgentRunTools
 {
+    /// <summary>True only for a turn started by a direct, local user prompt. Never inferred from permission mode.</summary>
+    public bool Interactive { get => _interactive; internal set => _interactive = value; }
+    private volatile bool _interactive;
+
     private readonly Lock _gate = new();
     private readonly HashSet<string> _names = new(StringComparer.Ordinal);
     private readonly Dictionary<string, AgentToolSpec> _deferred = new(StringComparer.Ordinal);
