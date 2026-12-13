@@ -289,7 +289,7 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
             // The tools CodeAlta listed less than a day ago are searched without starting the server.
             if (useCache && CachedTools(context, server) is { } cached)
             {
-                tools.AddRange(cached.Where(tool => tool.Enabled && McpApps.IsVisibleToModel(tool.Visibility) && MatchesQuery(tool, query)));
+                tools.AddRange(cached.Where(static tool => tool.Enabled && McpApps.IsVisibleToModel(tool.Visibility)));
                 continue;
             }
 
@@ -303,13 +303,18 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
             foreach (var tool in state.Tools)
             {
                 // A tool only the view of its server calls (MCP Apps) is not offered to the model.
-                if (!tool.Enabled || !McpApps.IsVisibleToModel(tool.Visibility) || !MatchesQuery(tool, query))
+                if (!tool.Enabled || !McpApps.IsVisibleToModel(tool.Visibility))
                 {
                     continue;
                 }
 
                 tools.Add(tool);
             }
+        }
+
+        if (!string.IsNullOrWhiteSpace(query))
+        {
+            tools = [.. FilterByQuery(tools, query)];
         }
 
         if (!matchedServer && !string.IsNullOrWhiteSpace(serverFilter))
@@ -829,7 +834,7 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
     /// </summary>
     internal McpCachedCatalog GetCachedCatalog(McpRuntimeRequest request, IReadOnlyCollection<string>? sandboxMcpServers = null)
     {
-        const int RepresentativeToolLimit = 3;
+        const int RepresentativeToolLimit = 6;
         ArgumentNullException.ThrowIfNull(request);
         var context = LoadContext(request);
         var policy = context.Policy;
@@ -853,12 +858,12 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
 
             var loaded = new List<McpRuntimeTool>();
             var deferred = new List<McpRuntimeTool>();
-            var names = new List<string>(RepresentativeToolLimit);
+            var eligibleNames = new List<string>();
             var hasUiTools = false;
             foreach (var tool in list.Tools.OrderBy(static tool => tool.Name, StringComparer.Ordinal))
             {
                 if (tool.InputSchema is not { } schema || !tool.IsVisibleToModel || GetToolDisabledReason(key, tool.Name, serverPolicy) is not null) continue;
-                if (names.Count < RepresentativeToolLimit) names.Add(tool.Name);
+                eligibleNames.Add(tool.Name);
                 hasUiTools |= tool.UiResourceUri is not null;
                 var runtimeTool = HydrateCachedTool(list, tool, schema, disabledReason: null);
                 if (remaining > 0 && StaysLoaded(policy, serverPolicy, tool.Name))
@@ -875,7 +880,7 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
             {
                 Loaded = loaded,
                 Deferred = deferred,
-                RepresentativeToolNames = names,
+                RepresentativeToolNames = SampleRepresentativeNames(eligibleNames, RepresentativeToolLimit),
                 HasUiTools = hasUiTools,
                 Instructions = status == McpCachedServerStatus.Cached && list.Instructions is not null
                     && string.Equals(list.InstructionsScope, InstructionsScopeOf(effective.Definition, context.Request.Environment), StringComparison.Ordinal)
@@ -884,6 +889,23 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
         }
 
         return new McpCachedCatalog(configured, visible, policy.DiscoverInPrompt, policy.PromptMaxServers);
+    }
+
+    // Spread representative names deterministically across the sorted catalog so a large server does not show only its first alphabetically prefixed tools.
+    private static IReadOnlyList<string> SampleRepresentativeNames(List<string> sortedNames, int limit)
+    {
+        if (sortedNames.Count <= limit)
+        {
+            return sortedNames;
+        }
+
+        var sampled = new string[limit];
+        for (var i = 0; i < limit; i++)
+        {
+            sampled[i] = sortedNames[i * (sortedNames.Count - 1) / (limit - 1)];
+        }
+
+        return sampled;
     }
 
     private static bool StaysLoaded(McpPolicyOptions policy, McpServerPolicyOptions? serverPolicy, string toolName)
@@ -2202,6 +2224,37 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
     private static bool MatchesServer(string server, string? serverFilter)
         => string.IsNullOrWhiteSpace(serverFilter) || string.Equals(server, serverFilter.Trim(), StringComparison.Ordinal);
 
+    internal static IReadOnlyList<McpRuntimeTool> FilterByQuery(IReadOnlyList<McpRuntimeTool> tools, string? query)
+    {
+        if (string.IsNullOrWhiteSpace(query) || tools.Count == 0)
+        {
+            return tools;
+        }
+
+        var strict = tools.Where(tool => MatchesQuery(tool, query)).ToArray();
+        if (strict.Length > 0)
+        {
+            return strict;
+        }
+
+        // For compound natural-language queries (e.g. "find callers and compiler diagnostics") where no single
+        // tool matches every term, fall back to tools matching any meaningful term, ranked by matched term count.
+        var tokens = QueryTokens(query);
+        if (tokens.Length < 2)
+        {
+            return [];
+        }
+
+        return tools
+            .Select(tool => (Tool: tool, Hits: CountTokenHits(tool, tokens)))
+            .Where(static entry => entry.Hits > 0)
+            .OrderByDescending(static entry => entry.Hits)
+            .ThenBy(static entry => entry.Tool.Server, StringComparer.Ordinal)
+            .ThenBy(static entry => entry.Tool.Name, StringComparer.Ordinal)
+            .Select(static entry => entry.Tool)
+            .ToArray();
+    }
+
     internal static bool MatchesQuery(McpRuntimeTool tool, string? query)
     {
         if (string.IsNullOrWhiteSpace(query))
@@ -2210,10 +2263,54 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
         }
 
         var value = query.Trim();
-        return tool.Name.Contains(value, StringComparison.OrdinalIgnoreCase) ||
-               (tool.Title?.Contains(value, StringComparison.OrdinalIgnoreCase) ?? false) ||
-               (tool.Description?.Contains(value, StringComparison.OrdinalIgnoreCase) ?? false) ||
-               tool.Server.Contains(value, StringComparison.OrdinalIgnoreCase);
+        if (ContainsQueryText(tool, value))
+        {
+            return true;
+        }
+
+        var tokens = QueryTokens(value);
+        return tokens.Length >= 2 && CountTokenHits(tool, tokens) == tokens.Length;
+    }
+
+    private static int CountTokenHits(McpRuntimeTool tool, string[] tokens)
+    {
+        var hits = 0;
+        foreach (var token in tokens)
+        {
+            if (ContainsQueryText(tool, token))
+            {
+                hits++;
+            }
+        }
+
+        return hits;
+    }
+
+    private static bool ContainsQueryText(McpRuntimeTool tool, string value)
+        => tool.Name.Contains(value, StringComparison.OrdinalIgnoreCase) ||
+           (tool.Title?.Contains(value, StringComparison.OrdinalIgnoreCase) ?? false) ||
+           (tool.Description?.Contains(value, StringComparison.OrdinalIgnoreCase) ?? false) ||
+           tool.Server.Contains(value, StringComparison.OrdinalIgnoreCase);
+
+    private static string[] QueryTokens(string query)
+    {
+        var raw = query.Split([' ', '\t', '\r', '\n', ',', ';', ':', '/', '.', '_', '-'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var tokens = new List<string>(raw.Length);
+        foreach (var part in raw)
+        {
+            var token = part.ToLowerInvariant();
+            if (token.Length < 2 || token is "and" or "or" or "the" or "for" or "of" or "to" or "in" or "on" or "with" or "by")
+            {
+                continue;
+            }
+
+            if (!tokens.Contains(token, StringComparer.Ordinal))
+            {
+                tokens.Add(token);
+            }
+        }
+
+        return tokens.ToArray();
     }
 
     private static IReadOnlyDictionary<string, string> CreateServerAliasPartMap(IReadOnlyList<McpEffectiveServer> servers)

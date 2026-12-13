@@ -197,6 +197,44 @@ public sealed partial class McpRuntimeServiceTests
         Assert.IsEmpty(service.ListCachedTools(request).Instructions);
     }
 
+    [TestMethod]
+    public async Task CachedCatalog_SpreadsRepresentativeToolNamesAcrossLargeServers()
+    {
+        using var project = TempDirectory.Create();
+        var (cache, definitions) = CreateCatalog(project.Path, "roslynk");
+        var names = new[]
+        {
+            "add_usings", "apply_rename", "extract_method", "find_callers", "find_implementations", "find_references",
+            "get_base_types", "get_diagnostics", "get_symbol_info", "preview_rename", "search_symbols", "workspace_overview",
+        };
+        cache.Write(definitions["roslynk"], names.Select(name => CatalogTool("roslynk", name)).ToArray());
+
+        await using var service = new McpRuntimeService(_home.Path);
+        var server = service.GetCachedCatalog(new McpRuntimeRequest { ProjectDirectory = project.Path }).VisibleServers.Single();
+        Assert.AreEqual(12, server.EligibleToolCount);
+        Assert.AreEqual(6, server.RepresentativeToolNames.Count);
+        Assert.AreEqual("add_usings", server.RepresentativeToolNames[0]);
+        Assert.AreEqual("workspace_overview", server.RepresentativeToolNames[^1]);
+        Assert.IsTrue(server.RepresentativeToolNames.Any(static name => name.StartsWith("find_", StringComparison.Ordinal) || name.StartsWith("get_", StringComparison.Ordinal)));
+    }
+
+    [TestMethod]
+    public void FilterByQuery_MatchesCompoundNaturalLanguageQueries()
+    {
+        var tools = new[]
+        {
+            CatalogTool("roslynk", "find_callers") with { Description = "Computes incoming callers for a C# method." },
+            CatalogTool("roslynk", "get_diagnostics") with { Description = "Retrieves Roslyn compiler errors and warnings." },
+            CatalogTool("roslynk", "get_nuget_packages") with { Description = "Lists NuGet package versions." },
+        };
+
+        var multiWord = McpRuntimeService.FilterByQuery(tools, "find callers");
+        CollectionAssert.AreEqual(new[] { "find_callers" }, multiWord.Select(static tool => tool.Name).ToArray());
+
+        var compound = McpRuntimeService.FilterByQuery(tools, "find callers and compiler diagnostics");
+        CollectionAssert.AreEquivalent(new[] { "find_callers", "get_diagnostics" }, compound.Select(static tool => tool.Name).ToArray());
+    }
+
     private (McpToolListCache Cache, Dictionary<string, McpServerDefinition> Definitions) CreateCatalog(string project, params string[] keys)
     {
         var path = McpConfigDiscovery.GetProjectConfigPath(project);

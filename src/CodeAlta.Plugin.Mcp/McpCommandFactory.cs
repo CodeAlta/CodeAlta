@@ -426,13 +426,12 @@ internal static class McpCommandFactory
             // the answer, not the next script. Unlike activation, discovery never journals a load or replaces a tool.
             var indexed = context.RunTools?.AddScriptTools([.. tools.Select(tool => McpPlugin.CreateAgentTool(
                 tool, request.ProjectDirectory, options.Home, options.Connections, request.SpaceId, options.SessionEnvironment))]);
-            var matching = 0;
-            foreach (var tool in tools)
+            var matched = McpRuntimeService.FilterByQuery(tools, query);
+            foreach (var tool in matched)
             {
-                if (!McpRuntimeService.MatchesQuery(tool, query)) continue;
                 WriteRecord(context.Stdout, CreateToolRecord("alta.mcp.tool", context, tool));
-                matching++;
             }
+            var matching = matched.Count;
 
             WriteRecord(context.Stdout, new
             {
