@@ -115,6 +115,9 @@ public sealed partial class ActivePluginInstance : IAsyncDisposable
     /// <summary>Gets the source plugin package for dynamic plugins, when available.</summary>
     public SourcePluginPackage? SourcePackage { get; }
 
+    /// <summary>Gets the provenance the host assigned at activation.</summary>
+    public PluginOrigin Origin => SourcePackage?.Origin ?? PluginOrigin.BuiltIn;
+
     /// <summary>Gets the plugin load context for dynamic plugins while the activation is still holding it.</summary>
     public PluginAssemblyLoadContext? LoadContext => _loadContext;
 
@@ -361,7 +364,7 @@ public sealed class PluginRuntimeActivator
             try { await initialization.ConfigureAwait(false); }
             catch when (initialization.Exception is { } failure && PluginDependencyRetention.Contains(failure)) { throw failure; }
             var contributions = CollectContributions(discoveredType.Descriptor, context, instance, options.ActivationGeneration, diagnostics,
-                PluginContributionRegistry.PluginIdOf(discoveredType.Descriptor.RuntimeKey, sourcePackage?.PackageId));
+                PluginContributionRegistry.PluginIdOf(discoveredType.Descriptor.RuntimeKey, sourcePackage?.PackageId), sourcePackage?.Origin ?? PluginOrigin.BuiltIn);
             dependencies.Add(contributions);
             var original = activationOriginal = instance.OnActivatedAsync(cancellationToken).AsTask();
             dependencies.Add(original);
@@ -430,7 +433,8 @@ public sealed class PluginRuntimeActivator
         PluginBase instance,
         int activationGeneration,
         List<PluginRuntimeDiagnostic> diagnostics,
-        string pluginId)
+        string pluginId,
+        PluginOrigin origin)
     {
         var registrations = new List<PluginContributionRegistration>();
         Add(PluginPoint.Startup, instance.GetStartupContributions());
@@ -472,7 +476,8 @@ public sealed class PluginRuntimeActivator
                 point,
                 contributions,
                 activationGeneration,
-                pluginId));
+                pluginId,
+                origin));
         }
     }
 }

@@ -439,21 +439,41 @@ internal sealed class CliHost : IAsyncDisposable
     {
         if (!request.StartPlugins) return null;
         var problems = new List<string>();
-        IReadOnlyList<string> requiredPlugins;
+        var options = host.PluginRuntime.StartOptions!;
+        PluginInventory inventory;
         try
         {
-            requiredPlugins = RequiredPlugins(catalog, request.ProjectFolder);
+            // An ACP session can be in a different project. Resolve that folder's winners without starting them.
+            inventory = PluginInventory.Resolve(options with
+            {
+                ProjectContext = new PluginProjectContext
+                {
+                    ProjectPath = request.ProjectFolder,
+                    InheritedRoots = host.ProjectCatalog.GetInheritedRootsOfFolder(request.ProjectFolder),
+                },
+            });
+            if (!inventory.Config.Succeeded)
+                return "The required plugins cannot be read from the configuration: " + inventory.Config.Diagnostics.FirstOrDefault()?.Message;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or Tomlyn.TomlException)
         {
             return "The required plugins cannot be read from the configuration: " + exception.GetBaseException().Message;
         }
 
-        foreach (var id in requiredPlugins)
+        var active = host.PluginRuntime.ActivePlugins;
+        var resolver = new PluginRuntimeConfigResolver();
+        foreach (var (id, claim) in RequiredPlugins(inventory))
         {
-            if (id == "mcp" && !request.StartMcp) continue;
-            if (host.PluginRuntime.ActivePlugins.Any(plugin => string.Equals(PluginIdOf(plugin), id, StringComparison.OrdinalIgnoreCase))) continue;
-            var diagnostic = host.PluginRuntime.Diagnostics.LastOrDefault(candidate => candidate.Severity >= PluginDiagnosticSeverity.Error
+            if (id.Equals("mcp", StringComparison.OrdinalIgnoreCase) && !request.StartMcp) continue;
+            if (claim is null)
+            {
+                if (active.Any(plugin => plugin.SourcePackage is null && string.Equals(PluginIdOf(plugin), id, StringComparison.OrdinalIgnoreCase))) continue;
+            }
+            else if (claim.Package is { } package
+                && resolver.ResolveSourcePlugin(package, inventory.Config.GlobalConfig!, inventory.Config.ProjectConfig, options.SafeMode).Enabled
+                && active.Any(plugin => package.Matches(plugin.SourcePackage))) continue;
+
+            var diagnostic = claim?.Diagnostic ?? host.PluginRuntime.Diagnostics.LastOrDefault(candidate => candidate.Severity >= PluginDiagnosticSeverity.Error
                 && (string.Equals(candidate.PackageId, id, StringComparison.OrdinalIgnoreCase) || string.Equals(candidate.RuntimeKey, "builtin:" + id, StringComparison.OrdinalIgnoreCase)));
             problems.Add($"The required plugin '{id}' did not start: {diagnostic?.Message ?? "it is not installed, it is turned off, or it is not made for the command line."}");
         }
@@ -488,17 +508,24 @@ internal sealed class CliHost : IAsyncDisposable
         return problems.Count == 0 ? null : string.Join(Environment.NewLine, problems);
     }
 
-    // The plugins a configuration marks required: [plugins.<id>] required = true in the configuration of the run (the user's
-    // file and what is laid over it) or in the project's .alta/config.toml.
-    internal static IReadOnlyList<string> RequiredPlugins(CatalogOptions catalog, string projectFolder)
+    // Keep distinct requirements for distinct owners. A setting alone does not claim a package: a
+    // run-wide -c requirement can still name a project package and a project can require a built-in.
+    private static IEnumerable<(string Id, PluginInventoryEntry? Claim)> RequiredPlugins(PluginInventory inventory)
     {
-        var store = new CodeAltaConfigStore(catalog);
-        return [.. new[] { store.LoadGlobal(), store.LoadProject(projectFolder) }
-            .SelectMany(static document => document.Plugins ?? [])
-            .Where(static entry => entry.Value?.Required == true)
-            .Select(static entry => entry.Key.Trim())
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Order(StringComparer.OrdinalIgnoreCase)];
+        var global = inventory.Config.GlobalConfig!;
+        var project = inventory.Config.ProjectConfig;
+        foreach (var id in Required(global).Union(Required(project), StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase))
+        {
+            var user = inventory.Find(PluginScope.Global, id);
+            var local = inventory.Find(PluginScope.Project, id);
+            var userRequired = global.Plugins?.GetValueOrDefault(id)?.Required == true;
+            if (userRequired) yield return (id, user ?? local);
+            if (project?.Plugins?.GetValueOrDefault(id)?.Required == true && (!userRequired || (local is not null && user is not null)))
+                yield return (id, local ?? user);
+        }
+
+        static IEnumerable<string> Required(CodeAltaConfigDocument? document)
+            => (document?.Plugins ?? []).Where(static entry => entry.Value?.Required == true).Select(static entry => entry.Key);
     }
 
     // The id of a plugin as the configuration names it: the package of a source plugin, the id of a built-in one.

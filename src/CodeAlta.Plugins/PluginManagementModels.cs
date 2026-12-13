@@ -20,6 +20,8 @@ public enum PluginManagementState
     Changed,
     /// <summary>The config references a plugin that was not discovered.</summary>
     UnknownConfig,
+    /// <summary>A declared source has no approved installation.</summary>
+    ApprovalRequired,
 }
 
 /// <summary>
@@ -83,6 +85,9 @@ public sealed record PluginManagementActionResult
 /// </summary>
 public sealed record PluginManagementEntry
 {
+    /// <summary>Gets the winning source claim, including its logical owner and any admission failure.</summary>
+    public PluginInventoryEntry? Source { get; init; }
+
     /// <summary>Gets the stable runtime key or config key.</summary>
     public required string Key { get; init; }
 
@@ -171,12 +176,31 @@ public sealed class PluginManagementModelBuilder
         IEnumerable<PluginContributionSummary>? contributions = null,
         bool safeMode = false)
     {
-        ArgumentNullException.ThrowIfNull(builtIns);
         ArgumentNullException.ThrowIfNull(sourcePackages);
         ArgumentNullException.ThrowIfNull(globalConfig);
+        return BuildCore(builtIns, sourcePackages.Select(static package => new PluginInventoryEntry(package.PackageId, package.Root, null, package, null)),
+            globalConfig, projectConfig, pendingChanges, buildResults, diagnostics, contributions, safeMode);
+    }
+
+    /// <summary>Builds management rows for the resolved winners, including pending and conflicting claims.</summary>
+    /// <exception cref="ArgumentNullException">The built-ins or inventory are null.</exception>
+    public IReadOnlyList<PluginManagementEntry> Build(IEnumerable<BuiltInPluginDefinition> builtIns, PluginInventory inventory,
+        IEnumerable<PluginRuntimeDiagnostic>? diagnostics = null, bool safeMode = false)
+    {
+        ArgumentNullException.ThrowIfNull(inventory);
+        return BuildCore(builtIns, inventory.Entries, inventory.Config.GlobalConfig ?? new(), inventory.Config.ProjectConfig,
+            null, null, diagnostics, null, safeMode || !inventory.Config.Succeeded);
+    }
+
+    private IReadOnlyList<PluginManagementEntry> BuildCore(IEnumerable<BuiltInPluginDefinition> builtIns, IEnumerable<PluginInventoryEntry> sources,
+        CodeAltaConfigDocument globalConfig, CodeAltaConfigDocument? projectConfig, IEnumerable<PluginSourceChange>? pendingChanges,
+        IEnumerable<PluginBuildResult>? buildResults, IEnumerable<PluginRuntimeDiagnostic>? diagnostics,
+        IEnumerable<PluginContributionSummary>? contributions, bool safeMode)
+    {
+        ArgumentNullException.ThrowIfNull(builtIns);
         var changeMap = (pendingChanges ?? []).Where(static change => change.PackageId is not null).ToLookup(static change => change.PackageId!, StringComparer.OrdinalIgnoreCase);
-        var buildMap = (buildResults ?? []).GroupBy(static result => result.Package.PackageId, StringComparer.OrdinalIgnoreCase).ToDictionary(static group => group.Key, static group => group.Last(), StringComparer.OrdinalIgnoreCase);
-        var diagnosticsLookup = (diagnostics ?? []).ToLookup(static diagnostic => diagnostic.PackageId ?? diagnostic.RuntimeKey ?? string.Empty, StringComparer.OrdinalIgnoreCase);
+        var buildMap = (buildResults ?? []).ToLookup(static result => result.Package.PackageDirectory);
+        var diagnosticsLookup = (diagnostics ?? []).Where(static diagnostic => diagnostic.Source != PluginRuntimeDiagnosticSource.Inventory).ToLookup(static diagnostic => diagnostic.PackageId ?? diagnostic.RuntimeKey ?? string.Empty, StringComparer.OrdinalIgnoreCase);
         var contributionLookup = (contributions ?? []).ToLookup(static contribution => contribution.Handle.PluginRuntimeKey, StringComparer.OrdinalIgnoreCase);
         var entries = new List<PluginManagementEntry>();
         var knownIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -201,31 +225,39 @@ public sealed class PluginManagementModelBuilder
             });
         }
 
-        foreach (var package in sourcePackages.OrderBy(static package => package.Root.Scope).ThenBy(static package => package.PackageId, StringComparer.OrdinalIgnoreCase))
+        foreach (var source in sources)
         {
-            knownIds.Add(package.PackageId);
-            var enablement = _configResolver.ResolveSourcePlugin(package, globalConfig, projectConfig, safeMode);
-            buildMap.TryGetValue(package.PackageId, out var buildResult);
-            var changed = changeMap[package.PackageId].Any();
-            var packageDiagnostics = diagnosticsLookup[package.PackageId].Concat(buildResult?.RuntimeDiagnostics ?? []).ToArray();
+            var id = source.PackageId;
+            var scope = source.Root.Scope;
+            var package = source.Package;
+            var key = $"source:{scope.ToString().ToLowerInvariant()}:{id}";
+            knownIds.Add(id);
+            var enablement = PluginRuntimeConfigResolver.ResolveSourcePlugin(id, scope, globalConfig, projectConfig, safeMode);
+            var buildResult = package is null ? null : buildMap[package.PackageDirectory].LastOrDefault(result => package.Matches(result.Package));
+            var changed = changeMap[id].Any(change => change.Root == source.Root);
+            PluginRuntimeDiagnostic[] packageDiagnostics = source.Diagnostic is { } problem ? [problem]
+                : [.. diagnosticsLookup[id], .. buildResult?.RuntimeDiagnostics ?? []];
+            var state = GetState(enablement.Enabled, safeMode, packageDiagnostics, changed, contributionLookup[key].Any());
             entries.Add(new PluginManagementEntry
             {
-                Key = GetSourceRuntimeKey(package),
-                PluginId = package.PackageId,
-                DisplayName = package.PackageId,
+                Key = key,
+                Source = source,
+                PluginId = id,
+                DisplayName = id,
                 LoadUnitKind = PluginLoadUnitKind.Source,
-                Scope = package.Root.Scope,
-                State = GetState(enablement.Enabled, safeMode, packageDiagnostics, changed, contributionLookup[GetSourceRuntimeKey(package)].Any()),
-                SourcePath = package.EntryFilePath,
-                ReadmePath = package.Sidecars.ReadmePath,
+                Scope = scope,
+                State = package is null && state == PluginManagementState.Enabled ? PluginManagementState.ApprovalRequired : state,
+                SourcePath = package?.EntryFilePath,
+                ReadmePath = package?.Sidecars.ReadmePath,
                 LastBuildTime = buildResult?.Succeeded == true ? DateTimeOffset.UtcNow : null,
                 OutputAssemblyPath = buildResult?.OutputAssemblyPath,
                 LastBuildSummary = buildResult?.CreateSummary(),
                 Enabled = enablement.Enabled,
                 Metadata = new Dictionary<string, string> { ["Reason"] = enablement.Reason ?? string.Empty },
                 Diagnostics = packageDiagnostics,
-                Contributions = contributionLookup[GetSourceRuntimeKey(package)].ToArray(),
-                Actions = GetActions(PluginLoadUnitKind.Source, enablement.Enabled),
+                Contributions = package is null ? [] : contributionLookup[key].ToArray(),
+                Actions = package is null || source.Root.Inherited || source.Origin.Kind == PluginOriginKind.External
+                    ? [PluginManagementActionKind.InspectDiagnostics] : GetActions(PluginLoadUnitKind.Source, enablement.Enabled),
             });
         }
 
@@ -301,9 +333,6 @@ public sealed class PluginManagementModelBuilder
             .Where(id => !knownIds.Contains(id))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(static id => id, StringComparer.OrdinalIgnoreCase);
-
-    private static string GetSourceRuntimeKey(SourcePluginPackage package)
-        => $"source:{package.Root.Scope.ToString().ToLowerInvariant()}:{package.PackageId}";
 }
 
 /// <summary>

@@ -1,4 +1,5 @@
 using CodeAlta.Catalog;
+using CodeAlta.Plugins.Abstractions;
 
 namespace CodeAlta.Plugins;
 
@@ -56,7 +57,11 @@ public sealed class PluginStartupPlanner
         {
             var enablement = _configResolver.ResolveSourcePlugin(package, globalConfig, projectConfig, safeMode);
             enablementResults.Add(enablement);
-            if (enablement.Enabled)
+            if (package.Diagnostics.Any(static diagnostic => diagnostic.Severity >= PluginDiagnosticSeverity.Error))
+            {
+                diagnostics.AddRange(package.Diagnostics);
+            }
+            else if (enablement.Enabled)
             {
                 buildRequests.Add(new PluginBuildRequest { Package = package });
             }

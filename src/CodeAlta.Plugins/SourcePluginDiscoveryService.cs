@@ -34,71 +34,77 @@ public sealed partial class SourcePluginDiscoveryService
         var seenPackageIds = new Dictionary<string, string>(GetPathComparer());
         foreach (var directory in Directory.EnumerateDirectories(root.RootPath).OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase))
         {
-            var packageId = Path.GetFileName(directory);
-            if (string.IsNullOrWhiteSpace(packageId))
-            {
-                continue;
-            }
-
-            var entryFilePath = Path.Combine(directory, "plugin.cs");
-            if (!File.Exists(entryFilePath))
-            {
-                continue;
-            }
-
-            var diagnostics = new List<PluginRuntimeDiagnostic>();
-            if (!PackageIdRegex().IsMatch(packageId))
-            {
-                diagnostics.Add(PluginRuntimeDiagnostic.Error(
-                    PluginRuntimeDiagnosticSource.Discovery,
-                    $"Plugin package id '{packageId}' contains unsupported characters. Use letters, digits, '.', '_', or '-' and start with a letter or digit.",
-                    packageId,
-                    directory));
-            }
-
-            if (seenPackageIds.TryGetValue(packageId, out var existingDirectory))
-            {
-                diagnostics.Add(new PluginRuntimeDiagnostic
-                {
-                    Severity = PluginDiagnosticSeverity.Error,
-                    Source = PluginRuntimeDiagnosticSource.Discovery,
-                    Message = $"Duplicate plugin package id '{packageId}' was discovered. Another package with the same id is at '{existingDirectory}'.",
-                    PackageId = packageId,
-                    Path = directory,
-                    Metadata = new Dictionary<string, string> { ["DuplicateOf"] = existingDirectory },
-                });
-            }
-            else
-            {
-                seenPackageIds.Add(packageId, directory);
-            }
-
-            var unsupportedBuildFiles = UnsupportedBuildFileNames
-                .Select(name => Path.Combine(directory, name))
-                .Where(File.Exists)
-                .ToArray();
-            foreach (var unsupportedBuildFile in unsupportedBuildFiles)
-            {
-                diagnostics.Add(PluginRuntimeDiagnostic.Error(
-                    PluginRuntimeDiagnosticSource.Discovery,
-                    $"Source plugin packages must not contain '{Path.GetFileName(unsupportedBuildFile)}' in v1 because it can shadow CodeAlta-generated root build files.",
-                    packageId,
-                    unsupportedBuildFile));
-            }
-
-            packages.Add(new SourcePluginPackage
-            {
-                PackageId = packageId,
-                Root = root,
-                PackageDirectory = PluginRuntimePathService.NormalizeDirectory(directory),
-                EntryFilePath = Path.GetFullPath(entryFilePath),
-                Sidecars = DiscoverSidecars(directory),
-                UnsupportedBuildFiles = unsupportedBuildFiles,
-                Diagnostics = diagnostics,
-            });
+            if (DiscoverPackage(root, directory, seenPackageIds) is { } package) packages.Add(package);
         }
 
         return packages;
+    }
+
+    // Admission has already picked this child. Never scan siblings (or their sidecars) on this path.
+    internal static SourcePluginPackage? DiscoverPackage(PluginRoot root, string directory, Dictionary<string, string>? seenPackageIds = null)
+    {
+        var packageId = Path.GetFileName(directory);
+        if (string.IsNullOrWhiteSpace(packageId))
+        {
+            return null;
+        }
+
+        var entryFilePath = Path.Combine(directory, "plugin.cs");
+        if (!File.Exists(entryFilePath))
+        {
+            return null;
+        }
+
+        var diagnostics = new List<PluginRuntimeDiagnostic>();
+        if (!PackageIdRegex().IsMatch(packageId))
+        {
+            diagnostics.Add(PluginRuntimeDiagnostic.Error(
+                PluginRuntimeDiagnosticSource.Discovery,
+                $"Plugin package id '{packageId}' contains unsupported characters. Use letters, digits, '.', '_', or '-' and start with a letter or digit.",
+                packageId,
+                directory));
+        }
+
+        if (seenPackageIds is not null && seenPackageIds.TryGetValue(packageId, out var existingDirectory))
+        {
+            diagnostics.Add(new PluginRuntimeDiagnostic
+            {
+                Severity = PluginDiagnosticSeverity.Error,
+                Source = PluginRuntimeDiagnosticSource.Discovery,
+                Message = $"Duplicate plugin package id '{packageId}' was discovered. Another package with the same id is at '{existingDirectory}'.",
+                PackageId = packageId,
+                Path = directory,
+                Metadata = new Dictionary<string, string> { ["DuplicateOf"] = existingDirectory },
+            });
+        }
+        else
+        {
+            seenPackageIds?.Add(packageId, directory);
+        }
+
+        var unsupportedBuildFiles = UnsupportedBuildFileNames
+            .Select(name => Path.Combine(directory, name))
+            .Where(File.Exists)
+            .ToArray();
+        foreach (var unsupportedBuildFile in unsupportedBuildFiles)
+        {
+            diagnostics.Add(PluginRuntimeDiagnostic.Error(
+                PluginRuntimeDiagnosticSource.Discovery,
+                $"Source plugin packages must not contain '{Path.GetFileName(unsupportedBuildFile)}' in v1 because it can shadow CodeAlta-generated root build files.",
+                packageId,
+                unsupportedBuildFile));
+        }
+
+        return new SourcePluginPackage
+        {
+            PackageId = packageId,
+            Root = root,
+            PackageDirectory = PluginRuntimePathService.NormalizeDirectory(directory),
+            EntryFilePath = Path.GetFullPath(entryFilePath),
+            Sidecars = diagnostics.Count == 0 ? DiscoverSidecars(directory) : new(),
+            UnsupportedBuildFiles = unsupportedBuildFiles,
+            Diagnostics = diagnostics,
+        };
     }
 
     /// <summary>

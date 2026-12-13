@@ -17,6 +17,13 @@ public sealed record PluginRuntimeManagerOptions
     /// <summary>Gets the global CodeAlta home directory.</summary>
     public required string GlobalRoot { get; init; }
 
+    /// <summary>Gets the host's configuration layers and read policy for startup and subsequent changes.</summary>
+    public CodeAltaConfigOptions Config { get; init; } = CodeAltaConfigOptions.Default;
+
+    // Host-only admission hook. Return an opaque generation only after verifying the current binding and bytes
+    // for this profile and declaration. No provider means no installation, regardless of what exists on disk.
+    internal Func<string, PluginSourceDeclaration, string?>? ApprovedGeneration { get; init; }
+
     /// <summary>Gets the current project descriptor, when project plugins are in scope.</summary>
     public PluginProjectContext? ProjectContext { get; init; }
 
@@ -305,8 +312,9 @@ public sealed partial class PluginRuntimeManager : IAsyncDisposable
             _hostInfo = hostInfo;
         }
 
-        var configLoad = LoadConfig(options);
-        diagnostics.AddRange(configLoad.Diagnostics);
+        var inventory = PluginInventory.Resolve(options);
+        var configLoad = inventory.Config;
+        diagnostics.AddRange(inventory.Diagnostics);
         if (!configLoad.Succeeded)
         {
             _diagnostics.AddRange(diagnostics);
@@ -357,11 +365,7 @@ public sealed partial class PluginRuntimeManager : IAsyncDisposable
             diagnostics.AddRange(activation.Diagnostics);
         }
 
-        var roots = BuildRoots(options).Where(static root => Directory.Exists(root.RootPath)).ToArray();
-        // The roots come in order of precedence: a package of the project wins over the one of the same id of a folder it
-        // inherits from, and the nearer folder over the farther.
-        var packages = WithoutInheritedShadows(roots.SelectMany(static root => new SourcePluginDiscoveryService().Discover(root)));
-        var plan = new PluginStartupPlanner().PlanSourceBuilds(packages, globalConfig, projectConfig, options.SafeMode);
+        var plan = new PluginStartupPlanner().PlanSourceBuilds(inventory.Packages, globalConfig, projectConfig, options.SafeMode);
         diagnostics.AddRange(plan.Diagnostics);
 
         return await PluginStartupFeedbackRouting.RunAsync(
@@ -496,7 +500,7 @@ public sealed partial class PluginRuntimeManager : IAsyncDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(globalRoot);
         var roots = new List<PluginRoot>
         {
-            new() { RootPath = Path.Combine(globalRoot, "plugins"), Scope = PluginScope.Global },
+            new() { RootPath = Path.Combine(globalRoot, "plugins"), Scope = PluginScope.Global, ProfileRoot = globalRoot },
         };
         // A host started in the folder that holds the global root (the home folder) has one plugin folder: its
         // packages are the global ones, and are not found a second time as those of the project.
@@ -505,6 +509,7 @@ public sealed partial class PluginRuntimeManager : IAsyncDisposable
             roots.Add(new PluginRoot
             {
                 RootPath = Path.Combine(projectContext.ProjectPath, ".alta", "plugins"),
+                ProfileRoot = globalRoot,
                 Scope = PluginScope.Project,
                 ProjectId = projectContext.ProjectId,
                 ProjectPath = projectContext.ProjectPath,
@@ -518,7 +523,7 @@ public sealed partial class PluginRuntimeManager : IAsyncDisposable
             if (string.IsNullOrWhiteSpace(inherited)) continue;
             var root = Path.Combine(inherited, ".alta", "plugins");
             if (roots.Any(known => SameDirectory(known.RootPath, root))) continue;
-            roots.Add(new PluginRoot { RootPath = root, Scope = PluginScope.Project, ProjectPath = inherited, Inherited = true });
+            roots.Add(new PluginRoot { RootPath = root, Scope = PluginScope.Project, ProjectPath = inherited, Inherited = true, ProfileRoot = globalRoot });
         }
 
         return roots;

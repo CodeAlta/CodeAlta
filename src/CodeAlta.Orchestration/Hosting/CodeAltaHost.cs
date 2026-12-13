@@ -691,6 +691,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
                         new PluginRuntimeManagerOptions
                         {
                             GlobalRoot = globalRoot,
+                            Config = catalogOptions.Config,
                             StateRoot = catalogOptions.StateRoot,
                             SessionRetentionAdmission = retentionProtection,
                             ApplicationDatabase = applicationDatabase,

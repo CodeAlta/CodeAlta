@@ -1,4 +1,3 @@
-using CodeAlta.Catalog;
 using CodeAlta.Plugins.Abstractions;
 
 namespace CodeAlta.Plugins;
@@ -115,32 +114,50 @@ public sealed partial class PluginRuntimeManager
     /// did with it.
     /// </summary>
     /// <returns>The packages, global ones first; empty before the start.</returns>
-    public IReadOnlyList<PluginPackageStatus> GetPackages()
+    public IReadOnlyList<PluginPackageStatus> GetPackages() => GetPackages(out _);
+
+    /// <summary>Lists package statuses and the claims they were selected from in a single resolution.</summary>
+    /// <param name="inventory">The inventory, including blocked IDs, or null before startup.</param>
+    public IReadOnlyList<PluginPackageStatus> GetPackages(out PluginInventory? inventory)
     {
-        if (StartOptions is not { } options) return [];
-        var config = LoadConfig(options);
-        var packages = new SourcePluginDiscoveryService().Discover(BuildRoots(options));
+        if (StartOptions is not { } options)
+        {
+            inventory = null;
+            return [];
+        }
+
+        inventory = PluginInventory.Resolve(options);
+        var config = inventory.Config;
+        var packages = inventory.Packages;
         return [.. packages.Select(package => Describe(options, config, package, packages))];
     }
+
+    /// <summary>Gets the current winners, including pending claims, without computing source stamps. Null before startup.</summary>
+    public PluginInventory? GetInventory() => StartOptions is { } options ? PluginInventory.Resolve(options) : null;
 
     /// <summary>
     /// Builds a package without loading it: the plugins that run keep running, and the result says whether the
     /// source on disk compiles.
     /// </summary>
-    /// <param name="package">The package, as <see cref="GetPackages"/> lists it.</param>
+    /// <param name="package">The package, as <see cref="GetPackages()"/> lists it.</param>
     /// <param name="force">Whether to build when the source did not change since the last build.</param>
     /// <param name="cancellationToken">Stops the build.</param>
     /// <returns>The package after the build.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="package"/> is null.</exception>
-    /// <exception cref="InvalidOperationException">The runtime has not started, is closing, or the caller is a plugin that is being started.</exception>
+    /// <exception cref="InvalidOperationException">The package is stale, unavailable, disabled or invalid, or the runtime cannot accept changes.</exception>
     public async ValueTask<PluginPackageStatus> BuildPackageAsync(SourcePluginPackage package, bool force = false, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(package);
         PluginPackageStatus? status = null;
         await ChangeAsync(async options =>
         {
-            var config = LoadConfig(options);
-            var packages = new SourcePluginDiscoveryService().Discover(BuildRoots(options));
+            var inventory = PluginInventory.Resolve(options);
+            package = inventory.RequireCurrent(package);
+            var packages = inventory.Packages;
+            var config = inventory.Config;
+            if (!IsEnabled(options, config, package) || package.Diagnostics.Any(static diagnostic => diagnostic.Severity >= PluginDiagnosticSeverity.Error))
+                throw new InvalidOperationException("The selected plugin is disabled or has discovery errors.");
+
             var build = await BuildCoreAsync(options, package, force, cancellationToken).ConfigureAwait(false);
             ReplaceDiagnostics(package, packages, ActiveOf(package).Select(static plugin => plugin.Descriptor.RuntimeKey), buildOnly: true, BuildDiagnostics(package, build));
             status = Describe(options, config, package, packages);
@@ -152,22 +169,34 @@ public sealed partial class PluginRuntimeManager
     /// Builds a package and replaces its running plugins by those of the new build, or starts them when the
     /// package was not running. When the build fails, the plugins that run keep running.
     /// </summary>
-    /// <param name="package">The package, as <see cref="GetPackages"/> lists it.</param>
+    /// <param name="package">The package, as <see cref="GetPackages()"/> lists it.</param>
     /// <param name="force">Whether to build when the source did not change since the last build.</param>
     /// <param name="cancellationToken">Stops the build. Once the build ended, the change runs to its end.</param>
     /// <returns>How the change ended, and the package after it.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="package"/> is null.</exception>
-    /// <exception cref="InvalidOperationException">The runtime has not started, is closing, or the caller is a plugin that is being started or a callback of a plugin.</exception>
+    /// <exception cref="InvalidOperationException">The package is stale or unavailable, or the runtime cannot accept changes.</exception>
     public async ValueTask<PluginPackageChangeResult> ReloadPackageAsync(SourcePluginPackage package, bool force = false, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(package);
         PluginPackageChangeResult? result = null;
+        var retired = false;
         await ChangeAsync(async options =>
         {
-            var packages = new SourcePluginDiscoveryService().Discover(BuildRoots(options));
-            result = await ChangePackageAsync(options, LoadConfig(options), package, packages, force, onlyWhenChanged: false, cancellationToken).ConfigureAwait(false);
+            var inventory = PluginInventory.Resolve(options);
+            package = inventory.RequireCurrent(package);
+            // A newly selected child or generation must not run alongside the old winner of this ID.
+            foreach (var previous in RemovedPackages(inventory.Packages).Where(previous => previous.Root.Scope == package.Root.Scope
+                         && string.Equals(previous.PackageId, package.PackageId, StringComparison.OrdinalIgnoreCase)))
+            {
+                await RetireRemovedAsync(previous, inventory.Packages).ConfigureAwait(false);
+                retired = true;
+            }
+
+            result = await ChangePackageAsync(options, inventory.Config, package, inventory.Packages, force, onlyWhenChanged: false,
+                retired ? CancellationToken.None : cancellationToken).ConfigureAwait(false);
         }, cancellationToken).ConfigureAwait(false);
-        Notify([result!]);
+        if (retired) RaiseChanged([package.PackageId]);
+        else Notify([result!]);
         return result!;
     }
 
@@ -175,23 +204,22 @@ public sealed partial class PluginRuntimeManager
     /// Stops the plugins of a package and forgets what was built of it, whatever the configuration says: the
     /// package is about to be removed from disk.
     /// </summary>
-    /// <param name="package">The package, as <see cref="GetPackages"/> lists it.</param>
+    /// <param name="package">The package, as <see cref="GetPackages()"/> lists it.</param>
     /// <param name="cancellationToken">Stops the wait for another change; once the stop began, it runs to its end.</param>
     /// <returns><see cref="PluginPackageChange.Stopped"/> when plugins of the package were running, <see cref="PluginPackageChange.Unchanged"/> otherwise.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="package"/> is null.</exception>
-    /// <exception cref="InvalidOperationException">The runtime has not started, is closing, or the caller is a plugin that is being started or a callback of a plugin.</exception>
+    /// <exception cref="InvalidOperationException">The package is stale or unavailable, or the runtime cannot accept changes.</exception>
     public async ValueTask<PluginPackageChangeResult> StopPackageAsync(SourcePluginPackage package, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(package);
         PluginPackageChangeResult? result = null;
         await ChangeAsync(async options =>
         {
-            var packages = new SourcePluginDiscoveryService().Discover(BuildRoots(options));
+            var inventory = PluginInventory.Resolve(options);
+            package = inventory.RequireCurrent(package);
+            var packages = inventory.Packages;
             var running = ActiveOf(package).Length > 0;
-            var keys = await RetireAsync(package, []).ConfigureAwait(false);
-            ReplaceDiagnostics(package, packages, keys, buildOnly: false, []);
-            Forget(package);
-            lock (_lock) _builds.Remove(package.PackageDirectory);
+            await RetireRemovedAsync(package, packages).ConfigureAwait(false);
             result = new()
             {
                 Change = running ? PluginPackageChange.Stopped : PluginPackageChange.Unchanged,
@@ -216,13 +244,14 @@ public sealed partial class PluginRuntimeManager
         var results = new List<PluginPackageChangeResult>();
         await ChangeAsync(async options =>
         {
-            var config = LoadConfig(options);
-            var packages = new SourcePluginDiscoveryService().Discover(BuildRoots(options));
+            var inventory = PluginInventory.Resolve(options);
+            var config = inventory.Config;
+            var packages = inventory.Packages;
+            _diagnostics.RemoveWhere(static diagnostic => diagnostic.Source == PluginRuntimeDiagnosticSource.Inventory);
+            _diagnostics.AddRange(inventory.Diagnostics.Where(static diagnostic => diagnostic.Source == PluginRuntimeDiagnosticSource.Inventory));
             foreach (var removed in RemovedPackages(packages))
             {
-                var keys = await RetireAsync(removed, []).ConfigureAwait(false);
-                ReplaceDiagnostics(removed, packages, keys, buildOnly: false, []);
-                Forget(removed);
+                await RetireRemovedAsync(removed, packages).ConfigureAwait(false);
                 results.Add(new() { Change = PluginPackageChange.Stopped, Status = new() { Package = removed, State = PluginPackageState.Stopped } });
             }
 
@@ -261,7 +290,7 @@ public sealed partial class PluginRuntimeManager
             var descriptor = builtIn.CreateDescriptor();
             ActivePluginInstance[] running;
             lock (_lock) running = [.. _activePlugins.Where(plugin => plugin.SourcePackage is null && string.Equals(plugin.Descriptor.RuntimeKey, descriptor.RuntimeKey, StringComparison.Ordinal))];
-            var config = LoadConfig(options);
+            var config = PluginInventory.LoadConfig(options);
             var enabled = config.Succeeded && new PluginRuntimeConfigResolver().ResolveBuiltInPlugin(builtIn, config.GlobalConfig!, options.SafeMode).Enabled;
             var diagnostics = new List<PluginRuntimeDiagnostic>(config.Diagnostics);
             if (!enabled)
@@ -458,6 +487,17 @@ public sealed partial class PluginRuntimeManager
     {
         var package = build.Package;
         var started = new List<ActivePluginInstance>();
+        if (package.Origin.Kind == PluginOriginKind.External)
+        {
+            // The build may have outlived the approval, or a nearer claim may now win.
+            var inventory = PluginInventory.Resolve(options);
+            if (!package.Matches(inventory.Find(package.Root.Scope, package.PackageId)?.Package) || !IsEnabled(options, inventory.Config, package))
+            {
+                diagnostics.Add(PluginRuntimeDiagnostic.Error(PluginRuntimeDiagnosticSource.Load,
+                    "The external plugin changed or is no longer approved.", package.PackageId, package.EntryFilePath));
+                return started;
+            }
+        }
         var load = new PluginAssemblyLoader(options.AuthoringProfile).Load(build);
         diagnostics.AddRange(load.Diagnostics);
         if (!load.Succeeded) return started;
@@ -534,9 +574,17 @@ public sealed partial class PluginRuntimeManager
     }
 
     private static bool SamePackage(SourcePluginPackage? left, SourcePluginPackage right)
-        => left is not null && PathComparer.Equals(left.PackageDirectory, right.PackageDirectory);
+        => right.Matches(left);
 
-    // The packages of active plugins that are no longer on disk.
+    private async Task RetireRemovedAsync(SourcePluginPackage removed, IReadOnlyList<SourcePluginPackage> packages)
+    {
+        var keys = await RetireAsync(removed, []).ConfigureAwait(false);
+        ReplaceDiagnostics(removed, packages, keys, buildOnly: false, []);
+        Forget(removed);
+        lock (_lock) _builds.Remove(removed.PackageDirectory);
+    }
+
+    // Active packages that disappeared, lost admission, or are shadowed by a new winner.
     private SourcePluginPackage[] RemovedPackages(IReadOnlyList<SourcePluginPackage> packages)
     {
         lock (_lock)
@@ -636,7 +684,7 @@ public sealed partial class PluginRuntimeManager
             : diagnostics.Any(static diagnostic => diagnostic.Severity >= PluginDiagnosticSeverity.Error) ? PluginPackageState.Failed
             : diagnostics.Any(static diagnostic => diagnostic.Metadata.ContainsKey(UnsupportedFrontendMetadataKey)) ? PluginPackageState.Unsupported
             : PluginPackageState.Stopped;
-        var stamp = PluginBuildManifestStore.ComputeSourceStamp(package);
+        var stamp = enabled && tried ? PluginBuildManifestStore.ComputeSourceStamp(package) : null;
         return new PluginPackageStatus
         {
             Package = package,
@@ -653,6 +701,7 @@ public sealed partial class PluginRuntimeManager
     // the diagnostic then says which one it is about.
     private static bool Owns(SourcePluginPackage package, IReadOnlyList<SourcePluginPackage> packages, IEnumerable<string> runtimeKeys, PluginRuntimeDiagnostic diagnostic)
     {
+        if (diagnostic.Source == PluginRuntimeDiagnosticSource.Inventory) return false;
         if (diagnostic.PackageId is null) return diagnostic.RuntimeKey is { } key && runtimeKeys.Contains(key, StringComparer.Ordinal);
         if (!string.Equals(diagnostic.PackageId, package.PackageId, StringComparison.OrdinalIgnoreCase)) return false;
         var others = packages.Where(other => !SamePackage(other, package) && string.Equals(other.PackageId, package.PackageId, StringComparison.OrdinalIgnoreCase)).ToArray();
@@ -710,18 +759,6 @@ public sealed partial class PluginRuntimeManager
                 Exception = PluginExceptionInfo.FromException(exception),
             });
         }
-    }
-
-    private static PluginRuntimeConfigLoadResult LoadConfig(PluginRuntimeManagerOptions options)
-    {
-        var catalogOptions = new CatalogOptions { GlobalRoot = options.GlobalRoot };
-        var projectRoot = options.ProjectContext?.ProjectPath;
-        return PluginRuntimeConfigResolver.LoadValidatedConfig(
-            new CodeAltaConfigStore(catalogOptions),
-            catalogOptions.ConfigPath,
-            string.IsNullOrWhiteSpace(projectRoot) ? null : Path.Combine(projectRoot, ".alta", "config.toml"),
-            projectRoot,
-            options.ProjectContext?.InheritedRoots ?? []);
     }
 
     private static PluginRootBuildFileOptions CreateBuildFileOptions(PluginRuntimeManagerOptions options)

@@ -9,7 +9,6 @@ internal sealed class PluginManagementService
     private readonly CatalogOptions _catalogOptions;
     private readonly Func<ProjectDescriptor?> _getSelectedProject;
     private readonly PluginManagementModelBuilder _modelBuilder = new();
-    private readonly SourcePluginDiscoveryService _sourceDiscovery = new();
     private readonly Func<IReadOnlyList<PluginRuntimeDiagnostic>>? _getRuntimeDiagnostics;
 
     /// <summary>Creates the service.</summary>
@@ -32,21 +31,21 @@ internal sealed class PluginManagementService
     public PluginManagementSnapshot LoadSnapshot()
     {
         var selectedProject = _getSelectedProject();
-        var configStore = new CodeAltaConfigStore(_catalogOptions);
-        var globalConfig = configStore.LoadGlobal();
-        var projectConfig = configStore.LoadProject(selectedProject?.ProjectPath);
         var safeMode = PluginRuntimeConfigResolver.IsSafeModeEnabled([]);
-        var sourcePackages = DiscoverSourcePackages(selectedProject).ToArray();
-        var entries = _modelBuilder.Build(
-            CodeAltaBuiltInPlugins.All,
-            sourcePackages,
-            globalConfig,
-            projectConfig,
-            pendingChanges: [],
-            buildResults: [],
-            diagnostics: _getRuntimeDiagnostics?.Invoke() ?? [],
-            contributions: [],
-            safeMode);
+        var inventory = PluginInventory.Resolve(new PluginRuntimeManagerOptions
+        {
+            GlobalRoot = _catalogOptions.GlobalRoot,
+            Config = _catalogOptions.Config,
+            BuiltIns = CodeAltaBuiltInPlugins.All,
+            SafeMode = safeMode,
+            ProjectContext = selectedProject is null ? null : new PluginProjectContext
+            {
+                ProjectPath = selectedProject.ProjectPath,
+                ProjectId = selectedProject.Id,
+            },
+        });
+        var entries = _modelBuilder.Build(CodeAltaBuiltInPlugins.All, inventory, _getRuntimeDiagnostics?.Invoke(), safeMode);
+
         return new PluginManagementSnapshot(EnrichDescriptions(entries), safeMode, selectedProject?.ProjectPath);
     }
 
@@ -68,40 +67,6 @@ internal sealed class PluginManagementService
         }
 
         configStore.SaveGlobalPluginEnabled(entry.PluginId, enabled);
-    }
-
-    private IEnumerable<SourcePluginPackage> DiscoverSourcePackages(ProjectDescriptor? selectedProject)
-    {
-        var globalRoot = Path.Combine(_catalogOptions.GlobalRoot, "plugins");
-        if (Directory.Exists(globalRoot))
-        {
-            foreach (var package in _sourceDiscovery.Discover(new PluginRoot { RootPath = globalRoot, Scope = PluginScope.Global }))
-            {
-                yield return package;
-            }
-        }
-
-        if (selectedProject is null)
-        {
-            yield break;
-        }
-
-        var projectRoot = Path.Combine(selectedProject.ProjectPath, ".alta", "plugins");
-        if (!Directory.Exists(projectRoot))
-        {
-            yield break;
-        }
-
-        foreach (var package in _sourceDiscovery.Discover(new PluginRoot
-        {
-            RootPath = projectRoot,
-            Scope = PluginScope.Project,
-            ProjectId = selectedProject.Id,
-            ProjectPath = selectedProject.ProjectPath,
-        }))
-        {
-            yield return package;
-        }
     }
 
     private static IReadOnlyList<PluginManagementEntry> EnrichDescriptions(IReadOnlyList<PluginManagementEntry> entries)

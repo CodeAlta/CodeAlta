@@ -443,6 +443,54 @@ public sealed class CliAcpTests
     }
 
     [TestMethod]
+    public async Task SessionInAnotherProjectRequiresThatProjectsWinningPackage()
+    {
+        using var root = new CliTestRoot();
+        var other = Path.Combine(root.Root, "other");
+        var config = Directory.CreateDirectory(Path.Combine(other, ".alta")).FullName;
+        File.WriteAllText(Path.Combine(config, "config.toml"), """
+            [plugin_sources.git]
+            git = "https://example.org/team/git"
+            [plugins.git]
+            required = true
+            """);
+        await using var acp = await AcpHarness.StartAsync(root, root.Environment(new FakeProvider()), plugins: true, "--no-mcp");
+        CollectionAssert.Contains(root.LastPlugins, "Git");
+        await acp.Client.SessionNewAsync(new NewSessionRequest { Cwd = root.ProjectRoot }).WithinAsync(Timeout);
+        var refusal = await Assert.ThrowsExactlyAsync<AcpJsonRpcException>(() =>
+            acp.Client.SessionNewAsync(new NewSessionRequest { Cwd = other }).WithinAsync(Timeout));
+        Assert.AreEqual("required_unavailable", refusal.ErrorData!.Value.GetProperty("kind").GetString());
+        StringAssert.Contains(refusal.Message, "'git'");
+    }
+
+    [TestMethod]
+    [TestCategory("RequiresDotNet10FileBuild")]
+    public async Task AnActivePackageOfTheStartupProjectDoesNotSatisfyASecondOwnersRequirement()
+    {
+        using var root = new CliTestRoot();
+        var other = Path.Combine(root.Root, "other");
+        foreach (var project in new[] { root.ProjectRoot, other })
+        {
+            var config = Directory.CreateDirectory(Path.Combine(project, ".alta")).FullName;
+            File.WriteAllText(Path.Combine(config, "config.toml"), "[plugins.notes]\nrequired = true\n");
+            var directory = Directory.CreateDirectory(Path.Combine(config, "plugins", "notes")).FullName;
+            File.WriteAllText(Path.Combine(directory, "plugin.cs"), """
+                using CodeAlta.Plugins.Abstractions;
+                [Plugin("notes", DisplayName = "Notes", Frontends = PluginFrontends.Cli)]
+                public sealed class NotesPlugin : PluginBase { }
+                """);
+        }
+
+        await using var acp = await AcpHarness.StartAsync(root, root.Environment(new FakeProvider()), plugins: true, "--no-mcp");
+        CollectionAssert.Contains(root.LastPlugins, "Notes");
+        var refusal = await Assert.ThrowsExactlyAsync<AcpJsonRpcException>(() =>
+            acp.Client.SessionNewAsync(new NewSessionRequest { Cwd = other }).WithinAsync(Timeout));
+        Assert.AreEqual("required_unavailable", refusal.ErrorData!.Value.GetProperty("kind").GetString());
+        StringAssert.Contains(refusal.Message, "'notes'");
+        Assert.IsFalse(File.Exists(Path.Combine(other, ".alta", "plugins", "Directory.Build.props")));
+    }
+
+    [TestMethod]
     public async Task Sessions_OfAFolderThatRequiresAServerThatDoesNotStart_AreRefused()
     {
         using var root = new CliTestRoot();

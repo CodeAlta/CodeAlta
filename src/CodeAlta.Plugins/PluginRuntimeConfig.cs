@@ -1,4 +1,5 @@
 using CodeAlta.Catalog;
+using CodeAlta.Core.IO;
 using CodeAlta.Plugins.Abstractions;
 
 namespace CodeAlta.Plugins;
@@ -83,16 +84,23 @@ public sealed class PluginRuntimeConfigResolver
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(inheritedRoots);
         var diagnostics = new List<PluginRuntimeDiagnostic>();
-        if (!ValidateConfigFile(globalConfigPath, "global", diagnostics))
+        if (!Validate(store.ValidateEffectiveGlobalConfig(), globalConfigPath, "global", diagnostics))
         {
             return new PluginRuntimeConfigLoadResult { Diagnostics = diagnostics };
         }
 
         if (!string.IsNullOrWhiteSpace(projectConfigPath) &&
-            File.Exists(projectConfigPath) &&
+            !store.IsProjectSharingGlobalConfig(projectRoot) &&
             !ValidateConfigFile(projectConfigPath, "project", diagnostics))
         {
             return new PluginRuntimeConfigLoadResult { Diagnostics = diagnostics };
+        }
+
+        foreach (var inherited in inheritedRoots)
+        {
+            if (string.IsNullOrWhiteSpace(inherited) || store.IsGlobalConfigOfProject(inherited)) continue;
+            if (!ValidateConfigFile(Path.Combine(inherited, ".alta", "config.toml"), "inherited", diagnostics))
+                return new PluginRuntimeConfigLoadResult { Diagnostics = diagnostics };
         }
 
         try
@@ -132,27 +140,33 @@ public sealed class PluginRuntimeConfigResolver
         bool safeMode = false)
     {
         ArgumentNullException.ThrowIfNull(package);
+        return ResolveSourcePlugin(package.PackageId, package.Root.Scope, globalConfig, projectConfig, safeMode);
+    }
+
+    internal static PluginEnablementResult ResolveSourcePlugin(string id, PluginScope scope, CodeAltaConfigDocument globalConfig,
+        CodeAltaConfigDocument? projectConfig, bool safeMode)
+    {
         ArgumentNullException.ThrowIfNull(globalConfig);
         if (safeMode)
         {
-            return Disabled(package.PackageId, package.Root.Scope, "Plugin safe mode is active.");
+            return Disabled(id, scope, "Plugin safe mode is active.");
         }
 
-        var scopeConfig = package.Root.Scope == PluginScope.Project ? projectConfig : null;
-        if (TryGetEnabled(scopeConfig, package.PackageId, out var projectEnabled))
+        var scopeConfig = scope == PluginScope.Project ? projectConfig : null;
+        if (TryGetEnabled(scopeConfig, id, out var projectEnabled))
         {
-            return FromConfig(package.PackageId, package.Root.Scope, projectEnabled, "Project plugin configuration.");
+            return FromConfig(id, scope, projectEnabled, "Project plugin configuration.");
         }
 
-        if (TryGetEnabled(globalConfig, package.PackageId, out var globalEnabled))
+        if (TryGetEnabled(globalConfig, id, out var globalEnabled))
         {
-            return FromConfig(package.PackageId, package.Root.Scope, globalEnabled, "Global plugin configuration.");
+            return FromConfig(id, scope, globalEnabled, "Global plugin configuration.");
         }
 
         return new PluginEnablementResult
         {
-            PluginId = package.PackageId,
-            Scope = package.Root.Scope,
+            PluginId = id,
+            Scope = scope,
             Enabled = true,
             Reason = "Source plugin default enablement.",
         };
@@ -242,15 +256,10 @@ public sealed class PluginRuntimeConfigResolver
 
     private static bool ValidateConfigFile(string path, string scope, List<PluginRuntimeDiagnostic> diagnostics)
     {
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
-        {
-            return true;
-        }
-
-        string content;
+        string? content;
         try
         {
-            content = File.ReadAllText(path);
+            content = SafeFile.ReadAllText(path);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -263,7 +272,11 @@ public sealed class PluginRuntimeConfigResolver
             return false;
         }
 
-        var validation = CodeAltaConfigStore.ValidateGlobalConfigContent(content, path);
+        return content is null || Validate(CodeAltaConfigStore.ValidateGlobalConfigContent(content, path), path, scope, diagnostics);
+    }
+
+    private static bool Validate(CodeAltaConfigValidationResult validation, string path, string scope, List<PluginRuntimeDiagnostic> diagnostics)
+    {
         if (validation.IsValid)
         {
             return true;

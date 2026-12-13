@@ -68,6 +68,24 @@ public sealed class PluginsRpcTests
     }
 
     [TestMethod]
+    public async Task PendingChildSourceShadowsTheRepositoryWithoutAnEditorOrAnImage()
+    {
+        using var fixture = await Fixture.CreateAsync(null);
+        var child = Directory.CreateDirectory(Path.Combine(fixture.ProjectPath, "app")).FullName;
+        File.WriteAllText(ProjectManifest.PathOf(fixture.ProjectPath), "[projects.app]\npath = \"app\"\n");
+        var project = (await fixture.Projects.LoadAsync()).Single(item => item.DeclaredKey == "app");
+        var config = Directory.CreateDirectory(Path.Combine(child, ".alta")).FullName;
+        File.WriteAllText(Path.Combine(config, "config.toml"), "[plugin_sources.local-plugin]\ngit = \"https://example.org/team/local\"\n");
+
+        var response = await fixture.Service.ListAsync(new(Epoch, project.Id), default);
+        Assert.AreEqual("ok", response.Status);
+        var row = response.Plugins.Single(item => item.Id == "local-plugin");
+        Assert.IsTrue(row is { Kind: "Source", Scope: "Project", Folder: null, Path: null, Image: null, Loadable: false });
+        Assert.AreEqual("exists", (await fixture.Service.CreateAsync(new(Epoch, project.Id, "Project", "LOCAL-plugin", null), default)).Status);
+        Assert.IsFalse(Directory.Exists(Path.Combine(config, "plugins")));
+    }
+
+    [TestMethod]
     public async Task ASubProjectListsInheritedPluginsReadOnly_AndKeepsRepositoryDisablementOutOfLocalConfig()
     {
         using var fixture = await Fixture.CreateAsync(null);

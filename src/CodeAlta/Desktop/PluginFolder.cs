@@ -87,7 +87,8 @@ internal readonly record struct PluginFolder(string? ProjectId, string PackageId
         }
 
         var directory = Path.Combine(plugins, PackageId);
-        return Directory.Exists(directory) ? ("ok", Path.GetFullPath(directory)) : ("project_unavailable", null);
+        return Directory.Exists(directory) && !PluginInventory.IsManagedPath(projects.Options.GlobalRoot, directory)
+            ? ("ok", Path.GetFullPath(directory)) : ("project_unavailable", null);
     }
 
     // The rule of a package id: no separator, nothing that leaves the plugin folder.

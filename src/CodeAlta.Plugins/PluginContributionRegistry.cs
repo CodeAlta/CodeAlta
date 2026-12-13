@@ -9,6 +9,9 @@ namespace CodeAlta.Plugins;
 /// </summary>
 public sealed record PluginContributionRegistration
 {
+    /// <summary>Gets the host's provenance for the activation that owns this contribution.</summary>
+    public PluginOrigin Origin { get; internal init; } = new(PluginOriginKind.Local);
+
     /// <summary>Gets the contribution handle.</summary>
     public required PluginContributionHandle Handle { get; init; }
 
@@ -134,10 +137,24 @@ public sealed class PluginContributionRegistry
         IEnumerable<object> contributions,
         int activationGeneration,
         string? pluginId)
+        => Register(descriptor, scope, scopeProjectId, scopeProjectPath, point, contributions, activationGeneration, pluginId, origin: null);
+
+    internal IReadOnlyList<PluginContributionRegistration> Register(
+        PluginDescriptor descriptor,
+        PluginScope scope,
+        string? scopeProjectId,
+        string? scopeProjectPath,
+        PluginPoint point,
+        IEnumerable<object> contributions,
+        int activationGeneration,
+        string? pluginId,
+        PluginOrigin? origin)
     {
         ArgumentNullException.ThrowIfNull(descriptor);
         ArgumentNullException.ThrowIfNull(contributions);
-        var loadUnitKind = GetLoadUnitKind(descriptor);
+        // Only the standalone registry API has no activation. Runtime ownership never comes from metadata.
+        var loadUnitKind = origin is null ? GetLoadUnitKind(descriptor)
+            : origin.Kind == PluginOriginKind.BuiltIn ? PluginLoadUnitKind.BuiltIn : PluginLoadUnitKind.Source;
         var created = contributions
             .Select((contribution, ordinal) => new PluginContributionRegistration
             {
@@ -153,6 +170,7 @@ public sealed class PluginContributionRegistry
                 ScopeProjectId = scopeProjectId,
                 ScopeProjectPath = scopeProjectPath,
                 LoadUnitKind = loadUnitKind,
+                Origin = origin ?? new PluginOrigin(PluginOriginKind.Local, scopeProjectPath),
                 PluginId = pluginId,
             })
             .ToArray();

@@ -27,6 +27,9 @@ public enum PluginRuntimeDiagnosticSource
     SourceChange,
     /// <summary>Plugin deactivation or unload.</summary>
     Unload,
+
+    /// <summary>A source claim or local root that could not be admitted.</summary>
+    Inventory,
 }
 
 /// <summary>
@@ -155,6 +158,17 @@ public sealed record PluginRuntimeDiagnostic
 /// </summary>
 public sealed record PluginRoot
 {
+    // The local workshop must reject links back into the profile's managed store, including from projects.
+    internal string? ProfileRoot { get; init; }
+
+    /// <summary>Gets the logical owner and installation selected by the host, independent of the build directory.</summary>
+    public PluginOrigin Origin
+    {
+        get => field ?? new(PluginOriginKind.Local, ProjectPath is null
+            ? Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(RootPath)) : Path.TrimEndingDirectorySeparator(ProjectPath));
+        internal init;
+    }
+
     /// <summary>Gets the plugin root directory.</summary>
     public required string RootPath { get; init; }
 
@@ -203,6 +217,15 @@ public sealed record SourcePluginSidecars
 /// </summary>
 public sealed record SourcePluginPackage
 {
+    /// <summary>Gets the host's provenance for this package.</summary>
+    public PluginOrigin Origin => Root.Origin;
+
+    /// <summary>Whether this is the same installation of the same logical package, not just the same ID.</summary>
+    public bool Matches(SourcePluginPackage? other)
+        => other is not null && Root.Scope == other.Root.Scope && Origin == other.Origin
+            && string.Equals(PackageId, other.PackageId, StringComparison.OrdinalIgnoreCase)
+            && Root.RootPath == other.Root.RootPath && PackageDirectory == other.PackageDirectory && EntryFilePath == other.EntryFilePath;
+
     /// <summary>Gets the package id derived from the folder name.</summary>
     public required string PackageId { get; init; }
 

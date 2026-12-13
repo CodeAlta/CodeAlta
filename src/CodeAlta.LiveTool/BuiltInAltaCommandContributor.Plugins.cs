@@ -269,11 +269,15 @@ internal sealed partial class BuiltInAltaCommandContributor
             return UsageError(context, "usage.missingPlugin", "A plugin id is required.", "alta plugin status");
         }
 
-        if (PluginRuntime(context) is { } runtime && FindPluginPackages(runtime, target) is { Count: > 0 } packages)
+        if (PluginRuntime(context) is { } runtime)
         {
-            if (packages.Count > 1) return AmbiguousPlugin(context, target, "alta plugin status");
-            WritePluginPackage(context, runtime, "alta.plugin.status", packages[0], change: null, contributions: true);
-            return AltaExitCodes.Success;
+            var (package, failure) = FindPluginPackage(context, runtime, target, "alta plugin status");
+            if (failure is { } code) return code;
+            if (package is not null)
+            {
+                WritePluginPackage(context, runtime, "alta.plugin.status", package, change: null, contributions: true);
+                return AltaExitCodes.Success;
+            }
         }
 
         // A plugin without a package: a built-in one, by its runtime key or its id.
@@ -295,23 +299,23 @@ internal sealed partial class BuiltInAltaCommandContributor
         if (ReviewsCommands(context)) return PluginBuildDenied(context);
         if (await ShellTurnedOffAsync(context).ConfigureAwait(false)) return PluginShellDenied(context);
         if (string.IsNullOrWhiteSpace(target.Reference)) return UsageError(context, "usage.missingPlugin", "A plugin id is required.", commandPath);
-        var packages = FindPluginPackages(workshop.Runtime, target);
-        if (packages.Count == 0)
+        var (package, failure) = FindPluginPackage(context, workshop.Runtime, target, commandPath);
+        if (failure is { } code) return code;
+        if (package is null)
         {
             return NotFound(context, "plugin.notFound", $"No source plugin '{target.Reference}' was found. `alta plugin list` shows the plugins; `alta plugin create {target.Reference}` creates one.");
         }
 
-        if (packages.Count > 1) return AmbiguousPlugin(context, target, commandPath);
         try
         {
             if (!reload)
             {
-                var built = await workshop.Runtime.BuildPackageAsync(packages[0].Package, force, context.CancellationToken).ConfigureAwait(false);
+                var built = await workshop.Runtime.BuildPackageAsync(package.Package, force, context.CancellationToken).ConfigureAwait(false);
                 WritePluginPackage(context, workshop.Runtime, "alta.plugin.build", built, change: null, contributions: false);
                 return built.Build is { Succeeded: true } ? AltaExitCodes.Success : AltaExitCodes.Failure;
             }
 
-            var result = await workshop.Runtime.ReloadPackageAsync(packages[0].Package, force, context.CancellationToken).ConfigureAwait(false);
+            var result = await workshop.Runtime.ReloadPackageAsync(package.Package, force, context.CancellationToken).ConfigureAwait(false);
             var started = result.Change is PluginPackageChange.Reloaded or PluginPackageChange.Started;
             WritePluginPackage(context, workshop.Runtime, "alta.plugin.reload", result.Status, result.Change, contributions: true, started ? OfferPluginTools(context, workshop, result.Status) : null);
             return started ? AltaExitCodes.Success : AltaExitCodes.Failure;
@@ -365,7 +369,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         if (await ShellTurnedOffAsync(context).ConfigureAwait(false)) return PluginShellDenied(context);
         if (string.IsNullOrWhiteSpace(id)) return UsageError(context, "usage.missingPlugin", "A plugin id is required.", "alta plugin create");
         var scope = project ? PluginScope.Project : PluginScope.Global;
-        if (workshop.Runtime.Roots.FirstOrDefault(root => root.Scope == scope) is not { } root)
+        if (workshop.Runtime.Roots.FirstOrDefault(root => root.Scope == scope && !root.Inherited) is not { } root)
         {
             return project
                 ? Unsupported(context, "plugin.noProject", "CodeAlta was not started in a project: create a global plugin, without --project.")
@@ -412,10 +416,12 @@ internal sealed partial class BuiltInAltaCommandContributor
         if (!TryGetPluginWorkshop(context, out var workshop)) return AltaExitCodes.ServiceUnavailable;
         if (workshop.OpenEditor is not { } open) return Unsupported(context, "plugin.noEditor", "This application has no code editor.");
         if (string.IsNullOrWhiteSpace(target.Reference)) return UsageError(context, "usage.missingPlugin", "A plugin id is required.", CommandPath);
-        var packages = FindPluginPackages(workshop.Runtime, target);
-        if (packages.Count == 0) return NotFound(context, "plugin.notFound", $"No source plugin '{target.Reference}' was found. `alta plugin list` shows the plugins.");
-        if (packages.Count > 1) return AmbiguousPlugin(context, target, CommandPath);
-        var package = packages[0].Package;
+        var (status, failure) = FindPluginPackage(context, workshop.Runtime, target, CommandPath);
+        if (failure is { } code) return code;
+        if (status is null) return NotFound(context, "plugin.notFound", $"No source plugin '{target.Reference}' was found. `alta plugin list` shows the plugins.");
+        var package = status.Package;
+        if (package.Origin.Kind != PluginOriginKind.Local)
+            return Unsupported(context, "plugin.readOnly", "Only local plugins can be opened in the editor.");
 
         int? lineNumber = null;
         int? columnNumber = null;
@@ -500,14 +506,25 @@ internal sealed partial class BuiltInAltaCommandContributor
         => context.Services.Get<AltaPluginWorkshop>()?.Runtime ?? context.Services.Get<PluginRuntimeManager>();
 
     // The packages a reference names: by id, else by the runtime key of one of their active plugins.
-    private static IReadOnlyList<PluginPackageStatus> FindPluginPackages(PluginRuntimeManager runtime, PluginTarget target)
+    private static (PluginPackageStatus? Package, int? Failure) FindPluginPackage(AltaCommandContext context,
+        PluginRuntimeManager runtime, PluginTarget target, string commandPath)
     {
         var reference = target.Reference!.Trim();
-        var packages = runtime.GetPackages()
-            .Where(package => (!target.Global || package.Package.Root.Scope == PluginScope.Global) && (!target.Project || package.Package.Root.Scope == PluginScope.Project))
-            .ToArray();
-        var byId = packages.Where(package => string.Equals(package.Package.PackageId, reference, StringComparison.OrdinalIgnoreCase)).ToArray();
-        return byId.Length > 0 ? byId : [.. packages.Where(package => package.Plugins.Any(plugin => string.Equals(plugin.RuntimeKey, reference, StringComparison.OrdinalIgnoreCase)))];
+        bool InScope(PluginScope scope) => (!target.Global || scope == PluginScope.Global) && (!target.Project || scope == PluginScope.Project);
+        var packages = runtime.GetPackages(out var inventory);
+        // Even a pending ID prevents selection by runtime key or implicit selection of the other scope.
+        var claims = inventory?.Entries.Where(entry => InScope(entry.Root.Scope) && string.Equals(entry.PackageId, reference, StringComparison.OrdinalIgnoreCase)).ToArray() ?? [];
+        if (claims.Length > 1) return (null, AmbiguousPlugin(context, target, commandPath));
+        if (claims.Length == 1)
+        {
+            if (claims[0].Package is not { } winner)
+                return (null, NotFound(context, "plugin.unavailable", $"Source plugin '{reference}' is not available."));
+            return (packages.Single(status => status.Package == winner), null);
+        }
+
+        var byKey = packages.Where(package => InScope(package.Package.Root.Scope)
+            && package.Plugins.Any(plugin => string.Equals(plugin.RuntimeKey, reference, StringComparison.OrdinalIgnoreCase))).ToArray();
+        return byKey.Length > 1 ? (null, AmbiguousPlugin(context, target, commandPath)) : (byKey.FirstOrDefault(), null);
     }
 
     private static int AmbiguousPlugin(AltaCommandContext context, PluginTarget target, string commandPath)

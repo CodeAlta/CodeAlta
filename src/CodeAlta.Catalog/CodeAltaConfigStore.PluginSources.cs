@@ -68,7 +68,7 @@ public sealed partial class CodeAltaConfigStore
     /// <returns>Whether the text changed.</returns>
     /// <exception cref="ArgumentNullException">The owner, edits or an edit is null.</exception>
     /// <exception cref="ArgumentException">A package ID is invalid or repeated.</exception>
-    /// <exception cref="InvalidOperationException">The file is stale, inherited, ignored, read-only or not owned by this scope.</exception>
+    /// <exception cref="InvalidOperationException">The file is stale, inherited, ignored, read-only or not owned by this scope, or a local folder already claims a new ID.</exception>
     /// <exception cref="InvalidDataException">The edit is ambiguous, unsupported or produces invalid configuration.</exception>
     /// <exception cref="IOException">The file could not be read, locked or replaced.</exception>
     /// <exception cref="UnauthorizedAccessException">Access is denied or the path is linked.</exception>
@@ -113,6 +113,13 @@ public sealed partial class CodeAltaConfigStore
         foreach (var change in changes)
         {
             entries.TryGetValue(change.PackageId, out var previous);
+            if (previous is null && change.Spec is not null)
+            {
+                var plugins = Path.Combine(Path.GetDirectoryName(path)!, "plugins");
+                if (Directory.Exists(plugins) && Directory.EnumerateDirectories(plugins)
+                    .Any(folder => string.Equals(Path.GetFileName(folder), change.PackageId, StringComparison.OrdinalIgnoreCase)))
+                    throw new InvalidOperationException($"A local plugin folder already claims '{change.PackageId}' in '{plugins}'.");
+            }
             text = EditPluginSource(text, previous, change);
         }
 

@@ -22,6 +22,15 @@ public sealed class PluginSourceConfigTests
     public void Cleanup() => _root.Delete(recursive: true);
 
     [TestMethod]
+    public void DeclaringASourceCannotTakeAnExistingLocalFolder()
+    {
+        var owner = _store.LoadGlobalPluginSources().Owner;
+        Directory.CreateDirectory(Path.Combine(owner.Root, "plugins", "Notes"));
+        Assert.ThrowsExactly<InvalidOperationException>(() => _store.SavePluginSources(owner, [new("notes", new(Remote))]));
+        Assert.IsFalse(File.Exists(owner.ConfigPath));
+    }
+
+    [TestMethod]
     public void NormalizationPreservesSshPathSemanticsAndCaseSensitiveSelections()
     {
         var spec = new PluginSourceSpec("HTTPS://EXAMPLE.org:443/Team/Repo.git", "Team/Été", "feature/Test", commit: Pin.ToUpperInvariant());

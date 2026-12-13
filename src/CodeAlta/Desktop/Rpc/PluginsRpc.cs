@@ -40,7 +40,6 @@ internal sealed class PluginsService
     private readonly PluginRuntimeManager? _runtime;
     private readonly IDesktopFileTrash _trash;
     private readonly PluginManagementModelBuilder _builder = new();
-    private readonly SourcePluginDiscoveryService _discovery = new();
     private readonly Lock _gate = new();
 
     /// <summary>Creates an unavailable service for launches without an owned host.</summary>
@@ -117,16 +116,19 @@ internal sealed class PluginsService
                 }
             }
 
-            var packages = new List<SourcePluginPackage>();
-            foreach (var root in ReadRoots(project.Project))
+            var options = InventoryOptions(project.Project);
+            var inventory = PluginInventory.Resolve(options, new PluginRuntimeConfigLoadResult
             {
-                packages.AddRange(Discover(root, problems));
+                Succeeded = true, GlobalConfig = global, ProjectConfig = effective,
+            });
+            foreach (var problem in inventory.Diagnostics.Where(static diagnostic => diagnostic.PackageId is null))
+            {
+                var root = PluginRuntimeManager.BuildRoots(options).First(item => item.RootPath == problem.Path);
+                problems.Add(new("folder", root.RootPath, Clean(problem.Message), root.Inherited ? InheritedScope : root.Scope.ToString()));
             }
 
-            // No built-in definitions: the page has their rows, whichever host runs them.
-            var visible = PluginRuntimeManager.WithoutInheritedShadows(packages);
-            var inheritedFiles = visible.Where(static package => package.Root.Inherited).Select(static package => package.EntryFilePath).ToHashSet(PathComparer);
-            var entries = _builder.Build([], visible, global, effective);
+            // The page supplies its own built-in rows. Their IDs still participate in admission.
+            var entries = _builder.Build([], inventory, safeMode: options.SafeMode);
             // What the running host did with the packages of its own folders, by the file of each.
             var hosted = new Dictionary<string, PluginPackageStatus>(PathComparer);
             var runtimeKnown = _runtime is not null;
@@ -148,7 +150,7 @@ internal sealed class PluginsService
             foreach (var entry in entries)
             {
                 var discovered = entry.State != PluginManagementState.UnknownConfig;
-                var fromAncestor = discovered ? inheritedFiles.Contains(entry.SourcePath!)
+                var fromAncestor = discovered ? entry.Source?.Root.Inherited == true
                     : entry.PluginId is { } configuredId && inherited?.Plugins?.ContainsKey(configuredId) == true
                         && local?.Plugins?.ContainsKey(configuredId) != true && global.Plugins?.ContainsKey(configuredId) != true;
                 if (!ValidId(entry.PluginId))
@@ -169,16 +171,18 @@ internal sealed class PluginsService
                 var enabledGlobal = Configured(global, id);
                 var enabledProject = Configured(local, id);
                 var enabled = discovered ? entry.Enabled : enabledGlobal ?? Configured(effective, id) ?? true;
-                var status = discovered && entry.SourcePath is { } source ? hosted.GetValueOrDefault(source) : null;
+                var status = entry.SourcePath is { } source ? hosted.GetValueOrDefault(source) : null;
+                if (status is not null && !status.Package.Matches(entry.Source?.Package)) status = null;
                 // A package the host does not load (the one of another project) is not started.
                 var (runtime, message) = !runtimeKnown || !discovered || !enabled ? (null, null) : status is null ? ("stopped", null) : RuntimeState(status);
-                var folder = discovered && !fromAncestor ? new PluginFolder(entry.Scope == PluginScope.Project ? request.ProjectId : null, id) : (PluginFolder?)null;
+                if (entry.Source?.Diagnostic is { } diagnostic) message = Clean(diagnostic.Message);
+                var folder = entry.Source?.Package?.Origin.Kind == PluginOriginKind.Local && !fromAncestor ? new PluginFolder(entry.Scope == PluginScope.Project ? request.ProjectId : null, id) : (PluginFolder?)null;
                 // A plugin that runs says its own name and what it does; the README of its package otherwise.
                 var running = status?.Plugins.Count == 1 ? status.Plugins[0] : null;
                 var description = Text(running?.Description) ?? (discovered ? Describe(entry.ReadmePath) : null);
                 var directory = discovered ? Path.GetDirectoryName(entry.SourcePath) : null;
                 // How its card looks: what the plugin says while it runs, what its source says otherwise.
-                var written = running is null && discovered ? PluginPresentation.ReadSource(entry.SourcePath) : default;
+                var written = running is null && entry.SourcePath is not null ? PluginPresentation.ReadSource(entry.SourcePath) : default;
                 plugins.Add(new(id, Text(running?.DisplayName) ?? entry.DisplayName, description, discovered ? "Source" : "Config",
                     fromAncestor ? InheritedScope : entry.Scope.ToString(), enabledGlobal, enabledProject, enabled,
                     discovered ? entry.State.ToString() : enabled ? "Configured" : nameof(PluginManagementState.Disabled), runtime, message,
@@ -190,7 +194,7 @@ internal sealed class PluginsService
                     Version = running is null ? written.Version : Text(running.Version),
                     Author = running is null ? written.Author : Text(running.Authors.FirstOrDefault()),
                     Tags = running?.Tags is { Count: > 0 } tags ? [.. tags.Take(MaximumTags).Select(Clean)] : null,
-                    Image = PluginPresentation.FindImage(directory)?.Token,
+                    Image = directory is null ? null : PluginPresentation.FindImage(directory)?.Token,
                 });
             }
 
@@ -250,7 +254,7 @@ internal sealed class PluginsService
                 {
                     var inherited = ProjectResourceRoots.Inherited(project.Project);
                     // The write targets the child alone; unreadable ancestors contribute nothing, as in the listing.
-                    if (inherited.Count > 0 && (FindProjectPackage(project.Project, request.Id!)?.Root.Inherited == true
+                    if (inherited.Count > 0 && (FindProjectClaim(project.Project, request.Id!)?.Root.Inherited == true
                         || Configured(_store.LoadProject(inherited[0], [.. inherited.Skip(1)], static (_, _) => { }).Effective, request.Id!) == false))
                         return new("read_only", null);
                     _store.SaveProjectPluginEnabled(project.Root!, request.Id!, request.Enabled);
@@ -272,10 +276,13 @@ internal sealed class PluginsService
             return new("write_failed", null);
         }
 
-        // The source plugins of the running host follow at once: started, or stopped.
+        // Only the startup chain runs. An ancestor switch applies even to a nearer package of the same ID.
         var applied = false;
+        var startup = _runtime?.StartOptions?.ProjectContext;
+        var affectsStartup = startup is not null && project.Root is { } path
+            && (SameDirectory(startup.ProjectPath, path) || startup.InheritedRoots.Any(root => SameDirectory(root, path)));
         foreach (var package in Hosted().Where(package => string.Equals(package.Package.PackageId, request.Id, StringComparison.OrdinalIgnoreCase)
-            && (!projectScope || package.Package.Root is { Scope: PluginScope.Project, Inherited: false, ProjectPath: { } path } && SameDirectory(path, project.Root!))))
+            && (!projectScope || (affectsStartup && package.Package.Root.Scope == PluginScope.Project))))
         {
             try
             {
@@ -319,6 +326,7 @@ internal sealed class PluginsService
         if (root is null) return new(status, null);
         if (!ValidId(request.Id)) return new("invalid", null);
         var file = Path.Combine(root.RootPath, request.Id!, "plugin.cs");
+        if (PluginInventory.IsManagedPath(_projects.Options.GlobalRoot, file)) return new("read_only", null);
         if (!File.Exists(file)) return new("unknown", null);
         if (Hosted().FirstOrDefault(package => PathComparer.Equals(package.Package.EntryFilePath, Path.GetFullPath(file))) is not { } hosted)
         {
@@ -396,6 +404,7 @@ internal sealed class PluginsService
         if (!ValidId(request.Id)) return new("invalid", null);
         var id = request.Id!;
         var folder = Path.Combine(root.RootPath, id);
+        if (PluginInventory.IsManagedPath(_projects.Options.GlobalRoot, folder)) return new("read_only", null);
         var file = Path.GetFullPath(Path.Combine(folder, "plugin.cs"));
         if (!File.Exists(file)) return new("unknown", null);
         if (!_trash.Available) return new("trash_unavailable", null);
@@ -475,7 +484,7 @@ internal sealed class PluginsService
                 var project = await SettingsProjectScope.ResolveAsync(_projects, request.ProjectId, cancellationToken).ConfigureAwait(false);
                 if (project.Status != "ok") return new(project.Status);
                 if (!ValidId(request.Id)) return new("invalid");
-                if (FindProjectPackage(project.Project, request.Id!) is not { Root.Inherited: true } package) return new("unknown");
+                if (FindProjectClaim(project.Project, request.Id!) is not { Root.Inherited: true, Package: { } package }) return new("unknown");
                 directory = package.PackageDirectory;
             }
             else
@@ -484,6 +493,7 @@ internal sealed class PluginsService
                 if (root is null) return new(status);
                 if (!ValidId(request.Id)) return new("invalid");
                 directory = Path.Combine(root.RootPath, request.Id!);
+                if (PluginInventory.IsManagedPath(_projects.Options.GlobalRoot, directory)) return new("unknown");
             }
 
             if (PluginPresentation.FindImage(directory) is not { } image) return new("unknown");
@@ -536,31 +546,24 @@ internal sealed class PluginsService
 
     private IReadOnlyList<PluginPackageStatus> Hosted() => _runtime?.GetPackages() ?? [];
 
-    private IReadOnlyList<PluginRoot> ReadRoots(ProjectDescriptor? project)
-        => PluginRuntimeManager.GetDiscoveryRoots(_projects!.Options.GlobalRoot, project is null ? null : new PluginProjectContext
+    private PluginRuntimeManagerOptions InventoryOptions(ProjectDescriptor? project)
+        => new()
         {
-            ProjectPath = project.ProjectPath,
-            ProjectId = project.Id,
-            InheritedRoots = ProjectResourceRoots.Inherited(project),
-        });
+            GlobalRoot = _projects!.Options.GlobalRoot,
+            Config = _projects.Options.Config,
+            BuiltIns = _runtime?.StartOptions?.BuiltIns ?? DesktopPlugins.BuiltIns,
+            ApprovedGeneration = _runtime?.StartOptions?.ApprovedGeneration,
+            SafeMode = _runtime?.StartOptions?.SafeMode ?? DesktopPlugins.SafeMode,
+            ProjectContext = project is null ? null : new PluginProjectContext
+            {
+                ProjectPath = project.ProjectPath,
+                ProjectId = project.Id,
+                InheritedRoots = ProjectResourceRoots.Inherited(project),
+            },
+        };
 
-    private SourcePluginPackage? FindProjectPackage(ProjectDescriptor? project, string id)
-        => ReadRoots(project).Where(static root => root.Scope == PluginScope.Project).SelectMany(root => Discover(root))
-            .FirstOrDefault(package => string.Equals(package.PackageId, id, StringComparison.OrdinalIgnoreCase));
-
-    private IReadOnlyList<SourcePluginPackage> Discover(PluginRoot root, List<PluginsProblem>? problems = null)
-    {
-        try
-        {
-            return _discovery.Discover(root);
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            // A directory can change during enumeration or refuse to open. Other roots are still usable.
-            problems?.Add(new("folder", root.RootPath, Clean(exception.Message), root.Inherited ? InheritedScope : root.Scope.ToString()));
-            return [];
-        }
-    }
+    private PluginInventoryEntry? FindProjectClaim(ProjectDescriptor? project, string id)
+        => PluginInventory.Resolve(InventoryOptions(project)).Find(PluginScope.Project, id);
 
     // The local plugin folder a request names by its scope, or why it cannot be changed.
     private async Task<(string Status, PluginRoot? Root)> RootAsync(string? projectId, string? scope, CancellationToken cancellationToken)
@@ -570,10 +573,9 @@ internal sealed class PluginsService
         if (!projectScope && !string.Equals(scope, "Global", StringComparison.OrdinalIgnoreCase)) return ("invalid", null);
         var project = await SettingsProjectScope.ResolveAsync(_projects!, projectId, cancellationToken).ConfigureAwait(false);
         if (project.Status != "ok") return (project.Status, null);
-        if (!projectScope) return ("ok", new PluginRoot { Scope = PluginScope.Global, RootPath = Path.Combine(_projects!.Options.GlobalRoot, "plugins") });
-        return project.Root is { } root
-            ? ("ok", new PluginRoot { Scope = PluginScope.Project, RootPath = Path.Combine(root, ".alta", "plugins"), ProjectId = projectId, ProjectPath = root })
-            : ("invalid", null);
+        var wantedScope = projectScope ? PluginScope.Project : PluginScope.Global;
+        var root = PluginRuntimeManager.BuildRoots(InventoryOptions(project.Project)).FirstOrDefault(root => !root.Inherited && root.Scope == wantedScope);
+        return root is null ? ("invalid", null) : ("ok", root);
     }
 
     private static bool IsInheritedScope(string? scope) => string.Equals(scope, InheritedScope, StringComparison.OrdinalIgnoreCase);
@@ -634,9 +636,9 @@ internal sealed record PluginsListResponse(string Status, string? ProjectId, IRe
 internal sealed record PluginsProblem(string Kind, string? Path, string? Message, string? Scope = null);
 
 /// <summary>
-/// One plugin. The kind is <c>Source</c> (a discovered package) or <c>Config</c> (an id only named in configuration);
+/// One plugin. The kind is <c>Source</c> (a package or source claim) or <c>Config</c> (an id only named in configuration);
 /// the configured values are null where that configuration has no override; the state is <c>Enabled</c>,
-/// <c>Disabled</c>, <c>Failed</c> or <c>Configured</c>. <c>Runtime</c> says what the running host did with an
+/// <c>Disabled</c>, <c>ApprovalRequired</c>, <c>Failed</c> or <c>Configured</c>. <c>Runtime</c> says what the running host did with an
 /// enabled source package (<c>running</c>, <c>unsupported</c>, <c>failed</c>, <c>stopped</c>) and is null when
 /// that is not known; <c>RuntimeMessage</c> is its first error.
 /// </summary>

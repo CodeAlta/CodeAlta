@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.RegularExpressions;
+using CodeAlta.Catalog;
 
 namespace CodeAlta.Plugins;
 
@@ -42,26 +43,40 @@ public static partial class SourcePluginScaffold
         }
 
         var directory = Path.Combine(root.RootPath, id);
-        if (Directory.Exists(directory) && Directory.EnumerateFileSystemEntries(directory).Any())
-        {
-            return Refused("exists", $"The folder '{directory}' already exists and is not empty.");
-        }
+        if (root.Inherited || root.Origin.Kind != PluginOriginKind.Local)
+            return Refused("read_only", "Choose an editable local plugin root.");
 
         var name = OneLine(displayName) is { Length: > 0 } given ? given : DisplayName(id);
         var summary = OneLine(description) is { Length: > 0 } text ? text : $"Adds the /{id} command.";
         try
         {
+            // Serialize the two directions of creation with SavePluginSources. Only a declaration
+            // in this file conflicts; it is valid for a child to shadow an ancestor.
+            var owner = Path.GetDirectoryName(Path.GetFullPath(Path.TrimEndingDirectorySeparator(root.RootPath)))!;
+            var profile = root.ProfileRoot ?? owner;
+            using var writing = CodeAltaConfigStore.LockConfigFile(Path.Combine(owner, "config.toml"));
+            var store = new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = profile });
+            var (sourceOwner, declarations) = root.ProjectPath is not null && root.ProfileRoot is not null
+                ? store.LoadProjectPluginSources(root.ProjectPath) : store.LoadGlobalPluginSources();
+            if (declarations.Any(entry => string.Equals(entry.PackageId, id, StringComparison.OrdinalIgnoreCase)))
+                return Refused("exists", $"Plugin '{id}' is already declared in '{sourceOwner.ConfigPath}'.");
+            if (PluginInventory.IsManagedPath(profile, directory)
+                || PluginInventory.LocalDirectories(profile, root.RootPath).Any(path =>
+                    string.Equals(Path.GetFileName(path), id, StringComparison.OrdinalIgnoreCase)
+                    && (Path.GetFileName(path) != id || Directory.EnumerateFileSystemEntries(path).Any())))
+                return Refused("exists", $"The plugin folder '{directory}' is already in use.");
+
             Directory.CreateDirectory(directory);
             var encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
             File.WriteAllText(Path.Combine(directory, "plugin.cs"), Source(id, name, summary), encoding);
             File.WriteAllText(Path.Combine(directory, "README.md"), $"# {name}\n\n{summary}\n", encoding);
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or NotSupportedException)
+        catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException or NotSupportedException)
         {
             return Refused("write_failed", $"The plugin could not be written to '{directory}': {exception.Message}");
         }
 
-        var package = new SourcePluginDiscoveryService().Discover(root).FirstOrDefault(found => string.Equals(found.PackageId, id, StringComparison.OrdinalIgnoreCase));
+        var package = SourcePluginDiscoveryService.DiscoverPackage(root, directory);
         return package is null ? Refused("write_failed", $"The plugin was written to '{directory}' and is not found there.") : new() { Package = package };
     }
 

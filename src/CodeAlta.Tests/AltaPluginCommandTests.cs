@@ -101,6 +101,25 @@ public sealed class AltaPluginCommandTests
     }
 
     [TestMethod]
+    public async Task APendingClaimPreventsImplicitSelectionOfTheOtherScope()
+    {
+        using var temp = new TempFolder();
+        await using var runtime = await StartAsync(temp);
+        var dispatcher = Dispatcher(new AltaServiceCollection().Add(new AltaPluginWorkshop(runtime)));
+        File.WriteAllText(Path.Combine(temp.Path, "home", "config.toml"), "[plugin_sources.notes]\ngit = \"https://example.org/team/notes\"\n");
+        var conflict = await dispatcher.InvokeAsync(["plugin", "create", "Notes", "--no-start"], caller: AltaCallerIdentity.Cli);
+        StringAssert.Contains(conflict.Stderr + conflict.Stdout, "plugin.exists");
+        var local = await dispatcher.InvokeAsync(["plugin", "create", "notes", "--project", "--no-start"], caller: AltaCallerIdentity.Cli);
+        Assert.AreEqual(AltaExitCodes.Success, local.ExitCode, local.Stderr);
+        foreach (var verb in new[] { "build", "reload", "status" })
+        {
+            var refused = await dispatcher.InvokeAsync(["plugin", verb, "notes"], caller: AltaCallerIdentity.Cli);
+            StringAssert.Contains(refused.Stderr + refused.Stdout, "plugin.ambiguous");
+        }
+        Assert.IsFalse(File.Exists(Path.Combine(runtime.Roots[1].RootPath, "Directory.Build.props")));
+    }
+
+    [TestMethod]
     public async Task ASessionWhoseCommandsAreReviewed_NeitherCreatesNorBuildsAPlugin()
     {
         using var temp = new TempFolder();
