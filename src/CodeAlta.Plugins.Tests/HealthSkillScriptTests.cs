@@ -53,7 +53,8 @@ public sealed class HealthSkillScriptTests
 
     private static async Task<(int ExitCode, string Output)> RunScriptAsync(string script, params string[] arguments)
     {
-        var info = new ProcessStartInfo("dotnet", ["run", script, "--", .. arguments])
+        // Run the script as managed code without restoring a native compiler just to publish it.
+        var info = new ProcessStartInfo("dotnet", ["run", "-p:PublishAot=false", script, "--", .. arguments])
         {
             // As the skill says: from the folder of the scripts, so that no global.json of a reviewed project applies.
             WorkingDirectory = Path.Combine(SkillRoot, "scripts"),

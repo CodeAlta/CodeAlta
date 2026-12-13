@@ -91,6 +91,7 @@ type = "fake-agent"
     }
 
     [TestMethod]
+    [DoNotParallelize] // Captures the log of the process.
     public async Task APluginProviderLeftOutForALockedVault_IsRegisteredOnceItsSecretCanBeGiven_AndTheOthersStay()
     {
         const string content = """
@@ -154,6 +155,7 @@ type = "fake-agent"
     }
 
     [TestMethod]
+    [DoNotParallelize] // Initializes and shuts down the log of the process.
     public async Task AProviderWaitingForALockedVault_IsReplacedOnceItsSecretCanBeGiven_AndItsRunsGoOn()
     {
         const string content = """
@@ -1599,7 +1601,8 @@ type = "fake-agent"
         Assert.AreEqual("ok-non-secret", safeMethod.TerminalEnvironment!.Single().Value);
 
         // An exception message containing any resolved ${secret:...} or ${env:...} value is masked before returning to the UI.
-        Environment.SetEnvironmentVariable("CODEALTA_TEST_ENV_CRED", "resolved-env-credential");
+        var variable = "CODEALTA_TEST_ENV_CRED_" + Guid.NewGuid().ToString("N");
+        Environment.SetEnvironmentVariable(variable, "resolved-env-credential");
         try
         {
             fixture.Store.SaveGlobalExternalProvider("secret-agent", "fake-acp", new Dictionary<string, object?>
@@ -1608,7 +1611,7 @@ type = "fake-agent"
                 ["env"] = new Dictionary<string, object?>
                 {
                     ["API_TOKEN"] = "${secret:MY_AGENT_TOKEN}",
-                    ["AUTH_HEADER"] = "Bearer ${env:CODEALTA_TEST_ENV_CRED}",
+                    ["AUTH_HEADER"] = "Bearer ${env:" + variable + "}",
                 },
             });
             var failingTypes = new CodeAlta.Hosting.PluginModelProviderTypes(endpoints);
@@ -1620,7 +1623,7 @@ type = "fake-agent"
                 Account = new CapturingAccount(settings =>
                 {
                     // Rotate the env var after resolution to prove the masker captured the exact value at resolution time.
-                    Environment.SetEnvironmentVariable("CODEALTA_TEST_ENV_CRED", "rotated-new-credential");
+                    Environment.SetEnvironmentVariable(variable, "rotated-new-credential");
                     throw new InvalidOperationException(
                         $"stderr leaked {settings.GetMap("env")["API_TOKEN"]} and {settings.GetMap("env")["AUTH_HEADER"].Replace("Bearer ", "", StringComparison.Ordinal)}");
                 }),
@@ -1634,7 +1637,7 @@ type = "fake-agent"
         }
         finally
         {
-            Environment.SetEnvironmentVariable("CODEALTA_TEST_ENV_CRED", null);
+            Environment.SetEnvironmentVariable(variable, null);
         }
     }
 

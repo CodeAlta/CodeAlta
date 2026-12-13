@@ -183,7 +183,7 @@ public sealed class ServerUpdateTests
 
         // The version on trial has not taken the lock of the data root yet: only the launcher's lease tells that one runs.
         var second = Application(runner, out _, out var secondError).RunAsync(["run", "--data-root", paths.DataRoot]);
-        var ended = await Task.WhenAny(second, Task.Delay(TimeSpan.FromSeconds(10))) == second;
+        var ended = await Task.WhenAny(second, Task.Delay(TestTime.Seconds(10))) == second;
         var startedBySecond = runner.Started.Count - 1;
         store.Confirm(target);
         release.TrySetResult(0);

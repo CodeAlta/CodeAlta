@@ -129,7 +129,6 @@ public sealed class SearchEvaluationTests
             if (Environment.GetEnvironmentVariable("CODEALTA_SEARCH_EVAL_REPORT") is { Length: > 0 } path) File.AppendAllText(path, report + Environment.NewLine);
             await indexer.DisposeAsync();
             await store.DisposeAsync();
-            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
             try { Directory.Delete(folder, recursive: true); } catch (IOException) { }
         }
     }

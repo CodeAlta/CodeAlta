@@ -23,7 +23,7 @@ public sealed class PluginContributionAdapterServiceTests
         Assert.AreEqual(0, diagnostics.Count, string.Join(Environment.NewLine, diagnostics.Select(static diagnostic => diagnostic.Message)));
         Assert.AreEqual(PluginCommandDisposition.Handled, result.Disposition);
         Assert.AreEqual("command", result.UserMessage);
-        Assert.AreEqual("project", ComprehensivePlugin.LastCommandProjectId);
+        Assert.AreEqual("project", ((ComprehensivePlugin)active.Instance!).LastCommandProjectId);
         await active.DeactivateAsync(TimeSpan.FromSeconds(5));
     }
 
@@ -93,7 +93,7 @@ public sealed class PluginContributionAdapterServiceTests
         Assert.AreEqual(PluginToolResultDisposition.Replace, result!.Disposition);
         Assert.AreEqual("replacement", ((AgentToolResultItem.Text)result.ReplacementResult!.Items.Single()).Value);
         Assert.AreEqual(0, eventDiagnostics.Count, string.Join(Environment.NewLine, eventDiagnostics.Select(static diagnostic => diagnostic.Message)));
-        Assert.AreEqual(1, ComprehensivePlugin.AgentEventsObserved);
+        Assert.AreEqual(1, ((ComprehensivePlugin)active.Instance!).AgentEventsObserved);
         await active.DeactivateAsync(TimeSpan.FromSeconds(5));
     }
 
@@ -116,7 +116,8 @@ public sealed class PluginContributionAdapterServiceTests
             after: CreateAfterCompactionTemplate(active));
 
         Assert.AreEqual(0, startup.Diagnostics.Count, string.Join(Environment.NewLine, startup.Diagnostics.Select(static diagnostic => diagnostic.Message)));
-        Assert.IsTrue(ComprehensivePlugin.StartupInvoked);
+        var plugin = (ComprehensivePlugin)active.Instance!;
+        Assert.IsTrue(plugin.StartupInvoked);
         Assert.AreEqual(1, startup.Resources.Count);
         Assert.AreEqual(2, tools.Count);
         Assert.AreEqual(1, adapter.GetAgentTools(new PluginAdapterOperationOptions { IsCodeAltaManagedProvider = false }).Count);
@@ -132,7 +133,7 @@ public sealed class PluginContributionAdapterServiceTests
         Assert.IsFalse(compaction.BeforeResults.Single().Cancel);
         Assert.AreEqual("compact instructions", compaction.InstructionResults.Single().Instructions);
         Assert.AreEqual("reduced", compaction.ReducerResults.Single().CompactedText);
-        Assert.IsTrue(ComprehensivePlugin.AfterCompactionInvoked);
+        Assert.IsTrue(plugin.AfterCompactionInvoked);
         await active.DeactivateAsync(TimeSpan.FromSeconds(5));
     }
 
@@ -180,7 +181,6 @@ public sealed class PluginContributionAdapterServiceTests
     {
         var recorder = new AgentEventOrderRecorder();
         var services = new AgentEventOrderPluginServices(recorder);
-        FailingAgentEventPlugin.Reset();
         var registry = new PluginContributionRegistry();
         var activator = new PluginRuntimeActivator(registry);
         var first = await activator.ActivateAsync(CreateDiscovered<AgentEventOrderPlugin>(), null, null, new PluginActivationOptions { HostInfo = CreateHostInfo(), Services = services, ActivationGeneration = 1 });
@@ -291,7 +291,6 @@ public sealed class PluginContributionAdapterServiceTests
     private static async Task<(PluginContributionRegistry Registry, ActivePluginInstance Active)> ActivateAsync<TPlugin>()
         where TPlugin : PluginBase
     {
-        ComprehensivePlugin.Reset();
         var registry = new PluginContributionRegistry();
         var activator = new PluginRuntimeActivator(registry);
         var result = await activator.ActivateAsync(CreateDiscovered<TPlugin>(), null, null, new PluginActivationOptions { HostInfo = CreateHostInfo() });
@@ -406,22 +405,13 @@ public sealed class PluginContributionAdapterServiceTests
 
     public sealed class ComprehensivePlugin : PluginBase
     {
-        public static string? LastCommandProjectId { get; private set; }
+        public string? LastCommandProjectId { get; private set; }
 
+        public bool StartupInvoked { get; private set; }
 
-        public static bool StartupInvoked { get; private set; }
+        public bool AfterCompactionInvoked { get; private set; }
 
-        public static bool AfterCompactionInvoked { get; private set; }
-
-        public static int AgentEventsObserved { get; private set; }
-
-        public static void Reset()
-        {
-            LastCommandProjectId = null;
-            StartupInvoked = false;
-            AfterCompactionInvoked = false;
-            AgentEventsObserved = 0;
-        }
+        public int AgentEventsObserved { get; private set; }
 
         public override IEnumerable<PluginStartupContribution> GetStartupContributions()
         {
@@ -429,7 +419,7 @@ public sealed class PluginContributionAdapterServiceTests
             {
                 Name = "startup",
                 Resources = [new PluginResourceContribution { Kind = PluginResourceKind.TemplateRoot, Path = "templates" }],
-                Handler = static (context, _) =>
+                Handler = (context, _) =>
                 {
                     StartupInvoked = context.RawArguments.Single() == "--test" && context.ConfigurationPaths.Single() == "config.toml";
                     return ValueTask.CompletedTask;
@@ -442,7 +432,7 @@ public sealed class PluginContributionAdapterServiceTests
             yield return new PluginCommandContribution
             {
                 Name = "sample",
-                Handler = static (context, _) =>
+                Handler = (context, _) =>
                 {
                     LastCommandProjectId = context.ProjectId;
                     return ValueTask.FromResult(PluginCommandResult.Message("command"));
@@ -503,7 +493,7 @@ public sealed class PluginContributionAdapterServiceTests
                 BeforeCompaction = static (_, _) => ValueTask.FromResult(PluginBeforeCompactionResult.Continue),
                 Instructions = static (_, _) => ValueTask.FromResult(new PluginCompactionInstructionResult { Title = "sample", Instructions = "compact instructions" }),
                 Reducer = static (_, _) => ValueTask.FromResult(PluginCompactionReducerResult.FromText("reduced")),
-                AfterCompaction = static (_, _) =>
+                AfterCompaction = (_, _) =>
                 {
                     AfterCompactionInvoked = true;
                     return ValueTask.CompletedTask;
@@ -637,10 +627,6 @@ public sealed class PluginContributionAdapterServiceTests
 
     public sealed class FailingAgentEventPlugin : PluginBase
     {
-        public static void Reset()
-        {
-        }
-
         public override ValueTask OnAgentEventAsync(PluginAgentEventContext context, CancellationToken cancellationToken = default)
             => throw new InvalidOperationException("observer failed");
     }

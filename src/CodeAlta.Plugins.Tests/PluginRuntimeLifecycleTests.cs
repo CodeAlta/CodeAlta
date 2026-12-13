@@ -10,7 +10,6 @@ public sealed class PluginRuntimeLifecycleTests
     {
         var registry = new PluginContributionRegistry();
         var activator = new PluginRuntimeActivator(registry);
-        TrackingPlugin.Reset();
         var discovered = new DiscoveredPluginType
         {
             Type = typeof(TrackingPlugin),
@@ -21,13 +20,14 @@ public sealed class PluginRuntimeLifecycleTests
 
         Assert.IsTrue(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics.Select(static diagnostic => diagnostic.Message)));
         Assert.IsNotNull(result.ActivePlugin);
-        await TrackingPlugin.Started.Task.WithinAsync(TestTime.Seconds(5));
+        var plugin = (TrackingPlugin)result.ActivePlugin.Instance!;
+        await plugin.Started.Task.WithinAsync(TestTime.Seconds(5));
         Assert.IsTrue(result.ActivePlugin.RuntimeContext.Services.Tasks.HasRunningTasks);
 
         var diagnostics = await result.ActivePlugin.DeactivateAsync(TimeSpan.FromSeconds(5));
 
         Assert.AreEqual(0, diagnostics.Count, string.Join(Environment.NewLine, diagnostics.Select(static diagnostic => diagnostic.Message)));
-        await TrackingPlugin.Cancelled.Task.WithinAsync(TestTime.Seconds(5));
+        await plugin.Cancelled.Task.WithinAsync(TestTime.Seconds(5));
         Assert.IsFalse(result.ActivePlugin.RuntimeContext.IsValid);
         Assert.IsFalse(result.ActivePlugin.RuntimeContext.Services.Tasks.HasRunningTasks);
         Assert.IsNull(result.ActivePlugin.Instance);
@@ -162,7 +162,6 @@ public sealed class PluginRuntimeLifecycleTests
         var registry = new PluginContributionRegistry();
         var activator = new PluginRuntimeActivator(registry);
         var alta = new CapturingPluginAltaService();
-        AltaInvokingPlugin.Reset();
         var discovered = new DiscoveredPluginType
         {
             Type = typeof(AltaInvokingPlugin),
@@ -193,13 +192,15 @@ public sealed class PluginRuntimeLifecycleTests
             });
 
         Assert.IsTrue(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics.Select(static diagnostic => diagnostic.Message)));
-        var commandResult = await AltaInvokingPlugin.Result.Task.WithinAsync(TestTime.Seconds(5));
+        Assert.IsNotNull(result.ActivePlugin);
+        var plugin = (AltaInvokingPlugin)result.ActivePlugin.Instance!;
+        var commandResult = await plugin.Result.Task.WithinAsync(TestTime.Seconds(5));
         Assert.AreEqual(0, commandResult.ExitCode);
         Assert.IsFalse(alta.UntrustedInvokeCalled);
         Assert.AreEqual(discovered.Descriptor.RuntimeKey, alta.PluginRuntimeKey);
         CollectionAssert.AreEqual(new[] { "version" }, alta.Args.ToArray());
         Assert.AreEqual("project-real", alta.Options?.SourceProjectId);
-        await result.ActivePlugin!.DeactivateAsync(TimeSpan.FromSeconds(5));
+        await result.ActivePlugin.DeactivateAsync(TimeSpan.FromSeconds(5));
     }
 
     [TestMethod]
@@ -235,15 +236,9 @@ public sealed class PluginRuntimeLifecycleTests
 
     public sealed class TrackingPlugin : PluginBase
     {
-        public static TaskCompletionSource Started { get; private set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public static TaskCompletionSource Cancelled { get; private set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        public static void Reset()
-        {
-            Started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            Cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        }
+        public TaskCompletionSource Cancelled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public override ValueTask InitializeAsync(CancellationToken cancellationToken = default)
         {
@@ -266,10 +261,7 @@ public sealed class PluginRuntimeLifecycleTests
     [Plugin("alta-invoker")]
     public sealed class AltaInvokingPlugin : PluginBase
     {
-        public static TaskCompletionSource<PluginAltaCommandResult> Result { get; private set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        public static void Reset()
-            => Result = new TaskCompletionSource<PluginAltaCommandResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<PluginAltaCommandResult> Result { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public override async ValueTask InitializeAsync(CancellationToken cancellationToken = default)
         {

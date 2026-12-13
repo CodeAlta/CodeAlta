@@ -26,6 +26,7 @@ public sealed class CodeAltaTelemetryTests
     }
 
     [TestMethod]
+    [DoNotParallelize] // The exporter subscribes to all agent traces of the process.
     public void StartFromEnvironment_ExportsTheTraces_OfAnEndpointOfTheTraces_AndEndsOnce()
     {
         var environment = new Dictionary<string, string> { [OpenTelemetryEnvironment.TracesEndpointVariable] = "http://localhost:4318/v1/traces" };

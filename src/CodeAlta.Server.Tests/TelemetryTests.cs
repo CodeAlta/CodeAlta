@@ -20,6 +20,7 @@ namespace CodeAlta.Server.Tests;
 /// server that wins over it, and the OTLP endpoint that forwards what machines send with headers only the server holds.
 /// </summary>
 [TestClass]
+[DoNotParallelize] // The exporters listen to the activities and meters of every server in the process.
 public sealed class TelemetryTests
 {
     private static readonly TimeSpan Interval = TimeSpan.FromMilliseconds(200);

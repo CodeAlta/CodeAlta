@@ -1647,7 +1647,6 @@ public sealed class DesktopWorktreeTests
         {
             try
             {
-                Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
                 Delete(Home);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)

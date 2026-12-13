@@ -127,6 +127,7 @@ public sealed class JournalScannerRobustnessTests
     }
 
     [TestMethod]
+    [DoNotParallelize] // GetTotalAllocatedBytes counts allocations of every thread in the process.
     public void Scan_ReadsAJournalOfABillionBytesLikeLineWithoutHoldingIt()
     {
         // A line of 64 MiB written to a file and passed over: the memory of the process must not grow with it.

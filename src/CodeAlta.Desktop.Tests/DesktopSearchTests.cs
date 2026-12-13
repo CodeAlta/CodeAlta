@@ -179,7 +179,8 @@ public sealed class DesktopSearchTests
         await DesktopUiToolsTests.SendAsync(host, session, "Why does the retry test fail on macOS?");
         using (var timeout = new CancellationTokenSource(TestTime.Seconds(20)))
         {
-            while ((await search.Store.CountAsync(timeout.Token)).Days.Count == 0) await Task.Delay(20, timeout.Token);
+            // A journal can be visible in the store while the card still reports the first pass in progress.
+            while (!search.Indexer.Status.Ready || (await search.Store.CountAsync(timeout.Token)).Days.Count == 0) await Task.Delay(20, timeout.Token);
         }
 
         // The card is always there; search by meaning is never offered at the first start: the card says what the index holds.
@@ -390,7 +391,6 @@ public sealed class DesktopSearchTests
 
         public void Dispose()
         {
-            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
             try { Directory.Delete(Path, recursive: true); }
             catch (IOException) { /* Best-effort cleanup of a temporary directory. */ }
         }

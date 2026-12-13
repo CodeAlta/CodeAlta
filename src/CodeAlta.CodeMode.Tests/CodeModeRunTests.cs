@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using CodeAlta.CodeMode;
@@ -114,16 +113,27 @@ public sealed class CodeModeRunTests
         Assert.AreEqual(new CodeModeSourceLocation(1, 17), result.Calls[0].Location);
     }
 
+    // No call can finish until all have entered the handler, however long scheduling them takes.
+    private static DelegateHandler WaitForCalls(int count)
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allStarted = started.Task.WithinAsync(TestTime.Seconds(10));
+        return new DelegateHandler().On("tools.slow", async (_, token) =>
+        {
+            if (Interlocked.Decrement(ref count) == 0) started.SetResult();
+            await allStarted.WaitAsync(token);
+            return CodeModeCallResult.Text("slow");
+        });
+    }
+
     [TestMethod]
     public async Task PromiseAll_RunsHostCallsAtOnce()
     {
-        var watch = Stopwatch.StartNew();
-        var result = await RunAsync("return await Promise.all([tools.slow(), tools.slow(), tools.slow()]);");
+        var result = await RunAsync("return await Promise.all([tools.slow(), tools.slow(), tools.slow()]);", WaitForCalls(3));
 
         Assert.AreEqual(CodeModeRunStatus.Completed, result.Status, result.Error?.Message);
         Assert.AreEqual("""["slow","slow","slow"]""", result.ValueJson);
         Assert.AreEqual(3, result.MaxCallsAtOnce);
-        Assert.IsLessThan(800, watch.ElapsedMilliseconds, "three calls of 300 ms ran one after the other");
     }
 
     [TestMethod]
@@ -333,11 +343,9 @@ public sealed class CodeModeRunTests
     [TestMethod]
     public async Task AScriptWaitingOnNothing_FailsAsStalled()
     {
-        var watch = Stopwatch.StartNew();
-        var result = await RunAsync("await new Promise(() => {});\nreturn 1;");
+        var result = await RunAsync("await new Promise(() => {});\nreturn 1;").WithinAsync(TestTime.Seconds(5));
 
         Assert.AreEqual(CodeModeErrorKind.Stalled, result.Error?.Kind);
-        Assert.IsLessThan(5_000, watch.ElapsedMilliseconds);
     }
 
     [TestMethod]
@@ -354,8 +362,18 @@ public sealed class CodeModeRunTests
     [TestMethod]
     public async Task Cancellation_StopsTheRunAndItsCalls()
     {
-        using var cancellation = new CancellationTokenSource(300);
-        var result = await RunAsync("return await tools.slow();", Handler(slowMilliseconds: 30_000), cancellationToken: cancellation.Token);
+        using var cancellation = new CancellationTokenSource();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new DelegateHandler().On("tools.slow", async (_, token) =>
+        {
+            started.SetResult();
+            await Task.Delay(Timeout.Infinite, token);
+            return CodeModeCallResult.Text("slow");
+        });
+        var run = RunAsync("return await tools.slow();", handler, cancellationToken: cancellation.Token);
+        try { await started.Task.WithinAsync(TestTime.Seconds(10)); }
+        finally { cancellation.Cancel(); }
+        var result = await run.WithinAsync(TestTime.Seconds(10));
 
         Assert.AreEqual(CodeModeRunStatus.Cancelled, result.Status);
         Assert.AreEqual(CodeModeCallStatus.Cancelled, result.Calls.Single().Status);
@@ -685,12 +703,12 @@ public sealed class CodeModeRunTests
     public async Task RunsOfManySessions_RunAtTheSameTime()
     {
         var cache = new CodeModeScriptCache();
-        var watch = Stopwatch.StartNew();
-        var runs = Enumerable.Range(0, 40).Select(i =>
-            new CodeModeHost(Api, cache).RunAsync(CodeModeSource.Prepare($"await tools.slow();\nreturn {i};"), Handler(slowMilliseconds: 400)));
+        const int sessions = 40;
+        var handler = WaitForCalls(sessions);
+        var runs = Enumerable.Range(0, sessions).Select(i =>
+            new CodeModeHost(Api, cache).RunAsync(CodeModeSource.Prepare($"await tools.slow();\nreturn {i};"), handler));
         var results = await Task.WhenAll(runs);
 
-        Assert.IsTrue(results.All(result => result.Status == CodeModeRunStatus.Completed));
-        Assert.IsLessThan(3_000, watch.ElapsedMilliseconds, "40 runs that each await 400 ms ran in sequence");
+        foreach (var result in results) Assert.AreEqual(CodeModeRunStatus.Completed, result.Status, result.Error?.Message);
     }
 }

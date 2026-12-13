@@ -108,7 +108,6 @@ public sealed class DesktopSearchMeaningTests
         }
         finally
         {
-            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
             try { Directory.Delete(root, recursive: true); }
             catch (IOException) { }
         }
@@ -166,7 +165,6 @@ public sealed class DesktopSearchMeaningTests
         }
         finally
         {
-            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
             try { Directory.Delete(root, recursive: true); }
             catch (IOException) { }
         }
@@ -228,7 +226,6 @@ public sealed class DesktopSearchMeaningTests
         }
         finally
         {
-            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
             try { Directory.Delete(root, recursive: true); }
             catch (IOException) { }
         }
