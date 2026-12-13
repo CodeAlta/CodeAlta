@@ -2,467 +2,222 @@
 title: Distributed Git-sourced plugins (Issue #315)
 status: draft
 created: 2026-12-13
-summary: Evaluates and designs decentralized Git-sourced plugin distribution for CodeAlta (#315) — repo + optional branch/tag/commit + subpath in global/project/monorepo config.toml, clean disk materialization reusing the existing SourcePluginPackage runtime, hardened Git fetching and fail-closed trust, update verification and selective upgrades via `alta plugin` and Settings > Plugins, and concise external-plugin UI warnings.
+summary: Share ordinary source plugins by Git repository, ref and folder. Keep declarations in config.toml, approval local to the person and checkout, and host Git and external plugin callbacks out of sandboxed sessions. Check updates on demand from alta plugin and Desktop; review and apply only selected changes.
 ---
 
 # Distributed Git-sourced plugins (Issue #315)
 
-This document evaluates the opportunity to solve [CodeAlta#315 ("How to share plugins")](https://github.com/CodeAlta/CodeAlta/issues/315) and lays out a concrete, idiomatic design and phased implementation plan for CodeAlta.
+## 1. Opportunity and scope
 
----
+**Yes to sharing and updating source packages; no to a marketplace.** [#315](https://github.com/CodeAlta/CodeAlta/issues/315) describes two real costs: manually updating several clones and keeping a team's copies in sync across repositories. A reviewed commit bump solves both without the publishing overhead or implied endorsement of a central index.
 
-## 1. Opportunity Evaluation
+The useful unit is **one folder at one commit**, not a whole repository, a compiled DLL or a single arbitrary `.cs` file. For example, [repo-browser](https://github.com/windischb/codealta-repo-browser) has a root `plugin.cs` that includes other files. The same layout under `plugins/browser/` should work unchanged. A repository can offer several independent packages. No distribution manifest, new plugin API or special Git loader.
 
-### Why #315 is worth doing (even after closing #176 and #177)
+**End-to-end acceptance story:**
 
-On 2026-12-13, [#176 (skill registries)](https://github.com/CodeAlta/CodeAlta/issues/176) and [#177 (curated MCP registry)](https://github.com/CodeAlta/CodeAlta/issues/177) were closed because adding a skill (Markdown) or an MCP server (a few lines in `mcp.json`) is lightweight and trivial for an agent to configure directly.
+1. In **Settings > Plugins**, choose User or a particular project, inspect one repository, pick two folders, review the exact revisions and approve. A project change is a reviewable `.alta/config.toml` edit, not a checkout under `.alta/plugins`.
+2. A colleague opens that project or a declared child. They see **Approval required**. No Git, credentials, build, sidecars or activation from those declarations until they act. Approving a matching team pin doesn't dirty the checkout. Restart needs no Git or upstream availability.
+3. An eligible session runs `alta plugin check-updates` or the person clicks **Check updates**. Both report the same candidates. They upgrade one package; the other keeps its approved bytes. A teammate pulling the new pin must approve it locally.
+4. A sandboxed session can see a limited local status, never make the host fetch, approve or run external code for it. This is a release condition, not a follow-up.
 
-Source plugins are fundamentally different:
+**Boundaries:** no automatic install, polling, `git pull`, build during inspection, global repository trust, shared approval file in a checkout, package dependency solver, dynamic loading of every open project or new TUI management UI. A Git pin identifies source, not a safe publisher, a reproducible NuGet graph or a sandbox. Local source plugins retain their existing trust model; this does **not** make opening arbitrary repositories with local `.alta/plugins` safe.
 
-1. **Multi-file compiled .NET packages with an evolving host API.** A source plugin is `plugin.cs` plus optional C# files, JS/CSS modules, icons/cover images, `README.md`, `skills/`, and `prompts/`, compiled against the host's .NET 11 SDK and assemblies. Because the plugin API can evolve between CodeAlta releases, users need a low-friction way to check for and apply upstream plugin updates.
-2. **Real team & multi-repo sharing gap.** Today, sharing a plugin such as [`windischb/codealta-repo-browser`](https://github.com/windischb/codealta-repo-browser) requires manually cloning into `~/.alta/plugins/<id>` and periodically running `git pull` + **Build and reload**. For an engineering team using the same internal plugins across dozens of repositories — or across sub-projects in a monorepo — copying plugin source into every `.alta/plugins/` folder does not scale and causes version drift.
-3. **Declarative, Git-reviewed pinning.** As noted by `@kzu` in #315, pointing `config.toml` at a Git repository + ref + subpath gives teams an explicit version bump and code-review point inside normal pull requests, without vendoring plugin source code into every consumer repo.
-4. **Decentralized Git avoids centralized registry risk.** The main concern raised in #315 is trust: running an official public CodeAlta marketplace/registry creates a review bottleneck and a false implication of security endorsement (especially because plugins can pull arbitrary NuGet `#:package` dependencies). Supporting **any Git repository** (public GitHub/GitLab/Bitbucket/Azure DevOps or private corporate SSH/HTTPS repos) solves individual and team sharing with **zero central infrastructure** and **zero implicit CodeAlta endorsement**.
+## 2. What to borrow
 
-### Verdict
-
-**Strong yes** for **decentralized Git-sourced plugins** declared in `config.toml` (global, project, or monorepo sub-project), materialized cleanly on disk so the existing plugin runtime handles them identically, with fail-closed trust, lightweight upgrade verification, `alta plugin` live commands, and clear, concise UI controls and warnings.
-
-### Explicit Non-Goals (v1)
-
-- **No CodeAlta-hosted public registry or marketplace server.** No central index, no "verified publisher" badge, no remote discovery API.
-- **No runtime sandboxing illusion.** As documented in [plugins.md](doc/plugins.md), plugins are unsandboxed .NET code compiled with MSBuild/NuGet and loaded into the host process; safety comes from **explicit user trust, pinning, visibility, and fail-closed defaults**, not a leaky sandbox.
-- **No silent auto-fetch or auto-update on startup.** Opening a cloned repository or restarting CodeAlta must never silently download, compile, or execute new external code.
-- **No mandatory custom manifest file in plugin repos.** Any repository with `plugin.cs` at the root or in one or more subdirectories works out of the box.
-- **No symlink-based remote distribution.** Materialized snapshots are plain files (`DesktopPluginModules` explicitly forbids symlinks/reparse points for path-escape safety).
-- **No new TUI interactive management dialogs in v1.** Per [AGENTS.md](AGENTS.md), new UI goes in CodeAlta Desktop; TUI, `altacli`, and `altanode` automatically load already-approved materialized external plugins through the shared `CodeAlta.Plugins` runtime.
-
----
-
-## 2. Ecosystem Comparison (Homebrew & Peers)
-
-| Ecosystem | Mechanism | Strengths to Borrow | Pitfalls / Mismatches to Avoid |
-| --- | --- | --- | --- |
-| **Homebrew** (`brew tap`, `outdated`, `upgrade`, `pin`) | Git repos ("taps") holding one or many formulas; local tap clone shared across packages; separate `outdated` check vs explicit `upgrade` + `pin`. | 1. **Check vs apply separation**: read-only update checks (`outdated`) vs explicit, selective `upgrade`.<br>2. **One cached clone per repo** serving multiple plugins via subpaths.<br>3. **Multi-plugin discovery** when adding a repo that hosts several plugins.<br>4. **Pinning** to stop accidental upgrades. | Global-only scope (no project/monorepo config hierarchy); mandatory `homebrew-*` naming and bespoke Ruby formula DSL. |
-| **GitHub Actions** (`owner/repo/path@ref`) & **`gref.sh`** (`[host/]owner/repo@ref:path`) | Direct Git addressing with repo, ref (tag/branch/SHA), and subpath; teams pin to full 40-hex SHAs with a comment or tag. | 1. **Zero central registry**.<br>2. **Explicit PR bump + review point** in config.<br>3. **Convenient shorthand input** in UI/CLI (parsed into structured TOML). | Single untyped `@ref` string is ambiguous when a branch and tag share a name or when checking whether a tag has newer semver releases vs tracking a branch tip. |
-| **Cargo / uv / npm** Git deps + lockfiles | Structured `{ git, branch \| tag \| rev }` in manifest + resolved commit SHA in lockfile. | 1. **Typed ref kinds** (`branch`, `tag`, `commit`) make update semantics unambiguous.<br>2. **Resolved SHA separation** ensures deterministic offline runs and detects unexpected tag movement. | Committing a separate `.alta/plugins.lock` file adds merge-conflict noise for small repos (see Section 4 for optional inline `commit` pinning). |
-| **Neovim `lazy.nvim`** (`lazy-lock.json`) | Git-sourced plugins in a managed directory, lockfile of exact SHAs, UI with "Check updates" (commit log/delta) and selective "Update". | Best-in-class developer UX for Git-sourced plugins: clear per-plugin update badges, commit delta / diff inspection before applying, selective upgrades. | Auto-installing on startup without approval would be unsafe for CodeAlta project configs. |
-| **VS Code / Claude Code marketplaces** | JSON marketplace catalogs + per-extension trust prompts. | Clear source badges distinguishing third-party extensions from built-in/local ones; concise trust callouts at install time. | Central registry ownership and implied vetting liability. |
-
-### The Homebrew "Tap" Question: Direct Refs Now, Named Sources Optional Later
-
-Homebrew's tap model shines when an organization keeps 5–15 plugins in one Git repository (e.g., `acme/codealta-plugins` with `plugins/repo-browser/plugin.cs`, `plugins/deploy/plugin.cs`, ...).
-
-In v1, **direct repo references + multi-plugin repo discovery** already deliver the core tap experience without inventing a second config concept:
-
-1. **Repo-level cache deduplication**: CodeAlta maintains **one** bare Git mirror per canonical repository URL, so 10 plugins from `acme/codealta-plugins` clone/fetch and `ls-remote` **once**.
-2. **Multi-plugin repo inspection**: Pasting `https://github.com/acme/codealta-plugins` into **Install from Git** (or `alta plugin inspect`) scans the tree for all `plugin.cs` folders and presents a **selectable checklist** to install one, several, or all plugins from that repo at once.
-3. **Optional named repository aliases (deferred / Phase 2)**: If teams later want a named catalog (`[plugin_sources.acme] git = "..."`) that appears as a browsable tab or avoids repeating the URL across 10 entries in `config.toml`, it layers cleanly on top of the exact same `source` model (e.g., `source = { from = "acme", path = "plugins/deploy", tag = "v2.0.0" }`). We keep v1 self-contained with inline `git` URLs so every `[plugins.<id>]` entry is standalone and monorepo inheritance never has cross-file alias lookup hazards.
-
----
-
-## 3. Core Architecture: "Not Different From What We Have on Disk"
-
-### Reusing the Existing `SourcePluginPackage` Pipeline Unchanged
-
-Inspecting `src/CodeAlta.Plugins/` shows that CodeAlta's plugin pipeline is **already decoupled from physical folder conventions** via `PluginRoot` ([PluginRuntimeModels.cs](src/CodeAlta.Plugins/PluginRuntimeModels.cs#L156-L175)):
-
-```text
-PluginRoot (RootPath, Scope, ProjectId, ProjectPath, Inherited)
-  └─ SourcePluginDiscoveryService   → SourcePluginPackage (PackageDirectory, EntryFilePath, Sidecars)
-       └─ PluginRootBuildFileGenerator → Directory.Build.{props,targets}, Directory.Packages.props, global.json
-            └─ PluginBuildService + PluginBuildManifestStore → dotnet build plugin.cs
-                 └─ PluginAssemblyLoader (collectible ALC) → PluginTypeDiscoveryService → PluginRuntimeActivator
-                      └─ PluginContributionRegistry / Settings / State / Database / DesktopPluginModules / PluginPresentation
-```
-
-Once an external plugin's target directory (`/` or `<path>`) is materialized on disk as `<external-root>/<package-id>/plugin.cs` (+ its files and sidecars), **every single build, cache, load, activation, hot-reload, canvas, settings, SQLite database, asset-serving, and card-presentation path works with zero special handling.**
-
-### Critical Design Choice: Where on Disk Are External Plugins Materialized?
-
-We evaluated two physical layouts:
-
-| Criterion | Option A (Recommended): CodeAlta-managed external store (`~/.alta/external-plugins/` + `~/.alta/cache/plugins/git/`) | Option B: Materialize directly inside `~/.alta/plugins/<id>/` and `<project>/.alta/plugins/<id>/` |
+| Precedent | Apply here | Leave out |
 | --- | --- | --- |
-| **Project / monorepo Git cleanliness** | **Clean.** Zero files added to `<project>/.alta/plugins/`; only `.alta/config.toml` changes in the repo. | **Pollutes user repos.** `<project>/.alta/plugins/` is tracked in Git (its generated `.gitignore` only ignores the 5 root build files). Teammates could accidentally commit downloaded plugins or collide with custom `.gitignore` files. |
-| **Multi-plugin repos & stray build files** | **Clean.** `git archive` extracts only `<subpath>` into a clean CodeAlta-owned `PluginRoot`, stripping any repo-root `Directory.Build.props` / `global.json` / `.sln` (which `SourcePluginDiscoveryService` rejects). | Requires cloning elsewhere anyway and copying into `plugins/<id>/`, blurring ownership. |
-| **Ownership & edit/delete safety** | **Unambiguous.** Local plugins in `plugins/<id>/` remain user-editable and trashable; external snapshots are managed (read-only view, safe atomic upgrade/rollback, clean remove). | Risk of wiping user edits on upgrade, or `DeleteAsync` trashing the folder while `config.toml` still declares `source`. |
-| **Zero runtime changes** | **Yes.** Just additional `PluginRoot` entries fed into `SourcePluginDiscoveryService` and `PluginRuntimeManager`. | Yes. |
-| **Offline resilience** | **Preserved** because `~/.alta/external-plugins/` lives outside `~/.alta/cache/`, so clearing caches does not break offline startup or wipe user trust approvals. | Preserved. |
+| [Homebrew taps](https://docs.brew.sh/Taps) and [outdated, pin, upgrade](https://docs.brew.sh/Manpage) | One remote can supply many items. Inspect once, select by folder, distinguish checking from applying. A tap need not confer trust on every item. | No formula DSL, mandatory repo naming, named tap namespace or whole-repo trust. Homebrew's explicit-URL form doesn't require the `homebrew-` prefix either. |
+| [GitHub Actions](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax) and [gref](https://gref.sh/) | A ref plus a path is easy to review. `owner/repo/path@ref` and `owner/repo@ref:path` express a similar idea with **different** grammars. | Don't persist an ambiguous ref, infer the branch boundary in a `/tree/feature/foo/...` URL or treat shorthand as authentication policy. |
+| [Cargo Git dependencies](https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html) and [npm Git URLs](https://docs.npmjs.com/cli/v11/configuring-npm/package-json/#git-urls-as-dependencies) | Separate requested channel from exact resolution. Borrow Cargo's typed intent and locked commit, not its package discovery rules. | No separate lockfile for independent packages. No npm-style install/prepare scripts during discovery. |
+| [lazy.nvim](https://lazy.folke.io/usage) | A check, a diff and selective updates in the same list, plus exact local resolution. | No startup downloads or implicit trust in a project's configuration. |
 
-**Recommendation: Option A.**
+Use a normal remote URL and explicit fields first. A **gref-style input convenience**, not a second config syntax, can follow: offer `owner/repo@ref:path` as GitHub only, show the expansion before contact, require disambiguation on branch/tag collisions, and never split an SSH address as shorthand. Defer named sources until repeated declarations actually justify alias resolution across files.
 
-### Concrete Disk Layout
+## 3. Keep the package ordinary; resolve it before discovery
 
-```text
-~/.alta/
-├── cache/
-│   └── plugins/
-│       ├── build/                     # Existing build manifests (PluginBuildManifestStore)
-│       ├── build-locks/               # Existing build locks (PluginBuildLockService)
-│       └── git/                       # NEW: Rebuildable shared bare Git mirrors
-│           └── <sha256-of-canonical-repo>.git/
-└── external-plugins/                  # NEW: Durable materialized snapshots & trust/install state (NOT cache)
-    ├── state.json                     # Schema-versioned install, approval/trust, content digest & last-check state
-    ├── state.json.lock                # Cross-process lock (LockFile + SafeFile.WriteAllBytesAsync)
-    ├── global/                        # PluginRoot (Scope = Global, External = true)
-    │   ├── Directory.Build.props      # Generated by PluginRootBuildFileGenerator (unchanged!)
-    │   ├── Directory.Build.targets
-    │   ├── Directory.Packages.props
-    │   ├── global.json
-    │   └── <package-id>/              # Extracted clean tree of <subpath> (contains plugin.cs + sidecars)
-    └── project/
-        └── <sha256-of-canonical-declaring-root>/  # PluginRoot (Scope = Project, External = true)
-            ├── Directory.Build.props
-            ├── ...
-            └── <package-id>/
-```
+### Ownership and layout
 
-### Precedence & Conflict Rules
+Use `CatalogOptions.GlobalRoot` (normally `~/.alta`), never a literal home path or the instance database root. Scope the store to **this profile on this machine**; don't sync approvals through projects, settings export, spaces or fleet. A separate/isolated profile cannot borrow the normal profile's approvals. The developer instance shares global files: use disposable profiles in destructive tests.
 
-- **Same scope, local vs external (`~/.alta/plugins/foo` vs global `[plugins.foo.source]`, or `<project>/.alta/plugins/foo` vs same project's `[plugins.foo.source]`)**:
-  - Local folder takes precedence OR emits a clear duplicate-id conflict diagnostic — **recommended: emit a clear `Discovery` conflict diagnostic** (consistent with existing `SourcePluginDiscoveryService.Discover(IEnumerable<PluginRoot>)` duplicate-id handling) rather than silently shadowing, and surface a clear message in Settings > Plugins so the user chooses either the local folder or the external source.
-- **Monorepo inheritance (sub-project vs ancestor repository)**:
-  - Follows the exact existing `PluginRuntimeManager.WithoutInheritedShadows` rule: a sub-project's local or external plugin with id `foo` overrides an inherited ancestor's local or external plugin `foo` (unless the ancestor set `enabled = false`, which stays monotonic and cannot be re-enabled by a child!).
-- **Global vs Project same id**:
-  - Matches existing behavior (`(PluginScope.Global, id)` and `(PluginScope.Project, id)` remain distinct entries, disambiguated by `--global` / `--project` in `alta plugin`).
-- **Storage accounting**:
-  - Update `ProfileStorageScanner` ([ProfileStorageScanner.cs](src/CodeAlta.Catalog/Storage/ProfileStorageScanner.cs)) so `external-plugins/` is accounted under `"extensions"` (and `cache/plugins/git/` stays under `"cacheLogs"`).
+| Relative to the global root | Owner and lifetime |
+| --- | --- |
+| `plugins/<id>/` (or `.alta/plugins/<id>/` relative to a project) | Existing editable local roots. Never clone, stage, back up, clean up or write approval metadata here. |
+| `external-plugins/state.json` | Durable versioned installation/approval records, not Git cache. Only the manager publishes records. |
+| `external-plugins/packages/<generation>/<id>/plugin.cs` | One immutable, unique generation per installed snapshot. Its parent `<generation>/` is an ordinary `PluginRoot` containing just this package and the generated root files. Keep paths short; derive the opaque generation segment in the host, never from a URL, ref or submitted path. |
+| `external-plugins/staging/` | Private temporary materialization, never discovered. Same filesystem as generations. |
+| `cache/plugins/git/<repo-key>.git/` | Disposable bare object cache, not a checkout or all-ref mirror. Optional check results live separately from approvals. Clearing it must not revoke approval or change what's installed. |
+| `cache/plugins/build/`, `cache/plugins/build-locks/` | Existing manifest and lock locations. Not a trust database. Keep plugin data, settings and databases on their existing paths. |
 
----
+`ProfileStorageScanner` should count `external-plugins` under `extensions`; `cache` already counts under `cacheLogs`. Keep private repositories out of logs, portable metadata and cross-identity cache reuse. Use an unambiguous hash of transport, host, port, SSH user, case-preserved repository path and effective auth context for the cache; don't merge different access paths to the same forge. Different refs may need different fetches. Share objects, **not** permissions or installed folders.
 
-## 4. Configuration Schema (`config.toml`) & Monorepo Inheritance
+### One selection policy for startup, reload, live commands and Settings
 
-### TOML Schema
+The existing paths are **not equivalent**. `PluginRuntimeManager.StartOwnedCoreAsync` discovers per root then calls `WithoutInheritedShadows`. `PluginRuntimeReload` calls `Discover(BuildRoots(options))` in several methods; the multi-root overload diagnoses later duplicates by `(scope, packageId)` rather than implementing nearest-first inheritance. Startup planning schedules enabled packages; a diagnostic alone is not an admission gate. `PluginsService.ListAsync` discovers separately for the selected project. Just appending a root to `GetDiscoveryRoots` would admit stray, old or unapproved packages and create inconsistent winners.
 
-External plugin declarations live inside the existing `[plugins.<id>]` table under **one new reserved key: `source`**.
+Introduce a shared **inventory and admission** step in `CodeAlta.Plugins`, fed by Catalog declarations and local discovery. Use it for `StartOwnedCoreAsync`, `GetPackages`, explicit build/reload/stop, `RefreshPackagesAsync`, the workshop and Desktop inventory. Keep `GetDiscoveryRoots`/`Roots` for local roots, including scaffolding. Expose a management row even when there is **no** `SourcePluginPackage`; never fabricate an executable package for a missing declaration.
 
-Why a nested `source` sub-table instead of flat keys (`git`, `branch`, `tag`, `path`) on `[plugins.<id>]`?
-- `[plugins.<id>]` also stores **plugin-declared settings** (`PluginSettingsStore`). Adding `branch`, `tag`, `path`, or `git` as top-level keys would collide with settings declared by Git/deployment/filesystem plugins!
-- Reserving a single key `"source"` in `PluginSettingLimits.ReservedKeys` ([PluginSettings.cs](src/CodeAlta.Plugins.Abstractions/PluginSettings.cs#L76) → `["enabled", "required", "spaces", "source"]`) eliminates collisions and keeps `[plugins.<id>]` self-contained.
+1. Treat Global separately. For Project use `ProjectResourceRoots.Of(project)` or the equivalent `PluginProjectContext`: own folder, then catalog-declared ancestors nearest first, **not** an arbitrary filesystem walk. Consider local folders and declared IDs together at each level, case-insensitively. A nearer declaration reserves the ID even when invalid, disabled, missing, modified or unapproved; don't fall back to another implementation. Settings alone do not claim a package. A nearer local folder can shadow a farther declaration. Never admit a managed generation or staging folder via a local root alias/link; it would lose its origin. Apply ancestor disablement independently (§4).
+2. A local folder and external declaration at the **same declaring root** conflict: show both origins, admit neither, refuse creation over the other and offer an explicit resolution. Reject ambiguous case aliases and new external IDs colliding with built-ins (the global switch is shared). Keep global and project package identities distinct; require scope on ambiguity. A package can supply several types. Its folder ID is **not** the runtime key: `PluginDescriptorFactory` derives the latter from type/assembly or explicit key and `KeyOwner` enforces process-wide uniqueness. Preserve that diagnostic; renaming a folder doesn't fix a duplicate key.
+3. For each admitted installation, validate the exact generation and discover only the expected immediate child through `SourcePluginDiscoveryService`. Reject extra siblings, never enumerate the store as plugin roots. Carry the original `Scope`, `ProjectId`, `ProjectPath` and `Inherited` from the logical root, not the cache directory. An inherited root currently has the ancestor's path and no project ID; don't invent a child ID or turn it into a global plugin. Record host-owned **origin/owner/generation** for management and session policy, not a plugin-supplied flag.
+4. Reuse `PluginRootBuildFileGenerator` (four generated build inputs, lock and `.gitignore`), `PluginBuildService`, `PluginAssemblyLoader`, type discovery, activation, registration and unload. No Git in any of them. `BuildPackageAsync` currently builds the **passed** package even after rediscovery; re-resolve by owner/ID and reject stale, substituted or unapproved targets before stamp calculation, generation, manifest lookup or build. Don't accept arbitrary RPC paths. Leave detached artifact loading alone.
 
-#### Examples
+### Which project actually runs?
+
+`CodeAltaHost` starts one `PluginProjectContext` plus inherited roots. Desktop may **manage** another selected project, not attach it. Show **Not started** there; don't build or activate it on behalf of a session in a different project. An edit at an ancestor can affect the startup child: recompute the startup winner before and after the edit, including shadowing, rather than comparing only selected IDs. `Inherited` entries are read-only for config edits; offer **Manage at declaration**. Local approval of an existing inherited declaration may be offered from a child only if it names the actual owner and makes its coverage of other inheriting children clear. No per-child duplicate installs.
+
+Honor `StartPlugins`, safe mode, host frontend support and disabled state. CLI and node use the shared host when starting plugins. The TUI prestarts a runtime with the current folder and no `InheritedRoots` in `Program.cs`; its management service discovers local roots itself. Don't promise TUI inheritance or a new dialog. Use the same admission and sandbox rules wherever an approved package can run; if a host cannot enforce them, withhold external packages there. Settings can still explain pending installations in safe mode; no build or reload through a side door.
+
+## 4. Configuration and inheritance
+
+### Separate source declarations from plugin-owned settings
+
+Use a top-level **`[plugin_sources.<package-id>]`** table per package, not an alias table. `[plugins.<id>]` stays exactly the settings and policy surface it is today. `PluginSettingLimits.ReservedKeys` reserves only `enabled`, `required`, `spaces`. A plugin can already declare `source` as a string and MCP owns nested policy. Retyping `source` as a table could break a working config at startup.
 
 ```toml
-# ~/.alta/config.toml OR <project>/.alta/config.toml OR <sub-project>/.alta/config.toml
+# In ~/.alta/config.toml or any declared project's .alta/config.toml.
+[plugin_sources.repo-browser]
+git = "https://github.com/windischb/codealta-repo-browser"
 
-# 1. Single-plugin repository pinned to a tag (inline table)
-[plugins.repo-browser]
-source = { git = "https://github.com/windischb/codealta-repo-browser", tag = "v1.2.0" }
+# Illustrative team repository, two independently selected folders.
+[plugin_sources.deploy]
+git = "https://github.com/acme/codealta-plugins.git"
+path = "plugins/deploy"
+tag = "deploy/v2.1.0"
+commit = "9f3c2a1b4d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a"
 
-# 2. Multiple plugins from one team repository via subpaths
-[plugins.deploy-helper]
-enabled = true
-spaces = ["work"]
-default_env = "staging" # plugin's own declared setting
-
-[plugins.deploy-helper.source]
-git = "https://github.com/acme/codealta-plugins"
-tag = "v2.1.0"
-commit = "9f3c2a1b4d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a" # optional exact SHA lock!
-path = "plugins/deploy-helper"
-
-[plugins.release-notes]
-source = { git = "https://github.com/acme/codealta-plugins", branch = "main", path = "plugins/release-notes" }
-
-# 3. Strictly commit-pinned plugin
-[plugins.internal-audit]
+[plugins.deploy]
 required = true
-source = { git = "git@github.com:acme/codealta-plugins.git", commit = "4e8f2a9c1b7d3e6f5a2c8b1d9e4f7a3c6b2d8e1a", path = "plugins/audit" }
+default_env = "staging"
+
+[plugin_sources."audit.log"]
+git = "git@github.com:acme/codealta-plugins.git"
+path = "plugins/audit"
+branch = "release/2.x"
 ```
 
-### Field Specification & Validation
+- ID: follow `SourcePluginScaffold`'s 1–64 ASCII letters/digits/`_.-`, starting alphanumeric, plus portable filename checks (§5). Quote dotted TOML keys. Suggest the last path component or repo basename without `.git`, let the user correct it, validate the entire selection before writing. No silent renames. Reject duplicate `(owner, repo, path)` selections under different IDs.
+- `git` required; HTTPS or SSH only (§5). `path` optional, omitted or empty for root; otherwise a literal, case-sensitive, relative POSIX **directory** containing `plugin.cs`. No glob, revision expression, file selection or implicit `../shared`. A missing `path` in config means root, never scan and install all. Inspection without a path can list all candidates.
+- `branch` and `tag` are mutually exclusive short names, case-sensitive, validated as `refs/heads/...` or `refs/tags/...` (Git ref-format rules, no leading option, refspec or revision syntax). No selector means remote `HEAD` at install/check time. `commit` alone is a fixed pin. Alongside `branch` or `tag`, it is the **authoritative install revision**; the named ref is the update channel, not permission to substitute a newer tip. Use full 40-hex commit IDs in v1, normalize case; reject abbreviations, non-commit objects and unsupported object formats explicitly. Don't advertise SHA-256 Git support without matching cache initialization, transport and tests. The local content digest is always SHA-256.
+- Default **Pin in config** on for project installs. When pinning an unspecified default, record the resolved branch name too so it remains checkable; if HEAD is detached, offer a fixed commit instead. A hand-written `commit` alone never floats. Global tracking can omit the pin. A mutable tag alone is not reproducible across machines.
 
-| Field | Required | Semantics & Validation |
+### Catalog owns parsing and writes
+
+- Add a dedicated source reader/writer in `CodeAlta.Catalog`. Parse `plugin_sources` from each file's TOML into specs with owner, source revision and diagnostics. Leave the section out of `CodeAltaPluginSettingsDocument`; test preservation across typed saves (`MergeIntoExistingContent`) and document copies.
+- Consume whole entries, not `MergeInherited`'s or `CodeAltaConfigOverlay.Merge`'s recursive merge: an override cannot inherit an old repo, path, selector or pin. Validate raw keys, types, duplicate case variants, unknown fields and incomplete entries **before** normalization. `RejectUnknownSettings` must recognize this owner and call its validator for strict file reads, including inherited files. In normal mode report a bad spec against its own file/ID and block that candidate; malformed TOML/unreadable config retains existing fail-closed behavior. Don't use the inspection overload that skips bad files for runtime policy. Don't route a single bad spec through `ValidateGlobalDocument` in a way that disables all plugins.
+- Only physical profile/project config files may declare sources in v1. Reject `plugin_sources` in `CODEALTA_CONFIG_CONTENT`/`-c` overlays with a layer-specific diagnostic; keep existing overlays for `enabled`/`required`. Respect `IgnoreUserConfig`, `ReadOnly`, isolated profiles and `IsGlobalConfigOfProject` (home project: only one global declaration and no project write to it). `PluginRuntimeReload.LoadConfig` currently constructs fresh `CatalogOptions` with only `GlobalRoot`; pass the host's effective config options/store through startup and reload, including the raw validation path in `PluginRuntimeConfigResolver`.
+- Preserve `ResolveSourcePlugin` semantics: effective project `enabled` first, then global fallback, then on; an ancestor's `enabled = false` is monotonic within the project chain. Global `spaces` limits visibility, not execution or trust. `PluginSettingsStore` reads the declared setting in its own file, not the merged source table. Don't change its scope or imply settings inheritance. Keep `[plugins.<id>]` settings, spaces, policy and `required` on source edits. `SavePluginEnabled` already preserves `Required`; `RemovePluginEnabled` currently drops the modeled entry. Clear only enablement when other modeled values remain.
+- Write only the owning file through an instance method respecting read-only policy and `ConfigFileLock`/`EditConfigFile`. `SharedTextFile` follows links: reject a linked `.alta`/config or a redirected destination before touching it. Check the expected declaration/revision under the lock, preserve unrelated keys, comments, spelling and line endings, then invalidate cached reads. `ConfigTableSyntax.SetText`/`RemoveTable` suit explicit tables; they don't generally edit inline/dotted definitions. Read valid equivalents but refuse an unsupported edit with a precise manual fix rather than duplicate or rewrite it. No network, UI wait or `await` under the config mutex.
+- `CliHost.RequiredPlugins` currently unions global and own project IDs and `CheckRequiredAsync` accepts **any** active matching ID. For an external requirement, use effective inherited policy and verify the actual winning scope/owner/approved package, not a same-name global or built-in. Keep unrelated requirements compatible. `altacli run` and `acp` must return the existing configuration failure (exit 2) for an unsatisfied required plugin, including checks of another ACP folder. Optional pending plugins stay inert.
+
+## 5. Trust, sandbox and safe acquisition
+
+### Two different boundaries
+
+**Installation authorizes host code. Session confinement never authorizes installation.** Plugins build with MSBuild/NuGet and run with the user's privileges, outside the agent's worker. Treat the build as execution. No preview build, startup hook, prompt, skill, module or script from an unapproved snapshot. The host can prevent a session from invoking an external plugin; it cannot contain a malicious approved assembly, its background work or a compromised account.
+
+1. **Contact**: listing config, startup, refresh, scanning Settings or toggling a switch never launches Git. For a new remote show the normalized destination and auth context **before** network or credentials. Require a trusted confirmation outside the agent-drivable page (including for config- and agent-supplied URLs). An agent can prefill review, not trigger that contact. Previously approved, unchanged origins can be checked explicitly (§7).
+2. **Trust**: show exact scope/declaring folder, package, repo, path, channel, full old/new commit, file diff and relevant package directives. A compact label may abbreviate a SHA but expand/copy the full value. Confirm the exact server-held selection via Desktop and **`IUserPresenceVerifier`**, as `ArtifactPresenceConfirmer` does. A permission card can be driven by UI tools; `alta session delete` is a useful batch UX, not authority to run third-party code. No auto-answer, `--yes`, signed-in agent, config flag or forwarded caller can confer approval. If verification is unavailable or cancelled, no new trust. Never inherit `ArtifactTrustStore`'s project exemption for downloaded code.
+3. **Record**: bind `(profile, scope, canonical physical declaring root, case-normalized package ID, canonical remote/auth identity, exact subpath, selector kind/value including absence, configured pin including absence, resolved commit, tree ID, content digest, generation, approved-at)`. Record the resolved default branch name, if any, to detect later HEAD changes. One current record per owner/ID. Reject alias/reparse escapes. Distinct case-sensitive paths, worktrees and relocated checkouts don't share approval. Cached objects, previous checks and `enabled` never confer trust.
+4. **Verify**: reread current policy and binding before build/cache use and again before loading. Missing or corrupt state, different ref (even removal of a pin), changed repo/path, absent generation or content mismatch means no build/load. Report **Approval required**, **Configured revision changed** or **Modified on disk — reinstall**. A refresh retires now-ineligible activations and invalidates their contributions; don't promise continuous revocation of already running code. A check or failed fetch never advances trust. Keep approvals and check results separate. Follow `ArtifactTrustStore`'s versioned, source-generated JSON, lock and damaged-file pattern; unreadable or unknown future state trusts nothing and mustn't be silently overwritten.
+
+### Sandbox invariants — required before exposing any installation
+
+Use [the sandbox boundary](../../doc/sandbox.md) and enforce these in the host, not just by hiding buttons. Prefer one host-assigned origin on package/activation and contribution ownership, plus a shared session-eligibility decision. The same installed files go through the ordinary build/load path. **No external-plugin exception in any sandbox profile in v1.** `SandboxProfile.McpServers` authorizes named MCP servers only. In `GetSandboxMcpServersAsync`, even `[]` means sandboxed; `null` from a missing lookup or missing session ID is not proof of an unrestricted caller. A future explicit plugin grant would need owner + approved revision, profile resolution, policy serialization, inheritance, fleet `SandboxConfinement.WeakerThan` comparisons and separate review; don't overload `mcp_servers` or `network`.
+
+| Boundary | Required behavior |
+| --- | --- |
+| **Live commands** | Keep only `plugin list`, `plugin status`, `plugin api` under `AltaSandboxGate.Allowed`. The gate matches **prefixes**: never grant the root or add a refresh flag under an allowed leaf. Deny **`plugin inspect`, `plugin check-updates`, `plugin add`, `plugin upgrade`, `plugin remove`**, even when called indirectly or with a permissive network profile. The first two run host Git with host networking, helper/SSH credentials and proxy, outside `network = "off"` or `"hosts"`. Deny before Git, cache changes or prompts. Preserve the caller through Code Mode, workflows, plugin calls, children, reminders, MCP and fleet relays. An outside-shell exception doesn't grant these commands. |
+| **Parsing and command contributions** | `AltaCommandRegistry` checks the resolved command **after parsing**; `PluginAltaCommandContributor.CreateCommandLineNodes` calls factories **before** that, including help/description. Filter external contributions by host owner **before factory creation**, also in policy/descriptor generation (`Describe`), help and dispatch. Preserve reserved roots and genuine built-in MCP ownership; never trust a plugin's claimed type, command prefix or key as provenance. No factory callback even for `alta version` from a sandbox. |
+| **Local reads** | For sandboxed `list`/`status` (including `--detailed` and runtime-key fallback), restrict to allowed global and caller-visible project/space rows. Don't default to the host's startup project, take caller-supplied paths or resolve foreign targets. Use an allowlisted summary (ID, scope, origin, state, cached check status); omit URLs, absolute paths, ref text, contribution details, raw diagnostics/build output and links. Avoid `WritePluginPackage`'s paths/logs and `GetPackages`'s stamp traversal. Keep `api` static. Filter `alta search`/show, tool, skill, prompt and settings paths too. |
+| **Protected files** | Keep all declarations inside `.alta/config.toml`, already in `SandboxPolicyBuilder.ProtectedEntries` with `.alta/plugins` and `.alta/projects.toml`. No new project lockfile, pointer, approval or auto-loaded manifest. Existing files are protected, absent ones denied creation. Preserve `SessionRuntimeService.SandboxProjectFoldersAsync` coverage of writable roots, nested/optional projects and worktree mappings. On Windows `ProtectedEntryHolds` holds existing entries and ancestors against replacement. A `SharedTextFile` replacement may fail while held: report a retry after the session ends, never release the hold, switch to a side file or bypass the store. Validate physical ownership again at use even if the file appeared via Git, a link, a later map change or an unprotected checkout. |
+| **Private store and resources** | `HomeSecrets` includes `.alta`; the runtime also passes global/state roots as `SandboxHost.SecretFolders`. These are **not** unconditional denies: more specific grants can expose children. Never grant the store, staging, state, Git cache or build outputs as a worker root, attachment, skill or linked path. Reject overlapping grants that would expose them, including direct descendants and resolved links, without breaking intentional worktree/attachment grants. `SkillFoldersOfAsync` doesn't automatically include plugin sidecars. Keep it that way. `SkillFolderGrants` can grant a plain child of a secret directory; guard both logical and real paths and ancestors. No sandbox exposure of external `skills/` or `prompts/` in v1, even via `PluginSkillRootProvider`, prompt catalog, indexing, user-added roots or host-side activation. Sidecar discovery alone isn't registration: `GetResources` can also supply arbitrary paths. Filter by origin **before** resolving and reading them. |
+| **Registered and injected tools** | `PluginOrchestrationBridge.MergeTools` currently trusts `SafeInSandbox`; `PluginContributionAdapterService.BeforeAgentRunAsync` trusts `AdditionalToolsFollowSandbox`. Neither is a grant for external code. Filter registrations **before** projecting to tool definitions and skip the external `OnBeforeAgentRunAsync` callback itself. Preserve host-owned provenance through `MergeRunTools`, existing/cached tools, `CreateAgentTools`, `OfferPluginTools`, deferred tools, Code Mode and attachment/new-session paths. `RecordToolPlugin`'s ID is not sufficient. `WrapPluginTool` currently checks only contributed tools, and `CurrentTool` can fall back by name. Recheck actual invoking session and owner/generation on **every invocation**, including injected tools, after reload, tool-name reuse or sandbox changes. Refuse stale/unknown owners; don't rebind across owners. Enforce the same rule in the TUI's separate `PluginHostBridge` and any `SessionPluginToolService` path. |
+| **Other host callbacks** | Filter both applicable activations **and** registry contributions for a confined session: prompt submission/steering and processing, temporary/system instructions, tool-call/result and run-ended interceptors, compaction, event observers/projectors and session-directed commands. Audit `PluginOrchestrationBridge.ToolHooks`, `.Compaction`, `RuntimePluginAgentEventObserver` (it schedules `RunEndHooks` before enumerating active plugins) and the TUI equivalents, not only tool enumeration. Preserve origin through the `PluginScripts` callback in `CodeAltaHost.CodeModeScripts` (`GetScripts()` currently returns only script and ID); don't expose external scripts via `script`, `workflow` or `exec`. No external provider as an alternate sandbox backend. If the session requires a provider/boundary that cannot be used safely, refuse the run, never silently weaken it. Preserve trusted built-in policy enforcement and the MCP server filter. Resolve confinement at creation, attachment and dispatch. |
+
+If a surface cannot reliably attribute its caller or owner, **withhold that external contribution**. Keep the existing local/built-in policy and test it separately.
+
+### Git and materialization
+
+- **Inputs**: allow only absolute `https://host/...`, `ssh://[user@]host[:port]/...` and strictly parsed `git@host:owner/repo.git`-style remotes. Preserve SSH relative vs absolute path semantics. Reject local/drive/UNC paths, `file`, `http`, `git://`, custom helpers, options, queries, fragments, HTTPS userinfo, passwords, controls/whitespace, ambiguous encoding, invalid hosts/ports and shell metacharacters in SSH fields. Validate the original spelling before URI normalization. Don't pass raw rejected values into diagnostics. Treat ref/path text, commit subjects and README as bounded untrusted text, not markup or commands. Only generate escaped HTTPS links for known hosts, else provide local review.
+- **Runner**: follow `GitWorktreeService.RunGitOnceAsync` and `ProcessRunner.RunAsync<T>` with argument lists, a trusted Git executable, a private working directory **outside** the calling checkout, explicit bare repository, no shell interpolation. Remove inherited Git repository/config overrides, alternate object stores, replacement refs, pathspec, trace, askpass and injected SSH settings; no project/session environment. Use [protocol allowlisting](https://git-scm.com/docs/git) (`GIT_ALLOW_PROTOCOL=https:ssh`), empty template/hooks directory, no fsmonitor, recursion, auto-maintenance or checkout, and verify fetched objects. Reject effective URL changes via [`ls-remote --get-url`](https://git-scm.com/docs/git-ls-remote) before contact under the same config; disallow redirects and TLS/host-key bypass. Never rely on a denylist of two helpers.
+- **Auth**: trusted machine/user Git, SSH config and credential helpers are part of the host trust base. Support existing non-interactive credentials and a known-host SSH agent; no persisted tokens, interactive credential UI, implicit cross-space key or forwarding. Set `GIT_TERMINAL_PROMPT=0`, disable helper interaction/askpass, use SSH batch and strict host-key checking or fail unsupported; respect host proxy policy. A helper can still run code: this is why inspection isn't a sandbox-safe read. Map failures to actionable categories; sanitize via `NetworkProxy.RedactCredentials` plus allowlisted error fields, not raw stderr or a rewritten URL. Bound time (e.g. 30 s refs, 120 s fetch), bytes, ref count, repo cache growth and concurrency. Drain both streams and cancel the process tree. A limit hit is an incomplete check, not “up to date.”
+- **Resolve**: lock per repo/auth context across processes. Initialize a clean bare cache; fetch only requested refs/commits with no incidental tags/submodules, using internal unique destinations. Verify the fetched object peels to the promised commit; an explicit pin must itself be a commit. If a server won't fetch a historical SHA directly, try a bounded fetch of the named ref and prove the requested object; otherwise report unavailable. Never substitute HEAD. Reverify any changed remote target before approval/application; abandon stale previews. Don't hold a cache lock during human review.
+- **Export exact bytes**: traverse the commit tree with [`ls-tree -z`](https://git-scm.com/docs/git-ls-tree) and read blobs by validated object ID with [`cat-file --batch`](https://git-scm.com/docs/git-cat-file), raw binary streams, exact sizes and bounded parsing. No user-controlled pathspecs, filters or checkout. Use `ChildProcess.StandardOutput.BaseStream` rather than decoding binary data as text. Prefer this to [`git archive`](https://git-scm.com/docs/git-archive), which honors `export-ignore`/`export-subst` and can yield different bytes from the tree. Resolve each path segment literally. Reject symlinks, gitlinks/submodules, LFS pointers, unsupported modes and ambiguous nested package roots within a selected subtree; don't import shared siblings, other plugins or repo-root build context. A root package with nested `plugin.cs` candidates needs a separate self-contained folder. Never infer identity from executing attributes.
+- **Portable files**: strict UTF-8, no rooted/dot/empty segments, backslashes, `:`, NUL/control characters, `.git`, NTFS streams, reserved device names (including extensions), invalid filename characters, trailing dots/spaces, case/Unicode-normalization or file/directory collisions. Validate full destination containment and reparse-free parents, create new plain files only. Bound the whole scan/fetch as well as each selection (initial package limits: 512 files, 32 MiB, depth 12); fail cleanly on long Windows paths. Verify exact lowercase `plugin.cs`. Disallow `Directory.Build.props`, `Directory.Build.targets`, `Directory.Packages.props`, `global.json` under packages. Discovery itself checks those four at package root, **not** `.sln`.
+- **Digest**: versioned SHA-256 over ordinal, length-framed relative names and exact bytes of **every** package file (including UI, images and sidecars). Recompute from disk; reject additions, missing files, changed bytes and links. Keep generated root files and build outputs outside this set; verify this with a real file-based build, don't ignore arbitrary `bin/obj` changes. Require self-contained sources and reject escaping/dynamic local file directives that can't be proved inside the chosen folder (review `ArtifactTrust.ReadDirectives` and `PluginBuildManifestStore`'s include/ref traversal). This is a distribution rule, not a security sandbox. `#:package` dependencies and SDK/restore remain executable host inputs; approval doesn't hash them. Git-free startup doesn't guarantee offline NuGet restore.
+- **Cache integrity**: manifest lookup checks inputs and output existence, not DLL bytes. Keep build outputs outside worker write grants. Reject redirected or altered outputs; rebuild from the admitted snapshot if cached output integrity can't be established.
+
+## 6. Update checks and change lifecycle
+
+### One checker, two presentations
+
+Resolve visible rows and approval **first**. Skip network for invalid, unapproved, config-drifted, modified, conflicting, missing or commit-only packages. Check disabled but approved packages without enabling them. Group the remainder by repo/auth context. Use `git ls-remote --symref <url> HEAD 'refs/heads/*' 'refs/tags/*'` (patterns as literal argv, not shell quotes); parse exact returned names including `HEAD`, its symref and annotated tags' `^{}` lines. `--heads --tags` filters out HEAD and `--refs` loses peeling. One bounded advertisement per group; fetch once per unique candidate revision. Store timestamps, input fingerprint and sanitized result separately from approval. Discard out-of-order results; errors, missing refs, offline and stale results never imply currency.
+
+| Declaration | Check | Explicit application |
 | --- | --- | --- |
-| `git` | Yes | Canonical Git remote URL (`https://...`, `ssh://...`, or SCP-style `git@host:owner/repo(.git)`). Rejects control chars, whitespace, `ext::`, `fd::`, `http://` (plaintext), and `file://` in project configs (see Section 5). No embedded credentials (`user:pass@`). |
-| `branch` | No | Branch name (e.g., `main`). Mutually exclusive with `tag`. Resolved against `refs/heads/<branch>`. |
-| `tag` | No | Tag name (e.g., `v1.2.0`). Mutually exclusive with `branch`. Resolved against `refs/tags/<tag>`. |
-| `commit` | No | Exact full 40-character lowercase hex SHA-1 (or 64-char SHA-256 for SHA-256 Git repos). **Two valid uses:**<br>• **Standalone** (`commit` only): strictly pinned to an immutable commit.<br>• **Paired with `branch` or `tag`**: acts as an **in-config lock** (like GitHub Actions `uses: repo@<sha> # v2.1.0`)! Materialization checks out the exact `commit`, while update verification still knows the desired channel (`branch` tip or newer semver `tag`s), and **Upgrade** updates `commit` (and `tag`) directly in `config.toml` — giving teams clean 1-line PR diffs with **no separate committed lockfile**. |
-| `path` | No | Relative POSIX subpath inside the repo (e.g., `plugins/deploy-helper`). Normalized with `/`; rejects leading `/`, `\`, `.`, `..`, empty segments, or control chars. Omitted / `""` means repository root. |
+| No selector | Compare installed SHA to remote HEAD. Missing/unborn HEAD is unresolved; changed default branch needs review. | Move local resolution only. |
+| `branch` with/without lock | Compare exact branch tip. A different SHA is a candidate, not proof of a fast-forward or even a change in this folder. | Update `commit` if present; otherwise only local resolution. |
+| `tag` with/without lock | Compare peeled target to installed/locked commit. Missing or moved tag is a warning, **not** a normal upgrade. For exact stable `v?X.Y.Z` or `<prefix>/v?X.Y.Z` suggest higher numeric versions in the identical prefix/style only. Other tags require explicit retargeting. | Change `tag` and existing `commit` together. Never silently follow a moved tag; a mismatched tag+pin on first install is also a warning, not permission to install its tip. |
+| `commit` alone | `pinned`, no remote request. | Only an explicit change of target, with fresh review. |
+| Config changed on disk | `approvalRequired` or `updateConfigured`, not an upstream update. | Review the configured target; do not rewrite a teammate's pin. |
 
-- When none of `branch`, `tag`, `commit` is specified: tracks the repository's remote `HEAD` (default branch) at install/upgrade time, recording the resolved commit SHA locally in `~/.alta/external-plugins/state.json`.
-- **UI & `alta` CLI shorthand parser**: When a user pastes a URL or shorthand into the UI or `alta plugin add` / `inspect`:
-  - `https://github.com/owner/repo` → `{ git = "https://github.com/owner/repo" }`
-  - `https://github.com/owner/repo/tree/v1.2.0/plugins/foo` → `{ git = "https://github.com/owner/repo", ref = "v1.2.0", path = "plugins/foo" }` (resolved to `tag` vs `branch` during inspection!)
-  - `owner/repo@v1.2.0:plugins/foo` (`gref`-style) → `{ git = "https://github.com/owner/repo", ref = "v1.2.0", path = "plugins/foo" }`
-  - `git@github.com:org/repo.git` → `{ git = "git@github.com:org/repo.git" }`
-  - Persisted TOML always uses the canonical structured fields above (unambiguous, diff-friendly, never breaks on `/` in branch names or `:` in SSH URLs).
+**Verify the selected folder.** The refs phase can say `candidate`, not “plugin updated.” For a changed target fetch its tree once per distinct revision and compare the selected subtree ID with the installed tree ID, without needing old history. No change → `unchangedPath`, no normal upgrade badge or automatic pin rewrite. Missing/renamed folder, invalid package or incompatible layout → specific problem. A moved tag or retargeted default remains visible even if bytes match. For changed content show a bounded file delta against the installed snapshot, not a count of commits or an assumed three-dot diff. Show known non-fast-forward changes separately; if history is insufficient say so. Exclude warnings, ambiguous targets and moved tags from bulk actions. A comparison link is optional context, not the approved diff.
 
-### Config Store & Monorepo Inheritance Nuances
+### Publish a version, don't swap a live directory
 
-1. **Atomic `source` replacement in `CodeAltaConfigStore.MergeInherited` ([CodeAltaConfigStore.cs](src/CodeAlta.Catalog/CodeAltaConfigStore.cs#L690-L716)):**
-   - Today, `MergeInherited` merges nested `TomlTable`s key-by-key. If an ancestor sets `source = { git = "...", branch = "main" }` and a sub-project overrides `source = { git = "...", tag = "v2.0.0" }`, key-by-key merging would produce an invalid table containing **both** `branch` and `tag`!
-   - **Fix**: When merging inside `plugins.<id>`, a `source` sub-table in a nearer config replaces the farther `source` sub-table **atomically as a whole** (while leaving `enabled = false` monotonic from the ancestor and still merging other plugin settings cleanly).
-2. **Preserve `Source` and `Required` on enable/disable edits ([CodeAltaConfigStore.cs](src/CodeAlta.Catalog/CodeAltaConfigStore.cs#L2954-L2982)):**
-   - Update `CodeAltaPluginSettingsDocument`, `CodeAltaConfigDocumentCopy` (tested by `CodeAltaConfigDocumentCopyTests`), `SavePluginEnabled` (must preserve `Source` and `Required`), and `RemovePluginEnabled` (must clear only `Enabled = null` instead of dropping the whole `[plugins.<id>]` entry when `Source` or `Required` is present!).
-   - Add dedicated locked config mutation methods: `SaveGlobalPluginSource`, `SaveProjectPluginSource`, `RemoveGlobalPluginSource`, `RemoveProjectPluginSource`.
-3. **Strict config reading ([CodeAltaConfigStore.Overlay.cs](src/CodeAlta.Catalog/CodeAltaConfigStore.Overlay.cs#L264-L273)):**
-   - Because `plugins.<id>.*` is owned by plugins and `CodeAltaPluginSourceDocument` is modeled on `CodeAltaPluginSettingsDocument`, add explicit validation of `Source` fields inside `ValidateGlobalDocument` and project config validation so typos like unknown keys inside `[plugins.<id>.source]` or conflicting `branch` + `tag` produce clear config diagnostics without crashing unrelated plugins.
-4. **Declaring-root provenance in monorepos:**
-   - Track which root declared each `[plugins.<id>.source]` (Global, Project, or a specific Inherited ancestor path) so:
-     - Each inherited ancestor gets its own materialized project root keyed by its declaring path (`~/.alta/external-plugins/project/<hash-of-declaring-root>/<id>`), avoiding duplicate copies across 20 sub-projects in one monorepo!
-     - `PluginsRpc` marks ancestor-declared external plugins as `Inherited` (read-only in sub-projects, editable at the ancestor repository), matching local inherited plugins identically.
+`DesktopPluginModules` serves files from the active package directory. Renaming `<id>` to `<id>.prev` and installing into `<id>` before a build would expose new JS to old code, discover backups as plugins and fail on Windows locks. Instead:
 
-### Important Architectural Note: Multi-Project Loading in Desktop
+1. Resolve, stage, validate, compute digest and show a time-limited, one-use host preview bound to epoch, user, scope, exact selected entries, previous generation, config revision, source and digest. Don't hold locks while asking. A batch cannot include invisible/truncated items. After presence confirmation recheck policy, physical owner, revision, target and bytes; reject stale requests rather than re-resolve a moving ref under old consent. For a first install, compare against an empty tree; if reapproval follows tampering, avoid presenting modified files as the previously approved baseline.
+2. Enter the runtime's existing `ChangeAsync`/`_changeGate` once for steps 2–5, respecting its callback-reentrancy rules. Move to a fresh immutable final generation, **not yet admitted**. For enabled packages the host can run, build there **only after approval**, before retiring the old version. Use the ordinary build pipeline and verify the result belongs to this generation. If validation, cancellation or compilation fails, leave the prior installation/config/active version intact and report candidate diagnostics. Disabled or non-hosted installs are **not built**; label them accordingly. Their first build can still fail.
+3. Never call public `ReloadPackageAsync` while holding that gate. Use a gate-internal transition taking previous package and prepared replacement: `SamePackage`, `_loadedStamps`, `_builtStamps`, `_builds` and `RemovedPackages` currently key on physical directory. Reconcile by logical owner as well as generation so refresh doesn't retire the previous version before a successful build or collide with its runtime key. Raise `Changed`/refresh contributions after the transition. Use a per-install cross-process lock for publication and generation leases for concurrent build/read/use; the generator's lock covers generation only and `PluginBuildLockService` is optional at current call sites.
+4. Lock in order: runtime change gate → installation locks in sorted owner/ID order → short state writer lock → synchronous config edit. Recheck expected state and config, publish only the intended config edit, then replace affected records in one state-file write via `FilePathLocks`/`LockFile` and `SafeFile`. These are **two files, not one transaction**. Before config publication an abandoned directory is inert. Between writes a mismatch admits nothing; report interrupted installation and offer explicit repair. After publication startup uses only the approved generation. Don't overwrite a concurrent user edit or resurrect old trust automatically. Persist per-entry outcomes for a batch; apply one config edit per owner for successful selections, no cross-project atomicity claim.
+5. After publication, finish even if the caller cancels. Retire the prior activation, load and run startup hooks. Load, activation, partial activation, provider startup and timed-out shutdown are not build failures: report what actually runs, keep previous bytes for an explicit reviewed revert, don't promise to undo code, data changes or side effects. Other hosts may still hold the previous generation until refresh/restart. Defer cleanup while in use; never delete active assets, another owner's snapshot or paths read directly from untrusted state. Modified snapshots require explicit repair, not silent overwrite.
+6. **Disable** keeps the install and trust. **Forget approval** revokes locally and stops use without editing a team file. **Remove source** edits only an owned declaration, revokes locally, stops it and schedules owned cleanup. If revocation cannot be recorded, report it as incomplete and offer retry, not a successful removal. Preserve local packages and settings/data; warn if `required` will remain unsatisfied or a previously shadowed package would become effective. Manual deletion of a declaration must also remove it from admission on next resolution. No stale snapshot fallback.
 
-Today, `PluginRuntimeManager` starts with one `PluginProjectContext` (the startup project + its inherited monorepo ancestors; see [CodeAltaHost.cs](src/CodeAlta.Orchestration/Hosting/CodeAltaHost.cs#L697-L702) and [PluginSettings.tsx](src/CodeAlta/frontend/src/PluginSettings.tsx#L57)).
+## 7. `alta plugin` live commands
 
-- **In v1 (aligned with today's runtime):**
-  - **Global external plugins** (`~/.alta/config.toml`) build, load, and hot-reload immediately in Desktop, TUI, `altacli`, and `altanode`.
-  - **Project / monorepo external plugins** (`<project>/.alta/config.toml` and inherited ancestors) follow the exact same loading model as local `<project>/.alta/plugins/` packages:
-    - Loaded and hot-reloaded automatically when CodeAlta (`alta`, `altatui`, `altacli`, `altanode`) starts in that project/sub-project.
-    - Visible, installable, approvable, checkable for updates, and upgradeable from **Settings > Plugins** for **any** selected project in Desktop (showing the existing `"Not started"` / `"CodeAlta loads the plugins of the project it was started in."` status when Desktop was started elsewhere).
-- **Optional Follow-Up (Phase 2 — On-Demand Project Plugin Roots in Desktop):**
-  - `PluginContributionRegistration` and `PluginContributionAdapterService` already filter project-scoped contributions by `ScopeProjectId`, `ScopeProjectPath`, and `InheritedProjectRoots`. Extending `PluginRuntimeManager` to dynamically attach/detach approved project roots on demand when a user installs or activates a project plugin in Desktop is cleanly feasible later without changing any config or on-disk format from v1.
+Extend `BuiltInAltaCommandContributor.Plugins.cs`, its policy registration in `BuiltInAltaCommandContributor.cs` and the host services, not a separate executable. `AltaPluginWorkshop` is optional (headless tools register the runtime without the workshop). Keep list/status usable without it. Bind project operations to the **calling** session's catalog project and space, not arbitrary `cwd`, the window's current selection or an unrelated startup project. Scope flags disambiguate; never silently default a project write to global. A worktree must not accidentally edit the original checkout. If the owner can't safely be resolved, give the Settings route instead.
 
----
+| Command | Contract |
+| --- | --- |
+| `plugin list [--detailed]`, `plugin status <id> [--global \| --project]`, `plugin api` | Preserve compact `alta.plugin.refs` and existing record kinds. Add `origin` (`builtin`, `local`, `git`), approval/integrity and cached update state to applicable rows, including pending ones. Detailed/status can include sanitized repo, path, selector, installed/latest commit, owner and check time outside the sandbox. Never fetch. `api` remains static. |
+| `plugin check-updates [<id>] [--global \| --project]` | Explicit host-network operation, not a generic safe read. For eligible unsandboxed callers, check only already-approved unchanged sources (§6). No arbitrary URL/ref or redirected worktree. Return bounded JSONL with scope, ID, old/target commit, reason, check time and summary counts; distinguish partial failures. No config, approval, activation or build changes. |
+| `plugin inspect <repo> [--path <dir>] [--branch <name> \| --tag <name> \| --commit <sha>]` | Requires a deliberate Desktop contact decision for a new remote. Return candidates with path, suggested ID and commit; optional display hints are untrusted. No build. `PluginPresentation.ReadSource` lives in Desktop and reads only limited fields; don't import it into shared code or promise author/description/type identity. |
+| `plugin add`, `plugin upgrade <id>...`, `plugin remove <id>` | Desktop **review requests**, not independent trust writers. Explicit scope and exact selection. Batch once, show the affected owner/config file and old → new revisions. Return `reviewRequested` separately from `applied`, `declined`, `stale`, `failed` or `unavailable`. No broad agent `--all`, `--yes` or generic revision expressions. If request routing adds scope, ship check/status first and direct mutations to Settings. |
 
-## 5. Security, Safe Git Fetching & Trust Model
+For **all five** Git/management verbs: deny sandboxed callers (§5), review-restricted or shell-disabled sessions (`ReviewsCommands`, `ShellTurnedOffAsync`), and callers without an authorized interactive context (including plugin/MCP, automation, reminder and mobile relay). Register these as in-process, non-catalog operations (they can write caches or trigger review). `AltaCommandPolicy` alone doesn't gate a subprocess: enforce the guards in handlers. Hide unavailable commands. One bounded session card can open review for the actual caller; no permission mode answers it. Approval of a new source or revision happens only through the trusted Desktop service and OS challenge, not the live tool. Reject rather than truncate too-large selections. Check cancellation, session/sandbox changes and scope again on completion. Keep `create`, `open`, `build`, `reload`, `refresh` from creating local conflicts, editing managed directories, bypassing admission or injecting tools into a now-sandboxed turn. A preview or confirmation must never be transferable to a sandboxed caller.
 
-### Threat Model
+## 8. Desktop: Settings > Plugins
 
-1. **Untrusted repo open (RCE via `.alta/config.toml`)**: User clones an open-source repo whose `.alta/config.toml` declares an external plugin pointing at a malicious Git repo.
-2. **Upstream compromise / mutable ref drift**: A tracked branch gets a malicious commit, or a mutable tag (`v1`) is force-pushed to a different commit.
-3. **Git-time RCE during fetch/inspect**: Malicious `.gitattributes` smudge filters, `.gitmodules`, hooks, symlinks, or `ext::` / `file::` remote helpers during Git operations.
-4. **Prompt-injected agent**: An agent with auto-approved tools reads untrusted input and attempts to call `alta plugin add` or `alta plugin upgrade` to install arbitrary .NET code.
-5. **Post-approval disk tampering**: Something modifies files inside `~/.alta/external-plugins/.../<id>/` after approval.
+- **At a glance:** keep `Built-in` / `User` / `Project` / `Inherited`; add a small, text-labelled **External** badge and `host/owner/repo · plugins/deploy · deploy/v2.1.0 · 9f3c2a1` with **View source**. No paragraphs on cards. At trust boundaries only: **“External plugin: builds and runs with your permissions, outside the sandbox.”** Pair with **View files** or **Review changes** and a specific action. Show full target and inherited owner on review.
+- **Filtering and selection:** origin is independent of scope and on/off state. Add an **External** filter with count, plus **Updates** and **Needs approval** separately. Include sanitized repo/ref/path in `PluginFacts.words`. Keep `pluginSourceCounts` correct when combining filters. Select individual visible external rows for checks and verified candidates for upgrades; **Select visible** never includes hidden, omitted, stale, inherited-read-only, commit-only or warning rows for upgrades. Clear/reconcile selection on epoch, project, scope, filter or target changes. Accessible checkbox names, keyboard use and compact cards with images off.
+- **Install from Git** beside **New plugin** uses `ScopeChoice` as the write target. Show the exact destination before **Inspect**. List valid package directories, root included, with editable suggested IDs and independent checkboxes. No implicit all. Show pin choice, proposed config change and selected revisions; review once. Pending team entries offer **Review & install** or **Not now** (no write); approval doesn't toggle enablement, override ancestor disablement or rewrite the declaration.
+- **Check updates** shows progress, age of results, scoped errors and a per-card action plus **Upgrade selected (N)**. Before applying, show old → new tag/SHA and folder diff per entry. Surface the existing provider-session stop warning for affected activations on disable/reload/upgrade/remove. `providerSessions` currently looks up by ID and `guard` is a dismissible frontend warning, **not** authorization. Resolve affected scope/generation in the host, including other active sessions, and recheck before disruption for both entry points.
+- **RPC**: extend `PluginsService`/`PluginsEntry` in `PluginsRpc.cs` with origin, owner identity, state and allowed actions; use `SettingsProjectScope`, epoch checks, revision-bound previews and the same manager for inspection/check/review/apply/revoke. Validate every operation server-side. Don't hold `_gate` across Git, builds or prompts. Respect listing bounds and stale responses. `PluginManagementModelBuilder` deduplicates unknown config by ID and `pluginRows` can fold `Config` rows into built-ins; represent pending sources explicitly and key rows, actions and image requests by owner/scope/ID/generation.
+- **No edit/trash for managed snapshots**: `RootAsync`, `ReloadAsync`, `ImageAsync`, `DeleteAsync`, `FindProjectPackage` and `PluginFolder.ResolveAsync` assume local roots. Use a managed inventory lookup for approved images/reload/reveal; prefer read-only source review. Keep `PluginFolder` editor resolution local. `DesktopCanvases` and `pluginCanvases` also use folder identity: give them a stable non-editor join key for a managed package; don't publish an editable folder ID. Reject forged local delete/open/reload requests targeting managed rows. Keep `DesktopPluginModules`' active-generation and link checks.
+- Reuse `PluginCard` slots, `PluginSettings.tsx`, `plugins/pluginView.ts`, CSS and `plugins/messages.ts` (English plus five translations). Update generated RPC consumers via the normal build and affected demo/mount fixtures, not hand-edited generated files. One non-blocking summary for pending startup plugins; distinguish **Not started**, **Disabled**, **Approval required**, **Modified**, **Failed** and **Running previous version**.
 
-### Controls (Defense in Depth)
+## 9. Implementation slices and release checks
 
-1. **Fail-Closed Approval Bound to Exact Content (`~/.alta/external-plugins/state.json`)**
-   - CodeAlta **never** fetches, builds, or loads an external plugin declared in `config.toml` until a human has explicitly installed/approved it on this machine.
-   - Each approved installation record in `state.json` (schema-versioned, written atomically under `LockFile` + `SafeFile.WriteAllBytesAsync`, matching [ArtifactTrustStore.cs](src/CodeAlta.Artifacts/ArtifactTrustStore.cs)) stores:
-     - `scope` (`global` | `project`), canonical `declaringRoot` (for project scope), `pluginId`
-     - `canonicalRepo`, `subpath`
-     - `configuredRefKind` (`default` | `branch` | `tag` | `commit`), `configuredRefValue`, `configuredCommit`
-     - `installedCommit` (full 40/64-hex SHA)
-     - `contentDigest` (SHA-256 over sorted relative paths + bytes of every materialized file)
-     - `approvedAt` (UTC timestamp)
-     - `lastCheck` (optional cached update-check metadata: `checkedAt`, `remoteCommit`, `latestTag`, `tagMoved`, `error`)
-   - **Invariant checked before every build/load**:
-     - The plugin's `config.toml` `(canonicalRepo, subpath)` must match the approved record.
-     - If `config.toml` specifies `commit`, `installedCommit` must equal `configuredCommit` (so a `git pull` bumping `commit` in a team repo moves the plugin to **`Update configured` / `Approval required`** instead of silently fetching and running the new commit!).
-     - If `config.toml` changed `tag` or `branch` to a different ref, the plugin moves to **`Approval required`** until the user confirms.
-     - The materialized directory's computed SHA-256 content digest must match `contentDigest` (if not, refuse to build/load and report **`Modified on disk — reinstall required`**).
-   - **Startup UX for unapproved project plugins**: Never blocks startup with a modal; skips build/load, records a diagnostic, and shows a single non-blocking notice pointing to **Settings > Plugins** when the startup project has pending external plugins.
-   - **`altacli` / headless behavior**: Fails closed (never silently fetches or trusts); if `[plugins.<id>] required = true` and the plugin is unapproved/missing, exits with code 2 and a clear error naming the plugin id and instructing the user to install/approve it first.
+Keep acquisition and publication unreachable until the sandbox tests pass.
 
-2. **Hardened Git Execution (`ExternalPluginGitClient`)**
-   - Uses `CodeAlta.Core.Processes.ProcessRunner` (following [GitWorktreeService.cs](src/CodeAlta.Catalog/Worktrees/GitWorktreeService.cs#L1217-L1261)):
-     - Environment: `GIT_TERMINAL_PROMPT=0`, `LC_ALL=C`, strip inherited `GIT_DIR`/`GIT_WORK_TREE`/`GIT_INDEX_FILE`/`GIT_COMMON_DIR`/`GIT_*_PATHSPECS`, inherit `NetworkProxy` env vars (`HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY`).
-     - Safety flags on every invocation:
-       - `-c core.hooksPath=<empty-or-null-device>` (never run repository hooks)
-       - `-c core.symlinks=false`
-       - `-c core.fsmonitor=false`
-       - `-c submodule.recurse=false`
-       - `-c protocol.ext.allow=never`
-       - `-c protocol.file.allow=never` (except explicit test runner override)
-       - `-c protocol.http.allow=never` (HTTPS/SSH only by default)
-     - **Bare mirror fetch only** (`git init --bare` + `git fetch --no-tags` / explicit refspec into `~/.alta/cache/plugins/git/<repo-hash>.git/`): never checks out a working tree, so `.gitattributes` smudge filters and checkout hooks **cannot execute**.
-     - Redact credentials/userinfo in every error/log message using `NetworkProxy.RedactCredentials` ([NetworkProxy.cs](src/CodeAlta.Catalog/Network/NetworkProxy.cs#L278-L290)).
-     - Bounded timeouts (`30 s` for `ls-remote`, `120 s` for `fetch`) and bounded stdout/stderr capture.
-   - **Private corporate repositories**:
-     - Works with the user's normal Git credential helper (`gh auth`, Windows Credential Manager, macOS Keychain, `~/.ssh` agent) for both HTTPS and SSH remotes.
-     - When `GIT_TERMINAL_PROMPT=0` fails due to missing credentials, surface an actionable error (e.g., *"Authentication failed for <repo>. Sign in with your Git credential manager or SSH agent and retry."*).
-     - Optional space SSH identity (`SpaceSettings.Identity.SshKey`) can be passed when operating in a project whose space configures one, matching session Git behavior.
+- [ ] **1. Catalog and ownership.** Implement §4's parser, strict validation, provenance and locked writer. Exercise `CodeAlta.Catalog.Tests` (`SubProjectConfigTests`, `CodeAltaConfigOverlayTests`, `CodeAltaConfigDocumentCopyTests`) and `CodeAlta.Tests` (`CodeAltaConfigStorePluginTests`, `CodeAltaConfigValidationTests`). Cover a legacy scalar `source`, plugin-owned nested policy, dotted IDs, comments, `required`, ancestor disables, whole overrides, aliases/home, read-only/ignored config, malformed nearer declarations and stale edits.
+- [ ] **2. Inventory and policy before download.** Build §3's single resolver and host-owned origin propagation. Test `PluginInheritedRootsTests`, startup vs refresh vs explicit stale package, local/remote conflicts in both orders, same ID across scopes, generation changes, safe mode and frontend mismatches. Verify pending rows don't trigger source/stamp reads or sidecars. Extend `CliRequiredTests` for inherited requirements, mismatched owners and ACP folders.
+- [ ] **3. Sandbox release gate.** In `CodeAlta.Tests`, exercise parsed `AltaCommandRegistry` calls, descriptors, help, aliases, `--detailed`, Code Mode and delegated callers with network off, hosts, unrestricted and empty MCP list. Spy on factories, Git, credential helpers, cards and files: zero calls on refused paths, no foreign details on allowed reads. Test `PluginOrchestrationBridgeTests`, `RuntimePluginAgentEventObserverTests`, adapter and TUI bridge with a self-declared safe tool, `AdditionalToolsFollowSandbox`, callbacks, late sandbox activation, cached/rebound names and owner changes. Verify allowed built-in MCP tools still work. In `SandboxPolicyBuilderTests`, orchestration sandbox tests and platform `MxcContainerTests`, cover existing/missing config, rename/parent replacement, nested maps/worktrees, relocated profile, user-added/linked skill folders and private store reads/writes. Test host-side skill/prompt activation too, not just worker grants.
+- [ ] **4. Acquisition and checks.** Implement the Git client, bounded tree export, approval store and checker. Use injected runners for argument/environment/error tests and temporary repositories through a test-only transport fixture, never a production `file://` escape. Cover HEAD and branch/tag ambiguity, annotated and moved tags, slash refs, branch rewind, unreachable pins, path-only no-op, binary assets, `.gitattributes`, submodules, links/reparse/ADS/device names, collisions, resource limits, redirects/rewrites, credential redaction and cancellation. Count requests by repo/auth context and target. No public network in CI.
+- [ ] **5. Lifecycle.** In `CodeAlta.Plugins.Tests` build a real multi-file package, check the installed digest after build and restart without Git cache, test modified JS/extra files, stale manifests, multi-activation keys, build failure preserving old modules, activation failure, disabled/non-hosted installs, refresh after config drift, simultaneous hosts, crash between writes, revocation and cleanup. Update `ProfileStorageScannerTests`. Test state corruption, newer schema and cancellation without unintended approval.
+- [ ] **6. Desktop and live commands.** Wire shared services, OS presence, policies and the check/status path before mutations. Extend `AltaPluginCommandTests`, Desktop `PluginsRpcTests`, workshop/module/canvas tests, `pluginView.test.ts`, `pluginSettings.test.tsx` and relevant fixtures. Cover unavailable verifier, review replay, changed config/refs during review, running providers, mixed batch outcomes, inherited owner, selected non-startup project, hidden rows, narrow layout, localization and stale RPC. Verify in the real developer window using `--dev` and `codealta-dev`, disposable data only.
+- [ ] **7. Document and verify.** Update [plugins](../../doc/plugins.md), [catalog/config](../../doc/catalog-and-config.md) and [sandbox](../../doc/sandbox.md) for changed invariants; [guide](../../site/docs/plugins/readme.md) and [authoring](../../site/docs/plugins/developers.md) for sharing, private auth, pins, approval, checks, troubleshooting and pictures. Follow `AGENTS.md` and `doc/development-guide.md` for the appropriate build, .NET including TUI, frontend and site checks when implementing.
 
-3. **Safe Managed Tar Materialization (`ExternalPluginMaterializer`)**
-   - Materializes files via `git archive --format=tar <commit> -- <subpath>` streamed into .NET 11's built-in `System.Formats.Tar.TarReader` (zero new NuGet dependencies!).
-   - Enforces strict extraction guards before writing to a sibling staging directory:
-     - Accept **only** `TarEntryType.RegularFile` and `TarEntryType.Directory` (reject symlinks, hard links, FIFOs, devices, PAX global headers outside standard metadata).
-     - Reject path traversal (`..`), rooted paths, backslashes, control chars, trailing dots/spaces, Windows reserved device names (`CON`, `PRN`, `NUL`, `COM1`, ...), and case-insensitive path collisions.
-     - Enforce resource bounds: max 512 files, max 32 MiB uncompressed total, max directory depth 12.
-     - Strip `<subpath>/` prefix cleanly; verify `plugin.cs` exists at the package root.
-     - Reject unsupported build override files (`Directory.Build.props`, `Directory.Build.targets`, `Directory.Packages.props`, `global.json`) inside the extracted plugin directory.
-     - Compute deterministic SHA-256 `contentDigest` across all extracted files.
-   - **Atomic swap + rollback**: On upgrade, rename existing `<id>` → `<id>.prev`, move staged folder → `<id>`, run `PluginRuntimeManager.ReloadPackageAsync`. If build fails, swap `<id>.prev` back into `<id>` so the previously running plugin and disk snapshot remain intact and consistent!
+## 10. Recommendations and remaining product decision
 
-4. **Agent Confirmation Boundary**
-   - Read-only operations (`list`, `status`, `inspect`, `check-updates`) are available to agents without prompt interruption.
-   - Mutating operations (`add`, `upgrade`, `remove`) follow the exact confirmation model of `alta session delete` ([BuiltInAltaCommandContributor.Delete.cs](src/CodeAlta.LiveTool/BuiltInAltaCommandContributor.Delete.cs#L11-L63)):
-     - Refused if `ReviewsCommands`, `ShellTurnedOffAsync`, or calling session is sandboxed, or if called by a non-interactive caller (MCP client, automation, reminder, another plugin).
-     - When called by an agent session in Desktop, displays **one confirmation card** in the session that **no permission mode auto-answers**, listing the exact plugin id(s), repo URL, ref/subpath, commit SHA(s) (old → new), and concise external-code warning. Only proceeds for the exact commits confirmed on that card.
+1. **Inline exact `commit`**, optionally beside a typed channel. No second project file. Default pinned for teams; local approval is still separate.
+2. **Direct sources and multi-select**, not named taps, catalog browsing or mandatory shorthand.
+3. **Manage any selected project; load only existing startup roots.** Dynamic attachment has separate lifetime, provider, event and runtime-key consequences.
+4. **Fail same-root conflicts**, never silently shadow; ordinary nearer-project precedence across roots.
+5. **Desktop approval plus OS presence**, not a session card alone. Agents may check previously approved origins or request review, never authorize code. No external session contributions for sandboxed callers in v1, even if a plugin claims safety.
+6. **HTTPS/SSH only** for both global and project. Use local authoring folders for local development.
+7. **Self-contained package folders**; no repository-wide build context or automatic sibling dependencies.
+8. **On-demand only**. Never couple network contact to startup, listing or enabling.
 
----
-
-## 6. Upgrade Verification & Lifecycle
-
-### Fast, Deduplicated Update Checking (`ExternalPluginUpdateChecker`)
-
-Checking for updates must be fast, read-only, and never compile or run code:
-
-1. Group all external plugins to check by **canonical repository URL** so 5 plugins from one repo trigger **1** `git ls-remote --heads --tags --symref <repo>` call (bounded concurrency, e.g. 4 repos in parallel).
-2. Evaluate each plugin against the remote refs according to its tracking mode:
-
-| Configured Mode | Update Check Logic | Reported Status |
-| --- | --- | --- |
-| **Default branch** (no `branch`/`tag`/`commit`) | Compare `installedCommit` against remote `HEAD` target SHA. | `upToDate` or `updateAvailable` (`oldSha → newSha`) |
-| **`branch = "<name>"`** (with or without `commit` lock) | Compare `installedCommit` against `refs/heads/<name>` SHA. | `upToDate`, `updateAvailable` (`oldSha → newSha`), or `refMissing` |
-| **`tag = "<name>"`** (with or without `commit` lock) | 1. Dereference `refs/tags/<name>^{}` (annotated) or `refs/tags/<name>` (lightweight) and compare against `installedCommit`.<br>2. If `<name>` parses as SemVer (`v?Major.Minor.Patch(-pre)?`, or prefixed `<pluginId>/vMajor.Minor.Patch` for multi-plugin repos!), scan remote tags in the same naming scheme for a higher stable version (or prerelease if currently on prerelease). | • `tagMoved` (warning! remote tag SHA ≠ installed SHA)<br>• `updateAvailable` (`v1.2.0 → v1.3.0`, with target SHA)<br>• `upToDate` |
-| **`commit = "<sha>"` only** | Strictly pinned. Report `pinned` (never flagged as outdated by default; optionally show latest tag/HEAD info when inspecting a single plugin). | `pinned` |
-| **Unapproved / Config changed** | `config.toml` declares a plugin not yet approved locally, or its `commit`/`ref`/`repo`/`path` changed since approval. | `notInstalled` or `updateConfigured` (needs approval) |
-
-3. **Subpath-aware check (bonus accuracy for multi-plugin repos)**:
-   - When a repo holds multiple plugins and the repo's tip commit moved, `ls-remote` detects a repo-level change quickly. When fetching commit metadata for the upgrade preview (or during an explicit `check-updates` if the bare cache is already updated), checking `git rev-list --count <installedCommit>..<remoteCommit> -- <subpath>` distinguishes *"repo moved, but this plugin's subpath had 0 commits"* from *"3 commits touched this plugin"*, avoiding noisy false-positive update alerts in multi-plugin monorepos!
-4. **Upgrade preview & diff inspection**:
-   - Before confirming an upgrade, fetch only the target commit into the bare mirror and read `git log --oneline -n 10 <installedCommit>..<targetCommit> -- <subpath>` (sanitized plain text, bounded) plus construct a web compare link for known hosts (GitHub `/compare/old...new`, GitLab `/-/compare/old...new`, Azure DevOps, Bitbucket) so the user can review the exact code diff in their browser!
-5. **Config update on upgrade**:
-   - If `config.toml` has `commit = "<old>"` paired with `branch` or `tag`: upgrading updates `commit` (and `tag` if moving to a newer tag) in that scope's `config.toml` under `ConfigFileLock`.
-   - If `config.toml` has `tag = "v1.2.0"` (no `commit`) and the user upgrades to `v1.3.0`: updates `tag = "v1.3.0"` in `config.toml` and updates `installedCommit` in `state.json`.
-   - If `config.toml` tracks `branch = "main"` (no `commit`): `config.toml` stays unchanged; `state.json` records the new `installedCommit` and `contentDigest`.
-
----
-
-## 7. `alta plugin` Live Commands
-
-Extending [BuiltInAltaCommandContributor.Plugins.cs](src/CodeAlta.LiveTool/BuiltInAltaCommandContributor.Plugins.cs) cleanly:
-
-| Command | Policy | Behavior |
-| --- | --- | --- |
-| `alta plugin list [--detailed]` | Read | Existing output enriched with `origin` (`builtin` \| `local` \| `git`) and, for external plugins, `source` (`git`, `branch`/`tag`/`commit`, `path`), `installedCommit`, `approvalState`, `updateAvailable`, `latestRef`/`latestCommit`. Lists unapproved/configured external plugins too so agents and users can see them. |
-| `alta plugin status <plugin>` | Read | Existing output enriched with full external provenance, approval/integrity state, and last update check details. |
-| `alta plugin inspect <repo-or-shorthand> [--branch <b> \| --tag <t> \| --commit <sha>] [--path <p>]` | Read | Safely fetches bare metadata and lists discovered plugin(s) (`id`, `path`, `displayName`, `version`, `author`, `description`, `commit`) without building or executing any code. |
-| `alta plugin check-updates [<plugin>] [--global \| --project]` | Read | Runs deduplicated remote update checks across external plugins (or one target), updates `lastCheck` in `state.json`, and emits JSONL records per plugin (`status`: `upToDate` \| `updateAvailable` \| `tagMoved` \| `pinned` \| `approvalRequired` \| `error`, `current`, `latest`, `commitsTouchingSubpath`, `compareUrl`). |
-| `alta plugin add <repo-or-shorthand> [--id <id>] [--branch <b> \| --tag <t> \| --commit <sha>] [--path <p>] [--lock-commit] [--project] [--no-enable]` | Mutating (User-confirmed) | Inspects the repo/subpath, asks for confirmation on one card when called by an agent, materializes, records approval in `state.json`, writes `[plugins.<id>.source]` to `config.toml`, and builds/starts immediately if loadable. |
-| `alta plugin upgrade [<plugin>... \| --all] [--global \| --project] [--to <ref>]` | Mutating (User-confirmed) | Checks target commit(s), asks once on a single card naming all plugins and `old → new` commits when called by an agent, upgrades with atomic rollback on build failure, and hot-reloads running plugins. |
-| `alta plugin remove <plugin> [--global \| --project]` | Mutating (User-confirmed) | Stops the running external plugin, removes `[plugins.<id>.source]` (and `enabled` if no other settings remain), deletes the materialized folder and state record. Does not delete local `plugins/<id>` folders. |
-
----
-
-## 8. Desktop UI (`Settings > Plugins`) & Concise Warnings
-
-Building directly on [PluginSettings.tsx](src/CodeAlta/frontend/src/PluginSettings.tsx), [PluginCard.tsx](src/CodeAlta/frontend/src/plugins/PluginCard.tsx), [pluginView.ts](src/CodeAlta/frontend/src/plugins/pluginView.ts), and [PluginsRpc.cs](src/CodeAlta/Desktop/Rpc/PluginsRpc.cs):
-
-### 1. Clear Identification (No Wall of Text)
-
-- **Source badge on card header**:
-  - Local plugins keep `Built-in`, `User`, `Project`, `Inherited`.
-  - External plugins show a distinct badge with a Git/globe icon: `External` (or `User · Git` / `Project · Git` / `Inherited · Git`), with subtle warning/accent styling so external code is immediately recognizable at a glance.
-- **Compact source line inside card body**:
-  - One concise monospaced/muted line: `github.com/acme/plugins · v2.1.0 (9f3c2a1) · plugins/deploy` with a small external-link icon to view the exact commit/subpath in the browser.
-- **No repetitive warning paragraphs on installed cards.** Keep cards clean and scannable (respecting CodeAlta's no-disclaimer-prose UI rule).
-- **Concise warning at every trust/install/upgrade boundary (1–2 sentences max)**:
-  - Shown inside the **Install from Git** dialog, the **Approval required** card/popover, and the **Upgrade** confirmation popover:
-    > **External plugin:** runs full .NET code in CodeAlta. Only install from repositories you trust.
-  - Paired directly with an actionable **View source** (or **View diff**) link.
-
-### 2. Search, Filters & Selectability
-
-- **Header actions** (beside **New plugin**):
-  - **Check updates** button (shown whenever ≥ 1 external plugin is configured; disabled while checking, shows concise summary notice).
-  - **Install from Git** button (opens the Git install dialog targeting the active `ScopeChoice`: Global or selected Project).
-- **Toolbar filters (`pluginView.ts`)**:
-  - Extend search `words` with repository URL/owner/name, ref, and subpath.
-  - Source filter: `All` | `Built-in` | `User` | `Project` | `External` (with counts).
-  - State filter: `Any state` | `On` | `Off` | `Updates (N)` (shown when updates or pending approvals exist).
-- **Install from Git dialog (multi-plugin selectable)**:
-  - Input: **Repository URL or shorthand** + optional **Branch / Tag / Commit** + optional **Sub-path** + optional **"Pin exact commit in config.toml"** checkbox (defaults on for Project scope so team configs are reproducible, optional for Global).
-  - **Inspect** step lists all discovered `plugin.cs` packages in the repo:
-    - Single plugin: pre-selected with editable `Plugin id`.
-    - Multiple plugins: **selectable checklist** (name, description, subpath, editable id) so the user can pick any subset of plugins from a multi-plugin repo in one step.
-  - Concise 1-line external-plugin warning + **View source** link + **Install** button.
-- **Selectable Upgrades Bar & Per-Card Upgrade**:
-  - When 1+ updates are detected, show a compact bar above the cards listing updatable plugins with checkboxes (`Select all` / individual selection) and **Upgrade selected (N)** — plus each card shows an `Update: v1.2.0 → v1.3.0` (or `Tag moved` warning) tag and a per-card **Upgrade** button.
-  - Clicking **Upgrade** (single or bulk) opens a compact confirmation popover showing `old → new` refs/SHAs, brief commit list (when available), **View diff** link, the 1-line warning, and **Upgrade**.
-- **Pending Approval Cards (Cloned Team Repos)**:
-  - External plugins declared in a project/monorepo `.alta/config.toml` that are not yet approved locally appear clearly with an **`Approval required`** (or **`Update configured`**) warning tag, the source repo/commit line, **View source**, and explicit **Install & enable** / **Keep disabled** actions.
-- **Card Actions for External Plugins**:
-  - **Upgrade** (when an update is available)
-  - **Build and reload** (when loadable and enabled)
-  - **View files** / **Reveal folder** (via `PluginFolder` extended for external roots, opened read-only or revealed in file manager)
-  - **Remove** (stops plugin, deletes `[plugins.<id>.source]` from that scope's `config.toml`, removes materialized folder and state; does not touch built-ins or local folders)
-  - **Enable / Disable switch** (identical to local plugins, respecting `Inherited` and `DisabledByRepository`, and running the existing `providerSessions` stop-guard when stopping/upgrading a plugin whose provider has active sessions!).
-
----
-
-## 9. Phased Implementation Plan
-
-### Slice 1 — Config Schema, Monorepo Inheritance & Validation (`CodeAlta.Catalog`, `CodeAlta.Plugins.Abstractions`)
-
-- [ ] **1.1 Reserve `"source"` key in plugin settings**
-  - Add `"source"` to `PluginSettingLimits.ReservedKeys` in [PluginSettings.cs](src/CodeAlta.Plugins.Abstractions/PluginSettings.cs#L76).
-  - Add unit test in `CodeAlta.Plugins.Abstractions.Tests` verifying a plugin setting named `source` is rejected.
-- [ ] **1.2 Model `CodeAltaPluginSourceDocument` in `CodeAlta.Catalog`**
-  - Add `CodeAltaPluginSourceDocument` (`Git`, `Branch`, `Tag`, `Commit`, `Path`) and `Source` property on `CodeAltaPluginSettingsDocument` in [CodeAltaConfigDocument.cs](src/CodeAlta.Catalog/CodeAltaConfigDocument.cs#L545-L563).
-  - Update [CodeAltaConfigDocumentCopy.cs](src/CodeAlta.Catalog/CodeAltaConfigDocumentCopy.cs#L31) so `CodeAltaConfigDocumentCopyTests` passes.
-  - Add `PluginSourceSpec` / `PluginSourceReferenceParser` in `CodeAlta.Catalog` to validate and canonicalize Git URLs, `branch`/`tag`/`commit` mutual exclusion rules, `path` normalization, and UI/CLI shorthands (`https://github.com/o/r/tree/ref/subpath`, `o/r@ref:subpath`, SSH/SCP URLs).
-- [ ] **1.3 Config store persistence & monorepo inheritance**
-  - Update `MergeInherited` in [CodeAltaConfigStore.cs](src/CodeAlta.Catalog/CodeAltaConfigStore.cs#L690-L716) to treat `plugins.<id>.source` as an atomic replacement instead of key-by-key merge.
-  - Fix `SavePluginEnabled` and `RemovePluginEnabled` ([CodeAltaConfigStore.cs](src/CodeAlta.Catalog/CodeAltaConfigStore.cs#L2954-L2982)) to preserve `Source` and `Required`.
-  - Add locked `SaveGlobalPluginSource`, `SaveProjectPluginSource`, `RemoveGlobalPluginSource`, `RemoveProjectPluginSource`, and provenance-aware external-plugin declaration reader across global, project, and inherited monorepo roots.
-  - Add unit tests in `CodeAlta.Catalog.Tests` (`SubProjectConfigTests`, `CodeAltaConfigStorePluginTests`, `CodeAltaConfigValidationTests`).
-
-### Slice 2 — Hardened Git Client, Safe Materializer, State Store & Update Checker (`CodeAlta.Plugins`)
-
-- [ ] **2.1 External plugin state store (`ExternalPluginStateStore`)**
-  - Store durable records in `~/.alta/external-plugins/state.json` under `LockFile` + `SafeFile.WriteAllBytesAsync` (schema-versioned, forward-compatible `[JsonExtensionData]`, damaged-file backup like `ArtifactTrustStore`).
-  - Record `(scope, declaringRoot, pluginId, canonicalRepo, subpath, configuredRef, installedCommit, contentDigest, approvedAt, lastCheck)`.
-- [ ] **2.2 Hardened Git client (`ExternalPluginGitClient`)**
-  - Implement bare mirror fetch, `ls-remote`, `ls-tree`, `git archive --format=tar`, and bounded `git log --oneline` over `ProcessRunner` with all safety flags (`GIT_TERMINAL_PROMPT=0`, disabled hooks/symlinks/fsmonitor/submodules/`ext::`/`file::`/`http::`, `NetworkProxy.RedactCredentials`, timeouts).
-  - Support injectable `GitRunner` delegate for fast, deterministic unit tests using local bare repos (without needing network access in CI!).
-- [ ] **2.3 Safe tar materializer (`ExternalPluginMaterializer`)**
-  - Stream `git archive` tar output through `System.Formats.Tar.TarReader` with strict entry-type, traversal, symlink, Windows-name, case-collision, file-count, byte-size, and unsupported-MSBuild-file checks.
-  - Compute deterministic SHA-256 `contentDigest` and verify integrity on read.
-  - Support inspection (discover all `plugin.cs` folders in a repo tree and read `PluginPresentation` / README metadata without building).
-- [ ] **2.4 Deduplicated update checker (`ExternalPluginUpdateChecker`)**
-  - Group checks by canonical repo URL, run `git ls-remote` with bounded concurrency, implement branch tip, semver tag discovery (including `<pluginId>/v*` prefix convention), moved-tag detection, subpath commit-count filtering, and web compare URL generation.
-  - Add comprehensive unit tests in `CodeAlta.Plugins.Tests` using temporary local Git repositories (single-plugin repo, multi-plugin monorepo, tag bump, force-moved tag, branch advance, subpath no-op commit, symlink rejection, traversal rejection, tampered-file detection).
-
-### Slice 3 — `PluginRuntimeManager` Integration & Storage Accounting (`CodeAlta.Plugins`, `CodeAlta.Catalog`)
-
-- [ ] **3.1 External roots & approval/integrity gating in `PluginRuntimeManager`**
-  - Add `External` metadata on `PluginRoot` (and optional `ExternalPluginInfo` on `SourcePluginPackage` / `PluginPackageStatus`) purely for management/presentation while keeping build/load/activation untouched.
-  - Extend `GetDiscoveryRoots` / startup & `RefreshPackagesAsync` to include materialized external roots for Global, Startup Project, and Inherited Ancestors — **only** admitting packages whose `(config, state.json, contentDigest)` match an approved installation.
-  - Surface unapproved, config-drifted, missing, or tampered external plugins as structured `PluginPackageStatus` / `PluginRuntimeDiagnostic` entries without building or loading them.
-- [ ] **3.2 Atomic upgrade with build-failure rollback**
-  - Implement `InstallExternalAsync`, `UpgradeExternalAsync`, and `RemoveExternalAsync` serialized on `PluginRuntimeManager._changeGate`: stage → swap with `.prev` backup → `ReloadPackageAsync` → rollback `.prev` if build fails (keeping the running version alive!).
-- [ ] **3.3 Storage & CLI/Node compatibility**
-  - Account `~/.alta/external-plugins/` under `"extensions"` in [ProfileStorageScanner.cs](src/CodeAlta.Catalog/Storage/ProfileStorageScanner.cs).
-  - Verify `altacli` fails closed on unapproved external plugins and returns exit code 2 when `required = true`.
-  - Add integration tests in `CodeAlta.Plugins.Tests` covering build/load/hot-reload/rollback of materialized external plugins and fail-closed unapproved project configs.
-
-### Slice 4 — `alta plugin` Live Commands & Agent Confirmation (`CodeAlta.LiveTool`, `CodeAlta.Orchestration`, `CodeAlta`)
-
-- [ ] **4.1 Read commands (`list`, `status`, `inspect`, `check-updates`)**
-  - Enrich `alta plugin list` and `alta plugin status` JSONL payloads with external provenance, approval state, and cached update status.
-  - Add `alta plugin inspect` and `alta plugin check-updates`.
-- [ ] **4.2 User-confirmed mutating commands (`add`, `upgrade`, `remove`)**
-  - Add `IExternalPluginCommands` / workshop integration and agent confirmation card wiring (modeled on `alta session delete` so no permission mode auto-approves external code installation/upgrades; non-interactive/sandboxed callers refused).
-  - Add tests in `CodeAlta.Tests` (`AltaPluginCommandTests`) verifying read outputs, refusal under review/sandbox/non-interactive callers, and card-confirmed add/upgrade/remove.
-
-### Slice 5 — Desktop RPC & `Settings > Plugins` UI (`CodeAlta`, `src/CodeAlta/frontend`)
-
-- [ ] **5.1 Desktop RPC & `PluginFolder`**
-  - Extend `PluginsEntry` and add `inspectGit`, `installExternal`, `approveExternal`, `checkUpdates`, `upgradeExternal`, `removeExternal` methods in [PluginsRpc.cs](src/CodeAlta/Desktop/Rpc/PluginsRpc.cs) (and update frontend test/demo RPC fixtures!).
-  - Extend [PluginFolder.cs](src/CodeAlta/Desktop/PluginFolder.cs) so external materialized plugin folders can be revealed/inspected safely.
-  - Emit a single non-blocking startup notice when the startup project has unapproved external plugins.
-- [ ] **5.2 `Settings > Plugins` UI & localization**
-  - Update [pluginView.ts](src/CodeAlta/frontend/src/plugins/pluginView.ts), [PluginSettings.tsx](src/CodeAlta/frontend/src/PluginSettings.tsx), and [messages.ts](src/CodeAlta/frontend/src/plugins/messages.ts) (all 6 languages):
-    - External badge, compact repo/ref/SHA source line + external browser link.
-    - `External` source filter and `Updates (N)` state filter.
-    - **Check updates** header action + selectable **Updates available** bar (`Upgrade selected`).
-    - **Install from Git** dialog with shorthand parsing, multi-plugin selectable checklist, optional commit pin checkbox, and concise 1-sentence warning.
-    - Pending-approval cards (`Install & enable` / `Keep disabled`) and per-card **Upgrade** confirmation popover (with diff link, commit summary, and `providerSessions` guard).
-  - Add Vitest unit/component tests (`pluginView.test.ts`, `pluginSettings.test.tsx`) and verify live in the Desktop developer instance (`--dev` via `codealta-dev`).
-
-### Slice 6 — Documentation
-
-- [ ] **6.1 Architecture & User Guide**
-  - Update [doc/plugins.md](doc/plugins.md) and [doc/catalog-and-config.md](doc/catalog-and-config.md).
-  - Update [site/docs/plugins/readme.md](site/docs/plugins/readme.md) and [site/docs/plugins/developers.md](site/docs/plugins/developers.md) with clear authoring & sharing guidance (single-plugin and multi-plugin repo layouts, semver tagging, pinning) and refreshed screenshots.
-
----
-
-## 10. Open Questions & Design Trade-Offs to Validate
-
-These points are deliberately highlighted for review before implementation starts:
-
-1. **Inline `commit` lock in `config.toml` vs separate `.alta/plugins.lock` file:** Allowing optional `commit` alongside `branch` or `tag` inside `[plugins.<id>.source]` avoids a separate committed lockfile while still giving teams exact SHA pinning and 1-line PR diffs. Is there any case where a separate lockfile is preferred?
-2. **Homebrew-tap named repository aliases (`[plugin_sources.<alias>]`):** Should v1 stay strictly with inline `source = { git = "..." }` + multi-plugin repo discovery in the Install dialog, or is a named repo alias table worth including in v1?
-3. **Multi-project Desktop plugin loading:** Today Desktop only loads project plugins from the startup project. Should v1 keep that exact boundary (showing "Not started" for other projects, matching local project plugins) or include on-demand project-root attachment in `PluginRuntimeManager`?
-4. **Same-scope conflict between local folder (`~/.alta/plugins/foo`) and external config (`[plugins.foo.source]`):** Should this fail with a duplicate-id diagnostic (current recommendation, consistent with existing discovery) or allow local folder to silently shadow external (helpful when locally developing/testing a fork of an external plugin, with a visible `"Overridden locally"` badge)?
-5. **Agent confirmation level for `alta plugin add` / `upgrade`:** Is a session confirmation card (matching `alta session delete`, unbypassable by permission modes) the right balance, or should approving external `.NET` code require OS-level user presence (`IUserPresenceVerifier`, like `ArtifactTrustStore`), or be UI-only (never agent-callable)?
-6. **Private HTTP / LAN / `file://` repositories:** Disallowing `http://` and `file://` in project configs by default prevents MITM and local file-exfiltration attacks. Should global `config.toml` allow `file://` for local multi-repo testing, or keep Git remotes strictly HTTPS/SSH?
-7. **Self-contained subpath vs shared C# code in a multi-plugin repo:** `git archive <commit> -- <subpath>` enforces clean package boundaries matching local plugins (`<id>/plugin.cs`). If a team repo has `shared/Common.cs` referenced by `plugins/a/plugin.cs` via `#:include ../../shared/Common.cs`, that would fail under subpath-only extraction. Should we explicitly document self-contained plugin folders as a hard rule (matching local plugins), or ever support repo-root context?
-8. **Update checking cadence:** Should update checks be strictly **on-demand** (clicking **Check updates** or running `alta plugin check-updates`), or also run a lightweight background `ls-remote` check on Desktop startup / daily (respecting offline / proxy / no-network modes, never auto-applying)?
+**Product decision:** is it acceptable that a machine without a supported, configured system verifier cannot grant new external-plugin trust in v1? `SystemUserPresence` currently provides Windows Hello (Windows 11+, when configured) and macOS local authentication, not Windows 10 or Linux. Recommend failing closed, as for [artifact trust](../../doc/artifacts.md#trust-and-code). If Linux, Windows 10, or headless onboarding is required at launch, specify a separate human-controlled enrollment mechanism before shipping it; don't fall back to an agent-answerable dialog, an editable trust flag or a sandbox exception.
