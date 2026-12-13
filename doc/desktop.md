@@ -410,10 +410,10 @@ a worker: the same executable started with `--speech-worker` or `--embedding-wor
 - **.NET** (`src/CodeAlta.Desktop.Tests`): services, host composition, windows, startup and shutdown, without a
   window. `RpcChannelBudgetTests` and `DesktopArchitectureTests` guard the boundaries above.
 - **Frontend** (`npm test` in `src/CodeAlta/frontend`): every `*.test.ts(x)` under `src`, beside its module, with
-  `tsx --test`. `*.browser.test.ts` files mount real components from a `*.mount.tsx` fixture in headless Edge, under
-  `StrictMode` to exercise the double run of effects, and under the production policy where it matters (Markdown,
-  charts). `browserTarget.ts` finds Edge on Windows, macOS and Linux;
-  the tests skip only where none is installed). They assert what the product promises (an order, no overlap), not
+  Node's test runner and `tsx`. `*.browser.test.ts(x)` files mount real components from a `*.mount.tsx` fixture
+  in headless Edge, under `StrictMode` to exercise the double run of effects, and under the production policy
+  where it matters (Markdown, charts). `browserTarget.ts` finds Edge on Windows, macOS and Linux;
+  the tests skip only where none is installed. They assert what the product promises (an order, no overlap), not
   the margin one font gives, and press the modifier of the system.
 - **The real window.** Headless Edge is not WebView2, WKWebView or WebKitGTK. A visual or native change is checked in
   the developer instance, driven over its MCP server (`codealta-dev`: snapshot, screenshot, click, `evaluate_script`),

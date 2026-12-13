@@ -123,6 +123,10 @@
     <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="NeoAstraPrepareFrontend" RemoveProperties="RuntimeIdentifier"
              Properties="UseCurrentRuntimeIdentifier=false;UseDefaultPublishRuntimeIdentifier=false" />
   </Target>
+  <!-- With the page build off, Compile still generates neoastra.ts, but NeoAstraPrepareFrontend no longer
+       stages the local @neoastra/client package that npm ci and the frontend tests need beside it. -->
+  <Target Name="CodeAltaStageFrontendClient" AfterTargets="Compile" DependsOnTargets="NeoAstraStageFrontendClient"
+          Condition="'$(NeoAstraBuildFrontend)' == 'false' and '$(DesignTimeBuild)' != 'true'" />
   <!-- The libraries CodeAlta gives the pages of artifacts: the build of the page makes them (frontend/artifact-vendor,
        scripts/build-artifact-vendor.mjs), and they ship beside the application, as content/artifact-vendor. -->
   <Target Name="CodeAltaReadArtifactVendor" DependsOnTargets="NeoAstraPrepareFrontend">
@@ -131,7 +135,8 @@
     </ItemGroup>
     <Error Condition="'@(_CodeAltaArtifactVendorFile)' == ''" Text="The libraries of the artifact pages are missing: run `npm run artifact-vendor` in frontend." />
   </Target>
-  <Target Name="CodeAltaCopyArtifactVendorToOutput" AfterTargets="CopyFilesToOutputDirectory" DependsOnTargets="CodeAltaReadArtifactVendor">
+  <Target Name="CodeAltaCopyArtifactVendorToOutput" AfterTargets="CopyFilesToOutputDirectory" DependsOnTargets="CodeAltaReadArtifactVendor"
+          Condition="'$(NeoAstraBuildFrontend)' != 'false' or '$(NeoAstraPrebuiltAssets)' == 'true'">
     <Copy SourceFiles="@(_CodeAltaArtifactVendorFile)" DestinationFiles="@(_CodeAltaArtifactVendorFile->'$(OutDir)content/artifact-vendor/%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
     <ItemGroup>
       <FileWrites Include="@(_CodeAltaArtifactVendorFile->'$(OutDir)content/artifact-vendor/%(RecursiveDir)%(Filename)%(Extension)')" />

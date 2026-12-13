@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -10,25 +10,55 @@ import { testLimit } from "./testTime";
 const frontend = fileURLToPath(new URL("../", import.meta.url));
 const scripts = JSON.parse(readFileSync(join(frontend, "package.json"), "utf8")).scripts;
 
-function report(source: string) {
+function runFixture(files: Record<string, string>, ...args: string[]) {
   const folder = mkdtempSync(join(tmpdir(), "codealta-test-report-"));
   try {
-    const file = join(folder, "fixture.test.mjs");
-    writeFileSync(file, `import test from 'node:test'; import assert from 'node:assert/strict';\n${source}`);
+    mkdirSync(join(folder, "src"));
+    writeFileSync(join(folder, "package.json"), JSON.stringify({ type: "module" }));
+    for (const [file, source] of Object.entries(files)) {
+      writeFileSync(join(folder, "src", file), `import test from 'node:test'; import assert from 'node:assert/strict';\n${source}`);
+    }
     // A new runner, not another worker of the runner that executes this regression.
     const { NODE_TEST_CONTEXT: _context, ...env } = process.env;
-    const configured = /--test-reporter=(\S+)/.exec(scripts.test)?.[1];
-    const reporter = configured ?? "spec";
-    const result = spawnSync(process.execPath, ["--test", `--test-reporter=${reporter}`, file],
-      { cwd: frontend, encoding: "utf8", env, timeout: testLimit(15_000) });
+    const result = spawnSync(process.execPath, [join(frontend, "scripts", "run-tests.mjs"), ...args],
+      { cwd: folder, encoding: "utf8", env, timeout: testLimit(15_000) });
     assert.ifError(result.error);
     return { status: result.status, output: result.stdout + result.stderr };
   } finally { rmSync(folder, { recursive: true, force: true }); }
 }
 
-test("normal frontend commands suppress successful test and asset listings", () => {
-  assert.match(scripts.test, /--test-reporter=\.\/scripts\/failures-reporter\.mjs/);
-  assert.match(scripts["test:verbose"], /--test-reporter=spec/);
+function report(source: string) {
+  return runFixture({ "fixture.test.ts": source }, "unit");
+}
+
+test("the verbose run shows both suites and keeps a unit failure after the browser suite passes", () => {
+  const result = runFixture({
+    "unit.test.tsx": "test('unit sentinel', () => assert.fail('failure'));",
+    "example.browser.test.ts": "test('browser sentinel', () => {});",
+  }, "--verbose");
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.output, /unit sentinel/);
+  assert.match(result.output, /browser sentinel/);
+});
+
+test("unit and sharded browser runs partition the test files without overlap", () => {
+  const files = {
+    "unit.test.ts": "test('case-unit', () => {});",
+    "a.browser.test.tsx": "test('case-a', () => {});",
+    "b.browser.test.ts": "test('case-b', () => {});",
+    "c.browser.test.ts": "test('case-c', () => {});",
+  };
+  function names(...args: string[]) {
+    const result = runFixture(files, "--verbose", ...args);
+    assert.equal(result.status, 0, result.output);
+    return result.output.match(/case-\w+/g) ?? [];
+  }
+  assert.deepEqual(names("unit"), ["case-unit"]);
+  const browser = [1, 2].flatMap(index => names("browser", `--shard=${index}/2`));
+  assert.deepEqual(browser.sort(), ["case-a", "case-b", "case-c"]);
+});
+
+test("normal frontend builds suppress asset listings", () => {
   assert.match(scripts.build, /vite build --logLevel warn/);
   assert.match(scripts["build:demo"], /--logLevel warn/);
 });
@@ -59,7 +89,7 @@ test("the default reporter preserves nested failures, locations, assertions and 
   `);
   assert.equal(result.status, 1, result.output);
   assert.doesNotMatch(result.output, /passing sibling sentinel/);
-  for (const detail of ['parent failure', 'failing child', 'fixture.test.mjs', 'actual sentinel', 'expected sentinel', 'failure diagnostic sentinel'])
+  for (const detail of ['parent failure', 'failing child', 'fixture.test.ts', 'actual sentinel', 'expected sentinel', 'failure diagnostic sentinel'])
     assert.ok(result.output.includes(detail), `Missing ${detail}: ${result.output}`);
 });
 
@@ -87,6 +117,6 @@ test("the default reporter preserves module crashes and cancelled tests as failu
     const result = report(source);
     assert.equal(result.status, 1, result.output);
     assert.match(result.output, /module crash sentinel|cancelled sentinel/);
-    assert.match(result.output, /fixture.test.mjs/);
+    assert.match(result.output, /fixture.test.ts/);
   }
 });

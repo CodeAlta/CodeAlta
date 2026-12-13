@@ -47,6 +47,18 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 11.0.x
+      # Only the solution builds save the cache. A faster pack or client build would save a subset under the same key.
+      - uses: actions/cache@v6
+        with: &nuget-cache
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('src/Directory.Packages.props', 'src/**/*.csproj') }}
+          restore-keys: ${{ runner.os }}-nuget-
+      # The solution builds the desktop page and takes the phone page of CodeAlta Node from it.
+      - uses: actions/setup-node@v7
+        with: &frontend-node
+          node-version: 24
+          cache: npm
+          cache-dependency-path: src/CodeAlta/frontend/package-lock.json
       - name: "Build"
         run: dotnet build src/CodeAlta.slnx -c Release
       - name: "Test"
@@ -76,6 +88,10 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 11.0.x
+      - uses: actions/cache@v6
+        with: *nuget-cache
+      - uses: actions/setup-node@v7
+        with: *frontend-node
       - name: "Choose the tests"
         shell: bash
         run: |
@@ -96,8 +112,7 @@ jobs:
         # are 4 times longer on CI (src/TestSupport/TestTime.cs): a stuck test can take minutes to fail by itself.
         run: dotnet test src/CodeAlta.slnx -c Release --no-build --blame-hang-timeout 25m --blame-hang-dump-type none --filter "$TEST_FILTER"
 
-  # The frontend tests import the RPC client that the build of CodeAlta generates (obj/neoastra): one build makes it
-  # for every shard of the tests.
+  # The frontend tests import the generated contracts and @neoastra/client, not the built page.
   frontend-client:
     name: "Frontend RPC client"
     if: github.ref_type != 'tag'
@@ -108,8 +123,10 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 11.0.x
-      - name: "Build"
-        run: dotnet build src/CodeAlta/CodeAlta.csproj -c Release
+      - uses: actions/cache/restore@v6
+        with: *nuget-cache
+      - name: "Generate the RPC client"
+        run: dotnet build src/CodeAlta/CodeAlta.csproj -c Release -p:NeoAstraBuildFrontend=false
       - uses: actions/upload-artifact@v7
         with:
           name: frontend-rpc-client
@@ -117,8 +134,29 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  frontend:
-    name: "Frontend tests (${{ matrix.shard }}/6)"
+  frontend-unit:
+    name: "Frontend unit tests"
+    if: github.ref_type != 'tag'
+    needs: frontend-client
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: *frontend-node
+      - uses: actions/download-artifact@v8
+        with:
+          name: frontend-rpc-client
+          path: src/CodeAlta/obj/neoastra
+      - name: "Install"
+        working-directory: src/CodeAlta/frontend
+        run: npm ci --no-audit --no-fund
+      - name: "Test"
+        working-directory: src/CodeAlta/frontend
+        run: npm run test:unit
+
+  frontend-browser:
+    name: "Frontend browser tests (${{ matrix.shard }}/${{ strategy.job-total }})"
     if: github.ref_type != 'tag'
     needs: frontend-client
     strategy:
@@ -132,10 +170,7 @@ jobs:
       - name: "Allow the sandbox of Chromium browsers"
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: src/CodeAlta/frontend/package-lock.json
+        with: *frontend-node
       - uses: actions/download-artifact@v8
         with:
           name: frontend-rpc-client
@@ -147,11 +182,10 @@ jobs:
       # (browserTarget.ts): it is done once here, and the tests start a warm Edge.
       - name: "Start Edge once"
         run: timeout 120 microsoft-edge --headless=new --disable-gpu --no-first-run --guest --user-data-dir="$(mktemp -d)" --dump-dom about:blank > /dev/null
-      # `npm test` with a shard of the files, one at a time: two headless Edge at once on the cores of a runner drew their
-      # pages late enough to fail tests that read them. More shards keep the time.
+      # The runner starts one Edge at a time on CI: two at once drew their pages too late for the tests.
       - name: "Test"
         working-directory: src/CodeAlta/frontend
-        run: npx tsx --test --test-concurrency=1 --test-shard=${{ matrix.shard }}/6 --test-reporter=./scripts/failures-reporter.mjs "src/**/*.test.ts" "src/**/*.test.tsx"
+        run: npm run test:browser -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}
 
   # The packs are five long jobs: they run on main (as a check) and on a release tag (uploading packages for publish-nuget).
   pack:
@@ -171,13 +205,12 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 11.0.x
+      - uses: actions/cache/restore@v6
+        with: *nuget-cache
       # The desktop and the node pack the frontend: the build of the page runs npm, and the node takes its phone page from it.
       - uses: actions/setup-node@v7
         if: matrix.project == 'CodeAlta' || matrix.project == 'CodeAlta.Node'
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: src/CodeAlta/frontend/package-lock.json
+        with: *frontend-node
       - name: "Pack"
         shell: bash
         env:
