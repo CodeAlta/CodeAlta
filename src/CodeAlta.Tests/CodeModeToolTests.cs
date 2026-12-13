@@ -1005,11 +1005,12 @@ public sealed class CodeModeToolTests
         var text = Text(result);
         Assert.IsTrue(result.Success, text);
         await runs.FindAny(runs.List("session-1").Single().Id)!.JournalWritten;
-        AgentWorkflowEvent[] presented;
-        lock (records) presented = [.. records.Where(static record => record.Kind == AgentWorkflowEventKind.Presented)];
+        AgentWorkflowEvent[] snapshot;
+        lock (records) snapshot = [.. records];
+        var presented = snapshot.Where(static record => record.Kind == AgentWorkflowEventKind.Presented).ToArray();
         CollectionAssert.AreEqual(new[] { ("## Reading", (string?)null), ("- read **5** characters", "read") }, presented.Select(static record => (record.Markdown!, record.StepId)).ToArray());
         Assert.IsTrue(presented.All(static record => record.CallId == "call-1"), "the card of the call reads them");
-        Assert.IsNull(records.Single(static record => record.Kind == AgentWorkflowEventKind.RunStarted).ForUser, "a run of an agent");
+        Assert.IsNull(snapshot.Single(static record => record.Kind == AgentWorkflowEventKind.RunStarted).ForUser, "a run of an agent");
         Assert.AreEqual(1, text.Split(CodeModeResultFormatter.PresentedHeading).Length - 1, "told once");
         StringAssert.Contains(text, CodeModeResultFormatter.PresentedHeading + "\n```markdown\n## Reading\n\n- read **5** characters\n```\n");
         StringAssert.EndsWith(text, "Result:\n```json\n{\"content\":\"hello\"}\n```\n");
@@ -1028,14 +1029,26 @@ public sealed class CodeModeToolTests
             """;
 
         await InvokeAsync(exec, Code, new FakeTools());
+        var firstRun = runs.List("session-1").Single().Id;
         runs.RequireCodeMode("session-1");
         await InvokeAsync(exec, Code, new FakeTools());
+        var secondRun = runs.List("session-1").Select(static run => run.Id).Single(id => id != firstRun);
         await InvokeAsync(exec, "const value = await workflow(\"review\", {});\nreturn value;", new FakeTools());
+        var thirdRun = runs.List("session-1").Select(static run => run.Id).Single(id => id != firstRun && id != secondRun);
         foreach (var run in runs.List("session-1")) await runs.FindAny(run.Id)!.JournalWritten;
 
-        bool?[] forUser;
-        lock (records) forUser = [.. records.Where(static record => record.Kind == AgentWorkflowEventKind.RunStarted).Select(static record => record.ForUser)];
-        CollectionAssert.AreEqual(new bool?[] { null, true, null }, forUser, "only the call a launcher asks for, in a session it started");
+        Dictionary<string, bool?> forUserByRun;
+        lock (records)
+        {
+            forUserByRun = records
+                .Where(static record => record.Kind == AgentWorkflowEventKind.RunStarted)
+                .ToDictionary(static record => record.WorkflowRunId, static record => record.ForUser, StringComparer.Ordinal);
+        }
+
+        CollectionAssert.AreEqual(
+            new bool?[] { null, true, null },
+            new[] { forUserByRun[firstRun], forUserByRun[secondRun], forUserByRun[thirdRun] },
+            "only the call a launcher asks for, in a session it started");
     }
 
     // A picture of one pixel.

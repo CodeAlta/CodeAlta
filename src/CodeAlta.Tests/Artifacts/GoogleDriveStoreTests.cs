@@ -603,6 +603,7 @@ public sealed class GoogleDriveStoreTests
         private readonly DriveAccount _account;
         private readonly DriveOAuth _oauth;
         private readonly DriveOAuthClient _client;
+        private readonly List<Task> _visits = [];
 
         public Drive(string root, FakeGoogle google, bool picker = true, XorProtector? protector = null)
         {
@@ -656,7 +657,7 @@ public sealed class GoogleDriveStoreTests
         private bool Open(Uri address)
         {
             Opened.Add(address);
-            LastVisit = Task.Run(async () =>
+            var visit = Task.Run(async () =>
             {
                 if (address.Host == "accounts.google.com")
                 {
@@ -674,6 +675,10 @@ public sealed class GoogleDriveStoreTests
                 using var answer = await _browser.PostAsync(new Uri(address, "picked"), new StringContent(Picked(word), Encoding.UTF8, "text/plain"));
                 Choice = answer.StatusCode;
             });
+            // Negative OAuth tests do not await LastVisit; observe faults so GC finalization cannot surface them in another test.
+            _ = visit.ContinueWith(static task => _ = task.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            lock (_visits) _visits.Add(visit);
+            LastVisit = visit;
             return true;
         }
 
@@ -682,6 +687,10 @@ public sealed class GoogleDriveStoreTests
             _account.Dispose();
             _http.Dispose();
             _browser.Dispose();
+            Task[] visits;
+            lock (_visits) visits = [.. _visits];
+            try { Task.WaitAll(visits, TestTime.Seconds(5)); }
+            catch (AggregateException) { }
         }
     }
 

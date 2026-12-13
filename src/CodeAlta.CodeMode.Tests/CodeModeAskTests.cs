@@ -56,15 +56,17 @@ public sealed class CodeModeAskTests
     [TestMethod]
     public async Task TheTimeLimit_DoesNotCountTheTimeTheUserTakes_AlsoInAScriptWorkflowStarts()
     {
-        var limits = CodeModeLimits.Default with { Timeout = TimeSpan.FromMilliseconds(400) };
+        var timeout = TestTime.Milliseconds(500);
+        var waitMilliseconds = (int)(timeout * 2).TotalMilliseconds;
+        var limits = CodeModeLimits.Default with { Timeout = timeout };
         var options = new CodeModeRunOptions
         {
             Limits = limits,
             ResolveScript = (_, _) => ValueTask.FromResult(CodeModeSource.Prepare("""return await ask("Nested?");""", "nested.js")),
         };
 
-        var answered = await RunAsync("""return [await ask("Slow?"), await workflow({ scriptPath: "nested.js" })];""", User(new(), 900), options);
-        var computed = await RunAsync("""return await tools.wait({});""", User(new(), 900), options);
+        var answered = await RunAsync("""return [await ask("Slow?"), await workflow({ scriptPath: "nested.js" })];""", User(new(), waitMilliseconds), options);
+        var computed = await RunAsync("""return await tools.wait({});""", User(new(), waitMilliseconds), options);
 
         Assert.AreEqual(CodeModeRunStatus.Completed, answered.Status, answered.Error?.Message);
         Assert.AreEqual("""["yes","yes"]""", answered.ValueJson);

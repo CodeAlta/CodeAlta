@@ -162,6 +162,8 @@ internal sealed class BiDiBrowserConnection : IBrowserConnection
 
     internal void Own(string contextId, BiDiPage page) => _owners[contextId] = page;
 
+    internal void Disown(string contextId, BiDiPage page) => _owners.TryRemove(new KeyValuePair<string, BiDiPage>(contextId, page));
+
     private string[]? _supportedEvents;
 
     /// <summary>
@@ -300,7 +302,11 @@ internal sealed class BiDiBrowserContext : IBrowserContext
 {
     private readonly BiDiBrowserConnection _browser;
     private readonly ConcurrentDictionary<string, BiDiPage> _pages = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, byte> _adopting = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, byte> _attaching = new(StringComparer.Ordinal);
+    // The initialization of each tab while it runs, which every adopter of the tab awaits: a tab NewPageAsync created
+    // is also seen by OnContextCreated, whose adoption may start while CreateAsync still returns under load; both
+    // callers must wait until subscriptions and network intercepts are installed before returning the page.
+    private readonly ConcurrentDictionary<string, Lazy<Task<BiDiPage>>> _adopting = new(StringComparer.Ordinal);
     private readonly List<string> _order = [];
     private int _disposed;
 
@@ -364,13 +370,39 @@ internal sealed class BiDiBrowserContext : IBrowserContext
     private async Task<BiDiPage> AdoptAsync(string contextId, bool raise, CancellationToken cancellationToken)
     {
         if (_pages.TryGetValue(contextId, out var known)) return known;
-        var page = new BiDiPage(this, contextId);
-        if (!_pages.TryAdd(contextId, page)) return _pages[contextId];
-        _browser.Own(contextId, page);
-        lock (_order) _order.Add(contextId);
-        await page.InitializeAsync(cancellationToken).ConfigureAwait(false);
-        if (raise) PageOpened?.Invoke(page);
+        var mine = new Lazy<Task<BiDiPage>>(() => InitializeOnceAsync(contextId), LazyThreadSafetyMode.ExecutionAndPublication);
+        var adopting = _adopting.GetOrAdd(contextId, mine);
+        var started = ReferenceEquals(adopting, mine);
+        var page = await adopting.Value.WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (raise && started) PageOpened?.Invoke(page);
         return page;
+    }
+
+    // Initializes a tab once regardless of which adopter waits for it: a caller that cancels does not leave a tab half initialized.
+    private async Task<BiDiPage> InitializeOnceAsync(string contextId)
+    {
+        try
+        {
+            if (_pages.TryGetValue(contextId, out var known)) return known;
+            var page = new BiDiPage(this, contextId);
+            _browser.Own(contextId, page);
+            try
+            {
+                await page.InitializeAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            catch
+            {
+                _browser.Disown(contextId, page);
+                throw;
+            }
+
+            if (_pages.TryAdd(contextId, page)) lock (_order) _order.Add(contextId);
+            return _pages[contextId];
+        }
+        finally
+        {
+            _adopting.TryRemove(contextId, out _);
+        }
     }
 
     internal void OnContextCreated(string contextId, string? parent, string? opener, string userContext)
@@ -378,7 +410,7 @@ internal sealed class BiDiBrowserContext : IBrowserContext
         if (parent is not null || IsClosed || _pages.ContainsKey(contextId)) return;
         // A tab of the session's own user context, or a popup of one of its tabs: never a tab of the user.
         var ours = (UserContext != "default" && userContext == UserContext) || (opener is not null && _pages.ContainsKey(opener));
-        if (!ours || !_adopting.TryAdd(contextId, 0)) return;
+        if (!ours || !_attaching.TryAdd(contextId, 0)) return;
         _ = AdoptLaterAsync(contextId);
     }
 
@@ -396,7 +428,7 @@ internal sealed class BiDiBrowserContext : IBrowserContext
         }
         finally
         {
-            _adopting.TryRemove(contextId, out _);
+            _attaching.TryRemove(contextId, out _);
         }
     }
 

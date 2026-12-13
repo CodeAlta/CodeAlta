@@ -41,8 +41,17 @@ internal sealed class BrowserTestHost : IAsyncDisposable
 {
     // At most one connection per worker. On a change of engine, close the previous browser rather
     // than keeping separate sets of idle Chromium and Firefox processes until assembly cleanup.
-    private static readonly ConcurrentStack<IBrowserConnection> Idle = new();
+    private static readonly IdleBrowserPool Idle = new();
     private readonly TestContext? _reusableTest;
+
+    private sealed class IdleBrowserPool
+    {
+        private readonly ConcurrentStack<IBrowserConnection> _connections = new();
+
+        public bool TryPop(out IBrowserConnection connection) => _connections.TryPop(out connection!);
+
+        public void Push(IBrowserConnection connection) => _connections.Push(connection);
+    }
 
     private BrowserTestHost(IBrowserConnection connection, TestSite site, string folder, TestContext? reusableTest)
     {

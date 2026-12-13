@@ -105,10 +105,12 @@ public sealed class CodeModeRunGraphTests
 
         Assert.IsTrue(result.Success, Text(result));
         await runs.FindAny(runs.List("session-1").Single().Id)!.JournalWritten;
-        var declared = records.Single(static record => record.Kind == AgentWorkflowEventKind.StepsDeclared);
+        AgentWorkflowEvent[] snapshot;
+        lock (records) snapshot = [.. records];
+        var declared = snapshot.Single(static record => record.Kind == AgentWorkflowEventKind.StepsDeclared);
         Assert.AreEqual("a:First:-|b:Then:each", string.Join('|', declared.Steps!.Select(static step => $"{step.Id}:{step.Title}:{(step.Each ? "each" : "-")}")));
-        Assert.IsLessThan(records.FindIndex(static record => record.Kind == AgentWorkflowEventKind.StepStarted), records.IndexOf(declared));
-        Assert.AreEqual("a:completed|b:completed", string.Join('|', CodeModeRunGraph.Read(records).Select(static step => $"{step.Id}:{step.State}")));
+        Assert.IsLessThan(Array.FindIndex(snapshot, static record => record.Kind == AgentWorkflowEventKind.StepStarted), Array.IndexOf(snapshot, declared));
+        Assert.AreEqual("a:completed|b:completed", string.Join('|', CodeModeRunGraph.Read(snapshot).Select(static step => $"{step.Id}:{step.State}")));
     }
 
     [TestMethod]
@@ -129,14 +131,16 @@ public sealed class CodeModeRunGraphTests
 
         Assert.IsTrue(result.Success, Text(result));
         await runs.FindAny(runs.List("session-1").Single().Id)!.JournalWritten;
-        Assert.IsTrue(records.Single(static record => record.Kind == AgentWorkflowEventKind.RunStarted).RecordsScripts);
-        var loaded = records.Where(static record => record.Kind == AgentWorkflowEventKind.ScriptLoaded).ToList();
+        AgentWorkflowEvent[] snapshot;
+        lock (records) snapshot = [.. records];
+        Assert.IsTrue(snapshot.Single(static record => record.Kind == AgentWorkflowEventKind.RunStarted).RecordsScripts);
+        var loaded = snapshot.Where(static record => record.Kind == AgentWorkflowEventKind.ScriptLoaded).ToList();
         Assert.AreEqual("double:project|double:project", string.Join('|', loaded.Select(static record => $"{record.ScriptName}:{record.ScriptScope}")), "one record per load");
-        Assert.IsLessThan(records.FindIndex(static record => record.Kind == AgentWorkflowEventKind.StepStarted), records.IndexOf(loaded[0]));
+        Assert.IsLessThan(Array.FindIndex(snapshot, static record => record.Kind == AgentWorkflowEventKind.StepStarted), Array.IndexOf(snapshot, loaded[0]));
         // A kind the graph does not draw changes nothing of it.
         Assert.AreEqual(
-            string.Join('|', CodeModeRunGraph.Read(records.Where(static record => record.Kind != AgentWorkflowEventKind.ScriptLoaded)).Select(static step => $"{step.Id}:{step.State}")),
-            string.Join('|', CodeModeRunGraph.Read(records).Select(static step => $"{step.Id}:{step.State}")));
+            string.Join('|', CodeModeRunGraph.Read(snapshot.Where(static record => record.Kind != AgentWorkflowEventKind.ScriptLoaded)).Select(static step => $"{step.Id}:{step.State}")),
+            string.Join('|', CodeModeRunGraph.Read(snapshot).Select(static step => $"{step.Id}:{step.State}")));
     }
 
     [TestMethod]
