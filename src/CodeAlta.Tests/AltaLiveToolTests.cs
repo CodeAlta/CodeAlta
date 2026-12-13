@@ -486,13 +486,12 @@ public sealed partial class AltaLiveToolTests
     public async Task SessionTool_McpActivateUsesSourceSessionScopeForPromptRefresh()
     {
         using var project = TempDirectory.Create();
+        await using var server = TinyHttpMcpServer.Start();
         Directory.CreateDirectory(Path.Combine(project.Path, ".alta"));
         File.WriteAllText(
             Path.Combine(project.Path, ".alta", "mcp.json"),
-            """
-            { "mcpServers": { "memory": { "command": "npx" } } }
-            """);
-        var plugin = new McpPlugin(createPresentation: null, _home.Path);
+            JsonSerializer.Serialize(new { mcpServers = new { memory = new { url = server.Endpoint } } }));
+        await using var plugin = new McpPlugin(createPresentation: null, _home.Path);
         var catalog = new FakeAltaPluginCatalog(new AltaPluginCommandContribution
         {
             Plugin = CreatePluginDescriptor("mcp"),
@@ -520,6 +519,9 @@ public sealed partial class AltaLiveToolTests
             CancellationToken.None).ConfigureAwait(false);
 
         Assert.IsTrue(result.Success, result.Error);
+        var activation = ReadJsonLines(AssertTextItem(result)).Single(static line => line.GetProperty("type").GetString() == "alta.mcp.activate");
+        Assert.AreEqual(0, activation.GetProperty("diagnosticCount").GetInt32());
+        Assert.AreEqual(1, activation.GetProperty("activeToolCount").GetInt32());
         Assert.IsNotNull(prompt);
         StringAssert.Contains(prompt, "- Active: `memory`");
         StringAssert.Contains(prompt, "- Inactive (`alta mcp activate <id>*`): (none)");

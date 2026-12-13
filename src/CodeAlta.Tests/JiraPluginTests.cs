@@ -658,6 +658,7 @@ public sealed partial class JiraPluginTests
     }
 
     [TestMethod]
+    [DoNotParallelize] // Hides programs on PATH and clears ACLI_PATH for the process.
     public async Task TheCli_IsDownloadedOnceForThisSystem_IntoTheCache()
     {
         Assert.AreEqual("https://acli.atlassian.com/windows/latest/acli_windows_amd64/acli.exe", JiraCli.DownloadUrl(OSPlatform.Windows, Architecture.X64));

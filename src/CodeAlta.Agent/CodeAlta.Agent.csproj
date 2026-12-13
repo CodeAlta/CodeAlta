@@ -23,6 +23,7 @@
     <!-- The sandbox worker: the shell of the tools and the serialization of tool calls and permission requests. -->
     <InternalsVisibleTo Include="CodeAlta.Sandbox" />
     <InternalsVisibleTo Include="CodeAlta.Tests" />
+    <InternalsVisibleTo Include="CodeAlta.Tui.Tests" />
     <InternalsVisibleTo Include="alta" />
   </ItemGroup>
 

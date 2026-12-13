@@ -659,6 +659,16 @@ public sealed class CodeAltaAppTests
         var markdown = ChatMarkdownFormatter.FormatChatSessionUpdateMarkdown(update);
 
         Assert.AreEqual("Model used: provider `codex`, model `gpt-5.5`, reasoning: `High`.", markdown);
+
+        var modelChangedEvent = new AgentSessionUpdateEvent(
+            ModelProviderIds.OpenAIResponses,
+            "session-1",
+            DateTimeOffset.UtcNow,
+            null,
+            AgentSessionUpdateKind.ModelChanged,
+            null,
+            JsonSerializer.SerializeToElement(new { providerKey = "openai", modelId = "gpt-5.4", reasoningEffort = "High" }));
+        Assert.AreEqual("Model used: provider `openai`, model `gpt-5.4`, reasoning: `High`.", ChatMarkdownFormatter.FormatChatSessionUpdateMarkdown(modelChangedEvent));
     }
 
     [TestMethod]

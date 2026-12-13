@@ -112,7 +112,7 @@ public sealed class AltaReminderProtocolTests
 
     private sealed class ProtocolFixture : IDisposable
     {
-        private readonly AltaReminderServiceTests.ManualClock _clock = new();
+        private readonly ReminderClock _clock = new();
 
         public ProtocolFixture()
         {

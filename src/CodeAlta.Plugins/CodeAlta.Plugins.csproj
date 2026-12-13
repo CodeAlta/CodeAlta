@@ -38,6 +38,7 @@
     <ProjectReference Include="..\CodeAlta.Plugins.Abstractions\CodeAlta.Plugins.Abstractions.csproj" />
     <InternalsVisibleTo Include="CodeAlta.Plugins.Tests" />
     <InternalsVisibleTo Include="CodeAlta.Tests" />
+    <InternalsVisibleTo Include="CodeAlta.Tui.Tests" />
     <InternalsVisibleTo Include="CodeAlta.Desktop.Tests" />
     <!-- The tests of the Mobile plugin drive the private networks with command lines of their own. -->
     <InternalsVisibleTo Include="CodeAlta.Plugin.Mobile.Tests" />

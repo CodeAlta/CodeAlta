@@ -1,5 +1,6 @@
 using CodeAlta.Agent;
 using CodeAlta.Orchestration.Runtime;
+using static CodeAlta.Tests.TestPermissions;
 
 namespace CodeAlta.Tests;
 
@@ -315,10 +316,6 @@ public sealed class SessionPermissionServiceTests
         await Assert.ThrowsExactlyAsync<ArgumentException>(() => service.RegisterAsync("session", Request() with { InteractionId = "" }, false, CancellationToken.None));
         Assert.AreEqual(0, (await service.ListAsync()).Count);
     }
-
-    internal static AgentCommandPermissionRequest Request() => new(
-        new ModelProviderId("test"), "session", DateTimeOffset.UnixEpoch, new AgentRunId("run"), "interaction",
-        null, "echo preview", null, null, "test reason", null, null, null);
 
     /// <summary>A file-change request of the same session, asking to write under <paramref name="grantRoot"/>.</summary>
     internal static AgentFileChangePermissionRequest FileChange(string? grantRoot) => new(

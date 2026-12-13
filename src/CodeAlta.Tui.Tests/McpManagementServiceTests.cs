@@ -559,7 +559,7 @@ public sealed class McpManagementServiceTests
     public async Task TestServerAsync_UpdatesSnapshotWithHttpToolRows()
     {
         using var project = TempDirectory.Create();
-        await using var httpServer = McpRuntimeServiceTests.TinyHttpMcpServer.Start(requiredHeaderName: "Authorization", requiredHeaderValue: "Bearer secret-token-value");
+        await using var httpServer = TinyHttpMcpServer.Start(requiredHeaderName: "Authorization", requiredHeaderValue: "Bearer secret-token-value");
         Directory.CreateDirectory(Path.Combine(project.Path, ".alta"));
         File.WriteAllText(
             McpConfigDiscovery.GetProjectConfigPath(project.Path),

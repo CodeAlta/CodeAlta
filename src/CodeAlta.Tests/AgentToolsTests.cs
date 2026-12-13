@@ -665,6 +665,7 @@ public sealed class AgentToolsTests
     }
 
     [TestMethod]
+    [DoNotParallelize] // Changes CLICOLOR_FORCE inherited by child processes.
     public void ShellStartInfo_TurnsColorsOff_WithoutTheVariableThatForcesThemOnInTheToolsOfMacOS()
     {
         using var temp = TestTempDirectory.Create();
@@ -1482,6 +1483,7 @@ public sealed class AgentToolsTests
     }
 
     [TestMethod]
+    [DoNotParallelize] // Changes SHELL for the process on Unix.
     public void ShellCommandProcessSpec_UsesPredictableProfileBehaviorPerPlatform()
     {
         using var temp = TestTempDirectory.Create();

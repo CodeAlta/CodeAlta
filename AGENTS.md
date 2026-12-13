@@ -7,7 +7,7 @@ Paths/commands below are relative to this directory.
 ## Orientation
 
 - Frontends: CodeAlta Desktop (`src/CodeAlta`, `alta`) and CodeAlta TUI (`src/CodeAlta.Tui`, `altatui`). New features go in Desktop only unless the task asks for TUI work; keep the TUI building and its tests passing (see the [frontend scope and layer rules](doc/development-guide.md#architecture-rules)).
-- Tests: `src/CodeAlta.Tests/` (MSTest)
+- Tests: `src/CodeAlta*.Tests/` (MSTest); `src/CodeAlta.Tui.Tests/` runs separately and serially for the terminal UI.
 - The in-process agent tool remains `alta`; do not rename neutral `CodeAlta.*` libraries or shared `.alta` state when changing frontend identities.
 - Website: `site/` (Lunet end-user documentation)
 - Follow the [development guide](doc/development-guide.md) for repository rules. Read the [architecture](doc/architecture.md) before changing boundaries between areas.

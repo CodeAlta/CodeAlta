@@ -12,6 +12,8 @@ namespace CodeAlta.Tests;
 [TestClass]
 public sealed class CopilotDirectProviderTests
 {
+    private readonly string _tokenVariable = "CODEALTA_TEST_COPILOT_TOKEN_" + Guid.NewGuid().ToString("N");
+
     [TestMethod]
     public void ValidateGlobalConfigContent_AcceptsCopilotDirectProvider()
     {
@@ -111,14 +113,14 @@ public sealed class CopilotDirectProviderTests
                     Auth = new CopilotDirectAuthOptions
                     {
                         AuthSource = CopilotDirectAuthSources.CopilotTokenEnvironment,
-                        CopilotTokenEnvironmentVariable = "CODEALTA_TEST_COPILOT_TOKEN",
+                        CopilotTokenEnvironmentVariable = _tokenVariable,
                     },
                     HttpClient = new HttpClient(handler),
                 },
             },
         });
 
-        Environment.SetEnvironmentVariable("CODEALTA_TEST_COPILOT_TOKEN", "test-token");
+        Environment.SetEnvironmentVariable(_tokenVariable, "test-token");
         try
         {
             var models = await providerRuntime.ListModelsAsync().ConfigureAwait(false);
@@ -133,7 +135,7 @@ public sealed class CopilotDirectProviderTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable("CODEALTA_TEST_COPILOT_TOKEN", null);
+            Environment.SetEnvironmentVariable(_tokenVariable, null);
             await providerRuntime.DisposeAsync().ConfigureAwait(false);
         }
     }
@@ -182,14 +184,14 @@ public sealed class CopilotDirectProviderTests
                     Auth = new CopilotDirectAuthOptions
                     {
                         AuthSource = CopilotDirectAuthSources.CopilotTokenEnvironment,
-                        CopilotTokenEnvironmentVariable = "CODEALTA_TEST_COPILOT_TOKEN",
+                        CopilotTokenEnvironmentVariable = _tokenVariable,
                     },
                     HttpClient = new HttpClient(handler),
                 },
             },
         });
 
-        Environment.SetEnvironmentVariable("CODEALTA_TEST_COPILOT_TOKEN", "test-token");
+        Environment.SetEnvironmentVariable(_tokenVariable, "test-token");
         try
         {
             var models = await providerRuntime.ListModelsAsync().ConfigureAwait(false);
@@ -200,7 +202,7 @@ public sealed class CopilotDirectProviderTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable("CODEALTA_TEST_COPILOT_TOKEN", null);
+            Environment.SetEnvironmentVariable(_tokenVariable, null);
             await providerRuntime.DisposeAsync().ConfigureAwait(false);
         }
     }
@@ -259,14 +261,14 @@ public sealed class CopilotDirectProviderTests
                     Auth = new CopilotDirectAuthOptions
                     {
                         AuthSource = CopilotDirectAuthSources.CopilotTokenEnvironment,
-                        CopilotTokenEnvironmentVariable = "CODEALTA_TEST_COPILOT_TOKEN",
+                        CopilotTokenEnvironmentVariable = _tokenVariable,
                     },
                     HttpClient = new HttpClient(handler),
                 },
             },
         });
 
-        Environment.SetEnvironmentVariable("CODEALTA_TEST_COPILOT_TOKEN", "test-token");
+        Environment.SetEnvironmentVariable(_tokenVariable, "test-token");
         try
         {
             var models = await providerRuntime.ListModelsAsync().ConfigureAwait(false);
@@ -283,7 +285,7 @@ public sealed class CopilotDirectProviderTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable("CODEALTA_TEST_COPILOT_TOKEN", null);
+            Environment.SetEnvironmentVariable(_tokenVariable, null);
             await providerRuntime.DisposeAsync().ConfigureAwait(false);
         }
     }
@@ -333,14 +335,14 @@ public sealed class CopilotDirectProviderTests
                     Auth = new CopilotDirectAuthOptions
                     {
                         AuthSource = CopilotDirectAuthSources.CopilotTokenEnvironment,
-                        CopilotTokenEnvironmentVariable = "CODEALTA_TEST_COPILOT_TOKEN",
+                        CopilotTokenEnvironmentVariable = _tokenVariable,
                     },
                     HttpClient = new HttpClient(handler),
                 },
             },
         });
 
-        Environment.SetEnvironmentVariable("CODEALTA_TEST_COPILOT_TOKEN", "test-token");
+        Environment.SetEnvironmentVariable(_tokenVariable, "test-token");
         try
         {
             var models = await providerRuntime.ListModelsAsync().ConfigureAwait(false);
@@ -355,7 +357,7 @@ public sealed class CopilotDirectProviderTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable("CODEALTA_TEST_COPILOT_TOKEN", null);
+            Environment.SetEnvironmentVariable(_tokenVariable, null);
             await providerRuntime.DisposeAsync().ConfigureAwait(false);
         }
     }
@@ -404,14 +406,14 @@ public sealed class CopilotDirectProviderTests
                     Auth = new CopilotDirectAuthOptions
                     {
                         AuthSource = CopilotDirectAuthSources.CopilotTokenEnvironment,
-                        CopilotTokenEnvironmentVariable = "CODEALTA_TEST_COPILOT_TOKEN",
+                        CopilotTokenEnvironmentVariable = _tokenVariable,
                     },
                     HttpClient = new HttpClient(handler),
                 },
             },
         });
 
-        Environment.SetEnvironmentVariable("CODEALTA_TEST_COPILOT_TOKEN", "test-token");
+        Environment.SetEnvironmentVariable(_tokenVariable, "test-token");
         try
         {
             var models = await providerRuntime.ListModelsAsync().ConfigureAwait(false);
@@ -423,7 +425,7 @@ public sealed class CopilotDirectProviderTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable("CODEALTA_TEST_COPILOT_TOKEN", null);
+            Environment.SetEnvironmentVariable(_tokenVariable, null);
             await providerRuntime.DisposeAsync().ConfigureAwait(false);
         }
     }
@@ -467,7 +469,7 @@ public sealed class CopilotDirectProviderTests
                     Auth = new CopilotDirectAuthOptions
                     {
                         AuthSource = CopilotDirectAuthSources.GitHubTokenEnvironment,
-                        GitHubTokenEnvironmentVariable = "CODEALTA_TEST_GITHUB_TOKEN",
+                        GitHubTokenEnvironmentVariable = _tokenVariable,
                     },
                     HttpClient = new HttpClient(handler),
                     ModelDiscovery = CopilotDirectModelDiscoveryModes.Endpoint,
@@ -475,7 +477,7 @@ public sealed class CopilotDirectProviderTests
             },
         });
 
-        Environment.SetEnvironmentVariable("CODEALTA_TEST_GITHUB_TOKEN", "github-token");
+        Environment.SetEnvironmentVariable(_tokenVariable, "github-token");
         try
         {
             _ = await providerRuntime.ListModelsAsync().ConfigureAwait(false);
@@ -483,7 +485,7 @@ public sealed class CopilotDirectProviderTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable("CODEALTA_TEST_GITHUB_TOKEN", null);
+            Environment.SetEnvironmentVariable(_tokenVariable, null);
             await providerRuntime.DisposeAsync().ConfigureAwait(false);
         }
     }
@@ -614,14 +616,14 @@ public sealed class CopilotDirectProviderTests
                     Auth = new CopilotDirectAuthOptions
                     {
                         AuthSource = CopilotDirectAuthSources.CopilotTokenEnvironment,
-                        CopilotTokenEnvironmentVariable = "CODEALTA_TEST_COPILOT_TOKEN",
+                        CopilotTokenEnvironmentVariable = _tokenVariable,
                     },
                     HttpClient = new HttpClient(handler),
                 },
             },
         });
 
-        Environment.SetEnvironmentVariable("CODEALTA_TEST_COPILOT_TOKEN", "test-token");
+        Environment.SetEnvironmentVariable(_tokenVariable, "test-token");
         try
         {
             await using var session = await providerRuntime.CreateSessionAsync(new AgentSessionCreateOptions
@@ -643,7 +645,7 @@ public sealed class CopilotDirectProviderTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable("CODEALTA_TEST_COPILOT_TOKEN", null);
+            Environment.SetEnvironmentVariable(_tokenVariable, null);
             await providerRuntime.DisposeAsync().ConfigureAwait(false);
         }
     }
@@ -682,7 +684,7 @@ public sealed class CopilotDirectProviderTests
                     Auth = new CopilotDirectAuthOptions
                     {
                         AuthSource = CopilotDirectAuthSources.CopilotTokenEnvironment,
-                        CopilotTokenEnvironmentVariable = "CODEALTA_TEST_COPILOT_SKILLS_TOKEN",
+                        CopilotTokenEnvironmentVariable = _tokenVariable,
                     },
                     HttpClient = new HttpClient(handler),
                 },
@@ -692,7 +694,7 @@ public sealed class CopilotDirectProviderTests
         const string grilling = "The user activated the CodeAlta skill 'grill-me'.\n\n<skill_content name=\"grill-me\">\nAsk questions.\n</skill_content>";
         const string tdd = "The user activated the CodeAlta skill 'tdd'.\n\n<skill_content name=\"tdd\">\nWrite the test first.\n</skill_content>";
 
-        Environment.SetEnvironmentVariable("CODEALTA_TEST_COPILOT_SKILLS_TOKEN", "test-token");
+        Environment.SetEnvironmentVariable(_tokenVariable, "test-token");
         try
         {
             await using var session = await providerRuntime.CreateSessionAsync(new AgentSessionCreateOptions
@@ -719,7 +721,7 @@ public sealed class CopilotDirectProviderTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable("CODEALTA_TEST_COPILOT_SKILLS_TOKEN", null);
+            Environment.SetEnvironmentVariable(_tokenVariable, null);
             await providerRuntime.DisposeAsync().ConfigureAwait(false);
         }
     }
@@ -813,7 +815,7 @@ public sealed class CopilotDirectProviderTests
             Auth = new CopilotDirectAuthOptions
             {
                 AuthSource = CopilotDirectAuthSources.CopilotTokenEnvironment,
-                CopilotTokenEnvironmentVariable = "CODEALTA_TEST_COPILOT_TOKEN",
+                CopilotTokenEnvironmentVariable = _tokenVariable,
             },
             HttpClient = new HttpClient(handler),
         });
@@ -826,7 +828,7 @@ public sealed class CopilotDirectProviderTests
             BaseUri = new Uri("https://api.individual.githubcopilot.com"),
         };
 
-        Environment.SetEnvironmentVariable("CODEALTA_TEST_COPILOT_TOKEN", "test-token");
+        Environment.SetEnvironmentVariable(_tokenVariable, "test-token");
         try
         {
             var response = await executor.ExecuteTurnAsync(
@@ -885,7 +887,7 @@ public sealed class CopilotDirectProviderTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable("CODEALTA_TEST_COPILOT_TOKEN", null);
+            Environment.SetEnvironmentVariable(_tokenVariable, null);
         }
     }
 
@@ -948,7 +950,7 @@ public sealed class CopilotDirectProviderTests
             Auth = new CopilotDirectAuthOptions
             {
                 AuthSource = CopilotDirectAuthSources.CopilotTokenEnvironment,
-                CopilotTokenEnvironmentVariable = "CODEALTA_TEST_COPILOT_TOKEN",
+                CopilotTokenEnvironmentVariable = _tokenVariable,
             },
             HttpClient = new HttpClient(handler),
         });
@@ -961,7 +963,7 @@ public sealed class CopilotDirectProviderTests
             BaseUri = new Uri("https://api.individual.githubcopilot.com"),
         };
 
-        Environment.SetEnvironmentVariable("CODEALTA_TEST_COPILOT_TOKEN", CopilotToken);
+        Environment.SetEnvironmentVariable(_tokenVariable, CopilotToken);
         try
         {
             var response = await executor.ExecuteTurnAsync(
@@ -1003,7 +1005,7 @@ public sealed class CopilotDirectProviderTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable("CODEALTA_TEST_COPILOT_TOKEN", null);
+            Environment.SetEnvironmentVariable(_tokenVariable, null);
         }
     }
 
@@ -1070,7 +1072,7 @@ public sealed class CopilotDirectProviderTests
             Auth = new CopilotDirectAuthOptions
             {
                 AuthSource = CopilotDirectAuthSources.CopilotTokenEnvironment,
-                CopilotTokenEnvironmentVariable = "CODEALTA_TEST_COPILOT_TOKEN",
+                CopilotTokenEnvironmentVariable = _tokenVariable,
             },
             HttpClient = new HttpClient(handler),
         });
@@ -1114,7 +1116,7 @@ public sealed class CopilotDirectProviderTests
             return body.RootElement.TryGetProperty("thinking", out var thinking) ? thinking.GetProperty("type").GetString() : null;
         }
 
-        Environment.SetEnvironmentVariable("CODEALTA_TEST_COPILOT_TOKEN", "test-token");
+        Environment.SetEnvironmentVariable(_tokenVariable, "test-token");
         try
         {
             // The catalog lists no effort for the model: none is sent, and no thinking.
@@ -1169,7 +1171,7 @@ public sealed class CopilotDirectProviderTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable("CODEALTA_TEST_COPILOT_TOKEN", null);
+            Environment.SetEnvironmentVariable(_tokenVariable, null);
         }
     }
 
@@ -1208,7 +1210,7 @@ public sealed class CopilotDirectProviderTests
             Auth = new CopilotDirectAuthOptions
             {
                 AuthSource = CopilotDirectAuthSources.CopilotTokenEnvironment,
-                CopilotTokenEnvironmentVariable = "CODEALTA_TEST_COPILOT_TOKEN",
+                CopilotTokenEnvironmentVariable = _tokenVariable,
             },
             HttpClient = new HttpClient(handler),
         });
@@ -1221,7 +1223,7 @@ public sealed class CopilotDirectProviderTests
             BaseUri = new Uri("https://api.individual.githubcopilot.com"),
         };
 
-        Environment.SetEnvironmentVariable("CODEALTA_TEST_COPILOT_TOKEN", "test-token");
+        Environment.SetEnvironmentVariable(_tokenVariable, "test-token");
         try
         {
             _ = await executor.ExecuteTurnAsync(
@@ -1263,7 +1265,7 @@ public sealed class CopilotDirectProviderTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable("CODEALTA_TEST_COPILOT_TOKEN", null);
+            Environment.SetEnvironmentVariable(_tokenVariable, null);
         }
     }
 
@@ -1348,7 +1350,7 @@ public sealed class CopilotDirectProviderTests
                     Auth = new CopilotDirectAuthOptions
                     {
                         AuthSource = CopilotDirectAuthSources.CopilotTokenEnvironment,
-                        CopilotTokenEnvironmentVariable = "CODEALTA_TEST_COPILOT_TOKEN",
+                        CopilotTokenEnvironmentVariable = _tokenVariable,
                     },
                     HttpClient = new HttpClient(handler),
                     // As ConfiguredModelProviderRegistryBuilder makes it: no strict tool schemas.
@@ -1384,7 +1386,7 @@ public sealed class CopilotDirectProviderTests
             new AgentToolSpec("grep", "Searches files.", schema.RootElement.Clone()),
             static (_, _) => throw new InvalidOperationException("The tool is not called."));
 
-        Environment.SetEnvironmentVariable("CODEALTA_TEST_COPILOT_TOKEN", "test-token");
+        Environment.SetEnvironmentVariable(_tokenVariable, "test-token");
         try
         {
             var models = await providerRuntime.ListModelsAsync().ConfigureAwait(false);
@@ -1415,7 +1417,7 @@ public sealed class CopilotDirectProviderTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable("CODEALTA_TEST_COPILOT_TOKEN", null);
+            Environment.SetEnvironmentVariable(_tokenVariable, null);
             await providerRuntime.DisposeAsync().ConfigureAwait(false);
         }
 
@@ -1521,7 +1523,7 @@ public sealed class CopilotDirectProviderTests
                     Auth = new CopilotDirectAuthOptions
                     {
                         AuthSource = CopilotDirectAuthSources.CopilotTokenEnvironment,
-                        CopilotTokenEnvironmentVariable = "CODEALTA_TEST_COPILOT_TOKEN",
+                        CopilotTokenEnvironmentVariable = _tokenVariable,
                     },
                     HttpClient = new HttpClient(handler),
                 },
@@ -1543,7 +1545,7 @@ public sealed class CopilotDirectProviderTests
             new AgentToolSpec("mcp__jira__editJiraIssue", "Edits an issue.", schema.RootElement.Clone()),
             static (_, _) => throw new InvalidOperationException("The tool is not called."));
 
-        Environment.SetEnvironmentVariable("CODEALTA_TEST_COPILOT_TOKEN", "test-token");
+        Environment.SetEnvironmentVariable(_tokenVariable, "test-token");
         try
         {
             var models = await providerRuntime.ListModelsAsync().ConfigureAwait(false);
@@ -1574,7 +1576,7 @@ public sealed class CopilotDirectProviderTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable("CODEALTA_TEST_COPILOT_TOKEN", null);
+            Environment.SetEnvironmentVariable(_tokenVariable, null);
             await providerRuntime.DisposeAsync().ConfigureAwait(false);
         }
 
@@ -1705,7 +1707,7 @@ public sealed class CopilotDirectProviderTests
                     Auth = new CopilotDirectAuthOptions
                     {
                         AuthSource = CopilotDirectAuthSources.CopilotTokenEnvironment,
-                        CopilotTokenEnvironmentVariable = "CODEALTA_TEST_COPILOT_TOKEN",
+                        CopilotTokenEnvironmentVariable = _tokenVariable,
                     },
                     HttpClient = new HttpClient(handler),
                 },
@@ -1718,7 +1720,7 @@ public sealed class CopilotDirectProviderTests
             new AgentToolSpec("mcp__tracker__findIssue", "Finds an issue.", schemaDocument.RootElement.Clone()),
             static (_, _) => throw new InvalidOperationException("The tool is not called."));
 
-        Environment.SetEnvironmentVariable("CODEALTA_TEST_COPILOT_TOKEN", "test-token");
+        Environment.SetEnvironmentVariable(_tokenVariable, "test-token");
         try
         {
             var models = await providerRuntime.ListModelsAsync().ConfigureAwait(false);
@@ -1749,7 +1751,7 @@ public sealed class CopilotDirectProviderTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable("CODEALTA_TEST_COPILOT_TOKEN", null);
+            Environment.SetEnvironmentVariable(_tokenVariable, null);
             await providerRuntime.DisposeAsync().ConfigureAwait(false);
         }
 
@@ -1819,7 +1821,7 @@ public sealed class CopilotDirectProviderTests
             Auth = new CopilotDirectAuthOptions
             {
                 AuthSource = CopilotDirectAuthSources.CopilotTokenEnvironment,
-                CopilotTokenEnvironmentVariable = "CODEALTA_TEST_COPILOT_TOKEN",
+                CopilotTokenEnvironmentVariable = _tokenVariable,
             },
             HttpClient = new HttpClient(handler),
         });
@@ -1832,7 +1834,7 @@ public sealed class CopilotDirectProviderTests
             BaseUri = new Uri("https://api.individual.githubcopilot.com"),
         };
 
-        Environment.SetEnvironmentVariable("CODEALTA_TEST_COPILOT_TOKEN", "test-token");
+        Environment.SetEnvironmentVariable(_tokenVariable, "test-token");
         try
         {
             var response = await executor.ExecuteTurnAsync(
@@ -1877,7 +1879,7 @@ public sealed class CopilotDirectProviderTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable("CODEALTA_TEST_COPILOT_TOKEN", null);
+            Environment.SetEnvironmentVariable(_tokenVariable, null);
         }
     }
 
@@ -1928,7 +1930,7 @@ public sealed class CopilotDirectProviderTests
             Auth = new CopilotDirectAuthOptions
             {
                 AuthSource = CopilotDirectAuthSources.CopilotTokenEnvironment,
-                CopilotTokenEnvironmentVariable = "CODEALTA_TEST_COPILOT_TOKEN",
+                CopilotTokenEnvironmentVariable = _tokenVariable,
             },
             HttpClient = new HttpClient(handler),
         });
@@ -1942,7 +1944,7 @@ public sealed class CopilotDirectProviderTests
         };
         var deltas = new List<AgentTurnDelta>();
 
-        Environment.SetEnvironmentVariable("CODEALTA_TEST_COPILOT_TOKEN", "test-token");
+        Environment.SetEnvironmentVariable(_tokenVariable, "test-token");
         try
         {
             var response = await executor.ExecuteTurnAsync(
@@ -1990,7 +1992,7 @@ public sealed class CopilotDirectProviderTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable("CODEALTA_TEST_COPILOT_TOKEN", null);
+            Environment.SetEnvironmentVariable(_tokenVariable, null);
         }
     }
 
@@ -2044,7 +2046,7 @@ public sealed class CopilotDirectProviderTests
             Auth = new CopilotDirectAuthOptions
             {
                 AuthSource = CopilotDirectAuthSources.CopilotTokenEnvironment,
-                CopilotTokenEnvironmentVariable = "CODEALTA_TEST_COPILOT_TOKEN",
+                CopilotTokenEnvironmentVariable = _tokenVariable,
             },
             HttpClient = new HttpClient(handler),
         });
@@ -2060,7 +2062,7 @@ public sealed class CopilotDirectProviderTests
         AgentToolDefinition Tool(string name)
             => new(new AgentToolSpec(name, $"The {name} tool", toolSchema.RootElement.Clone()), static (_, _) => Task.FromResult(new AgentToolResult(true, [])));
 
-        Environment.SetEnvironmentVariable("CODEALTA_TEST_COPILOT_TOKEN", "test-token");
+        Environment.SetEnvironmentVariable(_tokenVariable, "test-token");
         try
         {
             var response = await executor.ExecuteTurnAsync(
@@ -2121,7 +2123,7 @@ public sealed class CopilotDirectProviderTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable("CODEALTA_TEST_COPILOT_TOKEN", null);
+            Environment.SetEnvironmentVariable(_tokenVariable, null);
         }
     }
 
@@ -2165,7 +2167,7 @@ public sealed class CopilotDirectProviderTests
             Auth = new CopilotDirectAuthOptions
             {
                 AuthSource = CopilotDirectAuthSources.CopilotTokenEnvironment,
-                CopilotTokenEnvironmentVariable = "CODEALTA_TEST_COPILOT_TOKEN",
+                CopilotTokenEnvironmentVariable = _tokenVariable,
             },
             HttpClient = new HttpClient(handler),
         });
@@ -2178,7 +2180,7 @@ public sealed class CopilotDirectProviderTests
             BaseUri = new Uri("https://api.individual.githubcopilot.com"),
         };
 
-        Environment.SetEnvironmentVariable("CODEALTA_TEST_COPILOT_TOKEN", "test-token");
+        Environment.SetEnvironmentVariable(_tokenVariable, "test-token");
         try
         {
             var response = await executor.ExecuteTurnAsync(
@@ -2265,7 +2267,7 @@ public sealed class CopilotDirectProviderTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable("CODEALTA_TEST_COPILOT_TOKEN", null);
+            Environment.SetEnvironmentVariable(_tokenVariable, null);
         }
     }
 

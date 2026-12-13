@@ -36,7 +36,7 @@ public sealed partial class AltaReminderServiceTests
         var protection = ReadyRetention();
         using var retiring = protection.TryReserveRetirement("target");
         Assert.IsNotNull(retiring);
-        using var clock = new ManualClock();
+        using var clock = new ReminderClock();
         var delivery = new HeldRetentionDelivery();
         await using var reminders = new AltaReminderService(
             new AltaServiceCollection().Add<ISessionRetentionAdmission>(protection), clock, delivery);
@@ -54,7 +54,7 @@ public sealed partial class AltaReminderServiceTests
     public async Task Retention_DeletedFiringAndCancelledDisposeWaiterKeepOriginalClaim()
     {
         var protection = ReadyRetention();
-        using var clock = new ManualClock();
+        using var clock = new ReminderClock();
         var delivery = new HeldRetentionDelivery();
         await using var reminders = new AltaReminderService(
             new AltaServiceCollection().Add<ISessionRetentionAdmission>(protection), clock, delivery);
@@ -119,7 +119,7 @@ public sealed partial class AltaReminderServiceTests
     public async Task Retention_RepeatTimerKeepsClaimBetweenDeliveries()
     {
         var protection = ReadyRetention();
-        using var clock = new ManualClock();
+        using var clock = new ReminderClock();
         var delivery = new LiteralDelivery();
         await using var reminders = new AltaReminderService(
             new AltaServiceCollection().Add<ISessionRetentionAdmission>(protection), clock, delivery);
@@ -167,7 +167,7 @@ public sealed partial class AltaReminderServiceTests
     public async Task Retention_DeliveryInspectsOriginalAggregateBeforeReleasing(bool retained, bool pluginMarker, bool nestedMarker)
     {
         var protection = ReadyRetention();
-        using var clock = new ManualClock();
+        using var clock = new ReminderClock();
         var original = new TaskCompletionSource<AltaReminderDeliveryResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         Exception marker = pluginMarker
             ? new PluginEventDependencyException(new Exception("creation"), new Exception("barrier"), new object())

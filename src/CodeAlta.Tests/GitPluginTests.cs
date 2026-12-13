@@ -82,6 +82,7 @@ public sealed class GitPluginTests
     }
 
     [TestMethod]
+    [DoNotParallelize] // Changes the current directory of the process.
     public async Task IssueReferenceAvailabilityFallsBackToCurrentDirectoryWhenNoProjectPathIsSelected()
     {
         using var tempDirectory = TempDirectory.CreateRepository("git@github.com:org/repo.git");
@@ -221,16 +222,6 @@ public sealed class GitPluginTests
     }
 
     [TestMethod]
-    public void PluginContributesPromptEditorAttachment()
-    {
-        var contribution = new GitPlugin(GitTerminalContributions.CreatePromptEditorContributions).GetPromptEditorContributions().Single();
-
-        Assert.AreEqual("Git issue prompt picker", contribution.Name);
-        Assert.AreEqual("[#] to reference an issue", contribution.PlaceholderText);
-        Assert.IsNotNull(contribution.Attach);
-    }
-
-    [TestMethod]
     public async Task CliToolsAreOfferedOnlyForInstalledClis_AndRequireAStructuredArgumentArray()
     {
         Assert.AreEqual(0, new GitPlugin().GetAgentTools().Count(), "A backend that was not initialized offers no tool.");
@@ -261,6 +252,7 @@ public sealed class GitPluginTests
     }
 
     [TestMethod]
+    [DoNotParallelize] // Changes the current directory of the process.
     public async Task CliToolRunsTheLocatedCommandWithTheArgumentsAsGiven()
     {
         using var tempDirectory = TempDirectory.CreateRepository();
@@ -307,6 +299,7 @@ public sealed class GitPluginTests
     }
 
     [TestMethod]
+    [DoNotParallelize] // Changes the current directory of the process.
     public async Task AzureCliToolOnlyRunsAzureDevOpsCommandGroups()
     {
         using var tempDirectory = TempDirectory.CreateRepository("https://dev.azure.com/org/Project/_git/repo");
@@ -339,6 +332,7 @@ public sealed class GitPluginTests
     }
 
     [TestMethod]
+    [DoNotParallelize] // Changes the current directory of the process.
     public async Task TheGitHubProfileOfTheSession_ReachesTheGhToolAndTheIssueLookup()
     {
         using var tempDirectory = TempDirectory.CreateRepository("https://github.com/org/repo.git");

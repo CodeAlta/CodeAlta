@@ -264,8 +264,7 @@ public sealed class ArtifactLibraryTests
             await _service.PackAsync(folder, Path.Combine(_root, "out", "again.alta-artifact.zip"), includeReview: false, consent: null, CancellationToken.None));
         StringAssert.Contains(refused.Message, "`nope@9`");
         Assert.IsFalse(File.Exists(Path.Combine(_root, "out", "again.alta-artifact.zip")));
-        Assert.IsFalse(Directory.EnumerateDirectories(Path.GetTempPath(), "codealta-artifact-pack-*").Any(directory => Directory.GetCreationTimeUtc(directory) > DateTime.UtcNow.AddSeconds(-30)
-            && File.Exists(Path.Combine(directory, "artifact.json")) && File.ReadAllText(Path.Combine(directory, "artifact.json")).Contains("nope@9", StringComparison.Ordinal)), "No copy is left behind.");
+        Assert.IsEmpty(Directory.EnumerateFileSystemEntries(Path.Combine(_root, "staging")), "No copy is left behind.");
     }
 
     private ArtifactService ServiceWith(string set) => new(new ArtifactServiceOptions
@@ -276,6 +275,7 @@ public sealed class ArtifactLibraryTests
             Id = "fixture.listing", DisplayName = "Listing", Description = "Lists what it is given.", FileExtension = ".out", MediaType = "text/plain", Handler = _exporter,
         }, "fixture")],
         Libraries = ArtifactLibrarySet.Load(set),
+        StagingRoot = Path.Combine(_root, "staging"),
     });
 
     private async Task<string> CreateAsync(string name, params string[] libraries)

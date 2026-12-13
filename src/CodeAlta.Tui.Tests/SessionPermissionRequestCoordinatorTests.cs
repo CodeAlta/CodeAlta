@@ -18,7 +18,7 @@ public sealed class SessionPermissionRequestCoordinatorTests
     {
         using var fixture = new Fixture();
         using var cancellation = new CancellationTokenSource();
-        var response = fixture.Coordinator.HandleAsync("session", SessionPermissionServiceTests.Request(), cancellation.Token);
+        var response = fixture.Coordinator.HandleAsync("session", TestPermissions.Request(), cancellation.Token);
         var show = fixture.Dispatcher.Take();
         cancellation.Cancel();
         Assert.IsFalse(response.IsCompleted, "Queued presentation must be joined, not abandoned.");
@@ -36,7 +36,7 @@ public sealed class SessionPermissionRequestCoordinatorTests
     {
         using var fixture = new Fixture();
         using var cancellation = new CancellationTokenSource();
-        var response = fixture.Coordinator.HandleAsync("session", SessionPermissionServiceTests.Request(), cancellation.Token);
+        var response = fixture.Coordinator.HandleAsync("session", TestPermissions.Request(), cancellation.Token);
         fixture.Dispatcher.Take().Run();
         fixture.Terminal.Tick();
         Assert.AreEqual(1, fixture.Terminal.DialogCount);
@@ -60,7 +60,7 @@ public sealed class SessionPermissionRequestCoordinatorTests
     public void ResolutionWithoutOpenTab_CompletesAndClosesVisibleDialog()
     {
         using var fixture = new Fixture();
-        var response = fixture.Coordinator.HandleAsync("session", SessionPermissionServiceTests.Request(), CancellationToken.None);
+        var response = fixture.Coordinator.HandleAsync("session", TestPermissions.Request(), CancellationToken.None);
         fixture.Dispatcher.Take().Run();
         Assert.AreEqual(1, fixture.Terminal.DialogCount);
         var snapshot = fixture.Service.ListAsync().AsTask().GetAwaiter().GetResult().Single();
@@ -77,7 +77,7 @@ public sealed class SessionPermissionRequestCoordinatorTests
     public void PresentationFailure_CancelsPendingAndPropagatesObservedException(bool afterShow)
     {
         using var fixture = new Fixture();
-        var response = fixture.Coordinator.HandleAsync("session", SessionPermissionServiceTests.Request(), CancellationToken.None);
+        var response = fixture.Coordinator.HandleAsync("session", TestPermissions.Request(), CancellationToken.None);
         var show = fixture.Dispatcher.Take();
         var snapshot = fixture.Service.ListAsync().AsTask().GetAwaiter().GetResult().Single();
         if (afterShow)

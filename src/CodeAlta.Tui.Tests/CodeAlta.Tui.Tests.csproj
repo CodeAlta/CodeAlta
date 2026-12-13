@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="MSTest" />
+    <Using Include="Microsoft.VisualStudio.TestTools.UnitTesting" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\CodeAlta.Tui\CodeAlta.Tui.csproj" Aliases="global,TuiApp" />
+    <ProjectReference Include="..\CodeAlta.Tests.TinyMcpServer\CodeAlta.Tests.TinyMcpServer.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\CodeAlta.Tests\CodeAltaTestLogging.cs" Link="CodeAltaTestLogging.cs" />
+    <Compile Include="..\CodeAlta.Tests\LinkFreeTempDirectory.cs" Link="LinkFreeTempDirectory.cs" />
+    <Compile Include="..\CodeAlta.Tests\ReminderClock.cs" Link="ReminderClock.cs" />
+    <Compile Include="..\CodeAlta.Tests\ReminderTaskScope.cs" Link="ReminderTaskScope.cs" />
+    <Compile Include="..\CodeAlta.Tests\TestPermissions.cs" Link="TestPermissions.cs" />
+    <Compile Include="..\CodeAlta.Tests\TestTempDirectory.cs" Link="TestTempDirectory.cs" />
+    <Compile Include="..\CodeAlta.Tests\TinyHttpMcpServer.cs" Link="TinyHttpMcpServer.cs" />
+  </ItemGroup>
+
+</Project>

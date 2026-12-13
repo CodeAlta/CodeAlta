@@ -22,7 +22,7 @@ public sealed class PermissionApprovalDialogTests
         var service = new SessionPermissionService();
         try
         {
-            var request = SessionPermissionServiceTests.Request();
+            var request = TestPermissions.Request();
             var registration = service.RegisterAsync("session", request, false, CancellationToken.None).GetAwaiter().GetResult();
             using var dialog = new PermissionApprovalDialog(request, service, registration.Snapshot.Handle, static () => null, static () => null);
             dialog.Show();
@@ -60,7 +60,7 @@ public sealed class PermissionApprovalDialogTests
         var service = new SessionPermissionService();
         try
         {
-            var request = SessionPermissionServiceTests.Request();
+            var request = TestPermissions.Request();
             var first = service.RegisterAsync("session", request, false, CancellationToken.None).GetAwaiter().GetResult();
             using var oldDialog = new PermissionApprovalDialog(request, service, first.Snapshot.Handle, static () => null, static () => null);
             oldDialog.Show();
@@ -87,7 +87,7 @@ public sealed class PermissionApprovalDialogTests
         var service = new SessionPermissionService();
         try
         {
-            var request = SessionPermissionServiceTests.Request();
+            var request = TestPermissions.Request();
             var registration = service.RegisterAsync("session", request, false, CancellationToken.None).GetAwaiter().GetResult();
             using var dialog = new PermissionApprovalDialog(request, service, registration.Snapshot.Handle, static () => null, static () => null);
             dialog.Show();

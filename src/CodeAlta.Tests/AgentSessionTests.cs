@@ -4,7 +4,6 @@ using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Agent.Runtime.Compaction;
 using CodeAlta.Agent.Runtime.Tools;
-using CodeAlta.Tui.Presentation.Formatting;
 
 namespace CodeAlta.Tests;
 
@@ -637,7 +636,6 @@ public sealed partial class AgentSessionTests
         Assert.AreEqual("openai", modelChangedEvent.Details?.GetProperty("providerKey").GetString());
         Assert.AreEqual("gpt-5.4", modelChangedEvent.Details?.GetProperty("modelId").GetString());
         Assert.AreEqual("High", modelChangedEvent.Details?.GetProperty("reasoningEffort").GetString());
-        Assert.AreEqual("Model used: provider `openai`, model `gpt-5.4`, reasoning: `High`.", ChatMarkdownFormatter.FormatChatSessionUpdateMarkdown(modelChangedEvent));
         var systemPromptEvent = (AgentSystemPromptEvent)history[systemPromptIndex];
         Assert.AreEqual("session_start", systemPromptEvent.Reason);
         Assert.AreEqual("native-system-and-developer", systemPromptEvent.ProviderPayloadSummary.ChannelMapping);

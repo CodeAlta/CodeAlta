@@ -13,9 +13,9 @@ public sealed class ModelProviderInitializationCoordinatorTests
     public async Task InitializeAsync_RefreshesLoadedNonProcessBackedProviderRuntime()
     {
         var providerId = new ModelProviderId("openai");
-        var runtime = new CountingProviderRuntime(providerId);
         var descriptor = new ModelProviderDescriptor(providerId, "OpenAI");
-        var initializationService = CreateInitializationService(descriptor, runtime);
+        var runtime = new CountingProviderRuntime(descriptor);
+        var initializationService = CreateInitializationService(runtime);
         var state = new ModelProviderState(new ModelProviderId(providerId.Value), "OpenAI")
         {
             Availability = ModelProviderAvailability.Ready,
@@ -34,7 +34,7 @@ public sealed class ModelProviderInitializationCoordinatorTests
         await coordinator.InitializeAsync(CancellationToken.None).ConfigureAwait(false);
 
         Assert.AreEqual(1, runtime.StartCount);
-        Assert.AreEqual(1, runtime.ListModelsCount);
+        Assert.AreEqual(1, runtime.ProbeCount);
         Assert.AreEqual(ModelProviderAvailability.Ready, state.Availability);
         CollectionAssert.AreEqual(new[] { "new-model" }, state.Models.Select(static model => model.Id).ToArray());
     }
@@ -43,15 +43,15 @@ public sealed class ModelProviderInitializationCoordinatorTests
     public async Task RefreshProviderAsync_PreservesSelectedModelWhenMissingFromDiscoveredModels()
     {
         var providerId = new ModelProviderId("codex");
+        var descriptor = new ModelProviderDescriptor(providerId, "Codex");
         var runtime = new CountingProviderRuntime(
-            providerId,
+            descriptor,
             [
                 new AgentModelInfo(
                     "gpt-5.2",
                     SupportedReasoningEfforts: [AgentReasoningEffort.Low, AgentReasoningEffort.Medium]),
             ]);
-        var descriptor = new ModelProviderDescriptor(providerId, "Codex");
-        var initializationService = CreateInitializationService(descriptor, runtime);
+        var initializationService = CreateInitializationService(runtime);
         var state = new ModelProviderState(new ModelProviderId(providerId.Value), "Codex")
         {
             SelectedModelId = "gpt-5.5",
@@ -76,9 +76,9 @@ public sealed class ModelProviderInitializationCoordinatorTests
     public async Task RefreshProviderAsync_UpdatesUiStateAfterProviderRefresh()
     {
         var providerId = new ModelProviderId("codex");
-        var runtime = new CountingProviderRuntime(providerId);
         var descriptor = new ModelProviderDescriptor(providerId, "ChatGPT");
-        var initializationService = CreateInitializationService(descriptor, runtime);
+        var runtime = new CountingProviderRuntime(descriptor);
+        var initializationService = CreateInitializationService(runtime);
         var state = new ModelProviderState(new ModelProviderId(providerId.Value), "ChatGPT");
         var queuedUiActions = new Queue<Action>();
         var publishedEvents = new List<ShellFrontendEvent>();
@@ -110,9 +110,9 @@ public sealed class ModelProviderInitializationCoordinatorTests
     public async Task InitializeAsync_CreatesMissingProviderStateBeforeRefreshingModels()
     {
         var providerId = new ModelProviderId("gemini");
-        var runtime = new CountingProviderRuntime(providerId);
         var descriptor = new ModelProviderDescriptor(providerId, "Gemini");
-        var initializationService = CreateInitializationService(descriptor, runtime);
+        var runtime = new CountingProviderRuntime(descriptor);
+        var initializationService = CreateInitializationService(runtime);
         var states = new Dictionary<string, ModelProviderState>(StringComparer.OrdinalIgnoreCase);
         var coordinator = CreateCoordinator(
             initializationService,
@@ -123,7 +123,7 @@ public sealed class ModelProviderInitializationCoordinatorTests
 
         Assert.IsTrue(states.TryGetValue(providerId.Value, out var state));
         Assert.AreEqual("Gemini", state.DisplayName);
-        Assert.AreEqual(1, runtime.ListModelsCount);
+        Assert.AreEqual(1, runtime.ProbeCount);
         Assert.AreEqual(ModelProviderAvailability.Ready, state.Availability);
         CollectionAssert.AreEqual(new[] { "new-model" }, state.Models.Select(static model => model.Id).ToArray());
     }
@@ -155,7 +155,7 @@ public sealed class ModelProviderInitializationCoordinatorTests
     {
         var providerId = new ModelProviderId("openai");
         var descriptor = new ModelProviderDescriptor(providerId, "OpenAI");
-        var initializationService = CreateInitializationService(descriptor, new CountingProviderRuntime(providerId));
+        var initializationService = CreateInitializationService(new CountingProviderRuntime(descriptor));
         var state = new ModelProviderState(new ModelProviderId(providerId.Value), "OpenAI");
         var queuedUiActions = new List<Action>();
         var providerStatuses = new List<string?>();
@@ -217,12 +217,10 @@ public sealed class ModelProviderInitializationCoordinatorTests
             static action => action(),
             CreatePublisher());
 
-    private static ModelProviderInitializationService CreateInitializationService(
-        ModelProviderDescriptor descriptor,
-        CountingProviderRuntime runtime)
+    private static ModelProviderInitializationService CreateInitializationService(CountingProviderRuntime runtime)
     {
         var registry = new ModelProviderRegistry();
-        registry.RegisterOrReplaceSessionRuntime(descriptor, () => runtime);
+        registry.RegisterOrReplace(runtime.Descriptor, () => runtime);
         return new ModelProviderInitializationService(registry);
     }
 
@@ -253,23 +251,13 @@ public sealed class ModelProviderInitializationCoordinatorTests
             => Task.FromResult(action());
     }
 
-    private sealed class CountingProviderRuntime : ITestModelProviderSessionRuntime
+    private sealed class CountingProviderRuntime(ModelProviderDescriptor descriptor, IReadOnlyList<AgentModelInfo>? models = null) : IModelProviderRuntime
     {
-        private readonly IReadOnlyList<AgentModelInfo> _models;
-
-        public CountingProviderRuntime(ModelProviderId providerId, IReadOnlyList<AgentModelInfo>? models = null)
-        {
-            ProviderId = providerId;
-            _models = models ?? [new AgentModelInfo("new-model")];
-        }
-
-        public ModelProviderId ProviderId { get; }
-
-        public string DisplayName => ProviderId.Value;
+        public ModelProviderDescriptor Descriptor => descriptor;
 
         public int StartCount { get; private set; }
 
-        public int ListModelsCount { get; private set; }
+        public int ProbeCount { get; private set; }
 
         public Task StartAsync(CancellationToken cancellationToken = default)
         {
@@ -279,31 +267,18 @@ public sealed class ModelProviderInitializationCoordinatorTests
 
         public Task StopAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
 
-        public Task<IReadOnlyList<AgentModelInfo>> ListModelsAsync(CancellationToken cancellationToken = default)
+        public Task<ModelProviderProbeResult> ProbeAsync(CancellationToken cancellationToken = default)
         {
-            ListModelsCount++;
-            return Task.FromResult(_models);
+            ProbeCount++;
+            return Task.FromResult(new ModelProviderProbeResult
+            {
+                ProviderId = Descriptor.ProviderId,
+                Availability = ModelProviderAvailability.Ready,
+                Models = models ?? [new AgentModelInfo("new-model")],
+            });
         }
 
-        public async IAsyncEnumerable<AgentSessionMetadata> ListSessionsAsync(
-            AgentSessionListFilter? filter = null,
-            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            await Task.CompletedTask;
-            yield break;
-        }
-
-        public Task<IAgentSession> CreateSessionAsync(
-            AgentSessionCreateOptions options,
-            CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public Task<IAgentSession> ResumeSessionAsync(
-            string sessionId,
-            AgentSessionResumeOptions options,
-            CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
+        public IModelProviderTurnExecutor CreateTurnExecutor() => throw new NotSupportedException();
 
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }

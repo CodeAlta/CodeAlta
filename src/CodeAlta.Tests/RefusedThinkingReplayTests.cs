@@ -14,7 +14,6 @@ namespace CodeAlta.Tests;
 [TestClass]
 public sealed class RefusedThinkingReplayTests
 {
-    private const string TokenVariable = "CODEALTA_TEST_COPILOT_REFUSED_THINKING_TOKEN";
     private const string MessagesAddress = "https://api.individual.githubcopilot.com/v1/messages";
     private const string Refusal = """{"type":"error","error":{"type":"invalid_request_error","message":"messages.1.content.0: Invalid `signature` in `thinking` block"},"request_id":"req_test"}""";
     private const string End = """{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":3}}""";
@@ -23,6 +22,7 @@ public sealed class RefusedThinkingReplayTests
     public async Task ARefusedSignature_IsAskedAgainWithTheThinkingAsText_AndIsNotSentAgain()
     {
         var bodies = new List<string>();
+        var tokenVariable = "CODEALTA_TEST_COPILOT_REFUSED_THINKING_TOKEN_" + Guid.NewGuid().ToString("N");
         var answers = new Queue<Func<HttpResponseMessage>>([
             static () => new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent(Refusal, Encoding.UTF8, "application/json") },
             static () => Ok(AnthropicStopReasonTests.Stream(Thinking(0, "read the tests", "sig-new"), AnthropicStopReasonTests.TextBlock(1, "Second."), End)),
@@ -34,7 +34,7 @@ public sealed class RefusedThinkingReplayTests
             Auth = new CopilotDirectAuthOptions
             {
                 AuthSource = CopilotDirectAuthSources.CopilotTokenEnvironment,
-                CopilotTokenEnvironmentVariable = TokenVariable,
+                CopilotTokenEnvironmentVariable = tokenVariable,
             },
             HttpClient = new HttpClient(new StubHandler(request =>
             {
@@ -44,7 +44,7 @@ public sealed class RefusedThinkingReplayTests
             })),
         });
 
-        Environment.SetEnvironmentVariable(TokenVariable, "test-token");
+        Environment.SetEnvironmentVariable(tokenVariable, "test-token");
         try
         {
             // The thinking of the first answer, written by the same provider and model: it is replayed as it came.
@@ -85,7 +85,7 @@ public sealed class RefusedThinkingReplayTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable(TokenVariable, null);
+            Environment.SetEnvironmentVariable(tokenVariable, null);
         }
     }
 

@@ -105,7 +105,7 @@ public sealed class ReminderPresentationFeedbackTests
 
     private sealed class PresentationFixture : IDisposable
     {
-        private readonly AltaReminderServiceTests.ManualClock _clock = new();
+        private readonly ReminderClock _clock = new();
 
         public PresentationFixture()
         {

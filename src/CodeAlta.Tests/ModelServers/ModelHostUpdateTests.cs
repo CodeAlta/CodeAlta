@@ -4,6 +4,8 @@ using System.Globalization;
 using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -22,6 +24,14 @@ namespace CodeAlta.Tests.ModelServers;
 [TestClass]
 public sealed class ModelHostUpdateTests
 {
+    // Let fake apphosts find this runtime on Unix. Set it once, before parallel tests start child processes.
+    [ModuleInitializer]
+    internal static void SetRuntimeRoot()
+    {
+        if (!OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("DOTNET_ROOT") is null or "")
+            Environment.SetEnvironmentVariable("DOTNET_ROOT", Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", "..")));
+    }
+
     [TestMethod]
     public async Task AnUpdateThatPasses_RestartsTheServerOnTheNewBuild()
     {
@@ -242,24 +252,21 @@ public sealed class ModelHostUpdateTests
         private const string Beta = "fake-org/Beta-GGUF:Q8_0";
         private static readonly TimeSpan Deadline = TestTime.Seconds(30);
         private readonly TestTempDirectory _temp;
-        private readonly int _firstPort = Random.Shared.Next(20000, 40000);
+        private readonly int _firstPort;
 
         private FakeMachine(TestTempDirectory temp)
         {
             _temp = temp;
+            using var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            _firstPort = ((IPEndPoint)listener.LocalEndpoint).Port;
             GitHub = new FakeGitHub(Backend);
             Directory.CreateDirectory(LinuxRoot);
             WriteModel("fake-org/Alpha-GGUF", "Alpha-Q4_K_M.gguf");
             WriteModel("fake-org/Beta-GGUF", "Beta-Q8_0.gguf");
         }
 
-        public static FakeMachine Create()
-        {
-            // The apphost of the fake finds the runtime that runs these tests where it is not installed in a known place.
-            if (!OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("DOTNET_ROOT") is null or "")
-                Environment.SetEnvironmentVariable("DOTNET_ROOT", Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", "..")));
-            return new FakeMachine(TestTempDirectory.Create());
-        }
+        public static FakeMachine Create() => new(TestTempDirectory.Create());
 
         public FakeGitHub GitHub { get; }
 

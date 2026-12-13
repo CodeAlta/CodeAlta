@@ -152,6 +152,7 @@ public sealed partial class AgentSessionTests
     }
 
     [TestMethod]
+    [DoNotParallelize] // The host exports spans from every active session, including tests that record content.
     public async Task AgentSession_SendsItsSpansToTheOtlpEndpoint_ThroughTheTelemetryOfTheHost()
     {
         using var temp = TestTempDirectory.Create();
