@@ -46,8 +46,8 @@ internal sealed record ExternalPluginApproval(PluginInstallation Owner, PluginAp
 
     internal bool IsValid()
     {
-        if (!Owner.Valid || !Hash(Source.Repository) || !PluginGitRefs.IsId(Commit) || !PluginGitRefs.IsId(Tree)
-            || Source.Pin is not null && Source.Pin != Commit || !Digest.StartsWith("v1:", StringComparison.Ordinal) || !Hash(Digest[3..])
+        if (Owner is null || Source is null || Source.Path is null || !Owner.Valid || !Hash(Source.Repository) || !PluginGitRefs.IsId(Commit) || !PluginGitRefs.IsId(Tree)
+            || Source.Pin is not null && Source.Pin != Commit || Digest is null || !Digest.StartsWith("v1:", StringComparison.Ordinal) || !Hash(Digest[3..])
             || !Guid.TryParseExact(Generation, "N", out _) || Generation.Length != 32 || !Generation.All(char.IsAsciiHexDigitLower)
             || ApprovedAt == default) return false;
         // Reuse the Catalog grammar, without persisting a second copy of the remote.
@@ -60,7 +60,7 @@ internal sealed record ExternalPluginApproval(PluginInstallation Owner, PluginAp
         return true;
     }
 
-    internal static bool Hash(string value) => value.Length == 64 && value.All(char.IsAsciiHexDigitLower);
+    internal static bool Hash(string value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigitLower);
 
     // Verify against the live declaration and host context, not paths provided by a cache record.
     // The publication/admission path can use this same Git-free check before a build or load.
@@ -69,7 +69,12 @@ internal sealed record ExternalPluginApproval(PluginInstallation Owner, PluginAp
         if (declaration.Spec is not { } spec || Owner != PluginInstallation.Of(git.GlobalRoot, declaration)
             || Source != PluginApprovalSource.Of(git, spec)) throw new ExternalPluginException(ExternalPluginProblem.TargetChanged);
 
-        var packageId = declaration.PackageId;
+        return ReadInstalled(declaration.PackageId, token);
+    }
+
+    internal ExternalPluginSnapshot ReadInstalled(string packageId, CancellationToken token)
+    {
+        using var lease = ExternalPluginGenerations.Lease(Owner.Profile, Generation);
         var folder = Path.Combine(Owner.Profile, "external-plugins", "packages", Generation);
         if (!PluginInventory.ValidGeneration(folder, packageId)) throw new ExternalPluginException(ExternalPluginProblem.InvalidPackage);
         var snapshot = ExternalPluginSnapshot.ReadDisk(Path.Combine(folder, packageId), Tree, token);
@@ -88,7 +93,7 @@ internal sealed class ExternalPluginApprovalStore(string globalRoot)
         {
             var owners = new HashSet<PluginInstallation>();
             var generations = new HashSet<string>();
-            return state.SchemaVersion == 1 && state.Approvals.All(entry => entry is not null && entry.IsValid()
+            return state.SchemaVersion == 1 && state.Approvals is not null && state.Approvals.All(entry => entry is not null && entry.IsValid()
                 && owners.Add(entry.Owner) && generations.Add(entry.Generation));
         });
 
@@ -188,5 +193,6 @@ internal sealed class ExternalPluginFile<T>(string path, FilePathLocks locks, Js
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, AllowDuplicateProperties = false,
     RespectRequiredConstructorParameters = true, RespectNullableAnnotations = true, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow)]
 [JsonSerializable(typeof(PluginApprovalFile))]
+[JsonSerializable(typeof(ExternalPluginBatchEntry[]))]
 [JsonSerializable(typeof(PluginCheckRecord))]
 internal sealed partial class ExternalPluginJson : JsonSerializerContext;

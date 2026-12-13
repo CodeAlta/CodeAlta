@@ -123,6 +123,8 @@ public sealed class ProfileStorageScannerTests
                 ("reviews/project/project.json", "reviews", 24),
                 ("dev/sessions/session.jsonl", "developer", 21), ("dev/data/alta.sqlite3", "developer", 22),
                 ("unrecognized/keep", "other", 23),
+                ("external-plugins/state.json", "extensions", 29), ("external-plugins/packages/one/pkg/plugin.cs", "extensions", 30),
+                ("cache/plugins/git/objects/test", "cacheLogs", 31),
                 ("browser/profile/Cookies", "browser", 25), ("llama/models/model.gguf", "models", 26),
                 ("llama/bin/llama-server", "models", 27), ("dev/browser/profile/Cookies", "developer", 28),
             };

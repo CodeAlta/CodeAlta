@@ -4,6 +4,25 @@ using CodeAlta.Plugins.Abstractions;
 
 namespace CodeAlta.Plugins;
 
+/// <summary>Local verification of a Git declaration. Independent of enablement and runtime state.</summary>
+public enum ExternalPluginAdmission
+{
+    /// <summary>No external installation was considered.</summary>
+    None,
+    /// <summary>The declaration has no matching local installation.</summary>
+    ApprovalRequired,
+    /// <summary>The configured source no longer matches the approved revision.</summary>
+    ConfiguredRevisionChanged,
+    /// <summary>The installed files need a reviewed reinstall.</summary>
+    Modified,
+    /// <summary>The local approval database cannot be trusted.</summary>
+    DamagedState,
+    /// <summary>Publication did not finish. Review and repair the installation.</summary>
+    Interrupted,
+    /// <summary>The source binding and installed bytes match.</summary>
+    Verified,
+}
+
 /// <summary>A winning claim, including a declaration for which no source may be inspected or executed.</summary>
 /// <param name="PackageId">The directory or declared ID, not a runtime key.</param>
 /// <param name="Root">The logical owner, with the generation root substituted only for an admitted installation.</param>
@@ -15,6 +34,9 @@ public sealed record PluginInventoryEntry(string PackageId, PluginRoot Root, Plu
 {
     /// <summary>Gets the logical origin even when the package is pending.</summary>
     public PluginOrigin Origin => Root.Origin;
+
+    /// <summary>Gets the host's approval and disk-integrity decision for a declaration.</summary>
+    public ExternalPluginAdmission Admission { get; internal init; }
 }
 
 /// <summary>One resolution of the host's local and declared packages. Listing it does not calculate source stamps.</summary>
@@ -153,25 +175,55 @@ public sealed class PluginInventory
         if (options.BuiltIns.Any(builtIn => string.Equals(builtIn.Id, id, StringComparison.OrdinalIgnoreCase)))
             return Blocked($"External plugin '{id}' conflicts with a built-in plugin.");
 
+        PluginInventoryEntry Pending(ExternalPluginAdmission admission, string message)
+            => new(id, root, declaration, null, PluginRuntimeDiagnostic.Info(PluginRuntimeDiagnosticSource.Inventory,
+                message, id, declaration.Owner.ConfigPath)) { Admission = admission };
+
+        if (options.SafeMode) return Pending(ExternalPluginAdmission.None, "Plugin safe mode is active.");
+        const string Modified = "Modified on disk — reinstall.";
         try
         {
-            var generation = options.SafeMode ? null : options.ApprovedGeneration?.Invoke(options.GlobalRoot, declaration);
-            if (generation is null)
-                return new(id, root, declaration, null, PluginRuntimeDiagnostic.Info(PluginRuntimeDiagnosticSource.Inventory,
-                    options.SafeMode ? "Plugin safe mode is active." : $"External plugin '{id}' requires approval.", id, declaration.Owner.ConfigPath));
+            string? generation;
+            if (options.ApprovedGeneration is { } lookup)
+            {
+                generation = lookup(options.GlobalRoot, declaration);
+            }
+            else
+            {
+                var installation = PluginInstallation.Of(options.GlobalRoot, declaration);
+                ExternalPluginApproval? approval;
+                try
+                {
+                    approval = new ExternalPluginApprovalStore(options.GlobalRoot).Read().GetValueOrDefault(installation);
+                    if (ExternalPluginPublication.Interrupted(installation, approval))
+                        return Pending(ExternalPluginAdmission.Interrupted, "Installation interrupted — review and repair.");
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    return Pending(ExternalPluginAdmission.DamagedState, "Damaged / unsupported approval state.");
+                }
+                if (approval is null) return Pending(ExternalPluginAdmission.ApprovalRequired, "Approval required.");
+                approval.Verify(options.CreateGit(), declaration, CancellationToken.None);
+                generation = approval.Generation;
+            }
 
-            if (!PluginSourceSpec.IsValidPackageId(generation)) return Blocked("Invalid plugin installation generation.");
-            var path = Path.Combine(options.GlobalRoot, "external-plugins", "packages", generation);
-            if (!ValidGeneration(path, id)) return Blocked("The approved plugin installation is missing or modified.");
+            if (generation is null) return Pending(ExternalPluginAdmission.ApprovalRequired, "Approval required.");
+            using var lease = ExternalPluginGenerations.Lease(options.GlobalRoot, generation);
+            var path = ExternalPluginGenerations.Folder(options.GlobalRoot, generation);
+            if (!ValidGeneration(path, id)) return Pending(ExternalPluginAdmission.Modified, Modified);
             var installed = local with { RootPath = path, Origin = new(PluginOriginKind.External, declaration.Owner.Root, generation) };
             var package = SourcePluginDiscoveryService.DiscoverPackage(installed, Path.Combine(path, id));
             return package is null || package.Diagnostics.Count > 0
-                ? Blocked("The approved plugin package is missing or invalid.")
-                : new(id, installed, declaration, package, null);
+                ? Pending(ExternalPluginAdmission.Modified, Modified)
+                : new(id, installed, declaration, package, null) { Admission = ExternalPluginAdmission.Verified };
+        }
+        catch (ExternalPluginException error) when (error.Problem == ExternalPluginProblem.TargetChanged)
+        {
+            return Pending(ExternalPluginAdmission.ConfiguredRevisionChanged, "Configured revision changed.");
         }
         catch (Exception exception) when (exception is InvalidDataException or IOException or UnauthorizedAccessException)
         {
-            return Blocked("The approved plugin installation could not be verified.");
+            return Pending(ExternalPluginAdmission.Modified, Modified);
         }
     }
 

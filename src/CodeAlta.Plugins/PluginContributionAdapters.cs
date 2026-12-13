@@ -643,17 +643,33 @@ public sealed partial class PluginContributionAdapterService
 
     /// <summary>Runs early startup contribution handlers and returns early resource contributions.</summary>
     /// <exception cref="Exception">An original startup handler reports unconfirmed dependency release.</exception>
-    public async ValueTask<PluginStartupAdapterResult> RunStartupAsync(
+    public ValueTask<PluginStartupAdapterResult> RunStartupAsync(
         IReadOnlyList<ActivePluginInstance> activePlugins,
         IReadOnlyList<string> rawArguments,
         PluginAdapterOperationOptions? options = null,
         CancellationToken cancellationToken = default)
+        => RunStartupCoreAsync(activePlugins, rawArguments, options, GetRegistrations(PluginPoint.Startup, options), cancellationToken);
+
+    // Only the runtime starts a just-admitted activation. There is deliberately no
+    // session here: don't invent an unrestricted session or change the public adapter's
+    // default-deny rule. TryGetActivePlugin checks the exact registration and generation.
+    internal ValueTask<PluginStartupAdapterResult> RunHostStartupAsync(IReadOnlyList<ActivePluginInstance> activePlugins,
+        IReadOnlyList<string> rawArguments, PluginAdapterOperationOptions options, CancellationToken cancellationToken)
+    {
+        if (options.SessionId is not null || options.RunId is not null) throw new InvalidOperationException("Startup is a host operation.");
+        var startup = _registry.GetSnapshot().Where(registration => registration.Handle.Point == PluginPoint.Startup && registration.Origin.Allows(true));
+        return RunStartupCoreAsync(activePlugins, rawArguments, options, startup, cancellationToken);
+    }
+
+    private async ValueTask<PluginStartupAdapterResult> RunStartupCoreAsync(IReadOnlyList<ActivePluginInstance> activePlugins,
+        IReadOnlyList<string> rawArguments, PluginAdapterOperationOptions? options, IEnumerable<PluginContributionRegistration> registrations,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(activePlugins);
         ArgumentNullException.ThrowIfNull(rawArguments);
         var resources = new List<PluginResourceContribution>();
         var diagnostics = new List<PluginRuntimeDiagnostic>();
-        foreach (var registration in GetRegistrations(PluginPoint.Startup, options))
+        foreach (var registration in registrations)
         {
             if (registration.Contribution is not PluginStartupContribution startup ||
                 !TryGetActivePlugin(activePlugins, registration, out var active))

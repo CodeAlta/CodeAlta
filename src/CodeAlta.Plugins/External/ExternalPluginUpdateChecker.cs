@@ -39,7 +39,7 @@ internal sealed class ExternalPluginUpdateChecker(PluginRuntimeManagerOptions op
             token.ThrowIfCancellationRequested();
             if (entry.Declaration is not { } declaration || visible?.Invoke(entry) == false) continue;
             if (!inventory.Config.Succeeded || options.SafeMode || declaration.Spec is not { } spec
-                || entry.Diagnostic?.Severity == PluginDiagnosticSeverity.Error)
+                || entry.Admission == ExternalPluginAdmission.Interrupted || entry.Diagnostic?.Severity == PluginDiagnosticSeverity.Error)
             {
                 rows.Add(new(entry, null, new(PluginUpdateStatus.Invalid)));
                 continue;

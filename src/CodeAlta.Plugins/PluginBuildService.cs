@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using CodeAlta.Core.IO;
 using CodeAlta.Core.Processes;
 using CodeAlta.Plugins.Abstractions;
 using XenoAtom.Glob;
@@ -83,6 +84,8 @@ public sealed record PluginBuildTargetOutput
 /// </summary>
 public sealed record PluginBuildResult
 {
+    internal string? OutputDigest { get; init; }
+
     /// <summary>Gets the source plugin package.</summary>
     public required SourcePluginPackage Package { get; init; }
 
@@ -219,45 +222,59 @@ public sealed partial class PluginBuildService : IPluginBuildService
         var package = request.Package ?? throw new ArgumentException("The build request package is required.", nameof(request));
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (!request.ForceRebuild && _manifestStore is not null)
-        {
-            var manifestResult = await _manifestStore.TryGetUpToDateManifestAsync(package, cancellationToken).ConfigureAwait(false);
-            if (manifestResult.IsUpToDate)
-            {
-                return new PluginBuildResult
-                {
-                    Package = package,
-                    IsUpToDate = true,
-                    Succeeded = true,
-                    OutputAssemblyPath = manifestResult.Manifest!.OutputAssemblyPath,
-                };
-            }
-        }
+        if (_buildLockService is not null && !request.ForceRebuild && await CachedAsync().ConfigureAwait(false) is { } cached)
+            return cached;
 
         await using var packageBuildLock = _buildLockService is null
             ? NoOpAsyncDisposable.Instance
             : await _buildLockService.AcquireAsync(package, cancellationToken).ConfigureAwait(false);
 
-        if (!request.ForceRebuild && _manifestStore is not null)
+        if (!request.ForceRebuild && await CachedAsync().ConfigureAwait(false) is { } current) return current;
+
+        async ValueTask<PluginBuildResult?> CachedAsync()
         {
-            var manifestResult = await _manifestStore.TryGetUpToDateManifestAsync(package, cancellationToken).ConfigureAwait(false);
-            if (manifestResult.IsUpToDate)
+            if (_manifestStore is null) return null;
+            var lookup = await _manifestStore.TryGetUpToDateManifestAsync(package, cancellationToken).ConfigureAwait(false);
+            return lookup.IsUpToDate ? new PluginBuildResult
             {
-                return new PluginBuildResult
-                {
-                    Package = package,
-                    IsUpToDate = true,
-                    Succeeded = true,
-                    OutputAssemblyPath = manifestResult.Manifest!.OutputAssemblyPath,
-                };
-            }
+                Package = package,
+                IsUpToDate = true,
+                Succeeded = true,
+                OutputAssemblyPath = lookup.Manifest!.OutputAssemblyPath,
+                OutputDigest = lookup.Manifest.OutputDigest,
+            } : null;
         }
 
-        var result = await RunBuildProcessAsync(package, CreateFileBuildStartInfo(package), cancellationToken).ConfigureAwait(false);
+        var startInfo = CreateFileBuildStartInfo(package);
+        string? attempt = null;
+        if (package.Origin.Kind == PluginOriginKind.External)
+        {
+            attempt = ExternalPluginOutput.CreateAttempt(package);
+            startInfo.ArgumentList.Add("--artifacts-path");
+            startInfo.ArgumentList.Add(attempt);
+        }
+        var result = await RunBuildProcessAsync(package, startInfo, cancellationToken).ConfigureAwait(false);
+        if (result.Succeeded && attempt is not null)
+        {
+            result = result with { OutputDigest = ExternalPluginOutput.Digest(package, result.OutputAssemblyPath!, attempt) };
+        }
 
         if (result.Succeeded && _manifestStore is not null)
         {
-            await _manifestStore.WriteManifestAsync(result, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await _manifestStore.WriteManifestAsync(result, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (attempt is not null && ex is IOException or UnauthorizedAccessException)
+            {
+                // In particular, do not write through a redirected manifest. The fresh output
+                // has an in-memory digest and can still be checked without trusting this cache.
+                result = result with
+                {
+                    RuntimeDiagnostics = [.. result.RuntimeDiagnostics, PluginRuntimeDiagnostic.Warning(PluginRuntimeDiagnosticSource.Build,
+                        "The verified build could not be cached.", package.PackageId, package.EntryFilePath)],
+                };
+            }
         }
 
         return result;
@@ -860,6 +877,9 @@ public sealed record PluginBuildManifest
     /// <summary>Gets the output assembly path.</summary>
     public required string OutputAssemblyPath { get; init; }
 
+    /// <summary>Gets the integrity digest of the installed plugin's build outputs.</summary>
+    public string? OutputDigest { get; init; }
+
     /// <summary>Gets the target framework.</summary>
     public string TargetFramework { get; init; } = "net11.0";
 
@@ -933,12 +953,37 @@ public sealed class PluginBuildManifestStore
     {
         ArgumentNullException.ThrowIfNull(package);
         var path = GetManifestPath(package);
-        if (!File.Exists(path))
+        var external = package.Origin.Kind == PluginOriginKind.External;
+        PluginBuildManifest? manifest;
+        try
         {
-            return new PluginBuildManifestLookupResult { Reason = "Manifest does not exist." };
+            byte[] bytes;
+            if (external)
+            {
+                ExternalPluginPaths.Check(path);
+                using var file = RegularFileHandles.OpenRegular(path, ExternalPluginOutput.Root(package), write: false);
+                if (file.Length > 8 * 1024 * 1024) return new() { Reason = "Manifest exceeds the size limit." };
+                bytes = new byte[(int)file.Length];
+                await file.ReadExactlyAsync(bytes, cancellationToken).ConfigureAwait(false);
+                if (!ExternalPluginOutput.HasReceipt(package, bytes))
+                    return new() { Reason = "Manifest integrity could not be established." };
+            }
+            else
+            {
+                var content = await SafeFile.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
+                if (content is null) return new() { Reason = "Manifest does not exist." };
+                bytes = content;
+            }
+            manifest = JsonSerializer.Deserialize(bytes, PluginRuntimeJsonContext.Default.PluginBuildManifest);
+            if (external && (manifest is not { Version: 1, OutputDigest: not null } || manifest.Scope != package.Root.Scope
+                || manifest.PackageId != package.PackageId || manifest.EntryFilePath != package.EntryFilePath
+                || manifest.OutputDigest != ExternalPluginOutput.Digest(package, manifest.OutputAssemblyPath)))
+                return new() { Reason = "Build outputs changed." };
         }
-
-        var manifest = JsonSerializer.Deserialize(await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false), PluginRuntimeJsonContext.Default.PluginBuildManifest);
+        catch (Exception ex) when (external && ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return new() { Reason = "Build cache could not be verified." };
+        }
         if (manifest is null)
         {
             return new PluginBuildManifestLookupResult { Reason = "Manifest could not be read." };
@@ -1000,6 +1045,7 @@ public sealed class PluginBuildManifestStore
             Scope = result.Package.Root.Scope,
             EntryFilePath = result.Package.EntryFilePath,
             OutputAssemblyPath = result.OutputAssemblyPath!,
+            OutputDigest = result.OutputDigest,
             CodeAltaBuildIdentity = _codeAltaBuildIdentity,
             SdkIdentity = _sdkIdentity,
             SourceInputHashes = ComputeSourceInputHashes(result.Package),
@@ -1008,8 +1054,16 @@ public sealed class PluginBuildManifestStore
         };
 
         var path = GetManifestPath(result.Package);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(manifest, PluginRuntimeJsonContext.Default.PluginBuildManifest);
+        if (result.Package.Origin.Kind == PluginOriginKind.External)
+        {
+            ExternalPluginPaths.Check(path);
+            var receipt = ExternalPluginOutput.Receipt(result.Package);
+            ExternalPluginPaths.Check(receipt);
+            await SafeFile.WriteAllBytesAsync(receipt, System.Security.Cryptography.SHA256.HashData(bytes), cancellationToken).ConfigureAwait(false);
+        }
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        await File.WriteAllTextAsync(path, JsonSerializer.Serialize(manifest, PluginRuntimeJsonContext.Default.PluginBuildManifest), cancellationToken).ConfigureAwait(false);
+        await SafeFile.WriteAllBytesAsync(path, bytes, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -1020,6 +1074,7 @@ public sealed class PluginBuildManifestStore
     public string GetManifestPath(SourcePluginPackage package)
     {
         ArgumentNullException.ThrowIfNull(package);
+        if (package.Origin.Kind == PluginOriginKind.External) return Path.Combine(ExternalPluginOutput.Root(package), "manifest.json");
         var scope = package.Root.Scope.ToString().ToLowerInvariant();
         var rootHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(package.Root.RootPath))).ToLowerInvariant();
         return Path.Combine(_cacheRoot, "plugins", "build", scope, rootHash, package.PackageId, "manifest.json");

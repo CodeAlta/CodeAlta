@@ -20,8 +20,12 @@ public sealed record PluginRuntimeManagerOptions
     /// <summary>Gets the host's configuration layers and read policy for startup and subsequent changes.</summary>
     public CodeAltaConfigOptions Config { get; init; } = CodeAltaConfigOptions.Default;
 
-    // Host-only admission hook. Return an opaque generation only after verifying the current binding and bytes
-    // for this profile and declaration. No provider means no installation, regardless of what exists on disk.
+    /// <summary>Whether this host may not publish or clean installations in the shared profile.</summary>
+    public bool ReadOnlyGlobalState { get; init; }
+
+    // Only the host chooses a credential context. The Git runner and admission override are test seams.
+    internal ExternalPluginGit? GitOverride { get; init; }
+    internal ExternalPluginGit CreateGit() => GitOverride ?? new(GlobalRoot, $"host-git-v1\0{Environment.MachineName}\0{Environment.UserDomainName}");
     internal Func<string, PluginSourceDeclaration, string?>? ApprovedGeneration { get; init; }
 
     /// <summary>Gets the current project descriptor, when project plugins are in scope.</summary>
@@ -316,6 +320,7 @@ public sealed partial class PluginRuntimeManager : IAsyncDisposable
             _hostInfo = hostInfo;
         }
 
+        if (!options.SafeMode && !options.Config.ReadOnly && !options.ReadOnlyGlobalState) ExternalPluginGenerations.CollectDeferred(options.GlobalRoot);
         var inventory = ReadInventory(options);
         var configLoad = inventory.Config;
         diagnostics.AddRange(inventory.Diagnostics);
@@ -390,7 +395,7 @@ public sealed partial class PluginRuntimeManager : IAsyncDisposable
             await BuildAndActivateSourcePluginsAsync(liveStatus, token).ConfigureAwait(false);
 
             liveStatus?.MarkActivating();
-            var startup = await Adapter.RunStartupAsync(activePlugins, options.RawArguments, CreateAdapterOptions(options), token).ConfigureAwait(false);
+            var startup = await Adapter.RunHostStartupAsync(activePlugins, options.RawArguments, CreateAdapterOptions(options), token).ConfigureAwait(false);
             diagnostics.AddRange(startup.Diagnostics);
             _diagnostics.AddRange(diagnostics);
             return new PluginRuntimeManagerStartResult
@@ -413,6 +418,12 @@ public sealed partial class PluginRuntimeManager : IAsyncDisposable
             var successfulRoots = new List<string>();
             foreach (var root in plan.BuildRequests.Select(static request => request.Package.Root).DistinctBy(static root => root.RootPath, StringComparer.OrdinalIgnoreCase))
             {
+                if (root.Origin.Kind == PluginOriginKind.External)
+                {
+                    // Verify and generate under the generation's build lock, just before the build.
+                    successfulRoots.Add(root.RootPath);
+                    continue;
+                }
                 var generation = await new PluginRootBuildFileGenerator().GenerateAsync(root, generationOptions, token).ConfigureAwait(false);
                 diagnostics.AddRange(generation.Diagnostics);
                 if (generation.Succeeded) successfulRoots.Add(root.RootPath);
@@ -422,7 +433,7 @@ public sealed partial class PluginRuntimeManager : IAsyncDisposable
             liveStatus?.MarkBuilding();
             var cacheRoot = Path.Combine(options.GlobalRoot, "cache");
             var manifestStore = new PluginBuildManifestStore(cacheRoot, ResolveCodeAltaBuildIdentity(), ResolveSdkIdentity());
-            var scheduler = new PluginBuildScheduler(new PluginBuildService(manifestStore), new PluginBuildSchedulerOptions { MaxDegreeOfParallelism = Math.Max(1, options.MaxParallelBuilds) });
+            var scheduler = new PluginBuildScheduler(new StartupBuilds(options, new PluginBuildService(manifestStore)), new PluginBuildSchedulerOptions { MaxDegreeOfParallelism = Math.Max(1, options.MaxParallelBuilds) });
             void OnProgress(object? _, PluginBuildProgress progress)
             {
                 liveStatus?.Report(progress);
@@ -460,6 +471,14 @@ public sealed partial class PluginRuntimeManager : IAsyncDisposable
                 activePlugins.AddRange(await LoadAndActivateAsync(options, hostInfo, buildResult, stamp, diagnostics, token).ConfigureAwait(false));
             }
         }
+    }
+
+    private sealed class StartupBuilds(PluginRuntimeManagerOptions options, PluginBuildService local) : IPluginBuildService
+    {
+        public ValueTask<PluginBuildResult> BuildAsync(PluginBuildRequest request, CancellationToken cancellationToken)
+            => request.Package.Origin.Kind == PluginOriginKind.External
+                ? BuildSourceAsync(options, request.Package, request.ForceRebuild, cancellationToken)
+                : local.BuildAsync(request, cancellationToken);
     }
 
     /// <summary>Deactivates all active plugins and releases runtime-owned handles.</summary>

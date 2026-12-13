@@ -692,6 +692,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
                         {
                             GlobalRoot = globalRoot,
                             Config = catalogOptions.Config,
+                            ReadOnlyGlobalState = catalogOptions.ReadOnlyGlobalState,
                             StateRoot = catalogOptions.StateRoot,
                             SessionRetentionAdmission = retentionProtection,
                             ApplicationDatabase = applicationDatabase,

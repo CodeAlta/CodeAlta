@@ -50,19 +50,19 @@ internal sealed class ExternalPluginSnapshot
     internal IEnumerable<string> Names => _files.Keys;
     internal ReadOnlyMemory<byte> Content(string name) => _files[name];
 
-    internal PluginFileDelta Compare(ExternalPluginSnapshot installed)
+    internal PluginFileDelta Compare(ExternalPluginSnapshot? installed, int maxPaths = 32)
     {
         var added = 0;
         var removed = 0;
         var changed = 0;
         var paths = new List<string>();
-        foreach (var name in Names.Union(installed.Names, StringComparer.Ordinal).Order(StringComparer.Ordinal))
+        foreach (var name in Names.Union(installed?.Names ?? [], StringComparer.Ordinal).Order(StringComparer.Ordinal))
         {
             if (!_files.TryGetValue(name, out var current)) removed++;
-            else if (!installed._files.TryGetValue(name, out var previous)) added++;
+            else if (installed is null || !installed._files.TryGetValue(name, out var previous)) added++;
             else if (!current.AsSpan().SequenceEqual(previous)) changed++;
             else continue;
-            if (paths.Count < 32) paths.Add(name);
+            if (paths.Count < maxPaths) paths.Add(name);
         }
         return new(added, removed, changed, [.. paths]);
     }

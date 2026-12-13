@@ -89,6 +89,7 @@ public sealed partial class ActivePluginInstance
     // False for the previous version of a package that is built again: its load context is asked to unload and
     // left to the collector, without the forced collections that verify it.
     internal bool VerifiesUnload { get; set; } = true;
+    internal IDisposable? GenerationLease { get; set; }
 
     /// <summary>Gets bounded admission statistics for this activation's event and landing-card callbacks, including stale-snapshot rejection.</summary>
     public PluginAgentEventAdmissionSnapshot AgentEventAdmission
@@ -220,6 +221,8 @@ public sealed partial class ActivePluginInstance
         if (VerifiesUnload) VerifyUnload(_deactivationDiagnostics);
         else _ = DetachLoadContext();
         _lifetime.Dispose();
+        GenerationLease?.Dispose();
+        GenerationLease = null;
     }
 
     // Separate plugin-bearing locals from the frame that verifies collectibility, including

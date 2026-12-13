@@ -210,7 +210,8 @@ public sealed class ProfileStorageScanner
         if (name.Equals("data", comparison)) return "database";
         if (name.Equals("auth", comparison) || name.Equals("providers", comparison) || name.Equals("color-schemes", comparison)
             || name.Equals("config.toml", comparison) || name.Equals("mcp.json", comparison) || name.Equals("agents.md", comparison)) return "configuration";
-        if (name.Equals("prompts", comparison) || name.Equals("skills", comparison) || name.Equals("plugins", comparison) || name.Equals("plugin-data", comparison)) return "extensions";
+        if (name.Equals("prompts", comparison) || name.Equals("skills", comparison) || name.Equals("plugins", comparison) ||
+            name.Equals("plugin-data", comparison) || name.Equals("external-plugins", comparison)) return "extensions";
         if (name.Equals("projects", comparison) || name.Equals("worktrees", comparison) || name.Equals("spaces", comparison)) return "projects";
         if (name.Equals("cache", comparison) || name.Equals("logs", comparison)) return "cacheLogs";
         if (name.Equals("browser", comparison)) return "browser";
