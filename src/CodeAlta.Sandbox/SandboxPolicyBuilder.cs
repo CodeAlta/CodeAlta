@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using CodeAlta.Core.IO;
 
 namespace CodeAlta.Sandbox;
 
@@ -99,15 +100,19 @@ public static class SandboxPolicyBuilder
         if (RealPath(synced) is { } realSynced && !comparer.Equals(realSynced, synced)) secrets.Add(realSynced);
         // A working directory in a folder of secrets is not granted: a global session works in the folder of CodeAlta,
         // and works in a folder of its own in the sandbox. The worktrees CodeAlta keeps there are the exception.
-        var codeAltaRoots = host.SecretFolders.Select(Full).Append(Path.Combine(home, ".alta"));
+        var codeAltaRoots = host.SecretFolders.Select(Full).Append(Path.Combine(home, ".alta")).Distinct(comparer).ToArray();
+        var privatePlugins = new PrivatePluginPaths(codeAltaRoots);
         // A tool folder nested in a CodeAlta worktree does not share the worktree exception.
-        if (host.OtherToolFolders.Any(folder => IsInside(folder, workingDirectory))
+        if (!privatePlugins.Allows(workingDirectory) || host.OtherToolFolders.Any(folder => IsInside(folder, workingDirectory))
             || (secrets.Any(secret => IsInside(secret, workingDirectory))
                 && !codeAltaRoots.Any(root => IsInside(Path.Combine(root, "worktrees"), workingDirectory) && !comparer.Equals(Path.Combine(root, "worktrees"), workingDirectory))))
         {
             workingDirectory = Path.Combine(sessionRoot, "work");
         }
 
+        // A more specific grant overrides a parent deny. Check direct grants, not just HomeSecrets.
+        if (folders.Repositories.Any(path => !privatePlugins.Allows(path)))
+            throw new SandboxUnavailableException("A repository overlaps private plugin files.");
         var readWrite = new List<string> { workingDirectory };
         var gitFolders = GitFolders(workingDirectory, folders.Repositories.Select(Full).ToList());
         // The common folder of a worktree holds its own git folder: that one is not granted by itself.
@@ -132,12 +137,12 @@ public static class SandboxPolicyBuilder
         var protectedEntries = folders.Protected.Select(Full).ToList();
         // The folders of skills: read, never written. One inside what the session writes is protected, whether it exists
         // or not: a skill the sandbox put there would be read later by sessions that are not sandboxed.
-        var (skillReads, skillProtected) = SkillFolderGrants(folders.SkillFolders, home, secrets,
+        var (skillReads, skillProtected) = SkillFolderGrants(folders.SkillFolders, home, secrets, privatePlugins,
             [.. readWrite, .. folders.Repositories.Select(Full), .. folders.UntrustedSkillBoundaries.Select(Full)], path => readWrite.Any(grant => IsInside(grant, path)));
         readOnly.AddRange(skillReads);
         protectedEntries.AddRange(skillProtected);
 
-        var roots =readWrite.Take(1).Concat(folders.Writable.Select(Full)).Distinct(comparer).ToList();
+        var roots = readWrite.Take(1).Concat(folders.Writable.Select(Full)).Concat(profileWrite).Distinct(comparer).ToList();
         foreach (var root in roots)
         {
             protectedEntries.AddRange(ProtectedEntries.Select(entry => Path.Combine(root, entry)));
@@ -179,6 +184,17 @@ public static class SandboxPolicyBuilder
         // A secret is denied where a grant would reach it; the session's own folders (a worktree under ~/.alta)
         // stay granted, since a granted child of a denied folder keeps its grant.
         denied.AddRange(secrets.Where(secret => granted.Any(grant => IsInside(grant, secret) && !comparer.Equals(grant, secret))));
+
+        foreach (var grant in granted)
+        {
+            if (privatePlugins.Allows(grant)) continue;
+            // A broad read of the home directory keeps the complete profile deny. No grant under it
+            // (including the cache parent), redirected grant or attachment may use this exception.
+            if (profile.Read.Any(path => comparer.Equals(Expand(path, home), grant)) && comparer.Equals(grant, home)
+                && denied.Contains(Path.Combine(home, ".alta"), comparer) && !readWrite.Contains(grant, comparer)
+                && privatePlugins.CoveredByDenies(home, denied)) continue;
+            throw new SandboxUnavailableException("A sandbox folder overlaps private plugin files.");
+        }
 
         return new SandboxPolicy
         {
@@ -428,7 +444,7 @@ public static class SandboxPolicyBuilder
     // sandbox made them. A folder of secrets is not granted whole, nor the home folder, a folder that holds it, or a disk:
     // what such a folder grants would reach far more than skills.
     internal static (IReadOnlyList<string> Read, IReadOnlyList<string> Protected) SkillFolderGrants(IEnumerable<string> folders, string home,
-        IReadOnlyList<string> secrets, IReadOnlyList<string> untrusted, Func<string, bool> written)
+        IReadOnlyList<string> secrets, PrivatePluginPaths privatePlugins, IReadOnlyList<string> untrusted, Func<string, bool> written)
     {
         var read = new List<string>();
         var protectedFolders = new List<string>();
@@ -447,6 +463,7 @@ public static class SandboxPolicyBuilder
                 continue;
             }
 
+            if (!privatePlugins.Allows(full)) continue;
             if (written(full))
             {
                 Protect(full);
@@ -475,7 +492,7 @@ public static class SandboxPolicyBuilder
             foreach (var target in SkillLinkTargets(real))
             {
                 // A link that leads into a folder of secrets reads none of it; one that leads where the session writes is protected.
-                if (!Grantable(target) || InSecret(target)) continue;
+                if (!privatePlugins.Allows(target) || !Grantable(target) || InSecret(target)) continue;
                 if (written(target)) Protect(target);
                 else Add(target);
             }
@@ -585,10 +602,11 @@ public static class SandboxPolicyBuilder
                 IsInside(Path.Combine(root, "cache", "chrome-for-testing"), path) || IsInside(Path.Combine(root, "browser", "temp"), path));
         }
 
+        var privatePlugins = new PrivatePluginPaths(host.SecretFolders.Append(Path.Combine(host.HomeDirectory, ".alta")));
         foreach (var grant in read.Concat(write))
         {
             var real = Resolve(grant);
-            if (projects.Any(project => IsInside(real, project) || IsInside(project, real)) ||
+            if (!privatePlugins.Allows(grant) || projects.Any(project => IsInside(real, project) || IsInside(project, real)) ||
                 OverlapsSecret(real) || (!PathComparer.Equals(real, Full(grant)) && !OperatingSystem.IsMacOS()))
                 throw new SandboxUnavailableException("The browser or its relay overlaps the project or a private folder. Use an installation outside the project.");
         }

@@ -7,6 +7,10 @@ namespace CodeAlta.Orchestration.Runtime;
 /// </summary>
 public sealed class SessionExecutionOptions
 {
+    // An attachment or a subsequent run must not inherit plugin instructions, callbacks or preferred names
+    // selected under the previous session policy.
+    internal SessionExecutionOptions? BeforePlugins { get; init; }
+
     /// <summary>
     /// Gets or initializes the model provider identifier.
     /// </summary>

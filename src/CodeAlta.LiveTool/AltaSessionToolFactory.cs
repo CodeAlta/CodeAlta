@@ -141,9 +141,7 @@ public static class AltaSessionToolFactory
         var caller = new AltaCallerIdentity
         {
             Kind = string.IsNullOrWhiteSpace(options.CallerKind) ? "agent" : options.CallerKind,
-            // A run names its own session: the session the user looks at may be another one.
-            SourceSessionId = invocation.RunTools is not null ? invocation.SessionId
-                : options.SourceSessionIdProvider?.Invoke() ?? options.SourceSessionId,
+            SourceSessionId = dispatcher.SourceSessionOf(invocation, options),
             SourceAgentId = options.SourceAgentId,
             SourceProjectId = options.SourceProjectIdProvider?.Invoke() ?? options.SourceProjectId,
             PluginRuntimeKey = options.PluginRuntimeKey,

@@ -79,13 +79,15 @@ public sealed class RuntimeAltaPluginCatalog(PluginRuntimeManager runtime) : IAl
         IReadOnlyDictionary<string, ActivePluginInstance> activePlugins)
     {
         if (registration.Contribution is not PluginAltaCommandContribution command ||
-            !activePlugins.TryGetValue(registration.Handle.PluginRuntimeKey, out var plugin))
+            !activePlugins.TryGetValue(registration.Handle.PluginRuntimeKey, out var plugin)
+            || plugin.Origin != registration.Origin || !plugin.Contributions.Any(item => ReferenceEquals(item, registration)))
         {
             return null;
         }
 
         return new AltaPluginCommandContribution
         {
+            Origin = registration.Origin,
             Plugin = plugin.Descriptor,
             Command = command,
             Services = plugin.RuntimeContext.Services,

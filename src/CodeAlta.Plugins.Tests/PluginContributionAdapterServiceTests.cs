@@ -70,6 +70,50 @@ public sealed class PluginContributionAdapterServiceTests
     }
 
     [TestMethod]
+    public async Task ExternalRegistrationAndActivation_AreBothExcludedBeforeCallbacksAndResourceResolution()
+    {
+        var registry = new PluginContributionRegistry();
+        var package = new SourcePluginPackage
+        {
+            PackageId = "external", EntryFilePath = "plugin.cs", PackageDirectory = AppContext.BaseDirectory,
+            Root = new PluginRoot { RootPath = "root", Scope = PluginScope.Global, Origin = new(PluginOriginKind.External, "owner", "revision") },
+        };
+        var activation = await new PluginRuntimeActivator(registry).ActivateAsync(CreateDiscovered<ComprehensivePlugin>(), package, null,
+            new PluginActivationOptions { HostInfo = CreateHostInfo() });
+        await using var active = activation.ActivePlugin!;
+        var plugin = (ComprehensivePlugin)active.Instance!;
+        var adapter = new PluginContributionAdapterService(registry);
+        var scope = new PluginAdapterOperationOptions { SessionId = "boxed", IsCodeAltaManagedProvider = true };
+        var template = new PluginBeforeAgentRunContext
+        {
+            Plugin = active.Descriptor, Services = active.RuntimeContext.Services, ActiveToolNames = [], SandboxMcpServers = [],
+        };
+        var before = await adapter.BeforeAgentRunAsync([active], template, scope with { UnrestrictedSession = true });
+        Assert.IsEmpty(before.Result.AdditionalTools);
+        Assert.IsEmpty(before.Result.AdditionalMessages);
+        Assert.IsEmpty(before.ToolOwners);
+        Assert.AreEqual(0, plugin.BeforeCalls);
+        Assert.IsEmpty(adapter.GetAgentTools(scope));
+        Assert.IsEmpty(adapter.GetResources([active], scope));
+        Assert.IsEmpty(adapter.GetResources([active], scope with { UnrestrictedSession = true }));
+        Assert.IsEmpty((await adapter.BuildSystemPromptPartsAsync([active], PluginPromptChannel.System, true, scope)).Parts);
+        Assert.AreEqual("hello", (await adapter.ProcessPromptSubmittingAsync([active], "hello", options: scope)).Result.ReplacementText);
+        var command = active.Contributions.Select(static entry => entry.Contribution).OfType<PluginCommandContribution>().Single();
+        await adapter.ExecuteCommandAsync([active], command, scope with { ProjectId = "private" });
+        Assert.IsNull(plugin.LastCommandProjectId);
+        await adapter.ObserveAgentEventAsync([active], CreateAgentEventTemplate(active), scope);
+        Assert.AreEqual(0, plugin.AgentEventsObserved);
+        Assert.IsEmpty((await adapter.RunCompactionAsync(after: CreateAfterCompactionTemplate(active), options: scope)).Diagnostics);
+        Assert.IsFalse(plugin.AfterCompactionInvoked);
+        var invocation = new AgentToolInvocation(new ModelProviderId("local"), "boxed", "call", "sample", JsonSerializer.SerializeToElement(new { }));
+        Assert.IsNull((await adapter.OnToolCallAsync([active], CreateToolCallTemplate(active, invocation), scope)).Result);
+        Assert.IsNull((await adapter.OnToolResultAsync([active], CreateToolResultTemplate(active, invocation, new AgentToolResult(true, [])), scope)).Result);
+        var allowed = scope with { UnrestrictedSession = true };
+        Assert.AreEqual(2, adapter.GetAgentTools(allowed).Count);
+        Assert.AreSame(active, (await adapter.BeforeAgentRunAsync([active], CreateBeforeRunTemplate(active, "hello"), allowed)).ToolOwners.Single());
+    }
+
+    [TestMethod]
     public async Task RuntimeCallbackAdapters_InvokeBeforeRunToolsResultsAndEvents()
     {
         var (registry, active) = await ActivateAsync<ComprehensivePlugin>();
@@ -412,6 +456,7 @@ public sealed class PluginContributionAdapterServiceTests
         public bool AfterCompactionInvoked { get; private set; }
 
         public int AgentEventsObserved { get; private set; }
+        public int BeforeCalls { get; private set; }
 
         public override IEnumerable<PluginStartupContribution> GetStartupContributions()
         {
@@ -442,7 +487,7 @@ public sealed class PluginContributionAdapterServiceTests
 
         public override IEnumerable<PluginAgentToolContribution> GetAgentTools()
         {
-            yield return new PluginAgentToolContribution { Definition = CreateTool("always"), ActivationPolicy = PluginToolActivationPolicy.Default };
+            yield return new PluginAgentToolContribution { Definition = CreateTool("always"), ActivationPolicy = new PluginToolActivationPolicy { SafeInSandbox = true } };
             yield return new PluginAgentToolContribution { Definition = CreateTool("managed"), ActivationPolicy = PluginToolActivationPolicy.CodeAltaManagedOnly };
         }
 
@@ -525,12 +570,16 @@ public sealed class PluginContributionAdapterServiceTests
             => ValueTask.FromResult<PluginPromptResult?>(PluginPromptResult.Replace(context.Text + " callback"));
 
         public override ValueTask<PluginBeforeAgentRunResult?> OnBeforeAgentRunAsync(PluginBeforeAgentRunContext context, CancellationToken cancellationToken = default)
-            => ValueTask.FromResult<PluginBeforeAgentRunResult?>(new PluginBeforeAgentRunResult
+        {
+            BeforeCalls++;
+            return ValueTask.FromResult<PluginBeforeAgentRunResult?>(new PluginBeforeAgentRunResult
             {
                 AdditionalMessages = [new PluginPromptMessage { Role = PluginPromptMessageRole.Developer, Content = "before" }],
                 PreferredToolNames = ["sample_tool"],
                 AdditionalTools = [CreateTool("before_tool")],
+                AdditionalToolsFollowSandbox = true,
             });
+        }
 
         public override ValueTask<PluginToolCallResult?> OnToolCallAsync(PluginToolCallContext context, CancellationToken cancellationToken = default)
             => ValueTask.FromResult<PluginToolCallResult?>(PluginToolCallResult.Block("blocked"));

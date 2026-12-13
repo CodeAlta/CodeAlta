@@ -164,6 +164,31 @@ public sealed class SkillCatalogLinkTests
         CollectionAssert.AreEquivalent(new[] { "delta", "plain" }, await NamesAsync(catalog, query));
     }
 
+    [TestMethod]
+    public async Task PrivatePluginFoldersAndLinks_AreNotListedOrReadAtActivation()
+    {
+        using var temp = TempDirectory.Create();
+        var (home, skills, _) = Layout(temp.Path);
+        var package = Path.Combine(home, ".alta", "external-plugins", "packages", "revision", "id", "skills");
+        var secret = Path.Combine(package, "secret");
+        await WriteSkillAsync(secret, "secret", "Private.");
+        var plain = Path.Combine(skills, "ordinary");
+        await WriteSkillAsync(plain, "ordinary", "Visible.");
+        LinkDirectory(Path.Combine(skills, "alias"), secret);
+        LinkFile(Path.Combine(plain, "hidden.txt"), Path.Combine(secret, "SKILL.md"));
+        var catalog = new SkillCatalog([new UserCodeAltaSkillRootProvider()]);
+        var query = Query(home);
+        query = query with { Discovery = query.Discovery with
+        {
+            AdditionalRoots = [new SkillRootRegistration { RootPath = package, SourceId = "added", Scope = SkillScopeKind.User,
+                SourceKind = SkillSourceKind.Plugin, Precedence = 0, IsTrusted = true }],
+        } };
+        CollectionAssert.AreEqual(new[] { "ordinary" }, await NamesAsync(catalog, query));
+        Assert.IsNull(await catalog.ActivateAsync(query, "secret"));
+        Assert.IsEmpty((await catalog.ActivateAsync(query, "ordinary"))!.Files);
+        await Assert.ThrowsExactlyAsync<FileNotFoundException>(() => catalog.ReadResourceAsync(query, "ordinary", "hidden.txt"));
+    }
+
     private static async Task<string[]> NamesAsync(SkillCatalog catalog, SkillCatalogQuery query)
         => [.. (await catalog.ListAsync(query)).Select(static x => x.Name)];
 

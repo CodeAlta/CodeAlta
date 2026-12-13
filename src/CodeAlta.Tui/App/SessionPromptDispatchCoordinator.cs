@@ -196,7 +196,7 @@ internal sealed class SessionPromptDispatchCoordinator
                 }
 
                 agentInput = augmentation.Input ?? agentInput;
-                executionOptions = CopyExecutionOptions(executionOptions, augmentation);
+                executionOptions = augmentation.ApplyTo(executionOptions);
             }
 
             var dispatchAsSteer = steer && await _runtimeService.HasActiveRunAsync(session, cancellationToken).ConfigureAwait(false);
@@ -328,26 +328,6 @@ internal sealed class SessionPromptDispatchCoordinator
             _commandContext.SetSessionStatus(tab, SR.T("Failed to send prompt: {0}", ex.Message), false, StatusTone.Error);
         }
     }
-
-    private static SessionExecutionOptions CopyExecutionOptions(SessionExecutionOptions source, PluginAgentRunAugmentation augmentation)
-        => new()
-        {
-            ProviderId = source.ProviderId,
-            ProviderKey = source.ProviderKey,
-            WorkingDirectory = source.WorkingDirectory,
-            ProjectRoots = source.ProjectRoots,
-            Model = source.Model,
-            ReasoningEffort = source.ReasoningEffort,
-            AgentPromptId = source.AgentPromptId,
-            SessionKind = source.SessionKind,
-            Tools = augmentation.Tools ?? source.Tools,
-            AdditionalSystemMessage = augmentation.AdditionalSystemMessage ?? source.AdditionalSystemMessage,
-            AdditionalDeveloperInstructions = augmentation.AdditionalDeveloperInstructions ?? source.AdditionalDeveloperInstructions,
-            PreferredToolNames = augmentation.PreferredToolNames.Count == 0 ? source.PreferredToolNames : augmentation.PreferredToolNames,
-            InstructionProcessor = augmentation.InstructionProcessor ?? source.InstructionProcessor,
-            OnPermissionRequest = source.OnPermissionRequest,
-            OnUserInputRequest = source.OnUserInputRequest,
-        };
 
     private static bool IsCodeAltaManagedProvider(ModelProviderId providerId)
         => !string.Equals(providerId.Value, ModelProviderIds.Codex.Value, StringComparison.OrdinalIgnoreCase) &&

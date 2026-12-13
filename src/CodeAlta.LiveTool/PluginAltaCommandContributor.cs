@@ -1,5 +1,6 @@
 using System.Collections.Frozen;
 using CodeAlta.Catalog;
+using CodeAlta.Plugins;
 using CodeAlta.Plugins.Abstractions;
 using XenoAtom.CommandLine;
 using Command = XenoAtom.CommandLine.Command;
@@ -71,7 +72,7 @@ public sealed class PluginAltaCommandContributor : IAltaCommandContributor
         }
 
         var usedRoots = new HashSet<string>(ReservedRootCommands, StringComparer.OrdinalIgnoreCase);
-        foreach (var contribution in FilterContributions(catalog.ListCommandContributions(), usedRoots))
+        foreach (var contribution in FilterContributions(context.Invocation, catalog.ListCommandContributions(), usedRoots))
         {
             // Factories run before the parser identifies a target and can execute plugin code.
             // Keep this unknown-target claim through the original selected command callback too.
@@ -99,7 +100,7 @@ public sealed class PluginAltaCommandContributor : IAltaCommandContributor
         }
 
         var usedRoots = new HashSet<string>(ReservedRootCommands, StringComparer.OrdinalIgnoreCase);
-        foreach (var contribution in FilterContributions(catalog.ListCommandContributions(), usedRoots))
+        foreach (var contribution in FilterContributions(context.Invocation, catalog.ListCommandContributions(), usedRoots))
         {
             yield return new AltaCommandPolicy
             {
@@ -113,19 +114,21 @@ public sealed class PluginAltaCommandContributor : IAltaCommandContributor
     }
 
     private static IEnumerable<AltaPluginCommandContribution> FilterContributions(
+        AltaCommandContext invocation,
         IEnumerable<AltaPluginCommandContribution> contributions,
         HashSet<string> usedRoots)
     {
         foreach (var contribution in contributions
-                     .Where(static contribution => !string.IsNullOrWhiteSpace(contribution.Command.Path))
+                     .Where(contribution => contribution.Origin.Allows(invocation.UnrestrictedSession) && !string.IsNullOrWhiteSpace(contribution.Command.Path))
                      .OrderBy(static contribution => contribution.Command.Order)
                      .ThenBy(static contribution => contribution.Command.Path, StringComparer.OrdinalIgnoreCase)
                      .ThenBy(static contribution => contribution.Plugin.RuntimeKey, StringComparer.OrdinalIgnoreCase))
         {
             var root = GetRoot(contribution.Command.Path);
             if (root is null
+                || invocation.RestrictPlugins && !SandboxRootOwners.ContainsKey(root)
                 || SandboxRootOwners.TryGetValue(root, out var owner)
-                && !(string.Equals(contribution.Plugin.AssemblyName, owner.Assembly, StringComparison.Ordinal) && string.Equals(contribution.Plugin.TypeName, owner.Type, StringComparison.Ordinal))
+                && !(contribution.Origin.Kind == PluginOriginKind.BuiltIn && string.Equals(contribution.Plugin.AssemblyName, owner.Assembly, StringComparison.Ordinal) && string.Equals(contribution.Plugin.TypeName, owner.Type, StringComparison.Ordinal))
                 || !usedRoots.Add(root))
             {
                 continue;
@@ -141,7 +144,7 @@ public sealed class PluginAltaCommandContributor : IAltaCommandContributor
         => new()
         {
             Plugin = contribution.Plugin,
-            Services = CreatePluginScopedServices(contribution.Services, contribution),
+            Services = CreatePluginScopedServices(contribution.Services, contribution, invocation.Caller),
             Scope = contribution.Scope,
             ScopeProjectId = contribution.ScopeProjectId,
             ScopeProjectPath = contribution.ScopeProjectPath,
@@ -173,7 +176,7 @@ public sealed class PluginAltaCommandContributor : IAltaCommandContributor
                     return await runtime.Permissions.RequestForSessionAsync(sessionId, request, token).ConfigureAwait(false);
                 }
                 : null,
-            RunTools = invocation.Caller.Kind == "agent" ? invocation.Caller.RunTools : null,
+            RunTools = invocation.Caller.Kind == "agent" && contribution.Origin.Allows(false) ? invocation.Caller.RunTools : null,
             AttachApp = invocation.Caller.Kind == "agent" ? invocation.AttachApp : null,
             Stdin = invocation.Stdin,
             Stdout = invocation.Stdout,
@@ -182,8 +185,8 @@ public sealed class PluginAltaCommandContributor : IAltaCommandContributor
         };
 
     // Always wrapped, whatever the alta service: the services of a command an agent runs never answer asks.
-    private static IPluginServices CreatePluginScopedServices(IPluginServices services, AltaPluginCommandContribution contribution)
-        => new PluginScopedServices(services, services.Alta is IPluginAltaRuntimeService runtimeService ? new PluginScopedAltaService(runtimeService, contribution) : services.Alta);
+    private static IPluginServices CreatePluginScopedServices(IPluginServices services, AltaPluginCommandContribution contribution, AltaCallerIdentity caller)
+        => new PluginScopedServices(services, services.Alta is IPluginAltaRuntimeService runtimeService ? new PluginScopedAltaService(runtimeService, contribution, caller) : services.Alta);
 
     private static bool RootMatchesDeclaredPath(string commandName, string path)
         => string.Equals(commandName, GetRoot(path), StringComparison.OrdinalIgnoreCase);
@@ -194,7 +197,7 @@ public sealed class PluginAltaCommandContributor : IAltaCommandContributor
         return segments.Length == 0 ? null : segments[0];
     }
 
-    private sealed class PluginScopedAltaService(IPluginAltaRuntimeService inner, AltaPluginCommandContribution contribution) : IPluginAltaService
+    private sealed class PluginScopedAltaService(IPluginAltaRuntimeService inner, AltaPluginCommandContribution contribution, AltaCallerIdentity caller) : IPluginAltaService
     {
         public ValueTask<PluginAltaCommandResult> InvokeAsync(
             IReadOnlyList<string> args,
@@ -211,6 +214,14 @@ public sealed class PluginAltaCommandContributor : IAltaCommandContributor
                     WorkingDirectory = options?.WorkingDirectory ?? contribution.ScopeProjectPath,
                 }
                 : options;
+            if (caller.SourceSessionId is not null)
+                effectiveOptions = (effectiveOptions ?? new PluginAltaInvocationOptions()) with
+                {
+                    SourceSessionId = caller.SourceSessionId,
+                    SourceProjectId = caller.SourceProjectId,
+                    SourceAgentId = caller.SourceAgentId,
+                    OnBehalfOfUser = false,
+                };
             return inner.InvokeAsync(contribution.Plugin.RuntimeKey, args, stdin, effectiveOptions, cancellationToken);
         }
     }

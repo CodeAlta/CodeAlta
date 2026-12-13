@@ -242,9 +242,12 @@ internal sealed partial class BuiltInAltaCommandContributor
         if (!TryGetSettings(context, out var settings)) return AltaExitCodes.ServiceUnavailable;
         var id = NormalizeOptionalText(idRef);
         var page = NormalizeOptionalText(pageRef);
+        if (context.RestrictPlugins && (page?.StartsWith("plugin", StringComparison.OrdinalIgnoreCase) == true
+            || id?.StartsWith("plugins.", StringComparison.OrdinalIgnoreCase) == true))
+            return NotFound(context, "settings.notFound", "Setting not found.");
         if (id is null && page is null) return UsageError(context, "usage.missingSetting", "Name the setting, or the page with --page.", CommandPath);
         AltaSettingDescriptor? setting = null;
-        if (id is not null && (setting = settings.List().FirstOrDefault(item => string.Equals(item.Id, id, StringComparison.Ordinal))) is null)
+        if (id is not null && (setting = settings.List().FirstOrDefault(item => (!context.RestrictPlugins || item.Plugin is null) && string.Equals(item.Id, id, StringComparison.Ordinal))) is null)
             return NotFound(context, "settings.notFound", $"No setting is named {id}. `alta settings list <words>` finds one.");
         if (page is not null && (page.Length > 200 || page.Any(char.IsControl)))
             return UsageError(context, "usage.invalidPage", "The page is the id of a page of Settings, `spaces/<space id>/<section>` or `plugin/<plugin key>/<canvas>`.", CommandPath);
@@ -270,6 +273,7 @@ internal sealed partial class BuiltInAltaCommandContributor
     private static async Task<IReadOnlyList<AltaSettingDescriptor>> VisibleSettingsAsync(AltaCommandContext context, IAltaSettings settings)
     {
         var all = settings.List();
+        if (context.RestrictPlugins) return [.. all.Where(static setting => setting.Plugin is null)];
         if (!all.Any(static setting => setting.Plugin is not null)) return all;
         var filter = await CallerSpaceFilterAsync(context).ConfigureAwait(false);
         if (filter is null) return all;

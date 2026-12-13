@@ -29,14 +29,14 @@ public sealed class PluginSkillRootProvider : ISkillRootProvider
         ArgumentNullException.ThrowIfNull(context);
         cancellationToken.ThrowIfCancellationRequested();
         var roots = _getResources()
-            .Where(static resource => resource.Kind == PluginResourceKind.SkillRoot)
+            .Where(static resource => resource.Origin.Allows(false) && resource.Kind == PluginResourceKind.SkillRoot)
             .Where(static resource => !string.IsNullOrWhiteSpace(resource.Path))
             .Select(static (resource, index) => new SkillRootRegistration
             {
                 RootPath = resource.Path,
                 SourceKind = SkillSourceKind.Plugin,
                 SourceId = $"plugin:{resource.Handle.PluginRuntimeKey}:{resource.Handle.RuntimeContributionKey}",
-                Scope = resource.Handle.PluginRuntimeKey.StartsWith("builtin:", StringComparison.OrdinalIgnoreCase)
+                Scope = resource.Origin.Kind == PluginOriginKind.BuiltIn
                     ? SkillScopeKind.Builtin
                     : SkillScopeKind.User,
                 Precedence = SkillRootPrecedence.Builtin + resource.Precedence + index,

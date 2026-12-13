@@ -49,6 +49,7 @@ public sealed class AltaCommandRegistry
             .SelectMany(contributor => contributor is BuiltInAltaCommandContributor
                 ? contributor.GetCommandPolicies(contributionContext).Where(policy => Options.AllowsBuiltInRoot(RootOf(policy.Path)))
                 : contributor.GetCommandPolicies(contributionContext))
+            .Where(policy => !context.RestrictPlugins || !IsRestrictedPluginPath(policy.Path))
             .OrderBy(static policy => policy.Path, StringComparer.OrdinalIgnoreCase)
             .ToArray();
     }
@@ -178,8 +179,11 @@ public sealed class AltaCommandRegistry
             Describe(command, command.Name, policies, seen, commands);
         }
 
-        return commands;
+        return context.RestrictPlugins ? [.. commands.Where(static command => !IsRestrictedPluginPath(command.Path))] : commands;
     }
+
+    private static bool IsRestrictedPluginPath(string path)
+        => string.Equals(RootOf(path), "plugin", StringComparison.OrdinalIgnoreCase) && !AltaSandboxGate.Allows("alta " + path);
 
     private static void Describe(Command command, string path, Dictionary<string, AltaCommandPolicy> policies, HashSet<Command> seen, List<Scripts.AltaCommandDescriptor> commands)
     {
@@ -313,6 +317,23 @@ public sealed class AltaCommandRegistry
         {
             // A session without sub-sessions sees no command that starts a session, in its help as in its calls.
             context = await AltaSubSessionsGate.ResolveAsync(context).ConfigureAwait(false);
+            // Parsing, help and describing policies can all execute plugin factories.
+            var (sandbox, unrestricted) = await AltaSandboxGate.ResolveAsync(context, context.Caller.SourceSessionId).ConfigureAwait(false);
+            context = context with
+            {
+                UnrestrictedSession = unrestricted,
+                Cwd = sandbox is null ? context.Cwd : await AltaSandboxGate.FolderOfCallerAsync(context).ConfigureAwait(false),
+            };
+            // These operations require positive attribution even on hosts that cannot resolve a session.
+            if (args.Count >= 2 && string.Equals(args[0], "plugin", StringComparison.OrdinalIgnoreCase)
+                && args[1].ToLowerInvariant() is "inspect" or "check-updates" or "add" or "upgrade" or "remove"
+                && !context.UnrestrictedSession)
+            {
+                var what = $"run `alta plugin {args[1]}`";
+                AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "sandbox.refused", AltaExitCodes.PolicyDenied,
+                    AltaSandboxGate.Refusal(sandbox ?? new AltaSessionSandbox("unknown", []), what));
+                return CaptureResult(AltaExitCodes.PolicyDenied, context, stopwatch.Elapsed, isHelp: false, error: what);
+            }
             var parseApp = CreateCommandApp(context);
             var parseResult = parseApp.Parse(args, new CommandRunConfig { Out = TextWriter.Null, Error = TextWriter.Null });
             if (parseResult.HasErrors)
@@ -356,18 +377,11 @@ public sealed class AltaCommandRegistry
             }
 
             // A sandboxed session runs only the commands that keep it in its sandbox: they all run here, outside it.
-            if (await AltaSandboxGate.OfCallerAsync(context).ConfigureAwait(false) is { } sandbox)
+            if (sandbox is not null && !AltaSandboxGate.Allows(parseResult.ResolvedCommandPath))
             {
-                if (!AltaSandboxGate.Allows(parseResult.ResolvedCommandPath))
-                {
-                    var what = $"run `{parseResult.ResolvedCommandPath}`";
-                    AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "sandbox.refused", AltaExitCodes.PolicyDenied, AltaSandboxGate.Refusal(sandbox, what));
-                    return CaptureResult(AltaExitCodes.PolicyDenied, context, stopwatch.Elapsed, isHelp: false, error: what);
-                }
-
-                // Its commands work in its own folder, never in one the call names: a folder its sandbox writes would
-                // have them read there what runs here (the MCP servers of a `.mcp.json`).
-                context = context with { Cwd = await AltaSandboxGate.FolderOfCallerAsync(context).ConfigureAwait(false) };
+                var what = $"run `{parseResult.ResolvedCommandPath}`";
+                AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "sandbox.refused", AltaExitCodes.PolicyDenied, AltaSandboxGate.Refusal(sandbox, what));
+                return CaptureResult(AltaExitCodes.PolicyDenied, context, stopwatch.Elapsed, isHelp: false, error: what);
             }
 
             // A command of a plugin that changes something is, for the guard of the caller's session, one of its tool calls.

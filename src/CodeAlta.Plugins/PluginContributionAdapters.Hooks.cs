@@ -57,7 +57,8 @@ public sealed record PluginAgentRunEndedAdapterResult
 public sealed partial class PluginContributionAdapterService
 {
     // The plugin that gave each tool of a before-run hook, by the tool as it was given: a tool hook is told who provides a tool.
-    private readonly ConditionalWeakTable<AgentToolSpec, string> _toolPlugins = new();
+    private readonly ConditionalWeakTable<AgentToolSpec, ToolOwner> _toolPlugins = new();
+    private sealed record ToolOwner(string Id, PluginOrigin Origin);
 
     /// <summary>Gets whether a plugin of a snapshot hooks tool calls or their results: without one, a call is not intercepted.</summary>
     /// <param name="activePlugins">The active plugins.</param>
@@ -95,23 +96,27 @@ public sealed partial class PluginContributionAdapterService
     /// <param name="spec">The specification of the tool, as the plugin made it.</param>
     /// <returns>The id of the plugin (<c>mcp</c> for an MCP server), or <see langword="null"/> for a tool no plugin provides.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="spec"/> is <see langword="null"/>.</exception>
-    public string? FindToolPlugin(AgentToolSpec spec)
+    public string? FindToolPlugin(AgentToolSpec spec) => FindToolPlugin(spec, out _);
+
+    /// <summary>Identifies a tool by the exact spec its activation supplied, never by name.</summary>
+    public string? FindToolPlugin(AgentToolSpec spec, out bool builtIn)
     {
         ArgumentNullException.ThrowIfNull(spec);
-        if (_toolPlugins.TryGetValue(spec, out var given)) return given;
-        PluginContributionRegistration? named = null;
+        if (_toolPlugins.TryGetValue(spec, out var given))
+        {
+            builtIn = given.Origin.Kind == PluginOriginKind.BuiltIn;
+            return given.Id;
+        }
         foreach (var registration in _registry.GetSnapshot())
         {
-            if (registration.Contribution is not PluginAgentToolContribution tool) continue;
-            if (ReferenceEquals(tool.Definition.Spec, spec)) return IdOf(registration);
-            // A session keeps the tool of a plugin that was built again since: the tool of the same name is the plugin's.
-            if (named is null && string.Equals(tool.Definition.Spec.Name, spec.Name, StringComparison.Ordinal)) named = registration;
+            if (registration.Contribution is PluginAgentToolContribution tool && ReferenceEquals(tool.Definition.Spec, spec))
+            {
+                builtIn = registration.Origin.Kind == PluginOriginKind.BuiltIn;
+                return registration.PluginId ?? PluginContributionRegistry.PluginIdOf(registration.Handle.PluginRuntimeKey, null);
+            }
         }
-
-        return named is null ? null : IdOf(named);
-
-        static string IdOf(PluginContributionRegistration registration)
-            => registration.PluginId ?? PluginContributionRegistry.PluginIdOf(registration.Handle.PluginRuntimeKey, null);
+        builtIn = false;
+        return null;
     }
 
     /// <summary>Runs the tool-call hooks, each with the arguments the hooks before it left, until one blocks the call.</summary>
@@ -336,10 +341,10 @@ public sealed partial class PluginContributionAdapterService
 
     private void RecordToolPlugin(ActivePluginInstance active, IReadOnlyList<AgentToolDefinition> tools)
     {
-        var id = PluginIdOf(active);
+        var owner = new ToolOwner(PluginIdOf(active), active.Origin);
         foreach (var tool in tools)
         {
-            _toolPlugins.AddOrUpdate(tool.Spec, id);
+            _toolPlugins.AddOrUpdate(tool.Spec, owner);
         }
     }
 
@@ -455,7 +460,7 @@ public sealed partial class PluginContributionAdapterService
             RunId = options?.RunId ?? template.RunId,
             ProviderId = options?.ProviderId ?? template.ProviderId,
             Model = options?.Model ?? template.Model,
-            Invocation = invocation,
+            Invocation = active.Origin.Kind == PluginOriginKind.External ? invocation with { RunTools = null } : invocation,
             ToolKind = template.ToolKind,
             ToolPluginId = template.ToolPluginId,
             WorkingDirectory = template.WorkingDirectory,
@@ -488,7 +493,7 @@ public sealed partial class PluginContributionAdapterService
             RunId = options?.RunId ?? template.RunId,
             ProviderId = options?.ProviderId ?? template.ProviderId,
             Model = options?.Model ?? template.Model,
-            Invocation = template.Invocation,
+            Invocation = active.Origin.Kind == PluginOriginKind.External ? template.Invocation with { RunTools = null } : template.Invocation,
             Result = result,
             ToolKind = template.ToolKind,
             ToolPluginId = template.ToolPluginId,

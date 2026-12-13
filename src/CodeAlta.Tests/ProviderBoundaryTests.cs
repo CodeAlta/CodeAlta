@@ -150,6 +150,23 @@ public sealed class ProviderBoundaryTests
     }
 
     [TestMethod]
+    public async Task AnExternalPlugin_CannotSupplyAProviderBoundary()
+    {
+        using var temp = TestTempDirectory.Create();
+        var registry = new PluginContributionRegistry();
+        var package = new SourcePluginPackage
+        {
+            PackageId = "external", EntryFilePath = "plugin.cs", PackageDirectory = temp.Path,
+            Root = new PluginRoot { RootPath = temp.Path, Scope = PluginScope.Global, Origin = new(PluginOriginKind.External, temp.Path, "revision") },
+        };
+        // Its callback throws if reached. A confidential session must instead get no boundary and refuse to send.
+        var active = await ActivateAsync(typeof(FailingPlugin), registry, temp.Path, package);
+        var bridge = new PluginOrchestrationBridge(new PluginContributionAdapterService(registry), () => [active]);
+        Assert.IsNull(bridge.GetProviderBoundary(new SessionToolHookScope("boxed", "project", temp.Path, "work")));
+        await active.DeactivateAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [TestMethod]
     public async Task APluginOfAnotherProject_IsNotAskedTheBoundaryOfASession()
     {
         using var temp = TestTempDirectory.Create();
@@ -325,10 +342,10 @@ public sealed class ProviderBoundaryTests
     }
 
     // Starts a plugin in a host that gives it a folder and nothing else.
-    private static async Task<ActivePluginInstance> ActivateAsync(Type plugin, PluginContributionRegistry registry, string userDataDirectory)
+    private static async Task<ActivePluginInstance> ActivateAsync(Type plugin, PluginContributionRegistry registry, string userDataDirectory, SourcePluginPackage? package = null)
     {
         var activation = await new PluginRuntimeActivator(registry).ActivateAsync(
-            new DiscoveredPluginType { Type = plugin, Descriptor = PluginDescriptorFactory.FromType(plugin) }, null, null,
+            new DiscoveredPluginType { Type = plugin, Descriptor = PluginDescriptorFactory.FromType(plugin) }, package, null,
             new PluginActivationOptions
             {
                 HostInfo = new PluginHostInfo { ApplicationName = "CodeAlta.Tests", Version = "1.0.0", HostApiVersion = "1.0.0", UserDataDirectory = userDataDirectory, IsHeadless = true },

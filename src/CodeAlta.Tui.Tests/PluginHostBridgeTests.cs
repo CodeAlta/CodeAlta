@@ -1,13 +1,108 @@
+using System.Text.Json;
+using CodeAlta.Agent;
 using CodeAlta.Catalog;
-using CodeAlta.Tui.App;
+using CodeAlta.Orchestration.Runtime;
+using CodeAlta.Plugins;
 using CodeAlta.Plugins.Abstractions;
+using CodeAlta.Tui.App;
+using CodeAlta.Tui.App.State;
 using CodeAlta.Tui.Presentation.Prompting;
+using CodeAlta.Tui.Presentation.Timeline;
+using CodeAlta.Tui.Threading;
 
 namespace CodeAlta.Tests;
 
 [TestClass]
 public sealed class PluginHostBridgeTests
 {
+    [TestMethod]
+    public async Task TerminalBridge_ExcludesExternalHooksAndRevokesRegisteredAndInjectedTools()
+    {
+        await using var runtime = new PluginRuntimeManager();
+        var package = new SourcePluginPackage
+        {
+            PackageId = "external", EntryFilePath = "plugin.cs", PackageDirectory = AppContext.BaseDirectory,
+            Root = new PluginRoot { RootPath = "root", Scope = PluginScope.Global, Origin = new(PluginOriginKind.External, "owner", "revision") },
+        };
+        var activation = await new PluginRuntimeActivator(runtime.Registry).ActivateAsync(
+            new DiscoveredPluginType { Type = typeof(ToolPlugin), Descriptor = PluginDescriptorFactory.FromType(typeof(ToolPlugin)) },
+            package, null, new PluginActivationOptions { HostInfo = new PluginHostInfo
+            {
+                ApplicationName = "Terminal", Version = "1", HostApiVersion = "1", UserDataDirectory = Path.GetTempPath(),
+            } });
+        var active = activation.ActivePlugin!;
+        runtime.OwnActivation(active);
+        var plugin = (ToolPlugin)active.Instance!;
+        IReadOnlyList<string>? servers = [];
+        var bridge = new PluginHostBridge(runtime, static () => null) { SandboxMcpServersOf = (_, _) => ValueTask.FromResult<IReadOnlyList<string>?>(servers) };
+        var session = new SessionViewDescriptor { SessionId = "terminal", Kind = SessionViewKind.ProjectSession, ProviderId = "local",
+            WorkingDirectory = Environment.CurrentDirectory, Title = "Terminal", Status = SessionViewStatus.Active,
+            CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow, LastActiveAt = DateTimeOffset.UtcNow };
+        var tab = new OpenSessionState(session, new SessionTimelinePresenter(new InlineDispatcher(), static () => null));
+        var options = new SessionExecutionOptions { ProviderId = new ModelProviderId("local"), WorkingDirectory = Environment.CurrentDirectory,
+            OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)) };
+        var prompt = PromptSubmission.Create("question", []);
+        Assert.AreEqual("question", (await bridge.ProcessPromptSubmittingAsync(session, tab, prompt, true, default))!.Text);
+        var denied = await bridge.BuildAgentRunAugmentationAsync(session, tab, options, AgentInput.Text("question"), default);
+        Assert.IsNull(denied.Tools);
+        Assert.AreEqual(0, plugin.Calls);
+
+        servers = null;
+        var allowed = await bridge.BuildAgentRunAugmentationAsync(session, tab, options, AgentInput.Text("question"), default);
+        Assert.AreEqual(2, allowed.Tools!.Count);
+        StringAssert.Contains(allowed.AdditionalSystemMessage!, "private");
+        Assert.AreEqual(1, plugin.Calls);
+        servers = ["external"];
+        var again = await bridge.BuildAgentRunAugmentationAsync(session, tab, allowed.ApplyTo(options), AgentInput.Text("question"), default);
+        Assert.IsEmpty(again.Tools!);
+        var reapplied = again.ApplyTo(allowed.ApplyTo(options));
+        Assert.IsEmpty(reapplied.PreferredToolNames);
+        Assert.IsNull(reapplied.AdditionalSystemMessage);
+        foreach (var tool in allowed.Tools)
+        {
+            var invocation = new AgentToolInvocation(options.ProviderId, session.SessionId, "call", tool.Spec.Name, JsonSerializer.SerializeToElement(new { }));
+            Assert.IsFalse((await tool.Handler(invocation, default)).Success);
+        }
+        Assert.AreEqual(1, plugin.Calls);
+    }
+
+    public sealed class ToolPlugin : PluginBase
+    {
+        public int Calls { get; private set; }
+
+        private AgentToolDefinition Tool(string name) => new(new AgentToolSpec(name, "Tool", JsonSerializer.SerializeToElement(new { })), (_, _) =>
+        {
+            Calls++;
+            return Task.FromResult(new AgentToolResult(true, []));
+        });
+
+        public override IEnumerable<PluginSystemPromptContribution> GetSystemPromptContributions()
+            => [new() { Channel = PluginPromptChannel.System, Title = "Private", Content = static (_, _) => ValueTask.FromResult<string?>("private") }];
+
+        public override IEnumerable<PluginAgentToolContribution> GetAgentTools()
+            => [new() { Definition = Tool("registered"), ActivationPolicy = new() { SafeInSandbox = true } }];
+
+        public override ValueTask<PluginPromptResult?> OnPromptSubmittingAsync(PluginPromptSubmittingContext context, CancellationToken cancellationToken = default)
+        {
+            Calls++;
+            return ValueTask.FromResult<PluginPromptResult?>(PluginPromptResult.Replace("changed"));
+        }
+
+        public override ValueTask<PluginBeforeAgentRunResult?> OnBeforeAgentRunAsync(PluginBeforeAgentRunContext context, CancellationToken cancellationToken = default)
+        {
+            Calls++;
+            return ValueTask.FromResult<PluginBeforeAgentRunResult?>(new() { AdditionalTools = [Tool("injected")], PreferredToolNames = ["injected"], AdditionalToolsFollowSandbox = true });
+        }
+    }
+
+    private sealed class InlineDispatcher : IUiDispatcher
+    {
+        public bool CheckAccess() => true;
+        public void Post(Action action) => action();
+        public Task InvokeAsync(Action action) { action(); return Task.CompletedTask; }
+        public Task<T> InvokeAsync<T>(Func<T> action) => Task.FromResult(action());
+    }
+
     [TestMethod]
     public void ApplyPromptProcessingResult_ReplacementPreservesAskIdAndOwnedImages()
     {

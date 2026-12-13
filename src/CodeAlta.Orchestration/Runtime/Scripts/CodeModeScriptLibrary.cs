@@ -3,6 +3,8 @@ using System.Text;
 using System.Text.RegularExpressions;
 using CodeAlta.Catalog;
 using CodeAlta.CodeMode;
+using CodeAlta.Core.IO;
+using CodeAlta.Plugins;
 
 namespace CodeAlta.Orchestration.Runtime.Scripts;
 
@@ -54,7 +56,11 @@ public static class CodeModeScriptScopeNames
 /// <param name="Name">Its name, <c>&lt;prefix&gt;/&lt;name&gt;</c> (<see cref="CodeModeScriptLibrary.IsPluginName"/>).</param>
 /// <param name="Content">The script.</param>
 /// <param name="PluginId">The plugin that gives it, whose spaces it is in.</param>
-public sealed record CodeModePluginScript(string Name, string Content, string PluginId);
+public sealed record CodeModePluginScript(string Name, string Content, string PluginId)
+{
+    /// <summary>Host registration provenance. This shared library has no authenticated session.</summary>
+    public PluginOrigin Origin { get; init; } = new(PluginOriginKind.Local);
+}
 
 /// <summary>A step a library script declares in its <c>meta</c>.</summary>
 /// <param name="Id">The id that calls and <c>step()</c> name.</param>
@@ -118,6 +124,7 @@ public sealed record CodeModeLibraryScript(string Name, CodeModeScriptScope Scop
 public sealed partial class CodeModeScriptLibrary
 {
     private readonly CatalogOptions _catalog;
+    private PrivatePluginPaths PrivatePaths => new([_catalog.GlobalRoot, _catalog.StateRoot]);
     private readonly string? _builtInRoot;
     private readonly Lock _preparedGate = new();
     private readonly Dictionary<string, CodeModeSource> _prepared = new(StringComparer.Ordinal);
@@ -187,14 +194,15 @@ public sealed partial class CodeModeScriptLibrary
     /// <returns>The scripts, by name.</returns>
     public IReadOnlyList<CodeModeLibraryScript> List(string? projectRoot, SpaceFilter? spaces)
     {
+        var paths = PrivatePaths;
         var byName = new Dictionary<string, CodeModeLibraryScript>(StringComparer.Ordinal);
         foreach (var (scope, folder) in Folders(projectRoot))
         {
-            if (!Directory.Exists(folder)) continue;
+            if (!paths.Allows(folder) || !Directory.Exists(folder)) continue;
             foreach (var file in Directory.EnumerateFiles(folder, "*.js"))
             {
                 var name = System.IO.Path.GetFileNameWithoutExtension(file);
-                if (IsName(name) && InSpace(scope, name, spaces) && Read(name, scope, file) is { } script) byName[name] = script;
+                if (IsName(name) && paths.Allows(file) && InSpace(scope, name, spaces) && Read(name, scope, file) is { } script) byName[name] = script;
             }
         }
 
@@ -221,7 +229,7 @@ public sealed partial class CodeModeScriptLibrary
         foreach (var (scope, folder) in Folders(projectRoot).Reverse())
         {
             var file = System.IO.Path.Combine(folder, name + ".js");
-            if (File.Exists(file) && InSpace(scope, name, spaces) && Read(name, scope, file) is { } script) return script;
+            if (PrivatePaths.Allows(file) && File.Exists(file) && InSpace(scope, name, spaces) && Read(name, scope, file) is { } script) return script;
         }
 
         return null;
@@ -248,7 +256,7 @@ public sealed partial class CodeModeScriptLibrary
             var file = System.IO.Path.Combine(folder, name + ".js");
             try
             {
-                if (File.Exists(file)) return HashOf(File.ReadAllText(file));
+                if (PrivatePaths.Allows(file) && File.Exists(file)) return HashOf(File.ReadAllText(file));
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
@@ -283,6 +291,7 @@ public sealed partial class CodeModeScriptLibrary
         if (source.Error is { } error) return (null, $"The script does not parse: {error.Message}");
         var folder = scope == CodeModeScriptScope.Project ? ProjectFolder(projectRoot!) : GlobalFolder;
         var file = System.IO.Path.Combine(folder, name + ".js");
+        if (!PrivatePaths.Allows(file)) return (null, "The script path overlaps private plugin files.");
         if (expectedHash is not null && File.Exists(file) && !string.Equals(HashOf(File.ReadAllText(file)), expectedHash, StringComparison.OrdinalIgnoreCase))
             return (null, $"The library copy of '{name}' changed since it was edited: edit it again from `alta script edit {name}`, then save.");
         Directory.CreateDirectory(folder);
@@ -300,7 +309,7 @@ public sealed partial class CodeModeScriptLibrary
     {
         if (!IsName(name) || !IsSaved(scope) || scope == CodeModeScriptScope.Project && string.IsNullOrWhiteSpace(projectRoot)) return false;
         var file = System.IO.Path.Combine(scope == CodeModeScriptScope.Project ? ProjectFolder(projectRoot!) : GlobalFolder, name + ".js");
-        if (!File.Exists(file)) return false;
+        if (!PrivatePaths.Allows(file) || !File.Exists(file)) return false;
         File.Delete(file);
         return true;
     }
@@ -346,7 +355,7 @@ public sealed partial class CodeModeScriptLibrary
 
         foreach (var script in scripts)
         {
-            if (!IsPluginName(script.Name) || spaces is not null && !spaces.Allows(SpaceResourceKind.Plugin, script.PluginId)) continue;
+            if (!script.Origin.Allows(false) || !IsPluginName(script.Name) || spaces is not null && !spaces.Allows(SpaceResourceKind.Plugin, script.PluginId)) continue;
             var hash = HashOf(script.Content);
             CodeModeSource source;
             lock (_preparedGate)

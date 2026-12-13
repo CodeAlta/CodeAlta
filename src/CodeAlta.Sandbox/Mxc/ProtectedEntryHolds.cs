@@ -81,7 +81,8 @@ internal sealed partial class ProtectedEntryHolds : IDisposable
         var paths = new List<string>();
         foreach (var entry in policy.Protected)
         {
-            var root = policy.ReadWrite.Where(grant => !comparer.Equals(grant, entry) && SandboxPolicyBuilder.IsInside(grant, entry)).MaxBy(static grant => grant.Length);
+            // The outermost grant can rename a nested writable root itself, not just its children.
+            var root = policy.ReadWrite.Where(grant => !comparer.Equals(grant, entry) && SandboxPolicyBuilder.IsInside(grant, entry)).MinBy(static grant => grant.Length);
             if (root is null) continue;
             var folders = new List<string>();
             for (var folder = Path.GetDirectoryName(entry); folder is not null && !comparer.Equals(folder, root); folder = Path.GetDirectoryName(folder))

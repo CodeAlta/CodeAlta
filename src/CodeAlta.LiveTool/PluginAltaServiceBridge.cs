@@ -65,6 +65,8 @@ public sealed class PluginAltaServiceBridge : IPluginAltaRuntimeService
         }
 
         options ??= new PluginAltaInvocationOptions();
+        if (CodeAlta.Orchestration.Runtime.Plugins.PluginOrchestrationBridge.CurrentToolOperation is { } scope)
+            options = options with { SourceSessionId = scope.SessionId, SourceProjectId = scope.ProjectId, OnBehalfOfUser = false };
         using var timeout = options.Timeout is { } timeoutValue && timeoutValue > TimeSpan.Zero
             ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
             : null;

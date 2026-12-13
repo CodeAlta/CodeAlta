@@ -1,4 +1,5 @@
 using CodeAlta.Catalog;
+using CodeAlta.Core.IO;
 
 namespace CodeAlta.Orchestration.Runtime.SystemPrompts;
 
@@ -73,7 +74,7 @@ internal static class ExternalAgentFiles
     }
 
     /// <summary>Reads every agent of a folder, by id. A file that cannot be read or has no text is left out.</summary>
-    internal static IReadOnlyList<Agent> ReadAll(AgentPromptSourceKind kind, string folder)
+    internal static IReadOnlyList<Agent> ReadAll(AgentPromptSourceKind kind, string folder, PrivatePluginPaths paths)
     {
         var claude = kind.IsClaude();
         string[] files;
@@ -96,7 +97,7 @@ internal static class ExternalAgentFiles
             : files.OrderByDescending(static file => file.EndsWith(AgentSuffix, StringComparison.OrdinalIgnoreCase)).ThenBy(static file => file, StringComparer.OrdinalIgnoreCase);
         foreach (var file in ordered)
         {
-            if (IdOf(file, claude) is { } id && !agents.ContainsKey(id) && ReadFile(id, file) is { } agent)
+            if (paths.Allows(file) && IdOf(file, claude) is { } id && !agents.ContainsKey(id) && ReadFile(id, file) is { } agent)
             {
                 agents.Add(id, agent);
             }
@@ -106,7 +107,7 @@ internal static class ExternalAgentFiles
     }
 
     /// <summary>Reads the agent of an id in a folder, or null.</summary>
-    internal static Agent? Read(AgentPromptSourceKind kind, string folder, string id)
+    internal static Agent? Read(AgentPromptSourceKind kind, string folder, string id, PrivatePluginPaths paths)
     {
         if (!IsId(id))
         {
@@ -116,13 +117,13 @@ internal static class ExternalAgentFiles
         if (kind.IsClaude())
         {
             // An agent may be in a subfolder: the one of the listing is the one that is used.
-            return ReadAll(kind, folder).FirstOrDefault(agent => string.Equals(agent.Id, id, StringComparison.OrdinalIgnoreCase));
+            return ReadAll(kind, folder, paths).FirstOrDefault(agent => string.Equals(agent.Id, id, StringComparison.OrdinalIgnoreCase));
         }
 
         foreach (var suffix in (string[])[AgentSuffix, MarkdownSuffix])
         {
             var path = Path.Combine(folder, id + suffix);
-            if (File.Exists(path) && IdOf(path, claude: false) is not null && ReadFile(id, path) is { } agent)
+            if (paths.Allows(path) && File.Exists(path) && IdOf(path, claude: false) is not null && ReadFile(id, path) is { } agent)
             {
                 return agent;
             }

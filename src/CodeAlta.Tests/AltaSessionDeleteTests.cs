@@ -155,7 +155,7 @@ public sealed partial class AltaLiveToolTests
         var tool = AltaSessionToolFactory.Create(fixture.Dispatcher, new AltaSessionToolOptions { SourceSessionId = Id(caller), DefaultTimeout = commandLimit });
         static JsonElement Delete(string id) => JsonDocument.Parse(JsonSerializer.Serialize(new { args = new[] { "session", "delete", id } })).RootElement;
 
-        var allowed = tool.Handler(CreateInvocation(Delete(Id(first))), CancellationToken.None);
+        var allowed = tool.Handler(CreateInvocation(Delete(Id(first))) with { SessionId = Id(caller) }, CancellationToken.None);
         var card = await WaitForCardAsync(fixture, Id(caller), allowed).ConfigureAwait(false);
         await Task.Delay(waitPastLimit).ConfigureAwait(false);
         Assert.IsFalse(allowed.IsCompleted, "the card still waits past the time limit");
@@ -165,7 +165,7 @@ public sealed partial class AltaLiveToolTests
         Assert.IsNull(await fixture.Runtime.ResolveOwnedSessionAsync(Id(first), CancellationToken.None).ConfigureAwait(false));
 
         // The call of a script of Code Mode waits for the card the same way.
-        var scripted = tool.Handler(CreateInvocation(Delete(Id(third))) with { ScriptRunId = "run" }, CancellationToken.None);
+        var scripted = tool.Handler(CreateInvocation(Delete(Id(third))) with { SessionId = Id(caller), ScriptRunId = "run" }, CancellationToken.None);
         card = await WaitForCardAsync(fixture, Id(caller), scripted).ConfigureAwait(false);
         await Task.Delay(waitPastLimit).ConfigureAwait(false);
         Assert.IsFalse(scripted.IsCompleted, "the card of a script still waits past the time limit");
@@ -176,7 +176,7 @@ public sealed partial class AltaLiveToolTests
 
         // The run stops while the card waits: the card goes, and the agent is not told that the user refused.
         using var run = new CancellationTokenSource();
-        var stopped = tool.Handler(CreateInvocation(Delete(Id(second))), run.Token);
+        var stopped = tool.Handler(CreateInvocation(Delete(Id(second))) with { SessionId = Id(caller) }, run.Token);
         await WaitForCardAsync(fixture, Id(caller), stopped).ConfigureAwait(false);
         await run.CancelAsync().ConfigureAwait(false);
         var taken = await stopped.ConfigureAwait(false);

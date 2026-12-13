@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using CodeAlta.Catalog;
+using CodeAlta.Core.IO;
 
 namespace CodeAlta.Orchestration.Runtime.SystemPrompts;
 
@@ -48,7 +49,7 @@ public sealed class AgentPromptCatalog
         ArgumentNullException.ThrowIfNull(query);
         var roots = ResolveRoots(query);
         var prompts = EnumeratePromptRoots(roots, ResolvePluginPromptRoots(query))
-            .SelectMany(static root => LoadAgentPromptResources(root))
+            .SelectMany(root => LoadAgentPromptResources(root, roots.PrivatePlugins))
             .OrderBy(static prompt => prompt.SourceKind.IsExternal())
             .ThenBy(static prompt => prompt.Precedence)
             .ThenBy(static prompt => prompt.PromptName, StringComparer.OrdinalIgnoreCase)
@@ -82,7 +83,7 @@ public sealed class AgentPromptCatalog
         ArgumentNullException.ThrowIfNull(query);
         var roots = ResolveRoots(query);
         var prompts = EnumerateSystemPromptRoots(roots)
-            .SelectMany(static root => LoadSystemPromptResources(root))
+            .SelectMany(root => LoadSystemPromptResources(root, roots.PrivatePlugins))
             .OrderBy(static prompt => prompt.Precedence)
             .ThenBy(static prompt => prompt.PromptName, StringComparer.OrdinalIgnoreCase)
             .ThenBy(static prompt => prompt.SourcePath, StringComparer.OrdinalIgnoreCase)
@@ -305,7 +306,7 @@ public sealed class AgentPromptCatalog
         {
             foreach (var pluginRoot in pluginPromptRoots)
             {
-                if (string.IsNullOrWhiteSpace(pluginRoot)) continue;
+                if (string.IsNullOrWhiteSpace(pluginRoot) || !roots.PrivatePlugins.Allows(pluginRoot)) continue;
                 var agentsDir = Path.Combine(pluginRoot, "agents");
                 if (Directory.Exists(agentsDir)) yield return new GlobalPromptRoot(AgentPromptSourceKind.BuiltIn, 0, agentsDir);
                 else if (Directory.Exists(pluginRoot)) yield return new GlobalPromptRoot(AgentPromptSourceKind.BuiltIn, 0, pluginRoot);
@@ -341,11 +342,12 @@ public sealed class AgentPromptCatalog
         }
     }
 
-    private static IEnumerable<LoadedAgentPromptResource> LoadAgentPromptResources(GlobalPromptRoot root)
+    private static IEnumerable<LoadedAgentPromptResource> LoadAgentPromptResources(GlobalPromptRoot root, PrivatePluginPaths paths)
     {
+        if (!paths.Allows(root.Path)) yield break;
         if (root.SourceKind.IsExternal())
         {
-            foreach (var agent in ExternalAgentFiles.ReadAll(root.SourceKind, root.Path))
+            foreach (var agent in ExternalAgentFiles.ReadAll(root.SourceKind, root.Path, paths))
             {
                 yield return new LoadedAgentPromptResource(agent.Id, agent.Name, agent.Description, null, agent.Body, root.SourceKind, root.Precedence,
                     agent.Path, HashText(agent.Body), PromptCompositionMode.Replace);
@@ -356,18 +358,19 @@ public sealed class AgentPromptCatalog
 
         foreach (var path in Directory.EnumerateFiles(root.Path, "*.prompt.md", SearchOption.TopDirectoryOnly))
         {
-            if (TryLoadPrompt(root, path, out var descriptor))
+            if (paths.Allows(path) && TryLoadPrompt(root, path, out var descriptor))
             {
                 yield return descriptor;
             }
         }
     }
 
-    private static IEnumerable<LoadedSystemPromptResource> LoadSystemPromptResources(GlobalPromptRoot root)
+    private static IEnumerable<LoadedSystemPromptResource> LoadSystemPromptResources(GlobalPromptRoot root, PrivatePluginPaths paths)
     {
+        if (!paths.Allows(root.Path)) yield break;
         foreach (var path in Directory.EnumerateFiles(root.Path, "*.system-prompt.md", SearchOption.TopDirectoryOnly))
         {
-            if (TryLoadSystemPrompt(root, path, out var descriptor))
+            if (paths.Allows(path) && TryLoadSystemPrompt(root, path, out var descriptor))
             {
                 yield return descriptor;
             }
@@ -467,7 +470,7 @@ public sealed class AgentPromptCatalog
     // The files of each agent prompt id that are in effect: the last one that replaces, then the ones that add to it.
     private static Dictionary<string, PromptChain> LoadChains(SystemPromptContentRoots roots, IReadOnlyList<string>? pluginPromptRoots = null)
         => EnumeratePromptRoots(roots, pluginPromptRoots)
-            .SelectMany(static root => LoadAgentPromptResources(root))
+            .SelectMany(root => LoadAgentPromptResources(root, roots.PrivatePlugins))
             .GroupBy(static prompt => prompt.PromptName, StringComparer.OrdinalIgnoreCase)
             .Select(static group =>
             {

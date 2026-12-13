@@ -122,9 +122,12 @@ public sealed class RuntimePluginAgentEventObserver
         ArgumentNullException.ThrowIfNull(envelope);
         try
         {
-            // The hooks of a run that ended run beside the events: their work is not awaited here.
-            _ = RunEndHooks?.Observe(envelope);
+            // The publication envelope has no authenticated session access. Filter before scheduling
+            // continuations as well as before ordinary observation, even if a hook is the only observer.
             var active = _manager.ActivePlugins;
+            if (active.Any(static plugin => !plugin.Origin.Allows(false)))
+                active = [.. active.Where(static plugin => plugin.Origin.Allows(false))];
+            _ = RunEndHooks?.Observe(envelope, active);
             if (active.Count == 0) return [];
             var seed = active[0];
             return await _manager.Adapter.ObserveAgentEventAsync(active, new PluginAgentEventContext

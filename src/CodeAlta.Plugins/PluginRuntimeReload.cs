@@ -126,14 +126,26 @@ public sealed partial class PluginRuntimeManager
             return [];
         }
 
-        inventory = PluginInventory.Resolve(options);
+        inventory = ReadInventory(options);
         var config = inventory.Config;
         var packages = inventory.Packages;
         return [.. packages.Select(package => Describe(options, config, package, packages))];
     }
 
     /// <summary>Gets the current winners, including pending claims, without computing source stamps. Null before startup.</summary>
-    public PluginInventory? GetInventory() => StartOptions is { } options ? PluginInventory.Resolve(options) : null;
+    public PluginInventory? GetInventory() => StartOptions is { } options ? ReadInventory(options) : null;
+
+    private PluginInventory? _lastInventory;
+
+    /// <summary>Last host discovery snapshot. Reading this property never visits plugin directories or checks stamps.</summary>
+    public PluginInventory? LastInventory => Volatile.Read(ref _lastInventory);
+
+    private PluginInventory ReadInventory(PluginRuntimeManagerOptions options)
+    {
+        var inventory = PluginInventory.Resolve(options);
+        Volatile.Write(ref _lastInventory, inventory);
+        return inventory;
+    }
 
     /// <summary>
     /// Builds a package without loading it: the plugins that run keep running, and the result says whether the
@@ -151,7 +163,7 @@ public sealed partial class PluginRuntimeManager
         PluginPackageStatus? status = null;
         await ChangeAsync(async options =>
         {
-            var inventory = PluginInventory.Resolve(options);
+            var inventory = ReadInventory(options);
             package = inventory.RequireCurrent(package);
             var packages = inventory.Packages;
             var config = inventory.Config;
@@ -182,7 +194,7 @@ public sealed partial class PluginRuntimeManager
         var retired = false;
         await ChangeAsync(async options =>
         {
-            var inventory = PluginInventory.Resolve(options);
+            var inventory = ReadInventory(options);
             package = inventory.RequireCurrent(package);
             // A newly selected child or generation must not run alongside the old winner of this ID.
             foreach (var previous in RemovedPackages(inventory.Packages).Where(previous => previous.Root.Scope == package.Root.Scope
@@ -215,7 +227,7 @@ public sealed partial class PluginRuntimeManager
         PluginPackageChangeResult? result = null;
         await ChangeAsync(async options =>
         {
-            var inventory = PluginInventory.Resolve(options);
+            var inventory = ReadInventory(options);
             package = inventory.RequireCurrent(package);
             var packages = inventory.Packages;
             var running = ActiveOf(package).Length > 0;
@@ -244,7 +256,7 @@ public sealed partial class PluginRuntimeManager
         var results = new List<PluginPackageChangeResult>();
         await ChangeAsync(async options =>
         {
-            var inventory = PluginInventory.Resolve(options);
+            var inventory = ReadInventory(options);
             var config = inventory.Config;
             var packages = inventory.Packages;
             _diagnostics.RemoveWhere(static diagnostic => diagnostic.Source == PluginRuntimeDiagnosticSource.Inventory);
@@ -490,7 +502,7 @@ public sealed partial class PluginRuntimeManager
         if (package.Origin.Kind == PluginOriginKind.External)
         {
             // The build may have outlived the approval, or a nearer claim may now win.
-            var inventory = PluginInventory.Resolve(options);
+            var inventory = ReadInventory(options);
             if (!package.Matches(inventory.Find(package.Root.Scope, package.PackageId)?.Package) || !IsEnabled(options, inventory.Config, package))
             {
                 diagnostics.Add(PluginRuntimeDiagnostic.Error(PluginRuntimeDiagnosticSource.Load,
@@ -658,11 +670,22 @@ public sealed partial class PluginRuntimeManager
     private static bool IsEnabled(PluginRuntimeManagerOptions options, PluginRuntimeConfigLoadResult config, SourcePluginPackage package)
         => config.Succeeded && new PluginRuntimeConfigResolver().ResolveSourcePlugin(package, config.GlobalConfig!, config.ProjectConfig, options.SafeMode).Enabled;
 
+    /// <summary>Reads the state of a discovered package without inspecting source files or build stamps.</summary>
+    public PluginPackageState CachedState(PluginInventory inventory, SourcePluginPackage package)
+    {
+        ArgumentNullException.ThrowIfNull(inventory);
+        ArgumentNullException.ThrowIfNull(package);
+        return StartOptions is { } options
+            ? Describe(options, inventory.Config, package, inventory.Packages, checkStamp: false).State
+            : PluginPackageState.Stopped;
+    }
+
     private PluginPackageStatus Describe(
         PluginRuntimeManagerOptions options,
         PluginRuntimeConfigLoadResult config,
         SourcePluginPackage package,
-        IReadOnlyList<SourcePluginPackage> packages)
+        IReadOnlyList<SourcePluginPackage> packages,
+        bool checkStamp = true)
     {
         var enabled = IsEnabled(options, config, package);
         PluginDescriptor[] plugins;
@@ -684,7 +707,7 @@ public sealed partial class PluginRuntimeManager
             : diagnostics.Any(static diagnostic => diagnostic.Severity >= PluginDiagnosticSeverity.Error) ? PluginPackageState.Failed
             : diagnostics.Any(static diagnostic => diagnostic.Metadata.ContainsKey(UnsupportedFrontendMetadataKey)) ? PluginPackageState.Unsupported
             : PluginPackageState.Stopped;
-        var stamp = enabled && tried ? PluginBuildManifestStore.ComputeSourceStamp(package) : null;
+        var stamp = checkStamp && enabled && tried ? PluginBuildManifestStore.ComputeSourceStamp(package) : null;
         return new PluginPackageStatus
         {
             Package = package,

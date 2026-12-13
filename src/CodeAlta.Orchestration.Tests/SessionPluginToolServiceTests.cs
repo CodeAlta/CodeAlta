@@ -23,7 +23,8 @@ public sealed class SessionPluginToolServiceTests
         Assert.AreNotSame(options, merged);
         Assert.AreEqual(2, merged.Tools?.Count);
         Assert.AreSame(existing, merged.Tools![0]);
-        Assert.AreSame(pluginTool, merged.Tools[1]);
+        Assert.AreSame(pluginTool.Spec, merged.Tools[1].Spec);
+        Assert.AreNotSame(pluginTool.Handler, merged.Tools[1].Handler);
         CollectionAssert.AreEqual(new[] { "existing", "plugin_tool" }, merged.PreferredToolNames.ToArray());
         Assert.AreEqual(options.ProviderId, merged.ProviderId);
         Assert.AreSame(options.OnPermissionRequest, merged.OnPermissionRequest);

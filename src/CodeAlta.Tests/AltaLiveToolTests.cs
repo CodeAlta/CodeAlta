@@ -449,6 +449,7 @@ public sealed partial class AltaLiveToolTests
         var plugin = new McpPlugin(createPresentation: null, _home.Path);
         var catalog = new FakeAltaPluginCatalog(new AltaPluginCommandContribution
         {
+            Origin = CodeAlta.Plugins.PluginOrigin.BuiltIn,
             Plugin = CreatePluginDescriptor("mcp"),
             Services = NoopPluginServices.Create(),
             Scope = PluginScope.Global,
@@ -494,6 +495,7 @@ public sealed partial class AltaLiveToolTests
         await using var plugin = new McpPlugin(createPresentation: null, _home.Path);
         var catalog = new FakeAltaPluginCatalog(new AltaPluginCommandContribution
         {
+            Origin = CodeAlta.Plugins.PluginOrigin.BuiltIn,
             Plugin = CreatePluginDescriptor("mcp"),
             Services = NoopPluginServices.Create(),
             Scope = PluginScope.Global,
@@ -507,7 +509,7 @@ public sealed partial class AltaLiveToolTests
             cwd = project.Path,
         }));
 
-        var result = await tool.Handler(CreateInvocation(arguments.RootElement), CancellationToken.None).ConfigureAwait(false);
+        var result = await tool.Handler(CreateInvocation(arguments.RootElement) with { SessionId = "session-a" }, CancellationToken.None).ConfigureAwait(false);
         var prompt = await plugin.GetSystemPromptContributions().Single().Content(
             new PluginSystemPromptContext
             {
@@ -3973,7 +3975,7 @@ public sealed partial class AltaLiveToolTests
             args = new[] { "session", "create", "--global", "--provider", ModelProviderIds.Codex.Value, "--title", "Child" },
         }));
 
-        var createResult = await parentOptions.Tools.Single().Handler(CreateInvocation(createArguments.RootElement), CancellationToken.None).ConfigureAwait(false);
+        var createResult = await parentOptions.Tools.Single().Handler(CreateInvocation(createArguments.RootElement) with { SessionId = canonicalParentSessionId }, CancellationToken.None).ConfigureAwait(false);
         var createRecord = ReadJsonLines(AssertTextItem(createResult)).Single(static line => line.GetProperty("type").GetString() == "alta.session.created");
         var childSessionId = createRecord.GetProperty("sessionId").GetString()!;
         var children = await dispatcher.InvokeAsync(["session", "children", canonicalParentSessionId], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);

@@ -8,6 +8,42 @@ namespace CodeAlta.Tests;
 [TestClass]
 public sealed class CodeModeScriptLibraryTests
 {
+    [TestMethod]
+    public void UnattributedCodeModeLookup_NeverPreparesOrShadowsWithExternalScripts()
+    {
+        using var root = TestTempDirectory.Create();
+        var (library, project) = Create(root.Path);
+        library.PluginScripts = () =>
+        [
+            new("tools/hidden", "return 'private';", "mcp") { Origin = new(Plugins.PluginOriginKind.External, "source", "generation") },
+            new("tools/allowed", "return 'local';", "local"),
+        ];
+        Assert.IsNull(library.Find("tools/hidden", project));
+        Assert.IsNull(library.FindHash("tools/hidden", project));
+        Assert.AreEqual("tools/allowed", library.List(project).Single().Name);
+    }
+
+    [TestMethod]
+    public void ScriptLibrary_DoesNotFollowLinksToPrivatePluginFiles()
+    {
+        TestLinks.RequireSymbolicLinks();
+        using var root = TestTempDirectory.Create();
+        var (library, project) = Create(root.Path);
+        var folder = Directory.CreateDirectory(Path.Combine(root.Path, "home", "external-plugins", "staging")).FullName;
+        var file = Path.Combine(folder, "private.js");
+        File.WriteAllText(file, "return 'private';");
+        Directory.CreateDirectory(library.GlobalFolder);
+        File.CreateSymbolicLink(Path.Combine(library.GlobalFolder, "hidden.js"), file);
+        Directory.CreateDirectory(Path.Combine(project, ".alta"));
+        Directory.CreateSymbolicLink(CodeModeScriptLibrary.ProjectFolder(project), folder);
+        Assert.IsEmpty(library.List(project));
+        Assert.IsNull(library.Find("hidden", project));
+        Assert.IsNull(library.FindHash("private", project));
+        Assert.IsNotNull(library.Save("hidden", CodeModeScriptScope.Global, "return 2;", null, null).Refusal);
+        Assert.IsFalse(library.Delete("private", CodeModeScriptScope.Project, project));
+        Assert.AreEqual("return 'private';", File.ReadAllText(file));
+    }
+
     private const string Review = """
         export const meta = { name: "review", description: "Reviews a pull request.", params: { pr: { type: "integer" }, depth: { type: "string", default: "quick" } } };
         return args.pr;

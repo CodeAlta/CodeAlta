@@ -136,7 +136,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         _discoveryScope = instructionTemplateProvider.DiscoveryScope;
         _catalogOptions = catalogOptions;
         _configStore = new CodeAltaConfigStore(catalogOptions);
-        _skillCatalog = skillCatalog ?? new SkillCatalog();
+        _skillCatalog = skillCatalog ?? new SkillCatalog { ProfileRoots = [catalogOptions.GlobalRoot, catalogOptions.StateRoot] };
         _spaceCatalog = new SpaceCatalog(projectCatalog);
         // The policy of the organization can turn off what approves everything: the host's own approval included.
         Func<bool> approve = () => autoApproveOwnedPermissions() && !_managedPolicies.Current.BypassPermissionsDisabled;
@@ -6937,7 +6937,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 tool.Spec.Name,
                 tool.Spec.Description,
                 tool.Spec.InputSchema.GetRawText(),
-                tool.Spec.Deferred ? "deferred" : string.Empty))
+                tool.Spec.Deferred ? "deferred" : string.Empty,
+                Plugins.PluginOrchestrationBridge.ToolIdentity(tool)))
             .OrderBy(static signature => signature, StringComparer.Ordinal)
             .ToArray();
     }

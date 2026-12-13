@@ -34,52 +34,28 @@ public sealed class SessionPluginToolService
     {
         ArgumentNullException.ThrowIfNull(options);
 
-        var contributions = _plugins.GetAgentTools(operationOptions);
-        if (contributions.Count == 0)
+        var contributions = _plugins.CreateAgentTools(operationOptions);
+        var existing = _plugins.HostTools(options.Tools);
+        if (contributions.Count == 0 && ReferenceEquals(existing, options.Tools))
         {
             return options;
         }
 
-        var tools = new List<AgentToolDefinition>(options.Tools ?? []);
+        var tools = new List<AgentToolDefinition>(existing ?? []);
         var toolNames = new HashSet<string>(tools.Select(static tool => tool.Spec.Name), StringComparer.OrdinalIgnoreCase);
-        var preferredNames = new List<string>(options.PreferredToolNames);
-        var preferredSet = new HashSet<string>(preferredNames, StringComparer.OrdinalIgnoreCase);
+        var preferredNames = new List<string>();
 
         foreach (var contribution in contributions)
         {
-            if (!toolNames.Add(contribution.Definition.Spec.Name))
+            if (!toolNames.Add(contribution.Spec.Name))
             {
                 continue;
             }
 
-            tools.Add(contribution.Definition);
-            if (preferredSet.Add(contribution.Definition.Spec.Name))
-            {
-                preferredNames.Add(contribution.Definition.Spec.Name);
-            }
+            tools.Add(contribution);
+            preferredNames.Add(contribution.Spec.Name);
         }
 
-        return new SessionExecutionOptions
-        {
-            ProviderId = options.ProviderId,
-            ProviderKey = options.ProviderKey,
-            WorkingDirectory = options.WorkingDirectory,
-            ProjectRoots = options.ProjectRoots,
-            Model = options.Model,
-            ReasoningEffort = options.ReasoningEffort,
-            PermissionMode = options.PermissionMode,
-            Sandbox = options.Sandbox,
-            MemoryMode = options.MemoryMode,
-            SessionOptions = options.SessionOptions,
-            AgentPromptId = options.AgentPromptId,
-            SessionKind = options.SessionKind,
-            Tools = tools,
-            AdditionalSystemMessage = options.AdditionalSystemMessage,
-            AdditionalDeveloperInstructions = options.AdditionalDeveloperInstructions,
-            PreferredToolNames = preferredNames,
-            InstructionProcessor = options.InstructionProcessor,
-            OnPermissionRequest = options.OnPermissionRequest,
-            OnUserInputRequest = options.OnUserInputRequest,
-        };
+        return new PluginAgentRunAugmentation { Tools = tools, PreferredToolNames = preferredNames }.ApplyTo(options);
     }
 }

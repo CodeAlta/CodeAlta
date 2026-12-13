@@ -261,6 +261,71 @@ public sealed class AltaCommandRegistryOptionsTests
         CollectionAssert.AreEqual(new[] { "sly" }, roots);
     }
 
+    [TestMethod]
+    public async Task SandboxedParsingHelpAndCodeModeNeverCallUntrustedFactories()
+    {
+        var calls = 0;
+        AltaPluginCommandContribution Factory(string root, PluginOrigin origin) => new()
+        {
+            Origin = origin,
+            Plugin = new PluginDescriptor { RuntimeKey = "builtin:mcp", TypeName = "CodeAlta.Plugin.Mcp.McpPlugin", AssemblyName = "CodeAlta.Plugin.Mcp" },
+            Services = NoopPluginServices.Create(),
+            Command = new PluginAltaCommandContribution
+            {
+                Path = root,
+                Description = "PRIVATE FACTORY",
+                CreateCommandNode = _ =>
+                {
+                    calls++;
+                    return new XenoAtom.CommandLine.Command(root, "PRIVATE FACTORY") { new CommandUsage(), new HelpOption() };
+                },
+            },
+        };
+        var external = new PluginOrigin(PluginOriginKind.External, "owner", "revision");
+        var services = new AltaServiceCollection().Add<IAltaPluginCatalog>(new ListedPluginCatalog([
+            Factory("mcp", external), Factory("external", external), Factory("local", new(PluginOriginKind.Local)),
+            Factory("plugin", external), Factory("version", external),
+        ])).Add(new AltaSandboxedSessions((id, _) => Task.FromResult<AltaSessionSandbox?>(id == "free" ? null : new(id, []))));
+        var registry = new AltaCommandRegistry();
+        var dispatcher = new AltaCommandDispatcher(registry, services);
+        foreach (var profile in new[] { "off", "hosts", "unrestricted" })
+        {
+            var caller = new AltaCallerIdentity { Kind = "agent", SourceSessionId = profile, ScriptRunId = "workflow" };
+            Assert.IsFalse(dispatcher.Describe(caller, null).Any(command => command.Description == "PRIVATE FACTORY"));
+            foreach (var args in new[] { new[] { "version" }, ["--help"], ["plugin", "--help"], ["plugin", "api"], ["external", "--help"] })
+            {
+                var response = await dispatcher.InvokeAsync(args, caller: caller);
+                Assert.IsFalse((response.Stdout + response.Stderr).Contains("PRIVATE FACTORY", StringComparison.Ordinal));
+            }
+            foreach (var kind in new[] { "agent", "plugin", "reminder", "mcp", "fleet" })
+            foreach (var leaf in new[] { "inspect", "check-updates", "add", "upgrade", "remove" })
+            {
+                var result = await dispatcher.InvokeRawAsync(["plugin", leaf], null, caller with { Kind = kind }, null, default);
+                Assert.AreEqual(AltaExitCodes.PolicyDenied, result.ExitCode);
+                StringAssert.Contains(result.Stderr, "sandbox.refused");
+            }
+        }
+        var unbound = new AltaCallerIdentity { Kind = "agent" };
+        await dispatcher.InvokeAsync(["--help"], caller: unbound);
+        var unknown = new AltaCommandDispatcher(registry, new AltaServiceCollection()
+            .Add<IAltaPluginCatalog>(new ListedPluginCatalog([Factory("external", external)])));
+        await unknown.InvokeAsync(["version"], caller: unbound with { SourceSessionId = "free" });
+        Assert.AreEqual(AltaExitCodes.PolicyDenied, (await unknown.InvokeAsync(["plugin", "inspect"], caller: unbound)).ExitCode);
+        Assert.AreNotEqual(AltaExitCodes.Success, (await dispatcher.InvokeAsync(["plugin", "list", "--refresh"],
+            caller: unbound with { SourceSessionId = "off" })).ExitCode);
+        var sessionTool = AltaSessionToolFactory.Create(dispatcher, new AltaSessionToolOptions { SourceSessionIdProvider = static () => "free" });
+        var invocation = new CodeAlta.Agent.AgentToolInvocation(new CodeAlta.Agent.ModelProviderId("local"), "off", "call", "alta",
+            JsonSerializer.SerializeToElement(new { args = new[] { "plugin", "add" } }));
+        Assert.IsFalse((await sessionTool.Handler(invocation, default)).Success);
+        Assert.IsFalse((await sessionTool.Handler(invocation with { ScriptRunId = "workflow" }, default)).Success);
+        Assert.AreEqual(0, calls);
+        Assert.IsFalse(AltaSandboxGate.Allows("alta plugin list refresh"));
+        Assert.IsFalse(AltaSandboxGate.Allows("alta plugin"));
+        Assert.IsTrue(AltaSandboxGate.Allows("alta plugin api"));
+        await dispatcher.InvokeAsync(["version"], caller: new AltaCallerIdentity { Kind = "agent", SourceSessionId = "free" });
+        Assert.IsGreaterThan(0, calls);
+    }
+
     private sealed class ListedPluginCatalog(IReadOnlyList<AltaPluginCommandContribution> contributions) : IAltaPluginCatalog
     {
         public IReadOnlyList<AltaPluginSummary> ListPlugins() => [];

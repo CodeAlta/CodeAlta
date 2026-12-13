@@ -54,6 +54,9 @@ public sealed class PluginRunEndHooks
     /// <returns>The work of the hooks the event started, or a completed task.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="envelope"/> is <see langword="null"/>.</exception>
     public Task Observe(RuntimePluginAgentEventEnvelope envelope)
+        => Observe(envelope, [.. _getActivePlugins().Where(static plugin => plugin.Origin.Allows(false))]);
+
+    internal Task Observe(RuntimePluginAgentEventEnvelope envelope, IReadOnlyList<ActivePluginInstance> activePlugins)
     {
         ArgumentNullException.ThrowIfNull(envelope);
         switch (envelope.Event)
@@ -61,7 +64,7 @@ public sealed class PluginRunEndHooks
             case AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.Shutdown }:
                 _sessions.TryRemove(envelope.SessionId, out _);
                 return Task.CompletedTask;
-            case AgentContentCompletedEvent or AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.Idle } when !PluginContributionAdapterService.HasRunEndHooks(_getActivePlugins()):
+            case AgentContentCompletedEvent or AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.Idle } when !PluginContributionAdapterService.HasRunEndHooks(activePlugins):
                 // Nothing is kept for sessions while no plugin hooks the end of runs.
                 return Task.CompletedTask;
             case AgentContentCompletedEvent { Kind: AgentContentKind.User } user:
@@ -80,15 +83,14 @@ public sealed class PluginRunEndHooks
                 lock (runs) runs.LastAnswer = answer.Content;
                 return Task.CompletedTask;
             case AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.Idle, RunId: { } runId }:
-                return RunEnded(envelope, runId);
+                return RunEnded(activePlugins, envelope, runId);
             default:
                 return Task.CompletedTask;
         }
     }
 
-    private Task RunEnded(RuntimePluginAgentEventEnvelope envelope, AgentRunId runId)
+    private Task RunEnded(IReadOnlyList<ActivePluginInstance> activePlugins, RuntimePluginAgentEventEnvelope envelope, AgentRunId runId)
     {
-        var activePlugins = _getActivePlugins();
         var runs = _sessions.GetOrAdd(envelope.SessionId, static _ => new SessionRuns());
         int continuations;
         string? lastAnswer;

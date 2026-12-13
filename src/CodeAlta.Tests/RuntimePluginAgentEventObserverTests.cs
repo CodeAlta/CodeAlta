@@ -238,6 +238,23 @@ public sealed class RuntimePluginAgentEventObserverTests
             Assert.AreEqual(0, policies);
         });
 
+    [TestMethod]
+    public Task UnknownSession_DoesNotScheduleExternalRunEndOrObserveEvents()
+        => Fixture.Run(async f =>
+        {
+            var calls = 0;
+            f.Add(_ => { calls++; return Task.CompletedTask; }, external: true);
+            var hooks = new PluginRunEndHooks(f.Manager.Adapter, () => f.Manager.ActivePlugins, (_, _, _) => Task.FromResult("unexpected"))
+            {
+                Track = work => { calls++; return work(); },
+            };
+            var observer = new RuntimePluginAgentEventObserver(f.Manager, static (_, error) => ValueTask.FromException(error)) { RunEndHooks = hooks };
+            var idle = new AgentSessionUpdateEvent(new ModelProviderId("provider"), "session", DateTimeOffset.UtcNow, new AgentRunId("run"), AgentSessionUpdateKind.Idle, null);
+            var call = f.Observe(observer, new RuntimePluginAgentEventEnvelope(idle, "session", null, null));
+            await f.Join(call.Operation);
+            Assert.AreEqual(0, calls);
+        });
+
     private static AgentEvent Event(string provider = "event-provider", AgentRunId? runId = null)
         => new AgentSessionUpdateEvent(new ModelProviderId(provider), "session", DateTimeOffset.UnixEpoch,
             runId, AgentSessionUpdateKind.DiffUpdated, null);
@@ -280,7 +297,7 @@ public sealed class RuntimePluginAgentEventObserverTests
             return value;
         }
 
-        internal ActivePluginInstance Add(Func<PluginAgentEventContext, Task> callback, bool projectScoped = false)
+        internal ActivePluginInstance Add(Func<PluginAgentEventContext, Task> callback, bool projectScoped = false, bool external = false)
         {
             var acquisition = new Acquisition();
             lock (_gate) { Assert.IsFalse(_sealed); _acquisitions.Add(acquisition); }
@@ -300,7 +317,12 @@ public sealed class RuntimePluginAgentEventObserverTests
                 ScopeProjectId = projectScoped ? "project" : null,
                 ScopeProjectPath = projectScoped ? "project-path" : null,
             };
-            acquisition.Active = new ActivePluginInstance(acquisition.Plugin, descriptor, null, null, context, [], Manager.Registry, acquisition.Tasks, acquisition.Lifetime);
+            var source = external ? new SourcePluginPackage
+            {
+                PackageId = "private", PackageDirectory = "package", EntryFilePath = "plugin.cs",
+                Root = new PluginRoot { RootPath = "root", Scope = PluginScope.Global, Origin = new(PluginOriginKind.External, "owner", "revision") },
+            } : null;
+            acquisition.Active = new ActivePluginInstance(acquisition.Plugin, descriptor, source, null, context, [], Manager.Registry, acquisition.Tasks, acquisition.Lifetime);
             Manager.OwnActivation(acquisition.Active);
             acquisition.ManagerOwned = true;
             bool drain;
@@ -553,6 +575,9 @@ public sealed class RuntimePluginAgentEventObserverTests
         private readonly List<CallbackFailure> _failures = [];
         internal CallbackFailure[] Failures() { lock (_gate) return [.. _failures]; }
         /// <inheritdoc />
+        public override ValueTask<PluginAgentRunEndedResult?> OnAgentRunEndedAsync(PluginAgentRunEndedContext context, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult<PluginAgentRunEndedResult?>(PluginAgentRunEndedResult.Done);
+
         public override async ValueTask OnAgentEventAsync(PluginAgentEventContext context, CancellationToken cancellationToken = default)
         {
             // The integrated adapter owns its original/observer before this synchronous callback prefix can enter.

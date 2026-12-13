@@ -11,6 +11,16 @@ public sealed class AltaCommandDispatcher
     private readonly AltaCommandRegistry _registry;
     private readonly IServiceProvider _services;
 
+    // Harness providers may use their own session ids. A host without session lookup keeps its canonical
+    // binding for those calls, but cannot authorize external contributions. A run always names itself.
+    internal string? SourceSessionOf(AgentToolInvocation invocation, AltaSessionToolOptions options)
+    {
+        if (invocation.RunTools is null && _services.Get<AltaSandboxedSessions>() is null
+            && _services.Get<Orchestration.Runtime.SessionRuntimeService>() is null)
+            return options.SourceSessionIdProvider?.Invoke() ?? options.SourceSessionId;
+        return string.IsNullOrWhiteSpace(invocation.SessionId) ? null : invocation.SessionId;
+    }
+
     /// <summary>Initializes a new dispatcher.</summary>
     /// <param name="registry">The command registry.</param>
     /// <param name="services">Host services used by command handlers.</param>

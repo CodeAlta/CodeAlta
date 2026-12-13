@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using CodeAlta.Agent;
 using CodeAlta.Catalog;
 using CodeAlta.Plugin.Mcp;
 using CodeAlta.Plugins.Abstractions;
@@ -153,6 +154,11 @@ public sealed partial class McpRuntimeServiceTests
         var listed = await plugin.OnBeforeAgentRunAsync(Run(["tiny"]), CancellationToken.None);
         Assert.AreEqual("mcp__tiny__echo", listed!.AdditionalTools.Single().Spec.Name);
         Assert.IsTrue(listed.AdditionalToolsFollowSandbox);
+        var echo = listed.AdditionalTools.Single();
+        var result = await echo.Handler(new AgentToolInvocation(new ModelProviderId("test"), "session-1", "call", echo.Spec.Name,
+            JsonSerializer.SerializeToElement(new { text = "allowed" })), CancellationToken.None);
+        Assert.IsTrue(result.Success, result.Error);
+        Assert.AreEqual("echo:allowed", Assert.IsInstanceOfType<AgentToolResultItem.Text>(result.Items.Single()).Value);
         Assert.IsNull(await plugin.OnBeforeAgentRunAsync(Run([]), CancellationToken.None));
         Assert.AreEqual("mcp__tiny__echo", (await plugin.OnBeforeAgentRunAsync(Run(null), CancellationToken.None))!.AdditionalTools.Single().Spec.Name, "out of the sandbox, it is there again");
     }

@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using CodeAlta.Agent;
@@ -12,6 +13,11 @@ namespace CodeAlta.Plugins;
 /// </summary>
 public sealed record PluginAdapterOperationOptions
 {
+    /// <summary>True only after the host positively identified an unrestricted session.</summary>
+    public bool UnrestrictedSession { get; init; }
+
+    internal bool Allows(PluginOrigin origin) => origin.Allows(UnrestrictedSession && !string.IsNullOrWhiteSpace(SessionId));
+
     /// <summary>Gets the current project id, when known.</summary>
     public string? ProjectId { get; init; }
 
@@ -118,6 +124,9 @@ public sealed record PluginPromptPart
 /// </summary>
 public sealed record PluginBeforeAgentRunAdapterResult
 {
+    /// <summary>The owning activation of each additional tool, in the same order. Never infer ownership from a name.</summary>
+    public IReadOnlyList<ActivePluginInstance> ToolOwners { get; init; } = [];
+
     /// <summary>Gets the aggregated before-agent-run result.</summary>
     public required PluginBeforeAgentRunResult Result { get; init; }
 
@@ -157,6 +166,9 @@ public sealed record PluginInstructionProcessingAdapterResult
 /// </summary>
 public sealed record PluginResolvedResourceContribution
 {
+    /// <summary>Origin of the host registration, not a claim in a resource key.</summary>
+    public PluginOrigin Origin { get; internal init; } = new(PluginOriginKind.Local);
+
     /// <summary>Gets the owning contribution handle.</summary>
     public required PluginContributionHandle Handle { get; init; }
 
@@ -205,6 +217,26 @@ public sealed record PluginStartupAdapterResult
 /// </summary>
 public sealed partial class PluginContributionAdapterService
 {
+    // Prompt submission and delivery can straddle a reload or a change of confinement.
+    private readonly ConditionalWeakTable<PluginSystemPromptContribution, ActivePluginInstance> _temporaryOwners = new();
+
+    /// <summary>Returns the activation that supplied a temporary callback at submission time.</summary>
+    public ActivePluginInstance? TemporaryPromptOwner(PluginSystemPromptContribution contribution)
+        => _temporaryOwners.TryGetValue(contribution, out var owner) ? owner : null;
+
+    private PluginPromptResult Owned(ActivePluginInstance owner, PluginPromptResult result)
+    {
+        if (result.TemporaryPromptContributions.Count == 0) return result;
+        return result with { TemporaryPromptContributions = Owned(owner, result.TemporaryPromptContributions) };
+    }
+
+    private IReadOnlyList<PluginSystemPromptContribution> Owned(ActivePluginInstance owner, IReadOnlyList<PluginSystemPromptContribution> contributions)
+    {
+        var parts = contributions.Select(static part => part with { }).ToArray();
+        foreach (var part in parts) _temporaryOwners.Add(part, owner);
+        return parts;
+    }
+
     private readonly PluginContributionRegistry _registry;
     private readonly PluginRuntimeDiagnosticStore? _diagnostics;
     // The calls of landing cards that run, by the card as its plugin declared it: a card that is gone with its plugin takes its calls with it.
@@ -358,7 +390,7 @@ public sealed partial class PluginContributionAdapterService
             context.Invalidate();
             if (result is not null)
             {
-                current = MergePromptResult(current, result);
+                current = MergePromptResult(current, Owned(active, result));
                 if (current.Disposition is PluginPromptDisposition.Handled or PluginPromptDisposition.Cancel)
                 {
                     return new PluginPromptAdapterResult { Result = current, Diagnostics = diagnostics };
@@ -375,7 +407,7 @@ public sealed partial class PluginContributionAdapterService
                 context.Invalidate();
                 if (result is not null)
                 {
-                    current = MergePromptResult(current, result);
+                    current = MergePromptResult(current, Owned(active, result));
                     if (current.Disposition is PluginPromptDisposition.Handled or PluginPromptDisposition.Cancel)
                     {
                         break;
@@ -455,6 +487,8 @@ public sealed partial class PluginContributionAdapterService
         var prompts = new List<PluginSystemPromptContribution>();
         var preferredTools = new List<string>();
         var additionalTools = new List<AgentToolDefinition>();
+        var owners = new List<ActivePluginInstance>();
+        if (template.SandboxMcpServers is not null && options is not null) options = options with { UnrestrictedSession = false };
         foreach (var active in GetApplicableActivePlugins(activePlugins, options))
         {
             var context = CreateBeforeAgentRunContext(active, template, options, cancellationToken);
@@ -473,12 +507,17 @@ public sealed partial class PluginContributionAdapterService
                 }
 
                 messages.AddRange(result.AdditionalMessages);
-                prompts.AddRange(result.TemporaryPromptContributions);
+                if (result.TemporaryPromptContributions.Count != 0)
+                    prompts.AddRange(Owned(active, result.TemporaryPromptContributions));
                 preferredTools.AddRange(result.PreferredToolNames);
                 // A plugin tool runs here, outside the sandbox of a sandboxed session: it gets those of a plugin that chose them for it.
                 if (template.SandboxMcpServers is null || result.AdditionalToolsFollowSandbox)
                 {
-                    additionalTools.AddRange(result.AdditionalTools);
+                    foreach (var tool in result.AdditionalTools)
+                    {
+                        additionalTools.Add(tool);
+                        owners.Add(active);
+                    }
                     RecordToolPlugin(active, result.AdditionalTools);
                 }
             }
@@ -491,6 +530,7 @@ public sealed partial class PluginContributionAdapterService
 
         return new PluginBeforeAgentRunAdapterResult
         {
+            ToolOwners = owners,
             Result = new PluginBeforeAgentRunResult
             {
                 AdditionalMessages = messages,
@@ -504,11 +544,12 @@ public sealed partial class PluginContributionAdapterService
 
     /// <summary>Gets applicable plugin agent tool contributions.</summary>
     public IReadOnlyList<PluginAgentToolContribution> GetAgentTools(PluginAdapterOperationOptions? options = null)
-        => GetRegistrations(PluginPoint.AgentTool, options)
-            .Select(static registration => registration.Contribution)
-            .OfType<PluginAgentToolContribution>()
-            .Where(tool => ToolApplies(tool.ActivationPolicy, options))
-            .ToArray();
+        => [.. GetAgentToolRegistrations(options).Select(static registration => (PluginAgentToolContribution)registration.Contribution)];
+
+    /// <summary>Gets applicable tools without losing the host registration that owns each definition.</summary>
+    public IReadOnlyList<PluginContributionRegistration> GetAgentToolRegistrations(PluginAdapterOperationOptions? options)
+        => [.. GetRegistrations(PluginPoint.AgentTool, options)
+            .Where(registration => registration.Contribution is PluginAgentToolContribution tool && ToolApplies(tool.ActivationPolicy, options))];
 
     /// <summary>
     /// Runs final system/developer instruction processors and returns transformed instructions.
@@ -657,7 +698,8 @@ public sealed partial class PluginContributionAdapterService
         var isDelta = template.Event is AgentContentDeltaEvent;
         // Eligibility is not liveness: stale supplied candidates must receive explicit Closing admission.
         var inheritedRoots = InheritedRootsOf(options);
-        foreach (var active in activePlugins.Where(plugin => plugin.RuntimeContext.AppliesToProject(options?.ProjectId, options?.ProjectPath, inheritedRoots)))
+        foreach (var active in activePlugins.Where(plugin => (options?.Allows(plugin.Origin) ?? plugin.Origin.Allows(false))
+            && plugin.RuntimeContext.AppliesToProject(options?.ProjectId, options?.ProjectPath, inheritedRoots)))
         {
             // A plugin that does not look at events, or not at deltas, is not called for them.
             if (!active.ObservesAgentEvents || (isDelta && !active.ObservesContentDeltas))
@@ -758,7 +800,7 @@ public sealed partial class PluginContributionAdapterService
         var resources = new List<PluginResolvedResourceContribution>();
         foreach (var registration in GetRegistrations(PluginPoint.Resource, options))
         {
-            if (registration.Contribution is not PluginResourceContribution resource ||
+            if (!registration.Origin.Allows(false) || registration.Contribution is not PluginResourceContribution resource ||
                 !TryGetActivePlugin(activePlugins, registration, out var active))
             {
                 continue;
@@ -767,6 +809,7 @@ public sealed partial class PluginContributionAdapterService
             resources.Add(new PluginResolvedResourceContribution
             {
                 Handle = registration.Handle,
+                Origin = registration.Origin,
                 Kind = resource.Kind,
                 Path = resource.IsPackageRelative ? Path.GetFullPath(Path.Combine(active.RuntimeContext.PackageDirectory, resource.Path)) : Path.GetFullPath(resource.Path),
                 Precedence = resource.Precedence,
@@ -878,7 +921,7 @@ public sealed partial class PluginContributionAdapterService
         var pending = new List<Task<PluginLandingCardEntry?>>();
         foreach (var registration in _registry.GetSnapshot())
         {
-            if (registration.Handle.Point != PluginPoint.LandingCard || registration.Contribution is not PluginLandingCardContribution card
+            if (!registration.Origin.Allows(false) || registration.Handle.Point != PluginPoint.LandingCard || registration.Contribution is not PluginLandingCardContribution card
                 || !IsAvailableInSpace(registration.PluginId, registration.Scope, spaceId)
                 || !TryGetActivePlugin(activePlugins, registration, out var active))
             {
@@ -1137,6 +1180,7 @@ public sealed partial class PluginContributionAdapterService
         var inheritedRoots = InheritedRootsOf(options);
         return _registry.GetSnapshot()
             .Where(registration => registration.Handle.Point == point
+                && (options?.Allows(registration.Origin) ?? registration.Origin.Allows(false))
                 && IsAvailableInSpace(registration.PluginId, registration.Scope, options?.SpaceId)
                 && PluginContributionRegistry.AppliesToProject(registration, options?.ProjectId, options?.ProjectPath, inheritedRoots))
             .ToArray();
@@ -1144,7 +1188,9 @@ public sealed partial class PluginContributionAdapterService
 
     private static bool TryGetActivePlugin(IReadOnlyList<ActivePluginInstance> activePlugins, PluginContributionRegistration registration, out ActivePluginInstance active)
     {
-        active = activePlugins.FirstOrDefault(plugin => string.Equals(plugin.Descriptor.RuntimeKey, registration.Handle.PluginRuntimeKey, StringComparison.Ordinal))!;
+        active = activePlugins.FirstOrDefault(plugin => string.Equals(plugin.Descriptor.RuntimeKey, registration.Handle.PluginRuntimeKey, StringComparison.Ordinal)
+            && (plugin.Origin.Allows(false) && registration.Origin.Allows(false)
+                || plugin.Origin == registration.Origin && plugin.Contributions.Any(item => ReferenceEquals(item, registration))))!;
         return active is not null && active.Instance is not null && active.RuntimeContext.IsValid;
     }
 
@@ -1160,7 +1206,8 @@ public sealed partial class PluginContributionAdapterService
     {
         ArgumentNullException.ThrowIfNull(activePlugins);
         var inheritedRoots = InheritedRootsOf(options);
-        return activePlugins.Where(plugin => plugin.Instance is not null && plugin.RuntimeContext.IsValid
+        return activePlugins.Where(plugin => (options?.Allows(plugin.Origin) ?? plugin.Origin.Allows(false))
+            && plugin.Instance is not null && plugin.RuntimeContext.IsValid
             && IsAvailableInSpace(PluginContributionRegistry.PluginIdOf(plugin.Descriptor.RuntimeKey, plugin.SourcePackage?.PackageId), plugin.RuntimeContext.Scope, options?.SpaceId)
             && plugin.RuntimeContext.AppliesToProject(options?.ProjectId, options?.ProjectPath, inheritedRoots));
     }

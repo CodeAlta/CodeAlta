@@ -22,6 +22,8 @@ public sealed class AltaSearchCommandsTests
         var tools = new ListSearchSource("tools", [SearchKind.Tool, SearchKind.Mcp], _ => ValueTask.FromResult<IReadOnlyList<SearchDocument>>(
         [
             new("mcp:slack/post_message", SearchKind.Mcp, "post_message (slack)", "Posts a message to a Slack channel.", DateTimeOffset.UtcNow) { Extra = "{\"server\":\"slack\",\"tool\":\"post_message\"}" },
+            new("tool:plugin/private/item", SearchKind.Tool, "private_tool", "Confidential plugin metadata.", DateTimeOffset.UtcNow)
+                { Extra = "{\"state\":\"loaded\",\"plugin\":\"private\"}" },
             new("tool:ui/take_snapshot", SearchKind.Tool, "take_snapshot", "Lists the elements of the window.", DateTimeOffset.UtcNow) { Extra = "{\"activate\":\"alta ui activate\"}" },
             new("tool:builtin/read_file", SearchKind.Tool, "read_file", "Reads a file.", DateTimeOffset.UtcNow) { Extra = "{\"state\":\"loaded\"}" },
             new("doc:worktrees.md#cleanup", SearchKind.Doc, "Worktrees › Cleanup", "A worktree is removed once its branch is merged.", DateTimeOffset.UtcNow) { Extra = "{\"page\":\"worktrees.md\",\"anchor\":\"cleanup\"}" },
@@ -208,6 +210,24 @@ public sealed class AltaSearchCommandsTests
         Assert.AreEqual("alta ui activate", items["tool:ui/take_snapshot"].GetProperty("next").GetString());
         Assert.AreEqual("already_loaded", items["tool:builtin/read_file"].GetProperty("status").GetString());
         Assert.AreEqual("not_found", items["mcp:none/none"].GetProperty("status").GetString());
+    }
+
+    [TestMethod]
+    public async Task Sandbox_HidesIndexedPluginToolsFromSearchShowAndLoad()
+    {
+        var (fixture, _) = await CreateAsync();
+        await using var __ = fixture;
+        var options = new CatalogOptions { GlobalRoot = Path.Combine(fixture.Root, "home") };
+        var services = new AltaServiceCollection().Add(options).Add(new ProjectCatalog(options)).Add(fixture.Service)
+            .Add(new AltaSandboxedSessions((_, _) => Task.FromResult<AltaSessionSandbox?>(new("strict", []))));
+        var dispatcher = new AltaCommandDispatcher(new AltaCommandRegistry(), services);
+        var agent = new AltaCallerIdentity { Kind = "agent", SourceSessionId = "s1", RunTools = new AgentRunTools() };
+        const string reference = "tool:plugin/private/item";
+        var hits = Records(await dispatcher.InvokeAsync(["search", "confidential", "--kind", "tool"], caller: agent)).ToArray();
+        Assert.AreEqual(0, hits.Single(record => Type(record) == "alta.search.summary").GetProperty("count").GetInt32());
+        Assert.AreEqual(AltaExitCodes.NotFound, (await dispatcher.InvokeAsync(["search", "show", reference], caller: agent)).ExitCode);
+        var load = Records(await dispatcher.InvokeAsync(["search", "load", reference], caller: agent)).Single(record => Type(record) == "alta.search.load");
+        Assert.AreEqual("not_found", load.GetProperty("items")[0].GetProperty("status").GetString());
     }
 
     [TestMethod]

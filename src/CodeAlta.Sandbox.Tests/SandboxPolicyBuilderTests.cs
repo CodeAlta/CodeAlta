@@ -773,6 +773,77 @@ public sealed class SandboxPolicyBuilderTests
             Assert.IsFalse(SandboxPolicyBuilder.IsSecretName(name), name);
     }
 
+    [TestMethod]
+    public void RelocatedProfile_PrivatePluginFoldersNeverBecomeMoreSpecificGrants()
+    {
+        using var temp = new TempTree();
+        var profile = SandboxProfiles.Resolve("workspace", []);
+        var home = temp.Folder("home");
+        var relocated = temp.Folder("relocated");
+        var host = new SandboxHost { HomeDirectory = home, DataRoot = temp.Folder("data"), Environment = new Dictionary<string, string>(), SecretFolders = [relocated] };
+        var worktree = temp.Folder("relocated/worktrees/project/one");
+        var attachments = temp.Folder("relocated/sessions/one.attachments");
+        var privatePaths = new[] { "external-plugins", "external-plugins/staging", "external-plugins/packages/g/p/skills",
+            "cache", "cache/plugins", "cache/plugins/git", "cache/plugins/build/outputs", "cache/plugins/build-locks" }
+            .Select(name => temp.Folder("relocated/" + name)).ToArray();
+        var folders = new SandboxSessionFolders { WorkingDirectory = worktree, Readable = [attachments], SkillFolders = privatePaths };
+        var policy = SandboxPolicyBuilder.Build(profile, folders, host, [], "one");
+        CollectionAssert.Contains(policy.ReadOnly.ToList(), attachments);
+        CollectionAssert.Contains(policy.ReadWrite.ToList(), worktree);
+        foreach (var path in privatePaths.Append(Path.Combine(relocated, "external-plugins", "state.json")))
+        {
+            CollectionAssert.DoesNotContain(policy.ReadOnly.ToList(), path);
+            Assert.ThrowsExactly<SandboxUnavailableException>(() => SandboxPolicyBuilder.Build(profile, folders with { Readable = [path] }, host, [], "one"));
+            Assert.ThrowsExactly<SandboxUnavailableException>(() => SandboxPolicyBuilder.Build(profile, folders with { Writable = [path] }, host, [], "one"));
+            Assert.ThrowsExactly<SandboxUnavailableException>(() => SandboxPolicyBuilder.Build(profile with { Read = [path] }, folders, host, [], "one"));
+        }
+    }
+
+    [TestMethod]
+    public void AliasesOfTheStoreAndItsParentsCannotBeGranted()
+    {
+        TestLinks.RequireSymbolicLinks();
+        using var temp = new TempTree();
+        var profile = SandboxProfiles.Resolve("workspace", []);
+        var host = new SandboxHost { HomeDirectory = temp.Folder("home"), DataRoot = temp.Folder("data"), Environment = new Dictionary<string, string>() };
+        var parent = temp.Folder("home/.alta/cache");
+        var store = temp.Folder("home/.alta/cache/plugins/git");
+        var library = temp.Folder("library");
+        var alias = Directory.CreateSymbolicLink(Path.Combine(library, "git"), store).FullName;
+        var aliasOfParent = Directory.CreateSymbolicLink(Path.Combine(temp.Root, "alias"), parent).FullName;
+        var build = temp.Folder("home/redirected-build");
+        Directory.CreateSymbolicLink(Path.Combine(parent, "plugins", "build"), build);
+        var folders = new SandboxSessionFolders { WorkingDirectory = temp.Folder("work"), SkillFolders = [library, aliasOfParent, alias] };
+        var policy = SandboxPolicyBuilder.Build(profile, folders, host, [], "session");
+        Assert.ThrowsExactly<SandboxUnavailableException>(() => SandboxPolicyBuilder.Build(profile with { Read = ["~"] }, folders, host, [], "session"));
+        foreach (var path in new[] { alias, aliasOfParent, Path.Combine(aliasOfParent, "plugins", "git"), store, parent, build })
+        {
+            CollectionAssert.DoesNotContain(policy.ReadOnly.ToList(), path);
+            Assert.ThrowsExactly<SandboxUnavailableException>(() => SandboxPolicyBuilder.Build(profile, folders with { Readable = [path] }, host, [], "session"));
+        }
+    }
+
+    [TestMethod]
+    public void NestedWritableRoots_HoldDeclarationsAndAllReplaceableParents()
+    {
+        using var temp = new TempTree();
+        var project = temp.Folder("root");
+        var nested = temp.Folder("root/nested");
+        var alta = temp.Folder("root/nested/.alta");
+        var file = Path.Combine(alta, "config.toml");
+        File.WriteAllText(file, "");
+        var policy = SandboxPolicyBuilder.Build(SandboxProfiles.Resolve("workspace", []),
+            new SandboxSessionFolders { WorkingDirectory = nested, Writable = [project] },
+            new SandboxHost { HomeDirectory = temp.Folder("home"), DataRoot = temp.Folder("data"), Environment = new Dictionary<string, string>() }, [], "session");
+        var held = Mxc.ProtectedEntryHolds.PathsOf(policy).ToList();
+        foreach (var path in new[] { nested, alta, file }) CollectionAssert.Contains(held, path);
+        foreach (var missing in new[] { "plugins", "projects.toml" })
+        {
+            CollectionAssert.Contains(policy.Protected.ToList(), Path.Combine(alta, missing));
+            CollectionAssert.DoesNotContain(held, Path.Combine(alta, missing));
+        }
+    }
+
     private static SandboxPolicy Build(TempTree temp, ResolvedSandboxProfile profile, string workingDirectory, Dictionary<string, string>? session = null,
         IReadOnlyList<string>? repositories = null)
         => SandboxPolicyBuilder.Build(profile, new SandboxSessionFolders { WorkingDirectory = workingDirectory, Repositories = repositories ?? [] },

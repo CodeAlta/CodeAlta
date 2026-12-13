@@ -1,3 +1,5 @@
+using CodeAlta.Core.IO;
+
 namespace CodeAlta.Orchestration.Runtime.SystemPrompts;
 
 /// <summary>
@@ -86,6 +88,8 @@ public sealed record SystemPromptContentRoots(
     string? ProjectPromptRoot,
     bool ProjectPromptResourcesTrusted)
 {
+    internal PrivatePluginPaths PrivatePlugins { get; } = new([Path.GetDirectoryName(GlobalPromptRoot)]);
+
     /// <summary>
     /// Gets the folder of the user guide of CodeAlta that ships with the application, beside the built-in
     /// documentation: the pages of the site (<c>readme.md</c> lists them) and, in <c>img</c>, the pictures they show.

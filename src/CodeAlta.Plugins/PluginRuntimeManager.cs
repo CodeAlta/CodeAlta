@@ -121,7 +121,7 @@ public sealed partial class PluginRuntimeManager : IAsyncDisposable
     /// <returns>The contributions.</returns>
     public IReadOnlyList<PluginModelProviderContribution> GetModelProviderTypes()
         => [.. _registry.GetSnapshot()
-            .Where(static registration => registration.Handle.Point == PluginPoint.ModelProvider)
+            .Where(static registration => registration.Origin.Allows(false) && registration.Handle.Point == PluginPoint.ModelProvider)
             .Select(static registration => registration.Contribution)
             .OfType<PluginModelProviderContribution>()];
 
@@ -132,7 +132,7 @@ public sealed partial class PluginRuntimeManager : IAsyncDisposable
     /// <returns>The contributions.</returns>
     public IReadOnlyList<PluginCredentialProviderContribution> GetCredentialProviderTypes()
         => [.. _registry.GetSnapshot()
-            .Where(static registration => registration.Handle.Point == PluginPoint.CredentialProvider && registration.Scope == PluginScope.Global)
+            .Where(static registration => registration.Origin.Allows(false) && registration.Handle.Point == PluginPoint.CredentialProvider && registration.Scope == PluginScope.Global)
             .Select(static registration => registration.Contribution)
             .OfType<PluginCredentialProviderContribution>()];
 
@@ -170,10 +170,14 @@ public sealed partial class PluginRuntimeManager : IAsyncDisposable
     /// <summary>Gets the scripts the running plugins give to the library, in their registration order, with the plugin of each.</summary>
     /// <returns>The scripts.</returns>
     public IReadOnlyList<(PluginScriptContribution Script, string PluginId)> GetScripts()
+        => [.. GetOwnedScripts().Where(static entry => entry.Origin.Allows(false)).Select(static entry => (entry.Script, entry.PluginId))];
+
+    /// <summary>Gets scripts with the host origin needed for session admission.</summary>
+    public IReadOnlyList<(PluginScriptContribution Script, string PluginId, PluginOrigin Origin)> GetOwnedScripts()
         => [.. _registry.GetSnapshot()
             .Where(static registration => registration.Handle.Point == PluginPoint.Script && registration.Contribution is PluginScriptContribution)
             .Select(static registration => ((PluginScriptContribution)registration.Contribution,
-                registration.PluginId ?? PluginContributionRegistry.PluginIdOf(registration.Handle.PluginRuntimeKey, null)))];
+                registration.PluginId ?? PluginContributionRegistry.PluginIdOf(registration.Handle.PluginRuntimeKey, null), registration.Origin))];
 
     /// <summary>
     /// Gets the model provider types one running plugin contributes: the id configuration names it by (the folder of
@@ -186,7 +190,7 @@ public sealed partial class PluginRuntimeManager : IAsyncDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pluginId);
         return [.. _registry.GetSnapshot()
-            .Where(registration => registration.Handle.Point == PluginPoint.ModelProvider
+            .Where(registration => registration.Origin.Allows(false) && registration.Handle.Point == PluginPoint.ModelProvider
                 && string.Equals(registration.PluginId ?? PluginContributionRegistry.PluginIdOf(registration.Handle.PluginRuntimeKey, null), pluginId, StringComparison.OrdinalIgnoreCase))
             .Select(static registration => registration.Contribution)
             .OfType<PluginModelProviderContribution>()];
@@ -312,7 +316,7 @@ public sealed partial class PluginRuntimeManager : IAsyncDisposable
             _hostInfo = hostInfo;
         }
 
-        var inventory = PluginInventory.Resolve(options);
+        var inventory = ReadInventory(options);
         var configLoad = inventory.Config;
         diagnostics.AddRange(inventory.Diagnostics);
         if (!configLoad.Succeeded)

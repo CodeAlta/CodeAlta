@@ -374,8 +374,8 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         if (bookmarks) policies.AddRange(BookmarkPolicies);
         if (reviews) policies.AddRange(ReviewPolicies);
         if (issues) policies.AddRange(IssuePolicies);
-        if (workshop is not null) policies.AddRange(PluginWorkshopPolicies);
-        if (workshop?.OpenEditor is not null) policies.Add(PluginOpenPolicy);
+        if (!context.RestrictPlugins && workshop is not null) policies.AddRange(PluginWorkshopPolicies);
+        if (!context.RestrictPlugins && workshop?.OpenEditor is not null) policies.Add(PluginOpenPolicy);
         if (changes) policies.Add(DiffShowPolicy);
         if (editor) policies.Add(EditorOpenPolicy);
         if (canvases) policies.AddRange(CanvasPolicies);
@@ -405,9 +405,9 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             return registry.GetPolicies(context);
         }
 
-        if (context.Services.Get<IAltaPluginCatalog>() is { } catalog)
+        if (context.Services.Get<IAltaPluginCatalog>() is not null)
         {
-            return PoliciesFor(context).Concat(catalog.ListCommandPolicies())
+            return PoliciesFor(context).Concat(new PluginAltaCommandContributor().GetCommandPolicies(new AltaCommandContributionContext { Invocation = context }))
                 .OrderBy(static policy => policy.Path, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
         }
@@ -1833,6 +1833,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             return null;
         }
 
+        if (context.RestrictPlugins) return null;
         var plugins = catalog.ListPlugins();
         var builtInPolicyPaths = new HashSet<string>(PoliciesFor(context).Select(static policy => policy.Path), StringComparer.OrdinalIgnoreCase);
         var pluginCommandCount = policies.Count(policy => !builtInPolicyPaths.Contains(policy.Path));
@@ -6663,6 +6664,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             }
         }
 
+        if (context.RestrictPlugins) return PromptProjectRootResult.Success(null);
         var cwd = context.Cwd ?? Environment.CurrentDirectory;
         if (context.Services.Get<ProjectCatalog>() is { } cwdCatalog)
         {

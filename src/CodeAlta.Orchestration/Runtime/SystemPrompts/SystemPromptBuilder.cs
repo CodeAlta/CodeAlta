@@ -365,15 +365,15 @@ public sealed class SystemPromptBuilder
                 }
             }
 
-            WarnWrongSuffix(root.Path, "system", ".system-prompt.md", diagnostics);
-            WarnWrongSuffix(root.Path, "agents", ".prompt.md", diagnostics);
+            WarnWrongSuffix(roots, root.Path, "system", ".system-prompt.md", diagnostics);
+            WarnWrongSuffix(roots, root.Path, "agents", ".prompt.md", diagnostics);
         }
     }
 
-    private static void WarnWrongSuffix(string root, string folder, string suffix, List<SystemPromptDiagnostic> diagnostics)
+    private static void WarnWrongSuffix(SystemPromptContentRoots roots, string root, string folder, string suffix, List<SystemPromptDiagnostic> diagnostics)
     {
         var directory = Path.Combine(root, folder);
-        if (!Directory.Exists(directory))
+        if (!roots.PrivatePlugins.Allows(directory) || !Directory.Exists(directory))
         {
             return;
         }
@@ -500,6 +500,7 @@ public sealed class SystemPromptBuilder
         bool required = true, IReadOnlyList<string>? pluginPromptRoots = null)
     {
         var candidates = EnumerateExistingRoots(roots, resourceKind == SystemPromptResourceKind.AgentPrompt ? pluginPromptRoots : null)
+            .Where(root => roots.PrivatePlugins.Allows(Path.Combine(root.Path, folder, name + suffix)))
             .Select(root => LoadResource(root, folder, suffix, name, diagnostics, resourceKind))
             .Concat(resourceKind == SystemPromptResourceKind.AgentPrompt ? ExternalAgents(roots, name) : [])
             .Where(static resource => resource is not null)
@@ -538,7 +539,7 @@ public sealed class SystemPromptBuilder
     {
         foreach (var (kind, precedence, folder) in ExternalAgentFiles.Folders(roots))
         {
-            if (ExternalAgentFiles.Read(kind, folder, name) is { } agent)
+            if (roots.PrivatePlugins.Allows(folder) && ExternalAgentFiles.Read(kind, folder, name, roots.PrivatePlugins) is { } agent)
             {
                 yield return new PromptResource(ToPromptSourceLabel(kind), precedence, agent.Path, agent.Body, agent.Description, agent.Name, null,
                     PartialSystemPromptPartOptions.Empty, HashText(agent.Body), PromptCompositionMode.Replace);
@@ -1816,7 +1817,7 @@ public sealed class SystemPromptBuilder
 
     private static IEnumerable<PromptRoot> EnumerateExistingRoots(SystemPromptContentRoots roots, IReadOnlyList<string>? pluginPromptRoots = null)
     {
-        if (Directory.Exists(roots.ShippedPromptRoot))
+        if (roots.PrivatePlugins.Allows(roots.ShippedPromptRoot) && Directory.Exists(roots.ShippedPromptRoot))
         {
             yield return new PromptRoot("built-in", 0, roots.ShippedPromptRoot);
         }
@@ -1825,21 +1826,21 @@ public sealed class SystemPromptBuilder
         {
             foreach (var pluginRoot in pluginPromptRoots)
             {
-                if (!string.IsNullOrWhiteSpace(pluginRoot) && Directory.Exists(pluginRoot))
+                if (!string.IsNullOrWhiteSpace(pluginRoot) && roots.PrivatePlugins.Allows(pluginRoot) && Directory.Exists(pluginRoot))
                 {
                     yield return new PromptRoot("built-in", 0, pluginRoot);
                 }
             }
         }
 
-        if (Directory.Exists(roots.GlobalPromptRoot))
+        if (roots.PrivatePlugins.Allows(roots.GlobalPromptRoot) && Directory.Exists(roots.GlobalPromptRoot))
         {
             yield return new PromptRoot("user-global", 1, roots.GlobalPromptRoot);
         }
 
         foreach (var (precedence, root) in roots.ProjectPromptRoots(2))
         {
-            if (Directory.Exists(root)) yield return new PromptRoot("project", precedence, root);
+            if (roots.PrivatePlugins.Allows(root) && Directory.Exists(root)) yield return new PromptRoot("project", precedence, root);
         }
     }
 

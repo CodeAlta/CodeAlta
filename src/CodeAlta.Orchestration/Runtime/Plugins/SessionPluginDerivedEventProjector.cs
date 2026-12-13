@@ -77,7 +77,7 @@ public sealed class SessionPluginDerivedEventProjector
         var diagnostics = new List<PluginRuntimeDiagnostic>();
         foreach (var registration in registrations)
         {
-            if (registration.Contribution is not PluginSessionEventProjectionContribution contribution)
+            if (!registration.Origin.Allows(false) || registration.Contribution is not PluginSessionEventProjectionContribution contribution)
             {
                 continue;
             }

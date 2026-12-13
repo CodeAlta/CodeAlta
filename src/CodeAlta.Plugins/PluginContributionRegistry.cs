@@ -9,6 +9,9 @@ namespace CodeAlta.Plugins;
 /// </summary>
 public sealed record PluginContributionRegistration
 {
+    /// <summary>Opaque identity of this registration for host tool caches. Never reused after reload.</summary>
+    public Guid OwnerToken { get; } = Guid.NewGuid();
+
     /// <summary>Gets the host's provenance for the activation that owns this contribution.</summary>
     public PluginOrigin Origin { get; internal init; } = new(PluginOriginKind.Local);
 

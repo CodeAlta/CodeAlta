@@ -53,6 +53,9 @@ public sealed class SessionSandboxTests
         await using var f = await Fixture.CreateAsync();
         await f.CreateSessionAsync("s");
         Assert.IsFalse((await f.Runtime.GetSessionSandboxAsync("s")).IsSandboxed, "nothing sandboxes a session by default");
+        Assert.IsNull(await f.Runtime.TryGetSessionSandboxAsync("absent"));
+        Assert.IsEmpty((await f.Runtime.GetSandboxMcpServersAsync("absent", default))!);
+        Assert.IsNull(await f.Runtime.GetSandboxMcpServersAsync("s", default));
 
         f.WriteConfig("[sandbox]\nall_sessions = \"workspace\"\n");
         var all = await f.Runtime.GetSessionSandboxAsync("s");
@@ -655,7 +658,8 @@ public sealed class SessionSandboxTests
         Assert.IsTrue((await f.RoutedTools("root").CallAsync("write_file", new { path = Path.Combine("repos", "billing", "services", "api", "a.cs"), content = "a" })).Success);
         var protectedByRoot = backend.Starts.Last().Protected.ToList();
         foreach (var settings in new[] { Path.Combine(api.ProjectPath, ".alta", "config.toml"), Path.Combine(old, ".alta", "config.toml"),
-                     Path.Combine(billing.ProjectPath, ".alta", "projects.toml") })
+                     Path.Combine(billing.ProjectPath, ".alta", "projects.toml"), Path.Combine(old, ".alta", "plugins"),
+                     Path.Combine(api.ProjectPath, ".alta", "projects.toml"), Path.Combine(api.ProjectPath, ".alta", "plugins") })
             CollectionAssert.Contains(protectedByRoot, settings, settings);
 
         await f.CreateSessionAsync("api", api);

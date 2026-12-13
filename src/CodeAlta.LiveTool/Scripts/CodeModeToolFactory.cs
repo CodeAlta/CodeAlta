@@ -324,8 +324,7 @@ public static class CodeModeToolFactory
         var identity = new AltaCallerIdentity
         {
             Kind = string.IsNullOrWhiteSpace(caller.CallerKind) ? "agent" : caller.CallerKind,
-            // A run names its own session: the session the user looks at may be another one.
-            SourceSessionId = invocation.RunTools is not null ? sessionId : caller.SourceSessionIdProvider?.Invoke() ?? caller.SourceSessionId,
+            SourceSessionId = dispatcher.SourceSessionOf(invocation, caller),
             SourceAgentId = caller.SourceAgentId,
             SourceProjectId = caller.SourceProjectIdProvider?.Invoke() ?? caller.SourceProjectId,
             PluginRuntimeKey = caller.PluginRuntimeKey,

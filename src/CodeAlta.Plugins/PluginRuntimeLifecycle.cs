@@ -118,6 +118,9 @@ public sealed partial class ActivePluginInstance : IAsyncDisposable
     /// <summary>Gets the provenance the host assigned at activation.</summary>
     public PluginOrigin Origin => SourcePackage?.Origin ?? PluginOrigin.BuiltIn;
 
+    /// <summary>Opaque identity of this activation, including plugins contributing only before-run hooks.</summary>
+    public Guid OwnerToken { get; } = Guid.NewGuid();
+
     /// <summary>Gets the plugin load context for dynamic plugins while the activation is still holding it.</summary>
     public PluginAssemblyLoadContext? LoadContext => _loadContext;
 

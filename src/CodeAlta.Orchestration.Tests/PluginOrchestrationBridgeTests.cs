@@ -54,7 +54,7 @@ public sealed class PluginOrchestrationBridgeTests
     }
 
     [TestMethod]
-    public async Task ATool_OfAPluginThatIsBuiltAgain_CallsTheVersionThatRuns()
+    public async Task ATool_OfAPluginThatIsBuiltAgain_RequiresANewBinding()
     {
         var registry = new PluginContributionRegistry();
         static PluginAgentToolContribution Tool(string name, string version) => new()
@@ -83,10 +83,13 @@ public sealed class PluginOrchestrationBridgeTests
         Assert.AreEqual(0, bridge.CreateAgentTools(pluginRuntimeKeys: []).Count);
         Assert.AreEqual("ok: v1", await CallAsync(tools[0]));
 
-        // The plugin is built again. A session keeps the tool it was given, which looks the same: it calls the new one.
+        // The plugin is built again. Even an identical name and schema cannot authorize the new activation.
         registry.RemoveByPlugin("plugin:notes");
+        Start("plugin:impostor", 1, Tool("note_version", "impostor"));
+        Assert.AreEqual("failed: The plugin that provides the tool 'note_version' is not running.", await CallAsync(tools[0]));
+        registry.RemoveByPlugin("plugin:impostor");
         Start("plugin:notes", 2, Tool("note_version", "v2"));
-        Assert.AreEqual("ok: v2", await CallAsync(tools[0]));
+        Assert.AreEqual("failed: The plugin that provides the tool 'note_version' is not running.", await CallAsync(tools[0]));
         Assert.AreEqual("ok: v2", await CallAsync(bridge.CreateAgentTools(pluginRuntimeKeys: ["plugin:notes"]).Single()));
 
         // A tool the new version no longer has, and the tools of a plugin that was stopped, say so.
@@ -152,6 +155,35 @@ public sealed class PluginOrchestrationBridgeTests
         Assert.AreEqual(0, runs);
         Assert.IsTrue((await CallAsync("clock", "boxed")).Success, "A tool marked safe runs.");
         Assert.IsTrue((await CallAsync("accounts", "free")).Success, "A session that is not sandboxed runs every tool.");
+    }
+
+    [TestMethod]
+    public async Task AnInjectedTool_IsBoundToItsOriginalSessionActivationAndMcpGrants()
+    {
+        var registry = new PluginContributionRegistry();
+        var started = await new PluginRuntimeActivator(registry).ActivateAsync(CreateDiscovered<RunAugmentationFixturePlugin>(), null, null,
+            new PluginActivationOptions { HostInfo = CreateHeadlessHostInfo() });
+        await using var active = started.ActivePlugin!;
+        IReadOnlyList<ActivePluginInstance> running = [active];
+        IReadOnlyList<string>? grants = ["fixture"];
+        var bridge = new PluginOrchestrationBridge(new PluginContributionAdapterService(registry), () => running)
+        {
+            SandboxMcpServersOf = (_, _) => ValueTask.FromResult<IReadOnlyList<string>?>(grants),
+        };
+        var options = new SessionExecutionOptions { ProviderId = new ModelProviderId("local"), WorkingDirectory = Environment.CurrentDirectory,
+            OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)) };
+        var run = await bridge.AugmentRunAsync(options, AgentInput.Text("hello"), null, "session-1");
+        var tool = run.ExecutionOptions.Tools!.Single();
+        async Task<bool> Invoke(string session) => (await tool.Handler(
+            new AgentToolInvocation(options.ProviderId, session, "call", tool.Spec.Name, JsonSerializer.SerializeToElement(new { })), default)).Success;
+        Assert.IsTrue(await Invoke("session-1"));
+        Assert.IsFalse(await Invoke("other"));
+        grants = [];
+        Assert.IsFalse(await Invoke("session-1"));
+        grants = ["fixture"];
+        running = [];
+        Assert.IsFalse(await Invoke("session-1"));
+        Assert.IsEmpty((await bridge.AugmentAttachmentAsync(run.ExecutionOptions, null, "session-1")).Tools!);
     }
 
     [TestMethod]
@@ -273,6 +305,7 @@ public sealed class PluginOrchestrationBridgeTests
             {
                 AdditionalMessages = [new PluginPromptMessage { Role = PluginPromptMessageRole.Developer, Content = "fixture per-turn context" }],
                 PreferredToolNames = ["mcp__fixture__read"],
+                AdditionalToolsFollowSandbox = true,
                 AdditionalTools =
                 [
                     new AgentToolDefinition(

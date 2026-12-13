@@ -48,7 +48,7 @@ public sealed partial class PluginOrchestrationBridge
             return PluginCompactionPreparation.Empty;
         }
 
-        var options = SessionScope(session, spaceId);
+        var options = await ResolveSessionAsync(SessionScope(session, spaceId), cancellationToken).ConfigureAwait(false);
         var seed = activePlugins[0];
         var planSummary = $"Manual compaction requested for '{session.Title}'.";
         var before = await _adapter.RunCompactionAsync(
@@ -155,7 +155,7 @@ public sealed partial class PluginOrchestrationBridge
             return;
         }
 
-        var options = SessionScope(session, spaceId);
+        var options = await ResolveSessionAsync(SessionScope(session, spaceId), cancellationToken).ConfigureAwait(false);
         var seed = activePlugins[0];
         await _adapter.RunCompactionAsync(
             after: new PluginAfterCompactionContext

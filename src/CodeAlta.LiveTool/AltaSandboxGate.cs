@@ -50,13 +50,26 @@ internal static class AltaSandboxGate
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Gets the sandbox of a session, or null when it is not sandboxed.</summary>
-    public static async Task<AltaSessionSandbox?> OfAsync(AltaCommandContext context, string sessionId)
+    // A caller outside the session catalog retains ordinary command semantics, but never proves
+    // eligibility for external contributions. A resolved sandbox with an empty server list is still a sandbox.
+    public static async Task<(AltaSessionSandbox? Sandbox, bool Unrestricted)> ResolveAsync(AltaCommandContext context, string? sessionId)
     {
-        if (context.Services.Get<AltaSandboxedSessions>() is { } sessions) return await sessions.Of(sessionId, context.CancellationToken).ConfigureAwait(false);
-        if (context.Services.Get<SessionRuntimeService>() is not { } runtime) return null;
-        var sandbox = await runtime.GetSessionSandboxAsync(sessionId, context.CancellationToken).ConfigureAwait(false);
-        return sandbox.IsSandboxed ? new AltaSessionSandbox(sandbox.Profile?.Name ?? sandbox.Choice.Profile ?? "?", sandbox.Profile?.McpServers ?? []) : null;
+        if (string.IsNullOrWhiteSpace(sessionId)) return default;
+        if (context.Services.Get<AltaSandboxedSessions>() is { } sessions)
+        {
+            var resolved = await sessions.Of(sessionId.Trim(), context.CancellationToken).ConfigureAwait(false);
+            return (resolved, resolved is null);
+        }
+        if (context.Services.Get<SessionRuntimeService>() is not { } runtime) return default;
+        var sandbox = await runtime.TryGetSessionSandboxAsync(sessionId.Trim(), context.CancellationToken).ConfigureAwait(false);
+        if (sandbox is null) return default;
+        return sandbox.IsSandboxed
+            ? (new AltaSessionSandbox(sandbox.Profile?.Name ?? sandbox.Choice.Profile ?? "?", sandbox.Profile?.McpServers ?? []), false)
+            : (null, true);
     }
+
+    public static async Task<AltaSessionSandbox?> OfAsync(AltaCommandContext context, string sessionId)
+        => (await ResolveAsync(context, sessionId).ConfigureAwait(false)).Sandbox;
 
     /// <summary>Gets the sandbox of the calling session, or null when it is not sandboxed or no session calls.</summary>
     public static async Task<AltaSessionSandbox?> OfCallerAsync(AltaCommandContext context)
@@ -79,7 +92,8 @@ internal static class AltaSandboxGate
         // The path starts with the name of the application.
         for (var count = words.Length; count > 1; count--)
         {
-            if (Allowed.Contains(string.Join(' ', words, 1, count - 1))) return true;
+            if (Allowed.Contains(string.Join(' ', words, 1, count - 1)))
+                return !string.Equals(words[1], "plugin", StringComparison.OrdinalIgnoreCase) || words.Length == 3;
         }
 
         return false;

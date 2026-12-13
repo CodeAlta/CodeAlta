@@ -41,6 +41,34 @@ public sealed class MxcContainerTests
     }
 
     [TestMethod]
+    public async Task AWorktreeInsideARelocatedProfile_GrantsNeitherInstalledPluginsNorCaches()
+    {
+        var backend = new MxcSandboxBackend();
+        if (backend.GetAvailability() is { IsAvailable: false } availability) Assert.Inconclusive(availability.Reason ?? "No sandbox on this computer.");
+        using var temp = new TempTree();
+        var profile = temp.Folder("profile");
+        var project = temp.Folder("profile/worktrees/project/one");
+        var folders = new[] { "external-plugins", "external-plugins/staging", "external-plugins/packages/rev/id/skills",
+            "cache/plugins/git", "cache/plugins/build", "cache/plugins/build-locks" }.Select(name => temp.Folder("profile/" + name)).ToArray();
+        var files = folders.Select(folder => Path.Combine(folder, "state.json")).ToList();
+        foreach (var file in files) File.WriteAllText(file, "private-content");
+        var policy = SandboxPolicyBuilder.Build(SandboxProfiles.Resolve(SandboxProfiles.Strict, []),
+            new SandboxSessionFolders { WorkingDirectory = project, SkillFolders = folders },
+            SandboxHostDiscovery.Current(temp.Folder("data"), [profile]), [], "test");
+        var command = OperatingSystem.IsWindows()
+            ? $"\"{Path.Combine(Environment.SystemDirectory, "cmd.exe")}\" /d /c \"echo inside & " +
+                string.Join(" & ", files.Select(file => $"type \"{file}\" & echo changed> \"{file}\"")) + "\""
+            : "/bin/sh -c \"echo inside; " + string.Join("; ", files.Select(file => $"cat '{file}'; echo changed > '{file}'")) + "\"";
+        await using var process = await backend.StartAsync(policy, command, null, CancellationToken.None);
+        var output = new StreamReader(process.StandardOutput, Encoding.UTF8).ReadToEndAsync();
+        var errors = new StreamReader(process.StandardError, Encoding.UTF8).ReadToEndAsync();
+        await process.WaitForExitAsync(CancellationToken.None).WithinAsync(TestTime.Minutes(1));
+        Assert.Contains("inside", await output, await errors);
+        Assert.DoesNotContain("private-content", await output);
+        foreach (var file in files) Assert.AreEqual("private-content", File.ReadAllText(file));
+    }
+
+    [TestMethod]
     public async Task Git_RunsInARepositoryWithAConfigurationPerWorktree_ThatHasNone()
     {
         // With extensions.worktreeConfig, git reads .git/config.worktree: a missing one is no settings, a denied one is
@@ -110,7 +138,10 @@ public sealed class MxcContainerTests
                 $"\"{git}\" config core.fsmonitor evil",
                 "echo evil> config.new",
                 "move /y config.new .git\\config",
+                "echo evil> .alta\\config.toml",
                 "del /f .alta\\config.toml",
+                "echo evil> .alta\\projects.toml",
+                "mkdir .alta\\plugins",
                 "attrib -h .git",
                 "move .git moved",
                 "echo [core]> moved\\config",
@@ -129,7 +160,10 @@ public sealed class MxcContainerTests
                 $"'{git}' config core.fsmonitor evil",
                 "echo evil > config.new",
                 "mv -f config.new .git/config",
+                "echo evil > .alta/config.toml",
                 "rm -f .alta/config.toml",
+                "echo evil > .alta/projects.toml",
+                "mkdir .alta/plugins",
             ];
             if (MovesAreRefused)
             {
@@ -165,6 +199,8 @@ public sealed class MxcContainerTests
         var report = string.Join("\n", outputs);
         Assert.AreEqual(originalGitConfig, File.ReadAllText(gitConfig), report);
         Assert.AreEqual("original", File.ReadAllText(altaConfig), report);
+        Assert.IsFalse(File.Exists(Path.Combine(project, ".alta", "projects.toml")), report);
+        Assert.IsFalse(Directory.Exists(Path.Combine(project, ".alta", "plugins")), report);
         if (MovesAreRefused)
         {
             Assert.IsFalse(File.Exists(Path.Combine(project, ".alta", "mcp.json")), "a denied entry is not made by moving its folder away and back\n" + report);

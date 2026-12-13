@@ -66,7 +66,7 @@ public sealed partial class PluginOrchestrationBridge
     /// Gets or sets what reads the MCP servers a sandboxed session may use: null for a session that is not sandboxed. A
     /// sandboxed session gets only the plugin tools marked <see cref="PluginToolActivationPolicy.SafeInSandbox"/>, and the
     /// before-run hooks are told its servers (<see cref="PluginBeforeAgentRunContext.SandboxMcpServers"/>). Null where the
-    /// host keeps no sessions: no session is sandboxed.
+    /// host keeps no sessions: no external contributions are eligible.
     /// </summary>
     public Func<string, CancellationToken, ValueTask<IReadOnlyList<string>?>>? SandboxMcpServersOf { get; set; }
 
@@ -83,12 +83,15 @@ public sealed partial class PluginOrchestrationBridge
         IReadOnlyList<PluginPromptAttachment>? attachments = null,
         PluginAdapterOperationOptions? options = null,
         CancellationToken cancellationToken = default)
-        => _adapter.ProcessPromptSubmittingAsync(
-            _getActivePlugins(),
-            text,
-            attachments,
-            MarkHeadless(options),
-            cancellationToken);
+        => ProcessPromptAsync(text, attachments, MarkHeadless(options), cancellationToken);
+
+    /// <summary>Processes a prompt with the frontend's capabilities and host-resolved session policy.</summary>
+    public async ValueTask<PluginPromptAdapterResult> ProcessPromptAsync(string text, IReadOnlyList<PluginPromptAttachment>? attachments,
+        PluginAdapterOperationOptions options, CancellationToken cancellationToken)
+    {
+        var scope = await ResolveSessionAsync(options, cancellationToken).ConfigureAwait(false);
+        return await _adapter.ProcessPromptSubmittingAsync(_getActivePlugins(), text, attachments, scope, cancellationToken).ConfigureAwait(false);
+    }
 
     /// <summary>
     /// Runs the prompt submission hooks (<see cref="PluginBase.GetPromptProcessors"/>, then
@@ -157,7 +160,7 @@ public sealed partial class PluginOrchestrationBridge
         PluginBeforeAgentRunContext template,
         PluginAdapterOperationOptions? options = null,
         CancellationToken cancellationToken = default)
-        => _adapter.BeforeAgentRunAsync(_getActivePlugins(), template, MarkHeadless(options), cancellationToken);
+        => _adapter.BeforeAgentRunAsync(_getActivePlugins(), template, MarkHeadless(options) with { UnrestrictedSession = false }, cancellationToken);
 
     /// <summary>
     /// Runs final instruction processor plugin hooks for orchestration.
@@ -166,11 +169,12 @@ public sealed partial class PluginOrchestrationBridge
     /// <param name="options">Operation scope options.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The instruction processing adapter result.</returns>
-    public ValueTask<PluginInstructionProcessingAdapterResult> ProcessInstructionsAsync(
+    public async ValueTask<PluginInstructionProcessingAdapterResult> ProcessInstructionsAsync(
         PluginInstructionProcessingContext template,
         PluginAdapterOperationOptions? options = null,
         CancellationToken cancellationToken = default)
-        => _adapter.ProcessInstructionsAsync(_getActivePlugins(), template, MarkHeadless(options), cancellationToken);
+        => await _adapter.ProcessInstructionsAsync(_getActivePlugins(), template,
+            await ResolveSessionAsync(MarkHeadless(options), cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
 
     /// <summary>
     /// Gets plugin-contributed agent tools applicable to an orchestration scope.
@@ -178,7 +182,7 @@ public sealed partial class PluginOrchestrationBridge
     /// <param name="options">Operation scope options.</param>
     /// <returns>Applicable agent tool contributions.</returns>
     public IReadOnlyList<PluginAgentToolContribution> GetAgentTools(PluginAdapterOperationOptions? options = null)
-        => _adapter.GetAgentTools(MarkHeadless(options));
+        => _adapter.GetAgentTools(MarkHeadless(options) with { UnrestrictedSession = false });
 
     /// <summary>
     /// Returns the agent tools that plugins contribute to a scope, as a run gets them: each one runs the code of the
@@ -190,15 +194,16 @@ public sealed partial class PluginOrchestrationBridge
     /// <returns>The tools, ready for a run.</returns>
     public IReadOnlyList<AgentToolDefinition> CreateAgentTools(PluginAdapterOperationOptions? options = null, IReadOnlyCollection<string>? pluginRuntimeKeys = null)
     {
-        var effectiveOptions = MarkHeadless(options);
-        // The tools the scope is given, then those of the plugins that were asked for.
-        var applicable = _adapter.GetAgentTools(effectiveOptions);
-        return [.. _adapter.GetContributions<PluginAgentToolContribution>(PluginPoint.AgentTool, effectiveOptions)
-            .Where(registration => pluginRuntimeKeys is null || pluginRuntimeKeys.Contains(registration.Handle.PluginRuntimeKey))
-            .Select(static registration => registration.Contribution)
-            .OfType<PluginAgentToolContribution>()
-            .Where(tool => applicable.Contains(tool))
-            .Select(tool => WrapPluginTool(tool.Definition, effectiveOptions, contributed: true))];
+        var scope = MarkHeadless(options) with { UnrestrictedSession = false };
+        return RegisteredTools(scope, pluginRuntimeKeys, sandboxed: scope.SessionId is not null && SandboxMcpServersOf is not null);
+    }
+
+    /// <summary>Offers tools to an existing session, resolving its confinement before projecting any definitions.</summary>
+    public async Task<IReadOnlyList<AgentToolDefinition>> CreateAgentToolsAsync(PluginAdapterOperationOptions options,
+        IReadOnlyCollection<string>? pluginRuntimeKeys, CancellationToken cancellationToken)
+    {
+        var scope = await ResolveSessionAsync(MarkHeadless(options), cancellationToken).ConfigureAwait(false);
+        return RegisteredTools(scope, pluginRuntimeKeys, sandboxed: SandboxMcpServersOf is not null && !scope.UnrestrictedSession);
     }
 
     /// <summary>
@@ -217,28 +222,43 @@ public sealed partial class PluginOrchestrationBridge
         CancellationToken cancellationToken = default)
         => BuildAugmentationAsync(executionOptions, input, options, isRun: true, [], cancellationToken);
 
-    // A session that is only being created gets what plugins contribute to every run of its scope (their
-    // tools and prompt parts); the before-run hooks wait for a run.
+    /// <summary>Augments a run using the frontend's capabilities. The host resolves session access before callbacks.</summary>
+    public Task<PluginAgentRunAugmentation> BuildInteractiveRunAsync(SessionExecutionOptions executionOptions, AgentInput input,
+        PluginAdapterOperationOptions options, IReadOnlyList<PluginSystemPromptContribution> promptContributions, CancellationToken cancellationToken)
+        => BuildAugmentationAsync(executionOptions, input, options, true, promptContributions, cancellationToken, interactive: true);
+
+    // A newly created session gets the applicable tools and prompt parts; before-run hooks wait for a run.
     private async Task<PluginAgentRunAugmentation> BuildAugmentationAsync(
         SessionExecutionOptions executionOptions,
         AgentInput input,
         PluginAdapterOperationOptions? options,
         bool isRun,
         IReadOnlyList<PluginSystemPromptContribution> promptContributions,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool interactive = false)
     {
         ArgumentNullException.ThrowIfNull(executionOptions);
         ArgumentNullException.ThrowIfNull(input);
 
-        var activePlugins = _getActivePlugins();
-        if (activePlugins.Count == 0)
+        var scope = interactive ? options! : MarkHeadless(options);
+        var (effectiveOptions, sandboxServers) = await ResolveAccessAsync(scope, cancellationToken).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(executionOptions.Sandbox) && sandboxServers is null
+            && !string.Equals(executionOptions.Sandbox.Trim(), CodeAlta.Sandbox.SandboxProfiles.Off, StringComparison.OrdinalIgnoreCase))
         {
-            return new PluginAgentRunAugmentation();
+            effectiveOptions = effectiveOptions with { UnrestrictedSession = false };
+            sandboxServers = [];
         }
 
-        var effectiveOptions = MarkHeadless(options);
-        var sandboxServers = await SandboxMcpServersAsync(effectiveOptions.SessionId, cancellationToken).ConfigureAwait(false);
-        var activeTools = MergeTools(executionOptions.Tools, effectiveOptions, sandboxed: sandboxServers is not null);
+        // Recreate plugin tools from admitted registrations, never carry forward an old run's wrappers.
+        var existing = HostTools(executionOptions.Tools);
+        var activePlugins = _adapter.GetApplicableActivePlugins(_getActivePlugins(), effectiveOptions).ToArray();
+        if (activePlugins.Length == 0)
+        {
+            return new PluginAgentRunAugmentation { Tools = existing };
+        }
+
+        var activeTools = (existing ?? []).Concat(RegisteredTools(effectiveOptions, null, sandboxServers is not null))
+            .DistinctBy(static tool => tool.Spec.Name, StringComparer.OrdinalIgnoreCase).ToList();
         var seed = activePlugins[0];
         var beforeTemplate = new PluginBeforeAgentRunContext
         {
@@ -246,7 +266,7 @@ public sealed partial class PluginOrchestrationBridge
             Services = seed.RuntimeContext.Services,
             PromptText = ExtractText(input),
             Input = input,
-            ActiveToolNames = (activeTools ?? []).Select(static tool => tool.Spec.Name).ToArray(),
+            ActiveToolNames = activeTools.Select(static tool => tool.Spec.Name).ToArray(),
             LoadedTools = isRun && LoadedToolsOf is { } loadedToolsOf && !string.IsNullOrWhiteSpace(effectiveOptions.SessionId)
                 ? await loadedToolsOf(effectiveOptions.SessionId, cancellationToken).ConfigureAwait(false)
                 : [],
@@ -254,9 +274,10 @@ public sealed partial class PluginOrchestrationBridge
                 && await defersToolsOf(effectiveOptions.ProviderId, effectiveOptions.Model, cancellationToken).ConfigureAwait(false),
             SandboxMcpServers = sandboxServers,
         };
-        var before = isRun
-            ? (await _adapter.BeforeAgentRunAsync(activePlugins, beforeTemplate, effectiveOptions, cancellationToken).ConfigureAwait(false)).Result
-            : PluginBeforeAgentRunResult.Empty;
+        var hooks = isRun
+            ? await _adapter.BeforeAgentRunAsync(activePlugins, beforeTemplate, effectiveOptions, cancellationToken).ConfigureAwait(false)
+            : new PluginBeforeAgentRunAdapterResult { Result = PluginBeforeAgentRunResult.Empty };
+        var before = hooks.Result;
         if (before.Cancel)
         {
             return new PluginAgentRunAugmentation
@@ -265,7 +286,13 @@ public sealed partial class PluginOrchestrationBridge
             };
         }
 
-        activeTools = MergeRunTools(activeTools, before.AdditionalTools, effectiveOptions);
+        var names = activeTools.Select(static tool => tool.Spec.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        for (var index = 0; index < hooks.ToolOwners.Count; index++)
+        {
+            var tool = before.AdditionalTools[index];
+            if (names.Add(tool.Spec.Name))
+                activeTools.Add(new PluginTool(this, effectiveOptions, tool, null, hooks.ToolOwners[index], sandboxServers).Wrap());
+        }
         // The parts the prompt-submit hooks gave this prompt come first, as the terminal host composes them.
         var temporary = promptContributions.Count == 0 ? before.TemporaryPromptContributions
             : [.. promptContributions, .. before.TemporaryPromptContributions];
@@ -274,14 +301,12 @@ public sealed partial class PluginOrchestrationBridge
         var systemText = await BuildPromptTextAsync(
             systemParts.Parts,
             temporary.Where(static part => part.Channel == PluginPromptChannel.System),
-            seed,
             effectiveOptions,
             PluginPromptChannel.System,
             cancellationToken).ConfigureAwait(false);
         var developerText = await BuildPromptTextAsync(
             developerParts.Parts,
             temporary.Where(static part => part.Channel == PluginPromptChannel.Developer),
-            seed,
             effectiveOptions,
             PluginPromptChannel.Developer,
             cancellationToken).ConfigureAwait(false);
@@ -292,7 +317,7 @@ public sealed partial class PluginOrchestrationBridge
         return new PluginAgentRunAugmentation
         {
             Input = AppendAdditionalMessages(input, before.AdditionalMessages),
-            Tools = activeTools,
+            Tools = activeTools.Count == 0 ? existing : activeTools,
             AdditionalSystemMessage = systemText,
             AdditionalDeveloperInstructions = developerText,
             InstructionProcessor = instructionProcessor,
@@ -517,7 +542,7 @@ public sealed partial class PluginOrchestrationBridge
     /// <param name="options">Operation scope options.</param>
     /// <returns>Applicable transient session event projection contributions.</returns>
     public IReadOnlyList<PluginContributionRegistration> GetSessionEventProjectors(PluginAdapterOperationOptions? options = null)
-        => _adapter.GetContributions<PluginSessionEventProjectionContribution>(PluginPoint.SessionEventProjection, MarkHeadless(options));
+        => _adapter.GetContributions<PluginSessionEventProjectionContribution>(PluginPoint.SessionEventProjection, MarkHeadless(options) with { UnrestrictedSession = false });
 
     /// <summary>
     /// Broadcasts an agent event to headless orchestration plugin hooks.
@@ -526,11 +551,12 @@ public sealed partial class PluginOrchestrationBridge
     /// <param name="options">Operation scope options.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>Diagnostics raised while observing the event.</returns>
-    public ValueTask<IReadOnlyList<PluginRuntimeDiagnostic>> ObserveAgentEventAsync(
+    public async ValueTask<IReadOnlyList<PluginRuntimeDiagnostic>> ObserveAgentEventAsync(
         PluginAgentEventContext template,
         PluginAdapterOperationOptions? options = null,
         CancellationToken cancellationToken = default)
-        => _adapter.ObserveAgentEventAsync(_getActivePlugins(), template, MarkHeadless(options), cancellationToken);
+        => await _adapter.ObserveAgentEventAsync(_getActivePlugins(), template,
+            await ResolveSessionAsync(MarkHeadless(options), cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
 
     /// <summary>
     /// Runs compaction plugin hooks for orchestration.
@@ -542,128 +568,110 @@ public sealed partial class PluginOrchestrationBridge
     /// <param name="options">Operation scope options.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The compaction adapter result.</returns>
-    public ValueTask<PluginCompactionAdapterResult> RunCompactionAsync(
+    public async ValueTask<PluginCompactionAdapterResult> RunCompactionAsync(
         PluginBeforeCompactionContext? before = null,
         PluginCompactionInstructionContext? instructions = null,
         PluginCompactionReducerContext? reducer = null,
         PluginAfterCompactionContext? after = null,
         PluginAdapterOperationOptions? options = null,
         CancellationToken cancellationToken = default)
-        => _adapter.RunCompactionAsync(before, instructions, reducer, after, MarkHeadless(options), cancellationToken);
+        => await _adapter.RunCompactionAsync(before, instructions, reducer, after,
+            await ResolveSessionAsync(MarkHeadless(options), cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
 
-    private IReadOnlyList<AgentToolDefinition>? MergeTools(IReadOnlyList<AgentToolDefinition>? existingTools, PluginAdapterOperationOptions options, bool sandboxed)
+    internal IReadOnlyList<AgentToolDefinition>? HostTools(IReadOnlyList<AgentToolDefinition>? tools)
+    {
+        if (tools is null) return null;
+        bool FromPlugin(AgentToolDefinition tool) => tool.Handler.Target is PluginTool || _adapter.FindToolPlugin(tool.Spec) is not null;
+        return tools.Any(FromPlugin) ? [.. tools.Where(tool => !FromPlugin(tool))] : tools;
+    }
+
+    private bool HasOwner(PluginContributionRegistration registration)
+        => registration.Origin.Kind != PluginOriginKind.External || _getActivePlugins().Any(active =>
+            active.RuntimeContext.IsValid && active.Origin == registration.Origin
+            && active.Contributions.Any(item => ReferenceEquals(item, registration)));
+
+    private IReadOnlyList<AgentToolDefinition> RegisteredTools(PluginAdapterOperationOptions scope, IReadOnlyCollection<string>? runtimeKeys, bool sandboxed)
     {
         var tools = new List<AgentToolDefinition>();
-        if (existingTools is not null)
+        foreach (var registration in _adapter.GetAgentToolRegistrations(scope))
         {
-            tools.AddRange(existingTools);
+            if (runtimeKeys is not null && !runtimeKeys.Contains(registration.Handle.PluginRuntimeKey)) continue;
+            if (!HasOwner(registration)) continue;
+            var tool = (PluginAgentToolContribution)registration.Contribution;
+            if (sandboxed && !tool.ActivationPolicy.SafeInSandbox) continue;
+            tools.Add(new PluginTool(this, scope, tool.Definition, registration, null, null).Wrap());
         }
-
-        foreach (var contribution in _adapter.GetAgentTools(options))
-        {
-            // A plugin tool runs here: a sandboxed session gets only those that keep it in its sandbox.
-            if (sandboxed && !contribution.ActivationPolicy.SafeInSandbox) continue;
-            tools.Add(WrapPluginTool(contribution.Definition, options, contributed: true));
-        }
-
-        return tools.Count == 0 ? null : tools;
+        return tools;
     }
 
-    private IReadOnlyList<AgentToolDefinition>? MergeRunTools(
-        IReadOnlyList<AgentToolDefinition>? existingTools,
-        IReadOnlyList<AgentToolDefinition> additionalTools,
-        PluginAdapterOperationOptions options)
+    // An identical schema from another activation is not the same tool. The session cache must renew its handler.
+    internal static string ToolIdentity(AgentToolDefinition tool)
+        => tool.Handler.Target is PluginTool binding ? binding.Identity : string.Empty;
+
+    private sealed class PluginTool(PluginOrchestrationBridge bridge, PluginAdapterOperationOptions scope, AgentToolDefinition tool,
+        PluginContributionRegistration? registration, ActivePluginInstance? injectedBy, IReadOnlyList<string>? grantedServers)
     {
-        if (additionalTools.Count == 0)
-        {
-            return existingTools;
-        }
+        public string Identity { get; } = (registration?.OwnerToken ?? injectedBy!.OwnerToken).ToString("N")
+            + (grantedServers is null ? "" : ":" + string.Join('\u001f', grantedServers));
 
-        var tools = new List<AgentToolDefinition>();
-        var toolNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (existingTools is not null)
+        public AgentToolDefinition Wrap() => tool with { Handler = InvokeAsync };
+
+        private async Task<AgentToolResult> InvokeAsync(AgentToolInvocation invocation, CancellationToken token)
         {
-            foreach (var tool in existingTools)
+            var session = invocation.SessionId;
+            var (current, servers) = await bridge.ResolveAccessAsync(scope with { SessionId = session }, token).ConfigureAwait(false);
+            var origin = registration?.Origin ?? injectedBy?.Origin;
+            if (origin is null || !origin.Allows(current.UnrestrictedSession)
+                || (origin.Kind == PluginOriginKind.External && !string.Equals(scope.SessionId, session, StringComparison.Ordinal)))
+                return Refused();
+
+            if (registration is not null)
             {
-                if (toolNames.Add(tool.Spec.Name))
-                {
-                    tools.Add(tool);
-                }
+                var policy = ((PluginAgentToolContribution)registration.Contribution).ActivationPolicy;
+                if (servers is not null && !policy.SafeInSandbox) return Refused();
+                if (policy.StartsPrograms && await bridge.ShellTurnedOffAsync(scope, session, token).ConfigureAwait(false))
+                    return Failed($"`shell_command` is turned off for this session: it cannot use '{tool.Spec.Name}', which starts programs with the arguments it is given. Use the other tools of the session, or ask the user.");
+                if (!bridge.HasOwner(registration) || !bridge._adapter.GetAgentToolRegistrations(current).Any(candidate => ReferenceEquals(candidate, registration)))
+                    return Stopped();
             }
-        }
-
-        foreach (var tool in additionalTools)
-        {
-            if (toolNames.Add(tool.Spec.Name))
+            else
             {
-                tools.Add(WrapPluginTool(tool, options));
+                // A before-run hook chose its tools for this session and its exact MCP grants, not for a later profile.
+                if (!string.Equals(scope.SessionId, session, StringComparison.Ordinal)
+                    || (servers is null) != (grantedServers is null)
+                    || (servers is not null && !servers.SequenceEqual(grantedServers!, StringComparer.Ordinal))) return Refused();
+                if (!bridge._adapter.GetApplicableActivePlugins(bridge._getActivePlugins(), current).Any(active => ReferenceEquals(active, injectedBy)))
+                    return Stopped();
             }
+
+            // A raw run registry would let a plugin add a handler without an owner or an invocation check.
+            if (origin.Kind == PluginOriginKind.External) invocation = invocation with { RunTools = null };
+            ToolOperation.Value = current;
+            return await tool.Handler(invocation, token).ConfigureAwait(false);
         }
 
-        return tools.Count == 0 ? null : tools;
+        private AgentToolResult Refused() => Failed($"This session is sandboxed or the tool grant has changed: it cannot use '{tool.Spec.Name}'.");
+        private AgentToolResult Stopped() => Failed($"The plugin that provides the tool '{tool.Spec.Name}' is not running.");
+        private static AgentToolResult Failed(string message) => new(false, [new AgentToolResultItem.Text(message)], message);
     }
 
-    // A session keeps the tools it was given while they look the same (name, description, parameters). A plugin
-    // that is built again has a new tool that looks the same: a contributed tool is the one its plugin has when it
-    // is called, never the tool of a version that was stopped.
-    private AgentToolDefinition WrapPluginTool(AgentToolDefinition given, PluginAdapterOperationOptions options, bool contributed = false)
+    private async ValueTask<(PluginAdapterOperationOptions Scope, IReadOnlyList<string>? Servers)> ResolveAccessAsync(
+        PluginAdapterOperationOptions scope, CancellationToken token)
     {
-        return given with
-        {
-            Handler = async (invocation, cancellationToken) =>
-            {
-                // Scoped to this call: an async method's changes to the flow do not reach its caller.
-                ToolOperation.Value = options;
-                var contribution = contributed ? CurrentTool(given, options) : null;
-                var definition = contributed ? contribution?.Definition : given;
-                if (definition is null)
-                {
-                    var stopped = $"The plugin that provides the tool '{given.Spec.Name}' is not running.";
-                    return new AgentToolResult(false, [new AgentToolResultItem.Text(stopped)], stopped);
-                }
-
-                // A tool that runs programs as a shell would is one more shell.
-                if (contribution is { ActivationPolicy.StartsPrograms: true } && await ShellTurnedOffAsync(options, invocation.SessionId, cancellationToken).ConfigureAwait(false))
-                {
-                    var refused = $"`shell_command` is turned off for this session: it cannot use '{given.Spec.Name}', which starts programs with the arguments it is given. Use the other tools of the session, or ask the user.";
-                    return new AgentToolResult(false, [new AgentToolResultItem.Text(refused)], refused);
-                }
-
-                // The sandbox of a session can have come since the tool was given to it.
-                if (contribution is { ActivationPolicy.SafeInSandbox: false }
-                    && await SandboxMcpServersAsync(string.IsNullOrWhiteSpace(invocation.SessionId) ? options.SessionId : invocation.SessionId, cancellationToken).ConfigureAwait(false) is not null)
-                {
-                    var refused = $"This session is sandboxed: it cannot use '{given.Spec.Name}', a tool of a plugin that runs outside its sandbox. Use the other tools of the session, or ask the user.";
-                    return new AgentToolResult(false, [new AgentToolResultItem.Text(refused)], refused);
-                }
-
-                // The tool hooks of the plugins ran before, as for every tool of the session (see CreateToolInterceptor).
-                return await definition.Handler(invocation, cancellationToken).ConfigureAwait(false);
-            },
-        };
+        if (SandboxMcpServersOf is not { } lookup || string.IsNullOrWhiteSpace(scope.SessionId))
+            return (scope with { UnrestrictedSession = false }, null);
+        var servers = await lookup(scope.SessionId, token).ConfigureAwait(false);
+        return (scope with { UnrestrictedSession = servers is null }, servers);
     }
 
-    private async ValueTask<IReadOnlyList<string>?> SandboxMcpServersAsync(string? sessionId, CancellationToken cancellationToken)
-        => SandboxMcpServersOf is { } sandboxOf && !string.IsNullOrWhiteSpace(sessionId) ? await sandboxOf(sessionId, cancellationToken).ConfigureAwait(false) : null;
+    private async ValueTask<PluginAdapterOperationOptions> ResolveSessionAsync(PluginAdapterOperationOptions scope, CancellationToken token)
+        => (await ResolveAccessAsync(scope, token).ConfigureAwait(false)).Scope;
 
     private async ValueTask<bool> ShellTurnedOffAsync(PluginAdapterOperationOptions options, string? sessionId, CancellationToken cancellationToken)
     {
         var session = string.IsNullOrWhiteSpace(sessionId) ? options.SessionId : sessionId;
         return DisabledToolsOf is { } disabledToolsOf && !string.IsNullOrWhiteSpace(session)
             && (await disabledToolsOf(session, cancellationToken).ConfigureAwait(false)).Contains(SystemPrompts.PromptToolConditions.ShellCommand);
-    }
-
-    // The contribution that runs a tool now: the one given, else the one of the same name of the plugin built again.
-    private PluginAgentToolContribution? CurrentTool(AgentToolDefinition given, PluginAdapterOperationOptions options)
-    {
-        PluginAgentToolContribution? named = null;
-        foreach (var contribution in _adapter.GetAgentTools(options))
-        {
-            if (ReferenceEquals(contribution.Definition, given)) return contribution;
-            if (named is null && string.Equals(contribution.Definition.Spec.Name, given.Spec.Name, StringComparison.Ordinal)) named = contribution;
-        }
-
-        return named;
     }
 
     private static string? ExtractText(AgentInput input)
@@ -690,10 +698,9 @@ public sealed partial class PluginOrchestrationBridge
         return new AgentInput(items);
     }
 
-    private static async Task<string?> BuildPromptTextAsync(
+    private async Task<string?> BuildPromptTextAsync(
         IEnumerable<PluginPromptPart> parts,
         IEnumerable<PluginSystemPromptContribution> temporaryContributions,
-        ActivePluginInstance contextSeed,
         PluginAdapterOperationOptions options,
         PluginPromptChannel channel,
         CancellationToken cancellationToken)
@@ -706,7 +713,10 @@ public sealed partial class PluginOrchestrationBridge
 
         foreach (var contribution in temporaryContributions)
         {
-            var context = CreateTemporarySystemPromptContext(contextSeed, options, channel, cancellationToken);
+            var owner = _adapter.TemporaryPromptOwner(contribution);
+            if (owner is null || !_getActivePlugins().Contains(owner) || !owner.RuntimeContext.IsValid
+                || !owner.Origin.Allows(options.UnrestrictedSession)) continue;
+            var context = CreateTemporarySystemPromptContext(owner, options, channel, cancellationToken);
             var content = await contribution.Content(context, cancellationToken).ConfigureAwait(false);
             context.Invalidate();
             AppendPromptPart(builder, contribution.Title, content);
@@ -766,11 +776,12 @@ public sealed partial class PluginOrchestrationBridge
             ? new PluginAdapterOperationOptions { IsHeadless = true, HasInteractiveUi = false }
             : options with { IsHeadless = true, HasInteractiveUi = false };
 
-    private ValueTask<SessionInstructionProcessingResult> ProcessFinalInstructionsAsync(
+    private async ValueTask<SessionInstructionProcessingResult> ProcessFinalInstructionsAsync(
         SessionInstructionProcessingRequest request,
         PluginAdapterOperationOptions options,
         CancellationToken cancellationToken)
-        => PluginInstructionProcessingRunner.ProcessFinalInstructionsAsync(_adapter, _getActivePlugins(), request, options, cancellationToken);
+        => await PluginInstructionProcessingRunner.ProcessFinalInstructionsAsync(_adapter, _getActivePlugins(), request,
+            await ResolveSessionAsync(options with { SessionId = request.SessionId }, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
 }
 
 /// <summary>
@@ -891,8 +902,10 @@ public sealed record PluginAgentRunAugmentation
     public SessionExecutionOptions ApplyTo(SessionExecutionOptions source)
     {
         ArgumentNullException.ThrowIfNull(source);
+        var original = source.BeforePlugins ?? source;
         return new()
         {
+            BeforePlugins = original,
             ProviderId = source.ProviderId,
             ProviderKey = source.ProviderKey,
             WorkingDirectory = source.WorkingDirectory,
@@ -906,10 +919,10 @@ public sealed record PluginAgentRunAugmentation
             AgentPromptId = source.AgentPromptId,
             SessionKind = source.SessionKind,
             Tools = Tools ?? source.Tools,
-            AdditionalSystemMessage = AppendPromptText(source.AdditionalSystemMessage, AdditionalSystemMessage),
-            AdditionalDeveloperInstructions = AppendPromptText(source.AdditionalDeveloperInstructions, AdditionalDeveloperInstructions),
-            PreferredToolNames = source.PreferredToolNames.Concat(PreferredToolNames).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
-            InstructionProcessor = InstructionProcessor ?? source.InstructionProcessor,
+            AdditionalSystemMessage = AppendPromptText(original.AdditionalSystemMessage, AdditionalSystemMessage),
+            AdditionalDeveloperInstructions = AppendPromptText(original.AdditionalDeveloperInstructions, AdditionalDeveloperInstructions),
+            PreferredToolNames = original.PreferredToolNames.Concat(PreferredToolNames).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
+            InstructionProcessor = InstructionProcessor ?? original.InstructionProcessor,
             OnPermissionRequest = source.OnPermissionRequest,
             OnUserInputRequest = source.OnUserInputRequest,
         };

@@ -164,7 +164,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             ["correlationId"] = context.CorrelationId,
             ["query"] = query,
             ["enabled"] = response.Enabled,
-            ["count"] = response.Hits.Count,
+            ["count"] = rank,
             ["truncated"] = response.Truncated,
             ["mode"] = response.Mode == SearchMode.Auto ? "words+meaning" : "words",
             ["meaning"] = MeaningName(response.Meaning),
@@ -173,7 +173,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             ["projectId"] = scope.ProjectId,
             ["sessionId"] = scope.SessionId,
             ["spaceId"] = scope.SpaceId,
-            ["hint"] = response.Hits.Count == 0
+            ["hint"] = rank == 0
                 ? (response.Meaning == SearchMeaningState.Off ? "Nothing matched these words. Try other words, an identifier, or fewer filters; search by meaning is off." : "Nothing matched. Try other words or fewer filters.")
                 : null,
         });
@@ -468,6 +468,7 @@ internal sealed partial class BuiltInAltaCommandContributor
                 "The user reviews the commands of this session: it does not load tools. Call an MCP tool found once with `alta mcp tool call --server <id> --tool <name> --arguments '{…}'`.");
 
         var scope = await SearchScopeAsync(context, null, includeCurrent: true).ConfigureAwait(false);
+        var sandbox = await SandboxSearchFilterAsync(context).ConfigureAwait(false);
         var items = new List<Dictionary<string, object?>>();
         var mcpIds = new List<(string Id, Dictionary<string, object?> Item)>();
         foreach (var reference in references)
@@ -475,7 +476,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             var item = new Dictionary<string, object?>(StringComparer.Ordinal) { ["ref"] = reference };
             items.Add(item);
             var shown = await search.ShowAsync(reference, 0, false, scope.AuthorizedMemoryScopeKeys, context.CancellationToken).ConfigureAwait(false);
-            if (shown is null || !IsVisible(scope, shown.Hit))
+            if (shown is null || !await IsVisibleAsync(scope, shown.Hit, sandbox).ConfigureAwait(false))
             {
                 item["status"] = "not_found";
                 item["hint"] = "Search again: `alta search \"<what it does>\" --kind tool,mcp`.";
@@ -619,11 +620,15 @@ internal sealed partial class BuiltInAltaCommandContributor
     // from it. Null for a caller that is not sandboxed.
     private static async Task<Func<SearchHit, Task<bool>>?> SandboxSearchFilterAsync(AltaCommandContext context)
     {
+        if (!context.RestrictPlugins) return null;
+        // The index can outlive an activation; never infer plugin ownership from its id or a command prefix.
+        static bool Visible(SearchHit hit) => hit.Kind != SearchKind.Plugin && !ParseExtra(hit.Extra).ContainsKey("plugin");
         if (NormalizeOptionalText(context.Caller.SourceSessionId) is not { } callerId
             || await AltaSandboxGate.OfAsync(context, callerId).ConfigureAwait(false) is null)
-            return null;
+            return hit => Task.FromResult(Visible(hit));
         var ownProject = NormalizeOptionalText(context.Caller.SourceProjectId);
-        return async hit => (NormalizeOptionalText(hit.ProjectId) is not { } project || string.Equals(project, ownProject, StringComparison.OrdinalIgnoreCase))
+        return async hit => Visible(hit)
+            && (NormalizeOptionalText(hit.ProjectId) is not { } project || string.Equals(project, ownProject, StringComparison.OrdinalIgnoreCase))
                             && (NormalizeOptionalText(hit.SessionId) is not { } sessionId || await DescendsFromAsync(context, sessionId, callerId).ConfigureAwait(false));
     }
 

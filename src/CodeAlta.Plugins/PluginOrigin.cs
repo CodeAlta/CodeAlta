@@ -17,5 +17,9 @@ public enum PluginOriginKind
 /// <param name="Generation">The approved installation segment, not the activation counter; null for other origins.</param>
 public sealed record PluginOrigin(PluginOriginKind Kind, string? OwnerRoot = null, string? Generation = null)
 {
+    /// <summary>Whether this host origin can participate in an operation with the given caller attribution.</summary>
+    public bool Allows(bool unrestricted) => Kind is PluginOriginKind.BuiltIn or PluginOriginKind.Local
+        || Kind == PluginOriginKind.External && unrestricted && !string.IsNullOrWhiteSpace(OwnerRoot) && !string.IsNullOrWhiteSpace(Generation);
+
     internal static PluginOrigin BuiltIn { get; } = new(PluginOriginKind.BuiltIn);
 }

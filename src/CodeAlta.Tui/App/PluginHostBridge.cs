@@ -1,4 +1,3 @@
-using System.Text;
 using System.Text.Json;
 using CodeAlta.Agent;
 using CodeAlta.Tui.App.State;
@@ -20,6 +19,7 @@ internal sealed class PluginHostBridge
     private readonly PluginRuntimeManager _runtime;
     private readonly Func<ProjectDescriptor?> _getCurrentProject;
     private readonly PluginFrontendBridge _frontend;
+    private readonly PluginOrchestrationBridge _bridge;
     private readonly PluginAltaServiceBridge? _alta;
     private readonly CodeAlta.Tui.Plugins.TerminalPluginUi? _ui;
     private readonly PluginPromptContributionScope _promptContributionScope = new();
@@ -30,6 +30,7 @@ internal sealed class PluginHostBridge
         ArgumentNullException.ThrowIfNull(runtime);
         ArgumentNullException.ThrowIfNull(getCurrentProject);
         _runtime = runtime;
+        _bridge = new PluginOrchestrationBridge(runtime.Adapter, () => runtime.ActivePlugins);
         _getCurrentProject = getCurrentProject;
         _alta = alta;
         _ui = ui;
@@ -43,7 +44,7 @@ internal sealed class PluginHostBridge
     public PluginAltaServiceBridge? Alta => _alta;
 
     /// <summary>Gets or initializes what reads the MCP servers a sandboxed session may use; null for a session that is not sandboxed.</summary>
-    public Func<string, CancellationToken, ValueTask<IReadOnlyList<string>?>>? SandboxMcpServersOf { get; init; }
+    public Func<string, CancellationToken, ValueTask<IReadOnlyList<string>?>>? SandboxMcpServersOf { get => _bridge.SandboxMcpServersOf; init => _bridge.SandboxMcpServersOf = value; }
 
     /// <summary>Gets the window service of the plugins, which the application attaches itself to.</summary>
     public CodeAlta.Tui.Plugins.TerminalPluginUi? Ui => _ui;
@@ -80,8 +81,7 @@ internal sealed class PluginHostBridge
         bool isCodeAltaManagedProvider,
         CancellationToken cancellationToken)
     {
-        var result = await _runtime.Adapter.ProcessPromptSubmittingAsync(
-                _runtime.ActivePlugins,
+        var result = await _bridge.ProcessPromptAsync(
                 prompt.Text,
                 prompt.Images.Select(static image => new PluginPromptAttachment
                 {
@@ -179,138 +179,15 @@ internal sealed class PluginHostBridge
         return mappedImages;
     }
 
-    public async Task<PluginAgentRunAugmentation> BuildAgentRunAugmentationAsync(
+    public Task<PluginAgentRunAugmentation> BuildAgentRunAugmentationAsync(
         SessionViewDescriptor session,
         OpenSessionState tab,
         SessionExecutionOptions executionOptions,
         AgentInput input,
         CancellationToken cancellationToken)
-    {
-        var activePlugins = _runtime.ActivePlugins;
-        if (activePlugins.Count == 0)
-        {
-            return new PluginAgentRunAugmentation();
-        }
-
-        var isManaged = IsCodeAltaManagedProvider(executionOptions.ProviderId);
-        var options = CreateOptions(session, tab, isManaged);
-        // A plugin tool runs here, outside the sandbox of a sandboxed session: it gets only those that keep it there.
-        var sandboxServers = SandboxMcpServersOf is { } sandboxOf ? await sandboxOf(session.SessionId, cancellationToken) : null;
-        var activeTools = MergeTools(executionOptions.Tools, options, sandboxed: sandboxServers is not null);
-        var seed = activePlugins[0];
-        var beforeTemplate = new PluginBeforeAgentRunContext
-        {
-            Plugin = seed.Descriptor,
-            Services = seed.RuntimeContext.Services,
-            PromptText = ExtractText(input),
-            Input = input,
-            ActiveToolNames = (activeTools ?? []).Select(static tool => tool.Spec.Name).ToArray(),
-            SandboxMcpServers = sandboxServers,
-        };
-        var before = await _runtime.Adapter.BeforeAgentRunAsync(_runtime.ActivePlugins, beforeTemplate, options, cancellationToken);
-        if (before.Result.Cancel)
-        {
-            return new PluginAgentRunAugmentation
-            {
-                CancelReason = before.Result.CancelReason ?? "Plugin cancelled the agent run.",
-            };
-        }
-
-        activeTools = MergeRunTools(activeTools, before.Result.AdditionalTools, options);
-
-        var promptTemporaryContributions = _promptContributionScope.Take(CreatePromptContributionScopeKey(session, tab));
-        var temporaryPromptContributions = promptTemporaryContributions.Concat(before.Result.TemporaryPromptContributions).ToArray();
-        var systemParts = await _runtime.Adapter.BuildSystemPromptPartsAsync(_runtime.ActivePlugins, PluginPromptChannel.System, supportsDirectInjection: isManaged, options, cancellationToken);
-        var developerParts = await _runtime.Adapter.BuildSystemPromptPartsAsync(_runtime.ActivePlugins, PluginPromptChannel.Developer, supportsDirectInjection: isManaged, options, cancellationToken);
-        var systemText = await BuildPromptTextAsync(
-            systemParts.Parts,
-            temporaryPromptContributions.Where(static part => part.Channel == PluginPromptChannel.System),
-            seed,
-            options,
-            PluginPromptChannel.System,
-            isManaged,
-            cancellationToken);
-        var developerText = await BuildPromptTextAsync(
-            developerParts.Parts,
-            temporaryPromptContributions.Where(static part => part.Channel == PluginPromptChannel.Developer),
-            seed,
-            options,
-            PluginPromptChannel.Developer,
-            isManaged,
-            cancellationToken);
-        var additionalInput = AppendAdditionalMessages(input, before.Result.AdditionalMessages);
-        var instructionProcessor = _runtime.Adapter.GetContributions<PluginInstructionProcessorContribution>(PluginPoint.InstructionProcessor, options).Count == 0
-            ? null
-            : new SessionInstructionProcessor((request, token) => ProcessFinalInstructionsAsync(request, options, token));
-
-        return new PluginAgentRunAugmentation
-        {
-            Input = additionalInput,
-            Tools = activeTools,
-            AdditionalSystemMessage = systemText,
-            AdditionalDeveloperInstructions = developerText,
-            InstructionProcessor = instructionProcessor,
-            PreferredToolNames = before.Result.PreferredToolNames,
-        };
-    }
-
-    public IReadOnlyList<AgentToolDefinition>? MergeTools(IReadOnlyList<AgentToolDefinition>? existingTools, PluginAdapterOperationOptions options, bool sandboxed = false)
-    {
-        var tools = new List<AgentToolDefinition>();
-        if (existingTools is not null)
-        {
-            tools.AddRange(existingTools);
-        }
-
-        foreach (var contribution in _runtime.Adapter.GetAgentTools(options))
-        {
-            if (sandboxed && !contribution.ActivationPolicy.SafeInSandbox) continue;
-            // The tool hooks of the plugins run for every tool of the session, in the runtime of the session.
-            tools.Add(contribution.Definition);
-        }
-
-        return tools.Count == 0 ? null : tools;
-    }
-
-    private ValueTask<SessionInstructionProcessingResult> ProcessFinalInstructionsAsync(
-        SessionInstructionProcessingRequest request,
-        PluginAdapterOperationOptions options,
-        CancellationToken cancellationToken)
-        => PluginInstructionProcessingRunner.ProcessFinalInstructionsAsync(_runtime.Adapter, _runtime.ActivePlugins, request, options, cancellationToken);
-
-    private IReadOnlyList<AgentToolDefinition>? MergeRunTools(
-        IReadOnlyList<AgentToolDefinition>? existingTools,
-        IReadOnlyList<AgentToolDefinition> additionalTools,
-        PluginAdapterOperationOptions options)
-    {
-        if (additionalTools.Count == 0)
-        {
-            return existingTools;
-        }
-
-        var tools = new List<AgentToolDefinition>();
-        var toolNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (existingTools is not null)
-        {
-            foreach (var tool in existingTools)
-            {
-                if (toolNames.Add(tool.Spec.Name))
-                {
-                    tools.Add(tool);
-                }
-            }
-        }
-
-        foreach (var tool in additionalTools)
-        {
-            if (toolNames.Add(tool.Spec.Name))
-            {
-                tools.Add(tool);
-            }
-        }
-
-        return tools.Count == 0 ? null : tools;
-    }
+        => _bridge.BuildInteractiveRunAsync(executionOptions, input,
+            CreateOptions(session, tab, IsCodeAltaManagedProvider(executionOptions.ProviderId)),
+            _promptContributionScope.Take(CreatePromptContributionScopeKey(session, tab)), cancellationToken);
 
     public async Task<PluginCommandResult> ExecuteCommandAsync(PluginCommandContribution contribution, CancellationToken cancellationToken = default)
     {
@@ -509,6 +386,7 @@ internal sealed class PluginHostBridge
             ProjectId = session?.ProjectRef ?? _getCurrentProject()?.Id,
             ProjectPath = ResolveProjectPath(session) ?? _getCurrentProject()?.ProjectPath,
             SessionId = session?.SessionId,
+            SpaceId = session?.SpaceId,
             RunId = tab?.ActiveRunId?.Value,
             ProviderId = tab?.ProviderId.Value ?? session?.ResolvedProviderKey,
             Model = tab?.ModelId,
@@ -536,117 +414,11 @@ internal sealed class PluginHostBridge
         => !string.Equals(providerId.Value, ModelProviderIds.Codex.Value, StringComparison.OrdinalIgnoreCase) &&
            !string.Equals(providerId.Value, ModelProviderIds.Copilot.Value, StringComparison.OrdinalIgnoreCase);
 
-    private static string? ExtractText(AgentInput input)
-    {
-        var text = string.Join("\n", input.Items.OfType<AgentInputItem.Text>().Select(static item => item.Value));
-        return string.IsNullOrWhiteSpace(text) ? null : text;
-    }
 
-    private static AgentInput AppendAdditionalMessages(AgentInput input, IReadOnlyList<PluginPromptMessage> messages)
-    {
-        if (messages.Count == 0)
-        {
-            return input;
-        }
-
-        var builder = new StringBuilder();
-        builder.AppendLine("Plugin-provided per-turn context:");
-        foreach (var message in messages)
-        {
-            builder.Append("- ").Append(message.Role).Append(": ").AppendLine(message.Content);
-        }
-
-        var items = input.Items.Concat([new AgentInputItem.Text(builder.ToString().TrimEnd())]).ToArray();
-        return new AgentInput(items);
-    }
 
     private static PluginPromptContributionScopeKey CreatePromptContributionScopeKey(SessionViewDescriptor session, OpenSessionState tab)
         => new(session.SessionId, tab.ActiveRunId?.Value);
 
-    private static async Task<string?> BuildPromptTextAsync(
-        IEnumerable<PluginPromptPart> parts,
-        IEnumerable<PluginSystemPromptContribution> temporaryContributions,
-        ActivePluginInstance contextSeed,
-        PluginAdapterOperationOptions options,
-        PluginPromptChannel channel,
-        bool supportsDirectInjection,
-        CancellationToken cancellationToken)
-    {
-        var builder = new StringBuilder();
-        foreach (var part in parts)
-        {
-            AppendPromptPart(builder, part.Contribution.Title, part.Content);
-        }
-
-        foreach (var contribution in temporaryContributions)
-        {
-            var context = CreateTemporarySystemPromptContext(contextSeed, options, channel, supportsDirectInjection, cancellationToken);
-            var content = await contribution.Content(context, cancellationToken);
-            context.Invalidate();
-            AppendPromptPart(builder, contribution.Title, content);
-        }
-
-        var text = builder.ToString().Trim();
-        return string.IsNullOrWhiteSpace(text) ? null : text;
-    }
-
-    private static void AppendPromptPart(StringBuilder builder, string? title, string? content)
-    {
-        if (string.IsNullOrWhiteSpace(content))
-        {
-            return;
-        }
-
-        if (!string.IsNullOrWhiteSpace(title))
-        {
-            builder.AppendLine(title);
-        }
-
-        builder.AppendLine(content.Trim());
-        builder.AppendLine();
-    }
-
-    private static PluginSystemPromptContext CreateTemporarySystemPromptContext(
-        ActivePluginInstance active,
-        PluginAdapterOperationOptions options,
-        PluginPromptChannel channel,
-        bool supportsDirectInjection,
-        CancellationToken cancellationToken)
-        => new()
-        {
-            Plugin = active.Descriptor,
-            Services = active.RuntimeContext.Services,
-            Scope = active.RuntimeContext.Scope,
-            ScopeProjectId = active.RuntimeContext.ScopeProjectId,
-            ScopeProjectPath = active.RuntimeContext.ScopeProjectPath,
-            ProjectId = options.ProjectId,
-            ProjectPath = options.ProjectPath,
-            SessionId = options.SessionId,
-            RunId = options.RunId,
-            ProviderId = options.ProviderId,
-            Model = options.Model,
-            Channel = channel,
-            SupportsDirectInjection = supportsDirectInjection,
-            CancellationToken = cancellationToken,
-        };
-
-}
-
-internal sealed record PluginAgentRunAugmentation
-{
-    public AgentInput? Input { get; init; }
-
-    public IReadOnlyList<AgentToolDefinition>? Tools { get; init; }
-
-    public string? AdditionalSystemMessage { get; init; }
-
-    public string? AdditionalDeveloperInstructions { get; init; }
-
-    public SessionInstructionProcessor? InstructionProcessor { get; init; }
-
-    public IReadOnlyList<string> PreferredToolNames { get; init; } = [];
-
-    public string? CancelReason { get; init; }
 }
 
 internal sealed record PluginCompactionAugmentation

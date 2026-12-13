@@ -2,6 +2,7 @@ using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Agent.Runtime.Tools;
 using CodeAlta.Catalog;
+using CodeAlta.Core.IO;
 using CodeAlta.Orchestration.Jobs;
 using CodeAlta.Orchestration.Runtime.Sandbox;
 using CodeAlta.Sandbox;
@@ -160,7 +161,7 @@ public sealed partial class SessionRuntimeService
 
     /// <summary>
     /// Gets the MCP servers a sandboxed session may use, as its profile lists them; null for a session that is not
-    /// sandboxed. A sandboxed session whose profile cannot be used may use none.
+    /// sandboxed. An unknown session or a sandbox whose profile cannot be used may use none.
     /// </summary>
     /// <param name="sessionId">The session.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
@@ -168,8 +169,8 @@ public sealed partial class SessionRuntimeService
     public async ValueTask<IReadOnlyList<string>?> GetSandboxMcpServersAsync(string sessionId, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
-        var sandbox = await GetSessionSandboxAsync(sessionId, cancellationToken).ConfigureAwait(false);
-        return sandbox.IsSandboxed ? sandbox.Profile?.McpServers ?? [] : null;
+        var sandbox = await TryGetSessionSandboxAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        return sandbox is { IsSandboxed: false } ? null : sandbox?.Profile?.McpServers ?? [];
     }
 
     /// <summary>
@@ -469,6 +470,7 @@ public sealed partial class SessionRuntimeService
         try
         {
             return await GetAttachmentDirectoryAsync(sessionId, cancellationToken).ConfigureAwait(false) is { } folder
+                && new PrivatePluginPaths([_catalogOptions.GlobalRoot, _catalogOptions.StateRoot]).Allows(folder)
                 ? [Directory.CreateDirectory(folder).FullName]
                 : [];
         }

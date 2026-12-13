@@ -133,6 +133,10 @@ public sealed partial class SessionRuntimeService
     /// <returns>The sandbox; <see cref="SessionSandbox.None"/> for a session that is not known.</returns>
     /// <exception cref="ArgumentException"><paramref name="sessionId"/> is empty.</exception>
     public async Task<SessionSandbox> GetSessionSandboxAsync(string sessionId, CancellationToken cancellationToken = default)
+        => await TryGetSessionSandboxAsync(sessionId, cancellationToken).ConfigureAwait(false) ?? SessionSandbox.None;
+
+    /// <summary>Resolves confinement without conflating an unknown session with one known to be unrestricted.</summary>
+    public async Task<SessionSandbox?> TryGetSessionSandboxAsync(string sessionId, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         SandboxSubject subject;
@@ -146,7 +150,7 @@ public sealed partial class SessionRuntimeService
         }
         else
         {
-            return SessionSandbox.None;
+            return null;
         }
 
         var scopes = await ReadSandboxScopesAsync(cancellationToken).ConfigureAwait(false);

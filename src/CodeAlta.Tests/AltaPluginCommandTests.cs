@@ -2,6 +2,8 @@ using System.Text.Json;
 using CodeAlta.Agent;
 using CodeAlta.Catalog;
 using CodeAlta.LiveTool;
+using CodeAlta.Orchestration.Runtime;
+using CodeAlta.Orchestration.Runtime.Plugins;
 using CodeAlta.Plugins;
 using CodeAlta.Plugins.Abstractions;
 
@@ -275,6 +277,74 @@ public sealed class AltaPluginCommandTests
         StringAssert.Contains(elsewhere.Stdout + elsewhere.Stderr, "plugin.otherProject");
         Assert.IsFalse(Directory.Exists(Path.Combine(temp.Path, "project", ".alta", "plugins", "local")));
         Assert.IsFalse(Directory.Exists(Path.Combine(other.ProjectPath, ".alta")));
+    }
+
+    [TestMethod]
+    [TestCategory("RequiresDotNet10FileBuild")]
+    public async Task ApprovedPackages_AreSummarizedFromMemory_AndTheirToolsRecheckSessionAndOwner()
+    {
+        using var temp = new TempFolder();
+        var home = Directory.CreateDirectory(Path.Combine(temp.Path, "profile")).FullName;
+        var project = Directory.CreateDirectory(Path.Combine(temp.Path, "project", ".alta")).FullName;
+        var installed = Directory.CreateDirectory(Path.Combine(home, "external-plugins", "packages", "revision", "notes")).FullName;
+        File.WriteAllText(Path.Combine(home, "config.toml"), "[plugin_sources.notes]\ngit = \"https://example.org/private/repository\"\n");
+        File.WriteAllText(Path.Combine(project, "config.toml"), "[plugin_sources.foreign]\ngit = \"https://example.org/private/project\"\n");
+        File.WriteAllText(Path.Combine(installed, "plugin.cs"), Source("other-name", "private-result"));
+        var lookups = 0;
+        await using var runtime = new PluginRuntimeManager();
+        var start = await runtime.StartAsync(new PluginRuntimeManagerOptions
+        {
+            GlobalRoot = home,
+            ProjectContext = new PluginProjectContext { ProjectId = "owner", ProjectPath = Path.GetDirectoryName(project)! },
+            IsHeadless = true,
+            ApprovedGeneration = (_, declaration) => { lookups++; return declaration.PackageId == "notes" ? "revision" : null; },
+        });
+        Assert.AreEqual(1, start.ActivePlugins.Count, string.Join("; ", start.Diagnostics.Select(static d => d.Message)));
+        var initial = lookups;
+        var services = new AltaServiceCollection().Add(runtime).Add<IAltaPluginCatalog>(new RuntimeAltaPluginCatalog(runtime))
+            .Add(new AltaSandboxedSessions((_, _) => Task.FromResult<AltaSessionSandbox?>(new("hosts", []))));
+        var dispatcher = Dispatcher(services);
+        var caller = new AltaCallerIdentity { Kind = "agent", SourceSessionId = "boxed", SourceProjectId = "unrelated" };
+        foreach (var args in new[] { new[] { "plugin", "list" }, ["plugin", "list", "--detailed"], ["plugin", "status", "notes"], ["plugin", "status", "plugin:other-name"] })
+        {
+            var result = await dispatcher.InvokeAsync(args, caller: caller, cwd: project);
+            Assert.AreEqual(AltaExitCodes.Success, result.ExitCode, result.Stderr);
+            StringAssert.Contains(result.Stdout, "notes");
+            StringAssert.Contains(result.Stdout, "external");
+            foreach (var forbidden in new[] { "foreign", "private", "example.org", "revision", "other-name", "note_version", "plugin.cs", "diagnostics", "runtimeKey", "contributions", "folder", "https:" })
+                Assert.IsFalse(result.Stdout.Contains(forbidden, StringComparison.OrdinalIgnoreCase), result.Stdout);
+        }
+        foreach (var target in new[] { "foreign", installed, "builtin:foreign" })
+        {
+            var missing = await dispatcher.InvokeAsync(["plugin", "status", target], caller: caller);
+            Assert.AreNotEqual(AltaExitCodes.Success, missing.ExitCode);
+            Assert.IsFalse((missing.Stdout + missing.Stderr).Contains(target, StringComparison.Ordinal));
+        }
+        var own = await dispatcher.InvokeAsync(["plugin", "list"], caller: caller with { SourceProjectId = "owner" });
+        StringAssert.Contains(own.Stdout, "foreign");
+        var unattributed = await dispatcher.InvokeAsync(["plugin", "list", "--detailed"], caller: caller with { SourceSessionId = null, SourceProjectId = "owner" });
+        Assert.DoesNotContain("notes", unattributed.Stdout);
+        Assert.DoesNotContain("foreign", unattributed.Stdout);
+        Assert.AreEqual(initial, lookups, "A read must neither rediscover the store nor look up approval.");
+
+        var bridge = new PluginOrchestrationBridge(runtime.Adapter, () => runtime.ActivePlugins);
+        var scope = new PluginAdapterOperationOptions { SessionId = "session-1" };
+        Assert.IsEmpty(bridge.CreateAgentTools(scope));
+        Assert.IsEmpty(await bridge.CreateAgentToolsAsync(scope, null, default));
+        IReadOnlyList<string>? servers = null;
+        bridge.SandboxMcpServersOf = (_, _) => ValueTask.FromResult(servers);
+        var tool = (await bridge.CreateAgentToolsAsync(scope, null, default)).Single();
+        Assert.AreEqual("private-result", await CallAsync(tool));
+        servers = [];
+        Assert.IsEmpty(await bridge.CreateAgentToolsAsync(scope, null, default));
+        Assert.AreNotEqual("private-result", await CallAsync(tool));
+        var options = new SessionExecutionOptions { ProviderId = new ModelProviderId("local"), WorkingDirectory = home, Tools = [tool],
+            OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)) };
+        Assert.IsEmpty((await bridge.AugmentAttachmentAsync(options, null, "session-1")).Tools!);
+        Assert.IsEmpty((await bridge.AugmentNewSessionAsync(options, null)).Tools!);
+        servers = null;
+        await runtime.StopPackageAsync(runtime.LastInventory!.Packages.Single());
+        Assert.AreNotEqual("private-result", await CallAsync(tool));
     }
 
     private static async Task<PluginRuntimeManager> StartAsync(TempFolder temp, bool safeMode = false)

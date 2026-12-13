@@ -441,7 +441,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
     /// <summary>Gets the library of the scripts of Code Mode: the user's scripts, those of the projects, and those of the running plugins.</summary>
     public Runtime.Scripts.CodeModeScriptLibrary CodeModeScripts => _codeModeScripts ??= new Runtime.Scripts.CodeModeScriptLibrary(CatalogOptions, Runtime.Scripts.CodeModeScriptLibrary.ShippedRoot)
     {
-        PluginScripts = () => [.. PluginRuntime.GetScripts().Select(static pair => new Runtime.Scripts.CodeModePluginScript(pair.Script.Name, pair.Script.Content, pair.PluginId))],
+        PluginScripts = () => [.. PluginRuntime.GetOwnedScripts().Select(static pair => new Runtime.Scripts.CodeModePluginScript(pair.Script.Name, pair.Script.Content, pair.PluginId) { Origin = pair.Origin })],
     };
 
     private Runtime.Scripts.CodeModeScriptLibrary? _codeModeScripts;
@@ -731,9 +731,9 @@ public sealed class CodeAltaHost : IAsyncDisposable
                 new UserCopilotSkillRootProvider(),
                 builtInSkillRootProvider,
                 new PluginSkillRootProvider(() => pluginRuntime.Adapter.GetResources(pluginRuntime.ActivePlugins, pluginOperationOptions)),
-            ]);
+            ]) { ProfileRoots = [catalogOptions.GlobalRoot, catalogOptions.StateRoot] };
             Func<IReadOnlyList<string>> pluginPromptRoots = () => [.. pluginRuntime.Adapter.GetResources(pluginRuntime.ActivePlugins, pluginOperationOptions)
-                .Where(static resource => resource.Kind == PluginResourceKind.AgentDefinitionRoot && !string.IsNullOrWhiteSpace(resource.Path))
+                .Where(static resource => resource.Origin.Allows(false) && resource.Kind == PluginResourceKind.AgentDefinitionRoot && !string.IsNullOrWhiteSpace(resource.Path))
                 .Select(static resource => resource.Path)];
             var instructionTemplateProvider = new AgentInstructionTemplateProvider(skillCatalog, catalogOptions, contentLocator: null, configStore: null, discoveryScope: options.DiscoveryScope)
             {

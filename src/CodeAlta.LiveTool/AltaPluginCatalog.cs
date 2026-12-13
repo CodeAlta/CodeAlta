@@ -1,3 +1,4 @@
+using CodeAlta.Plugins;
 using CodeAlta.Plugins.Abstractions;
 
 namespace CodeAlta.LiveTool;
@@ -25,6 +26,9 @@ public interface IAltaPluginCatalog
 /// </summary>
 public sealed record AltaPluginCommandContribution
 {
+    /// <summary>Host registration owner. A standalone local catalog cannot assert built-in ownership.</summary>
+    public PluginOrigin Origin { get; internal init; } = new(PluginOriginKind.Local);
+
     /// <summary>Gets the plugin descriptor that owns the command.</summary>
     public required PluginDescriptor Plugin { get; init; }
 

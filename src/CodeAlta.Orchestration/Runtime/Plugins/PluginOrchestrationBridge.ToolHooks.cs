@@ -129,7 +129,7 @@ public sealed partial class PluginOrchestrationBridge
                 ParentToolCallId = call.Invocation.ParentToolCallId,
                 Capabilities = CapabilitiesOf(call),
             };
-            var result = await bridge._adapter.RunToolCallHooksAsync(activePlugins, template, OptionsOf(call), cancellationToken).ConfigureAwait(false);
+            var result = await bridge._adapter.RunToolCallHooksAsync(activePlugins, template, await bridge.ResolveSessionAsync(OptionsOf(call), cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
             if (result.BlockMessage is { } blocked) return AgentToolCallDecision.Block(blocked);
             return result.Result is { Disposition: PluginToolCallDisposition.ReplaceArguments, ReplacementArguments: { } arguments }
                 ? AgentToolCallDecision.WithArguments(arguments)
@@ -158,7 +158,7 @@ public sealed partial class PluginOrchestrationBridge
                 ParentToolCallId = call.Invocation.ParentToolCallId,
                 Capabilities = CapabilitiesOf(call),
             };
-            return (await bridge._adapter.RunToolResultHooksAsync(activePlugins, template, OptionsOf(call), cancellationToken).ConfigureAwait(false)).Result;
+            return (await bridge._adapter.RunToolResultHooksAsync(activePlugins, template, await bridge.ResolveSessionAsync(OptionsOf(call), cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false)).Result;
         }
 
         // Plugins answer no permission prompt: only the guard of an automation approves a call in place of the user.
@@ -168,11 +168,12 @@ public sealed partial class PluginOrchestrationBridge
         private (PluginToolKind Kind, string? Plugin) KindOf(AgentToolHookCall call)
         {
             if (call.RunByAgent) return (PluginToolKind.Agent, null);
-            var plugin = call.Spec is { } spec ? bridge._adapter.FindToolPlugin(spec) : null;
+            if (call.Spec is not { } spec) return (PluginToolKind.BuiltIn, null);
+            var plugin = bridge._adapter.FindToolPlugin(spec, out var builtIn);
             return plugin switch
             {
                 null => (PluginToolKind.BuiltIn, null),
-                "mcp" => (PluginToolKind.Mcp, plugin),
+                "mcp" when builtIn => (PluginToolKind.Mcp, plugin),
                 _ => (PluginToolKind.Plugin, plugin),
             };
         }
@@ -182,7 +183,7 @@ public sealed partial class PluginOrchestrationBridge
             {
                 ProjectId = scope.ProjectId,
                 ProjectPath = scope.WorkingDirectory,
-                SessionId = string.IsNullOrWhiteSpace(call.Invocation.SessionId) ? scope.SessionId : call.Invocation.SessionId,
+                SessionId = call.Invocation.SessionId,
                 SpaceId = scope.SpaceId,
                 ProviderId = call.Invocation.ProviderId.Value,
                 IsCodeAltaManagedProvider = IsCodeAltaManagedProvider(call.Invocation.ProviderId),

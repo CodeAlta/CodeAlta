@@ -306,6 +306,42 @@ public sealed class SystemPromptInfrastructureTests
     }
 
     [TestMethod]
+    public void PromptDiscoveryAndSelection_RejectPrivateResourcesAndLinkedFiles()
+    {
+        TestLinks.RequireSymbolicLinks();
+        using var temp = TempDirectory.Create();
+        var global = Path.Combine(temp.Path, "profile");
+        var package = Path.Combine(global, "external-plugins", "packages", "revision", "package");
+        WritePrompt(package, "hidden", "Hidden", "default", "PRIVATE");
+        WritePrompt(global, "visible", "Visible", "default", "Local.");
+        File.CreateSymbolicLink(Path.Combine(global, "prompts", "agents", "linked.prompt.md"),
+            Path.Combine(package, "prompts", "agents", "hidden.prompt.md"));
+        var catalog = new AgentPromptCatalog(new FileSystemPromptContentLocator(Path.Combine(temp.Path, "app")), () => [Path.Combine(package, "prompts")]);
+        var query = new AgentPromptCatalogQuery { UserCodeAltaRoot = global };
+        CollectionAssert.AreEqual(new[] { "visible" }, catalog.ListPrompts(query).Select(static item => item.PromptName).ToArray());
+        CollectionAssert.AreEqual(new[] { "visible" }, catalog.ListEffectivePrompts(query).Select(static item => item.PromptName).ToArray());
+
+        var app = Path.Combine(temp.Path, "app");
+        WriteSystem(app, "default", "Built-in system.");
+        WritePrompt(app, "default", "Default", "default", "Built-in prompt.");
+        WriteSystem(package, "default", "PRIVATE SYSTEM");
+        File.WriteAllText(Path.Combine(package, "prompts", "system", "private-name.txt"), "PRIVATE FILE");
+        Directory.CreateSymbolicLink(Path.Combine(global, "prompts", "system"), Path.Combine(package, "prompts", "system"));
+        foreach (var name in new[] { "linked", "hidden" })
+        {
+            var bundle = new SystemPromptBuilder(new FileSystemPromptContentLocator(app)).Build(new SystemPromptBuildRequest
+            {
+                ProviderKey = "codex", ProviderType = "codex", ProtocolFamily = "codex", UserProfileRoot = temp.Path,
+                UserCodeAltaRoot = global, PluginPromptRoots = [Path.Combine(package, "prompts")], SelectedPromptName = name,
+                Session = new SessionViewDescriptor { SessionId = "boxed", ProviderId = "codex", ProviderKey = "codex", Kind = SessionViewKind.ProjectSession },
+            });
+            StringAssert.Contains(All(bundle), "Built-in prompt.");
+            Assert.DoesNotContain("PRIVATE", bundle.SystemMessage + All(bundle));
+            Assert.IsFalse(bundle.Diagnostics.Any(item => item.Message.Contains("private-name", StringComparison.Ordinal)));
+        }
+    }
+
+    [TestMethod]
     public void AgentPromptCatalog_ListsBuiltInGlobalProjectAndMarksOverrides()
     {
         using var temp = TempDirectory.Create();
