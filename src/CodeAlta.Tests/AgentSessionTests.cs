@@ -3701,6 +3701,28 @@ public sealed partial class AgentSessionTests
     }
 
     [TestMethod]
+    public void AssistantPhase_RoundTripsThroughTheJournal_AndSurvivesCompactionSplits()
+    {
+        var legacy = new AgentMessagePart.Text("Before phases.");
+        var phased = new AgentMessagePart.Text("First part. Second part.") { Phase = "partial_answer" };
+        var message = new AgentConversationMessage(AgentConversationRole.Assistant, [legacy, phased]);
+        var raw = AgentSession.SerializeLocalMessage(message);
+        var parts = raw.GetProperty("parts");
+        Assert.IsFalse(parts[0].TryGetProperty("phase", out _));
+        Assert.AreEqual("partial_answer", parts[1].GetProperty("phase").GetString());
+        var restored = raw.Deserialize(AgentJsonSerializerContext.Default.AgentConversationMessage)!;
+        CollectionAssert.AreEqual(message.Parts.ToArray(), restored.Parts.ToArray());
+
+        var chunks = AgentCompactionChunker.TrySplitForRetry(
+            [restored with { Parts = [restored.Parts[1]] }], 1000, static _ => 1);
+        Assert.AreEqual(2, chunks.Count);
+        foreach (var chunk in chunks)
+        {
+            Assert.AreEqual(phased.Phase, ((AgentMessagePart.Text)chunk.Single().Parts.Single()).Phase);
+        }
+    }
+
+    [TestMethod]
     public void AgentCompactionChunker_CreateChunks_KeepsToolInteractionAdjacent()
     {
         var introMessage = new AgentConversationMessage(

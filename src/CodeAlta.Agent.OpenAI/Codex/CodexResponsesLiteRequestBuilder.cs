@@ -95,6 +95,7 @@ internal static class CodexResponsesLiteRequestBuilder
         where T : IPersistableModel<T>
         => JsonDocument.Parse(ModelReaderWriter.Write(model, new ModelReaderWriterOptions("J"), OpenAIContext.Default));
 
+    // Codex core's normalize_image_detail removes every detail (even original) for Lite, including in tool outputs.
     private static void WriteWithoutImageDetail(Utf8JsonWriter writer, JsonElement element)
     {
         switch (element.ValueKind)

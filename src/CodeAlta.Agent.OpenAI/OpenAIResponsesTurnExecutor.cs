@@ -424,7 +424,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
                         attemptState.ResetAfterTransportFallback();
                         if (fullOptions.Patch.Contains("$.input"u8))
                         {
-                            // OpenAI 2.13 marks raw JsonPatch values as model-owned during serialization.
+                            // The SDK marks patched arrays as model-owned during serialization.
                             // Rebuild the Lite payload so the WebSocket attempt cannot corrupt the HTTP fallback.
                             fullOptions = await CreateRequestPayloadAsync(request, requestContext, cancellationToken).ConfigureAwait(false);
                         }
@@ -1083,7 +1083,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
 
         if (fullOptions.Patch.Contains("$.input"u8))
         {
-            // Responses Lite stores its custom input as a raw patch, which OpenAI 2.13 cannot serialize twice.
+            // Responses Lite stores its custom input as a raw patch, which the SDK cannot serialize twice.
             ClearLiveContinuation(request.SessionId);
             return fullOptions;
         }
@@ -1535,7 +1535,15 @@ internal sealed class OpenAIResponsesTurnExecutor(
             options.InputItems.Add(ResponseItem.CreateUserMessageItem([ResponseContentPart.CreateInputTextPart(sessionInstructions)]));
         }
 
-        foreach (var inputItem in CreateConversationItems(conversation, freeformTools))
+        var modelCapabilities = CodexSubscriptionModelCapabilities.FromModel(request.ModelInfo);
+        // Select detail for the receiving model, not the one that originally saw the image. Lite takes no detail.
+        ResponseImageDetailLevel? imageDetail = null;
+        if (IsOpenAIResponsesHost(provider) && modelCapabilities.SupportsImageDetailOriginal && !modelCapabilities.UseResponsesLite)
+        {
+            imageDetail = new ResponseImageDetailLevel("original");
+        }
+
+        foreach (var inputItem in CreateConversationItems(conversation, freeformTools, imageDetail))
         {
             options.InputItems.Add(inputItem);
         }
@@ -1552,7 +1560,6 @@ internal sealed class OpenAIResponsesTurnExecutor(
 
         if (request.Provider.Profile?.SupportsReasoningEffort ?? true)
         {
-            var modelCapabilities = CodexSubscriptionModelCapabilities.FromModel(request.ModelInfo);
             var explicitReasoningEffort = request.ReasoningEffort;
             var effectiveReasoningEffort = explicitReasoningEffort ??
                 (provider.CodexSubscription is not null ? request.ModelInfo?.DefaultReasoningEffort : null);
@@ -1681,10 +1688,11 @@ internal sealed class OpenAIResponsesTurnExecutor(
     }
 
     internal static bool IsOfficialOpenAIResponsesEndpoint(OpenAIProviderOptions provider)
-        => provider.CodexSubscription is null &&
-           !provider.IsAzureOpenAI &&
-           (provider.BaseUri is null ||
-            string.Equals(provider.BaseUri.Host, "api.openai.com", StringComparison.OrdinalIgnoreCase));
+        => provider.CodexSubscription is null && IsOpenAIResponsesHost(provider);
+
+    // Both platform API keys and Sign in with ChatGPT use the public Responses endpoint.
+    private static bool IsOpenAIResponsesHost(OpenAIProviderOptions provider)
+        => !provider.IsAzureOpenAI && CodexSubscriptionHttpStreamSession.IsOpenAIEndpoint(provider.BaseUri);
 
     private ValueTask ApplyCodexSubscriptionRequestCustomizationAsync(
         AgentTurnRequest request,
@@ -1791,9 +1799,10 @@ internal sealed class OpenAIResponsesTurnExecutor(
     // The instructions of the session come last: what is before them is the same for every session of a prompt, and the
     // provider reads it from its prompt cache.
 
-    private static IReadOnlyList<ResponseItem> CreateConversationItems(
+    private IReadOnlyList<ResponseItem> CreateConversationItems(
         IReadOnlyList<AgentConversationMessage> messages,
-        IReadOnlyDictionary<string, AgentToolFreeformInput>? freeformTools)
+        IReadOnlyDictionary<string, AgentToolFreeformInput>? freeformTools,
+        ResponseImageDetailLevel? imageDetail)
     {
         var items = new List<ResponseItem>();
         // The output of a call goes back in the kind of the call: a custom_tool_call_output for a custom_tool_call.
@@ -1803,14 +1812,14 @@ internal sealed class OpenAIResponsesTurnExecutor(
             switch (message.Role)
             {
                 case AgentConversationRole.System:
-                    if (TryCreateTextualMessage(message.Parts, static parts => ResponseItem.CreateSystemMessageItem(parts), out var systemMessage))
+                    if (TryCreateTextualMessage(message.Parts, null, static parts => ResponseItem.CreateSystemMessageItem(parts), out var systemMessage))
                     {
                         items.Add(systemMessage);
                     }
 
                     break;
                 case AgentConversationRole.User:
-                    if (TryCreateTextualMessage(message.Parts, static parts => ResponseItem.CreateUserMessageItem(parts), out var userMessage))
+                    if (TryCreateTextualMessage(message.Parts, imageDetail, static parts => ResponseItem.CreateUserMessageItem(parts), out var userMessage))
                     {
                         items.Add(userMessage);
                     }
@@ -1820,7 +1829,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
                     items.AddRange(CreateAssistantItems(message.Parts, freeformTools, customCallIds));
                     break;
                 case AgentConversationRole.Tool:
-                    items.AddRange(CreateToolResultItems(message.Parts, customCallIds));
+                    items.AddRange(CreateToolResultItems(message.Parts, customCallIds, imageDetail));
                     break;
             }
         }
@@ -1828,16 +1837,32 @@ internal sealed class OpenAIResponsesTurnExecutor(
         return items;
     }
 
-    private static IEnumerable<ResponseItem> CreateAssistantItems(
+    private static string? NormalizePhase(string? phase)
+    {
+        var normalized = phase?.Trim();
+        return normalized is "commentary" or "partial_answer" or "final_answer" ? normalized : null;
+    }
+
+    private IEnumerable<ResponseItem> CreateAssistantItems(
         IReadOnlyList<AgentMessagePart> parts,
         IReadOnlyDictionary<string, AgentToolFreeformInput>? freeformTools,
         HashSet<string>? customCallIds)
     {
         var items = new List<ResponseItem>();
         var contentParts = new List<ResponseContentPart>();
+        var replayPhase = IsOpenAIResponsesHost(provider);
+        string? phase = null;
 
         foreach (var part in parts)
         {
+            // Phase belongs to a message, never to its content parts or a tool call.
+            var nextPhase = replayPhase && part is AgentMessagePart.Text textPart ? NormalizePhase(textPart.Phase) : null;
+            if (nextPhase != phase || part is AgentMessagePart.Reasoning or AgentMessagePart.ToolCall)
+            {
+                FlushAssistantContent(items, contentParts, phase);
+                phase = nextPhase;
+            }
+
             switch (part)
             {
                 case AgentMessagePart.Text text:
@@ -1850,7 +1875,6 @@ internal sealed class OpenAIResponsesTurnExecutor(
                     contentParts.Add(ResponseContentPart.CreateOutputTextPart(data.Name ?? data.MediaType ?? "attachment", []));
                     break;
                 case AgentMessagePart.Reasoning reasoning:
-                    FlushAssistantContent(items, contentParts);
                     var reasoningItem = reasoning.RawText == true
                         ? CreateReasoningTextItem(reasoning.Value ?? string.Empty)
                         : reasoning.SummaryParts is { Count: > 0 } summaryParts
@@ -1864,7 +1888,6 @@ internal sealed class OpenAIResponsesTurnExecutor(
                     items.Add(reasoningItem);
                     break;
                 case AgentMessagePart.ToolCall toolCall:
-                    FlushAssistantContent(items, contentParts);
                     var registeredName = AgentToolBridge.GetRegisteredToolName(toolCall.Name);
                     if (OpenAIResponsesFreeformTools.TryGetReplayText(toolCall, registeredName, freeformTools, out var freeformText))
                     {
@@ -1882,57 +1905,53 @@ internal sealed class OpenAIResponsesTurnExecutor(
             }
         }
 
-        FlushAssistantContent(items, contentParts);
+        FlushAssistantContent(items, contentParts, phase);
         return items;
     }
 
-    private static void FlushAssistantContent(List<ResponseItem> items, List<ResponseContentPart> contentParts)
+    private static void FlushAssistantContent(List<ResponseItem> items, List<ResponseContentPart> contentParts, string? phase)
     {
         if (contentParts.Count == 0)
         {
             return;
         }
 
-        items.Add(ResponseItem.CreateAssistantMessageItem(contentParts.ToArray()));
+        var message = ResponseItem.CreateAssistantMessageItem(contentParts.ToArray());
+        if (phase is not null)
+        {
+            message.Patch.Set("$.phase"u8, phase);
+        }
+
+        items.Add(message);
         contentParts.Clear();
     }
 
-    private static IEnumerable<ResponseItem> CreateToolResultItems(IReadOnlyList<AgentMessagePart> parts, HashSet<string> customCallIds)
+    private static IEnumerable<ResponseItem> CreateToolResultItems(
+        IReadOnlyList<AgentMessagePart> parts,
+        HashSet<string> customCallIds,
+        ResponseImageDetailLevel? imageDetail)
     {
         foreach (var part in parts.OfType<AgentMessagePart.ToolResult>())
         {
-            var hasImages = part.Result.Items.Any(static item => item is AgentToolResultItem.Image);
+            var item = ResponseItem.CreateFunctionCallOutputItem(part.CallId, RenderToolResult(part.Result));
             if (customCallIds.Contains(part.CallId))
             {
-                var customOutput = new CustomToolCallOutputItem(part.CallId, []);
-                // Its output is a string, as Codex sends it, or a list of input parts that carries the images.
-                if (hasImages)
-                {
-                    customOutput.Patch.Set("$.output"u8, CreateFunctionOutputParts(part.Result));
-                }
-                else
-                {
-                    customOutput.Patch.Set("$.output"u8, RenderToolResult(part.Result));
-                }
-
-                yield return customOutput;
-                continue;
+                // OpenAI 2.15 consumes a patch to CustomToolCallOutputItem's array on the first write.
+                // Use the same string-or-parts output for both kinds so fingerprinting and reconnects can write it again.
+                item.Patch.Set("$.type"u8, "custom_tool_call_output");
             }
 
-            var item = ResponseItem.CreateFunctionCallOutputItem(
-                part.CallId,
-                RenderToolResult(part.Result));
-            if (hasImages)
+            if (part.Result.Items.Any(static item => item is AgentToolResultItem.Image))
             {
                 // The output of a function call is a string or a list of input parts: the list carries the images.
-                item.Patch.Set("$.output"u8, CreateFunctionOutputParts(part.Result));
+                item.Patch.Set("$.output"u8, CreateFunctionOutputParts(part.Result, imageDetail));
             }
 
             yield return item;
         }
     }
 
-    private static BinaryData CreateFunctionOutputParts(AgentToolResult result)
+    private static BinaryData CreateFunctionOutputParts(AgentToolResult result, ResponseImageDetailLevel? imageDetail)
     {
         using var stream = new MemoryStream();
         using (var writer = new Utf8JsonWriter(stream))
@@ -1946,6 +1965,10 @@ internal sealed class OpenAIResponsesTurnExecutor(
                         writer.WriteStartObject();
                         writer.WriteString("type", "input_image");
                         writer.WriteString("image_url", $"data:{image.MediaType};base64,{image.Base64Data}");
+                        if (imageDetail is { } detail)
+                        {
+                            writer.WriteString("detail", detail.ToString());
+                        }
                         writer.WriteEndObject();
                         break;
                     default:
@@ -1967,6 +1990,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
 
     private static bool TryCreateTextualMessage(
         IReadOnlyList<AgentMessagePart> parts,
+        ResponseImageDetailLevel? imageDetail,
         Func<ResponseContentPart[], MessageResponseItem> factory,
         out MessageResponseItem message)
     {
@@ -1978,10 +2002,10 @@ internal sealed class OpenAIResponsesTurnExecutor(
                 case AgentMessagePart.Text text:
                     contentParts.Add(ResponseContentPart.CreateInputTextPart(text.Value));
                     break;
-                case AgentMessagePart.Uri uri when TryCreateInputContentPart(uri, out var uriPart):
+                case AgentMessagePart.Uri uri when TryCreateInputContentPart(uri, imageDetail, out var uriPart):
                     contentParts.Add(uriPart);
                     break;
-                case AgentMessagePart.Data data when TryCreateInputContentPart(data, out var dataPart):
+                case AgentMessagePart.Data data when TryCreateInputContentPart(data, imageDetail, out var dataPart):
                     contentParts.Add(dataPart);
                     break;
             }
@@ -1997,12 +2021,12 @@ internal sealed class OpenAIResponsesTurnExecutor(
         return true;
     }
 
-    private static bool TryCreateInputContentPart(AgentMessagePart.Uri part, out ResponseContentPart contentPart)
+    private static bool TryCreateInputContentPart(AgentMessagePart.Uri part, ResponseImageDetailLevel? imageDetail, out ResponseContentPart contentPart)
     {
         if (Uri.TryCreate(part.Value, UriKind.Absolute, out var uri))
         {
             contentPart = IsImageMediaType(part.MediaType)
-                ? ResponseContentPart.CreateInputImagePart(uri)
+                ? ResponseContentPart.CreateInputImagePart(uri, imageDetail)
                 : ResponseContentPart.CreateInputFilePart(uri.AbsoluteUri);
             return true;
         }
@@ -2011,7 +2035,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
         return false;
     }
 
-    private static bool TryCreateInputContentPart(AgentMessagePart.Data part, out ResponseContentPart contentPart)
+    private static bool TryCreateInputContentPart(AgentMessagePart.Data part, ResponseImageDetailLevel? imageDetail, out ResponseContentPart contentPart)
     {
         var mediaType = string.IsNullOrWhiteSpace(part.MediaType)
             ? "application/octet-stream"
@@ -2044,7 +2068,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
 
         var data = BinaryData.FromBytes(Convert.FromBase64String(part.Base64Data), mediaType);
         contentPart = IsImageMediaType(mediaType)
-            ? ResponseContentPart.CreateInputImagePart(data)
+            ? ResponseContentPart.CreateInputImagePart(data, imageDetail)
             : ResponseContentPart.CreateInputFilePart(data, mediaType, part.Name ?? "attachment");
         return true;
     }
@@ -2099,9 +2123,12 @@ internal sealed class OpenAIResponsesTurnExecutor(
                         }
                     }
 
-                    if (textBuilder.Length > 0 && !string.IsNullOrWhiteSpace(textBuilder.ToString()))
+                    var text = textBuilder.ToString();
+                    if (!string.IsNullOrWhiteSpace(text))
                     {
-                        parts.Add(new AgentMessagePart.Text(textBuilder.ToString()));
+                        // OpenAI 2.15 keeps the unmodeled message phase in the JSON patch.
+                        message.Patch.TryGetValue("$.phase"u8, out string? phase);
+                        parts.Add(new AgentMessagePart.Text(text) { Phase = NormalizePhase(phase) });
                         partContentIds.Add(stableItemId);
                     }
 
@@ -2858,10 +2885,17 @@ internal sealed class OpenAIResponsesTurnExecutor(
     }
 
     private static string? ExtractSummary(AgentConversationMessage message)
-        => message.Parts
-            .OfType<AgentMessagePart.Text>()
-            .Select(static part => part.Value)
-            .FirstOrDefault(static value => !string.IsNullOrWhiteSpace(value));
+    {
+        string? first = null;
+        foreach (var part in message.Parts.OfType<AgentMessagePart.Text>())
+        {
+            if (string.IsNullOrWhiteSpace(part.Value)) continue;
+            if (part.Phase == "final_answer") return part.Value;
+            first ??= part.Value;
+        }
+
+        return first;
+    }
 
     private static bool IsImageMediaType(string? mediaType)
         => mediaType?.StartsWith("image/", StringComparison.OrdinalIgnoreCase) == true;

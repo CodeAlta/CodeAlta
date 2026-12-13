@@ -37,13 +37,18 @@ public sealed class BoundaryTests
         var first = Request(User($"Écris à {Email}."));
         var sent = await boundary.PrepareRequestAsync(first, CancellationToken.None);
         const string written = "Bien sûr, j'écris à [EMAIL_001] (Paris, 3 mars 2026).";
-        var answer = boundary.RestoreResponse(sent, Answer(written));
+        var assistant = new AgentMessagePart.Text(written) { Phase = "commentary" };
+        var answer = boundary.RestoreResponse(sent, new AgentTurnResponse
+        {
+            AssistantMessage = new AgentConversationMessage(AgentConversationRole.Assistant, [assistant]),
+        });
+        Assert.AreEqual(assistant.Phase, ((AgentMessagePart.Text)answer.AssistantMessage.Parts[0]).Phase);
 
         var second = Request(User($"Écris à {Email}."), answer.AssistantMessage, User("Merci."));
         var sentAgain = await boundary.PrepareRequestAsync(second, CancellationToken.None);
 
         Assert.AreEqual(Text(sent.Conversation[0]), Text(sentAgain.Conversation[0]));
-        Assert.AreEqual(written, ((AgentMessagePart.Text)sentAgain.Conversation[1].Parts[0]).Value, "The answer goes back as the provider wrote it.");
+        Assert.AreEqual(assistant, sentAgain.Conversation[1].Parts[0], "The answer goes back as the provider wrote it.");
     }
 
     [TestMethod]

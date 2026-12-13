@@ -336,15 +336,22 @@ internal sealed class OpenAICodexSubscriptionWebSocketSession : IOpenAIResponses
         bool reusedOpenConnection,
         CancellationToken cancellationToken)
     {
+        var payload = CreateWebSocketRequest(reusedOpenConnection ? options : reconnectOptions, requestContext);
         try
         {
-            await SendRequestAsync(CreateWebSocketRequest(reusedOpenConnection ? options : reconnectOptions, requestContext), cancellationToken).ConfigureAwait(false);
+            await SendRequestAsync(payload, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (reusedOpenConnection && ex is not OperationCanceledException)
         {
             await CloseWebSocketSilentlyAsync().ConfigureAwait(false);
             await EnsureConnectedAsync(cancellationToken).ConfigureAwait(false);
-            await SendRequestAsync(CreateWebSocketRequest(reconnectOptions, requestContext), cancellationToken).ConfigureAwait(false);
+            // Only a continuation needs a different payload. The SDK cannot write Lite's patched input twice.
+            if (!ReferenceEquals(options, reconnectOptions))
+            {
+                payload = CreateWebSocketRequest(reconnectOptions, requestContext);
+            }
+
+            await SendRequestAsync(payload, cancellationToken).ConfigureAwait(false);
         }
     }
 

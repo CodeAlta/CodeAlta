@@ -121,7 +121,7 @@ public sealed partial class PseudonymizingBoundary : IAgentProviderBoundary
             switch (part)
             {
                 case AgentMessagePart.Text text:
-                    parts.Add(new AgentMessagePart.Text(RestoreRemembered(text.Value, unknown)));
+                    parts.Add(text with { Value = RestoreRemembered(text.Value, unknown) });
                     break;
                 case AgentMessagePart.Reasoning reasoning:
                     parts.Add(reasoning with
@@ -354,7 +354,7 @@ public sealed partial class PseudonymizingBoundary : IAgentProviderBoundary
 
         public AgentMessagePart HidePart(AgentMessagePart part) => part switch
         {
-            AgentMessagePart.Text text => new AgentMessagePart.Text(Hide(text.Value)!),
+            AgentMessagePart.Text text => text with { Value = Hide(text.Value)! },
             AgentMessagePart.Reasoning reasoning => reasoning with
             {
                 Value = Hide(reasoning.Value),

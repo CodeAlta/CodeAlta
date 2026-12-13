@@ -59,7 +59,15 @@ public abstract record AgentMessagePart
     /// A plain text message part.
     /// </summary>
     /// <param name="Value">The text value.</param>
-    public sealed record Text(string Value) : AgentMessagePart;
+    public sealed record Text(string Value) : AgentMessagePart
+    {
+        /// <summary>
+        /// Gets or initializes the phase of the assistant message for replay (commentary, partial_answer or
+        /// final_answer), or null when the provider did not supply one.
+        /// </summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? Phase { get; init; }
+    }
 
     /// <summary>
     /// A reasoning message part.

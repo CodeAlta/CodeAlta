@@ -15,7 +15,7 @@ internal readonly record struct CodexSubscriptionModelCapabilities(
         => new(
             GetBoolean(model, "supportsReasoningSummaries", fallback: true),
             GetBoolean(model, "supportVerbosity", fallback: true),
-            GetBoolean(model, "supportsImageDetailOriginal", fallback: true),
+            GetBoolean(model, "supportsImageDetailOriginal", fallback: false),
             GetBoolean(model, "useResponsesLite", fallback: false),
             SupportsPriorityTier(model),
             model?.Capabilities?.TryGetValue("webSearchToolType", out var search) == true &&

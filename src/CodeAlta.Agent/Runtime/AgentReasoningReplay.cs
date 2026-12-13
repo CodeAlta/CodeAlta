@@ -132,7 +132,7 @@ public static class AgentReasoningReplay
         if (part is AgentMessagePart.Text text && TryNormalizeLegacyReasoningSummaryText(text.Value, out var normalizedText))
         {
             changed = true;
-            return new AgentMessagePart.Text(normalizedText);
+            return text with { Value = normalizedText };
         }
 
         if (part is not AgentMessagePart.Reasoning reasoning)

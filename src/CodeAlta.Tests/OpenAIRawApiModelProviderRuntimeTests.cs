@@ -1045,6 +1045,105 @@ public sealed class OpenAIRawApiModelProviderRuntimeTests
         Assert.AreEqual("The response of the provider was incomplete: asking again in 1 s... 1/5", updates.Single().Message);
     }
 
+    [TestMethod]
+    [DataRow("openai", false)]
+    [DataRow("codex", false)]
+    [DataRow("codex", true)]
+    [DataRow("compatible", false)]
+    public async Task OpenAIResponsesTurnExecutor_ReplaysAssistantPhases_OnMessagesOnly(string endpoint, bool lite)
+    {
+        var update = DeserializeStreamingResponseUpdate("""
+            {"type":"response.completed","sequence_number":1,"response":{
+              "id":"resp_phases","object":"response","created_at":1793273560,"model":"gpt-5.5","status":"completed","output":[
+                {"type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"Checking.","annotations":[]}]},
+                {"type":"function_call","call_id":"call-view","name":"view_image","arguments":"{}"},
+                {"type":"message","role":"assistant","phase":"partial_answer","content":[{"type":"output_text","text":"One result.","annotations":[]}]},
+                {"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"Done.","annotations":[]}]}
+              ]}}
+            """);
+        var client = new RecordingOpenAIResponseClient([[update], [CreateTextOnlyAssistantResponseUpdate("resp_next", "gpt-5.5", "OK")]]);
+        var provider = CreateFreeformTestProvider(endpoint, client);
+        var executor = new OpenAIResponsesTurnExecutor(provider);
+        var request = endpoint == "codex" ? CreateCodexTurnRequest() : CreateTurnRequest();
+        var model = lite ? "gpt-6.3-astra" : "gpt-5.5";
+        request = request with
+        {
+            ModelId = model,
+            ModelInfo = new AgentModelInfo(model, Capabilities: new Dictionary<string, object?> { ["useResponsesLite"] = lite }),
+        };
+        var first = await executor.ExecuteTurnAsync(request, static (_, _) => ValueTask.CompletedTask);
+        var parts = first.AssistantMessage.Parts;
+        CollectionAssert.AreEqual(new[] { "commentary", "partial_answer", "final_answer" },
+            parts.OfType<AgentMessagePart.Text>().Select(part => part.Phase).ToArray());
+        Assert.AreEqual("Done.", first.Summary);
+        var replay = first.AssistantMessage with
+        {
+            Parts = [.. parts, new AgentMessagePart.Text("More.") { Phase = "final_answer" }, new AgentMessagePart.Text("Legacy.")],
+        };
+        await executor.ExecuteTurnAsync(request with
+        {
+            Conversation =
+            [
+                new(AgentConversationRole.User, [new AgentMessagePart.Text("Hello") { Phase = "commentary" }]),
+                replay,
+                new(AgentConversationRole.Tool, [new AgentMessagePart.ToolResult("call-view", new AgentToolResult(true, [new AgentToolResultItem.Text("OK")]))]),
+            ],
+        }, static (_, _) => ValueTask.CompletedTask);
+
+        AssertResponsePayloads(client.Requests.Last(), endpoint == "codex", AssertReplay);
+
+        void AssertReplay(BinaryData payload)
+        {
+            using var json = JsonDocument.Parse(payload);
+            var input = json.RootElement.GetProperty("input").EnumerateArray().ToArray();
+            if (endpoint == "compatible")
+            {
+                Assert.IsFalse(input.Any(item => item.TryGetProperty("phase", out _)));
+                return;
+            }
+
+            var items = input.SkipWhile(item => !item.TryGetProperty("role", out var role) || !role.ValueEquals("user")).ToArray();
+            Assert.AreEqual(7, items.Length);
+            Assert.IsFalse(items[0].TryGetProperty("phase", out _));
+            Assert.AreEqual("commentary", items[1].GetProperty("phase").GetString());
+            Assert.AreEqual("function_call", items[2].GetProperty("type").GetString());
+            Assert.IsFalse(items[2].TryGetProperty("phase", out _));
+            Assert.AreEqual("partial_answer", items[3].GetProperty("phase").GetString());
+            Assert.AreEqual("final_answer", items[4].GetProperty("phase").GetString());
+            Assert.AreEqual(2, items[4].GetProperty("content").GetArrayLength());
+            Assert.IsFalse(items[5].TryGetProperty("phase", out _));
+            Assert.AreEqual("Legacy.", items[5].GetProperty("content")[0].GetProperty("text").GetString());
+            Assert.AreEqual("function_call_output", items[6].GetProperty("type").GetString());
+            foreach (var message in items.Where(item => item.TryGetProperty("phase", out _)))
+            {
+                Assert.AreEqual("assistant", message.GetProperty("role").GetString());
+                Assert.AreEqual(1, message.EnumerateObject().Count(field => field.NameEquals("phase")));
+                Assert.IsFalse(message.GetProperty("content")[0].TryGetProperty("phase", out _));
+            }
+        }
+    }
+
+    [TestMethod]
+    public async Task OpenAIResponsesTurnExecutor_NormalizesOnlyRecognizedAssistantPhases()
+    {
+        var update = DeserializeStreamingResponseUpdate("""
+            {"type":"response.completed","sequence_number":1,"response":{
+              "id":"resp_phases","object":"response","created_at":1793273560,"model":"gpt-test","status":"completed","output":[
+                {"type":"message","role":"assistant","phase":"  commentary ","content":[{"type":"output_text","text":"A","annotations":[]}]},
+                {"type":"message","role":"assistant","phase":"  ","content":[{"type":"output_text","text":"B","annotations":[]}]},
+                {"type":"message","role":"assistant","phase":null,"content":[{"type":"output_text","text":"C","annotations":[]}]},
+                {"type":"message","role":"assistant","phase":42,"content":[{"type":"output_text","text":"D","annotations":[]}]},
+                {"type":"message","role":"assistant","phase":"unknown","content":[{"type":"output_text","text":"E","annotations":[]}]},
+                {"type":"message","role":"assistant","content":[{"type":"output_text","text":"F","annotations":[]}]}
+              ]}}
+            """);
+        var response = await CreateApiKeyExecutor(new RecordingOpenAIResponseClient([[update]]))
+            .ExecuteTurnAsync(CreateTurnRequest(), static (_, _) => ValueTask.CompletedTask);
+        CollectionAssert.AreEqual(new string?[] { "commentary", null, null, null, null, null },
+            response.AssistantMessage.Parts.OfType<AgentMessagePart.Text>().Select(part => part.Phase).ToArray());
+        Assert.AreEqual("A", response.Summary);
+    }
+
     // A message of the Responses API whose text comes in several parts keeps the parts of only whitespace between them.
     [TestMethod]
     public async Task OpenAIResponsesTurnExecutor_KeepsTheTextPartsOfWhitespace_OfAMessage()
@@ -2235,6 +2334,78 @@ public sealed class OpenAIRawApiModelProviderRuntimeTests
     }
 
     [TestMethod]
+    [DataRow("openai", true, false, true)]
+    [DataRow("codex", true, false, true)]
+    [DataRow("codex", true, true, false)]
+    [DataRow("codex", false, false, false)]
+    [DataRow("openai", null, false, false)]
+    [DataRow("compatible", true, false, false)]
+    [DataRow("azure", true, false, false)]
+    public async Task OpenAIResponsesTurnExecutor_OriginalImageDetail_RequiresModelAndEndpointSupport(
+        string endpoint, bool? supported, bool lite, bool expected)
+    {
+        var model = lite ? "gpt-6.3-astra" : supported == false ? "gpt-5.2" : "gpt-5.5";
+        var capabilities = new Dictionary<string, object?> { ["useResponsesLite"] = lite };
+        if (supported is { } flag) capabilities["supportsImageDetailOriginal"] = JsonSerializer.SerializeToElement(flag);
+        var client = new RecordingOpenAIResponseClient([[CreateTextOnlyAssistantResponseUpdate("image", model, "OK")]]);
+        var provider = CreateFreeformTestProvider(endpoint, client);
+        provider.IsAzureOpenAI = endpoint == "azure";
+        var executor = new OpenAIResponsesTurnExecutor(provider);
+        var conversation = CreateToolImageConversation();
+        var result = (AgentMessagePart.ToolResult)conversation[2].Parts.Single();
+        var request = endpoint == "codex" ? CreateCodexTurnRequest() : CreateTurnRequest();
+        await executor.ExecuteTurnAsync(request with
+        {
+            ModelId = model,
+            ModelInfo = new AgentModelInfo(model, Capabilities: capabilities),
+            Provider = request.Provider with { Profile = new AgentProviderProfile { SupportsToolResultImages = true } },
+            Tools = [CreateFreeformTestTool()],
+            Conversation =
+            [
+                new(AgentConversationRole.User,
+                    [new AgentMessagePart.Data("AQID", "image/png"), new AgentMessagePart.Uri("https://example.test/shot.png", "image/png")]),
+                conversation[1], conversation[2],
+                new(AgentConversationRole.Assistant,
+                    [new AgentMessagePart.ToolCall("custom", "apply_text", AgentToolFreeformInput.CreateArguments("input", "test")) { Freeform = true }]),
+                new(AgentConversationRole.Tool, [result with { CallId = "custom" }]),
+            ],
+        }, static (_, _) => ValueTask.CompletedTask);
+
+        var sent = client.Requests.Single();
+        AssertResponsePayloads(sent, endpoint == "codex", payload => AssertImages(payload, expected));
+
+        if (expected)
+        {
+            // A customizer can supply detail even for Lite. All three kinds of input must lose it.
+            CodexResponsesLiteRequestBuilder.Apply(sent.Options, null);
+            AssertImages(ModelReaderWriter.Write(sent.Options, new ModelReaderWriterOptions("J"), OpenAIContext.Default), false);
+        }
+
+        void AssertImages(BinaryData payload, bool original)
+        {
+            using var json = JsonDocument.Parse(payload);
+            var input = json.RootElement.GetProperty("input").EnumerateArray().ToArray();
+            var content = input.Single(item => item.TryGetProperty("role", out var role) && role.ValueEquals("user")).GetProperty("content");
+            AssertImage(content[0], "data:image/png;base64,AQID");
+            AssertImage(content[1], "https://example.test/shot.png");
+            var outputs = input.Where(item => item.GetProperty("type").GetString() is "function_call_output" or "custom_tool_call_output").ToArray();
+            Assert.AreEqual(2, outputs.Length);
+            Assert.AreEqual("function_call_output", outputs[0].GetProperty("type").GetString());
+            if (endpoint is "openai" or "codex") Assert.AreEqual("custom_tool_call_output", outputs[1].GetProperty("type").GetString());
+            foreach (var output in outputs) AssertImage(output.GetProperty("output")[1], "data:image/png;base64,AQID");
+
+            void AssertImage(JsonElement image, string url)
+            {
+                Assert.AreEqual(original ? 3 : 2, image.EnumerateObject().Count(), image.GetRawText());
+                Assert.AreEqual("input_image", image.GetProperty("type").GetString());
+                Assert.AreEqual(url, image.GetProperty("image_url").GetString());
+                Assert.AreEqual(original, image.TryGetProperty("detail", out var detail));
+                if (original) Assert.AreEqual("original", detail.GetString());
+            }
+        }
+    }
+
+    [TestMethod]
     public async Task OpenAIResponsesTurnExecutor_SendsInlineImagesWithMediaType()
     {
         var responsesClient = new RecordingOpenAIResponseClient(
@@ -2385,6 +2556,24 @@ public sealed class OpenAIRawApiModelProviderRuntimeTests
         var image = attached.Content.Single(static part => part.Kind == ChatMessageContentPartKind.Image);
         Assert.AreEqual("image/png", image.ImageBytesMediaType);
         CollectionAssert.AreEqual(new byte[] { 1, 2, 3 }, image.ImageBytes.ToArray());
+    }
+
+    private static void AssertResponsePayloads(ResponseRequestRecord request, bool subscription, Action<BinaryData> check)
+    {
+        var json = BinaryData.FromString(request.SerializedOptions);
+        check(json);
+        // Only ordinary requests keep typed input items. Lite's one-shot array patch is tested with fresh
+        // options for each format in ResponsesRequest_HasMatchingHttpAndWebSocketPayloadProperties.
+        if (request.InputItems.Count > 0)
+        {
+            check(ModelReaderWriter.Write(request.Options, new ModelReaderWriterOptions("W"), OpenAIContext.Default));
+        }
+
+        if (subscription)
+        {
+            check(ChatGptPlanRequestNormalizer.Normalize(json, isHttp: true));
+            check(ChatGptPlanRequestNormalizer.Normalize(json, isHttp: false));
+        }
     }
 
     private static AgentConversationMessage[] CreateToolImageConversation()
@@ -5945,7 +6134,8 @@ public sealed class OpenAIRawApiModelProviderRuntimeTests
                 CreateTextOnlyAssistantResponseUpdate(
                     responseId: "response-ws-live-1",
                     modelId: "gpt-5.3-codex",
-                    text: "First answer."),
+                    text: "First answer.",
+                    phase: "final_answer"),
             ],
             [
                 CreateTextOnlyAssistantResponseUpdate(
@@ -6011,6 +6201,10 @@ public sealed class OpenAIRawApiModelProviderRuntimeTests
         Assert.AreEqual("response-ws-live-1", webSocketSession.Requests[1].PreviousResponseId);
         Assert.IsNull(webSocketSession.Requests[1].ReconnectPreviousResponseId);
         Assert.IsTrue(webSocketSession.Requests[1].ReconnectInputItemCount > webSocketSession.Requests[1].InputItemCount);
+        using var reconnect = JsonDocument.Parse(ChatGptPlanRequestNormalizer.Normalize(
+            BinaryData.FromString(webSocketSession.SerializedReconnectRequests.Last()), isHttp: false));
+        var assistant = reconnect.RootElement.GetProperty("input").EnumerateArray().Single(item => item.GetProperty("role").ValueEquals("assistant"));
+        Assert.AreEqual("final_answer", assistant.GetProperty("phase").GetString());
         foreach (var payload in webSocketSession.SerializedRequests.Concat(webSocketSession.SerializedReconnectRequests))
         {
             using var document = JsonDocument.Parse(payload);
@@ -7688,7 +7882,8 @@ public sealed class OpenAIRawApiModelProviderRuntimeTests
     private static StreamingResponseUpdate CreateTextOnlyAssistantResponseUpdate(
         string responseId,
         string modelId,
-        string text)
+        string text,
+        string? phase = null)
     {
         var response = new ResponseResult
         {
@@ -7696,7 +7891,9 @@ public sealed class OpenAIRawApiModelProviderRuntimeTests
             CreatedAt = DateTimeOffset.UtcNow,
             Model = modelId,
         };
-        response.OutputItems.Add(ResponseItem.CreateAssistantMessageItem(text, []));
+        var message = ResponseItem.CreateAssistantMessageItem(text, []);
+        if (phase is not null) message.Patch.Set("$.phase"u8, phase);
+        response.OutputItems.Add(message);
         return CreateCompletedUpdate(response);
     }
 

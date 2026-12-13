@@ -224,6 +224,11 @@ internal static class OpenAIProviderSdkFactory
             capabilities["supportsImageInput"] = imageInput.ValueKind == JsonValueKind.True;
         }
 
+        if (listed.TryGetProperty("supports_image_detail_original", out var original) && original.ValueKind is JsonValueKind.True or JsonValueKind.False)
+        {
+            capabilities["supportsImageDetailOriginal"] = original.ValueKind == JsonValueKind.True;
+        }
+
         IReadOnlyList<AgentReasoningEffort>? efforts = null;
         AgentReasoningEffort? defaultEffort = null;
         if (OpenAIListedReasoning.Read(listed) is { } reasoning)

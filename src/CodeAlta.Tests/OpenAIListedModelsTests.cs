@@ -32,6 +32,36 @@ public sealed class OpenAIListedModelsTests
         """;
 
     [TestMethod]
+    public async Task ListModels_ReadsExplicitOriginalImageDetailSupport()
+    {
+        const string listing = """
+            {"object":"list","data":[
+                {"id":"vision","created":1761264000,"object":"model","owned_by":"openai","supports_image_detail_original":true},
+                {"id":"legacy","created":1761264000,"object":"model","owned_by":"openai","supports_image_detail_original":false},
+                {"id":"plain","created":1761264000,"object":"model","owned_by":"openai"}
+            ]}
+            """;
+        var provider = new OpenAIProviderOptions
+        {
+            ProviderKey = "openai",
+            ApiKey = "test-key",
+            HttpClient = new HttpClient(new StubHandler(static _ => new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(listing, Encoding.UTF8, "application/json"),
+            })),
+        };
+
+        var models = await OpenAIProviderSdkFactory.ListModelsAsync(
+            provider,
+            new ModelProviderRuntimeDescriptor { ProtocolFamily = "openai", ProviderKey = "openai", DisplayName = "OpenAI", TransportKind = AgentTransportKind.OpenAIResponses },
+            CancellationToken.None);
+
+        Assert.AreEqual(true, models.Single(model => model.Id == "vision").Capabilities!["supportsImageDetailOriginal"]);
+        Assert.AreEqual(false, models.Single(model => model.Id == "legacy").Capabilities!["supportsImageDetailOriginal"]);
+        Assert.IsFalse(models.Single(model => model.Id == "plain").Capabilities!.ContainsKey("supportsImageDetailOriginal"));
+    }
+
+    [TestMethod]
     public async Task ListModels_ReadsTheEfforts_TheContextAndTheNameKimiForCodingLists()
     {
         var provider = new OpenAIProviderOptions

@@ -68,12 +68,12 @@ internal static class AgentCompactionChunker
             ];
         }
 
-        if (messages.Count == 1 && TryGetSplittableText(messages[0], out var text, out var isReasoning))
+        if (messages.Count == 1 && TryGetSplittableText(messages[0], out var text))
         {
             var trimmed = text.Trim();
             if (trimmed.Length >= 2)
             {
-                var splitMessages = SplitMessage(messages[0].Role, trimmed, isReasoning, (trimmed.Length + 1) / 2);
+                var splitMessages = SplitMessage(messages[0], trimmed, (trimmed.Length + 1) / 2);
                 if (splitMessages.Count > 1)
                 {
                     return splitMessages.Select(static part => (IReadOnlyList<AgentConversationMessage>)[part]).ToArray();
@@ -121,7 +121,7 @@ internal static class AgentCompactionChunker
         Func<IReadOnlyList<AgentConversationMessage>, long> estimateChunkTokens,
         out IReadOnlyList<AgentConversationMessage> splitMessages)
     {
-        if (!TryGetSplittableText(message, out var text, out var isReasoning))
+        if (!TryGetSplittableText(message, out var text))
         {
             splitMessages = [];
             return false;
@@ -153,19 +153,17 @@ internal static class AgentCompactionChunker
             return false;
         }
 
-        splitMessages = SplitMessage(message.Role, text, isReasoning, chunkCharacters);
+        splitMessages = SplitMessage(message, text, chunkCharacters);
         return splitMessages.Count > 1;
     }
 
     private static bool TryGetSplittableText(
         AgentConversationMessage message,
-        out string text,
-        out bool isReasoning)
+        out string text)
     {
         if (message.Parts.Count != 1)
         {
             text = string.Empty;
-            isReasoning = false;
             return false;
         }
 
@@ -173,56 +171,22 @@ internal static class AgentCompactionChunker
         {
             case AgentMessagePart.Text textPart when !string.IsNullOrWhiteSpace(textPart.Value):
                 text = textPart.Value;
-                isReasoning = false;
                 return true;
             // Never split protected reasoning: stripping ProtectedData would expose text the serializer omits.
             case AgentMessagePart.Reasoning reasoning when string.IsNullOrWhiteSpace(reasoning.ProtectedData)
                 && !string.IsNullOrWhiteSpace(reasoning.Value):
                 text = reasoning.Value!;
-                isReasoning = true;
                 return true;
             default:
                 text = string.Empty;
-                isReasoning = false;
                 return false;
         }
     }
 
     private static IReadOnlyList<AgentConversationMessage> SplitMessage(
-        AgentConversationRole role,
-        string value,
-        bool isReasoning,
-        int maxChunkCharacters)
-        => isReasoning
-            ? SplitReasoningMessage(role, value, maxChunkCharacters)
-            : SplitTextMessage(role, value, maxChunkCharacters);
-
-    private static IReadOnlyList<AgentConversationMessage> SplitTextMessage(
-        AgentConversationRole role,
+        AgentConversationMessage message,
         string value,
         int maxChunkCharacters)
-        => SplitByCharacterBudget(
-            value,
-            maxChunkCharacters,
-            chunk => new AgentConversationMessage(
-                role,
-                [new AgentMessagePart.Text(chunk)]));
-
-    private static IReadOnlyList<AgentConversationMessage> SplitReasoningMessage(
-        AgentConversationRole role,
-        string value,
-        int maxChunkCharacters)
-        => SplitByCharacterBudget(
-            value,
-            maxChunkCharacters,
-            chunk => new AgentConversationMessage(
-                role,
-                [new AgentMessagePart.Reasoning(chunk, ProtectedData: null)]));
-
-    private static IReadOnlyList<AgentConversationMessage> SplitByCharacterBudget(
-        string value,
-        int maxChunkCharacters,
-        Func<string, AgentConversationMessage> createMessage)
     {
         var parts = new List<AgentConversationMessage>();
         var start = 0;
@@ -242,7 +206,10 @@ internal static class AgentCompactionChunker
             var chunk = value[start..end].Trim();
             if (!string.IsNullOrWhiteSpace(chunk))
             {
-                parts.Add(createMessage(chunk));
+                AgentMessagePart part = message.Parts[0] is AgentMessagePart.Text text
+                    ? text with { Value = chunk }
+                    : new AgentMessagePart.Reasoning(chunk, ProtectedData: null);
+                parts.Add(new AgentConversationMessage(message.Role, [part]));
             }
 
             start = end;

@@ -126,7 +126,15 @@ public sealed class OpenAICodexSubscriptionPipelineTests
                 ServiceTier = tier is null ? (OpenAI.Responses.ResponseServiceTier?)null : new OpenAI.Responses.ResponseServiceTier(tier),
                 ParallelToolCallsEnabled = true,
             };
-            options.InputItems.Add(OpenAI.Responses.ResponseItem.CreateUserMessageItem("Hello"));
+            options.InputItems.Add(OpenAI.Responses.ResponseItem.CreateUserMessageItem(
+            [
+                OpenAI.Responses.ResponseContentPart.CreateInputTextPart("Hello"),
+                OpenAI.Responses.ResponseContentPart.CreateInputImagePart(
+                    new Uri("https://example.test/shot.png"), new OpenAI.Responses.ResponseImageDetailLevel("original")),
+            ]));
+            options.InputItems.Add(ModelReaderWriter.Read<OpenAI.Responses.ResponseItem>(
+                BinaryData.FromString("""{"type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"Checking.","annotations":[]}]}"""),
+                new ModelReaderWriterOptions("J"), OpenAIContext.Default)!);
             options.Tools.Add(OpenAI.Responses.ResponseTool.CreateFunctionTool(
                 "inspect_file",
                 BinaryData.FromString("""{"type":"object","properties":{}}"""),
@@ -155,8 +163,15 @@ public sealed class OpenAICodexSubscriptionPipelineTests
         using var webSocket = JsonDocument.Parse(
             OpenAICodexSubscriptionWebSocketSession.CreateWebSocketRequest(CreateOptions(), context));
 
+        using var wire = JsonDocument.Parse(ModelReaderWriter.Write(CreateOptions(), new ModelReaderWriterOptions("W"), OpenAIContext.Default));
+        var input = wire.RootElement.GetProperty("input");
+        Assert.IsTrue(JsonElement.DeepEquals(http.RootElement.GetProperty("input"), input));
+        var image = input.EnumerateArray().Single(item => item.GetProperty("role").ValueEquals("user")).GetProperty("content")[1];
+        Assert.AreEqual(!lite, image.TryGetProperty("detail", out var detail));
+        if (!lite) Assert.AreEqual("original", detail.GetString());
         Assert.AreEqual(http.RootElement.EnumerateObject().Count(), webSocket.RootElement.EnumerateObject().Count());
         Assert.AreEqual("response.create", webSocket.RootElement.GetProperty("type").GetString());
+        Assert.AreEqual("commentary", webSocket.RootElement.GetProperty("input").EnumerateArray().Last().GetProperty("phase").GetString());
         Assert.AreEqual(!lite, http.RootElement.GetProperty("parallel_tool_calls").GetBoolean());
         Assert.AreEqual(tier is not null, http.RootElement.TryGetProperty("service_tier", out var serviceTier));
         if (tier is not null)
