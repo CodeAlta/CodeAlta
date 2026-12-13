@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using CodeAlta.Fleet.Protocol;
@@ -57,6 +58,8 @@ internal sealed class FleetAutomationService
     private static readonly TimeSpan PushTimeout = TimeSpan.FromSeconds(5);
     // The take-overs waiting for the answer of their machine, by machine, automation and run.
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, TaskCompletionSource<FleetAutomationTakeOverAck>> _takeOvers = new(StringComparer.Ordinal);
+    // Highest version already pushed on each live connection, so SendPendingAsync on connect never duplicates a concurrent PutAsync.
+    private readonly ConditionalWeakTable<ControlSession, SessionDeliveryState> _delivered = new();
     private static readonly TimeSpan MaxLease = TimeSpan.FromHours(1);
 
     private readonly ICoordinatorStore _store;
@@ -643,15 +646,19 @@ internal sealed class FleetAutomationService
 
     private async Task DeliverAsync(ControlSession session, IReadOnlyList<AutomationRecord> records)
     {
+        var state = _delivered.GetOrCreateValue(session);
+        await state.Gate.WaitAsync().ConfigureAwait(false);
         try
         {
             // One version per event: a version may be large, and a frame of the connection is bounded.
             foreach (var record in records)
             {
+                if (state.Sent.TryGetValue(record.AutomationId, out var sent) && sent >= record.Number) continue;
                 using var timeout = new CancellationTokenSource(PushTimeout);
                 var delivery = new FleetAutomationDelivery([new FleetSignedAutomationVersion(record.Payload, record.Signature)]);
                 await session.Connection.SendEventAsync(new FleetEvent(FleetAutomationMethods.Assigned,
                     JsonSerializer.SerializeToElement(delivery, FleetAutomationServerJsonContext.Default.FleetAutomationDelivery)), timeout.Token).ConfigureAwait(false);
+                state.Sent[record.AutomationId] = record.Number;
             }
         }
         catch (Exception exception) when (exception is FleetException or FleetConnectionClosedException or OperationCanceledException or InvalidOperationException)
@@ -659,6 +666,17 @@ internal sealed class FleetAutomationService
             // The machine gets it when it connects next: it stays pending until the machine answers.
             _logger.LogDebug("The automations were not delivered to {Device}: {Reason}", session.Device.Id, exception.Message);
         }
+        finally
+        {
+            state.Gate.Release();
+        }
+    }
+
+    private sealed class SessionDeliveryState
+    {
+        public SemaphoreSlim Gate { get; } = new(1, 1);
+
+        public Dictionary<string, long> Sent { get; } = new(StringComparer.Ordinal);
     }
 
     // Personal automations: a controller device of a person, who gives automations to the machines they own.

@@ -348,6 +348,10 @@ public sealed class AutomationServerTests
         Assert.AreEqual(HttpStatusCode.OK, (await fixture.SendAsync(owner, HttpMethod.Put, $"/api/v1/automations/{Id}",
             new PutAutomationRequest(Sign(owner, Version(organization, node.DeviceId, 1))))).Status);
         await NextAsync(delivered);
+        // A delayed SendPendingAsync from the node's connect must not re-deliver version 1 on the same connection.
+        var session = fixture.GetService<CodeAlta.Server.Control.PresenceRegistry>().Get(node.DeviceId);
+        Assert.IsNotNull(session);
+        await fixture.GetService<CodeAlta.Server.Services.FleetAutomationService>().SendPendingAsync(session);
         var delete = $"/api/v1/automations/{Id}?machine={node.DeviceId}";
         Assert.AreEqual(HttpStatusCode.Conflict, (await fixture.SendAsync(owner, HttpMethod.Delete, delete)).Status, "the machine still holds it");
 
