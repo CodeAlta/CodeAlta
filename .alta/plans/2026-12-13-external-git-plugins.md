@@ -1,6 +1,6 @@
 ---
 title: Distributed Git-sourced plugins (Issue #315)
-status: in-progress
+status: done
 created: 2026-12-13
 summary: Share ordinary source plugins by Git repository, ref and folder. Keep declarations in config.toml, approval local to the person and checkout, and host Git and external plugin callbacks out of sandboxed sessions. Check updates on demand from alta plugin and Desktop; review and apply only selected changes.
 ---
@@ -207,7 +207,7 @@ Keep acquisition and publication unreachable until the sandbox tests pass.
 - [x] **4. Acquisition and checks.** Implement the Git client, bounded tree export, approval store and checker. Use injected runners for argument/environment/error tests and temporary repositories through a test-only transport fixture, never a production `file://` escape. Cover HEAD and branch/tag ambiguity, annotated and moved tags, slash refs, branch rewind, unreachable pins, path-only no-op, binary assets, `.gitattributes`, submodules, links/reparse/ADS/device names, collisions, resource limits, redirects/rewrites, credential redaction and cancellation. Count requests by repo/auth context and target. No public network in CI.
 - [x] **5. Lifecycle.** In `CodeAlta.Plugins.Tests` build a real multi-file package, check the installed digest after build and restart without Git cache, test modified JS/extra files, stale manifests, multi-activation keys, build failure preserving old modules, activation failure, disabled/non-hosted installs, refresh after config drift, simultaneous hosts, crash between writes, revocation and cleanup. Update `ProfileStorageScannerTests`. Test state corruption, newer schema and cancellation without unintended approval.
 - [x] **6. Desktop and live commands.** Wire shared services, OS presence, policies and the check/status path before mutations. Extend `AltaPluginCommandTests`, Desktop `PluginsRpcTests`, workshop/module/canvas tests, `pluginView.test.ts`, `pluginSettings.test.tsx` and relevant fixtures. Cover unavailable verifier, review replay, changed config/refs during review, running providers, mixed batch outcomes, inherited owner, selected non-startup project, hidden rows, narrow layout, localization and stale RPC. Verify in the real developer window using `--dev` and `codealta-dev`, disposable data only.
-- [ ] **7. Document and verify.** Update [plugins](../../doc/plugins.md), [catalog/config](../../doc/catalog-and-config.md) and [sandbox](../../doc/sandbox.md) for changed invariants; [guide](../../site/docs/plugins/readme.md) and [authoring](../../site/docs/plugins/developers.md) for sharing, private auth, pins, approval, checks, troubleshooting and pictures. Follow `AGENTS.md` and `doc/development-guide.md` for the appropriate build, .NET including TUI, frontend and site checks when implementing.
+- [x] **7. Document and verify.** Update [plugins](../../doc/plugins.md), [catalog/config](../../doc/catalog-and-config.md) and [sandbox](../../doc/sandbox.md) for changed invariants; [guide](../../site/docs/plugins/readme.md) and [authoring](../../site/docs/plugins/developers.md) for sharing, private auth, pins, approval, checks, troubleshooting and pictures. Follow `AGENTS.md` and `doc/development-guide.md` for the appropriate build, .NET including TUI, frontend and site checks when implementing.
 
 ## 10. Recommendations and remaining product decision
 
