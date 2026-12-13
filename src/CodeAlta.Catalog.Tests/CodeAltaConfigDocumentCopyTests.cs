@@ -57,8 +57,9 @@ public sealed class CodeAltaConfigDocumentCopyTests
             {
                 foreach (var reached in Reached(property.PropertyType))
                 {
-                    // The record of a provider of a newer version is immutable: it is shared, not copied.
-                    if (reached.Namespace == typeof(CodeAltaConfigDocument).Namespace && reached.IsClass && reached != typeof(CodeAltaUnsupportedProvider))
+                    // The provider and source records are immutable: they are shared, not copied.
+                    if (reached.Namespace == typeof(CodeAltaConfigDocument).Namespace && reached.IsClass
+                        && reached != typeof(CodeAltaUnsupportedProvider) && reached != typeof(PluginSourceDeclaration))
                         pending.Push(reached);
                 }
             }
@@ -85,7 +86,7 @@ public sealed class CodeAltaConfigDocumentCopyTests
         if (original is not Array) Assert.AreEqual(original.GetType(), copy.GetType(), $"{path}: type");
         switch (original)
         {
-            case string or ValueType or CodeAltaUnsupportedProvider:
+            case string or ValueType or CodeAltaUnsupportedProvider or PluginSourceDeclaration:
                 Assert.AreEqual(original, copy, path);
                 return;
             case TomlTable table:
@@ -151,6 +152,11 @@ public sealed class CodeAltaConfigDocumentCopyTests
             if (type == typeof(List<string>)) return new List<string> { $"{path}#a{number}", $"{path}#b{number}" };
             if (type == typeof(List<int>)) return new List<int> { number, number + 1 };
             if (type == typeof(IReadOnlyList<CodeAltaUnsupportedProvider>)) return new[] { new CodeAltaUnsupportedProvider($"key{number}", "future") };
+            if (type == typeof(IReadOnlyList<PluginSourceDeclaration>))
+            {
+                var owner = new PluginSourceOwner(ScopeKind.Global, Path.Combine(Path.GetTempPath(), "config.toml"), "original", false);
+                return new[] { new PluginSourceDeclaration(owner, "audit.log", new PluginSourceSpec("https://example.org/log"), null) };
+            }
             if (type == typeof(TomlTable) || type == typeof(object)) return Table(number);
             // A list of tables of the document, such as the archive policies: two items, each filled.
             if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(List<>) && type.GetGenericArguments()[0] is { IsClass: true } item

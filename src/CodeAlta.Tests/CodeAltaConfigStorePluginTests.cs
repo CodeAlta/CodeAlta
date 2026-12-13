@@ -234,6 +234,39 @@ answer = 42
     }
 
     [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public void RemovePluginEnabled_KeepsRequiredAndPluginOwnedSettings(bool required)
+    {
+        using var config = TempConfig.Create($"""
+            [plugin_sources."audit.log"]
+            git = "https://example.org/team/log" # keep the repo
+            [plugins."audit.log"]
+            enabled = false
+            required = {required.ToString().ToLowerInvariant()}
+            source = "legacy"
+            spaces = ["work"]
+            [plugins."audit.log".policy]
+            enabled = false
+            """);
+
+        Assert.IsTrue(config.Store.RemoveGlobalPluginEnabled("AUDIT.LOG"));
+        var settings = config.Store.LoadGlobal().Plugins!["audit.log"];
+        Assert.IsNull(settings.Enabled);
+        Assert.AreEqual(required, settings.Required);
+        Assert.IsFalse(config.Store.RemoveGlobalPluginEnabled("audit.log"));
+        config.Store.SaveGlobalPluginEnabled("audit.log", true);
+        Assert.AreEqual(required, config.Store.LoadGlobal().Plugins!["audit.log"].Required);
+        var text = File.ReadAllText(config.Path);
+        var table = TomlSerializer.Deserialize<TomlTable>(text)!;
+        Assert.AreEqual("legacy", Find(table, "plugins", "audit.log", "source"));
+        Assert.AreEqual("work", ((TomlArray)Find(table, "plugins", "audit.log", "spaces")!)[0]);
+        Assert.AreEqual(false, Find(table, "plugins", "audit.log", "policy", "enabled"));
+        Assert.AreEqual("https://example.org/team/log", Find(table, "plugin_sources", "audit.log", "git"));
+        Assert.Contains("# keep the repo", text);
+    }
+
+    [TestMethod]
     public void RemovePluginEnabled_OfAFileThatIsNotThere_CreatesNoFile()
     {
         using var config = TempConfig.Create(null);

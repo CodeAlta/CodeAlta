@@ -24,6 +24,50 @@ public sealed class CodeAltaConfigValidationTests
     }
 
     [TestMethod]
+    public void InvalidPluginSource_IsLocalToItsEntryUnlessStrict()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var options = new CatalogOptions { GlobalRoot = root.FullName };
+            const string text = """
+                [plugin_sources."audit.log"]
+                git = "https://invalid:secret@example.org/log"
+                [plugin_sources.good]
+                git = "https://example.org/good"
+                [plugins.good]
+                required = true
+                source = "plugin-owned"
+                [plugins.good.policy]
+                enabled = false
+                """;
+            File.WriteAllText(options.ConfigPath, text);
+            var normal = new CodeAltaConfigStore(options);
+            Assert.IsTrue(CodeAltaConfigStore.ValidateGlobalConfigContent(text).IsValid);
+            Assert.IsTrue(normal.ValidateEffectiveGlobalConfig().IsValid);
+            var document = normal.LoadGlobal();
+            Assert.IsNotNull(document.PluginSources.Single(entry => entry.PackageId == "good").Spec);
+            Assert.IsNull(document.PluginSources.Single(entry => entry.PackageId == "audit.log").Spec);
+            Assert.IsTrue(document.Plugins!["good"].Required);
+
+            options.Config = new() { Strict = true };
+            var strict = new CodeAltaConfigStore(options);
+            var result = strict.ValidateEffectiveGlobalConfig();
+            Assert.IsFalse(result.IsValid);
+            Assert.Contains(options.ConfigPath, result.Message!);
+            Assert.Contains("plugin_sources.\"audit.log\"", result.Message!);
+            Assert.DoesNotContain("secret", result.Message!);
+            Assert.ThrowsExactly<InvalidDataException>(() => strict.LoadGlobal());
+            File.WriteAllText(options.ConfigPath, text.Replace("invalid:secret@", "", StringComparison.Ordinal));
+            Assert.IsTrue(strict.ValidateEffectiveGlobalConfig().IsValid);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [TestMethod]
     public void ValidateGlobalConfigContent_SyntaxError_ReturnsDiagnosticLocation()
     {
         var result = CodeAltaConfigStore.ValidateGlobalConfigContent(

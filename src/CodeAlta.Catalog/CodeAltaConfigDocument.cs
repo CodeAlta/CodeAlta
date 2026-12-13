@@ -48,6 +48,13 @@ public sealed class CodeAltaConfigDocument
     public Dictionary<string, CodeAltaPluginSettingsDocument>? Plugins { get; set; }
 
     /// <summary>
+    /// Gets the nearest whole declaration per package, including invalid claims. The source writer alone edits these
+    /// tables; ordinary typed saves leave the original TOML in place.
+    /// </summary>
+    [JsonIgnore]
+    public IReadOnlyList<PluginSourceDeclaration> PluginSources { get; internal set; } = [];
+
+    /// <summary>
     /// Gets or sets where the git worktrees CodeAlta creates are placed. Read from the user's file only.
     /// </summary>
     [JsonPropertyName("worktrees")]

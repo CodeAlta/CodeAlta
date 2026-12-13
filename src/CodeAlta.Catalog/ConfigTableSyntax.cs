@@ -201,6 +201,26 @@ public static class ConfigTableSyntax
         return content + separator + "[" + string.Join('.', table.Select(KeyText)) + "]" + newline;
     }
 
+    // Ignore keys owned by a different section in a legacy-key scan, without changing diagnostic offsets.
+    internal static string MaskSection(string content, string normalized, string section)
+    {
+        var syntax = Parse(content);
+        var masked = normalized.ToCharArray();
+        foreach (var pair in syntax.KeyValues)
+        {
+            if (string.Equals(Part(pair.Key?.Key), section, StringComparison.OrdinalIgnoreCase))
+                masked.AsSpan(pair.Span.Start.Offset, pair.Span.Length).Fill(' ');
+        }
+
+        foreach (var table in syntax.Tables)
+        {
+            if (string.Equals(Part(table.Name?.Key), section, StringComparison.OrdinalIgnoreCase))
+                masked.AsSpan(table.Span.Start.Offset, table.Span.Length).Fill(' ');
+        }
+
+        return new string(masked);
+    }
+
     // The path a header names, its parts unquoted; null for a header this class does not read.
     private static IReadOnlyList<string>? Path(KeySyntax? key)
     {

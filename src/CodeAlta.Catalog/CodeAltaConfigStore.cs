@@ -582,7 +582,7 @@ public sealed partial class CodeAltaConfigStore
     /// <param name="projectRoot">The project root directory.</param>
     /// <returns>The parsed configuration document, or an empty document when the file is missing.</returns>
     public CodeAltaConfigDocument LoadProject(string? projectRoot)
-        => string.IsNullOrWhiteSpace(projectRoot)
+        => string.IsNullOrWhiteSpace(projectRoot) || (_config.IgnoreUserConfig && IsGlobalConfigOfProject(projectRoot))
             ? new CodeAltaConfigDocument()
             : LoadOwnedDocument(GetProjectConfigPath(projectRoot));
 
@@ -641,18 +641,25 @@ public sealed partial class CodeAltaConfigStore
         }
 
         var merged = new TomlTable();
-        foreach (var path in Enumerable.Reverse(inherited)) _ = ReadAndMerge(path);
-        var inheritedDocument = onReadError is not null && merged.Count > 0 ? ParseLoadedContent(own, TomlSerializer.Serialize(merged)) : null;
-        var localDocument = Present(own) ? ReadAndMerge(own) : null;
-        var effective = merged.Count == 0 ? new CodeAltaConfigDocument() : ParseLoadedContent(own, TomlSerializer.Serialize(merged));
-        return (effective, localDocument, inheritedDocument);
+        var sources = new Dictionary<string, PluginSourceDeclaration>(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in Enumerable.Reverse(inherited)) _ = ReadAndMerge(path, isInherited: true);
+        var inheritedDocument = onReadError is not null && merged.Count > 0 ? Effective() : null;
+        var localDocument = Present(own) ? ReadAndMerge(own, isInherited: false) : null;
+        return (Effective(), localDocument, inheritedDocument);
+
+        CodeAltaConfigDocument Effective()
+        {
+            var document = merged.Count == 0 ? new CodeAltaConfigDocument() : ParseLoadedContent(own, TomlSerializer.Serialize(merged));
+            document.PluginSources = [.. sources.Values];
+            return document;
+        }
 
         // A file whose presence cannot be established is reported as one that cannot be read, where errors are reported.
         bool Present(string path)
         {
             try
             {
-                return ConfigFileExists(path);
+                return !(_config.IgnoreUserConfig && IsGlobalConfigPath(path)) && ConfigFileExists(path);
             }
             catch (Exception exception) when (onReadError is not null && exception is IOException or UnauthorizedAccessException)
             {
@@ -661,7 +668,7 @@ public sealed partial class CodeAltaConfigStore
             }
         }
 
-        CodeAltaConfigDocument? ReadAndMerge(string path)
+        CodeAltaConfigDocument? ReadAndMerge(string path, bool isInherited)
         {
             try
             {
@@ -669,7 +676,13 @@ public sealed partial class CodeAltaConfigStore
                 if (string.IsNullOrWhiteSpace(text)) return null;
                 // Inspection skips a file with invalid typed values, not just one with broken TOML syntax.
                 var document = onReadError is not null ? ParseLoadedContent(path, text) : null;
-                MergeInherited(merged, new ConfigLayer($"'{path}'", path, text, IsFile: true).Parse());
+                var layer = new ConfigLayer($"'{path}'", path, text, IsFile: true);
+                var table = layer.Parse();
+                var declarations = ReadDeclarations(layer, ScopeKind.Project, table, isInherited);
+                if (_config.Strict) RejectUnknownSettings([layer], declarations);
+                if (document is not null) document.PluginSources = declarations;
+                foreach (var entry in declarations) sources[entry.PackageId] = entry;
+                CodeAltaConfigOverlay.Merge(merged, table, inherited: true);
                 return document;
             }
             catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
@@ -682,36 +695,6 @@ public sealed partial class CodeAltaConfigStore
                 onReadError(path, exception);
                 return null;
             }
-        }
-    }
-
-    // Merges the configuration of a nearer folder over the one of a farther folder, as an overlay does, except for what the
-    // farther one turns off: `enabled = false` stays, and an array named `disabled` gets the values of the nearer one.
-    private static void MergeInherited(TomlTable target, TomlTable nearer)
-    {
-        foreach (var (key, value) in nearer)
-        {
-            var existingKey = CodeAltaConfigOverlay.FindKey(target, key);
-            var existing = existingKey is null ? null : target[existingKey];
-            if (existing is TomlTable farther && value is TomlTable table)
-            {
-                MergeInherited(farther, table);
-                continue;
-            }
-
-            if (existing is false && string.Equals(key, "enabled", StringComparison.OrdinalIgnoreCase)) continue;
-            if (existing is TomlArray disabled && value is TomlArray added && string.Equals(key, "disabled", StringComparison.OrdinalIgnoreCase))
-            {
-                foreach (var item in added)
-                {
-                    if (!disabled.Contains(item)) disabled.Add(item);
-                }
-
-                continue;
-            }
-
-            if (existingKey is not null && !string.Equals(existingKey, key, StringComparison.Ordinal)) target.Remove(existingKey);
-            target[existingKey ?? key] = value;
         }
     }
 
@@ -2716,6 +2699,7 @@ public sealed partial class CodeAltaConfigStore
         _documents.Invalidate();
         _globalDocuments.Invalidate();
         _assignments.Invalidate();
+        _inheritedTexts.Invalidate();
     }
 
     private static CodeAltaConfigDocument ParseDocument(string content, string? sourcePath)
@@ -2961,10 +2945,12 @@ public sealed partial class CodeAltaConfigStore
             return false;
         }
 
-        document.Plugins.Remove(key);
-        if (document.Plugins.Count == 0)
+        var plugin = document.Plugins[key];
+        plugin.Enabled = null;
+        if (plugin.Required is null)
         {
-            document.Plugins = null;
+            document.Plugins.Remove(key);
+            if (document.Plugins.Count == 0) document.Plugins = null;
         }
 
         SaveDocument(path, document);
@@ -4976,13 +4962,20 @@ public sealed partial class CodeAltaConfigStore
             "\nprovider =",
         ];
 
-        var markerOffset = normalized.StartsWith("provider =", StringComparison.Ordinal)
+        int FindMarker(string text) => text.StartsWith("provider =", StringComparison.Ordinal)
             ? 0
             : legacyMarkers
-                .Select(marker => normalized.IndexOf(marker, StringComparison.Ordinal))
+                .Select(marker => text.IndexOf(marker, StringComparison.Ordinal))
                 .Where(static index => index >= 0)
                 .DefaultIfEmpty(-1)
                 .Min();
+
+        var markerOffset = FindMarker(normalized);
+        if (markerOffset >= 0 && PluginSourceConfig.MayContainSection(content))
+        {
+            // An unknown field of one plugin source invalidates that claim, not the whole configuration.
+            markerOffset = FindMarker(ConfigTableSyntax.MaskSection(content, normalized, PluginSourceConfig.Section));
+        }
 
         if (markerOffset >= 0)
         {

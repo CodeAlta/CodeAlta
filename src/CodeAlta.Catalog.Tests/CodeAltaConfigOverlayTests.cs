@@ -1,3 +1,6 @@
+using Tomlyn;
+using Tomlyn.Model;
+
 namespace CodeAlta.Catalog.Tests;
 
 /// <summary>
@@ -77,6 +80,45 @@ public sealed class CodeAltaConfigOverlayTests
         Assert.ThrowsExactly<ArgumentException>(() => CodeAltaConfigOverlay.FromAssignment("=1"));
         Assert.ThrowsExactly<ArgumentException>(() => CodeAltaConfigOverlay.FromAssignment("[chat]=1"));
         Assert.ThrowsExactly<ArgumentException>(() => CodeAltaConfigOverlay.FromAssignment("a\nb=2"));
+    }
+
+    [TestMethod]
+    public void SourcesRequirePhysicalFiles_ButSwitchesStillAcceptBothOverlayKinds()
+    {
+        var error = Assert.ThrowsExactly<InvalidDataException>(() => Inline("[plugin_sources.p]\ngit = 'https://example.org/a'"));
+        Assert.Contains("CODEALTA_CONFIG_CONTENT", error.Message);
+        Assert.Contains("plugin_sources", error.Message);
+        error = Assert.ThrowsExactly<InvalidDataException>(() => CodeAltaConfigOverlay.FromAssignment("plugin_sources.p.git=https://example.org/a"));
+        Assert.Contains("-c plugin_sources", error.Message);
+        Assert.ThrowsExactly<InvalidDataException>(() => Inline("Plugin_Sources = {}"));
+        Assert.ThrowsExactly<InvalidDataException>(() => CodeAltaConfigOverlay.FromAssignment("\"plugin_sources\"={}"));
+
+        const string file = "[plugin_sources.p]\ngit = 'https://example.org/team'\n[plugins.p]\nsource = 'legacy'\n";
+        using var fixture = new Fixture(file, strict: true, overlays:
+            [Inline("[plugins.p]\nrequired = true"), CodeAltaConfigOverlay.FromAssignment("plugins.p.enabled=false")]);
+        var config = fixture.Store.LoadGlobal();
+        Assert.IsFalse(config.Plugins!["p"].Enabled);
+        Assert.IsTrue(config.Plugins["p"].Required);
+        var source = config.PluginSources.Single();
+        Assert.AreEqual(CodeAltaConfigStore.GetGlobalConfigRevision(file), source.Owner.Revision);
+        Assert.AreEqual("https://example.org/team", source.Spec!.Git);
+        Assert.IsTrue(fixture.Store.ValidateEffectiveGlobalConfig().IsValid);
+        Assert.AreEqual(file, File.ReadAllText(fixture.Store.ConfigPath));
+    }
+
+    [TestMethod]
+    public void TableMergeReplacesWholeSourcesButNotPluginOwnedNestedPolicy()
+    {
+        var root = TomlSerializer.Deserialize<TomlTable>(
+            "[plugin_sources.P]\ngit = 'https://example.org/repo'\nbranch = 'main'\n[plugins.p.policy]\na = true\n")!;
+        var nearer = TomlSerializer.Deserialize<TomlTable>(
+            "[plugin_sources.p]\ntag = 'v1'\n[plugins.p.policy]\nb = true\n")!;
+        CodeAltaConfigOverlay.Merge(root, nearer);
+        var sources = (TomlTable)root["plugin_sources"];
+        Assert.AreEqual(1, sources.Count);
+        Assert.AreEqual("v1", ((TomlTable)sources["p"]).Single().Value);
+        Assert.Contains("a = true", TomlSerializer.Serialize(root));
+        Assert.Contains("b = true", TomlSerializer.Serialize(root));
     }
 
     [TestMethod]

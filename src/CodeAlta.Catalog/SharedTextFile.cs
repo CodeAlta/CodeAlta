@@ -45,15 +45,21 @@ internal static class SharedTextFile
     /// <returns>The text of the file, or <see langword="null"/>.</returns>
     /// <exception cref="IOException">The file cannot be read.</exception>
     /// <exception cref="UnauthorizedAccessException">Access to the file is denied.</exception>
-    internal static string? TryReadAllText(string path)
+    internal static string? TryReadAllText(string path) => TryReadAllText(path, out _);
+
+    // Keep the detected preamble as well as the encoding when editing the text in place.
+    internal static string? TryReadAllText(string path, out Encoding encoding)
     {
+        encoding = Utf8WithoutBom;
         using var stream = OpenRead(path);
         if (stream is null) return null;
-        using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-        return reader.ReadToEnd();
+        using var reader = new StreamReader(stream, encoding, detectEncodingFromByteOrderMarks: true);
+        var text = reader.ReadToEnd();
+        encoding = reader.CurrentEncoding;
+        return text;
     }
 
-    /// <summary>Reads the whole text of a file as <see cref="TryReadAllText"/> does, asynchronously.</summary>
+    /// <summary>Reads the whole text of a file as <see cref="TryReadAllText(string)"/> does, asynchronously.</summary>
     /// <param name="path">The path of the file.</param>
     /// <param name="cancellationToken">Cancels the read.</param>
     /// <returns>The text of the file, or <see langword="null"/>.</returns>
@@ -69,7 +75,7 @@ internal static class SharedTextFile
     }
 
     /// <summary>
-    /// Opens a file to be read as <see cref="TryReadAllText"/> does, for a reader that reads part of it, or returns
+    /// Opens a file to be read as <see cref="TryReadAllText(string)"/> does, for a reader that reads part of it, or returns
     /// <see langword="null"/> when there is no file.
     /// </summary>
     /// <param name="path">The path of the file.</param>
@@ -94,8 +100,14 @@ internal static class SharedTextFile
     /// <exception cref="IOException">The file cannot be written or replaced.</exception>
     /// <exception cref="UnauthorizedAccessException">Access to the file is denied.</exception>
     internal static void WriteAllText(string path, string text, Encoding encoding)
+        => Write(TargetOf(path), Encode(text, encoding));
+
+    // The source writer checks the path under its lock. Never resolve a newly substituted link as a write target.
+    internal static void WriteUnlinked(string path, string text, Encoding encoding) => Write(path, Encode(text, encoding));
+
+    private static void Write(string target, byte[] bytes)
     {
-        var (target, staged) = Stage(path, Encode(text, encoding));
+        var staged = Stage(target, bytes);
         try
         {
             StagedFileReplacement.MoveOver(staged, target);
@@ -118,7 +130,8 @@ internal static class SharedTextFile
     internal static async Task WriteAllTextAsync(string path, string text, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var (target, staged) = Stage(path, Encode(text, Utf8WithoutBom));
+        var target = TargetOf(path);
+        var staged = Stage(target, Encode(text, Utf8WithoutBom));
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -132,9 +145,8 @@ internal static class SharedTextFile
 
     // The text written beside the file it replaces, with what the file keeps of itself: its access rules from the start, so
     // that a restrictive file is never readable through its copy, then its Unix mode or its Windows attributes.
-    private static (string Target, string Staged) Stage(string path, byte[] bytes)
+    private static string Stage(string target, byte[] bytes)
     {
-        var target = TargetOf(path);
         var exists = File.Exists(target);
         var staged = StagedFileReplacement.StagedPathOf(target);
         try
@@ -156,7 +168,7 @@ internal static class SharedTextFile
             throw;
         }
 
-        return (target, staged);
+        return staged;
     }
 
     private static byte[] Encode(string text, Encoding encoding)

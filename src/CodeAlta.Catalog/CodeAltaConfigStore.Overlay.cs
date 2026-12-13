@@ -142,10 +142,8 @@ public sealed partial class CodeAltaConfigStore
             }
         }
 
-        if (_config.Strict)
-        {
-            RejectUnknownSettings(layers);
-        }
+        if (layers[0].IsFile) document.PluginSources = ReadDeclarations(layers[0], ScopeKind.Global);
+        if (_config.Strict) RejectUnknownSettings(layers, document.PluginSources);
 
         return document;
     }
@@ -154,9 +152,11 @@ public sealed partial class CodeAltaConfigStore
     private CodeAltaConfigDocument ParseFile(string path, string content)
     {
         var document = ParseLoadedContent(path, content);
-        if (_config.Strict && !string.IsNullOrWhiteSpace(content))
+        if (!string.IsNullOrWhiteSpace(content))
         {
-            RejectUnknownSettings([new ConfigLayer($"'{path}'", path, content, IsFile: true)]);
+            var layer = new ConfigLayer($"'{path}'", path, content, IsFile: true);
+            document.PluginSources = ReadDeclarations(layer, ScopeKind.Project);
+            if (_config.Strict) RejectUnknownSettings([layer], document.PluginSources);
         }
 
         return document;
@@ -207,8 +207,9 @@ public sealed partial class CodeAltaConfigStore
     // The strict reading: every setting of the merged layers must be one the typed document reads, except what other
     // owners read (plugin tables, spaces lists, desktop automations, providers of a type a plugin runs). Each unknown
     // setting is named with the last layer that writes it, the one that gives its value.
-    private void RejectUnknownSettings(IReadOnlyList<ConfigLayer> layers)
+    private void RejectUnknownSettings(IReadOnlyList<ConfigLayer> layers, IReadOnlyList<PluginSourceDeclaration> sources)
     {
+        PluginSourceConfig.Validate(sources);
         var merged = new TomlTable();
         foreach (var layer in layers) CodeAltaConfigOverlay.Merge(merged, layer.Parse());
         if (merged.Count == 0) return;
@@ -265,7 +266,7 @@ public sealed partial class CodeAltaConfigStore
             => path.Length switch
             {
                 // [automations.*] belongs to the desktop; [prompts] holds only the spaces of the prompts.
-                0 => key is "automations" || key is "prompts",
+                0 => key is "automations" or "prompts" or PluginSourceConfig.Section,
                 // A plugin reads its own table, and a plugin that runs a provider type reads that provider's section.
                 1 => path[0] is "plugins" || (path[0] is "providers" && externalProviders.Contains(key)) || key is "spaces",
                 _ => key is "spaces",

@@ -27,6 +27,7 @@ internal static class CodeAltaConfigDocumentCopy
             Providers = Copy(document.Providers, Copy),
             // Records: immutable, only the list is new.
             UnsupportedProviders = [.. document.UnsupportedProviders],
+            PluginSources = [.. document.PluginSources],
             Skills = document.Skills is { } skills ? new CodeAltaSkillSettingsDocument { Disabled = Copy(skills.Disabled), Folders = Copy(skills.Folders) } : null,
             Plugins = Copy(document.Plugins, static plugin => new CodeAltaPluginSettingsDocument { Enabled = plugin.Enabled, Required = plugin.Required }),
             Worktrees = document.Worktrees is { } worktrees

@@ -35,20 +35,20 @@ public sealed class CodeAltaConfigOverlay
     /// <returns>The overlay.</returns>
     /// <exception cref="ArgumentException"><paramref name="source"/> is empty.</exception>
     /// <exception cref="ArgumentNullException"><paramref name="content"/> is <see langword="null"/>.</exception>
-    /// <exception cref="InvalidDataException">The content is not TOML.</exception>
+    /// <exception cref="InvalidDataException">The content is not TOML or declares plugin sources.</exception>
     public static CodeAltaConfigOverlay FromContent(string source, string content)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(source);
         ArgumentNullException.ThrowIfNull(content);
         var overlay = new CodeAltaConfigOverlay(source.Trim(), content);
-        _ = overlay.ToTable();
+        RejectPluginSources(overlay.Source, overlay.ToTable());
         return overlay;
     }
 
     /// <summary>Creates the overlay of the content of <see cref="InlineContentVariable"/>.</summary>
     /// <param name="content">The value of the variable.</param>
     /// <returns>The overlay, or <see langword="null"/> when the variable is unset or blank.</returns>
-    /// <exception cref="InvalidDataException">The content is not TOML.</exception>
+    /// <exception cref="InvalidDataException">The content is not TOML or declares plugin sources.</exception>
     public static CodeAltaConfigOverlay? FromInlineContent(string? content)
         => string.IsNullOrWhiteSpace(content) ? null : FromContent(InlineContentVariable, content);
 
@@ -61,6 +61,7 @@ public sealed class CodeAltaConfigOverlay
     /// <returns>The overlay, whose <see cref="Source"/> is <c>-c</c> and the key.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="assignment"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">The text has no <c>=</c>, or what is before it is not a TOML key.</exception>
+    /// <exception cref="InvalidDataException">The assignment declares plugin sources.</exception>
     public static CodeAltaConfigOverlay FromAssignment(string assignment)
     {
         ArgumentNullException.ThrowIfNull(assignment);
@@ -77,12 +78,19 @@ public sealed class CodeAltaConfigOverlay
             throw new ArgumentException($"{source}: '{key}' is not a TOML key.", nameof(assignment));
         }
 
+        RejectPluginSources(source, keyTable);
         var text = assignment[(separator + 1)..];
         parent[leaf] = TryParse($"{ValueKey} = {text}", out var valueTable) && valueTable.Count == 1
             && valueTable.TryGetValue(ValueKey, out var value) && value is not null
             ? value
             : text;
         return new CodeAltaConfigOverlay(source, TomlSerializer.Serialize(keyTable));
+    }
+
+    private static void RejectPluginSources(string source, TomlTable table)
+    {
+        if (FindKey(table, PluginSourceConfig.Section) is not null)
+            throw new InvalidDataException($"{source} cannot declare plugin_sources. Use a profile or project config.toml file.");
     }
 
     /// <summary>Parses the content again: the table is the caller's to change.</summary>
@@ -107,18 +115,46 @@ public sealed class CodeAltaConfigOverlay
     /// </summary>
     /// <param name="target">The table changed.</param>
     /// <param name="overlay">The table merged; its tables become parts of <paramref name="target"/>.</param>
-    internal static void Merge(TomlTable target, TomlTable overlay)
+    /// <param name="inherited">Keep ancestor disables when merging a project chain.</param>
+    internal static void Merge(TomlTable target, TomlTable overlay, bool inherited = false)
+        => Merge(target, overlay, inherited, root: true);
+
+    private static void Merge(TomlTable target, TomlTable overlay, bool inherited, bool root)
     {
         foreach (var (key, value) in overlay)
         {
             var existingKey = FindKey(target, key);
-            if (existingKey is not null && target[existingKey] is TomlTable existing && value is TomlTable table)
+            var existing = existingKey is null ? null : target[existingKey];
+            if (existing is TomlTable farther && value is TomlTable table)
             {
-                Merge(existing, table);
+                if (root && key.Equals(PluginSourceConfig.Section, StringComparison.OrdinalIgnoreCase))
+                {
+                    // One declaration replaces the whole selection, even if it is incomplete.
+                    foreach (var (id, entry) in table)
+                    {
+                        if (FindKey(farther, id) is { } previous) farther.Remove(previous);
+                        farther[id] = entry;
+                    }
+                }
+                else
+                {
+                    Merge(farther, table, inherited, root: false);
+                }
+
                 continue;
             }
 
-            if (existingKey is not null && !string.Equals(existingKey, key, StringComparison.Ordinal)) target.Remove(existingKey);
+            if (inherited && existing is false && key.Equals("enabled", StringComparison.OrdinalIgnoreCase)) continue;
+            if (inherited && existing is TomlArray disabled && value is TomlArray added && key.Equals("disabled", StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (var item in added)
+                {
+                    if (!disabled.Contains(item)) disabled.Add(item);
+                }
+
+                continue;
+            }
+
             target[existingKey ?? key] = value;
         }
     }

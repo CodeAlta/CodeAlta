@@ -44,6 +44,77 @@ public sealed class SubProjectConfigTests
     }
 
     [TestMethod]
+    public void AChildOwnsTheWholeSource_EvenWhenInvalid_WithoutUndoingAnAncestorDisable()
+    {
+        var repository = Path.Combine(_root, "repository");
+        var project = Path.Combine(repository, "app");
+        Config(repository, """
+            [plugin_sources.Deploy]
+            git = "https://example.org/repo"
+            branch = "main"
+            path = "deploy"
+            commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            [plugin_sources.kept]
+            git = "https://example.org/kept"
+            [plugins.Deploy]
+            enabled = false
+            required = true
+            """);
+        Config(project, """
+            [plugin_sources.deploy]
+            git = "https://example.org/other"
+            [plugins.deploy]
+            enabled = true
+            """);
+        var store = new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = _root });
+        var result = store.LoadProject(project, [repository]);
+        Assert.IsFalse(result.Plugins!["deploy"].Enabled);
+        Assert.IsTrue(result.Plugins["deploy"].Required);
+        var source = result.PluginSources.Single(entry => entry.PackageId == "deploy");
+        Assert.AreEqual(new PluginSourceSpec("https://example.org/other"), source.Spec);
+        Assert.AreEqual(project, source.Owner.Root);
+        Assert.AreEqual(ScopeKind.Project, source.Owner.Scope);
+        Assert.IsFalse(source.Owner.Inherited);
+        var inherited = result.PluginSources.Single(entry => entry.PackageId == "kept");
+        Assert.IsTrue(inherited.Owner.Inherited);
+        Assert.AreEqual(repository, inherited.Owner.Root);
+        Assert.ThrowsExactly<InvalidOperationException>(() => store.SavePluginSources(inherited.Owner, [new("kept", null)]));
+
+        Config(project, "[plugin_sources.deploy]\ntag = 'next'\n");
+        var broken = store.LoadProject(project, [repository]);
+        var invalid = broken.PluginSources.Single(entry => entry.PackageId == "deploy");
+        Assert.IsNull(invalid.Spec);
+        Assert.Contains("git", invalid.Diagnostic!);
+        Assert.AreEqual(Path.Combine(project, ".alta", "config.toml"), invalid.Owner.ConfigPath);
+        Assert.AreEqual(inherited, broken.PluginSources.Single(entry => entry.PackageId == "kept"));
+        var inspection = store.LoadProject(project, [repository], (_, _) => Assert.Fail());
+        Assert.IsNotNull(inspection.Inherited!.PluginSources.Single(entry => entry.PackageId == "Deploy").Spec);
+        Assert.AreEqual(invalid, inspection.Local!.PluginSources.Single());
+        Assert.AreEqual(invalid, inspection.Effective.PluginSources.Single(entry => entry.PackageId == "deploy"));
+    }
+
+    [TestMethod]
+    public void StrictReadingChecksEachFileBeforeItCanBeShadowed()
+    {
+        var repository = Path.Combine(_root, "repo");
+        var project = Path.Combine(repository, "child");
+        Config(repository, "[plugin_sources.p]\nbranch = 'main'\n");
+        Config(project, "[plugin_sources.p]\ngit = 'https://example.org/valid'\n");
+        var store = new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = _root, Config = new() { Strict = true } });
+        var failure = Assert.ThrowsExactly<InvalidDataException>(() => store.LoadProject(project, [repository]));
+        Assert.Contains(Path.Combine(repository, ".alta", "config.toml"), failure.Message);
+        Assert.Contains("plugin_sources.p", failure.Message);
+
+        Config(repository, "[plugin_sources.p]\ngit = 'https://example.org/parent'\n");
+        Config(project, "[plugin_sources.p]\nunknown = 1\n");
+        failure = Assert.ThrowsExactly<InvalidDataException>(() => store.LoadProject(project, [repository]));
+        Assert.Contains(Path.Combine(project, ".alta", "config.toml"), failure.Message);
+        Config(repository, "[bad syntax");
+        Assert.ThrowsExactly<InvalidDataException>(() =>
+            new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = _root }).LoadProject(project, [repository]));
+    }
+
+    [TestMethod]
     public void ASubProjectReadsTheConfigurationOfItsRepository_ItsOwnOnTop_AndWhatTheRepositoryTurnsOffStaysOff()
     {
         var repository = Path.Combine(_root, "contoso");
