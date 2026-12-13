@@ -170,6 +170,16 @@ public sealed class CodeModeSessionTools
         return new CodeModeSessionTools(_options with { SpaceOf = spaceOf }, _mode);
     }
 
+    /// <summary>Returns a copy whose runs read the MCP directory visible to the session.</summary>
+    /// <param name="mcpMetadata">Gives the session's filtered server metadata without connecting to servers.</param>
+    /// <returns>The tools of Code Mode with that reader.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="mcpMetadata"/> is null.</exception>
+    public CodeModeSessionTools WithMcpMetadata(Func<CodeModeMcpMetadataRequest, CancellationToken, ValueTask<CodeModeMcpMetadata>> mcpMetadata)
+    {
+        ArgumentNullException.ThrowIfNull(mcpMetadata);
+        return new CodeModeSessionTools(_options with { McpMetadata = mcpMetadata }, _mode);
+    }
+
     /// <summary>
     /// Returns a copy whose runs keep their source where a runtime keeps it for its sessions
     /// (<see cref="SessionRuntimeService.GetScriptSourcesAsync"/>): in its scratchpad, and nowhere for a sandboxed session.

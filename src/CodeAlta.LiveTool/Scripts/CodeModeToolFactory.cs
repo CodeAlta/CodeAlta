@@ -59,6 +59,9 @@ public sealed record CodeModeToolOptions
     /// </summary>
     public Func<string, CancellationToken, Task<SpaceFilter?>>? SpaceOf { get; init; }
 
+    /// <summary>Gets the reader of the session's filtered MCP directory, or null for a host without one.</summary>
+    public Func<CodeModeMcpMetadataRequest, CancellationToken, ValueTask<CodeModeMcpMetadata>>? McpMetadata { get; init; }
+
     /// <summary>
     /// Gets where <c>store(key, value)</c> keeps the values of a session for its later scripts, or null for a host that keeps
     /// none (<c>altacli</c>): they then last as long as the run.
@@ -116,7 +119,7 @@ public static class CodeModeToolFactory
         Functions (each takes one object and returns a promise of a value, not of text):
         - `tools.<name>(args)`: the tools of this session, such as `tools.read_file({ path })` (resolves to `{ content, startLine, endLine, more }`), `tools.list_dir({ path })` (resolves to text: one `[file] name` or `[dir] name` per line), `tools.grep({ pattern, path })`, `tools.shell_command({ command })` (resolves to `{ exitCode, stdout, stderr }`, also when the exit code is not 0).
         - `alta.<group>.<command>(args)`: the commands of `alta` as functions, not a shell, such as `alta.session.list({ limit: 20 })`. Positional arguments and options go by name in camelCase, and `stdin` holds what `--stdin` reads: `alta session send <id> --queue-if-busy --stdin` is `alta.session.send({ sessionId, queueIfBusy: true, stdin })`. Resolves to the record the command writes, to the list of its records, or to `null` when it writes none; a failure throws an `AltaError` with a `code`. Every command and every group has `help()`, the text `--help` writes: `alta.session.send.help()`, `alta.session.help()`, `alta.help()`. `alta.run({ args: ["session", "list", "--limit=5"] })` runs a command line as it is and resolves to `{ exitCode, output, records }`: for a syntax a function does not have.
-        - `mcp.<server>.<tool>(args)`: the tools of the MCP servers active in this session. A server that `alta.mcp.activate({ id: ["<server>"] })` activates is in `mcp` from the next `exec`, not in the script that activates it.
+        - `mcp.<server>.<tool>(args)`: cached MCP servers configured for this session are already available and connect on first call. Find tools with `codemode.search({ query })`, read server instructions with `codemode.help({ path: "mcp.<server>" })` and inspect `codemode.describe({ path: "mcp.<server>.<tool>" })` before calling. For an uncached server, `alta.mcp.tool.search({ server: "<id>" })` indexes its tools for the next `exec`. Use `alta.mcp.activate` only for direct top-level calls or rendered MCP App views.
         - `codemode.help({ path })`, `codemode.search({ query })`, `codemode.describe({ path })`: find functions and read their TypeScript declarations, results included. Never guess a function or a field of a result: describe it first.
         """;
 
@@ -339,14 +342,27 @@ public static class CodeModeToolFactory
         var hasAlta = invocation.Tools is not { } offered || offered.ListTools().Any(static spec => spec.Name == AltaSessionToolFactory.ToolName);
         var alta = new AltaScriptBinding(hasAlta ? dispatcher.Describe(identity, cwd) : [], runsCommandLines: true);
         var tools = invocation.Tools is { } invoker ? new ToolScriptBinding(invoker, ["alta", ExecToolName]) : null;
-        CodeModeApi? api = null;
-        api = new CodeModeApi([.. alta.Functions, .. tools?.Functions ?? [], .. CodeModeDiscovery.Functions,
+        var api = new CodeModeApi([.. alta.Functions, .. tools?.Functions ?? [], .. CodeModeDiscovery.Functions,
             .. agentHost is null ? [] : CodeModeAgentBinding.Functions, CodeModeAskBinding.Function, CodeModeNotifyBinding.Function, .. CodeModeValueBinding.Functions]);
-        // The scripts of the library the run sees: those of its project, and of yours and the samples those its space has.
-        var spaces = options.Library is null ? null
+        // The library and MCP directory see the same space, including on hosts with no script library.
+        var spaces = options.Library is null && options.McpMetadata is null ? null
             : caller.Spaces ?? (options.SpaceOf is { } spaceOf ? await spaceOf(sessionId, cancellationToken).ConfigureAwait(false) : null);
         var projectRoot = CodeModeScriptLibrary.ProjectRootOf(cwd);
-        var discovery = new CodeModeDiscovery(() => api, options.Library is { } library ? () => library.List(projectRoot, spaces) : null);
+        var metadata = CodeModeMcpMetadata.Empty;
+        if (options.McpMetadata is { } readMetadata)
+        {
+            try
+            {
+                var request = new CodeModeMcpMetadataRequest(sessionId, projectRoot ?? cwd, spaces?.SpaceId);
+                metadata = await readMetadata(request, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                // A missing or unreadable directory must not prevent scripts from using their bound tools.
+            }
+        }
+
+        var discovery = new CodeModeDiscovery(() => api, options.Library is { } library ? () => library.List(projectRoot, spaces) : null, tools, metadata);
         var limits = execOptions.TimeoutMilliseconds is { } timeout ? options.Limits with { Timeout = TimeSpan.FromMilliseconds(timeout) } : options.Limits;
         var maxOutputTokens = execOptions.MaxOutputTokens ?? CodeModeResultFormatter.DefaultMaxOutputTokens;
         var host = new CodeModeHost(api, options.Cache);

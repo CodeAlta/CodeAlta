@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using CodeAlta.Agent.Runtime;
 using CodeAlta.CodeMode;
 using CodeAlta.Orchestration.Runtime.Scripts;
 
@@ -23,6 +24,12 @@ public sealed partial class CodeModeDiscovery : ICodeModeCallHandler
 
     private readonly Func<CodeModeApi> _api;
     private readonly Func<IReadOnlyList<CodeModeLibraryScript>>? _scripts;
+    private readonly Dictionary<string, CodeModeMcpServerMetadata> _servers = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _uiPaths = new(StringComparer.Ordinal);
+    private readonly string _uncached;
+
+    private const string UiNote = "[UI view: call directly or via alta mcp tool call when the rendered view is needed]";
+    private const string IndexServer = "Index a server with alta.mcp.tool.search({ server: \"<id>\" }) for the next exec.";
 
     /// <summary>Creates the discovery of an API.</summary>
     /// <param name="api">The API of the run, the discovery functions included.</param>
@@ -37,10 +44,39 @@ public sealed partial class CodeModeDiscovery : ICodeModeCallHandler
     /// <param name="scripts">Lists the scripts of the library the run sees (those of its project and of its space), or null for none.</param>
     /// <exception cref="ArgumentNullException"><paramref name="api"/> is null.</exception>
     public CodeModeDiscovery(Func<CodeModeApi> api, Func<IReadOnlyList<CodeModeLibraryScript>>? scripts)
+        : this(api, scripts, null, CodeModeMcpMetadata.Empty)
+    {
+    }
+
+    internal CodeModeDiscovery(Func<CodeModeApi> api, Func<IReadOnlyList<CodeModeLibraryScript>>? scripts, ToolScriptBinding? tools, CodeModeMcpMetadata metadata)
     {
         ArgumentNullException.ThrowIfNull(api);
         _api = api;
         _scripts = scripts;
+        _uncached = metadata.UncachedServers.Count == 0 ? string.Empty
+            : $"Not yet cached: {string.Join(", ", metadata.UncachedServers.Order(StringComparer.Ordinal))}. {IndexServer}";
+        if (tools is null || metadata.Servers.Count == 0)
+        {
+            return;
+        }
+
+        // Join only bound servers, by raw keys. A normalized namespace is not a server key, nor a leaf a tool name.
+        foreach (var (key, prefix) in tools.NamespaceByServer)
+        {
+            if (metadata.Servers.TryGetValue(key, out var server))
+            {
+                _servers.Add(prefix, server);
+            }
+        }
+
+        foreach (var (path, spec) in tools.ToolByPath)
+        {
+            if (spec.Group is { Length: > 0 } key && metadata.Servers.TryGetValue(key, out var server)
+                && server.UiToolNames?.Contains(ToolScriptBinding.RawName(spec)) == true)
+            {
+                _uiPaths.Add(path);
+            }
+        }
     }
 
     /// <summary>Gets the discovery functions, for the API of a run.</summary>
@@ -129,24 +165,51 @@ public sealed partial class CodeModeDiscovery : ICodeModeCallHandler
         });
     }
 
-    private static string Help(CodeModeApi api, string? path)
+    private string Help(CodeModeApi api, string? path)
     {
         var prefix = path?.Trim().TrimEnd('.') ?? string.Empty;
-        var functions = api.Under(prefix).ToArray();
         if (FindGlobal(api, prefix) is { } global)
         {
             return DescribeGlobal(global);
         }
 
+        if (prefix == ToolScriptBinding.McpNamespace)
+        {
+            var directory = new StringBuilder();
+            foreach (var (name, count) in Namespaces(api, prefix).OrderBy(static group => group.Name, StringComparer.Ordinal))
+            {
+                directory.Append(name).Append(" (").Append(count.ToString(CultureInfo.InvariantCulture)).Append(count == 1 ? " tool)" : " tools)");
+                var summary = FirstLine(_servers.GetValueOrDefault(name)?.Summary);
+                if (summary.Length > 0)
+                {
+                    directory.Append(" — ").Append(summary);
+                }
+
+                directory.Append('\n');
+            }
+
+            if (directory.Length > 0)
+            {
+                directory.Append("Call codemode.help({ path: \"mcp.<server>\" }) for its instructions and tools.\n");
+            }
+            else
+            {
+                directory.Append("No MCP tools are bound in this run.\n");
+            }
+
+            return directory.Append(_uncached).ToString().TrimEnd();
+        }
+
+        var functions = api.Under(prefix).ToArray();
         if (functions.Length == 0)
         {
             return $"No function under `{prefix}`. Namespaces: {string.Join(", ", Namespaces(api, string.Empty).Select(static entry => entry.Name))}. {GlobalsLine(api)}";
         }
 
         var builder = new StringBuilder();
-        var depth = prefix.Length == 0 ? 0 : prefix.Count(static c => c == '.') + 1;
-        var groups = Namespaces(api, prefix).ToArray();
-        if (groups.Length > 12 || prefix.Length == 0)
+        // A server has only leaves. Even for a large one, show the tools rather than treating each as a namespace.
+        var groups = prefix.StartsWith(ToolScriptBinding.McpNamespace + ".", StringComparison.Ordinal) ? [] : Namespaces(api, prefix).ToArray();
+        if (prefix.Length == 0 || groups.Length > 12)
         {
             foreach (var (name, count) in groups)
             {
@@ -162,9 +225,22 @@ public sealed partial class CodeModeDiscovery : ICodeModeCallHandler
             return builder.ToString();
         }
 
+        var instructions = _servers.GetValueOrDefault(prefix)?.Instructions;
+        if (!string.IsNullOrWhiteSpace(instructions))
+        {
+            builder.Append("Server instructions:\n").Append(InstructionDocumentLoader.TruncateUtf8OnLineBoundary(instructions, 8192, out var truncated));
+            builder.Append(truncated ? "\n… (instructions truncated)\n\n" : "\n\n");
+        }
+
         foreach (var function in functions.Take(200))
         {
-            builder.Append(function.Path).Append(" — ").Append(FirstLine(function.Description)).Append('\n');
+            builder.Append(function.Path).Append(" — ").Append(FirstLine(function.Description));
+            if (_uiPaths.Contains(function.Path))
+            {
+                builder.Append(' ').Append(UiNote);
+            }
+
+            builder.Append('\n');
         }
 
         if (functions.Length > 200)
@@ -172,7 +248,6 @@ public sealed partial class CodeModeDiscovery : ICodeModeCallHandler
             builder.Append("… ").Append((functions.Length - 200).ToString(CultureInfo.InvariantCulture)).Append(" more: narrow the path.\n");
         }
 
-        _ = depth;
         return builder.ToString().TrimEnd();
     }
 
@@ -204,50 +279,49 @@ public sealed partial class CodeModeDiscovery : ICodeModeCallHandler
             ? CodeModeCallResult.Text(BuiltInAltaCommandContributor.Declaration(script))
             : CodeModeCallResult.Failure(new CodeModeCallError("TypeError", $"No script `{name}` in the library of this session: alta.script.list({{}}) lists them."));
 
-    private static CodeModeCallResult Search(CodeModeApi api, IReadOnlyList<CodeModeLibraryScript> scripts, string query, int limit)
+    private CodeModeCallResult Search(CodeModeApi api, IReadOnlyList<CodeModeLibraryScript> scripts, string query, int limit)
     {
-        // `workflow:` is how the results name a script of the library: a query for it is a query for `workflow`.
-        var words = query.ToLowerInvariant().Split([' ', '.', '_', '-', ',', '/', ':'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        query = query.Trim();
+        var words = Tokens(query).Distinct(StringComparer.Ordinal).Take(32).ToArray();
         if (words.Length == 0)
         {
             return CodeModeCallResult.Failure(new CodeModeCallError("TypeError", "codemode.search({ query }): say what you want to do, in a few words."));
         }
 
-        // The functions called by name that match two words or more come first, the best first; the others are ranked with
-        // the namespaces and the library.
-        var globals = AvailableGlobals(api)
-            .Select(global => (Path: global.Name, Description: global.Description, Score: Score(global.Name, global.Description, words)))
-            .Where(static hit => hit.Score > 0)
-            .ToArray();
-        var hits = globals.Where(static hit => hit.Score >= 2).OrderByDescending(static hit => hit.Score).Concat(api.Functions
-            .Where(static function => !function.Path.StartsWith(Namespace + ".", StringComparison.Ordinal))
-            .Select(function => (Path: function.Path, Description: FirstLine(function.Description), Score: Score(function.Path, function.Description + "\n" + ArgumentNames(function.InputSchemaJson), words)))
-            .Concat(scripts.Where(static script => script.Problem is null).Select(script => (Path: WorkflowPrefix + script.Name,
-                Description: $"Script of the library, run with workflow(\"{script.Name}\", args): {FirstLine(script.Description)}",
-                // A query for library scripts or workflows finds them all, among its first results: what they are counts
-                // as their name does, so that the many commands that list or run something do not come before them.
-                Score: Score(script.Name + " script library workflow", script.Description + "\n" + script.Source.Descriptor?.WhenToUse, words)))
-            .Concat(globals.Where(static hit => hit.Score < 2)))
-            .Where(static hit => hit.Score > 0)
-            .OrderByDescending(static hit => hit.Score)
-            .ThenBy(static hit => hit.Path.Length))
+        var entries = Entries(api, scripts).ToArray();
+        Rank(entries, words);
+        var hits = entries.Where(static entry => entry.Score > 0)
+            .OrderByDescending(entry => entry.Path == query)
+            .ThenByDescending(static entry => entry.GlobalNameMatched && entry.Matches >= 2)
+            .ThenByDescending(static entry => entry.Score)
+            .ThenBy(static entry => entry.Path.Length)
+            .ThenBy(static entry => entry.Path, StringComparer.Ordinal)
             .Take(Math.Clamp(limit, 1, 50))
             .ToArray();
         if (hits.Length == 0)
         {
-            // Nothing found is not "nothing exists": the tools of an MCP server that is not active are not functions yet.
-            return CodeModeCallResult.Text($"No function matches `{query}`. Only the tools of active MCP servers are functions: alta.mcp.list({{}}) lists the servers, and alta.mcp.activate({{ id: [\"<server>\"] }}) makes the tools of one functions of the next exec. codemode.help() lists the namespaces.");
+            // Compare short identifiers, not entire descriptions or unbounded user input.
+            var needle = words.MaxBy(static word => word.Length)!;
+            needle = needle[..Math.Min(needle.Length, 64)];
+            var near = entries.OrderBy(entry => entry.Fields[0].Concat(entry.Fields[1])
+                    .Select(token => Distance(token[..Math.Min(token.Length, 64)], needle)).DefaultIfEmpty(int.MaxValue).Min())
+                .ThenBy(static entry => entry.Path.Length)
+                .ThenBy(static entry => entry.Path, StringComparer.Ordinal)
+                .Take(3).Select(static entry => entry.Path);
+            var guidance = _uncached.Length == 0 ? $"alta.mcp.list({{}}) lists configured servers. {IndexServer}" : _uncached;
+            return CodeModeCallResult.Text($"No function matches `{query}`. Did you mean? {string.Join(", ", near)}. " +
+                $"codemode.help({{ path: \"mcp\" }}) lists MCP namespaces. {guidance} Use alta.mcp.activate only for direct calls or rendered views.");
         }
 
         using var stream = new MemoryStream();
         using (var writer = new Utf8JsonWriter(stream))
         {
             writer.WriteStartArray();
-            foreach (var (path, description, _) in hits)
+            foreach (var hit in hits)
             {
                 writer.WriteStartObject();
-                writer.WriteString("path", path);
-                writer.WriteString("description", description);
+                writer.WriteString("path", hit.Path);
+                writer.WriteString("description", hit.Description);
                 writer.WriteEndObject();
             }
 
@@ -279,53 +353,240 @@ public sealed partial class CodeModeDiscovery : ICodeModeCallHandler
     // A function a script calls by its name, outside the namespaces.
     private sealed record GlobalFunction(string Name, string Description, string Declaration, string? Requires);
 
-    // The names of the arguments of a function: a function is also found by an option it takes.
-    private static string ArgumentNames(string? schemaJson)
+    private IEnumerable<SearchEntry> Entries(CodeModeApi api, IReadOnlyList<CodeModeLibraryScript> scripts)
+    {
+        foreach (var global in AvailableGlobals(api))
+        {
+            // These are also how callers refer to the helpers, rather than to commands under alta.session or alta.script.
+            var aliases = global.Name switch
+            {
+                "agent" => "sub-agent session",
+                "session" => "sub-agent",
+                "workflow" => "library script",
+                "store" => "load",
+                _ => string.Empty,
+            };
+            yield return new SearchEntry(global.Name, global.Description, global.Name, aliases, global.Description, null, null, global: true);
+        }
+
+        foreach (var function in api.Functions)
+        {
+            if (function.Path.StartsWith(Namespace + ".", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var dot = function.Path.LastIndexOf('.');
+            var scope = function.Path[..dot];
+            yield return new SearchEntry(function.Path, FirstLine(function.Description), function.Path[(dot + 1)..], scope,
+                function.Description, _servers.GetValueOrDefault(scope)?.Summary, function.InputSchemaJson);
+        }
+
+        foreach (var script in scripts)
+        {
+            if (script.Problem is null)
+            {
+                yield return new SearchEntry(WorkflowPrefix + script.Name,
+                    $"Script of the library, run with workflow(\"{script.Name}\", args): {FirstLine(script.Description)}",
+                    script.Name, "workflow library script", script.Description, script.WhenToUse, script.ParametersSchemaJson);
+            }
+        }
+    }
+
+    private sealed class SearchEntry
+    {
+        public SearchEntry(string path, string description, string leaf, string scope, string? body, string? summary, string? schema, bool global = false)
+        {
+            Path = path;
+            Description = description;
+            Global = global;
+            var (names, descriptions) = Arguments(schema);
+            Fields = [Tokens(leaf), Tokens(scope), Tokens(body), Tokens(summary), Tokens(names), Tokens(descriptions)];
+        }
+
+        public string Path { get; }
+        public string Description { get; }
+        public string[][] Fields { get; }
+        public bool GlobalNameMatched { get; private set; }
+        public int Matches { get; set; }
+        public double Score { get; set; }
+
+        private bool Global { get; }
+
+        public double Frequency(string word, ReadOnlySpan<double> weights, ReadOnlySpan<double> averages)
+        {
+            const double B = 0.65;
+            var frequency = 0d;
+            for (var field = 0; field < weights.Length; field++)
+            {
+                var tokens = Fields[field];
+                var count = 0d;
+                foreach (var token in tokens)
+                {
+                    if (token == word)
+                    {
+                        count++;
+                    }
+                    else if (IsPrefix(word, token))
+                    {
+                        count += 0.4;
+                    }
+                }
+
+                if (count > 0)
+                {
+                    frequency += weights[field] * count / (1 - B + B * tokens.Length / averages[field]);
+                    GlobalNameMatched |= Global && field <= 1;
+                }
+            }
+
+            return frequency;
+        }
+
+        // The last token of a leaf is its whole spelling. Keep "lookup" above "lookupUser" and both above a
+        // description repeating "lookup": the name boost, unlike term frequency, is not subject to saturation.
+        public double NameBoost(string word)
+        {
+            if (Fields[0] is not [.., var leaf])
+            {
+                return 0;
+            }
+
+            return leaf == word ? 1 : IsPrefix(word, leaf) ? 0.65 : 0;
+        }
+
+        private static bool IsPrefix(string word, string token) => word.Length >= 3 && token.StartsWith(word, StringComparison.Ordinal);
+    }
+
+    // BM25F: normalize each field's frequency by its own typical length before weighting and saturating.
+    // Count a document just once for IDF, even if a term occurs in both its name and its description.
+    private static void Rank(SearchEntry[] entries, string[] words)
+    {
+        const double K1 = 1.5;
+        // Leaf, namespace, description, server summary, argument names, argument descriptions.
+        ReadOnlySpan<double> weights = [6, 3, 1.5, 1, 2.5, 1];
+        Span<double> averages = stackalloc double[weights.Length];
+        for (var field = 0; field < weights.Length; field++)
+        {
+            averages[field] = Math.Max(1, entries.Average(entry => entry.Fields[field].Length));
+        }
+
+        var frequencies = new double[entries.Length];
+        foreach (var word in words)
+        {
+            var documents = 0;
+            for (var i = 0; i < entries.Length; i++)
+            {
+                frequencies[i] = entries[i].Frequency(word, weights, averages);
+                if (frequencies[i] > 0)
+                {
+                    documents++;
+                    entries[i].Matches++;
+                }
+            }
+
+            var idf = Math.Log(1 + (entries.Length - documents + 0.5) / (documents + 0.5));
+            for (var i = 0; i < entries.Length; i++)
+            {
+                var frequency = frequencies[i];
+                if (frequency > 0)
+                {
+                    entries[i].Score += idf * ((K1 + 1) * frequency / (K1 + frequency) + entries[i].NameBoost(word));
+                }
+            }
+        }
+    }
+
+    // Preserve repeated words for term frequency. Keep both the parts of an identifier and the unbroken spelling,
+    // so findSymbolReferences, find_symbol_references and findsymbolreferences can find each other.
+    private static string[] Tokens(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return [];
+        }
+
+        var tokens = new List<string>();
+        var index = 0;
+        while (index < text.Length)
+        {
+            if (!char.IsLetterOrDigit(text[index]))
+            {
+                index++;
+                continue;
+            }
+
+            var first = tokens.Count;
+            while (index < text.Length && (char.IsLetterOrDigit(text[index]) || text[index] is '_' or '-'))
+            {
+                if (text[index] is '_' or '-')
+                {
+                    index++;
+                    continue;
+                }
+
+                var start = index++;
+                while (index < text.Length && char.IsLetterOrDigit(text[index]))
+                {
+                    var previous = text[index - 1];
+                    var current = text[index];
+                    if (char.IsDigit(previous) != char.IsDigit(current) ||
+                        (char.IsUpper(current) && (char.IsLower(previous) || (index + 1 < text.Length && char.IsLower(text[index + 1])))))
+                    {
+                        break;
+                    }
+
+                    index++;
+                }
+
+                tokens.Add(text[start..index].ToLowerInvariant());
+            }
+
+            if (tokens.Count > first + 1)
+            {
+                tokens.Add(string.Concat(tokens.Skip(first)));
+            }
+        }
+
+        return tokens.ToArray();
+    }
+
+    private static (string? Names, string? Descriptions) Arguments(string? schemaJson)
     {
         if (string.IsNullOrEmpty(schemaJson))
         {
-            return string.Empty;
+            return default;
         }
 
         try
         {
             using var schema = JsonDocument.Parse(schemaJson);
-            return schema.RootElement.ValueKind == JsonValueKind.Object && schema.RootElement.TryGetProperty("properties", out var properties) && properties.ValueKind == JsonValueKind.Object
-                ? string.Join(' ', properties.EnumerateObject().Select(static property => property.Name))
-                : string.Empty;
+            if (schema.RootElement.ValueKind == JsonValueKind.Object && schema.RootElement.TryGetProperty("properties", out var properties)
+                && properties.ValueKind == JsonValueKind.Object)
+            {
+                var names = new StringBuilder();
+                var descriptions = new StringBuilder();
+                foreach (var property in properties.EnumerateObject())
+                {
+                    names.Append(property.Name).Append(' ');
+                    descriptions.Append(String(property.Value, "description")).Append(' ');
+                }
+
+                return (names.ToString(), descriptions.ToString());
+            }
         }
         catch (JsonException)
         {
-            return string.Empty;
-        }
-    }
-
-    // A word of the query in the path (or the name of a script) counts more than one in the description or in the
-    // names of the arguments.
-    private static int Score(string functionPath, string? text, string[] words)
-    {
-        var path = functionPath.ToLowerInvariant();
-        var description = text?.ToLowerInvariant() ?? string.Empty;
-        var score = 0;
-        foreach (var word in words)
-        {
-            if (path.Contains(word, StringComparison.Ordinal))
-            {
-                score += 3;
-            }
-            else if (description.Contains(word, StringComparison.Ordinal))
-            {
-                score += 1;
-            }
+            // A malformed schema cannot contribute keywords, but the function itself is still searchable.
         }
 
-        return score;
+        return default;
     }
 
     // The most functions one describe declares: more would not fit the result of a script.
     private const int MaxDescribed = 100;
 
-    private static CodeModeCallResult Describe(CodeModeApi api, string path)
+    private CodeModeCallResult Describe(CodeModeApi api, string path)
     {
         var trimmed = path.Trim().TrimEnd('.');
         var functions = api.Under(trimmed).ToArray();
@@ -345,9 +606,12 @@ public sealed partial class CodeModeDiscovery : ICodeModeCallHandler
                 $"`{trimmed}` is not a function or a namespace of this session.{(near is null ? string.Empty : $" Did you mean `{near}`?")}"));
         }
 
+        CodeModeFunction Annotate(CodeModeFunction function) => _uiPaths.Contains(function.Path)
+            ? function with { Description = $"{function.Description}\n{UiNote}" } : function;
+
         var declarations = functions.Length == 1 && functions[0].Path == trimmed
-            ? CodeModeDeclarations.RenderFunction(functions[0])
-            : CodeModeDeclarations.Render(functions.Take(MaxDescribed));
+            ? CodeModeDeclarations.RenderFunction(Annotate(functions[0]))
+            : CodeModeDeclarations.Render(functions.Take(MaxDescribed).Select(Annotate));
         if (functions.Length > MaxDescribed)
         {
             declarations += $"\n// … {(functions.Length - MaxDescribed).ToString(CultureInfo.InvariantCulture)} more functions under `{trimmed}` are not shown: describe a narrower path (codemode.help({{ path: \"{trimmed}\" }}) lists its namespaces).\n";
@@ -429,8 +693,14 @@ public sealed partial class CodeModeDiscovery : ICodeModeCallHandler
             return string.Empty;
         }
 
-        var line = text.Trim().Split('\n')[0].Trim();
-        return line.Length > 160 ? line[..160] + "…" : line;
+        var line = text.AsSpan().Trim();
+        var end = line.IndexOfAny('\r', '\n');
+        if (end >= 0)
+        {
+            line = line[..end].TrimEnd();
+        }
+
+        return line.Length <= 160 ? line.ToString() : string.Concat(line[..(char.IsHighSurrogate(line[159]) ? 159 : 160)], "…");
     }
 
     private static int Distance(string a, string b)
