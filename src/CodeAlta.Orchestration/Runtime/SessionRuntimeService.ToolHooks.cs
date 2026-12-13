@@ -1,6 +1,8 @@
+using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime.Tools;
 using CodeAlta.Catalog;
 using CodeAlta.Orchestration.Runtime.Plugins;
+using CodeAlta.Plugins;
 
 namespace CodeAlta.Orchestration.Runtime;
 
@@ -12,6 +14,9 @@ public sealed partial class SessionRuntimeService
     /// Read when a session is attached; <see langword="null"/>, the default, gives sessions no tool hook.
     /// </summary>
     public Func<SessionToolHookScope, AgentToolInterceptor?>? ToolInterceptorOf { get; set; }
+
+    // Binds tools added by plugin commands to the activation and sandbox of the run.
+    internal PluginOrchestrationBridge? ToolPlugins { get; set; }
 
     /// <summary>
     /// Gets or sets the guards the host gives sessions (<see cref="SessionToolGuards"/>), which also check what a session calls
@@ -82,6 +87,26 @@ public sealed partial class SessionRuntimeService
     /// pattern that is not valid fails the attachment. <see langword="null"/>, the default, requires nothing.
     /// </summary>
     public Func<SessionViewDescriptor, CancellationToken, ValueTask<IReadOnlyList<string>?>>? ToolPatternGate { get; set; }
+
+    // Prompt hooks run before the attachment is prepared. Read the selected prompt, not the disabled set of
+    // the previous attachment. exec and alta are host tools, outside AgentToolPatterns.KnownToolNames.
+    internal async ValueTask<IReadOnlySet<string>> GetDisabledRunToolsAsync(PluginAdapterOperationOptions scope, string? prompt, CancellationToken token)
+    {
+        var session = scope.SessionId is { Length: > 0 } id ? await ResolveOwnedSessionAsync(id, token).ConfigureAwait(false) : null;
+        var disabled = await GetDisabledToolsAsync(session ?? new SessionViewDescriptor
+        {
+            SessionId = scope.SessionId ?? string.Empty,
+            ProjectRef = scope.ProjectId,
+            SpaceId = scope.SpaceId,
+        }, prompt, token).ConfigureAwait(false);
+        var patterns = GetDisabledToolPatterns(scope.SessionId);
+        var required = session is not null && ToolPatternGate is { } gate ? await gate(session, token).ConfigureAwait(false) : null;
+        if (patterns.Count == 0 && required is not { Count: > 0 }) return disabled;
+        var result = new HashSet<string>(disabled, StringComparer.Ordinal);
+        foreach (var name in new[] { SystemPrompts.PromptToolConditions.Exec, "alta" })
+            if (AgentToolPatterns.IsDisabled(name, patterns) || AgentToolPatterns.IsDisabled(name, required)) result.Add(name);
+        return result;
+    }
 
     // Adds the patterns the host requires of a session to those it holds, before its attachment is prepared.
     private async ValueTask RequireHostToolPatternsAsync(SessionViewDescriptor session, CancellationToken cancellationToken)

@@ -622,12 +622,19 @@ internal sealed partial class BuiltInAltaCommandContributor
     {
         if (!context.RestrictPlugins) return null;
         // The index can outlive an activation; never infer plugin ownership from its id or a command prefix.
-        static bool Visible(SearchHit hit) => hit.Kind != SearchKind.Plugin && !ParseExtra(hit.Extra).ContainsKey("plugin");
+        static bool Visible(SearchHit hit, IReadOnlyList<string>? servers)
+        {
+            var extra = ParseExtra(hit.Extra);
+            return hit.Kind != SearchKind.Plugin && !extra.ContainsKey("plugin")
+                && (hit.Kind != SearchKind.Mcp || servers is null
+                    || extra.TryGetValue("server", out var server) && servers.Contains(server, StringComparer.Ordinal));
+        }
+
         if (NormalizeOptionalText(context.Caller.SourceSessionId) is not { } callerId
-            || await AltaSandboxGate.OfAsync(context, callerId).ConfigureAwait(false) is null)
-            return hit => Task.FromResult(Visible(hit));
+            || await AltaSandboxGate.OfAsync(context, callerId).ConfigureAwait(false) is not { } sandbox)
+            return hit => Task.FromResult(Visible(hit, null));
         var ownProject = NormalizeOptionalText(context.Caller.SourceProjectId);
-        return async hit => Visible(hit)
+        return async hit => Visible(hit, sandbox.McpServers)
             && (NormalizeOptionalText(hit.ProjectId) is not { } project || string.Equals(project, ownProject, StringComparison.OrdinalIgnoreCase))
                             && (NormalizeOptionalText(hit.SessionId) is not { } sessionId || await DescendsFromAsync(context, sessionId, callerId).ConfigureAwait(false));
     }

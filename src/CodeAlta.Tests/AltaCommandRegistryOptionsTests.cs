@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Text.Json;
+using CodeAlta.Agent;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Reviews;
 using CodeAlta.Catalog.WorkItems;
@@ -259,6 +260,47 @@ public sealed class AltaCommandRegistryOptionsTests
             .OfType<XenoAtom.CommandLine.Command>().Select(static command => command.Name).ToArray();
 
         CollectionAssert.AreEqual(new[] { "sly" }, roots);
+    }
+
+    [TestMethod]
+    public void AgentCommands_GetOnlyTheirOwnHostBoundRegistrationView()
+    {
+        var owner = Guid.NewGuid();
+        var run = new AgentRunTools(new Dictionary<string, AgentToolDefinition>(),
+            static (id, tool) => tool with { PluginOwner = id }, static _ => false);
+        var views = new Dictionary<string, AgentRunTools?>();
+        AltaPluginCommandContribution CommandOf(string name, PluginOrigin origin) => new()
+        {
+            OwnerToken = owner,
+            Origin = origin,
+            Plugin = new PluginDescriptor { RuntimeKey = name, TypeName = name, AssemblyName = name },
+            Services = NoopPluginServices.Create(),
+            Command = new PluginAltaCommandContribution
+            {
+                Path = name,
+                Description = name,
+                CreateCommandNode = context =>
+                {
+                    views[name] = context.RunTools;
+                    return new XenoAtom.CommandLine.Command(name, name);
+                },
+            },
+        };
+        var services = new AltaServiceCollection().Add<IAltaPluginCatalog>(new ListedPluginCatalog([
+            CommandOf("local", new(PluginOriginKind.Local)), CommandOf("external", new(PluginOriginKind.External, "owner", "revision")),
+        ]));
+        var context = new AltaCommandContext
+        {
+            Caller = new AltaCallerIdentity { Kind = "agent", SourceSessionId = "session", RunTools = run },
+            Services = services, UnrestrictedSession = true, Stdin = TextReader.Null, Stdout = TextWriter.Null, Stderr = TextWriter.Null, CorrelationId = "commands",
+        };
+        var contributor = new PluginAltaCommandContributor();
+        _ = contributor.CreateCommandLineNodes(new AltaCommandContributionContext { Invocation = context }).ToArray();
+        Assert.IsNull(views["external"]);
+        views["local"]!.Add([AgentToolDeferralTests.Tool("dynamic")]);
+        Assert.AreEqual(owner, run.Take()!.Single().PluginOwner);
+        _ = contributor.CreateCommandLineNodes(new AltaCommandContributionContext { Invocation = context with { Caller = context.Caller with { Kind = "plugin" } } }).ToArray();
+        Assert.IsNull(views["local"]);
     }
 
     [TestMethod]

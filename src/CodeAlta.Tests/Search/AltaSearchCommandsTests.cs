@@ -213,6 +213,31 @@ public sealed class AltaSearchCommandsTests
     }
 
     [TestMethod]
+    public async Task Sandbox_OnlyFindsMcpServersWithAnExactGrant()
+    {
+        var (fixture, _) = await CreateAsync();
+        await using var __ = fixture;
+        var options = new CatalogOptions { GlobalRoot = Path.Combine(fixture.Root, "home") };
+        IReadOnlyList<string> servers = [];
+        var services = new AltaServiceCollection().Add(options).Add(new ProjectCatalog(options)).Add(fixture.Service)
+            .Add(new AltaSandboxedSessions((_, _) => Task.FromResult<AltaSessionSandbox?>(new("strict", servers))));
+        var dispatcher = new AltaCommandDispatcher(new AltaCommandRegistry(), services);
+        var agent = new AltaCallerIdentity { Kind = "agent", SourceSessionId = "s1", RunTools = new AgentRunTools() };
+        const string reference = "mcp:slack/post_message";
+        async Task<int> CountAsync() => Records(await dispatcher.InvokeAsync(["search", "slack", "--kind", "mcp"], caller: agent))
+            .Single(record => Type(record) == "alta.search.summary").GetProperty("count").GetInt32();
+
+        Assert.AreEqual(0, await CountAsync());
+        Assert.AreEqual(AltaExitCodes.NotFound, (await dispatcher.InvokeAsync(["search", "show", reference], caller: agent)).ExitCode);
+        var load = Records(await dispatcher.InvokeAsync(["search", "load", reference], caller: agent)).Single(record => Type(record) == "alta.search.load");
+        Assert.AreEqual("not_found", load.GetProperty("items")[0].GetProperty("status").GetString());
+        servers = ["Slack"];
+        Assert.AreEqual(0, await CountAsync());
+        servers = ["slack"];
+        Assert.AreEqual(1, await CountAsync());
+    }
+
+    [TestMethod]
     public async Task Sandbox_HidesIndexedPluginToolsFromSearchShowAndLoad()
     {
         var (fixture, _) = await CreateAsync();

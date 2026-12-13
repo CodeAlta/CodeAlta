@@ -871,7 +871,9 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                 userInputRequestHandler, options.EnableUserInputTool), options.AdditionalTools)));
             var modelInfo = await ResolveModelInfoAsync(isModelOverridden ? runModelId : null, options.ContextSizeOverride, linkedCts.Token).ConfigureAwait(false);
             var toolMap = AgentToolBridge.CreateDefinitionMap(allTools);
-            var runTools = new AgentRunTools(toolMap.Keys, allTools.Where(static tool => tool.Spec.Deferred).Select(static tool => tool.Spec))
+            var wrap = _options.CreatePluginToolWrapperAsync is { } createWrapper
+                ? await createWrapper(SessionId, linkedCts.Token).ConfigureAwait(false) : null;
+            var runTools = new AgentRunTools(toolMap, wrap, IsDisabled)
             {
                 Interactive = !options.IsNonHumanCaller && !options.IsRelayed && !options.IsProviderInitiated
                     && options.SourceSessionId is null && options.Provenance is null && options.AskId is null,
@@ -896,8 +898,13 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                 if (runTools.Take() is { Count: > 0 } addedTools)
                 {
                     // A tool registered again under a name of the run (a plugin that was built again) takes its place.
-                    var names = addedTools.Select(static tool => AgentToolBridge.GetRegisteredToolName(tool.Spec.Name)).ToHashSet(StringComparer.Ordinal);
-                    allTools = [.. allTools.Where(tool => !names.Contains(AgentToolBridge.GetRegisteredToolName(tool.Spec.Name))), .. Intercepted(WithoutDisabledTools(addedTools))];
+                    var updates = Intercepted(WithoutDisabledTools(addedTools)).ToDictionary(static tool => AgentToolBridge.GetRegisteredToolName(tool.Spec.Name), StringComparer.Ordinal);
+                    // Replace in place: moving a tool past another with the same truncated name changes both aliases.
+                    var next = new List<AgentToolDefinition>(allTools.Count + updates.Count);
+                    foreach (var (name, tool) in toolMap)
+                        next.Add(updates.Remove(name, out var replacement) ? replacement : tool);
+                    next.AddRange(updates.Values);
+                    allTools = next;
                     toolMap = AgentToolBridge.CreateDefinitionMap(allTools);
                     toolRun.Tools = toolMap;
                 }
@@ -1046,8 +1053,8 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
 
         /// <summary>Finds a tool of the run by its name, also one a call registered since the last model request.</summary>
         public AgentToolDefinition? Resolve(string toolName)
-            => Tools.TryGetValue(AgentToolBridge.GetRegisteredToolName(toolName), out var tool) ? tool
-                : RunTools.FindPending(toolName) is { } pending ? Intercept(pending) : null;
+            => RunTools.FindPending(toolName) is { } pending ? Intercept(pending)
+                : Tools.GetValueOrDefault(AgentToolBridge.GetRegisteredToolName(toolName));
     }
 
     private static readonly JsonElement UnknownToolInputSchema = JsonDocument.Parse("{\"type\":\"object\"}").RootElement.Clone();
@@ -1089,14 +1096,18 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
 
                 // A tool the model was not given (a name it made up) does not end the run: the result of the call tells it
                 // so, with the tools it has, as for a call whose arguments could not be read.
-                toolDefinition ??= CreateUnknownToolDefinition(toolCall.Name, toolMap.Keys);
+                toolDefinition ??= CreateUnknownToolDefinition(toolCall.Name,
+                    toolMap.Where(static pair => pair.Value.Spec.Exposure != AgentToolExposure.Scripts).Select(static pair => pair.Key));
 
-                // A call whose arguments could not be read does not run: its result tells the model why.
-                if (unrunnableToolCalls?.TryGetValue(toolCall.CallId, out var unrunnable) == true)
+                // Resolve harness-native calls first. Script-only handlers stay in the map for nested invocations only.
+                var refusal = toolDefinition.Spec.Exposure == AgentToolExposure.Scripts
+                    ? $"'{toolCall.Name}' is a script-only tool. Call it through exec, not directly."
+                    : unrunnableToolCalls?.GetValueOrDefault(toolCall.CallId);
+                if (refusal is not null)
                 {
                     toolDefinition = toolDefinition with
                     {
-                        Handler = (_, _) => Task.FromResult(new AgentToolResult(false, [new AgentToolResultItem.Text(unrunnable)], unrunnable)),
+                        Handler = (_, _) => Task.FromResult(new AgentToolResult(false, [new AgentToolResultItem.Text(refusal)], refusal)),
                     };
                 }
 
@@ -2047,12 +2058,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     {
         private int _count;
 
-        public IReadOnlyList<AgentToolSpec> ListTools()
-        {
-            var parent = getParent();
-            return [.. run.Tools.Values.Where(tool => tool.Spec.Exposure != AgentToolExposure.Model && !string.Equals(tool.Spec.Name, parent.Name, StringComparison.Ordinal))
-                .Select(static tool => tool.Spec)];
-        }
+        public IReadOnlyList<AgentToolSpec> ListTools() => run.RunTools.ScriptTools(getParent().Name);
 
         public Task<AgentToolResult> InvokeAsync(AgentNestedToolCall call, CancellationToken cancellationToken)
         {
@@ -2809,11 +2815,12 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             },
         };
 
-    // The tools the patterns of the session turn off are never offered, nor run when a model names them anyway.
+    private bool IsDisabled(string name)
+        => _options.DisabledBuiltInTools?.Contains(name) == true || AgentToolPatterns.IsDisabled(name, _options.DisabledToolPatterns);
+
+    // Disabled tools are never offered, nor run when a model names them anyway.
     private IReadOnlyList<AgentToolDefinition> WithoutDisabledTools(IReadOnlyList<AgentToolDefinition> tools)
-        => _options.DisabledToolPatterns is { Count: > 0 } patterns && tools.Any(tool => AgentToolPatterns.IsDisabled(tool.Spec.Name, patterns))
-            ? [.. tools.Where(tool => !AgentToolPatterns.IsDisabled(tool.Spec.Name, patterns))]
-            : tools;
+        => tools.Any(tool => IsDisabled(tool.Spec.Name)) ? [.. tools.Where(tool => !IsDisabled(tool.Spec.Name))] : tools;
 
     // Registration uses normalized/truncated names and suffixes duplicate session tools. Preserve that
     // legacy behavior, but never let an additional per-send tool silently acquire another alias.

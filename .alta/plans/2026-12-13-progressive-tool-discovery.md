@@ -225,13 +225,13 @@ Must land first so Layers 0, 1A, and 2 build on sound security and lifecycle gua
 - [x] Incorporate all blocking findings and commit finalized plan.
 
 ### Wave 1 — Foundations (parallel non-overlapping worktrees)
-- [ ] **Phase 1A+1C (Runtime invariants & host capability plumbing):**
-  - [ ] Explicit tool promotion transitions + host-wrapped dynamic plugin registration on `AgentRunTools` / `PluginOrchestrationBridge` / `PluginAltaCommandContributor`.
-  - [ ] Direct vs nested dispatch eligibility (`Scripts` rejected on direct calls & excluded from unknown-tool suggestions) in `AgentSession`.
-  - [ ] `SessionRuntimeService.CreateToolSignatures` includes `Exposure`, `ReadOnly`, canonical `OutputSchema`, `Group`, `ScriptName`.
-  - [ ] Full effective capability plumbing (`HasCodeMode`, `HasAlta`, `ProviderDefersTools`, `UsesHarnessToolSearch`, `SandboxMcpServers`, `IsRun`) across `PluginContexts`, `PluginContributionAdapters`, and `PluginOrchestrationBridge` (main + temporary prompt paths).
-  - [ ] `HeadlessAltaTools` registers `AgentToolSearch` with empty external search handler; `BuiltInAltaCommandContributor.Search` enforces `SandboxMcpServers` on `alta search --kind mcp`; TUI builds & passes.
-  - [ ] Unit tests for promotion, direct-call rejection of `Scripts`, dynamic grant parity (sandbox change, plugin reload, disabled tools, background scripts), attachment signature changes, headless `tool_search`, and sandboxed `alta search`.
+- [x] **Phase 1A+1C (Runtime invariants & host capability plumbing):**
+  - [x] Explicit tool promotion transitions + host-wrapped dynamic plugin registration on `AgentRunTools` / `PluginOrchestrationBridge` / `PluginAltaCommandContributor`.
+  - [x] Direct vs nested dispatch eligibility (`Scripts` rejected on direct calls & excluded from unknown-tool suggestions) in `AgentSession`.
+  - [x] `SessionRuntimeService.CreateToolSignatures` includes `Exposure`, `ReadOnly`, canonical `OutputSchema`, `Group`, `ScriptName`.
+  - [x] Full effective capability plumbing (`HasCodeMode`, `HasAlta`, `ProviderDefersTools`, `UsesHarnessToolSearch`, `SandboxMcpServers`, `IsRun`) across `PluginContexts`, `PluginContributionAdapters`, and `PluginOrchestrationBridge` (main + temporary prompt paths).
+  - [x] `HeadlessAltaTools` registers `AgentToolSearch` with empty external search handler; `BuiltInAltaCommandContributor.Search` enforces `SandboxMcpServers` on `alta search --kind mcp`; TUI builds & passes.
+  - [x] Unit tests for promotion, direct-call rejection of `Scripts`, dynamic grant parity (sandbox change, plugin reload, disabled tools, background scripts), attachment signature changes, headless `tool_search`, and sandboxed `alta search`.
 - [ ] **Phase 1B (MCP cache & unified policy-filtered catalog projection):**
   - [ ] Add backward-compatible `OutputSchema` & `ReadOnly` to `McpCachedTool` (`McpToolListCache`) with content-based `ToolComparer` and hydration in `McpRuntimeService` (keeping `ReadOnly` distinct from `Idempotent`).
   - [ ] Implement unified policy-filtered cached-directory projection in `McpRuntimeService` (applying `SandboxMcpServers` BEFORE `DirectToolThreshold`, distinguishing `Cached`/`CachedEmpty`/`Uncached`, without breaking unchanged cache files with a 24h TTL).

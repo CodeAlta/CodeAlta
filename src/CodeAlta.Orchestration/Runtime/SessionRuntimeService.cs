@@ -1,4 +1,7 @@
+using System.Buffers;
 using System.Collections.Concurrent;
+using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading.Channels;
 using CodeAlta.Agent;
@@ -2513,6 +2516,9 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                     : [.. options.ProjectRoots, .. ProjectResourceRoots.WorktreeWriteRoots(project, worktree)]),
             CommandGuard = CreateCommandGuard(session.SessionId),
             ToolInterceptor = toolInterceptor,
+            CreatePluginToolWrapperAsync = ToolPlugins is { } plugins
+                ? (id, token) => plugins.CreatePluginToolWrapperAsync(hookScope with { SessionId = id }, providerProviderId, options.Model, token)
+                : null,
             ProviderBoundary = providerBoundary,
             // Where its built-in tools run: in the worker of its sandbox while it is sandboxed, read at each call.
             BuiltInToolRouter = CreateSandboxToolRouter(session.SessionId, options.ProviderKey ?? session.ResolvedProviderKey, options.ProjectRoots, worktree ?? options.WorkingDirectory, processEnvironment),
@@ -6928,7 +6934,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     private static string? NormalizeOptionalText(string? value)
         => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
-    private static IReadOnlyList<string> CreateToolSignatures(IReadOnlyList<AgentToolDefinition>? tools)
+    internal static IReadOnlyList<string> CreateToolSignatures(IReadOnlyList<AgentToolDefinition>? tools)
     {
         if (tools is not { Count: > 0 })
         {
@@ -6942,9 +6948,50 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 tool.Spec.Description,
                 tool.Spec.InputSchema.GetRawText(),
                 tool.Spec.Deferred ? "deferred" : string.Empty,
+                tool.Spec.Exposure.ToString(),
+                tool.Spec.ScriptsTakeOver ? "takes-over" : string.Empty,
+                tool.Spec.StaysDirect ? "stays-direct" : string.Empty,
+                tool.Spec.ReadOnly ? "read-only" : string.Empty,
+                tool.Spec.OutputSchema is { } schema ? CanonicalSchema(schema) : string.Empty,
+                tool.Spec.Group,
+                tool.Spec.ScriptName,
                 Plugins.PluginOrchestrationBridge.ToolIdentity(tool)))
             .OrderBy(static signature => signature, StringComparer.Ordinal)
             .ToArray();
+    }
+
+    // Whitespace and property order in a cached server schema are not changes to a tool.
+    private static string CanonicalSchema(JsonElement schema)
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        using var writer = new Utf8JsonWriter(buffer);
+        Write(schema, writer);
+        writer.Flush();
+        return Encoding.UTF8.GetString(buffer.WrittenSpan);
+
+        static void Write(JsonElement value, Utf8JsonWriter writer)
+        {
+            switch (value.ValueKind)
+            {
+                case JsonValueKind.Object:
+                    writer.WriteStartObject();
+                    foreach (var property in value.EnumerateObject().OrderBy(static property => property.Name, StringComparer.Ordinal))
+                    {
+                        writer.WritePropertyName(property.Name);
+                        Write(property.Value, writer);
+                    }
+                    writer.WriteEndObject();
+                    break;
+                case JsonValueKind.Array:
+                    writer.WriteStartArray();
+                    foreach (var item in value.EnumerateArray()) Write(item, writer);
+                    writer.WriteEndArray();
+                    break;
+                default:
+                    value.WriteTo(writer);
+                    break;
+            }
+        }
     }
 
     private static AgentReasoningEffort? ParseReasoningEffort(string? value)

@@ -104,7 +104,7 @@ public sealed class HeadlessAltaTools : IAsyncDisposable
 
     /// <summary>
     /// Composes the <c>alta</c> commands over the services of <paramref name="host"/> and gives every session the
-    /// <c>alta</c> tool, with <c>exec</c> and <c>wait</c> beside it while Code Mode is on for it
+    /// <c>alta</c> tool and run-local <c>tool_search</c>, with <c>exec</c> while Code Mode is on
     /// (<see cref="OwnedSessionCommandService.SessionTools"/>).
     /// </summary>
     /// <param name="host">The host whose sessions get the tools.</param>
@@ -213,10 +213,11 @@ public sealed class HeadlessAltaTools : IAsyncDisposable
             : tools;
     }
 
-    // One alta tool per session, as the desktop gives them, without the tool search of an index a headless host has not;
-    // the exec and wait tools of Code Mode beside it.
-    private static Func<OwnedSessionToolRequest, IReadOnlyList<AgentToolDefinition>> CreateSessionTools(AltaCommandDispatcher dispatcher, CodeModeSessionTools? codeMode)
-        => request =>
+    internal static Func<OwnedSessionToolRequest, IReadOnlyList<AgentToolDefinition>> CreateSessionTools(AltaCommandDispatcher dispatcher, CodeModeSessionTools? codeMode)
+    {
+        // No desktop index: AgentToolSearch matches the words of the run's own deferred tools.
+        var search = AgentToolSearch.Create(static (_, _) => ValueTask.FromResult<IReadOnlyList<AgentToolSearchHit>>([]));
+        return request =>
         {
             // A session being created has no id yet: its tool learns it from its first call.
             var session = request.SessionId;
@@ -245,9 +246,11 @@ public sealed class HeadlessAltaTools : IAsyncDisposable
                         return tool.Handler(invocation, cancellationToken);
                     },
                 },
+                search,
             ];
             return codeMode?.Create(dispatcher, caller, tools, request.ProviderKey, request.ModelId) ?? tools;
         };
+    }
 
     // The providers as the registry lists them now.
     private sealed class RegisteredProviders(ModelProviderRegistry registry) : IReadOnlyList<ModelProviderDescriptor>

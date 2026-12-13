@@ -88,6 +88,7 @@ public sealed class RuntimeAltaPluginCatalog(PluginRuntimeManager runtime) : IAl
         return new AltaPluginCommandContribution
         {
             Origin = registration.Origin,
+            OwnerToken = plugin.OwnerToken,
             Plugin = plugin.Descriptor,
             Command = command,
             Services = plugin.RuntimeContext.Services,

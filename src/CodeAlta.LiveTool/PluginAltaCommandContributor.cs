@@ -176,7 +176,8 @@ public sealed class PluginAltaCommandContributor : IAltaCommandContributor
                     return await runtime.Permissions.RequestForSessionAsync(sessionId, request, token).ConfigureAwait(false);
                 }
                 : null,
-            RunTools = invocation.Caller.Kind == "agent" && contribution.Origin.Allows(false) ? invocation.Caller.RunTools : null,
+            RunTools = invocation.Caller.Kind == "agent" && contribution.Origin.Allows(false)
+                ? invocation.Caller.RunTools?.ForPlugin(contribution.OwnerToken) : null,
             AttachApp = invocation.Caller.Kind == "agent" ? invocation.AttachApp : null,
             Stdin = invocation.Stdin,
             Stdout = invocation.Stdout,

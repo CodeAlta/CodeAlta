@@ -84,9 +84,8 @@ public static class AgentToolSearch
         foreach (var hit in hits)
         {
             if (loaded.Count + present.Count >= limit) break;
-            if (runTools is null || !runTools.Contains(hit.ToolName)) continue;
-            // Only a deferred tool is loaded; another one is already in the tools of the model.
-            (runTools.IsDeferred(hit.ToolName) ? loaded : present).Add(hit);
+            if (runTools?.IsDeferred(hit.ToolName) == true) loaded.Add(hit);
+            else if (runTools?.IsDirect(hit.ToolName) == true) present.Add(hit);
         }
 
         var text = new StringBuilder();

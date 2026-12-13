@@ -238,10 +238,8 @@ internal sealed class CodeAltaOwnedServices : IAsyncDisposable
                     cancellationToken)
                 .ConfigureAwait(false);
             var pluginRuntime = sharedHost.PluginRuntime;
-            var pluginHostBridge = new PluginHostBridge(pluginRuntime, () => sharedHost.CurrentProject, pluginAltaServiceBridge, pluginServices.TerminalUi)
-            {
-                SandboxMcpServersOf = sharedHost.RuntimeService.GetSandboxMcpServersAsync,
-            };
+            var pluginHostBridge = new PluginHostBridge(pluginRuntime, () => sharedHost.CurrentProject, pluginAltaServiceBridge,
+                pluginServices.TerminalUi, sharedHost.Commands.Plugins);
 
             return new CodeAltaOwnedServices(
                 ownsLogging,

@@ -8,7 +8,11 @@ namespace CodeAlta.Agent;
 /// </summary>
 /// <param name="Spec">Tool specification.</param>
 /// <param name="Handler">Tool handler.</param>
-public sealed record AgentToolDefinition(AgentToolSpec Spec, AgentToolHandler Handler);
+public sealed record AgentToolDefinition(AgentToolSpec Spec, AgentToolHandler Handler)
+{
+    // Host identity preserved by interception and masking, never part of a provider's schema.
+    internal Guid? PluginOwner { get; init; }
+}
 
 /// <summary>
 /// Defines tool metadata required for registration with an agent provider.

@@ -333,6 +333,24 @@ public sealed class PluginSystemPromptContext : PluginOperationContext
 
     /// <summary>Gets a value indicating whether the provider supports direct prompt contribution injection.</summary>
     public bool SupportsDirectInjection { get; init; }
+
+    /// <summary>Whether the host offers exec after resolving Code Mode and disabled tools.</summary>
+    public bool HasCodeMode { get; init; }
+
+    /// <summary>Whether the session can use alta, directly or through exec.</summary>
+    public bool HasAlta { get; init; }
+
+    /// <summary>Whether this provider and model support deferred tools.</summary>
+    public bool ProviderDefersTools { get; init; }
+
+    /// <summary>Whether the provider's harness runs its own tool search instead of CodeAlta's tool_search.</summary>
+    public bool UsesHarnessToolSearch { get; init; }
+
+    /// <summary>The sandbox's MCP server allowlist. Null means unrestricted; an empty list grants no servers.</summary>
+    public IReadOnlyList<string>? SandboxMcpServers { get; init; }
+
+    /// <summary>True for a run; false while preparing an attachment without before-run hooks.</summary>
+    public bool IsRun { get; init; }
 }
 
 /// <summary>Context for before-agent-run callbacks.</summary>
@@ -353,6 +371,18 @@ public sealed class PluginBeforeAgentRunContext : PluginOperationContext
     /// journal. A plugin registers again the tools of its own references. Empty where the host does not keep them.
     /// </summary>
     public IReadOnlyList<string> LoadedTools { get; init; } = [];
+
+    /// <summary>Whether the host offers exec after resolving Code Mode and disabled tools.</summary>
+    public bool HasCodeMode { get; init; }
+
+    /// <summary>Whether the session can use alta, directly or through exec.</summary>
+    public bool HasAlta { get; init; }
+
+    /// <summary>Whether the provider's harness runs its own tool search instead of CodeAlta's tool_search.</summary>
+    public bool UsesHarnessToolSearch { get; init; }
+
+    /// <summary>True for a run; false while preparing an attachment without before-run hooks.</summary>
+    public bool IsRun { get; init; }
 
     /// <summary>
     /// Gets whether the provider and the model of the run defer tools (<see cref="CodeAlta.Agent.AgentToolSpec.Deferred"/>): a

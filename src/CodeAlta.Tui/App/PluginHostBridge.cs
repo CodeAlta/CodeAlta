@@ -25,12 +25,12 @@ internal sealed class PluginHostBridge
     private readonly PluginPromptContributionScope _promptContributionScope = new();
 
     public PluginHostBridge(PluginRuntimeManager runtime, Func<ProjectDescriptor?> getCurrentProject, PluginAltaServiceBridge? alta = null,
-        CodeAlta.Tui.Plugins.TerminalPluginUi? ui = null)
+        CodeAlta.Tui.Plugins.TerminalPluginUi? ui = null, PluginOrchestrationBridge? bridge = null)
     {
         ArgumentNullException.ThrowIfNull(runtime);
         ArgumentNullException.ThrowIfNull(getCurrentProject);
         _runtime = runtime;
-        _bridge = new PluginOrchestrationBridge(runtime.Adapter, () => runtime.ActivePlugins);
+        _bridge = bridge ?? new PluginOrchestrationBridge(runtime.Adapter, () => runtime.ActivePlugins);
         _getCurrentProject = getCurrentProject;
         _alta = alta;
         _ui = ui;

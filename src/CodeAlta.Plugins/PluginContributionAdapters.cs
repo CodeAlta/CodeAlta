@@ -16,6 +16,24 @@ public sealed record PluginAdapterOperationOptions
     /// <summary>True only after the host positively identified an unrestricted session.</summary>
     public bool UnrestrictedSession { get; init; }
 
+    /// <summary>Whether the host offers exec after resolving Code Mode and disabled tools.</summary>
+    public bool HasCodeMode { get; init; }
+
+    /// <summary>Whether the session can use alta, directly or through exec.</summary>
+    public bool HasAlta { get; init; }
+
+    /// <summary>Whether this provider and model support deferred tools.</summary>
+    public bool ProviderDefersTools { get; init; }
+
+    /// <summary>Whether the provider's harness runs its own tool search instead of CodeAlta's tool_search.</summary>
+    public bool UsesHarnessToolSearch { get; init; }
+
+    /// <summary>The sandbox's MCP server allowlist. Null means unrestricted; an empty list grants no servers.</summary>
+    public IReadOnlyList<string>? SandboxMcpServers { get; init; }
+
+    /// <summary>True for a run; false while preparing an attachment without before-run hooks.</summary>
+    public bool IsRun { get; init; }
+
     internal bool Allows(PluginOrigin origin) => origin.Allows(UnrestrictedSession && !string.IsNullOrWhiteSpace(SessionId));
 
     /// <summary>Gets the current project id, when known.</summary>
@@ -488,7 +506,8 @@ public sealed partial class PluginContributionAdapterService
         var preferredTools = new List<string>();
         var additionalTools = new List<AgentToolDefinition>();
         var owners = new List<ActivePluginInstance>();
-        if (template.SandboxMcpServers is not null && options is not null) options = options with { UnrestrictedSession = false };
+        var sandboxed = (template.SandboxMcpServers ?? options?.SandboxMcpServers) is not null;
+        if (sandboxed && options is not null) options = options with { UnrestrictedSession = false };
         foreach (var active in GetApplicableActivePlugins(activePlugins, options))
         {
             var context = CreateBeforeAgentRunContext(active, template, options, cancellationToken);
@@ -511,7 +530,7 @@ public sealed partial class PluginContributionAdapterService
                     prompts.AddRange(Owned(active, result.TemporaryPromptContributions));
                 preferredTools.AddRange(result.PreferredToolNames);
                 // A plugin tool runs here, outside the sandbox of a sandboxed session: it gets those of a plugin that chose them for it.
-                if (template.SandboxMcpServers is null || result.AdditionalToolsFollowSandbox)
+                if (!sandboxed || result.AdditionalToolsFollowSandbox)
                 {
                     foreach (var tool in result.AdditionalTools)
                     {
@@ -1467,7 +1486,7 @@ public sealed partial class PluginContributionAdapterService
             CancellationToken = cancellationToken,
         };
 
-    private static PluginSystemPromptContext CreateSystemPromptContext(ActivePluginInstance active, PluginAdapterOperationOptions? options, PluginPromptChannel channel, bool supportsDirectInjection, CancellationToken cancellationToken)
+    internal static PluginSystemPromptContext CreateSystemPromptContext(ActivePluginInstance active, PluginAdapterOperationOptions? options, PluginPromptChannel channel, bool supportsDirectInjection, CancellationToken cancellationToken)
         => new()
         {
             Plugin = active.Descriptor,
@@ -1484,6 +1503,12 @@ public sealed partial class PluginContributionAdapterService
             Model = options?.Model,
             Channel = channel,
             SupportsDirectInjection = supportsDirectInjection,
+            HasCodeMode = options?.HasCodeMode == true,
+            HasAlta = options?.HasAlta == true,
+            ProviderDefersTools = options?.ProviderDefersTools == true,
+            UsesHarnessToolSearch = options?.UsesHarnessToolSearch == true,
+            SandboxMcpServers = options?.SandboxMcpServers,
+            IsRun = options?.IsRun == true,
             CancellationToken = cancellationToken,
         };
 
@@ -1539,8 +1564,12 @@ public sealed partial class PluginContributionAdapterService
             Input = template.Input,
             ActiveToolNames = template.ActiveToolNames,
             LoadedTools = template.LoadedTools,
-            ProviderDefersTools = template.ProviderDefersTools,
-            SandboxMcpServers = template.SandboxMcpServers,
+            HasCodeMode = template.HasCodeMode || options?.HasCodeMode == true,
+            HasAlta = template.HasAlta || options?.HasAlta == true,
+            ProviderDefersTools = template.ProviderDefersTools || options?.ProviderDefersTools == true,
+            UsesHarnessToolSearch = template.UsesHarnessToolSearch || options?.UsesHarnessToolSearch == true,
+            SandboxMcpServers = template.SandboxMcpServers ?? options?.SandboxMcpServers,
+            IsRun = template.IsRun || options?.IsRun == true,
             CancellationToken = cancellationToken,
         };
 

@@ -91,7 +91,7 @@ public sealed partial class PluginContributionAdapterService
     }
 
     /// <summary>
-    /// Gets the id of the plugin that provides a tool: one of its agent tools, or a tool its before-run hook gave a run.
+    /// Gets the id of the plugin that provides a tool: one of its agent tools, or a tool its hook or command gave a run.
     /// </summary>
     /// <param name="spec">The specification of the tool, as the plugin made it.</param>
     /// <returns>The id of the plugin (<c>mcp</c> for an MCP server), or <see langword="null"/> for a tool no plugin provides.</returns>
@@ -339,7 +339,7 @@ public sealed partial class PluginContributionAdapterService
         return new PluginAgentRunEndedAdapterResult { Diagnostics = diagnostics };
     }
 
-    private void RecordToolPlugin(ActivePluginInstance active, IReadOnlyList<AgentToolDefinition> tools)
+    internal void RecordToolPlugin(ActivePluginInstance active, IReadOnlyList<AgentToolDefinition> tools)
     {
         var owner = new ToolOwner(PluginIdOf(active), active.Origin);
         foreach (var tool in tools)

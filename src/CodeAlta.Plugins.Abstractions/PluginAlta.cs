@@ -135,8 +135,8 @@ public sealed record PluginAltaCommandContext
     public Func<CodeAlta.Agent.AgentPermissionRequest, CancellationToken, ValueTask<CodeAlta.Agent.AgentPermissionDecision>>? RequestPermissionAsync { get; init; }
 
     /// <summary>
-    /// Gets the tools of the agent run that called the command, when it is one: tools the command adds there
-    /// are offered to the model from its next request of the same run. Null for any other caller.
+    /// Gets this plugin's view of the calling agent run. Registered tools are bound to this activation, session
+    /// and sandbox grants. Null for other callers or when the host does not grant tool registration.
     /// </summary>
     public CodeAlta.Agent.AgentRunTools? RunTools { get; init; }
 

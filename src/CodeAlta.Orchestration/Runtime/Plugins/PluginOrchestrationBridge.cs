@@ -62,6 +62,12 @@ public sealed partial class PluginOrchestrationBridge
     /// </summary>
     public Func<string, string?, CancellationToken, ValueTask<bool>>? DefersToolsOf { get; set; }
 
+    /// <summary>Whether this provider runs tool search in its harness rather than through CodeAlta.</summary>
+    public Func<string, bool>? UsesHarnessToolSearchOf { get; set; }
+
+    // The host can resolve the selected prompt and patterns before an attachment exists or changes.
+    internal Func<PluginAdapterOperationOptions, string?, CancellationToken, ValueTask<IReadOnlySet<string>>>? DisabledRunToolsOf { get; init; }
+
     /// <summary>
     /// Gets or sets what reads the MCP servers a sandboxed session may use: null for a session that is not sandboxed. A
     /// sandboxed session gets only the plugin tools marked <see cref="PluginToolActivationPolicy.SafeInSandbox"/>, and the
@@ -257,6 +263,25 @@ public sealed partial class PluginOrchestrationBridge
             return new PluginAgentRunAugmentation { Tools = existing };
         }
 
+        // The host already resolved Code Mode, including automation overrides and "only". In that mode
+        // alta remains available through exec. Never infer either capability from the provider or plugin names.
+        var disabled = DisabledRunToolsOf is { } forRun
+            ? await forRun(effectiveOptions, executionOptions.AgentPromptId, cancellationToken).ConfigureAwait(false)
+            : DisabledToolsOf is { } forSession && !string.IsNullOrWhiteSpace(scope.SessionId)
+                ? await forSession(scope.SessionId, cancellationToken).ConfigureAwait(false) : null;
+        bool Has(string name) => disabled?.Contains(name) != true
+            && existing?.Any(tool => tool.Spec.Name == name && tool.Spec.Exposure != AgentToolExposure.Scripts && !tool.Spec.Deferred) == true;
+        var provider = scope.ProviderId ?? executionOptions.ProviderId.Value;
+        effectiveOptions = effectiveOptions with
+        {
+            IsRun = isRun,
+            HasCodeMode = Has(SystemPrompts.PromptToolConditions.Exec),
+            HasAlta = Has("alta"),
+            ProviderDefersTools = DefersToolsOf is { } defers && !string.IsNullOrWhiteSpace(provider)
+                && await defers(provider, scope.Model ?? executionOptions.Model, cancellationToken).ConfigureAwait(false),
+            UsesHarnessToolSearch = !string.IsNullOrWhiteSpace(provider) && UsesHarnessToolSearchOf?.Invoke(provider) == true,
+            SandboxMcpServers = sandboxServers,
+        };
         var activeTools = (existing ?? []).Concat(RegisteredTools(effectiveOptions, null, sandboxServers is not null))
             .DistinctBy(static tool => tool.Spec.Name, StringComparer.OrdinalIgnoreCase).ToList();
         var seed = activePlugins[0];
@@ -266,13 +291,10 @@ public sealed partial class PluginOrchestrationBridge
             Services = seed.RuntimeContext.Services,
             PromptText = ExtractText(input),
             Input = input,
-            ActiveToolNames = activeTools.Select(static tool => tool.Spec.Name).ToArray(),
+            ActiveToolNames = activeTools.Select(static tool => tool.Spec.Name).Where(name => disabled?.Contains(name) != true).ToArray(),
             LoadedTools = isRun && LoadedToolsOf is { } loadedToolsOf && !string.IsNullOrWhiteSpace(effectiveOptions.SessionId)
                 ? await loadedToolsOf(effectiveOptions.SessionId, cancellationToken).ConfigureAwait(false)
                 : [],
-            ProviderDefersTools = isRun && DefersToolsOf is { } defersToolsOf && !string.IsNullOrWhiteSpace(effectiveOptions.ProviderId)
-                && await defersToolsOf(effectiveOptions.ProviderId, effectiveOptions.Model, cancellationToken).ConfigureAwait(false),
-            SandboxMcpServers = sandboxServers,
         };
         var hooks = isRun
             ? await _adapter.BeforeAgentRunAsync(activePlugins, beforeTemplate, effectiveOptions, cancellationToken).ConfigureAwait(false)
@@ -604,6 +626,32 @@ public sealed partial class PluginOrchestrationBridge
         return tools;
     }
 
+    // A reused attachment can start a new run under different grants. Capture them once for the run, then use
+    // the same invocation checks as for a before-run tool, including after a script goes into the background.
+    internal async ValueTask<AgentPluginToolWrapper> CreatePluginToolWrapperAsync(SessionToolHookScope session,
+        ModelProviderId provider, string? model, CancellationToken token)
+    {
+        var (scope, servers) = await ResolveAccessAsync(new PluginAdapterOperationOptions
+        {
+            SessionId = session.SessionId,
+            ProjectId = session.ProjectId,
+            ProjectPath = session.WorkingDirectory,
+            SpaceId = session.SpaceId,
+            ProviderId = provider.Value,
+            Model = model,
+            IsCodeAltaManagedProvider = IsCodeAltaManagedProvider(provider),
+        }, token).ConfigureAwait(false);
+
+        return (owner, tool) =>
+        {
+            var active = _adapter.GetApplicableActivePlugins(_getActivePlugins(), scope)
+                .FirstOrDefault(plugin => plugin.OwnerToken == owner && plugin.Origin.Allows(false));
+            if (active is null) return null;
+            _adapter.RecordToolPlugin(active, [tool]);
+            return new PluginTool(this, scope, tool, null, active, servers).Wrap();
+        };
+    }
+
     // An identical schema from another activation is not the same tool. The session cache must renew its handler.
     internal static string ToolIdentity(AgentToolDefinition tool)
         => tool.Handler.Target is PluginTool binding ? binding.Identity : string.Empty;
@@ -614,7 +662,7 @@ public sealed partial class PluginOrchestrationBridge
         public string Identity { get; } = (registration?.OwnerToken ?? injectedBy!.OwnerToken).ToString("N")
             + (grantedServers is null ? "" : ":" + string.Join('\u001f', grantedServers));
 
-        public AgentToolDefinition Wrap() => tool with { Handler = InvokeAsync };
+        public AgentToolDefinition Wrap() => tool with { Handler = InvokeAsync, PluginOwner = injectedBy?.OwnerToken ?? registration!.OwnerToken };
 
         private async Task<AgentToolResult> InvokeAsync(AgentToolInvocation invocation, CancellationToken token)
         {
@@ -636,7 +684,7 @@ public sealed partial class PluginOrchestrationBridge
             }
             else
             {
-                // A before-run hook chose its tools for this session and its exact MCP grants, not for a later profile.
+                // A hook or command chose its tools for this session and its exact MCP grants, not for a later profile.
                 if (!string.Equals(scope.SessionId, session, StringComparison.Ordinal)
                     || (servers is null) != (grantedServers is null)
                     || (servers is not null && !servers.SequenceEqual(grantedServers!, StringComparer.Ordinal))) return Refused();
@@ -716,7 +764,7 @@ public sealed partial class PluginOrchestrationBridge
             var owner = _adapter.TemporaryPromptOwner(contribution);
             if (owner is null || !_getActivePlugins().Contains(owner) || !owner.RuntimeContext.IsValid
                 || !owner.Origin.Allows(options.UnrestrictedSession)) continue;
-            var context = CreateTemporarySystemPromptContext(owner, options, channel, cancellationToken);
+            var context = PluginContributionAdapterService.CreateSystemPromptContext(owner, options, channel, options.IsCodeAltaManagedProvider, cancellationToken);
             var content = await contribution.Content(context, cancellationToken).ConfigureAwait(false);
             context.Invalidate();
             AppendPromptPart(builder, contribution.Title, content);
@@ -741,30 +789,6 @@ public sealed partial class PluginOrchestrationBridge
         builder.AppendLine(content.Trim());
         builder.AppendLine();
     }
-
-    private static PluginSystemPromptContext CreateTemporarySystemPromptContext(
-        ActivePluginInstance active,
-        PluginAdapterOperationOptions options,
-        PluginPromptChannel channel,
-        CancellationToken cancellationToken)
-        => new()
-        {
-            Plugin = active.Descriptor,
-            Services = active.RuntimeContext.Services,
-            Scope = active.RuntimeContext.Scope,
-            ScopeProjectId = active.RuntimeContext.ScopeProjectId,
-            ScopeProjectPath = active.RuntimeContext.ScopeProjectPath,
-            ProjectId = options.ProjectId,
-            ProjectPath = options.ProjectPath,
-            SessionId = options.SessionId,
-            SpaceId = options.SpaceId,
-            RunId = options.RunId,
-            ProviderId = options.ProviderId,
-            Model = options.Model,
-            Channel = channel,
-            SupportsDirectInjection = options.IsCodeAltaManagedProvider,
-            CancellationToken = cancellationToken,
-        };
 
     // Providers that run their own agent loop (Codex, Copilot) take no direct prompt injection from plugins.
     private static bool IsCodeAltaManagedProvider(ModelProviderId providerId)

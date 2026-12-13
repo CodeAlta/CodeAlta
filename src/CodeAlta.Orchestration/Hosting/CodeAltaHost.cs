@@ -144,7 +144,10 @@ public sealed class CodeAltaHost : IAsyncDisposable
             Plugins = new PluginOrchestrationBridge(pluginRuntime.Adapter, () => pluginRuntime.ActivePlugins) {
                 LoadedToolsOf = runtimeService.GetLoadedToolsAsync,
                 DisabledToolsOf = async (sessionId, token) => await runtimeService.GetDisabledToolsAsync(sessionId, token).ConfigureAwait(false),
+                DisabledRunToolsOf = runtimeService.GetDisabledRunToolsAsync,
                 DefersToolsOf = (provider, model, token) => DefersToolsAsync(modelProviderRegistry, provider, model, token),
+                UsesHarnessToolSearchOf = provider => modelProviderRegistry.TryGetProvider(new ModelProviderId(provider), out var descriptor)
+                    && string.Equals(descriptor.ProviderType, "claude-code", StringComparison.OrdinalIgnoreCase),
                 SandboxMcpServersOf = runtimeService.GetSandboxMcpServersAsync,
             },
             ObservedImageModels = provider => modelProviderInitializationService.CurrentStates
@@ -170,6 +173,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
         // Every tool call of a session goes through the tool hooks of the plugins, whatever runs the session, then through the
         // guard the host gave that session (the autonomy of an automation's run), looked up at each call.
         var toolHooks = Commands.Plugins;
+        runtimeService.ToolPlugins = toolHooks;
         runtimeService.ToolInterceptorOf = scope => ToolGuards.Compose(scope, toolHooks?.CreateToolInterceptor(scope));
         runtimeService.ToolGuards = ToolGuards;
         // A confidential session sends through the boundary of the plugin that pseudonymizes it, and nothing without one.
