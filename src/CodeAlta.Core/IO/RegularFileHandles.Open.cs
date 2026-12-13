@@ -28,8 +28,8 @@ internal static partial class RegularFileHandles
     {
         if (OperatingSystem.IsMacOS())
         {
-            full = MacSystemPath(full);
-            if (root is not null) root = MacSystemPath(Path.GetFullPath(root));
+            full = PhysicalPath.NormalizeSystemRoot(full);
+            if (root is not null) root = PhysicalPath.NormalizeSystemRoot(Path.GetFullPath(root));
         }
 
         var current = Path.GetPathRoot(full)!;
@@ -71,11 +71,6 @@ internal static partial class RegularFileHandles
         }
         finally { parent?.Dispose(); }
     }
-
-    // macOS keeps /var (including the temporary folder), /etc and /tmp under /private.
-    private static string MacSystemPath(string path)
-        => path.StartsWith("/var/", StringComparison.Ordinal) || path.StartsWith("/tmp/", StringComparison.Ordinal) ||
-           path.StartsWith("/etc/", StringComparison.Ordinal) ? "/private" + path : path;
 
     private static SafeFileHandle OpenUnix(SafeFileHandle? parent, string name, bool directory, bool create)
     {

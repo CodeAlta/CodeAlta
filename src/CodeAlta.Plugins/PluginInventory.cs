@@ -253,7 +253,7 @@ public sealed class PluginInventory
 
     internal static bool ValidGeneration(string path, string id)
     {
-        var generation = new DirectoryInfo(path);
+        var generation = new DirectoryInfo(PhysicalPath.NormalizeSystemRoot(Path.GetFullPath(path)));
         for (var directory = generation; directory is not null; directory = directory.Parent)
         {
             if (!directory.Exists || directory.Attributes.HasFlag(FileAttributes.ReparsePoint)) return false;

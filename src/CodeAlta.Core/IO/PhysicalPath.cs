@@ -13,6 +13,24 @@ public static partial class PhysicalPath
     private const int MaximumLinks = 40;
 
     /// <summary>
+    /// Maps a macOS system root alias (<c>/var</c>, <c>/tmp</c>, <c>/etc</c>) to its physical location under
+    /// <c>/private</c>. Leaves every other path unchanged so user-created links are never hidden.
+    /// </summary>
+    /// <param name="fullPath">A full path.</param>
+    /// <returns>The path with any macOS system root alias expanded under <c>/private</c>.</returns>
+    public static string NormalizeSystemRoot(string fullPath)
+    {
+        ArgumentNullException.ThrowIfNull(fullPath);
+        if (!OperatingSystem.IsMacOS()) return fullPath;
+        if (fullPath is "/var" or "/tmp" or "/etc" ||
+            fullPath.StartsWith("/var/", StringComparison.Ordinal) ||
+            fullPath.StartsWith("/tmp/", StringComparison.Ordinal) ||
+            fullPath.StartsWith("/etc/", StringComparison.Ordinal))
+            return "/private" + fullPath;
+        return fullPath;
+    }
+
+    /// <summary>
     /// Resolves the links along a full path, as far as it exists: what follows is kept as it is written. The target of a
     /// link is resolved again, for the links above it.
     /// </summary>

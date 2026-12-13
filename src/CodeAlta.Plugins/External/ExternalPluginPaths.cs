@@ -7,7 +7,7 @@ internal static class ExternalPluginPaths
 {
     internal static string PhysicalDirectory(string path)
     {
-        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        var full = PhysicalPath.NormalizeSystemRoot(Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)));
         Check(full);
         if (!Directory.Exists(full)) throw new ExternalPluginException(ExternalPluginProblem.Storage);
         return PhysicalPath.AsStored(full);
@@ -16,7 +16,7 @@ internal static class ExternalPluginPaths
     // Check existing ancestors as well as a dangling link at a destination that looks absent.
     internal static void Check(string path)
     {
-        var full = Path.GetFullPath(path);
+        var full = PhysicalPath.NormalizeSystemRoot(Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)));
         if (PhysicalPath.Resolve(full) != full) throw new ExternalPluginException(ExternalPluginProblem.UnsafePath);
         for (string? item = full; item is not null; item = Path.GetDirectoryName(item))
         {

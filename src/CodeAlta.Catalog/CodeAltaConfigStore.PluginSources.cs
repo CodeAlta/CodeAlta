@@ -1,3 +1,4 @@
+using CodeAlta.Core.IO;
 using Tomlyn.Model;
 
 namespace CodeAlta.Catalog;
@@ -177,8 +178,9 @@ public sealed partial class CodeAltaConfigStore
     // be created by an edit; an inaccessible one is not a missing one.
     private static void RejectLinkedConfig(string path)
     {
+        path = PhysicalPath.NormalizeSystemRoot(Path.GetFullPath(path));
         var current = Path.GetPathRoot(path)!;
-        foreach (var part in path[current.Length..].Split(Path.DirectorySeparatorChar))
+        foreach (var part in path[current.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
         {
             current = Path.Combine(current, part);
             try

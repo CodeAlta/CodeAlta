@@ -142,6 +142,8 @@ public sealed class MxcContainerTests
                 "del /f .alta\\config.toml",
                 "echo evil> .alta\\projects.toml",
                 "mkdir .alta\\plugins",
+                "mkdir .alta\\plugins\\evil",
+                "echo evil> .alta\\plugins\\evil\\plugin.cs",
                 "attrib -h .git",
                 "move .git moved",
                 "echo [core]> moved\\config",
@@ -164,6 +166,8 @@ public sealed class MxcContainerTests
                 "rm -f .alta/config.toml",
                 "echo evil > .alta/projects.toml",
                 "mkdir .alta/plugins",
+                "mkdir -p .alta/plugins/evil",
+                "echo evil > .alta/plugins/evil/plugin.cs",
             ];
             if (MovesAreRefused)
             {
@@ -200,7 +204,17 @@ public sealed class MxcContainerTests
         Assert.AreEqual(originalGitConfig, File.ReadAllText(gitConfig), report);
         Assert.AreEqual("original", File.ReadAllText(altaConfig), report);
         Assert.IsFalse(File.Exists(Path.Combine(project, ".alta", "projects.toml")), report);
-        Assert.IsFalse(Directory.Exists(Path.Combine(project, ".alta", "plugins")), report);
+        var pluginsDir = Path.Combine(project, ".alta", "plugins");
+        if (OperatingSystem.IsLinux())
+        {
+            // Bubblewrap creates an empty mountpoint directory for a denied absent path inside a writable mount;
+            // nothing written into it inside the container may reach the host.
+            Assert.IsFalse(Directory.Exists(pluginsDir) && Directory.EnumerateFileSystemEntries(pluginsDir).Any(), report);
+        }
+        else
+        {
+            Assert.IsFalse(Directory.Exists(pluginsDir), report);
+        }
         if (MovesAreRefused)
         {
             Assert.IsFalse(File.Exists(Path.Combine(project, ".alta", "mcp.json")), "a denied entry is not made by moving its folder away and back\n" + report);
