@@ -19,5 +19,6 @@ export function defaultReasoningEffort(model: Model | undefined, configured?: st
   const supported = (effort: string | null | undefined) => effort ? model.efforts.find(value => value.toLowerCase() === effort.toLowerCase()) : undefined;
   if (model.efforts.length === 0) return null;
   const off = model.defaultEffort?.toLowerCase() === "none" ? supported("none") : undefined;
-  return supported(configured) ?? off ?? supported("high") ?? supported(model.defaultEffort) ?? model.efforts[0];
+  const fallback = configured?.toLowerCase() === "persistent" ? supported(model.defaultEffort) : undefined;
+  return supported(configured) ?? fallback ?? off ?? supported("high") ?? supported(model.defaultEffort) ?? model.efforts[0];
 }

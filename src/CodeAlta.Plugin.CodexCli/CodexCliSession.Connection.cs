@@ -89,6 +89,9 @@ internal sealed partial class CodexCliSession
 
         public bool TurnActive => Volatile.Read(ref _turnActive) != 0;
 
+        // The reader can receive more messages before the consumer dequeues TurnEndedEvent.
+        public bool CompletionPosted { get; set; }
+
         public string? ActiveTurnId
         {
             get => Volatile.Read(ref _activeTurnId);
@@ -116,6 +119,7 @@ internal sealed partial class CodexCliSession
         public void BeginTurn(string? turnId)
         {
             ActiveTurnId = turnId;
+            CompletionPosted = false;
             Volatile.Write(ref _turnActive, 1);
         }
 
@@ -468,52 +472,53 @@ internal sealed partial class CodexCliSession
 
         switch (notification)
         {
-            case AgentMessageDeltaNotification delta when IsOfThread(connection, delta.ThreadId):
+            case AgentMessageDeltaNotification delta when IsOfTurn(connection, delta.ThreadId, delta.TurnId):
                 connection.StreamedItems[delta.ItemId] = true;
                 connection.Post(new ChunkEvent(AgentContentKind.Assistant, delta.Delta));
                 break;
-            case ReasoningSummaryTextDeltaNotification delta when IsOfThread(connection, delta.ThreadId):
+            case ReasoningSummaryTextDeltaNotification delta when IsOfTurn(connection, delta.ThreadId, delta.TurnId):
                 connection.StreamedItems[delta.ItemId] = true;
                 connection.ReasoningParts[delta.ItemId] = true;
                 connection.Post(new ChunkEvent(AgentContentKind.Reasoning, delta.Delta));
                 break;
-            case ReasoningSummaryPartAddedNotification part when IsOfThread(connection, part.ThreadId):
+            case ReasoningSummaryPartAddedNotification part when IsOfTurn(connection, part.ThreadId, part.TurnId):
                 if (connection.ReasoningParts.ContainsKey(part.ItemId))
                 {
                     connection.Post(new ChunkEvent(AgentContentKind.Reasoning, "\n\n"));
                 }
 
                 break;
-            case ReasoningTextDeltaNotification delta when IsOfThread(connection, delta.ThreadId):
+            case ReasoningTextDeltaNotification delta when IsOfTurn(connection, delta.ThreadId, delta.TurnId):
                 connection.StreamedItems[delta.ItemId] = true;
                 connection.Post(new ChunkEvent(AgentContentKind.Reasoning, delta.Delta));
                 break;
-            case ItemStartedNotification started when IsOfThread(connection, started.ThreadId):
+            case ItemStartedNotification started when IsOfTurn(connection, started.ThreadId, started.TurnId):
                 OnItemStarted(connection, started.Item);
                 break;
-            case ItemCompletedNotification completed when IsOfThread(connection, completed.ThreadId):
+            case ItemCompletedNotification completed when IsOfTurn(connection, completed.ThreadId, completed.TurnId):
                 OnItemCompleted(connection, completed.Item);
                 break;
-            case CommandExecutionOutputDeltaNotification output when IsOfThread(connection, output.ThreadId):
+            case CommandExecutionOutputDeltaNotification output when IsOfTurn(connection, output.ThreadId, output.TurnId):
                 connection.PostProgress(output.ItemId, output.Delta);
                 break;
-            case McpToolCallProgressNotification progress when IsOfThread(connection, progress.ThreadId):
+            case McpToolCallProgressNotification progress when IsOfTurn(connection, progress.ThreadId, progress.TurnId):
                 connection.PostProgress(progress.ItemId, progress.Message + "\n");
                 break;
-            case TurnStartedNotification started when IsOfThread(connection, started.ThreadId):
+            case TurnStartedNotification started when connection.TurnActive && connection.ActiveTurnId is null && IsOfThread(connection, started.ThreadId):
                 connection.ActiveTurnId = started.Turn.Id;
                 break;
-            case TurnCompletedNotification completed when IsOfThread(connection, completed.ThreadId):
+            case TurnCompletedNotification completed when IsOfTurn(connection, completed.ThreadId, completed.Turn.Id):
+                connection.CompletionPosted = true;
                 connection.Post(new TurnEndedEvent(completed.Turn));
                 break;
-            case TurnPlanUpdatedNotification plan when IsOfThread(connection, plan.ThreadId):
+            case TurnPlanUpdatedNotification plan when IsOfTurn(connection, plan.ThreadId, plan.TurnId):
                 connection.Post(new PlanEvent(CodexCliToolCalls.RenderPlan(plan)));
                 break;
-            case ThreadTokenUsageUpdatedNotification usage when IsOfThread(connection, usage.ThreadId):
+            case ThreadTokenUsageUpdatedNotification usage when IsOfTurn(connection, usage.ThreadId, usage.TurnId):
                 connection.LastUsage = usage.TokenUsage;
                 connection.Post(new UsageEvent());
                 break;
-            case ErrorNotification error when IsOfThread(connection, error.ThreadId) && error.WillRetry:
+            case ErrorNotification error when IsOfTurn(connection, error.ThreadId, error.TurnId) && error.WillRetry:
                 connection.Post(new NoticeEvent($"{_options.ProviderName} retries: {error.Error.Message}", Warning: true));
                 break;
             case WarningNotification warning when warning.ThreadId is null || IsOfThread(connection, warning.ThreadId):
@@ -525,7 +530,7 @@ internal sealed partial class CodexCliSession
             case DeprecationNoticeNotification notice:
                 _logger?.Info($"{_options.ProviderName}: {notice.Summary}");
                 break;
-            case ModelReroutedNotification rerouted when IsOfThread(connection, rerouted.ThreadId):
+            case ModelReroutedNotification rerouted when IsOfTurn(connection, rerouted.ThreadId, rerouted.TurnId):
                 connection.CurrentModel = rerouted.ToModel;
                 connection.Post(new NoticeEvent($"{_options.ProviderName} runs this turn with {rerouted.ToModel} instead of {rerouted.FromModel}.", Warning: false));
                 break;
@@ -534,6 +539,10 @@ internal sealed partial class CodexCliSession
                 break;
         }
     }
+
+    // The thread survives turn/completed. A late item or completion must not enter the next turn's queue.
+    private static bool IsOfTurn(Connection connection, string threadId, string turnId)
+        => connection.TurnActive && !connection.CompletionPosted && connection.ActiveTurnId == turnId && IsOfThread(connection, threadId);
 
     private static bool IsOfThread(Connection connection, string? threadId)
         => connection.ThreadId.Length == 0 || string.Equals(connection.ThreadId, threadId, StringComparison.Ordinal);

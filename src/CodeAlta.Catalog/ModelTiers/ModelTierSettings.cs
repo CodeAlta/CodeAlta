@@ -113,7 +113,7 @@ public sealed record ModelTierTarget(string ProviderKey, string ModelId, IReadOn
             {
                 if (CodeAltaConfigStore.ParseReasoningEffort(part) is not { } effort)
                 {
-                    error = $"'{text}': '{part.Trim()}' is not a reasoning effort. Use none, minimal, low, medium, high, xhigh or max.";
+                    error = $"'{text}': '{part.Trim()}' is not a reasoning effort. Use none, minimal, low, medium, high, xhigh, max or persistent.";
                     return false;
                 }
 

@@ -50,6 +50,7 @@ test("a model that lists no effort takes the one the session holds, or none", ()
   // The session was given an effort elsewhere (the alta tool, an automation, a work item) for a model whose
   // provider does not say which efforts it has: the selection is one the session can be sent with.
   const held = { ...current, modelId: "plain", reasoningEffort: "Low" };
+  assert.equal(validSelection(choices, { ...held, reasoningEffort: "Persistent" }), false);
   const value = { ...choices, current: held };
   assert.equal(validSelection(value, held), true);
   assert.equal(validSelection(value, { ...held, reasoningEffort: null }), true);

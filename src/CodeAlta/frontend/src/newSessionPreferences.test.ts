@@ -3,6 +3,16 @@ import test from "node:test";
 import { chosenNewSessionPreference, newSessionProvider, newSessionSelection, newSessionTier, newSessionTierProvider, providersInSpace, rememberNewSessionPreference, restoreNewSessionPreferences, tierNewSessionPreference,
   type NewSessionPreference } from "./newSessionPreferences";
 
+test("a draft leaving Persistent uses the other model's default before High", () => {
+  const saved = chosenNewSessionPreference({ providerKey: "codex", modelId: "astra", reasoningEffort: "Persistent" }, "codex", "modelId", "small");
+  assert.equal(saved.reasoningEffort, "Persistent");
+  assert.equal(newSessionSelection(saved, "codex", prompts, models).reasoningEffort, "low");
+  const back = chosenNewSessionPreference(saved, "codex", "modelId", "astra");
+  assert.equal(newSessionSelection(back, "codex", prompts, [...models,
+    { id: "astra", efforts: ["low", "persistent"], defaultEffort: "low" }]).reasoningEffort, "persistent");
+  assert.equal(newSessionSelection(undefined, "codex", prompts, models, { defaultReasoning: "persistent" }).reasoningEffort, "low");
+});
+
 const chosen: NewSessionPreference = { providerKey: "codex", modelId: "model", reasoningEffort: "high" };
 // A draft whose agent prompt was chosen for the session it starts.
 const drafted = { ...chosen, agentPromptId: "plan" };

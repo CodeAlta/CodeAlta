@@ -959,6 +959,15 @@ public sealed class CodeAltaAppTests
     }
 
     [TestMethod]
+    public void Persistent_RecoverPreferenceFromHistoryWhenCatalogWasUnavailable()
+    {
+        var changed = new AgentSessionUpdateEvent(ModelProviderIds.OpenAIResponses, "session", DateTimeOffset.UtcNow, null,
+            AgentSessionUpdateKind.ModelChanged, null, JsonSerializer.SerializeToElement(new { modelId = "astra", requestedReasoningEffort = "Persistent" }));
+        Assert.AreEqual(AgentReasoningEffort.Persistent,
+            SessionHistoryCoordinator.RecoverModelProviderPreferenceFromHistory([changed])?.ReasoningEffort);
+    }
+
+    [TestMethod]
     public void RecoverNotesMarkdownFromHistory_UsesLatestSetOrClearEvent()
     {
         var timestamp = DateTimeOffset.UtcNow;

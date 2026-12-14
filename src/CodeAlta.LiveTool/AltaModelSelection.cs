@@ -84,7 +84,7 @@ public static class AltaModelRef
             var reasoningText = modelAndReasoning[(at + 1)..].Trim();
             if (!TryParseReasoning(reasoningText, out var parsedReasoning))
             {
-                error = $"Reasoning effort '{reasoningText}' is not valid. Use minimal, low, medium, high, xhigh, max, or none.";
+                error = $"Reasoning effort '{reasoningText}' is not valid. Use minimal, low, medium, high, xhigh, max, persistent, or none.";
                 return false;
             }
 
@@ -122,6 +122,7 @@ public static class AltaModelRef
             "high" => AgentReasoningEffort.High,
             "xhigh" => AgentReasoningEffort.XHigh,
             "max" => AgentReasoningEffort.Max,
+            "persistent" => AgentReasoningEffort.Persistent,
             "none" => AgentReasoningEffort.None,
             _ => null,
         };
@@ -138,6 +139,7 @@ public static class AltaModelRef
             AgentReasoningEffort.High => "high",
             AgentReasoningEffort.XHigh => "xhigh",
             AgentReasoningEffort.Max => "max",
+            AgentReasoningEffort.Persistent => "persistent",
             AgentReasoningEffort.None => "none",
             _ => effort.ToString().ToLowerInvariant(),
         };

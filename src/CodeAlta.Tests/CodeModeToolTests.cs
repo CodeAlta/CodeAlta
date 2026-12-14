@@ -393,7 +393,7 @@ public sealed class CodeModeToolTests
             }
         }
 
-        StringAssert.Contains(declarations[0], "reasoning?: \"minimal\" | \"low\" | \"medium\" | \"high\" | \"xhigh\" | \"max\" | \"none\"");
+        StringAssert.Contains(declarations[0], "reasoning?: \"minimal\" | \"low\" | \"medium\" | \"high\" | \"xhigh\" | \"max\" | \"persistent\" | \"none\"");
         StringAssert.Contains(declarations[1], "run(prompt: string, options?: {");
     }
 

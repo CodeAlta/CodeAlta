@@ -1,11 +1,13 @@
 using System.Net;
 using System.Text.Json;
 using CodeAlta.Agent.Runtime;
+using XenoAtom.Logging;
 
 namespace CodeAlta.Agent.OpenAI.Codex;
 
 internal sealed class CodexSubscriptionModelDiscoveryClient
 {
+    private static readonly Logger Logger = LogManager.GetLogger("CodeAlta.Agent.OpenAI");
     private readonly HttpClient _httpClient;
     private readonly OpenAICodexSubscriptionAuthManager _authManager;
     private readonly OpenAICodexSubscriptionOptions _options;
@@ -71,7 +73,10 @@ internal sealed class CodexSubscriptionModelDiscoveryClient
 
                     var etag = response.Headers.ETag?.Tag ??
                                (response.Headers.TryGetValues("X-Models-Etag", out var values) ? values.FirstOrDefault() : null);
-                    return ParseModels(content, etag);
+                    // Never promote a custom catalog's text to developer instructions.
+                    var origin = response.RequestMessage?.RequestUri ?? request.RequestUri;
+                    var trusted = origin is { Scheme: "https", Host: "api.openai.com", IsDefaultPort: true };
+                    return ParseModels(content, etag, trusted);
                 }
                 catch (Exception ex) when (attempt < 3 && IsRetryable(ex, cancellationToken))
                 {
@@ -188,7 +193,7 @@ internal sealed class CodexSubscriptionModelDiscoveryClient
         return null;
     }
 
-    private static IReadOnlyList<CodexSubscriptionDiscoveredModel> ParseModels(string content, string? etag)
+    private static IReadOnlyList<CodexSubscriptionDiscoveredModel> ParseModels(string content, string? etag, bool trusted)
     {
         using var document = JsonDocument.Parse(content);
         if (!document.RootElement.TryGetProperty("models", out var modelsElement) ||
@@ -246,10 +251,51 @@ internal sealed class CodexSubscriptionModelDiscoveryClient
                 GetString(modelElement, "web_search_tool_type") ?? GetString(modelElement, "webSearchToolType"),
                 GetString(modelElement, "default_service_tier") ?? GetString(modelElement, "defaultServiceTier"),
                 GetServiceTiers(modelElement),
+                trusted ? PersistentMessages(modelElement) : null,
                 etag));
         }
 
         return models;
+    }
+
+    private static IReadOnlyDictionary<string, object?>? PersistentMessages(JsonElement model)
+    {
+        if (!model.TryGetProperty("model_messages", out var messages) || messages.ValueKind != JsonValueKind.Object)
+            return null;
+
+        var values = new Dictionary<string, object?>(StringComparer.Ordinal);
+        // An explicitly empty template disables the section. Only a missing or rejected one uses the fallback.
+        if (GetString(messages, "persistent_instructions") is { } instructions)
+        {
+            if (instructions.Length <= 16384)
+                values["persistentInstructions"] = instructions;
+            else
+                Logger.Warn($"Ignoring oversized Codex persistent_instructions ({instructions.Length} characters).");
+        }
+        if (!messages.TryGetProperty("persistent_turn_budget", out var budget) || budget.ValueKind is JsonValueKind.Null)
+            return values;
+
+        if (budget.ValueKind != JsonValueKind.Object ||
+            GetInt64(budget, "budget_seconds") is not (> 0 and <= uint.MaxValue and var seconds) ||
+            GetString(budget, "instructions") is not { Length: > 0 and <= 4096 } guidance ||
+            GetString(budget, "deadline_template") is not { Length: > 0 and <= 1024 } template ||
+            !template.Contains("{{ deadline }}", StringComparison.Ordinal))
+        {
+            Logger.Warn($"Ignoring invalid or oversized Codex persistent_turn_budget.");
+            return values;
+        }
+
+        values["persistentBudgetSeconds"] = seconds;
+        values["persistentBudgetInstructions"] = guidance;
+        values["persistentDeadlineTemplate"] = template;
+        if (budget.TryGetProperty("refresh_interval_seconds", out var interval) && interval.ValueKind != JsonValueKind.Null)
+        {
+            if (GetInt64(budget, "refresh_interval_seconds") is > 0 and <= uint.MaxValue and var refresh)
+                values["persistentRefreshSeconds"] = refresh;
+            else
+                Logger.Warn($"Ignoring invalid Codex persistent_turn_budget.refresh_interval_seconds.");
+        }
+        return values;
     }
 
     private static IReadOnlyList<string> GetServiceTiers(JsonElement element)
@@ -371,6 +417,7 @@ internal sealed record CodexSubscriptionDiscoveredModel(
     string? WebSearchToolType,
     string? DefaultServiceTier,
     IReadOnlyList<string> ServiceTiers,
+    IReadOnlyDictionary<string, object?>? PersistentMessages,
     string? ETag);
 
 internal sealed class CodexSubscriptionModelDiscoveryException : Exception

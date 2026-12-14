@@ -136,6 +136,7 @@ internal static class CodexCliModels
         "high" => AgentReasoningEffort.High,
         "xhigh" => AgentReasoningEffort.XHigh,
         "max" => AgentReasoningEffort.Max,
+        "persistent" => AgentReasoningEffort.Persistent,
         _ => null,
     };
 
@@ -149,6 +150,7 @@ internal static class CodexCliModels
         AgentReasoningEffort.High => "high",
         AgentReasoningEffort.XHigh => "xhigh",
         AgentReasoningEffort.Max => "max",
+        AgentReasoningEffort.Persistent => "persistent",
         _ => null,
     };
 }

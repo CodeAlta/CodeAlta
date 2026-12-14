@@ -736,6 +736,13 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                 cancellationToken.ThrowIfCancellationRequested();
                 if (_activeRun is not null)
                     throw new InvalidOperationException($"Local raw-API session '{SessionId}' already has an active run.");
+                // A missing model (including a failed or partial catalog) is a negative cache for one run only.
+                // Keep the same effective effort across tool calls, but let the next run rediscover the model.
+                if (_resolvedModelInfoLoaded && _resolvedModelInfo is null && _options.ReasoningEffort == AgentReasoningEffort.Persistent)
+                {
+                    _resolvedModelInfoLoaded = false;
+                    _cachedModels = [];
+                }
                 _activeRunId = run.Id;
                 _activeRun = run;
                 run.PermissionMode = PermissionMode;
@@ -2910,7 +2917,8 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             SystemMessage = systemMessage,
             DeveloperInstructions = developerInstructions,
             SessionInstructions = sessionInstructions,
-            ReasoningEffort = effectiveEffort,
+            IsChildSession = _options.ParentSessionId is not null,
+            ReasoningEffort = EffectiveEffort(modelInfo, effectiveEffort),
             ContextSize = effectiveContextSize,
             FastMode = effectiveFastMode,
             IsTemporaryModelOverride = isTemporaryModelOverride,
@@ -3719,10 +3727,14 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     {
         // A provider whose list of efforts is complete sends no effort it does not list: the event says what the turn
         // runs with, not what the session asked for (Haiku of Claude Code has no reasoning effort).
-        if (effort is { } asked && await ResolveModelInfoAsync(isModelOverridden ? modelId : null, contextSizeOverride, cancellationToken).ConfigureAwait(false) is { } model
-            && AgentReasoningEffortCapability.IsListComplete(model) && model.SupportedReasoningEfforts?.Contains(asked) != true)
+        if (effort is { } asked)
         {
-            effort = null;
+            var model = await ResolveModelInfoAsync(isModelOverridden ? modelId : null, contextSizeOverride, cancellationToken).ConfigureAwait(false);
+            effort = EffectiveEffort(model, asked);
+            if (effort is { } resolved && AgentReasoningEffortCapability.IsListComplete(model) && model?.SupportedReasoningEfforts?.Contains(resolved) != true)
+            {
+                effort = null;
+            }
         }
 
         var update = new AgentSessionUpdateEvent(
@@ -3735,6 +3747,9 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             CreateModelSelectionDetails(modelId, effort, NormalizeOptionalText(_options.AgentPromptId), isTemporaryOverride));
         await AppendEventsAsync([update], cancellationToken).ConfigureAwait(false);
     }
+
+    private static AgentReasoningEffort? EffectiveEffort(AgentModelInfo? model, AgentReasoningEffort? effort)
+        => effort == AgentReasoningEffort.Persistent ? AgentModelDefaults.ResolveReasoningEffort(model, effort) : effort;
 
     private JsonElement CreateModelSelectionDetails(string? modelId, AgentReasoningEffort? reasoningEffort, string? agentPromptId, bool isTemporary = false)
     {
@@ -3762,6 +3777,12 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             if (isTemporary)
             {
                 writer.WriteBoolean("temporary", true);
+            }
+
+            // History consumers restore the preference, while the timeline still reports what actually ran.
+            if (!isTemporary && _options.ReasoningEffort == AgentReasoningEffort.Persistent && _resolvedModelInfo is null)
+            {
+                writer.WriteString("requestedReasoningEffort", nameof(AgentReasoningEffort.Persistent));
             }
 
             writer.WriteEndObject();
@@ -6582,7 +6603,8 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             }
 
             _resolvedModelInfoLoaded = true;
-            _modelInfoProvisional = true;
+            // Keep the effort reported at turn start until the next run retries discovery.
+            _modelInfoProvisional = provisional || _options.ReasoningEffort != AgentReasoningEffort.Persistent;
         }
 
         return _resolvedModelInfo;

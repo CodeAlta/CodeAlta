@@ -234,7 +234,8 @@ public sealed partial class OwnedSessionCommandService
         modes = [.. modes.Where(mode => !policy.Refuses(mode))];
         return new(new(provider, session.AgentPromptId ?? "default", modelId, effort) { PermissionMode = session.PermissionMode }, prompts,
             models.Select(m => new OwnedModelChoice(m.Id, Bound(m.DisplayName ?? m.Id), m.SupportedReasoningEfforts?.ToArray() ?? [])
-                { ImageInput = AgentImageInputCapability.Read(m), StartEffort = StartingModel(provider, m.Id, null, models).Effort,
+                { ImageInput = AgentImageInputCapability.Read(m), StartEffort = StartingModel(provider, m.Id,
+                      effort == AgentReasoningEffort.Persistent ? effort : null, models).Effort,
                   EffortsComplete = AgentReasoningEffortCapability.IsListComplete(m), Options = m.Options?.Take(16).ToArray() ?? [],
                   ContextSizes = m.ContextSizes?.Take(16).ToArray() ?? [],
                   ContextSize = m.ContextSizes is { Count: > 0 } ? m.ChooseContextSize(configured?.DefaultContextSize) ?? m.GetContextSize() : null,
@@ -359,7 +360,8 @@ public sealed partial class OwnedSessionCommandService
         var model = choices.Models.FirstOrDefault(m => m.Id == selection.ModelId);
         // A model that lists no effort takes the one it is given, as the alta tool, the automations and the work items
         // give it one: its provider did not say which efforts it has, and the turn passes the effort on.
-        return model is not null && (selection.ReasoningEffort is null || model.Efforts.Count == 0
+        return model is not null && (selection.ReasoningEffort is null
+            || (model.Efforts.Count == 0 && selection.ReasoningEffort != AgentReasoningEffort.Persistent)
             || model.Efforts.Contains(selection.ReasoningEffort.Value));
     }
 
@@ -373,9 +375,7 @@ public sealed partial class OwnedSessionCommandService
         var configured = SelectionProvider?.Invoke(new ModelProviderId(provider));
         var resolved = string.IsNullOrWhiteSpace(modelId) ? AgentModelDefaults.ResolveModelId(models, configured?.DefaultModelId) : modelId;
         var model = models.FirstOrDefault(m => string.Equals(m.Id, resolved, StringComparison.Ordinal));
-        if (model?.SupportedReasoningEfforts is not { Count: > 0 } supported) return (resolved, effort);
-        return (resolved, AgentModelDefaults.ResolveReasoningEffort(model,
-            effort is { } saved && supported.Contains(saved) ? saved : configured?.DefaultReasoningEffort));
+        return (resolved, AgentModelDefaults.ResolveSavedEffort(model, effort, configured?.DefaultReasoningEffort));
     }
 
     // Before a send. Only a missing model is worth waiting for the provider's catalog, since a send without one fails

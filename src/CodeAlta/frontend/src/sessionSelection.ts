@@ -13,7 +13,8 @@ export function validSelection(choices: SessionChoicesResponse, value: SessionSe
   if (!validPermissionMode(choices, value.permissionMode)) return false;
   if (value.modelId === null) return value.reasoningEffort === null && choices.models.length === 0;
   const model = choices.models.find(m => m.id === value.modelId);
-  return !!model && (model.efforts.length === 0 || value.reasoningEffort !== null && model.efforts.includes(value.reasoningEffort));
+  return !!model && (model.efforts.length === 0 ? value.reasoningEffort?.toLowerCase() !== "persistent"
+    : value.reasoningEffort !== null && model.efforts.includes(value.reasoningEffort));
 }
 
 /**

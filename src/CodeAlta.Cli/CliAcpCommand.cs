@@ -112,7 +112,7 @@ internal sealed class CliAcpCommand(CliStreams streams, CliOutput output, CliEnv
         AgentReasoningEffort? reasoning = null;
         if (options.Reasoning is not null && !AltaModelRef.TryParseReasoning(options.Reasoning, out reasoning))
         {
-            error = $"'{options.Reasoning}' is not a reasoning effort: use none, minimal, low, medium, high, xhigh or max.";
+            error = $"'{options.Reasoning}' is not a reasoning effort: use none, minimal, low, medium, high, xhigh, max or persistent.";
             return false;
         }
 

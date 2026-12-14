@@ -618,6 +618,7 @@ public sealed class OwnedSessionCommandServiceTests
             [new("model", "Model", [AgentReasoningEffort.High]), new("plain", "Plain", [])]);
         Assert.IsTrue(OwnedSessionCommandService.IsValidSelection(plain, selection with { ModelId = "plain", ReasoningEffort = null }));
         Assert.IsTrue(OwnedSessionCommandService.IsValidSelection(plain, selection with { ModelId = "plain", ReasoningEffort = AgentReasoningEffort.Low }));
+        Assert.IsFalse(OwnedSessionCommandService.IsValidSelection(plain, selection with { ModelId = "plain", ReasoningEffort = AgentReasoningEffort.Persistent }));
         Assert.IsFalse(OwnedSessionCommandService.IsValidSelection(plain, selection with { ReasoningEffort = AgentReasoningEffort.Low }), "A model that lists its efforts takes one of them.");
     }
 

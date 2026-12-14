@@ -14,7 +14,7 @@ namespace CodeAlta.LiveTool.Scripts;
 /// </remarks>
 internal static class AltaScriptAnnotations
 {
-    private static readonly AltaValue ReasoningEffort = AltaValue.Enum("minimal", "low", "medium", "high", "xhigh", "max", "none");
+    private static readonly AltaValue ReasoningEffort = AltaValue.Enum("minimal", "low", "medium", "high", "xhigh", "max", "persistent", "none");
 
     // `--scope` of `session result` and `session report`; `turn` and `all` are accepted as aliases.
     private static readonly AltaValue ResultScope = AltaValue.Enum("last-turn", "session");
@@ -672,7 +672,7 @@ internal static class AltaScriptAnnotations
         /** A record of a command: its type, and what its command writes. */
         interface AltaRecord { type: string; [property: string]: unknown; }
 
-        type ReasoningEffort = "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "none";
+        type ReasoningEffort = "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "persistent" | "none";
 
         /** Who created a session or submitted a prompt. */
         interface ActorProvenance {

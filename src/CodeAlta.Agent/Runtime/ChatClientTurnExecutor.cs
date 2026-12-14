@@ -371,7 +371,7 @@ internal sealed class ChatClientTurnExecutor : IModelProviderTurnExecutor, IMode
         AgentReasoningEffort reasoningEffort,
         Func<AgentTurnRequest, AgentReasoningEffort, bool>? supportsReasoningEffort)
     {
-        if (reasoningEffort == AgentReasoningEffort.None)
+        if (reasoningEffort is AgentReasoningEffort.None or AgentReasoningEffort.Persistent)
         {
             return false;
         }
