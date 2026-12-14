@@ -71,7 +71,7 @@ internal sealed partial class GlobalConfigService
     // change once it is, and the window reads them again (#367). The providers are prepared once the window shows.
     private static bool Pending(ModelTierScope scope, IReadOnlyList<ModelProviderStateSnapshot> states)
     {
-        var keys = CodeAlta.Catalog.ModelTiers.ModelTiers.All.SelectMany(tier => scope.Tiers.Get(tier))
+        var keys = scope.Tiers.Definitions.SelectMany(definition => scope.Tiers.Get(definition.Tier))
             .Where(target => scope.IsProviderAvailable(target.ProviderKey)).Select(static target => target.ProviderKey)
             .Concat(scope.Adaptive?.Levels.SelectMany(static level => level.Critics.Prepend(level.Model)).Select(static target => target.ProviderKey) ?? [])
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -182,12 +182,12 @@ internal sealed partial class GlobalConfigService
         if (request.SpaceId is not null && Spaces is null) return new("unavailable", [], null, null);
         if (request.SpaceId is not null && request.UseGlobal)
             return await SaveSpaceTiersAsync(request.SpaceId, null, cancellationToken).ConfigureAwait(false);
-        if (request.Tiers is null || request.Fallback is null || request.Tiers.Count > CodeAlta.Catalog.ModelTiers.ModelTiers.All.Count)
+        if (request.Tiers is null || request.Fallback is null || request.Tiers.Count > ModelTierSettings.Empty.Definitions.Count)
             return new("invalid", [], null, "The tiers are not complete.");
         var document = new CodeAltaModelTiersDocument();
         foreach (var list in request.Tiers)
         {
-            if (list?.Targets is null || CodeAlta.Catalog.ModelTiers.ModelTiers.Parse(list.Tier) is not { } tier || list.Targets.Count > MaximumTierTargets)
+            if (list?.Targets is null || !ModelTier.TryParse(list.Tier, out var tier) || list.Targets.Count > MaximumTierTargets)
                 return new("invalid", [], null, "The tiers are not complete.");
             var written = new List<string>();
             foreach (var target in list.Targets)
@@ -206,10 +206,10 @@ internal sealed partial class GlobalConfigService
                 written.Add(efforts.Count == 0 ? $"{target.ProviderKey.Trim()}:{target.ModelId.Trim()}" : $"{target.ProviderKey.Trim()}:{target.ModelId.Trim()}@{string.Join(',', efforts)}");
             }
 
-            switch (tier)
+            switch (tier.Name)
             {
-                case ModelTier.Complex: document.Complex = written; break;
-                case ModelTier.Standard: document.Standard = written; break;
+                case "complex": document.Complex = written; break;
+                case "standard": document.Standard = written; break;
                 default: document.Quick = written; break;
             }
         }
@@ -328,8 +328,8 @@ internal sealed partial class GlobalConfigService
 
     private static IReadOnlyList<ModelTierList> ToItems(ModelTierScope scope, IReadOnlyList<ModelProviderStateSnapshot> states)
     {
-        return [.. CodeAlta.Catalog.ModelTiers.ModelTiers.All.Select(tier => new ModelTierList(
-            CodeAlta.Catalog.ModelTiers.ModelTiers.NameOf(tier),
+        return [.. scope.Tiers.Definitions.Select(static definition => definition.Tier).Select(tier => new ModelTierList(
+            tier.Name,
             [.. scope.Tiers.Get(tier).Select(static target => new ModelTierTargetItem(target.ProviderKey, target.ModelId, [.. target.Reasoning.Select(static effort => effort.ToString())]))])
         {
             Choice = ModelTierResolver.Resolve(scope, tier, states) is { } choice

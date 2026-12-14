@@ -580,8 +580,8 @@ public sealed class HeadlessSessionDriver : IAsyncDisposable
             {
                 var targets = scope.Tiers.Get(asked);
                 return ModelChoice.Fail(NotReady(targets.Count == 0
-                    ? $"The {ModelTiers.NameOf(asked)} tier has no model: set the tiers in the settings, or name a model."
-                    : $"No model of the {ModelTiers.NameOf(asked)} tier is ready ({string.Join(", ", targets.Select(static target => target.Format()))})."));
+                    ? $"The {asked.Name} tier has no model: set the tiers in the settings, or name a model."
+                    : $"No model of the {asked.Name} tier is ready ({string.Join(", ", targets.Select(static target => target.Format()))})."));
             }
         }
         else

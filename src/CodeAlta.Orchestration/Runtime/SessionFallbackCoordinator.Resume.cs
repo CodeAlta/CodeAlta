@@ -188,7 +188,7 @@ internal sealed partial class SessionFallbackCoordinator
             attempt = _resumesInARow.GetValueOrDefault(notice.SessionId) + 1;
         }
 
-        var stopped = $"{Reason(from.Provider, from.Model, failure)}, and no other model of the {ModelTiers.NameOf(tier)} tier can take over.";
+        var stopped = $"{Reason(from.Provider, from.Model, failure)}, and no other model of the {tier.Name} tier can take over.";
         if (attempt > fallback.MaxResumes)
         {
             var times = fallback.MaxResumes == 1 ? "once" : $"{fallback.MaxResumes} times";
@@ -386,7 +386,7 @@ internal sealed partial class SessionFallbackCoordinator
             {
                 // The limits did not reset yet: the next reset is waited for, as after a run that stopped on them.
                 if (await TryScheduleResumeAsync(notice, tier.Value, failure, from, states, held).ConfigureAwait(false)) return;
-                await StopAsync($"no model of the {ModelTiers.NameOf(tier.Value)} tier can take over").ConfigureAwait(false);
+                await StopAsync($"no model of the {tier.Value.Name} tier can take over").ConfigureAwait(false);
                 return;
             }
 

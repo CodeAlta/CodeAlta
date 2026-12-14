@@ -245,7 +245,7 @@ public sealed partial class OwnedSessionCommandService
             DefaultPermissionMode = _runtime.SessionPermissionModes ? _runtime.GetDefaultPermissionMode(provider) : configured?.DefaultPermissionMode,
             SupportsRemoteControl = configured?.SupportsRemoteControl ?? false,
             ModelOrder = configured?.ModelOrder ?? ModelOrder.Provider,
-            Tier = tier is { } recorded ? Catalog.ModelTiers.ModelTiers.NameOf(recorded) : null,
+            Tier = tier is { } recorded ? recorded.Name : null,
             Adaptive = adaptive,
             AdaptiveLevel = adaptive && await _runtime.GetSessionAdaptiveLevelAsync(sessionId, cancellationToken).ConfigureAwait(false) is { } level
                 ? Catalog.ModelTiers.AdaptiveLevels.NameOf(level) : null,

@@ -2,49 +2,51 @@ using CodeAlta.Agent;
 
 namespace CodeAlta.Catalog.ModelTiers;
 
-/// <summary>The kind of work a tier of models is for.</summary>
-public enum ModelTier
+/// <summary>The name of a tier of models.</summary>
+public readonly record struct ModelTier
 {
-    /// <summary>Complex work: the strongest models.</summary>
-    Complex,
+    private ModelTier(string name) => Name = name;
 
-    /// <summary>Standard work: the models new sessions start with.</summary>
-    Standard,
+    /// <summary>The tier for complex work.</summary>
+    public static ModelTier Complex { get; } = new("complex");
 
-    /// <summary>Quick work, such as a plain search: the fastest models.</summary>
-    Quick,
+    /// <summary>The tier new sessions start with.</summary>
+    public static ModelTier Standard { get; } = new("standard");
+
+    /// <summary>The tier for quick work.</summary>
+    public static ModelTier Quick { get; } = new("quick");
+
+    /// <summary>Gets the tier's name in configuration and commands.</summary>
+    public string Name { get; }
+
+    /// <summary>Gets whether this is one of CodeAlta's three tiers.</summary>
+    public bool IsBuiltIn => this == Complex || this == Standard || this == Quick;
+
+    /// <summary>Parses a tier name, ignoring case and surrounding whitespace.</summary>
+    /// <param name="value">The written name.</param>
+    /// <param name="tier">The parsed tier.</param>
+    /// <returns>Whether the name is valid.</returns>
+    public static bool TryParse(string? value, out ModelTier tier)
+    {
+        tier = value?.Trim().ToLowerInvariant() switch
+        {
+            "complex" => Complex,
+            "standard" => Standard,
+            "quick" => Quick,
+            _ => default,
+        };
+        return tier.IsBuiltIn;
+    }
+
+    /// <inheritdoc />
+    public override string ToString() => Name ?? string.Empty;
 }
 
-/// <summary>Names and parses the tiers of models.</summary>
-public static class ModelTiers
-{
-    /// <summary>Gets the tiers, from the strongest to the quickest.</summary>
-    public static IReadOnlyList<ModelTier> All { get; } = [ModelTier.Complex, ModelTier.Standard, ModelTier.Quick];
-
-    /// <summary>Gets the name of a tier as the configuration and the commands write it.</summary>
-    /// <param name="tier">The tier.</param>
-    /// <returns><c>complex</c>, <c>standard</c> or <c>quick</c>.</returns>
-    public static string NameOf(ModelTier tier)
-        => tier switch
-        {
-            ModelTier.Complex => "complex",
-            ModelTier.Standard => "standard",
-            ModelTier.Quick => "quick",
-            _ => tier.ToString().ToLowerInvariant(),
-        };
-
-    /// <summary>Parses the name of a tier, whatever its case.</summary>
-    /// <param name="value">The name.</param>
-    /// <returns>The tier, or <see langword="null"/> when the name is none of them.</returns>
-    public static ModelTier? Parse(string? value)
-        => value?.Trim().ToLowerInvariant() switch
-        {
-            "complex" => ModelTier.Complex,
-            "standard" => ModelTier.Standard,
-            "quick" => ModelTier.Quick,
-            _ => null,
-        };
-}
+/// <summary>The metadata of a tier.</summary>
+/// <param name="Tier">The tier's stable name.</param>
+/// <param name="Label">The display name, if specified.</param>
+/// <param name="Description">Guidance on when to use the tier, if specified.</param>
+public sealed record ModelTierDefinition(ModelTier Tier, string? Label = null, string? Description = null);
 
 /// <summary>
 /// One target of a tier: a model of a configured provider, with the reasoning efforts to use in order of preference.
@@ -171,6 +173,12 @@ public sealed class ModelTierSettings
     /// <summary>Gets tiers with no target: the user set none.</summary>
     public static ModelTierSettings Empty { get; } = new([], [], []);
 
+    /// <summary>Gets the tier definitions in display order.</summary>
+    public IReadOnlyList<ModelTierDefinition> Definitions => BuiltInDefinitions;
+
+    private static IReadOnlyList<ModelTierDefinition> BuiltInDefinitions { get; } = Array.AsReadOnly<ModelTierDefinition>(
+        [new(ModelTier.Complex), new(ModelTier.Standard), new(ModelTier.Quick)]);
+
     /// <summary>Gets the targets for complex work.</summary>
     public IReadOnlyList<ModelTierTarget> Complex { get; }
 
@@ -186,11 +194,11 @@ public sealed class ModelTierSettings
     /// <summary>Gets the targets of a tier, in order of preference.</summary>
     /// <param name="tier">The tier.</param>
     public IReadOnlyList<ModelTierTarget> Get(ModelTier tier)
-        => tier switch
+        => tier.Name switch
         {
-            ModelTier.Complex => Complex,
-            ModelTier.Standard => Standard,
-            ModelTier.Quick => Quick,
+            "complex" => Complex,
+            "standard" => Standard,
+            "quick" => Quick,
             _ => [],
         };
 
@@ -235,7 +243,7 @@ public sealed class ModelTierSettings
         ArgumentException.ThrowIfNullOrWhiteSpace(providerKey);
         var key = providerKey.Trim();
         var newKey = string.IsNullOrWhiteSpace(renamedTo) ? null : renamedTo.Trim().ToLowerInvariant();
-        if (!ModelTiers.All.Any(tier => Get(tier).Any(Names))) return this;
+        if (!Definitions.Any(definition => Get(definition.Tier).Any(Names))) return this;
         return new ModelTierSettings(Replace(Complex), Replace(Standard), Replace(Quick));
 
         bool Names(ModelTierTarget target) => string.Equals(target.ProviderKey, key, StringComparison.OrdinalIgnoreCase);
@@ -400,7 +408,7 @@ public sealed record ModelSettings(ModelTierSettings Tiers, ModelFallbackSetting
         var seen = new List<ModelTierTarget>();
         for (var index = 0; index < targets.Count; index++)
         {
-            var setting = $"models.tiers.{ModelTiers.NameOf(tier)}[{index + 1}]";
+            var setting = $"models.tiers.{tier.Name}[{index + 1}]";
             if (!ModelTierTarget.TryParse(targets[index], out var target, out var error))
             {
                 errors.Add($"{setting}: {error}");

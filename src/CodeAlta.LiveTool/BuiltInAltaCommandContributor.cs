@@ -2089,7 +2089,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
     }
 
     private static ModelTier ParseTierOption(string? value)
-        => ModelTiers.Parse(value) ?? throw new CommandOptionException(
+        => ModelTier.TryParse(value, out var tier) ? tier : throw new CommandOptionException(
             $"Tier '{value}' is not valid. Use complex, standard or quick.",
             "--tier");
 
@@ -3478,7 +3478,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             worktreeBranch = worktree?.Branch,
             worktreeWarning = worktree?.Warning,
             modelSelection = ToModelSelectionPayload(modelSelection.Selection!, promptId),
-            tier = modelSelection.Tier is { } chosenTier ? ModelTiers.NameOf(chosenTier) : null,
+            tier = modelSelection.Tier is { } chosenTier ? chosenTier.Name : null,
             permissionMode = session.PermissionMode,
             sandbox = SandboxRecord(await runtime.GetSessionSandboxAsync(session.SessionId, context.CancellationToken).ConfigureAwait(false)),
             options = SessionOptionsRecord(session.Options),
@@ -6233,7 +6233,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             ? await ModelTierScope.LoadAsync(store, spaces, spaceId, projectId, context.CancellationToken).ConfigureAwait(false)
             : ModelTierScope.None;
         var tiers = scope.Tiers;
-        var name = ModelTiers.NameOf(tier);
+        var name = tier.Name;
         if (tiers.Get(tier).Count == 0)
         {
             return required

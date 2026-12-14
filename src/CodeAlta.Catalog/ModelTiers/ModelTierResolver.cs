@@ -126,7 +126,7 @@ public static class ModelTierResolver
     public static string? DescribeForAgents(ModelTierSettings tiers, Func<string, bool>? isProviderAllowed)
     {
         ArgumentNullException.ThrowIfNull(tiers);
-        var described = ModelTiers.All
+        var described = tiers.Definitions.Select(static definition => definition.Tier)
             .Select(tier => (Tier: tier, Targets: tiers.Get(tier).Where(target => isProviderAllowed?.Invoke(target.ProviderKey) != false).ToArray()))
             .Where(static entry => entry.Targets.Length > 0)
             .Select(static entry =>
@@ -136,8 +136,8 @@ public static class ModelTierResolver
                     ? $"{first.ProviderKey}:{first.ModelId}@{CodeAltaConfigStore.FormatReasoningEffort(effort)}"
                     : $"{first.ProviderKey}:{first.ModelId}";
                 return entry.Targets.Length > 1
-                    ? $"`{ModelTiers.NameOf(entry.Tier)}` ({text}, then {entry.Targets.Length - 1} more)"
-                    : $"`{ModelTiers.NameOf(entry.Tier)}` ({text})";
+                    ? $"`{entry.Tier.Name}` ({text}, then {entry.Targets.Length - 1} more)"
+                    : $"`{entry.Tier.Name}` ({text})";
             })
             .ToArray();
         return described.Length == 0 ? null : string.Join(", ", described);

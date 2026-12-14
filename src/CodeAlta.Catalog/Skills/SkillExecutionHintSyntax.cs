@@ -105,7 +105,7 @@ public static class SkillExecutionHintSyntax
             return true;
         }
 
-        tier = ModelTiers.ModelTiers.Parse(trimmed);
+        tier = ModelTier.TryParse(trimmed, out var parsed) ? parsed : null;
         return tier is not null;
     }
 
@@ -151,7 +151,7 @@ public static class SkillExecutionHintSyntax
                 tierPart = tierPart[..tierAt].Trim();
             }
 
-            if (ModelTiers.ModelTiers.Parse(tierPart) is not { } parsedTier)
+            if (!ModelTier.TryParse(tierPart, out var parsedTier))
             {
                 error = $"Model entry '{trimmed}' has unrecognized tier '{tierPart}'. Use complex, standard, or quick.";
                 return false;

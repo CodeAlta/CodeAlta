@@ -26,13 +26,13 @@ public sealed record SessionStartTier(ModelTier? Tier, bool Adaptive, AdaptiveLe
         if (text == "adaptive") return new(null, true, null);
         if (text.StartsWith("adaptive:", StringComparison.Ordinal))
             return AdaptiveLevels.Parse(text["adaptive:".Length..]) is { } level ? new(null, true, level) : null;
-        return ModelTiers.Parse(text) is { } tier ? new(tier, false, null) : null;
+        return ModelTier.TryParse(text, out var tier) ? new(tier, false, null) : null;
     }
 
     /// <summary>Gets the name of the tier as <see cref="Parse"/> reads it.</summary>
     public string Name => Adaptive
         ? Level is { } level ? "adaptive:" + AdaptiveLevels.NameOf(level) : "adaptive"
-        : ModelTiers.NameOf(Tier!.Value);
+        : Tier!.Value.Name;
 
     /// <summary>
     /// Finds the model a new session on this tier starts with: the first ready one of the tier, or the one of the level
@@ -55,7 +55,7 @@ public sealed record SessionStartTier(ModelTier? Tier, bool Adaptive, AdaptiveLe
                 : (null, "Adaptive is not set up: give a level a model available in this space.");
         }
 
-        var name = ModelTiers.NameOf(Tier!.Value);
+        var name = Tier!.Value.Name;
         var targets = scope.Tiers.Get(Tier.Value);
         if (targets.Count == 0) return (null, $"The {name} tier has no model: set the tiers in Settings > Models.");
         return ModelTierSelection.SelectForNewSession(scope, Tier.Value, host.ModelProviderInitializationService.CurrentStates,

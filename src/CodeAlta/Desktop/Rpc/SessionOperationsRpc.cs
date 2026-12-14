@@ -544,12 +544,12 @@ internal sealed class SessionOperationsService
             var denied = CheckEpoch(request.ExpectedEpoch);
             if (denied is not null) return new(denied, _epoch, request.SessionId, null);
             if (!Identity(request.SessionId, 256)) return new("invalid_request", _epoch, request.SessionId, null);
-            if (request.Tier is not null && (tier = Catalog.ModelTiers.ModelTiers.Parse(request.Tier)) is null) return new("invalid_request", _epoch, request.SessionId, null);
+            if (request.Tier is not null && (tier = Catalog.ModelTiers.ModelTier.TryParse(request.Tier, out var parsedTier) ? parsedTier : null) is null) return new("invalid_request", _epoch, request.SessionId, null);
             if (_commands is null) return new("unavailable", _epoch, request.SessionId, null);
         }
 
         var status = await _commands.SetSessionTierAsync(request.SessionId, tier, cancellationToken).ConfigureAwait(false);
-        return new(status, _epoch, request.SessionId, tier is { } chosen && status == "ok" ? Catalog.ModelTiers.ModelTiers.NameOf(chosen) : null);
+        return new(status, _epoch, request.SessionId, tier is { } chosen && status == "ok" ? chosen.Name : null);
     }
 
     // Adaptive at a level: CodeAlta then runs each turn of the session on the model of the level, and has its critics

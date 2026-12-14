@@ -300,8 +300,8 @@ internal static class SkillModelOverrideResolver
                 }
 
                 failureReasons.Add(tierScope is null
-                    ? $"model tier '{ModelTiers.NameOf(tier)}' is not configured"
-                    : $"model tier '{ModelTiers.NameOf(tier)}' has no ready target");
+                    ? $"model tier '{tier.Name}' is not configured"
+                    : $"model tier '{tier.Name}' has no ready target");
                 continue;
             }
 
@@ -395,7 +395,7 @@ internal static class SkillModelOverrideResolver
                 }
                 else if (tier is { } parsedTier)
                 {
-                    candidates.Add(new SkillModelCandidate(SkillModelCandidateKind.Tier, $"tier:{ModelTiers.NameOf(parsedTier)}", Tier: parsedTier));
+                    candidates.Add(new SkillModelCandidate(SkillModelCandidateKind.Tier, $"tier:{parsedTier.Name}", Tier: parsedTier));
                 }
             }
             else
@@ -425,7 +425,7 @@ internal static class SkillModelOverrideResolver
         AgentReasoningEffort? candidateEffort,
         SkillModelResolutionContext context)
     {
-        var tierName = ModelTiers.NameOf(tier);
+        var tierName = tier.Name;
         if (context.TierScope is null)
         {
             return CandidateOutcome.Failed($"model tier '{tierName}' is not available");

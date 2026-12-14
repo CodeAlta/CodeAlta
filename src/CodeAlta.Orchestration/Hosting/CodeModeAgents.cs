@@ -176,7 +176,7 @@ public sealed class CodeModeAgents : ICodeModeAgents, IAsyncDisposable
         if (await RefuseWiderToolsAsync(parent, request.AgentPromptId, cancellationToken).ConfigureAwait(false) is { } toolRefusal) return Refused(toolRefusal);
 
         ModelTier? tier = null;
-        if (request.Tier is { } tierName && (tier = ModelTiers.Parse(tierName)) is null)
+        if (request.Tier is { } tierName && (tier = ModelTier.TryParse(tierName, out var parsedTier) ? parsedTier : null) is null)
             return Refused($"'{tierName}' is not a tier: name complex, standard or quick.");
         if (request.ModelRef is not null && tier is not null) return Refused("Name either a model or a tier, not both.");
 
@@ -188,7 +188,7 @@ public sealed class CodeModeAgents : ICodeModeAgents, IAsyncDisposable
         {
             tier = null;
             if (state.WarnedTiers.TryAdd(askedTier, 0))
-                warning = $"tier `{ModelTiers.NameOf(askedTier)}` is not set up: its sessions use this session's model ({ModelRefOf(parent) ?? parent.ResolvedProviderKey}).";
+                warning = $"tier `{askedTier.Name}` is not set up: its sessions use this session's model ({ModelRefOf(parent) ?? parent.ResolvedProviderKey}).";
         }
 
         // A child works in the project of its parent, in the worktree of its parent, or in a new one of its own when asked.

@@ -126,7 +126,7 @@ public sealed partial class SessionRuntimeService
                 entry.ReasoningEffort ?? local?.ReasoningEffort,
                 entry.PermissionMode,
                 entry.PendingAgentPromptId ?? entry.AgentPromptId,
-                ModelTiers.Parse(local?.Tier),
+                ParseStoredTier(local?.Tier),
                 error,
                 local?.HasPendingQueuedPrompts() ?? false,
                 scope,
@@ -174,7 +174,7 @@ public sealed partial class SessionRuntimeService
                         entry?.ReasoningEffort ?? local?.ReasoningEffort ?? session.ReasoningEffort,
                         entry is null ? local?.PermissionMode ?? session.PermissionMode : entry.PermissionMode,
                         entry?.PendingAgentPromptId ?? entry?.AgentPromptId ?? local?.AgentPromptId ?? session.AgentPromptId,
-                        ModelTiers.Parse(local?.Tier),
+                        ParseStoredTier(local?.Tier),
                         error,
                         local?.HasPendingQueuedPrompts() ?? false,
                         scope,
@@ -212,7 +212,7 @@ public sealed partial class SessionRuntimeService
                         entry?.ReasoningEffort ?? local?.ReasoningEffort ?? session.ReasoningEffort,
                         entry is null ? local?.PermissionMode ?? session.PermissionMode : entry.PermissionMode,
                         entry?.PendingAgentPromptId ?? entry?.AgentPromptId ?? local?.AgentPromptId ?? session.AgentPromptId,
-                        ModelTiers.Parse(local?.Tier),
+                        ParseStoredTier(local?.Tier),
                         local?.Adaptive == true,
                         AdaptiveLevels.Parse(local?.AdaptiveLevel),
                         local?.HasPendingQueuedPrompts() ?? false,
@@ -356,7 +356,7 @@ public sealed partial class SessionRuntimeService
                     var session = await ResolveOwnedSessionBodyAsync(sessionId, token).ConfigureAwait(false);
                     if (session is null) return ((ModelTier?)null, false);
                     var local = await ReadLatestLocalStateAsync(sessionId, session.CreatedAt, token).ConfigureAwait(false);
-                    return (ModelTiers.Parse(local?.Tier), local?.Adaptive == true);
+                    return (ParseStoredTier(local?.Tier), local?.Adaptive == true);
                 }, CancellationToken.None).AsTask(),
                 cancellationToken)
             .WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -384,11 +384,14 @@ public sealed partial class SessionRuntimeService
     }
 
     // Runs on the actor of the session.
+    private static ModelTier? ParseStoredTier(string? name)
+        => ModelTier.TryParse(name, out var tier) ? tier : null;
+
     private async ValueTask<ModelTier?> ReadSessionTierAsync(string sessionId, CancellationToken token)
     {
         var session = await ResolveOwnedSessionBodyAsync(sessionId, token).ConfigureAwait(false);
         if (session is null) return null;
-        return ModelTiers.Parse((await ReadLatestLocalStateAsync(sessionId, session.CreatedAt, token).ConfigureAwait(false))?.Tier);
+        return ParseStoredTier((await ReadLatestLocalStateAsync(sessionId, session.CreatedAt, token).ConfigureAwait(false))?.Tier);
     }
 
     // Runs on the actor of the session. A null adaptive keeps what the session records, and a null level the level it records.
@@ -396,7 +399,7 @@ public sealed partial class SessionRuntimeService
     {
         var session = await ResolveOwnedSessionBodyAsync(sessionId, token).ConfigureAwait(false);
         if (session is null) return false;
-        var name = tier is { } chosen ? ModelTiers.NameOf(chosen) : null;
+        var name = tier is { } chosen ? chosen.Name : null;
         var localState = await ReadLatestLocalStateAsync(sessionId, session.CreatedAt, token).ConfigureAwait(false);
         var recorded = adaptive is false ? null : adaptive ?? localState?.Adaptive;
         var levelName = recorded is not true ? null : level is { } asked ? AdaptiveLevels.NameOf(asked) : localState?.AdaptiveLevel;
