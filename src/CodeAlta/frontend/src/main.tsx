@@ -8898,7 +8898,7 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
           fallbackMarkdown={historyNotes} hidden={notesHidden} reader={notesReader} memory={notesMemory} />
         {workCards}
         {bookmarks && bookmarkMarks && <BookmarkRail sessionId={session.id} hub={bookmarks.hub} marks={bookmarkMarks} scroll={timeline.elementRef} onGo={bookmarks.go} step={bookmarkStep} />}
-        {!timeline.following && <button type="button" className="timeline-bottom-button" onClick={() => { newest.cancel(); timeline.jump(); }}><AppIcon name="arrowDown" size={14} />{t(newerOmitted ? "Bottom of retained window (not newest)" : "Jump to latest visible")}</button>}
+        {(!timeline.following || newerOmitted) && <button type="button" className="timeline-bottom-button" onClick={() => { if (newerOmitted) newest.latest(); else { newest.cancel(); timeline.jump(); } }}><AppIcon name="arrowDown" size={14} />{t("Jump to latest visible")}</button>}
         </div>
         {/* Message navigation is announced to assistive technology only: nothing is written above the prompt. */}
         {messageNotice && <p role="status" className="sr-only">{timelineNotice(languageLocale, messageNotice)}</p>}

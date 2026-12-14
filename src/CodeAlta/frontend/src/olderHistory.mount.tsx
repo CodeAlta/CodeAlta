@@ -105,6 +105,7 @@ function Pane({ sessionId, observing }: { sessionId: string; observing: boolean 
           onBeforeOlder={timeline.beforeOlderPage} onAfterOlder={timeline.afterOlderPage} olderRequest={timeline.olderRequestRef} />
         <div id="fixture-stream" />
       </div>
+      {(!timeline.following || omitted) && <button type="button" className="timeline-bottom-button" onClick={() => { if (omitted) newest.latest(); else { newest.cancel(); timeline.jump(); } }}>Jump to latest visible</button>}
     </div>
   </div></div>;
 }

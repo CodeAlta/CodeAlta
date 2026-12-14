@@ -178,11 +178,18 @@ export function useTimelinePosition(sessionId: string, memory: ReturnType<typeof
       return lo;
     };
     const row = rows[Math.max(0, after(view.top + 8) - 1)];
-    const below = rows[after(view.bottom, false)]?.dataset.promptOffset;
+    const belowIndex = after(view.bottom, false);
+    const below = rows[belowIndex]?.dataset.promptOffset;
     const prompt = row.dataset.promptOffset, end = below ?? history.dataset.pageEnd;
-    if (prompt && end && /^\d{1,19}$/.test(prompt) && /^\d{1,19}$/.test(end))
+    if (prompt && end && /^\d{1,19}$/.test(prompt) && /^\d{1,19}$/.test(end)) {
+      // Keep the live tail attached when the reader is in the live window and still near its end
+      // (reading the latest turn, or scrolled slightly up past a short newest turn): only deep older turns
+      // should seek into a truncated retained window on tab return.
+      const turnsBelow = below === undefined ? 0 : rows.length - belowIndex;
+      const nearTail = turnsBelow <= 1 || (turnsBelow <= 2 && distanceFromBottom(element) <= Math.max(2400, view.height * 3));
       selection.rememberPage({ prompt, end, inset: row.getBoundingClientRect().top - view.top,
-        latest: below === undefined && history.dataset.newerOmitted !== "true" });
+        latest: history.dataset.newerOmitted !== "true" && nearTail });
+    }
   }
   const restoreFrame = useRef(0);
   const observedHeight = useRef<number | null>(null);

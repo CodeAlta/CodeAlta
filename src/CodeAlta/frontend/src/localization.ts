@@ -1736,7 +1736,6 @@ export const messages = dictionary({
   "Selected session live status": ["Estado en vivo de la sesión seleccionada", "État en direct de la session sélectionnée", "Live-Status der ausgewählten Sitzung", "選択中のセッションのライブ状態", "所选会话实时状态"],
   "Reconnect live activity": ["Reconectar actividad en vivo", "Reconnecter l'activité en direct", "Live-Aktivität erneut verbinden", "ライブ活動を再接続", "重新连接实时活动"],
   "Streaming": ["Transmitiendo", "En diffusion", "Wird gestreamt", "ストリーミング中", "流式传输中"],
-  "Bottom of retained window (not newest)": ["Final de ventana retenida (no lo más reciente)", "Bas de la fenêtre conservée (pas le plus récent)", "Ende des aufbewahrten Fensters (nicht neuester Stand)", "保持範囲の末尾（最新ではありません）", "保留窗口底部（非最新）"],
   "Jump to latest visible": ["Ir a lo último visible", "Aller au dernier contenu visible", "Zum neuesten sichtbaren Inhalt", "最新の表示内容へ移動", "跳转到最新可见内容"],
   "Run": ["Ejecución", "Exécution", "Lauf", "実行", "运行"],
   "Not supplied by provider": ["No indicado por el proveedor", "Non fourni par le fournisseur", "Vom Anbieter nicht angegeben", "プロバイダーから未提供", "提供商未提供"],
