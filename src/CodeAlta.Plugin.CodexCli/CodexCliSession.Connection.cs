@@ -65,6 +65,7 @@ internal sealed partial class CodexCliSession
         private readonly Channel<(string CallId, string Delta)> _progress = Channel.CreateUnbounded<(string, string)>(new UnboundedChannelOptions { SingleReader = true });
         private int _segments;
         private int _turnActive;
+        private int _completionPosted;
         private string? _activeTurnId;
 
         public Connection(CodexAppServerClient client, string workingDirectory, string launchKey)
@@ -90,7 +91,11 @@ internal sealed partial class CodexCliSession
         public bool TurnActive => Volatile.Read(ref _turnActive) != 0;
 
         // The reader can receive more messages before the consumer dequeues TurnEndedEvent.
-        public bool CompletionPosted { get; set; }
+        public bool CompletionPosted
+        {
+            get => Volatile.Read(ref _completionPosted) != 0;
+            set => Volatile.Write(ref _completionPosted, value ? 1 : 0);
+        }
 
         public string? ActiveTurnId
         {

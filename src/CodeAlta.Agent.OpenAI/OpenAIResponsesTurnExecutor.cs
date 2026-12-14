@@ -1827,7 +1827,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
             request.SessionId,
             request.RunId,
             "turn",
-            DateTimeOffset.UtcNow,
+            _clock.GetUtcNow(),
             installationId,
             GetCodexTurnState(request) ?? new CodexTurnState(),
             request.PromptCacheKey);

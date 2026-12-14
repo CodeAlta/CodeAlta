@@ -113,7 +113,7 @@ export function newSessionSelection(saved: NewSessionDraftChoice | undefined, pr
   const agentPromptId = prompts.find(prompt => prompt.id === saved?.agentPromptId)?.id
     ?? prompts.find(prompt => prompt.id === spaceDefaultPromptId)?.id ?? "default";
   return { providerKey: provider, agentPromptId, modelId,
-    reasoningEffort: model?.efforts.find(effort => effort === saved?.reasoningEffort)
+    reasoningEffort: model?.efforts.find(effort => effort.toLowerCase() === saved?.reasoningEffort?.toLowerCase())
       ?? (tierModel && modelId === tierModel.modelId ? model?.efforts.find(effort => effort === tierModel.reasoning) : undefined)
       ?? defaultReasoningEffort(model, saved?.reasoningEffort?.toLowerCase() === "persistent" ? saved.reasoningEffort : configured?.defaultReasoning) };
 }

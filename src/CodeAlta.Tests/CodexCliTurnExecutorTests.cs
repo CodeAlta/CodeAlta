@@ -799,6 +799,30 @@ public sealed class CodexCliTurnExecutorTests
     }
 
     [TestMethod]
+    [DataRow(AgentReasoningEffort.Low, "low")]
+    [DataRow(null, null)]
+    public async Task AStandaloneTurn_NeverSendsPersistentAndFallsBackToModelDefault(AgentReasoningEffort? modelDefault, string? expectedEffort)
+    {
+        var server = new CodexAppServerFake
+        {
+            OnTurn = static async turn => await turn.SendTextAsync("Answered."),
+        };
+        await using var fixture = new Fixture(server);
+        var request = fixture.CreateStandaloneRequest("Side question?") with
+        {
+            ReasoningEffort = AgentReasoningEffort.Persistent,
+            ModelInfo = new AgentModelInfo("gpt-mini", DefaultReasoningEffort: modelDefault,
+                SupportedReasoningEfforts: [AgentReasoningEffort.Low, AgentReasoningEffort.High, AgentReasoningEffort.Persistent]),
+        };
+
+        var response = await fixture.Executor.ExecuteStandaloneTurnAsync(request, static (_, _) => ValueTask.CompletedTask, CancellationToken.None);
+
+        Assert.AreEqual("Answered.", Text(response.AssistantMessage));
+        var turn = server.RequestsOf("turn/start").Single()!;
+        Assert.AreEqual(expectedEffort, turn["effort"]?.GetValue<string>());
+    }
+
+    [TestMethod]
     public async Task AStandaloneTurn_RefusesEveryApproval()
     {
         string? command = null, edit = null;

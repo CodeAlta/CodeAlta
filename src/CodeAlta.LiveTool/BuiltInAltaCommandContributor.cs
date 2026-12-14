@@ -8169,9 +8169,49 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             effectiveReasoningEffort = reasoning is null ? null : AltaModelRef.ToWireName(reasoning.Value),
             reasoningStatus,
             modelRef = AltaModelRef.Format(providerKey, model.Id, reasoning),
-            capabilities = model.Capabilities,
+            capabilities = PublicModelCapabilities(model.Capabilities),
             imageInput = AgentImageInputCapability.Read(model),
         });
+    }
+
+    private static IReadOnlyDictionary<string, object?>? PublicModelCapabilities(IReadOnlyDictionary<string, object?>? capabilities)
+    {
+        if (capabilities is null || capabilities.Count == 0)
+        {
+            return capabilities;
+        }
+
+        Dictionary<string, object?>? filtered = null;
+        foreach (var pair in capabilities)
+        {
+            var internalPersistent = pair.Key is "persistentInstructions" or "persistentBudgetInstructions" or "persistentDeadlineTemplate"
+                or "persistentBudgetSeconds" or "persistentRefreshSeconds";
+            if (internalPersistent)
+            {
+                if (filtered is null)
+                {
+                    filtered = new Dictionary<string, object?>(capabilities.Count, StringComparer.Ordinal);
+                    foreach (var previous in capabilities)
+                    {
+                        if (string.Equals(previous.Key, pair.Key, StringComparison.Ordinal))
+                        {
+                            break;
+                        }
+
+                        filtered[previous.Key] = previous.Value;
+                    }
+                }
+
+                continue;
+            }
+
+            if (filtered is not null)
+            {
+                filtered[pair.Key] = pair.Value;
+            }
+        }
+
+        return filtered ?? capabilities;
     }
 
     private static void WriteModelRefs(AltaCommandContext context, IReadOnlyList<string> modelRefs)

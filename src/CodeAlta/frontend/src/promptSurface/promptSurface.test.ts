@@ -91,6 +91,7 @@ test("a model whose efforts are all listed shows no effort it does not have; ano
   assert.deepEqual(reasoningShown("Low", { name: "GPT", efforts: [] }), { effort: "Low", note: null });
   assert.deepEqual(reasoningShown("Low", undefined), { effort: "Low", note: null });
   assert.deepEqual(reasoningShown("Persistent", { name: "GPT", efforts: [] }), { effort: null, note: "unused" });
+  assert.deepEqual(reasoningShown("persistent", { name: "Astra", efforts: ["Low", "Persistent"] }), { effort: "persistent", note: null });
 });
 
 test("the surface shortens its labels as it narrows, in a fixed order", () => {

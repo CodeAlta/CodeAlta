@@ -25,7 +25,7 @@ internal sealed class ScriptedTurnProvider
     }
 
     internal string Model { get; }
-    internal IReadOnlyList<AgentReasoningEffort>? Efforts { get; init; }
+    internal IReadOnlyList<AgentReasoningEffort>? Efforts { get; set; }
     internal ModelProviderAvailability Availability { get; }
     internal ModelProviderDescriptor Descriptor { get; }
     internal ModelProviderId ProviderId => Descriptor.ProviderId;

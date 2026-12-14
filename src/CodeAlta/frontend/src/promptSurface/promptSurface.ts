@@ -65,7 +65,7 @@ export function ringDash(percent: number | null, radius: number): string {
  */
 export function reasoningShown(effort: string | null, model: Readonly<{ name: string; efforts: readonly string[]; effortsComplete?: boolean | null }> | undefined)
   : Readonly<{ effort: string | null; note: "none" | "unused" | null }> {
-  if (effort?.toLowerCase() === "persistent" && !model?.efforts.includes(effort)) return { effort: null, note: "unused" };
+  if (effort?.toLowerCase() === "persistent" && !model?.efforts.some(value => value.toLowerCase() === "persistent")) return { effort: null, note: "unused" };
   if (!model?.effortsComplete) return { effort, note: null };
   if (model.efforts.length === 0) return { effort: null, note: "none" };
   return effort && !model.efforts.includes(effort) ? { effort: null, note: "unused" } : { effort, note: null };

@@ -38,6 +38,12 @@ public sealed class SkillModelOverrideTests
 
         var unknown = new AgentModelInfo("custom-model");
         Assert.AreEqual(AgentReasoningEffort.XHigh, AgentModelDefaults.ResolveClosestReasoningEffort(unknown, AgentReasoningEffort.XHigh));
+
+        Assert.IsTrue(SkillExecutionHintSyntax.TryParseEffort("persistent", out var parsedEffort, out var isInherit));
+        Assert.AreEqual(AgentReasoningEffort.Persistent, parsedEffort);
+        Assert.IsFalse(isInherit);
+        Assert.IsTrue(SkillExecutionHintSyntax.TryParseModelCandidate("codex:gpt-6.3-astra@persistent", out var candidate, out var error), error);
+        Assert.AreEqual(AgentReasoningEffort.Persistent, candidate.Effort);
     }
 
     [TestMethod]

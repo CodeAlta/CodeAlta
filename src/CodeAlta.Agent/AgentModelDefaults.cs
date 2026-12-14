@@ -89,7 +89,15 @@ public static class AgentModelDefaults
                 return defaultEffort;
             }
 
-            return supportedReasoningEfforts[0];
+            foreach (var candidate in supportedReasoningEfforts)
+            {
+                if (candidate != AgentReasoningEffort.Persistent)
+                {
+                    return candidate;
+                }
+            }
+
+            return null;
         }
 
         return model?.DefaultReasoningEffort is AgentReasoningEffort.Persistent ? null : model?.DefaultReasoningEffort;

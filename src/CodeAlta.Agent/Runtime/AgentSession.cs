@@ -736,9 +736,10 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                 cancellationToken.ThrowIfCancellationRequested();
                 if (_activeRun is not null)
                     throw new InvalidOperationException($"Local raw-API session '{SessionId}' already has an active run.");
-                // A missing model (including a failed or partial catalog) is a negative cache for one run only.
-                // Keep the same effective effort across tool calls, but let the next run rediscover the model.
-                if (_resolvedModelInfoLoaded && _resolvedModelInfo is null && _options.ReasoningEffort == AgentReasoningEffort.Persistent)
+                // A missing or static-fallback model (including a failed or partial catalog) is a negative cache for one run only.
+                // Keep the same effective effort across tool calls, but let the next run rediscover the live model.
+                if (_resolvedModelInfoLoaded && (_resolvedModelInfo is null || IsCatalogFallback(_resolvedModelInfo))
+                    && _options.ReasoningEffort == AgentReasoningEffort.Persistent)
                 {
                     _resolvedModelInfoLoaded = false;
                     _cachedModels = [];
@@ -847,7 +848,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             var requestDeveloperInstructions = CombineDeveloperInstructions(
                 instructionBundle.DeveloperInstructions,
                 instructionBundle.RuntimeContext);
-            await AppendModelSelectionEventAsync(runId, runModelId, runEffort, isModelOverridden, isTemporaryOverride, options.ContextSizeOverride, linkedCts.Token).ConfigureAwait(false);
+            var effectiveRunEffort = await AppendModelSelectionEventAsync(runId, runModelId, runEffort, isModelOverridden, isTemporaryOverride, options.ContextSizeOverride, linkedCts.Token).ConfigureAwait(false);
             // The journal records the whole prompt: the instructions of the session too, which the provider is sent last.
             await AppendSystemPromptEventIfChangedAsync(
                     runId,
@@ -943,7 +944,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                     modelInfo,
                     allTools,
                     modelIdOverride: isModelOverridden ? runModelId : null,
-                    reasoningEffortOverride: runEffort,
+                    reasoningEffortOverride: effectiveRunEffort,
                     hasReasoningEffortOverride: true,
                     contextSizeOverride: options.ContextSizeOverride,
                     isTemporaryModelOverride: isTemporaryOverride);
@@ -3716,7 +3717,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         return false;
     }
 
-    private async Task AppendModelSelectionEventAsync(
+    private async Task<AgentReasoningEffort?> AppendModelSelectionEventAsync(
         AgentRunId runId,
         string? modelId,
         AgentReasoningEffort? effort,
@@ -3725,12 +3726,18 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         long? contextSizeOverride,
         CancellationToken cancellationToken)
     {
+        var effectiveRunEffort = effort;
         // A provider whose list of efforts is complete sends no effort it does not list: the event says what the turn
         // runs with, not what the session asked for (Haiku of Claude Code has no reasoning effort).
         if (effort is { } asked)
         {
             var model = await ResolveModelInfoAsync(isModelOverridden ? modelId : null, contextSizeOverride, cancellationToken).ConfigureAwait(false);
             effort = EffectiveEffort(model, asked);
+            if (asked == AgentReasoningEffort.Persistent)
+            {
+                effectiveRunEffort = effort;
+            }
+
             if (effort is { } resolved && AgentReasoningEffortCapability.IsListComplete(model) && model?.SupportedReasoningEfforts?.Contains(resolved) != true)
             {
                 effort = null;
@@ -3746,10 +3753,14 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             null,
             CreateModelSelectionDetails(modelId, effort, NormalizeOptionalText(_options.AgentPromptId), isTemporaryOverride));
         await AppendEventsAsync([update], cancellationToken).ConfigureAwait(false);
+        return effectiveRunEffort;
     }
 
     private static AgentReasoningEffort? EffectiveEffort(AgentModelInfo? model, AgentReasoningEffort? effort)
         => effort == AgentReasoningEffort.Persistent ? AgentModelDefaults.ResolveReasoningEffort(model, effort) : effort;
+
+    private static bool IsCatalogFallback(AgentModelInfo? model)
+        => model?.Capabilities?.TryGetValue(AgentModelInfo.CatalogFallbackKey, out var fallback) == true && fallback is true;
 
     private JsonElement CreateModelSelectionDetails(string? modelId, AgentReasoningEffort? reasoningEffort, string? agentPromptId, bool isTemporary = false)
     {
@@ -3780,7 +3791,8 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             }
 
             // History consumers restore the preference, while the timeline still reports what actually ran.
-            if (!isTemporary && _options.ReasoningEffort == AgentReasoningEffort.Persistent && _resolvedModelInfo is null)
+            if (!isTemporary && _options.ReasoningEffort == AgentReasoningEffort.Persistent
+                && (_resolvedModelInfo is null || IsCatalogFallback(_resolvedModelInfo)))
             {
                 writer.WriteString("requestedReasoningEffort", nameof(AgentReasoningEffort.Persistent));
             }
@@ -6603,8 +6615,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             }
 
             _resolvedModelInfoLoaded = true;
-            // Keep the effort reported at turn start until the next run retries discovery.
-            _modelInfoProvisional = provisional || _options.ReasoningEffort != AgentReasoningEffort.Persistent;
+            _modelInfoProvisional = true;
         }
 
         return _resolvedModelInfo;

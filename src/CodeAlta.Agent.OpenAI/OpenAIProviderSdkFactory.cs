@@ -333,14 +333,15 @@ internal static class OpenAIProviderSdkFactory
             LogWarn(
                 ex,
                 $"Codex model discovery failed; falling back to static catalog provider={providerDescriptor.ProviderKey} displayName={providerDescriptor.DisplayName}");
-            return ListCodexSubscriptionStaticModels(providerDescriptor);
+            return ListCodexSubscriptionStaticModels(providerDescriptor, isFallback: true);
         }
     }
 
     private static IReadOnlyList<AgentModelInfo> ListCodexSubscriptionStaticModels(
-        ModelProviderRuntimeDescriptor providerDescriptor)
+        ModelProviderRuntimeDescriptor providerDescriptor,
+        bool isFallback = false)
     {
-        var models = CodexSubscriptionStaticModelCatalog.List(providerDescriptor);
+        var models = CodexSubscriptionStaticModelCatalog.List(providerDescriptor, isFallback);
         LogInfo(
             $"Using Codex subscription static model catalog provider={providerDescriptor.ProviderKey} displayName={providerDescriptor.DisplayName} models={models.Count}");
         return models;

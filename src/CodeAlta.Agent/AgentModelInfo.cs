@@ -55,6 +55,12 @@ public sealed record AgentModelInfo(
     /// </summary>
     public const string ContextProvisionalKey = "contextProvisional";
 
+    /// <summary>
+    /// The capability key marking that the model came from a temporary static fallback after discovery failed, rather
+    /// than an authoritative catalog or explicit static configuration.
+    /// </summary>
+    public const string CatalogFallbackKey = "catalogFallback";
+
     /// <summary>Gets the size of context of the model, in input tokens: the input it takes at most, null when it is not known.</summary>
     /// <returns>The size, or null.</returns>
     public long? GetContextSize() => AgentTokenBudgetResolver.Resolve(this, AgentCompactionSettings.Default).InputContextLimit;

@@ -23,4 +23,8 @@ test("the starting reasoning effort prefers the configured one, then High, the m
   // provider names an effort it has.
   assert.equal(defaultReasoningEffort(model("a", ["None", "Low", "High", "Max"], "None")), "None");
   assert.equal(defaultReasoningEffort(model("a", ["None", "Low", "High", "Max"], "None"), "max"), "Max");
+  // Persistent is a mode, never an ordinary fallback when listed first without High or a model default.
+  assert.equal(defaultReasoningEffort(model("astra", ["Persistent", "Low"], null)), "Low");
+  assert.equal(defaultReasoningEffort(model("astra", ["Persistent", "Low"], null), "medium"), "Low");
+  assert.equal(defaultReasoningEffort(model("only-p", ["Persistent"], null)), null);
 });

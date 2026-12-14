@@ -125,6 +125,14 @@ public sealed partial class AgentHub
             }
         }
 
+        // Standalone turns (such as side questions) do not run in persistent mode.
+        var effectiveReasoningEffort = reasoningEffort == AgentReasoningEffort.Persistent
+            ? (modelInfo?.DefaultReasoningEffort is { } modelDefault && modelDefault != AgentReasoningEffort.Persistent
+                && (modelInfo.SupportedReasoningEfforts is not { Count: > 0 } supported || supported.Contains(modelDefault))
+                ? modelDefault
+                : (AgentReasoningEffort?)null)
+            : reasoningEffort;
+
         var sessionId = $"{purpose}:{Guid.CreateVersion7():N}";
         var request = new AgentTurnRequest
         {
@@ -136,7 +144,7 @@ public sealed partial class AgentHub
             ModelInfo = modelInfo,
             WorkingDirectory = workingDirectory,
             SystemMessage = systemMessage,
-            ReasoningEffort = reasoningEffort,
+            ReasoningEffort = effectiveReasoningEffort,
             Conversation =
             [
                 new AgentConversationMessage(AgentConversationRole.User, [new AgentMessagePart.Text(prompt(modelInfo))]),

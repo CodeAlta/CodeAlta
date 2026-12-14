@@ -414,6 +414,10 @@ public sealed class ChatClientTurnExecutorTests
         Assert.AreEqual(AgentReasoningEffort.High, AgentModelDefaults.ResolveReasoningEffort(model, null));
         Assert.IsNull(AgentModelDefaults.ResolveReasoningEffort(new AgentModelInfo("unknown"), AgentReasoningEffort.Persistent));
         Assert.IsNull(AgentModelDefaults.ResolveReasoningEffort(null, AgentReasoningEffort.Persistent));
+        var persistentFirst = new AgentModelInfo("astra", SupportedReasoningEfforts: [AgentReasoningEffort.Persistent, AgentReasoningEffort.Low]);
+        Assert.AreEqual(AgentReasoningEffort.Low, AgentModelDefaults.ResolveReasoningEffort(persistentFirst, null));
+        Assert.AreEqual(AgentReasoningEffort.Low, AgentModelDefaults.ResolveReasoningEffort(persistentFirst, AgentReasoningEffort.Medium));
+        Assert.IsNull(AgentModelDefaults.ResolveReasoningEffort(new AgentModelInfo("only-p", SupportedReasoningEfforts: [AgentReasoningEffort.Persistent]), null));
     }
 
     [TestMethod]
