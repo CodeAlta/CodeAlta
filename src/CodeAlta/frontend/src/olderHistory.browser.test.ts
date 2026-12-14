@@ -344,6 +344,34 @@ test("a reader of the latest turn who comes back after a new turn started sees i
     assert.equal(await page.evaluate(`[...document.querySelectorAll('.timeline-message')].some(row => row.textContent.includes('Prompt of turn 10'))`), true);
     assert.equal(await page.evaluate(`${scroller}.scrollTop`), top, "the reader is where they were");
     assert.equal(await page.evaluate(`${scroller}.dataset.following`), "false");
+
+    // Switching away and back again without scrolling must keep the latest window live, not downgrade it to an older window.
+    await page.evaluate("olderFixture.show({sessionId:'short'}); olderFixture.append(false)");
+    await turnsFrom(page, 7, "other session again");
+    await page.evaluate("olderFixture.show({sessionId:'long'})");
+    await turnsFrom(page, 9, "the turn being read on second return");
+    assert.equal(await page.evaluate("document.querySelector('.history').dataset.newerOmitted"), undefined, "still not an older window on second return");
+    assert.equal(await page.evaluate("document.querySelector('.history .messages').children.length"), 122, "the turn being read and the growing new turn");
+    assert.equal(await page.evaluate(`${scroller}.scrollTop`), top, "the reader is still where they were");
+    assert.equal(await page.evaluate(`${scroller}.dataset.following`), "false");
+  }, options);
+});
+
+test("a reader of the latest turn whose saved prompt aged past the initial window follows the live tail", { skip: !edge, timeout: testLimit(120_000) }, async () => {
+  await withCanvas(async page => {
+    await turnsFrom(page, 9, "latest turn");
+    await wheel(page, -400);
+    await still(page);
+    assert.equal(await page.evaluate(`${scroller}.dataset.following`), "false");
+    // Append more than the 1,000-entry initial window while hidden so turn 9 is no longer in the newest window.
+    await page.evaluate("olderFixture.show({sessionId:'short'}); for (let index = 0; index < 1050; index++) olderFixture.append(index === 0)");
+    await turnsFrom(page, 7, "other session");
+    await page.evaluate("olderFixture.show({sessionId:'long'})");
+    await page.until(`${ready} && ${firstTurn} === 10`, "the newest window past the initial entry limit");
+    await still(page);
+    assert.equal(await page.evaluate("document.querySelector('.history').dataset.newerOmitted"), undefined, "not an older window");
+    assert.equal(await page.evaluate(`${scroller}.dataset.following`), "true", "follows the live tail instead of a stale pixel offset");
+    assert.equal(await page.evaluate(atEnd), true);
   }, options);
 });
 
