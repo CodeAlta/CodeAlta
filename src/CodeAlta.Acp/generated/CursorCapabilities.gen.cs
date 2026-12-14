@@ -23,4 +23,7 @@ public sealed partial record CursorCapabilities
     /// <summary>The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Omitted and `null` are equivalent and mean no metadata. Implementations MUST NOT assign meaning to keys they do not recognize.  See protocol docs: [Extensibility](https://agentclientprotocol.com/protocol/v1/draft/extensibility)</summary>
     [JsonPropertyName("_meta")]
     public Dictionary<string, JsonElement>? Meta { get; set; }
+    /// <summary>Permits the Client to rewind the session to this cursor with `session/rewind`.  Omitted and `null` are equivalent and mean unsupported. An object (including `{}`) means supported.</summary>
+    [JsonPropertyName("rewind")]
+    public CursorRewindCapabilities? Rewind { get; set; }
 }

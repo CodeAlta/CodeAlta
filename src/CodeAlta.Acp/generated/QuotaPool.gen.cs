@@ -34,4 +34,7 @@ public sealed partial record QuotaPool
     /// <summary>Whether the pool can be used now.  Optional. Omitted and `null` are equivalent and mean the Agent does not know. Clients MUST treat values they do not recognize as `unavailable`.</summary>
     [JsonPropertyName("state")]
     public QuotaPoolState? State { get; set; }
+    /// <summary>Absolute URL of a page where the user can see the pool's usage or manage its limits, for example the provider's usage settings.  Optional. Omitted and `null` are equivalent and mean no page is reported.</summary>
+    [JsonPropertyName("url")]
+    public string? Url { get; set; }
 }

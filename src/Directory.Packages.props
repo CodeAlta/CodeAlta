@@ -5,9 +5,9 @@
   </PropertyGroup>
   <ItemGroup>
     <!-- Code Mode: the JavaScript engine of scripts, and its parser (Jint 4.18 is built against Acornima 1.9.1, whose 1.x releases keep its API). -->
-    <PackageVersion Include="Acornima" Version="1.9.3" />
+    <PackageVersion Include="Acornima" Version="1.9.4" />
     <PackageVersion Include="Jint" Version="4.18.2" />
-    <PackageVersion Include="Anthropic" Version="13.19.0" />
+    <PackageVersion Include="Anthropic" Version="13.20.0" />
     <PackageVersion Include="Azure.AI.OpenAI" Version="2.9.0-beta.1" />
     <!-- Reads the HTML page of an artifact that an export writes as one file (CodeAlta.Plugin.Artifacts). MIT. -->
     <PackageVersion Include="AngleSharp" Version="1.11.1" />
@@ -17,7 +17,7 @@
     <PackageVersion Include="OfficeIMO.Word.Markdown" Version="3.6.2" />
     <PackageVersion Include="DiffPlex" Version="1.9.0" />
     <!-- Reads the enterprise managed settings of Copilot accounts; its runtime is pinned in CopilotPinnedRuntime, bumped with it. -->
-    <PackageVersion Include="Microsoft.Copilot.SDK" Version="2.0.11" />
+    <PackageVersion Include="Microsoft.Copilot.SDK" Version="2.0.13" />
     <PackageVersion Include="MinVer" Version="8.0.0" />
     <PackageVersion Include="NeoAstra" Version="1.15.1" />
     <PackageVersion Include="MSTest" Version="4.5.3" />
@@ -35,8 +35,8 @@
     <PackageVersion Include="Google.GenAI" Version="2.5.0" />
     <PackageVersion Include="OpenAI" Version="2.15.0" />
     <!-- The export of the traces of CodeAlta, only by CodeAlta.Hosting: the shared libraries use System.Diagnostics alone. -->
-    <PackageVersion Include="OpenTelemetry" Version="1.21.0" />
-    <PackageVersion Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.21.0" />
+    <PackageVersion Include="OpenTelemetry" Version="1.22.0" />
+    <PackageVersion Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.22.0" />
     <PackageVersion Include="QRCoder" Version="1.9.0" />
     <PackageVersion Include="org.k2fsa.sherpa.onnx" Version="2.0.4" />
     <!-- Search by meaning: the managed binding must not be newer than the ONNX Runtime sherpa-onnx 2.0.4 ships (1.28.2). -->

@@ -32,7 +32,7 @@ public sealed partial record SessionOptionsRequest
     /// <summary>The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.  See protocol docs: [Extensibility](https://agentclientprotocol.com/protocol/v1/draft/extensibility)</summary>
     [JsonPropertyName("_meta")]
     public Dictionary<string, JsonElement>? Meta { get; set; }
-    /// <summary>The session to resolve options for.  Optional. Omitted and `null` are equivalent and mean a new session. When present, the Agent returns what `session/load` or `session/resume` with the same `cwd` and `additionalDirectories` would return, with the same `cwd` rules. A session the Agent does not know gets `-32002`. Clients MUST only send this when the Agent supports `session/load` (`loadSession`) or `session/resume` (`sessionCapabilities.resume`).</summary>
+    /// <summary>The session to resolve options for.  Optional. Omitted and `null` are equivalent and mean a new session. When present, the Agent returns what `session/load` or `session/resume` with the same `cwd` and `additionalDirectories` would return, with the same `cwd` rules. A session the Agent does not know gets `-32002`. Clients MUST only send this when the Agent supports `session/load` (`loadSession`), `session/resume` (`sessionCapabilities.resume`), or `session/fork` (`sessionCapabilities.fork`).</summary>
     [JsonPropertyName("sessionId")]
     public SessionId? SessionId { get; set; }
 }

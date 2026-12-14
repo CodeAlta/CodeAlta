@@ -7,8 +7,8 @@ namespace CodeAlta.CodexAppServer;
 public static partial class CodexAppServerProtocol
 {
     /// <summary>The tag of the Codex repository whose schema the types come from, or <see langword="null"/>.</summary>
-    public const string? SourceRef = "rust-v0.177.3";
+    public const string? SourceRef = "rust-v0.177.4";
 
     /// <summary>The commit of that tag, or <see langword="null"/>.</summary>
-    public const string? SourceCommit = "58a34cdec07973026e933ce8ee6d436df11d22b9";
+    public const string? SourceCommit = "50c90d2e9294930c2a5ee77eb106498f1e2a096e";
 }

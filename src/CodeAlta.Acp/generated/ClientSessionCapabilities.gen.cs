@@ -29,4 +29,7 @@ public sealed partial record ClientSessionCapabilities
     /// <summary>**UNSTABLE**  This capability is not part of the spec yet, and may be removed or changed at any point.  Support for `prompt_suggestions_update` session updates.  Optional. Omitted or `null` both mean the client does not advertise support. Supplying `{}` means the client can offer prompt suggestions made of `text` and `resource_link` content blocks.</summary>
     [JsonPropertyName("promptSuggestions")]
     public PromptSuggestionsCapabilities? PromptSuggestions { get; set; }
+    /// <summary>**UNSTABLE**  This capability is not part of the spec yet, and may be removed or changed at any point.  Support for `session_rewound` session updates.  Optional. Omitted and `null` are equivalent and mean the Client does not advertise support. Supplying `{}` means the Client handles `session_rewound`.</summary>
+    [JsonPropertyName("rewind")]
+    public SessionRewindCapabilities? Rewind { get; set; }
 }

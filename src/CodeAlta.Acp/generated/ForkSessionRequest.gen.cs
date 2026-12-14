@@ -13,8 +13,8 @@ namespace CodeAlta.Acp;
 /// 
 /// Request parameters for forking an existing session.
 /// 
-/// Creates a new session based on the context of an existing one, allowing
-/// operations like generating summaries without affecting the original session's history.
+/// Creates a new session from the history of an existing one. The source session
+/// does not change.
 /// 
 /// Only available if the Agent supports the `sessionCapabilities.fork` capability.
 /// </summary>

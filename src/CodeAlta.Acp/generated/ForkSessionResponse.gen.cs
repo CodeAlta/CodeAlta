@@ -12,6 +12,9 @@ namespace CodeAlta.Acp;
 /// This capability is not part of the spec yet, and may be removed or changed at any point.
 /// 
 /// Response from forking an existing session.
+/// 
+/// The new session is active once the Agent responds. The response carries none
+/// of the copied history. A Client that shows it calls `session/load` for the new session.
 /// </summary>
 public sealed partial record ForkSessionResponse
 {

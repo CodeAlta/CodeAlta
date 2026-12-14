@@ -26,7 +26,7 @@ public sealed record CopilotRuntimePackage(string Platform, long Size, string Sh
 public static partial class CopilotPinnedRuntime
 {
     /// <summary>The version of the Copilot runtime CodeAlta runs.</summary>
-    public const string Version = "1.0.124";
+    public const string Version = "1.0.126";
 
     /// <summary>Gets the runtime version declared by the restored Copilot SDK.</summary>
     internal static string SdkVersion => SdkCopilotCliVersion;
@@ -38,14 +38,14 @@ public static partial class CopilotPinnedRuntime
 
     private static readonly FrozenDictionary<string, CopilotRuntimePackage> PackagesByPlatform = new CopilotRuntimePackage[]
     {
-        new("darwin-arm64", 128_702_947, "119a8f5f0648a500baa74a055519519279c20999e1a465a580e926f8e4412718"),
-        new("darwin-x64", 134_040_364, "24ea1bc436941ca4cf996cc2cfef14cde550352f8c7bb35c25e396cdd71a4adb"),
-        new("linux-arm64", 133_328_713, "b49189854654692e2f9b6fcc03a45bc86fd798527a656b6e949f36551addbd7d"),
-        new("linux-x64", 138_928_053, "70d45cf4c5a45f5c17d6801cc1571059e0446fb3536c5886c1f26f0c11b34458"),
-        new("linuxmusl-arm64", 124_696_652, "90752080178f2b608def7f4f05c864b7313c3ad763d599bb2f77c5f4eb4b7574"),
-        new("linuxmusl-x64", 139_004_801, "9435b4db8fa7c9ac61bd9b227d3d7586a4642327ba5892442832f92693e2056c"),
-        new("win32-arm64", 124_042_081, "4378332e24b8aaef5224f16e8b49272eb862595961eb0c758bc8b8b99cfd9ff3"),
-        new("win32-x64", 117_175_853, "59db2e4d89fb0ef3416492ae8105aa1b748ab560c513d3d18d3ad71af02201cb"),
+        new("darwin-arm64", 130_472_281, "ff64875ae29c019de7b90427ca102d4c555f0c1f9067bd34338ea54a79fd54b7"),
+        new("darwin-x64", 135_828_349, "2d187a206c699b916581ba7b64889cbe91dc66155b07a8d9ec4b195448da5381"),
+        new("linux-arm64", 135_016_821, "4211d9f096ec8d728fcf9465a311366bbf2ce2fc8befbf21496d35896ec7b178"),
+        new("linux-x64", 140_628_122, "78889d0e5f599a18c149f98846803ff7ed1c5746c595114281bc34397c332d2f"),
+        new("linuxmusl-arm64", 126_382_387, "9397d89543ba60a3ee26448762b81ceef0fee431e35670f0a0756fd6cc5e5ca0"),
+        new("linuxmusl-x64", 140_678_482, "c0a247f610d976aabd4cdcef682846e432c43acd1d4c2992ae7a9485fbbfea45"),
+        new("win32-arm64", 125_727_736, "e25fb53f392756872f2a11803424dd05dfe03d2b6d6c7f9115e4d533c5351e03"),
+        new("win32-x64", 118_706_358, "e48f7fc1ccb4d5ace46e2a2dec922cb73acb321016c5e2893a652001b2b75ae7"),
     }.ToFrozenDictionary(static package => package.Platform, StringComparer.Ordinal);
 
     /// <summary>Gets the packages of the pinned release, one per platform.</summary>
