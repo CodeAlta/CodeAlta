@@ -221,6 +221,23 @@ public sealed class SlidesPluginTests
             Assert.IsFalse(exportedHtml.Contains(NotesSentinel, StringComparison.Ordinal));
             Assert.IsFalse(exportedHtml.Contains(SkippedSentinel, StringComparison.Ordinal));
             StringAssert.Contains(exportedHtml, "data:image/png;base64,");
+            // Without the navigation options the export keeps the keys only, as the player of CodeAlta (generated/index.html) does.
+            Assert.IsFalse(exportedHtml.Contains("codealta:slide-changed', sync", StringComparison.Ordinal));
+            Assert.IsFalse(indexHtml.Contains("codealta:slide-changed', sync", StringComparison.Ordinal));
+            // Each way is chosen on its own: swipe and the address without the buttons.
+            var navHtmlOut = Path.Combine(root.FullName, "out-nav.html");
+            using (var navOptions = JsonDocument.Parse("""{"navigation":{"swipe":true,"address":true}}"""))
+                await svc.ExportAsync(folder, "html", navHtmlOut, includeReview: false, exportOptions: navOptions.RootElement, consent: null, projectPath: null, CancellationToken.None);
+            var navHtml = File.ReadAllText(navHtmlOut, Encoding.UTF8);
+            StringAssert.Contains(navHtml, "const use = { buttons: false, tap: false, swipe: true, address: true };");
+            Assert.IsFalse(navHtml.Contains("id=\"deck-nav\"", StringComparison.Ordinal));
+            Assert.IsFalse(navHtml.Contains(NotesSentinel, StringComparison.Ordinal));
+            var buttonsHtmlOut = Path.Combine(root.FullName, "out-buttons.html");
+            using (var buttonsOptions = JsonDocument.Parse("""{"navigation":{"buttons":true}}"""))
+                await svc.ExportAsync(folder, "html", buttonsHtmlOut, includeReview: false, exportOptions: buttonsOptions.RootElement, consent: null, projectPath: null, CancellationToken.None);
+            var buttonsHtml = File.ReadAllText(buttonsHtmlOut, Encoding.UTF8);
+            StringAssert.Contains(buttonsHtml, "<nav class=\"deck-nav\" id=\"deck-nav\"");
+            StringAssert.Contains(buttonsHtml, "const use = { buttons: true, tap: false, swipe: false, address: false };");
 
             using (var zip = ZipFile.OpenRead(zipOut))
             {
@@ -236,6 +253,20 @@ public sealed class SlidesPluginTests
                     Assert.IsFalse(content.Contains(NotesSentinel, StringComparison.Ordinal));
                     Assert.IsFalse(content.Contains(SkippedSentinel, StringComparison.Ordinal));
                 }
+            }
+
+            // The web bundle takes the same navigation options as the single file.
+            var navZipOut = Path.Combine(root.FullName, "out-nav.zip");
+            using (var zipNavOptions = JsonDocument.Parse("""{"navigation":{"buttons":true,"tap":true}}"""))
+                await svc.ExportAsync(folder, "slides-web-zip", navZipOut, includeReview: false, exportOptions: zipNavOptions.RootElement, consent: null, projectPath: null, CancellationToken.None);
+            using (var navZip = ZipFile.OpenRead(navZipOut))
+            {
+                using var sr = new StreamReader(navZip.GetEntry("index.html")!.Open(), Encoding.UTF8);
+                var zipIndex = sr.ReadToEnd();
+                StringAssert.Contains(zipIndex, "<nav class=\"deck-nav\" id=\"deck-nav\"");
+                StringAssert.Contains(zipIndex, "const use = { buttons: true, tap: true, swipe: false, address: false };");
+                // With buttons and tap, the bar shows where a click of the mouse would go.
+                StringAssert.Contains(zipIndex, "nav.dataset.aim = value");
             }
 
             var exportedNotes = File.ReadAllText(notesOut, Encoding.UTF8);

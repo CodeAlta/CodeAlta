@@ -216,6 +216,9 @@
 .artifact-export-label { color: var(--muted); }
 .artifact-export-checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 6px 16px; }
 .artifact-export-checks .bp6-checkbox { margin: 0; }
+/* A section of options: its name where the other rows have theirs, its checkboxes beside it. */
+.artifact-export-section { align-items: start; }
+.artifact-export-section .artifact-export-checks { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
 .artifact-export-progress { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); }
 .artifact-export-progress-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; color: var(--text); }
 .artifact-export-progress-pct { color: var(--muted); font-variant-numeric: tabular-nums; }

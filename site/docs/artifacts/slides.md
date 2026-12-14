@@ -114,7 +114,7 @@ Select **Export** in the header of the artifact: a dialog asks for the format an
 | **PowerPoint deck** (`.pptx`) | Editable text, syntax-highlighted code, tables, shapes, native charts, click builds and Morph transitions. The **Visual copy** profile writes each slide as one exact picture instead; **Strict** refuses an export in which anything would become a picture |
 | **Word document** (`.docx`) | Landscape 1-slide-per-page Word document with native editable text, tables, charts and pictures (or exact visual-copy pages) and optional speaker notes |
 | **PDF slides** (`.pdf`) | One 16:9 page per slide |
-| **Offline HTML deck** (`.html`) | One file that plays the deck in a browser, without CodeAlta |
+| **Offline HTML deck** (`.html`) | One file that plays the deck in a browser, without CodeAlta. The keys move between slides; under **Navigation** you add **Buttons** under the slide, **Tap or click** (the left third goes back) and **Swipe**, for a phone too, and **Slide in the address**, so that `#5` links to the fifth |
 | **Offline web bundle** (`.zip`) | The same player with its media as separate files, for large decks or hosting |
 | **Speaker notes** (`.md`) | The titles of the slides with their notes |
 

@@ -86,15 +86,22 @@ public static class SlidesCompiler
     /// <param name="artifactFolder">Full path to the artifact folder.</param>
     /// <param name="writeOutputs">When true, writes changed generated outputs to disk (preserving last-good outputs on fatal syntax errors).</param>
     public static SlidesCompileResult Compile(string artifactFolder, bool writeOutputs = true)
-        => CompileCore(artifactFolder, writeOutputs, redistributableFontsOnly: false);
+        => CompileCore(artifactFolder, writeOutputs, redistributableFontsOnly: false, SlidesPlayerNavigation.KeysOnly);
 
     /// <summary>
     /// Compiles an audience-safe offline <c>index.html</c> in memory (omitting non-redistributable local fonts
     /// such as <c>internal-only</c> brand fonts and reporting each omission) without modifying local preview files on disk.
     /// </summary>
     public static (string IndexHtml, IReadOnlyList<ArtifactProblem> Diagnostics) BuildAudienceExportIndexHtml(string artifactFolder)
+        => BuildAudienceExportIndexHtml(artifactFolder, SlidesPlayerNavigation.KeysOnly);
+
+    /// <summary>
+    /// Compiles an audience-safe offline <c>index.html</c> in memory, as <see cref="BuildAudienceExportIndexHtml(string)"/> does,
+    /// whose player moves between slides with the keys and the ways <paramref name="navigation"/> chooses.
+    /// </summary>
+    public static (string IndexHtml, IReadOnlyList<ArtifactProblem> Diagnostics) BuildAudienceExportIndexHtml(string artifactFolder, SlidesPlayerNavigation navigation)
     {
-        var result = CompileCore(artifactFolder, writeOutputs: false, redistributableFontsOnly: true);
+        var result = CompileCore(artifactFolder, writeOutputs: false, redistributableFontsOnly: true, navigation);
         var exportDiagnostics = new List<ArtifactProblem>(result.Diagnostics);
         foreach (var font in ArtifactFontCss.ReadCatalogFonts(artifactFolder))
         {
@@ -111,7 +118,7 @@ public static class SlidesCompiler
         return (result.AudienceHtml, exportDiagnostics);
     }
 
-    private static SlidesCompileResult CompileCore(string artifactFolder, bool writeOutputs, bool redistributableFontsOnly)
+    private static SlidesCompileResult CompileCore(string artifactFolder, bool writeOutputs, bool redistributableFontsOnly, SlidesPlayerNavigation navigation)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(artifactFolder);
         var fullFolder = Path.GetFullPath(artifactFolder);
@@ -228,8 +235,8 @@ public static class SlidesCompiler
 
         // Emit standalone offline audience generated/index.html (strips notes, skipped slides, review, host RPC).
         // AudienceHtml stays root-relative for in-memory presentation shows, single-HTML export, and offline Web ZIP.
-        var indexHtml = BuildOfflineIndexHtml(scene, theme, visibleSlideHtmlFragments, deckCss, dsTokensCss, dsSlidesCss, indexLocalFontsCss, assetPrefix: "");
-        var generatedIndexHtml = BuildOfflineIndexHtml(scene, theme, generatedVisibleSlideHtmlFragments, deckCss, dsTokensCss, dsSlidesCss, generatedIndexLocalFontsCss, assetPrefix: "../");
+        var indexHtml = BuildOfflineIndexHtml(scene, theme, visibleSlideHtmlFragments, deckCss, dsTokensCss, dsSlidesCss, indexLocalFontsCss, navigation, assetPrefix: "");
+        var generatedIndexHtml = BuildOfflineIndexHtml(scene, theme, generatedVisibleSlideHtmlFragments, deckCss, dsTokensCss, dsSlidesCss, generatedIndexLocalFontsCss, SlidesPlayerNavigation.KeysOnly, assetPrefix: "../");
         pendingFiles[GeneratedIndexDocument] = Utf8.GetBytes(generatedIndexHtml);
 
         // Build deterministic 3-way SHA-256 receipt (zero timestamps).
@@ -616,6 +623,7 @@ public static class SlidesCompiler
         string? dsTokensCss,
         string? dsSlidesCss,
         string? localFontsCss,
+        SlidesPlayerNavigation navigation,
         string assetPrefix = "")
     {
         var richFeatures = default(SlidesRichFeatures);
@@ -964,6 +972,7 @@ public static class SlidesCompiler
         {
             sb.Append('\n').Append(SlidesShaderRuntime.BuildInlineRuntimeScript()).Append('\n');
         }
+        SlidesNavigationRuntime.Append(sb, navigation);
 
         sb.Append("""
         </body>
