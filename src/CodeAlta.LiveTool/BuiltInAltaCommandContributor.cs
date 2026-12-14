@@ -1318,7 +1318,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
     private static void AddPromptSelectionOptions(Command command, PromptOptions options)
     {
         command.Add("model=", "Model of the provider of the session for this turn and the next ones, as listed by `alta session choices`.", value => options.Model = NormalizeOptionalText(value));
-        command.Add("reasoning=", "Reasoning effort of the model: minimal, low, medium, high, xhigh, max, or none.", value => options.Reasoning = ParseReasoningOption(value));
+        command.Add("reasoning=", "Reasoning effort of the model: minimal, low, medium, high, xhigh, max, persistent, or none.", value => options.Reasoning = ParseReasoningOption(value));
         command.Add("permission-mode=", "Permission mode of the session, one of `alta session choices`, or `provider` for the one its provider is configured with.", value => options.PermissionMode = NormalizeOptionalText(value));
         command.Add("sandbox=", "Sandbox of the session from this prompt on: a profile of `alta session choices` (`alta sandbox show <profile>` says what it allows), `off`, or `scope` for what the settings of the user decide. An agent turns a sandbox on, never off.", value => options.Sandbox = NormalizeOptionalText(value));
     }
@@ -2083,7 +2083,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         command.Add("same-model-as=", "Inherit model selection from a session id.", value => options.SameModelAsSessionId = value);
         command.Add("provider=", "Provider id.", value => options.ProviderKey = value);
         command.Add("model=", "Model id.", value => options.ModelId = value);
-        command.Add("reasoning=", "Reasoning effort: minimal, low, medium, high, xhigh, max, or none.", value => options.ReasoningEffort = ParseReasoningOption(value));
+        command.Add("reasoning=", "Reasoning effort: minimal, low, medium, high, xhigh, max, persistent, or none.", value => options.ReasoningEffort = ParseReasoningOption(value));
         command.Add("prompt-id=", "Agent prompt id from `alta prompt list`. Defaults to `default` for new sessions.", value => options.PromptId = value);
         command.Add("tier=", "Tier of models from the settings: complex, standard or quick. Takes its first ready model.", value => options.Tier = ParseTierOption(value));
     }
@@ -2101,7 +2101,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         }
 
         throw new CommandOptionException(
-            $"Reasoning effort '{value}' is not valid. Use minimal, low, medium, high, xhigh, max, or none.",
+            $"Reasoning effort '{value}' is not valid. Use minimal, low, medium, high, xhigh, max, persistent, or none.",
             "--reasoning");
     }
 
@@ -6352,13 +6352,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
     {
         var modelId = AgentModelDefaults.ResolveModelId(models, configured?.DefaultModelId);
         var model = models.FirstOrDefault(candidate => string.Equals(candidate.Id, modelId, StringComparison.Ordinal));
-        if (model?.SupportedReasoningEfforts is not { Count: > 0 } supported)
-        {
-            return (modelId, effort);
-        }
-
-        return (modelId, AgentModelDefaults.ResolveReasoningEffort(model,
-            effort is { } given && supported.Contains(given) ? given : configured?.DefaultReasoningEffort));
+        return (modelId, AgentModelDefaults.ResolveSavedEffort(model, effort, configured?.DefaultReasoningEffort));
     }
 
     // For a send: the model is left out when the provider cannot list its models, and the provider then decides.
@@ -8175,9 +8169,49 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             effectiveReasoningEffort = reasoning is null ? null : AltaModelRef.ToWireName(reasoning.Value),
             reasoningStatus,
             modelRef = AltaModelRef.Format(providerKey, model.Id, reasoning),
-            capabilities = model.Capabilities,
+            capabilities = PublicModelCapabilities(model.Capabilities),
             imageInput = AgentImageInputCapability.Read(model),
         });
+    }
+
+    private static IReadOnlyDictionary<string, object?>? PublicModelCapabilities(IReadOnlyDictionary<string, object?>? capabilities)
+    {
+        if (capabilities is null || capabilities.Count == 0)
+        {
+            return capabilities;
+        }
+
+        Dictionary<string, object?>? filtered = null;
+        foreach (var pair in capabilities)
+        {
+            var internalPersistent = pair.Key is "persistentInstructions" or "persistentBudgetInstructions" or "persistentDeadlineTemplate"
+                or "persistentBudgetSeconds" or "persistentRefreshSeconds";
+            if (internalPersistent)
+            {
+                if (filtered is null)
+                {
+                    filtered = new Dictionary<string, object?>(capabilities.Count, StringComparer.Ordinal);
+                    foreach (var previous in capabilities)
+                    {
+                        if (string.Equals(previous.Key, pair.Key, StringComparison.Ordinal))
+                        {
+                            break;
+                        }
+
+                        filtered[previous.Key] = previous.Value;
+                    }
+                }
+
+                continue;
+            }
+
+            if (filtered is not null)
+            {
+                filtered[pair.Key] = pair.Value;
+            }
+        }
+
+        return filtered ?? capabilities;
     }
 
     private static void WriteModelRefs(AltaCommandContext context, IReadOnlyList<string> modelRefs)
@@ -8234,7 +8268,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
 
         return model.SupportedReasoningEfforts is { Count: > 0 }
             ? model.SupportedReasoningEfforts.Contains(reasoning)
-            : ModelCapabilityBool(model, "supportsReasoning") != false;
+            : reasoning != AgentReasoningEffort.Persistent && ModelCapabilityBool(model, "supportsReasoning") != false;
     }
 
     private static bool ModelSupportsTools(AgentModelInfo model)

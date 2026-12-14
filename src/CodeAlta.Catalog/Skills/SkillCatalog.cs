@@ -1527,7 +1527,7 @@ public sealed class SkillCatalog
             diagnostics.Add(CreateDiagnostic(
                 SkillValidationSeverity.Warning,
                 "effort-invalid",
-                $"Effort '{frontmatter.Effort}' is not recognized. Use none, minimal, low, medium, high, xhigh, max, or inherit.",
+                $"Effort '{frontmatter.Effort}' is not recognized. Use none, minimal, low, medium, high, xhigh, max, persistent, or inherit.",
                 "effort",
                 skillFilePath));
         }

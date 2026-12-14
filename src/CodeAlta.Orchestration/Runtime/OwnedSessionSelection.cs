@@ -31,6 +31,9 @@ public sealed record OwnedModelChoice(string Id, string Name, IReadOnlyList<Agen
     /// <summary>Gets the effort a session starts this model with, one of <see cref="Efforts"/>; null when the model reports none.</summary>
     public AgentReasoningEffort? StartEffort { get; init; }
 
+    /// <summary>Gets the model's own ordinary default effort, when advertised; used when leaving a mode such as Persistent.</summary>
+    public AgentReasoningEffort? DefaultEffort { get; init; }
+
     /// <summary>
     /// Gets whether <see cref="Efforts"/> is all the model has: its provider sends no other effort, so a model that lists
     /// none runs without one, whatever the session asked.
@@ -235,6 +238,8 @@ public sealed partial class OwnedSessionCommandService
         return new(new(provider, session.AgentPromptId ?? "default", modelId, effort) { PermissionMode = session.PermissionMode }, prompts,
             models.Select(m => new OwnedModelChoice(m.Id, Bound(m.DisplayName ?? m.Id), m.SupportedReasoningEfforts?.ToArray() ?? [])
                 { ImageInput = AgentImageInputCapability.Read(m), StartEffort = StartingModel(provider, m.Id, null, models).Effort,
+                  DefaultEffort = m.DefaultReasoningEffort is { } modelDefault && modelDefault != AgentReasoningEffort.Persistent
+                      && m.SupportedReasoningEfforts?.Contains(modelDefault) == true ? modelDefault : null,
                   EffortsComplete = AgentReasoningEffortCapability.IsListComplete(m), Options = m.Options?.Take(16).ToArray() ?? [],
                   ContextSizes = m.ContextSizes?.Take(16).ToArray() ?? [],
                   ContextSize = m.ContextSizes is { Count: > 0 } ? m.ChooseContextSize(configured?.DefaultContextSize) ?? m.GetContextSize() : null,
@@ -289,7 +294,11 @@ public sealed partial class OwnedSessionCommandService
             var offered = choices.Models.FirstOrDefault(m => m.Id == model);
             if (offered is null) return new(OwnedSelectionCheck.InvalidModel, null, choices);
             effort = reasoningEffort
-                ?? (modelId is null || current.ReasoningEffort is { } own && offered.Efforts.Contains(own) ? current.ReasoningEffort : offered.StartEffort);
+                ?? (modelId is null || current.ReasoningEffort is { } own && offered.Efforts.Contains(own)
+                    ? current.ReasoningEffort
+                    : current.ReasoningEffort == AgentReasoningEffort.Persistent
+                        ? offered.DefaultEffort ?? offered.StartEffort
+                        : offered.StartEffort);
             if (reasoningEffort is { } named && offered.Efforts.Count > 0 && !offered.Efforts.Contains(named))
                 return new(OwnedSelectionCheck.InvalidEffort, null, choices);
         }
@@ -359,7 +368,8 @@ public sealed partial class OwnedSessionCommandService
         var model = choices.Models.FirstOrDefault(m => m.Id == selection.ModelId);
         // A model that lists no effort takes the one it is given, as the alta tool, the automations and the work items
         // give it one: its provider did not say which efforts it has, and the turn passes the effort on.
-        return model is not null && (selection.ReasoningEffort is null || model.Efforts.Count == 0
+        return model is not null && (selection.ReasoningEffort is null
+            || (model.Efforts.Count == 0 && selection.ReasoningEffort != AgentReasoningEffort.Persistent)
             || model.Efforts.Contains(selection.ReasoningEffort.Value));
     }
 
@@ -373,9 +383,7 @@ public sealed partial class OwnedSessionCommandService
         var configured = SelectionProvider?.Invoke(new ModelProviderId(provider));
         var resolved = string.IsNullOrWhiteSpace(modelId) ? AgentModelDefaults.ResolveModelId(models, configured?.DefaultModelId) : modelId;
         var model = models.FirstOrDefault(m => string.Equals(m.Id, resolved, StringComparison.Ordinal));
-        if (model?.SupportedReasoningEfforts is not { Count: > 0 } supported) return (resolved, effort);
-        return (resolved, AgentModelDefaults.ResolveReasoningEffort(model,
-            effort is { } saved && supported.Contains(saved) ? saved : configured?.DefaultReasoningEffort));
+        return (resolved, AgentModelDefaults.ResolveSavedEffort(model, effort, configured?.DefaultReasoningEffort));
     }
 
     // Before a send. Only a missing model is worth waiting for the provider's catalog, since a send without one fails

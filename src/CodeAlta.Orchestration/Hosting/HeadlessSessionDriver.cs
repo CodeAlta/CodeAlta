@@ -552,12 +552,14 @@ public sealed class HeadlessSessionDriver : IAsyncDisposable
         string? providerKey = null;
         string? modelId = null;
         AgentReasoningEffort? effort = null;
+        var explicitReasoning = false;
         ModelTier? tier = null;
         if (request.ModelRef is { } reference)
         {
             if (!ModelTierTarget.TryParse(reference, out var target, out var error) || target.Reasoning.Count > 1)
                 return ModelChoice.Fail(Invalid(error ?? $"'{reference}' names more than one reasoning effort."));
             (providerKey, modelId, effort) = (target.ProviderKey, target.ModelId, target.PreferredReasoning);
+            explicitReasoning = target.PreferredReasoning is not null;
         }
         else if (request.Adaptive)
         {
@@ -591,7 +593,11 @@ public sealed class HeadlessSessionDriver : IAsyncDisposable
 
         providerKey ??= DefaultProviderKey(project?.ProjectPath);
         if (providerKey is null) return ModelChoice.Fail(NotReady("No provider is configured: add one in the settings, or give its key through the environment."));
-        effort = request.Reasoning ?? effort;
+        if (request.Reasoning is not null)
+        {
+            effort = request.Reasoning;
+            explicitReasoning = true;
+        }
         if (FindProvider(providerKey) is not { IsEnabled: true } provider)
             return ModelChoice.Fail(NotReady($"Provider '{providerKey}' is not configured, or is turned off."));
         IReadOnlyList<AgentModelInfo> models;
@@ -617,11 +623,19 @@ public sealed class HeadlessSessionDriver : IAsyncDisposable
 
         modelId ??= AgentModelDefaults.ResolveModelId(models, provider.DefaultModelId) ?? state.SelectedModelId;
         if (string.IsNullOrWhiteSpace(modelId)) return ModelChoice.Fail(NotReady($"Provider '{providerKey}' lists no model and has no default one: name a model."));
+        AgentModelInfo? listed = null;
         if (models.Count > 0)
         {
-            var listed = models.FirstOrDefault(candidate => string.Equals(candidate.Id, modelId, StringComparison.OrdinalIgnoreCase));
+            listed = models.FirstOrDefault(candidate => string.Equals(candidate.Id, modelId, StringComparison.OrdinalIgnoreCase));
             if (listed is null) return ModelChoice.Fail(NotReady($"Model '{modelId}' is not available on provider '{providerKey}'."));
             modelId = listed.Id;
+        }
+
+        // Normalize inherited/saved efforts (such as Persistent when the model no longer advertises it) so resuming
+        // falls back cleanly, while keeping strict validation for explicit caller overrides.
+        if (!explicitReasoning && effort is not null)
+        {
+            effort = AgentModelDefaults.ResolveSavedEffort(listed, effort, provider.DefaultReasoningEffort);
         }
 
         return new ModelChoice(provider, modelId, effort, tier, null);

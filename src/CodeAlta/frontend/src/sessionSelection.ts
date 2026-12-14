@@ -13,7 +13,8 @@ export function validSelection(choices: SessionChoicesResponse, value: SessionSe
   if (!validPermissionMode(choices, value.permissionMode)) return false;
   if (value.modelId === null) return value.reasoningEffort === null && choices.models.length === 0;
   const model = choices.models.find(m => m.id === value.modelId);
-  return !!model && (model.efforts.length === 0 || value.reasoningEffort !== null && model.efforts.includes(value.reasoningEffort));
+  return !!model && (model.efforts.length === 0 ? value.reasoningEffort?.toLowerCase() !== "persistent"
+    : value.reasoningEffort !== null && model.efforts.includes(value.reasoningEffort));
 }
 
 /**
@@ -59,8 +60,13 @@ export function restoreSelection(load: () => string | null, choices: SessionChoi
 export function changeSelection(choices: SessionChoicesResponse, current: SessionSelection,
   field: "agentPromptId" | "modelId" | "reasoningEffort" | "permissionMode", value: string): SessionSelection | null {
   const next = { ...current, [field]: value || null };
-  // Another model starts with its own effort. It keeps the permission mode: the mode belongs to the session.
-  if (field === "modelId") next.reasoningEffort = choices.models.find(model => model.id === next.modelId)?.startEffort ?? null;
+  // Another model starts with its own effort. Leaving Persistent keeps it when supported, else uses that model's default.
+  if (field === "modelId") {
+    const target = choices.models.find(model => model.id === next.modelId);
+    next.reasoningEffort = current.reasoningEffort?.toLowerCase() === "persistent"
+      ? target?.efforts.find(effort => effort.toLowerCase() === "persistent") ?? target?.defaultEffort ?? target?.startEffort ?? null
+      : target?.startEffort ?? null;
+  }
   // A saved mode the provider no longer offers does not hold back another change: the session keeps it.
   if (field !== "permissionMode" && !validPermissionMode(choices, next.permissionMode)) next.permissionMode = null;
   // The mode the session already has is no change; going back to the provider's from another one is named. The mode

@@ -45,6 +45,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
     private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
     private readonly ConcurrentDictionary<string, DateTimeOffset> _webSocketHttpFallbackSessions = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<OpenAIResponsesTurnStateKey, CodexTurnState> _codexTurnStates = new();
+    private readonly ConcurrentDictionary<string, CodexPersistentContext> _persistentContexts = new(StringComparer.Ordinal);
 
     internal int LiveContinuationCount => _liveContinuations.Count;
 
@@ -71,6 +72,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
         _liveContinuations.Clear();
         _webSocketHttpFallbackSessions.Clear();
         _codexTurnStates.Clear();
+        _persistentContexts.Clear();
         return ValueTask.CompletedTask;
     }
 
@@ -81,6 +83,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
         ClearLiveContinuation(sessionId);
         _webSocketHttpFallbackSessions.TryRemove(sessionId, out _);
         ClearCodexTurnStates(sessionId);
+        _persistentContexts.TryRemove(sessionId, out _);
         return ValueTask.CompletedTask;
     }
 
@@ -1549,11 +1552,6 @@ internal sealed class OpenAIResponsesTurnExecutor(
             imageDetail = new ResponseImageDetailLevel("original");
         }
 
-        foreach (var inputItem in CreateConversationItems(conversation, freeformTools, imageDetail, deferral))
-        {
-            options.InputItems.Add(inputItem);
-        }
-
         foreach (var tool in request.Tools)
         {
             if (deferral is not null && (tool.Spec.Deferred || tool.Spec.SearchesDeferredTools)) continue;
@@ -1567,13 +1565,23 @@ internal sealed class OpenAIResponsesTurnExecutor(
             options.ToolChoice = ResponseToolChoice.CreateAutoChoice();
         }
 
+        var sessionContext = request.IsStandalone ? null : requestContext;
+        var persistent = false;
         if (request.Provider.Profile?.SupportsReasoningEffort ?? true)
         {
             var explicitReasoningEffort = request.ReasoningEffort;
-            var effectiveReasoningEffort = explicitReasoningEffort ??
-                (provider.CodexSubscription is not null ? request.ModelInfo?.DefaultReasoningEffort : null);
+            var modelDefault = request.ModelInfo?.DefaultReasoningEffort;
+            var effectiveReasoningEffort = explicitReasoningEffort ?? (requestContext is not null ? modelDefault : null);
+            // The wire value "disabled" only makes sense alongside the Codex session's persistent instructions.
+            if (effectiveReasoningEffort == AgentReasoningEffort.Persistent && sessionContext is null)
+            {
+                effectiveReasoningEffort = modelDefault == AgentReasoningEffort.Persistent ? null : modelDefault;
+            }
+
             var supportsEffectiveReasoningEffort = effectiveReasoningEffort is { } reasoningEffort &&
                 SupportsRequestedReasoningEffort(request, reasoningEffort);
+            persistent = supportsEffectiveReasoningEffort && effectiveReasoningEffort == AgentReasoningEffort.Persistent;
+
             var shouldRequestSummary = explicitReasoningEffort is not AgentReasoningEffort.None &&
                 ((provider.CodexSubscription is not null && modelCapabilities.SupportsReasoningSummaries) ||
                  (IsOfficialOpenAIResponsesEndpoint(provider) &&
@@ -1596,6 +1604,19 @@ internal sealed class OpenAIResponsesTurnExecutor(
                             : ResponseReasoningSummaryVerbosity.Detailed;
                 }
             }
+        }
+
+        var items = CreateConversationItems(conversation, freeformTools, imageDetail, deferral);
+        if (persistent && sessionContext is not null && request.ModelInfo is { } model)
+        {
+            var context = _persistentContexts.GetOrAdd(request.SessionId, static _ => new CodexPersistentContext());
+            context.AppendTo(options.InputItems, items, model, request.RunId, sessionContext.StartedAt, !request.IsChildSession);
+        }
+        else
+        {
+            if (sessionContext is not null)
+                _persistentContexts.TryRemove(request.SessionId, out _);
+            foreach (var item in items) options.InputItems.Add(item);
         }
 
         if (options.ReasoningOptions is not null && IsOfficialOpenAIResponsesEndpoint(provider))
@@ -1663,6 +1684,8 @@ internal sealed class OpenAIResponsesTurnExecutor(
             AgentReasoningEffort.High => ResponseReasoningEffortLevel.High,
             AgentReasoningEffort.XHigh => XHighReasoningEffortLevel,
             AgentReasoningEffort.Max => MaxReasoningEffortLevel,
+            // Codex calls the local "persistent" effort "disabled" on the Responses wire.
+            AgentReasoningEffort.Persistent => new ResponseReasoningEffortLevel("disabled"),
             _ => (ResponseReasoningEffortLevel?)null,
         };
 
@@ -1672,6 +1695,11 @@ internal sealed class OpenAIResponsesTurnExecutor(
         if (reasoningEffort == AgentReasoningEffort.None)
         {
             return AgentReasoningEffortCapability.IsNoneListed(request.ModelInfo) && AgentReasoningEffortCapability.IsListComplete(request.ModelInfo);
+        }
+
+        if (reasoningEffort == AgentReasoningEffort.Persistent)
+        {
+            return request.ModelInfo?.SupportedReasoningEfforts?.Contains(reasoningEffort) == true;
         }
 
         return request.ModelInfo?.SupportedReasoningEfforts is not { } supportedReasoningEfforts ||
@@ -1799,7 +1827,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
             request.SessionId,
             request.RunId,
             "turn",
-            DateTimeOffset.UtcNow,
+            _clock.GetUtcNow(),
             installationId,
             GetCodexTurnState(request) ?? new CodexTurnState(),
             request.PromptCacheKey);

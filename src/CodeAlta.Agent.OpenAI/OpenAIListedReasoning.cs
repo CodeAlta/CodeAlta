@@ -80,9 +80,13 @@ internal static class OpenAIListedReasoning
         return new(efforts, defaultEffort, false, noneListed);
     }
 
-    // An effort of the list: the levels of CodeAlta, and none.
+    // An effort of the list: the ordinary levels of CodeAlta, and none. Generic /models endpoints do not run Codex Persistent mode.
     private static AgentReasoningEffort? ParseEffort(string? value)
-        => string.Equals(value?.Trim(), "none", StringComparison.OrdinalIgnoreCase) ? AgentReasoningEffort.None : OpenAIProviderSdkFactory.ParseReasoningEffort(value);
+        => string.Equals(value?.Trim(), "none", StringComparison.OrdinalIgnoreCase)
+            ? AgentReasoningEffort.None
+            : OpenAIProviderSdkFactory.ParseReasoningEffort(value) is { } parsed && parsed != AgentReasoningEffort.Persistent
+                ? parsed
+                : null;
 
     private static AgentReasoningEffort[] ReadEfforts(JsonElement values)
         => values.EnumerateArray()

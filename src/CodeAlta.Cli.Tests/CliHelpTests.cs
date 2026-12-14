@@ -50,7 +50,7 @@ public sealed class CliHelpTests
             "sessionId, runId, stopReason", "finalMessage", "failure", "inputTokens", "cost", "durationMs",
             "--output-last-message", "--output-schema", "a mismatch is exit 7",
             // Options.
-            "-m, --model=MODEL", "--tier=TIER", "--reasoning=EFFORT", "--prompt-id=ID", "--resume=ID", "--session-id=ID", "--timeout=DURATION",
+            "-m, --model=MODEL", "--tier=TIER", "--reasoning=EFFORT", "persistent", "--prompt-id=ID", "--resume=ID", "--session-id=ID", "--timeout=DURATION",
             "--format=FORMAT", "-q, --quiet", "--disable-tools=PATTERNS", "`web` = webget, web_search, web_fetch", "--no-mcp", "--no-plugins", "--no-skills",
             "Examples:",
         }.Concat(StorageAndConfig))
@@ -77,7 +77,7 @@ public sealed class CliHelpTests
         using var root = new CliTestRoot();
 
         var acp = await HelpAsync(root, null, "acp", "--help");
-        foreach (var fact in new[] { "session/new", "session/load", "stopReason end_turn", "auth_required", "-32000", "Full trust", "Exit codes:", "Examples:" }.Concat(StorageAndConfig))
+        foreach (var fact in new[] { "session/new", "session/load", "persistent", "stopReason end_turn", "auth_required", "-32000", "Full trust", "Exit codes:", "Examples:" }.Concat(StorageAndConfig))
         {
             StringAssert.Contains(acp, fact);
         }

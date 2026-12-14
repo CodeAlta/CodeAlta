@@ -1,8 +1,10 @@
 using System.Collections.Concurrent;
 using System.Reflection;
 using CodeAlta.Agent;
+using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog;
 using CodeAlta.Orchestration.Hosting;
+using CodeAlta.Orchestration.Jobs;
 using CodeAlta.Orchestration.Runtime;
 using CodeAlta.Orchestration.Runtime.Actors;
 
@@ -21,6 +23,96 @@ public sealed class HeadlessSessionDriverTests
         var provider = new ScriptedTurnProvider(availability: availability);
         var host = await root.CreateHostAsync(provider, readOnlyGlobalState: true, fullTrust: true, headlessInstructions: true);
         return (root, provider, host);
+    }
+
+    [TestMethod]
+    public async Task Persistent_JobResultResumesTheSameSessionWithItsEffortAndHistory()
+    {
+        await using var root = new HeadlessTestRoot();
+        var provider = new ScriptedTurnProvider { Efforts = [AgentReasoningEffort.Low, AgentReasoningEffort.Persistent] };
+        var host = await root.CreateHostAsync(provider, readOnlyGlobalState: true, fullTrust: true, headlessInstructions: true);
+        await using var driver = new HeadlessSessionDriver(host);
+        var opened = await driver.OpenAsync(new HeadlessSessionRequest
+        {
+            ProjectFolder = root.ProjectRoot,
+            ModelRef = "scripted:scripted-model@persistent",
+        });
+        Assert.AreEqual(HeadlessOpenStatus.Created, opened.Status, opened.Message);
+        var session = opened.Session!;
+        var resumed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        provider.Script(session.SessionId,
+            ScriptedTurnProvider.Reply("Waiting for the result."),
+            ScriptedTurnProvider.WaitThenReply(Task.CompletedTask, "Done.", resumed));
+
+        var first = await driver.RunAsync(session, new HeadlessPrompt("Remember marker-731.")).WithinAsync(Hang);
+        Assert.AreEqual(HeadlessRunStatus.Completed, first.Status, first.FailureMessage);
+        var started = host.RuntimeService.Jobs.Start(new SessionJobRequest
+        {
+            SessionId = session.SessionId,
+            Folder = root.ProjectRoot,
+            Command = "echo result-892",
+            Notification = SessionJobNotification.Always,
+        });
+        Assert.IsNotNull(started.Job, started.Status);
+        await resumed.Task.WithinAsync(Hang);
+
+        var requests = provider.RequestsOf(session.SessionId);
+        Assert.AreEqual(2, requests.Length);
+        Assert.AreEqual(AgentReasoningEffort.Persistent, requests[0].ReasoningEffort);
+        Assert.AreEqual(AgentReasoningEffort.Persistent, requests[1].ReasoningEffort);
+        Assert.AreEqual(requests[0].ModelId, requests[1].ModelId);
+        var history = requests[1].Conversation.SelectMany(message => message.Parts)
+            .OfType<AgentMessagePart.Text>().Select(part => part.Value).ToArray();
+        Assert.IsTrue(history.Any(text => text.Contains("marker-731", StringComparison.Ordinal)));
+        CollectionAssert.Contains(history, "Waiting for the result.");
+        StringAssert.Contains(history[^1], SessionJobService.ResultHeader);
+        StringAssert.Contains(history[^1], "Result: succeeded");
+        StringAssert.Contains(history[^1], "\nresult-892");
+    }
+
+    [TestMethod]
+    public async Task Persistent_ResumeFallsBackWhenModelNoLongerAdvertisesIt_WhileExplicitRequestStillFails()
+    {
+        await using var root = new HeadlessTestRoot();
+        var provider = new ScriptedTurnProvider { Efforts = [AgentReasoningEffort.Low, AgentReasoningEffort.High, AgentReasoningEffort.Persistent] };
+        var host = await root.CreateHostAsync(provider, readOnlyGlobalState: true, fullTrust: true, headlessInstructions: true);
+        string sessionId;
+        await using (var driver = new HeadlessSessionDriver(host))
+        {
+            var opened = await driver.OpenAsync(new HeadlessSessionRequest
+            {
+                ProjectFolder = root.ProjectRoot,
+                ModelRef = "scripted:scripted-model@persistent",
+            });
+            Assert.AreEqual(HeadlessOpenStatus.Created, opened.Status, opened.Message);
+            sessionId = opened.Session!.SessionId;
+            provider.Script(sessionId, ScriptedTurnProvider.Reply("First."));
+            var first = await driver.RunAsync(opened.Session, new HeadlessPrompt("Hello")).WithinAsync(Hang);
+            Assert.AreEqual(HeadlessRunStatus.Completed, first.Status, first.FailureMessage);
+        }
+
+        // Simulate a temporary catalog fallback where Persistent is no longer advertised.
+        provider.Efforts = [AgentReasoningEffort.Low, AgentReasoningEffort.High];
+        await host.ModelProviderInitializationService.RefreshProviderAsync(provider.ProviderId);
+
+        await using (var driver = new HeadlessSessionDriver(host))
+        {
+            var explicitFail = await driver.OpenAsync(new HeadlessSessionRequest
+            {
+                ProjectFolder = root.ProjectRoot,
+                ResumeSessionId = sessionId,
+                Reasoning = AgentReasoningEffort.Persistent,
+            });
+            Assert.AreEqual(HeadlessOpenStatus.InvalidRequest, explicitFail.Status);
+
+            var resumed = await driver.OpenAsync(new HeadlessSessionRequest
+            {
+                ProjectFolder = root.ProjectRoot,
+                ResumeSessionId = sessionId,
+            });
+            Assert.AreEqual(HeadlessOpenStatus.Opened, resumed.Status, resumed.Message);
+            Assert.AreNotEqual(AgentReasoningEffort.Persistent, resumed.Session!.ReasoningEffort);
+        }
     }
 
     [TestMethod]

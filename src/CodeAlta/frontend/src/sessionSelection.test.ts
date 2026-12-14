@@ -50,6 +50,7 @@ test("a model that lists no effort takes the one the session holds, or none", ()
   // The session was given an effort elsewhere (the alta tool, an automation, a work item) for a model whose
   // provider does not say which efforts it has: the selection is one the session can be sent with.
   const held = { ...current, modelId: "plain", reasoningEffort: "Low" };
+  assert.equal(validSelection(choices, { ...held, reasoningEffort: "Persistent" }), false);
   const value = { ...choices, current: held };
   assert.equal(validSelection(value, held), true);
   assert.equal(validSelection(value, { ...held, reasoningEffort: null }), true);
@@ -63,6 +64,24 @@ test("a model that lists no effort takes the one the session holds, or none", ()
   // A model that lists its efforts still takes one of them only.
   assert.equal(validSelection(choices, { ...current, modelId: "two", reasoningEffort: "High" }), false);
   assert.equal(changeSelection(choices, { ...current, modelId: "two", reasoningEffort: "High" }, "agentPromptId", "plan"), null);
+});
+
+test("switching models before Send respects unsent Persistent changes in both directions", () => {
+  const models: SessionChoicesResponse["models"] = [
+    { id: "astra", name: "Astra", efforts: ["Low", "High", "Persistent"], imageInput: null, startEffort: "High", defaultEffort: "Low" },
+    { id: "astra2", name: "Astra 2", efforts: ["Low", "High", "Persistent"], imageInput: null, startEffort: "High", defaultEffort: "Low" },
+    { id: "other", name: "Other", efforts: ["Low", "High"], imageInput: null, startEffort: "High", defaultEffort: "Low" },
+  ];
+  const withPersistent: SessionChoicesResponse = { ...choices, current: { ...current, modelId: "astra", reasoningEffort: "High" }, models };
+  // Starting from High, selecting Persistent then switching to a model without Persistent uses that model's default (Low).
+  const chosenPersistent = changeSelection(withPersistent, withPersistent.current!, "reasoningEffort", "Persistent")!;
+  assert.equal(changeSelection(withPersistent, chosenPersistent, "modelId", "other")?.reasoningEffort, "Low");
+  // Starting from Persistent, selecting Low then switching to another Persistent-capable model does not reactivate Persistent.
+  const hostPersistent: SessionChoicesResponse = { ...withPersistent, current: { ...current, modelId: "astra", reasoningEffort: "Persistent" } };
+  const chosenLow = changeSelection(hostPersistent, hostPersistent.current!, "reasoningEffort", "Low")!;
+  assert.equal(changeSelection(hostPersistent, chosenLow, "modelId", "astra2")?.reasoningEffort, "High");
+  // Staying on Persistent keeps Persistent on another Persistent-capable model.
+  assert.equal(changeSelection(hostPersistent, hostPersistent.current!, "modelId", "astra2")?.reasoningEffort, "Persistent");
 });
 
 test("a selection kept without a model or an effort takes what the session runs with", () => {

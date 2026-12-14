@@ -274,7 +274,8 @@ internal sealed class SessionHistoryCoordinator
             modelId = modelProperty.GetString()!.Trim();
         }
 
-        if (details.TryGetProperty("reasoningEffort", out var reasoningProperty) &&
+        if ((details.TryGetProperty("requestedReasoningEffort", out var reasoningProperty) ||
+             details.TryGetProperty("reasoningEffort", out reasoningProperty)) &&
             reasoningProperty.ValueKind == JsonValueKind.String &&
             Enum.TryParse<AgentReasoningEffort>(reasoningProperty.GetString(), ignoreCase: true, out var parsedReasoningEffort))
         {

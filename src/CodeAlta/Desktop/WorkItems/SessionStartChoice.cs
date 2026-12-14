@@ -137,7 +137,7 @@ internal sealed record SessionStartChoice(ModelProviderDescriptor? Provider, str
             if (listed.Count == 0) return new(provider, asked.ModelId, effort);
             if (listed.FirstOrDefault(candidate => string.Equals(candidate.Id, asked.ModelId, StringComparison.Ordinal)) is not { } model)
                 return Refuse($"The provider '{provider.ProviderId.Value}' does not offer the model '{asked.ModelId}'.");
-            if (effort is { } wanted && model.SupportedReasoningEfforts is { Count: > 0 } supported && !supported.Contains(wanted))
+            if (effort is { } wanted && !SupportsEffort(model, wanted))
                 return Refuse($"The model '{model.Id}' has no reasoning effort '{asked.ReasoningEffort}'.");
             return new(provider, model.Id, effort);
         }
@@ -150,7 +150,7 @@ internal sealed record SessionStartChoice(ModelProviderDescriptor? Provider, str
             var listed = await ListAsync(models, provider).ConfigureAwait(false);
             if (listed.Count == 0) return new(provider, candidate.ModelId, effort);
             if (listed.FirstOrDefault(known => string.Equals(known.Id, candidate.ModelId, StringComparison.Ordinal)) is not { } model) return new(provider, null, null);
-            return new(provider, model.Id, effort is { } wanted && model.SupportedReasoningEfforts is { Count: > 0 } supported && !supported.Contains(wanted) ? null : effort);
+            return new(provider, model.Id, effort is { } wanted && !SupportsEffort(model, wanted) ? null : effort);
         }
 
         return (Find(providers, defaultProviderKey) ?? providers.FirstOrDefault()) is { } fallback ? new(fallback, null, null) : Refuse("No model provider is enabled.");
@@ -160,6 +160,11 @@ internal sealed record SessionStartChoice(ModelProviderDescriptor? Provider, str
 
     private static ModelProviderDescriptor? Find(IReadOnlyList<ModelProviderDescriptor> providers, string? key)
         => string.IsNullOrWhiteSpace(key) ? null : providers.FirstOrDefault(provider => string.Equals(provider.ProviderId.Value, key.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    private static bool SupportsEffort(AgentModelInfo model, AgentReasoningEffort effort)
+        => model.SupportedReasoningEfforts is { Count: > 0 } supported
+            ? supported.Contains(effort)
+            : effort != AgentReasoningEffort.Persistent;
 
     private static AgentReasoningEffort? ParseEffort(string? effort)
         => !string.IsNullOrWhiteSpace(effort) && Enum.TryParse<AgentReasoningEffort>(effort, ignoreCase: true, out var parsed) && Enum.IsDefined(parsed) && !char.IsAsciiDigit(effort.Trim()[0]) ? parsed : null;

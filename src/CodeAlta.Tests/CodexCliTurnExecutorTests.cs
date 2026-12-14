@@ -40,6 +40,51 @@ public sealed class CodexCliTurnExecutorTests
     }
 
     [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task PersistentEffort_UsesTheAppServerCatalogAcrossTurns(bool advertised)
+    {
+        var server = new CodexAppServerFake();
+        await using var fixture = new Fixture(server) { Effort = AgentReasoningEffort.Persistent };
+        if (advertised) fixture.ModelInfo = (await fixture.Runtime.ProbeAsync()).Models[0];
+        var first = await fixture.RunAsync([User("one")]);
+        await fixture.RunAsync([.. first, User("two")]);
+
+        var turns = server.RequestsOf("turn/start").ToArray();
+        Assert.AreEqual(2, turns.Length);
+        foreach (var turn in turns)
+        {
+            Assert.AreEqual(advertised ? "persistent" : null, turn!["effort"]?.GetValue<string>());
+        }
+    }
+
+    [TestMethod]
+    public async Task Persistent_IgnoresLateNotificationsFromAnotherTurnOnTheSameThread()
+    {
+        var server = new CodexAppServerFake();
+        await using var fixture = new Fixture(server) { Effort = AgentReasoningEffort.Persistent };
+        fixture.ModelInfo = (await fixture.Runtime.ProbeAsync()).Models[0];
+        CodexFakeTurn? previous = null;
+        server.OnTurn = async turn =>
+        {
+            if (previous is not null)
+            {
+                await previous.SendTextAsync("late");
+                await turn.Connection.NotifyAsync("turn/completed", new JsonObject
+                {
+                    ["threadId"] = turn.ThreadId, ["turn"] = CodexFakeConnection.Turn(previous.TurnId, "completed"),
+                });
+            }
+            previous = turn;
+            await turn.SendTextAsync("current");
+        };
+        var first = await fixture.RunAsync([User("one")]);
+        await previous!.SendTextAsync("between");
+        var second = await fixture.RunAsync([.. first, User("two")]);
+        Assert.AreEqual("current", Text(second[^1]));
+    }
+
+    [TestMethod]
     public async Task FirstTurn_StartsAThreadWithTheToolsOfCodeAlta_AndAddsTheInstructions()
     {
         var server = new CodexAppServerFake();
@@ -754,6 +799,30 @@ public sealed class CodexCliTurnExecutorTests
     }
 
     [TestMethod]
+    [DataRow(AgentReasoningEffort.Low, "low")]
+    [DataRow(null, null)]
+    public async Task AStandaloneTurn_NeverSendsPersistentAndFallsBackToModelDefault(AgentReasoningEffort? modelDefault, string? expectedEffort)
+    {
+        var server = new CodexAppServerFake
+        {
+            OnTurn = static async turn => await turn.SendTextAsync("Answered."),
+        };
+        await using var fixture = new Fixture(server);
+        var request = fixture.CreateStandaloneRequest("Side question?") with
+        {
+            ReasoningEffort = AgentReasoningEffort.Persistent,
+            ModelInfo = new AgentModelInfo("gpt-mini", DefaultReasoningEffort: modelDefault,
+                SupportedReasoningEfforts: [AgentReasoningEffort.Low, AgentReasoningEffort.High, AgentReasoningEffort.Persistent]),
+        };
+
+        var response = await fixture.Executor.ExecuteStandaloneTurnAsync(request, static (_, _) => ValueTask.CompletedTask, CancellationToken.None);
+
+        Assert.AreEqual("Answered.", Text(response.AssistantMessage));
+        var turn = server.RequestsOf("turn/start").Single()!;
+        Assert.AreEqual(expectedEffort, turn["effort"]?.GetValue<string>());
+    }
+
+    [TestMethod]
     public async Task AStandaloneTurn_RefusesEveryApproval()
     {
         string? command = null, edit = null;
@@ -888,7 +957,7 @@ public sealed class CodexCliTurnExecutorTests
 
         Assert.AreEqual(ModelProviderAvailability.Ready, probe.Availability, probe.StatusMessage);
         CollectionAssert.AreEqual(new[] { "gpt-test", "gpt-mini" }, probe.Models.Select(static model => model.Id).ToArray());
-        CollectionAssert.AreEqual(new[] { AgentReasoningEffort.Low, AgentReasoningEffort.High }, probe.Models[0].SupportedReasoningEfforts!.ToArray(), "ultra has no effort of CodeAlta");
+        CollectionAssert.AreEqual(new[] { AgentReasoningEffort.Low, AgentReasoningEffort.High, AgentReasoningEffort.Persistent }, probe.Models[0].SupportedReasoningEfforts!.ToArray(), "ultra has no effort of CodeAlta");
         Assert.AreEqual(AgentReasoningEffort.Medium, probe.Models[0].DefaultReasoningEffort);
         Assert.AreEqual("gpt-test", probe.SelectedModelId);
         Assert.IsTrue(fixture.Runtime.RuntimeDescriptor.Profile!.SupportsAudioInput);
@@ -1095,6 +1164,8 @@ public sealed class CodexCliTurnExecutorTests
 
         public IReadOnlyList<AgentToolDefinition> Tools { get; init; } = [];
 
+        public AgentModelInfo? ModelInfo { get; set; }
+        public AgentReasoningEffort? Effort { get; init; }
         public string? PermissionMode { get; init; }
         public bool ReadOnly { get; init; }
 
@@ -1163,6 +1234,8 @@ public sealed class CodexCliTurnExecutorTests
             => new()
             {
                 Provider = Runtime.RuntimeDescriptor,
+                ModelInfo = ModelInfo,
+                ReasoningEffort = Effort,
                 ProviderId = ProviderId,
                 SessionId = "session-1",
                 RunId = new AgentRunId("run-1"),

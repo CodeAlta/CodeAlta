@@ -576,7 +576,8 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
                 <FormGroup label={t("Reasoning")} labelFor="provider-reasoning">
                   <HTMLSelect id="provider-reasoning" fill value={form.reasoningEffort} disabled={busy} onChange={event => edit({ reasoningEffort: event.target.value })}>
                     <option value="">{fallback("reasoningEffort") ? t("Default ({value})", { value: fallback("reasoningEffort")! }) : t("High when supported")}</option>
-                    {[...new Set([...(form.reasoningEffort ? [form.reasoningEffort] : []), ...listing.reasoningEfforts])].map(effort => <option key={effort} value={effort}>{effort}</option>)}
+                    {[...new Set([...(form.reasoningEffort ? [form.reasoningEffort] : []),
+                      ...listing.reasoningEfforts.filter(effort => effort !== "persistent" || form.type === "codex" || form.type === "codex-cli")])].map(effort => <option key={effort} value={effort}>{effort}</option>)}
                   </HTMLSelect></FormGroup>
                 <ProviderContextSize key={`${epoch}:${modelProvider}:${listing.revision}`} epoch={epoch}
                   providerId={modelProvider && availability.get(modelProvider.toLowerCase())?.availability === "Ready" ? modelProvider : null}

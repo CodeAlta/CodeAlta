@@ -1266,6 +1266,7 @@ public static class ConfiguredModelProviderRegistryBuilder
             "high" => AgentReasoningEffort.High,
             "xhigh" => AgentReasoningEffort.XHigh,
             "max" => AgentReasoningEffort.Max,
+            "persistent" => AgentReasoningEffort.Persistent,
             _ => null,
         };
     }

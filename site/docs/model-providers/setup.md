@@ -160,6 +160,15 @@ service_tier = "priority" # "fast" is an alias
 
 CodeAlta offers the reasoning efforts Codex lists for each model; GPT-5.6 Sol, Terra and Luna go up to `max`. Codex's `ultra` level is not offered. A model can ask for several tool calls in one answer; CodeAlta runs them one after the other.
 
+**Persistent** is a mode, not a higher effort than Max. Choose it in the Agent chip on models that offer it. When switching to a model without it, CodeAlta prefers that model's default effort.
+
+- **Codex CLI** passes `persistent` to the Codex app-server for the turn.
+- **Codex** keeps one copy of the mode instructions in the conversation and adds the UTC time at the start of each turn. When the official OpenAI catalog supplies a turn budget, CodeAlta adds a deadline for the root task and refreshes it on schedule; this guides the model and does not cap tokens or stop a running command.
+
+Side questions in **Codex** and **Codex CLI**, and requests to other providers, do not use Persistent; CodeAlta uses the model's ordinary default effort instead, or leaves the effort unset if there is none.
+
+CodeAlta accepts mode instructions and turn budgets only from the official HTTPS OpenAI catalog, falling back to built-in resumption guidance otherwise. CodeAlta uses background jobs and reminders for wake-ups rather than a built-in sleep tool; a final answer alone does not schedule another turn.
+
 ## Codex CLI
 
 The `codex-cli` provider runs OpenAI's Codex agent itself, with your ChatGPT plan. Codex signs in with its own ChatGPT sign-in, which ChatGPT Business and Enterprise workspaces accept. Choose it when the [Codex (ChatGPT)](#codex-chatgpt) provider is refused with `3p_delegated_access_policy_denied`, or when you want Codex's own agent and tools.

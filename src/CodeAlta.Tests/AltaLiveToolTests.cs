@@ -2301,7 +2301,16 @@ public sealed partial class AltaLiveToolTests
                     DisplayName: "Claude Sonnet 4.6",
                     DefaultReasoningEffort: AgentReasoningEffort.Low,
                     SupportedReasoningEfforts: [AgentReasoningEffort.Low, AgentReasoningEffort.Medium],
-                    Capabilities: new Dictionary<string, object?> { ["supportsToolCall"] = true, ["SupportsImageInput"] = true }),
+                    Capabilities: new Dictionary<string, object?>
+                    {
+                        ["supportsToolCall"] = true,
+                        ["SupportsImageInput"] = true,
+                        ["persistentInstructions"] = "internal catalog prompt",
+                        ["persistentBudgetInstructions"] = "internal budget prompt",
+                        ["persistentDeadlineTemplate"] = "By {{ deadline }}",
+                        ["persistentBudgetSeconds"] = 120L,
+                        ["persistentRefreshSeconds"] = 60L,
+                    }),
                 new AgentModelInfo(
                     "gpt-4o",
                     DisplayName: "GPT-4o",
@@ -2331,6 +2340,13 @@ public sealed partial class AltaLiveToolTests
         var detailedRecord = ReadJsonLines(detailed.Stdout).Single(static line => line.GetProperty("type").GetString() == "alta.model.item");
         Assert.AreEqual("models:claude-sonnet-4.6@low", detailedRecord.GetProperty("modelRef").GetString());
         Assert.IsTrue(detailedRecord.GetProperty("imageInput").GetBoolean(), "Image support is the host's reading of the capabilities, whatever their letter case.");
+        var capabilities = detailedRecord.GetProperty("capabilities");
+        Assert.IsTrue(capabilities.GetProperty("supportsToolCall").GetBoolean());
+        Assert.IsFalse(capabilities.TryGetProperty("persistentInstructions", out _));
+        Assert.IsFalse(capabilities.TryGetProperty("persistentBudgetInstructions", out _));
+        Assert.IsFalse(capabilities.TryGetProperty("persistentDeadlineTemplate", out _));
+        Assert.IsFalse(capabilities.TryGetProperty("persistentBudgetSeconds", out _));
+        Assert.IsFalse(capabilities.TryGetProperty("persistentRefreshSeconds", out _));
         Assert.AreEqual(1, ReadJsonLines(detailed.Stdout).Single(static line => line.GetProperty("type").GetString() == "alta.model.summary").GetProperty("count").GetInt32());
 
         Assert.AreEqual(AltaExitCodes.Success, show.ExitCode);

@@ -30,11 +30,14 @@ internal static class CodexSubscriptionStaticModelCatalog
     ];
 
     public static IReadOnlyList<AgentModelInfo> List(ModelProviderRuntimeDescriptor providerDescriptor)
+        => List(providerDescriptor, isFallback: false);
+
+    public static IReadOnlyList<AgentModelInfo> List(ModelProviderRuntimeDescriptor providerDescriptor, bool isFallback)
     {
         ArgumentNullException.ThrowIfNull(providerDescriptor);
 
         return Models
-            .Select(model => CreateModelInfo(model, providerDescriptor))
+            .Select(model => CreateModelInfo(model, providerDescriptor, isFallback))
             .ToArray();
     }
 
@@ -43,45 +46,54 @@ internal static class CodexSubscriptionStaticModelCatalog
 
     private static AgentModelInfo CreateModelInfo(
         CodexStaticModel model,
-        ModelProviderRuntimeDescriptor providerDescriptor)
-        => new(
+        ModelProviderRuntimeDescriptor providerDescriptor,
+        bool isFallback)
+    {
+        var capabilities = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["source"] = "codex-static-fallback",
+            ["supportedInApi"] = true,
+            ["hidden"] = false,
+            ["listable"] = true,
+            ["supportsReasoningSummary"] = true,
+            ["supportsReasoningSummaries"] = true,
+            ["supportsEncryptedReasoning"] = true,
+            ["supportsTextVerbosity"] = true,
+            ["supportVerbosity"] = true,
+            ["supportsTools"] = true,
+            ["supportsImageInput"] = true,
+            ["supportsAudioInput"] = false,
+            ["inputModalities"] = new[] { "text", "image" },
+            ["webSearchToolType"] = model.WebSearchSupportsImage ? "text_and_image" : "text",
+            ["supportsParallelToolCalls"] = !model.UseResponsesLite,
+            ["supportsImageDetailOriginal"] = model.SupportsImageDetailOriginal,
+            ["useResponsesLite"] = model.UseResponsesLite,
+            ["defaultTextVerbosity"] = model.DefaultTextVerbosity,
+            ["requiresWebSocket"] = false,
+            ["contextWindow"] = model.ContextWindow,
+            ["contextWindowTokens"] = model.ContextWindow,
+            ["inputTokenLimit"] = model.ContextWindow,
+            ["maxInputTokens"] = model.ContextWindow,
+            ["outputTokenLimit"] = DefaultOutputTokenLimit,
+            ["maxTokens"] = DefaultOutputTokenLimit,
+            [AgentTokenBudgetResolver.CompactionRatioCapabilityKey] = OpenAIKnownModelLimits.CodexCompactionRatio,
+        };
+        if (isFallback)
+        {
+            capabilities[AgentModelInfo.CatalogFallbackKey] = true;
+        }
+
+        return new(
             model.Id,
             DisplayName: model.DisplayName,
             Provider: providerDescriptor.ProviderKey,
             DefaultReasoningEffort: model.DefaultReasoningEffort,
             SupportedReasoningEfforts: CreateSupportedReasoningEfforts(model),
-            Capabilities: new Dictionary<string, object?>(StringComparer.Ordinal)
-            {
-                ["source"] = "codex-static-fallback",
-                ["supportedInApi"] = true,
-                ["hidden"] = false,
-                ["listable"] = true,
-                ["supportsReasoningSummary"] = true,
-                ["supportsReasoningSummaries"] = true,
-                ["supportsEncryptedReasoning"] = true,
-                ["supportsTextVerbosity"] = true,
-                ["supportVerbosity"] = true,
-                ["supportsTools"] = true,
-                ["supportsImageInput"] = true,
-                ["supportsAudioInput"] = false,
-                ["inputModalities"] = new[] { "text", "image" },
-                ["webSearchToolType"] = model.WebSearchSupportsImage ? "text_and_image" : "text",
-                ["supportsParallelToolCalls"] = !model.UseResponsesLite,
-                ["supportsImageDetailOriginal"] = model.SupportsImageDetailOriginal,
-                ["useResponsesLite"] = model.UseResponsesLite,
-                ["defaultTextVerbosity"] = model.DefaultTextVerbosity,
-                ["requiresWebSocket"] = false,
-                ["contextWindow"] = model.ContextWindow,
-                ["contextWindowTokens"] = model.ContextWindow,
-                ["inputTokenLimit"] = model.ContextWindow,
-                ["maxInputTokens"] = model.ContextWindow,
-                ["outputTokenLimit"] = DefaultOutputTokenLimit,
-                ["maxTokens"] = DefaultOutputTokenLimit,
-                [AgentTokenBudgetResolver.CompactionRatioCapabilityKey] = OpenAIKnownModelLimits.CodexCompactionRatio,
-            })
+            Capabilities: capabilities)
         {
             ContextSizes = model.MaxContextWindow > model.ContextWindow ? [model.ContextWindow, model.MaxContextWindow] : null,
         };
+    }
 
     private static IReadOnlyList<AgentReasoningEffort> CreateSupportedReasoningEfforts(CodexStaticModel model)
     {

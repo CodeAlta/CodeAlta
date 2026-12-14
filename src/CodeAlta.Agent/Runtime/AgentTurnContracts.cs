@@ -628,6 +628,9 @@ public sealed record AgentTurnRequest
     /// </summary>
     public bool IsStandalone { get; init; }
 
+    /// <summary>Whether this request belongs to a child session rather than the root task.</summary>
+    public bool IsChildSession { get; init; }
+
     /// <summary>
     /// Gets or initializes the persisted local session state.
     /// </summary>
