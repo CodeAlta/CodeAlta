@@ -40,6 +40,45 @@ public sealed class CodeAltaHostTests
     }
 
     [TestMethod]
+    public async Task DisposeAsync_ReportsGranularShutdownStepsAndDescribesShutdownState()
+    {
+        using var temp = TempDirectory.Create();
+        var projectRoot = Path.Combine(temp.Path, "project");
+        Directory.CreateDirectory(projectRoot);
+        var steps = new List<string>();
+        var options = new CodeAltaHostOptions
+        {
+            GlobalRoot = Path.Combine(temp.Path, "home"),
+            CurrentProjectPath = projectRoot,
+            IsHeadless = true,
+            HasInteractiveUi = false,
+            PluginSafeMode = true,
+            StartPlugins = false,
+            RawArguments = ["--headless"],
+            ShutdownStep = steps.Add,
+        };
+
+        var host = await CodeAltaHost.CreateAsync(options, CancellationToken.None).ConfigureAwait(false);
+        await host.DisposeAsync().ConfigureAwait(false);
+
+        CollectionAssert.Contains(steps, "host: scripts");
+        CollectionAssert.Contains(steps, "host: commands and reads");
+        CollectionAssert.Contains(steps, "host: session runtime");
+        CollectionAssert.Contains(steps, "host: active sessions");
+        CollectionAssert.Contains(steps, "host: provider probes");
+        CollectionAssert.Contains(steps, "host: model providers");
+        CollectionAssert.Contains(steps, "host: plugins");
+        CollectionAssert.Contains(steps, "host: database");
+        foreach (var step in steps)
+        {
+            Assert.IsLessThanOrEqualTo(64, step.Length, $"Shutdown step '{step}' exceeds DesktopClosing's 64-char limit.");
+        }
+
+        var description = host.DescribeShutdownState();
+        StringAssert.Contains(description, "step=");
+    }
+
+    [TestMethod]
     public async Task CreateAsync_OpensTheApplicationDatabaseOfItsStateRootAndSharesItWithItsPlugins()
     {
         using var temp = TempDirectory.Create();

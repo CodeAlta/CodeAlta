@@ -9,6 +9,7 @@ namespace CodeAlta.Desktop;
 internal static class DesktopLogging
 {
     private const string FailureLoggerName = "CodeAlta.Desktop.Startup";
+    internal const int RetainedLogFileCountLimit = 20;
 
     internal static DesktopLogCapture? Initialize(string dataRoot)
         => Initialize(dataRoot, null, out _);
@@ -44,13 +45,9 @@ internal static class DesktopLogging
         config.RootLogger.MinimumLevel = LogLevel.Warn;
         var capture = new DesktopLogCapture();
         config.RootLogger.Writers.Add(new DesktopCaptureLogWriter(capture) { Masker = masker });
-        var file = new FileLogWriter(new FileLogWriterOptions(Path.Combine(directory, "codealta.log"))
-        {
-            Formatter = masker is null ? StandardLogFormatter.Instance : new AgentSecretMaskingLogFormatter(StandardLogFormatter.Instance, masker),
-            AutoFlush = true, FileSizeLimitBytes = 10L * 1024 * 1024,
-            RollingInterval = FileRollingInterval.Daily, RetainedFileCountLimit = 10,
-            FailureMode = FileLogWriterFailureMode.Ignore,
-        });
+        var logPath = Path.Combine(directory, "codealta.log");
+        LogFormatter formatter = masker is null ? StandardLogFormatter.Instance : new AgentSecretMaskingLogFormatter(StandardLogFormatter.Instance, masker);
+        var file = CreateFileWriter(logPath, formatter, out var rotationFailure);
         config.RootLogger.Writers.Add(file);
         // The levels of the features come from [logging]; a developer also looks closer at some loggers, for instance
         // what the Claude Code CLI sends (CODEALTA_DEBUG_LOGGERS=CodeAlta.ClaudeCode.Protocol): they are written at the
@@ -69,6 +66,11 @@ internal static class DesktopLogging
         flushConfig.OverflowMode = LoggerOverflowMode.Block;
         flushConfig.Writers.Add(flush);
         LogManager.InitializeForAsync(config);
+        if (rotationFailure is not null)
+        {
+            LogManager.GetLogger("CodeAlta.Desktop").Warn(rotationFailure,
+                "Startup log rotation could not archive the previous codealta.log; continuing in append mode.");
+        }
         flushPending = flush.Wait;
         // An exception no code catches, or a task whose failure nobody awaits, is written down: otherwise a part of
         // the application that stopped working leaves nothing to investigate.
@@ -76,6 +78,90 @@ internal static class DesktopLogging
             ReportFailure(args.ExceptionObject as Exception, $"Unhandled exception (terminating: {args.IsTerminating}).");
         TaskScheduler.UnobservedTaskException += static (_, args) => ReportUnobservedTask(args.Exception);
         return capture;
+    }
+
+    // Perform startup archival before constructing FileLogWriter so a locked file on Windows never triggers
+    // FileLogWriter's throwing constructor path (which would leak an undisposed FileStream). When the existing
+    // file cannot be renamed, disable size/interval rolling so appends still succeed even past 10 MiB.
+    private static FileLogWriter CreateFileWriter(string logPath, LogFormatter formatter, out Exception? rotationFailure)
+    {
+        rotationFailure = TryRotateExistingLogOnStartup(logPath, RetainedLogFileCountLimit);
+        var rollingAvailable = rotationFailure is null;
+        return new FileLogWriter(new FileLogWriterOptions(logPath)
+        {
+            Formatter = formatter,
+            AutoFlush = true,
+            FileSizeLimitBytes = rollingAvailable ? 10L * 1024 * 1024 : null,
+            RollingInterval = rollingAvailable ? FileRollingInterval.Daily : FileRollingInterval.None,
+            RetainedFileCountLimit = RetainedLogFileCountLimit,
+            RollOnStartup = false,
+            FailureMode = FileLogWriterFailureMode.Ignore,
+        });
+    }
+
+    private static Exception? TryRotateExistingLogOnStartup(string logPath, int retainedFileCountLimit)
+    {
+        try
+        {
+            var info = new FileInfo(logPath);
+            if (!info.Exists || info.Length == 0)
+            {
+                return null;
+            }
+
+            var directory = info.DirectoryName!;
+            var prefix = Path.GetFileNameWithoutExtension(logPath);
+            var extension = Path.GetExtension(logPath);
+            var stamp = DateTime.UtcNow.ToString("yyyyMMddHHmmssfff", System.Globalization.CultureInfo.InvariantCulture);
+            var moved = false;
+            for (var sequence = 0L; ; sequence++)
+            {
+                var suffix = sequence == 0 ? stamp : $"{stamp}.{sequence.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+                var archivePath = Path.Combine(directory, $"{prefix}.{suffix}{extension}");
+                try
+                {
+                    File.Move(logPath, archivePath, overwrite: false);
+                    moved = true;
+                    break;
+                }
+                catch (FileNotFoundException)
+                {
+                    return null;
+                }
+                catch (IOException) when (File.Exists(archivePath))
+                {
+                }
+            }
+
+            if (moved && retainedFileCountLimit > 0)
+            {
+                PruneOldArchivesBestEffort(directory, prefix, extension, retainedFileCountLimit);
+            }
+
+            return null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return exception;
+        }
+    }
+
+    private static void PruneOldArchivesBestEffort(string directory, string prefix, string extension, int retainedFileCountLimit)
+    {
+        try
+        {
+            var archives = Directory.GetFiles(directory, $"{prefix}.*{extension}")
+                .OrderByDescending(static path => path, StringComparer.OrdinalIgnoreCase)
+                .Skip(retainedFileCountLimit);
+            foreach (var archive in archives)
+            {
+                try { File.Delete(archive); }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+        }
     }
 
     // The log starts before anything else: settings that cannot be read leave the defaults, and say so once it runs.
