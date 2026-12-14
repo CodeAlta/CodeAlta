@@ -174,9 +174,9 @@ public sealed class MobileWorkItemsTests
 
         // A tier gives the model; what alta refuses of the item is said beside the session that was created.
         alta.Answer("task give", (_, _) => FakeAlta.Transcript(1, new JsonObject { ["type"] = "alta.error", ["message"] = "The project has no task." }));
-        var refused = await api.StartWorkItemAsync("p1", "task", Parser, new JsonObject { ["tier"] = "quick" }, default);
+        var refused = await api.StartWorkItemAsync("p1", "task", Parser, new JsonObject { ["tier"] = "review" }, default);
         Assert.AreEqual(("new-1", "The project has no task."), ((string?)refused!["id"], (string?)refused["sendError"]));
-        CollectionAssert.AreEqual(new[] { "session", "create", "--project", "p1", "--space", "personal", "--tier", "quick" }, alta.CallsOf("session create").Last());
+        CollectionAssert.AreEqual(new[] { "session", "create", "--project", "p1", "--space", "personal", "--tier", "review" }, alta.CallsOf("session create").Last());
 
         // The session has the item, but its file could not be written: what alta says of it is passed on.
         alta.Answer("task give", new JsonObject { ["type"] = "alta.task.given", ["id"] = Parser, ["sessionId"] = "new-1", ["warning"] = "The file could not be written." });
@@ -185,7 +185,7 @@ public sealed class MobileWorkItemsTests
 
         // Everything is checked before a session is created.
         var created = alta.CallsOf("session create").Length;
-        Assert.AreEqual("Unknown tier.", (string?)(await api.StartWorkItemAsync("p1", "task", Parser, new JsonObject { ["tier"] = "huge" }, default))!["error"]);
+        Assert.AreEqual("Invalid tier name.", (string?)(await api.StartWorkItemAsync("p1", "task", Parser, new JsonObject { ["tier"] = "bad_tier" }, default))!["error"]);
         Assert.AreEqual("A session already carries it out.", (string?)(await api.StartWorkItemAsync("p1", "task", "doing", new JsonObject(), default))!["error"]);
         Assert.AreEqual("It is closed: reopen it first.", (string?)(await api.StartWorkItemAsync("p1", "task", "closed", new JsonObject(), default))!["error"]);
         Assert.IsNull(await api.StartWorkItemAsync("hidden", "task", Parser, new JsonObject(), default));
@@ -245,7 +245,7 @@ public sealed class MobileWorkItemsTests
         var again = await api.StartWorkItemAsync("p1", "task", Parser, new JsonObject(), default).WithinAsync(TestTime.Seconds(20));
         Assert.AreEqual("The session takes no prompt.", (string?)again!["sendError"], "started again, not told that it is being started");
         // A refusal before anything is created ends the start as well.
-        Assert.AreEqual("Unknown tier.", (string?)(await api.StartWorkItemAsync("p1", "task", Parser, new JsonObject { ["tier"] = "huge" }, default))!["error"]);
+        Assert.AreEqual("Invalid tier name.", (string?)(await api.StartWorkItemAsync("p1", "task", Parser, new JsonObject { ["tier"] = "bad_tier" }, default))!["error"]);
         alta.Answer("session create", (_, _) => FakeAlta.Transcript(1, new JsonObject { ["type"] = "alta.error", ["message"] = "No model provider is enabled." }));
         Assert.AreEqual("No model provider is enabled.", await RefusalAsync(Parser));
         Assert.AreEqual("No model provider is enabled.", await RefusalAsync(Parser));

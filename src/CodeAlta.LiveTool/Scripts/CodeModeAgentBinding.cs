@@ -68,7 +68,7 @@ public sealed class CodeModeAgentBinding : ICodeModeCallHandler
         new("title", """{"type":"string","description":"The title of the session."}"""),
         new("model", """{"type":"string","description":"provider:model or provider:model@reasoning, as alta.model.list({}) lists them; with `provider`, the id of a model of that provider. The model and the reasoning effort of this session when neither model nor tier is given."}""", Alias: "modelRef"),
         new("provider", """{"type":"string","description":"The provider of `model`, when `model` is only the id of a model."}"""),
-        new("tier", """{"type":"string","enum":["complex","standard","quick"],"description":"A tier of models of the settings, instead of a model."}"""),
+        new("tier", """{"type":"string","description":"A built-in or custom tier of models of the session's settings, instead of a model."}"""),
         new("reasoning", """{"type":"string","enum":["minimal","low","medium","high","xhigh","max","persistent","none"],"description":"The reasoning effort, over the one of the model or of the tier."}""", Alias: "effort"),
         new("agent", """{"type":"string","description":"The agent prompt, such as default or plan (alta.prompt.list({}) lists them)."}""", Alias: "promptId"),
         new("sandbox", """{"type":"string","description":"A sandbox profile (alta.sandbox.list({}) lists them); a script turns a sandbox on, never off."}"""),

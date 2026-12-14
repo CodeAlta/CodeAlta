@@ -54,6 +54,29 @@ public sealed class ModelTierSelectionTests
     }
 
     [TestMethod]
+    public void SelectsCustomTierWithItsChoiceAndFallsBackToTheFirstRankedTier()
+    {
+        var scope = ModelTierScope.Of(ModelSettings.Read(new CodeAltaModelSettingsDocument
+        {
+            Tiers = new CodeAltaModelTiersDocument { Standard = ["p:standard", "p:shared"], Complex = ["p:standard"] },
+            CustomTiers =
+            [
+                new() { Name = "review", Models = ["p:shared@high", "p:other"] },
+                new() { Name = "extra", Models = ["p:shared", "p:standard"] },
+            ],
+        }), space: null, SpaceAssignments.Empty);
+
+        Assert.IsTrue(ModelTier.TryParse("review", out var review));
+        Assert.IsTrue(ModelTier.TryParse("unknown", out var unknown));
+        var selected = ModelTierSelection.SelectForNewSession(scope, review, [], key => Provider(key), null);
+        Assert.AreEqual(review, selected?.Tier);
+        Assert.AreEqual("shared", selected?.ModelId);
+        Assert.AreEqual(review, scope.Tiers.FindTierOf("p", "shared"));
+        Assert.AreEqual(ModelTier.Standard, scope.Tiers.FindTierOf("p", "standard"));
+        Assert.IsNull(ModelTierSelection.SelectForNewSession(scope, unknown, [], key => Provider(key), null));
+    }
+
+    [TestMethod]
     public void GivesNothingForATierWithoutAUsableTarget()
     {
         Assert.IsNull(ModelTierSelection.SelectForNewSession(Scope("a:m"), ModelTier.Complex, [], key => Provider(key), null));

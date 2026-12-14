@@ -8,7 +8,7 @@ namespace CodeAlta.Desktop.Rpc;
 
 internal sealed partial class GlobalConfigService
 {
-    private const int MaximumTierTargets = 16;
+    private const int MaximumTierTargets = ModelTierSettings.MaximumTargets;
 
     /// <summary>Gets the states of the configured providers, which say what each tier gives now; none when null.</summary>
     internal Func<IReadOnlyList<ModelProviderStateSnapshot>>? ProviderStates { get; init; }
@@ -57,7 +57,8 @@ internal sealed partial class GlobalConfigService
         var states = providers ?? [];
         var scope = space is null ? ModelTierScope.Of(settings, null, SpaceAssignments.Empty)
             : ModelTierScope.Of(settings, space, assignments, providers);
-        return new("ok", ToItems(scope, states), ToItem(scope.Fallback), null)
+        var problem = space?.ModelTierProblem;
+        return new(problem is null ? "ok" : "invalid", ToItems(scope, states), ToItem(scope.Fallback), problem is null ? null : Bound(problem))
         {
             Source = scope.FromSpace ? "space" : "global", SpaceId = space?.Id,
             AdaptiveSource = scope.AdaptiveFromSpace ? "space" : "global",
@@ -71,7 +72,7 @@ internal sealed partial class GlobalConfigService
     // change once it is, and the window reads them again (#367). The providers are prepared once the window shows.
     private static bool Pending(ModelTierScope scope, IReadOnlyList<ModelProviderStateSnapshot> states)
     {
-        var keys = CodeAlta.Catalog.ModelTiers.ModelTiers.All.SelectMany(tier => scope.Tiers.Get(tier))
+        var keys = scope.Tiers.Definitions.SelectMany(definition => scope.Tiers.Get(definition.Tier))
             .Where(target => scope.IsProviderAvailable(target.ProviderKey)).Select(static target => target.ProviderKey)
             .Concat(scope.Adaptive?.Levels.SelectMany(static level => level.Critics.Prepend(level.Model)).Select(static target => target.ProviderKey) ?? [])
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -182,13 +183,16 @@ internal sealed partial class GlobalConfigService
         if (request.SpaceId is not null && Spaces is null) return new("unavailable", [], null, null);
         if (request.SpaceId is not null && request.UseGlobal)
             return await SaveSpaceTiersAsync(request.SpaceId, null, cancellationToken).ConfigureAwait(false);
-        if (request.Tiers is null || request.Fallback is null || request.Tiers.Count > CodeAlta.Catalog.ModelTiers.ModelTiers.All.Count)
+        if (request.Tiers is null || request.Fallback is null || request.Tiers.Count > ModelTierSettings.Empty.Definitions.Count + ModelTierSettings.MaximumCustomTiers)
             return new("invalid", [], null, "The tiers are not complete.");
         var document = new CodeAltaModelTiersDocument();
+        var customTiers = new List<CodeAltaModelCustomTierDocument>();
+        var seen = new HashSet<ModelTier>();
         foreach (var list in request.Tiers)
         {
-            if (list?.Targets is null || CodeAlta.Catalog.ModelTiers.ModelTiers.Parse(list.Tier) is not { } tier || list.Targets.Count > MaximumTierTargets)
+            if (list?.Targets is null || !ModelTier.TryParse(list.Tier, out var tier) || list.Targets.Count > MaximumTierTargets)
                 return new("invalid", [], null, "The tiers are not complete.");
+            if (!seen.Add(tier)) return new("invalid", [], null, $"The '{tier.Name}' tier is set twice.");
             var written = new List<string>();
             foreach (var target in list.Targets)
             {
@@ -206,11 +210,17 @@ internal sealed partial class GlobalConfigService
                 written.Add(efforts.Count == 0 ? $"{target.ProviderKey.Trim()}:{target.ModelId.Trim()}" : $"{target.ProviderKey.Trim()}:{target.ModelId.Trim()}@{string.Join(',', efforts)}");
             }
 
-            switch (tier)
+            switch (tier.Name)
             {
-                case ModelTier.Complex: document.Complex = written; break;
-                case ModelTier.Standard: document.Standard = written; break;
-                default: document.Quick = written; break;
+                case "complex": document.Complex = written; break;
+                case "standard": document.Standard = written; break;
+                case "quick": document.Quick = written; break;
+                default:
+                    customTiers.Add(new CodeAltaModelCustomTierDocument
+                    {
+                        Name = tier.Name, Label = list.Label, Description = list.Description, Models = written,
+                    });
+                    break;
             }
         }
 
@@ -220,6 +230,7 @@ internal sealed partial class GlobalConfigService
             settings = ModelSettings.Read(new CodeAltaModelSettingsDocument
             {
                 Tiers = document,
+                CustomTiers = customTiers,
                 Fallback = new CodeAltaModelFallbackDocument
                 {
                     Enabled = request.Fallback.Enabled,
@@ -272,7 +283,7 @@ internal sealed partial class GlobalConfigService
 
         return await SaveSpaceModelsAsync(spaceId, sessions =>
         {
-            var tiers = models is null ? null : SpaceModelTiers.From(models.Tiers);
+            var tiers = models is null ? null : SpaceModelTiers.From(models.Tiers, keepEmpty: true);
             var fallback = tiers is null ? null : sessions.Fallback is not null || models!.Fallback != global ? models!.Fallback : null;
             return sessions with { Tiers = tiers, Fallback = fallback };
         }, cancellationToken).ConfigureAwait(false);
@@ -328,11 +339,14 @@ internal sealed partial class GlobalConfigService
 
     private static IReadOnlyList<ModelTierList> ToItems(ModelTierScope scope, IReadOnlyList<ModelProviderStateSnapshot> states)
     {
-        return [.. CodeAlta.Catalog.ModelTiers.ModelTiers.All.Select(tier => new ModelTierList(
-            CodeAlta.Catalog.ModelTiers.ModelTiers.NameOf(tier),
-            [.. scope.Tiers.Get(tier).Select(static target => new ModelTierTargetItem(target.ProviderKey, target.ModelId, [.. target.Reasoning.Select(static effort => effort.ToString())]))])
+        return [.. scope.Tiers.Definitions.Select(definition => new ModelTierList(
+            definition.Tier.Name,
+            [.. scope.Tiers.Get(definition.Tier).Select(static target => new ModelTierTargetItem(target.ProviderKey, target.ModelId, [.. target.Reasoning.Select(static effort => effort.ToString())]))])
         {
-            Choice = ModelTierResolver.Resolve(scope, tier, states) is { } choice
+            BuiltIn = definition.Tier.IsBuiltIn,
+            Label = definition.Label,
+            Description = definition.Description,
+            Choice = ModelTierResolver.Resolve(scope, definition.Tier, states) is { } choice
                 ? new ModelTierChoiceItem(choice.ProviderKey, choice.ModelId, choice.Reasoning?.ToString(), choice.ProviderDisplayName, choice.ModelDisplayName)
                 : null,
         })];
@@ -436,7 +450,7 @@ internal sealed record GlobalConfigSaveModelTiersRequest(string ExpectedEpoch, I
 /// wrong, then shown as none); <c>unavailable</c>, <c>stale_epoch</c>, <c>read_failed</c> or <c>write_failed</c>.
 /// </summary>
 /// <param name="Status">The status.</param>
-/// <param name="Tiers">Complex, standard and quick, in this order.</param>
+/// <param name="Tiers">Complex, standard and quick, followed by custom tiers in display order.</param>
 /// <param name="Fallback">The fallback, when the tiers were read.</param>
 /// <param name="Message">What is wrong, for <c>invalid</c>.</param>
 internal sealed record GlobalConfigModelTiersResponse(string Status, IReadOnlyList<ModelTierList> Tiers, ModelFallbackSetting? Fallback, string? Message)
@@ -470,10 +484,19 @@ internal sealed record GlobalConfigModelTiersResponse(string Status, IReadOnlyLi
 }
 
 /// <summary>A tier of models: its targets in order of preference, and the model it gives now.</summary>
-/// <param name="Tier"><c>complex</c>, <c>standard</c> or <c>quick</c>.</param>
+/// <param name="Tier">The stable tier name.</param>
 /// <param name="Targets">The targets in order.</param>
 internal sealed record ModelTierList(string Tier, IReadOnlyList<ModelTierTargetItem> Targets)
 {
+    /// <summary>Gets the display name for a custom tier.</summary>
+    public string? Label { get; init; }
+
+    /// <summary>Gets guidance on when to use a custom tier.</summary>
+    public string? Description { get; init; }
+
+    /// <summary>Gets whether this is one of CodeAlta's three tiers.</summary>
+    public bool BuiltIn { get; init; }
+
     /// <summary>Gets the first target that is ready now, or null when none is (or for a request).</summary>
     public ModelTierChoiceItem? Choice { get; init; }
 }

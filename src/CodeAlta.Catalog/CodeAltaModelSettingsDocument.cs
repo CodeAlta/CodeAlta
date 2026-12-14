@@ -9,6 +9,10 @@ public sealed class CodeAltaModelSettingsDocument
     [JsonPropertyName("tiers")]
     public CodeAltaModelTiersDocument? Tiers { get; set; }
 
+    /// <summary>Gets or sets the user's tiers in display order.</summary>
+    [JsonPropertyName("custom_tiers")]
+    public List<CodeAltaModelCustomTierDocument>? CustomTiers { get; set; }
+
     /// <summary>Gets or sets when a session goes on with the next target of its tier after a failure.</summary>
     [JsonPropertyName("fallback")]
     public CodeAltaModelFallbackDocument? Fallback { get; set; }
@@ -16,6 +20,26 @@ public sealed class CodeAltaModelSettingsDocument
     /// <summary>Gets or sets how CodeAlta chooses the model of each turn of a session on Adaptive; not set up when absent.</summary>
     [JsonPropertyName("adaptive")]
     public CodeAltaModelAdaptiveDocument? Adaptive { get; set; }
+}
+
+/// <summary>Represents one entry of <c>[[models.custom_tiers]]</c>.</summary>
+public sealed class CodeAltaModelCustomTierDocument
+{
+    /// <summary>Gets or sets the stable name.</summary>
+    [JsonPropertyName("name")]
+    public string? Name { get; set; }
+
+    /// <summary>Gets or sets the display name.</summary>
+    [JsonPropertyName("label")]
+    public string? Label { get; set; }
+
+    /// <summary>Gets or sets guidance on when to use the tier.</summary>
+    [JsonPropertyName("description")]
+    public string? Description { get; set; }
+
+    /// <summary>Gets or sets the ordered list of model targets.</summary>
+    [JsonPropertyName("models")]
+    public List<string>? Models { get; set; }
 }
 
 /// <summary>

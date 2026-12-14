@@ -9,7 +9,7 @@ export const meta = {
     pr: { type: "integer", description: "The number of the pull request; read from `event` when left out.", optional: true },
     event: { type: "string", description: "What started the run: an automation on pull requests gives it, with the number of the pull request.", optional: true },
     lenses: { type: "array", items: { type: "string" }, description: "The angles of the review, one session each.", default: ["correctness", "security", "tests", "readability"] },
-    tier: { type: "string", description: "The tier of the reviewing sessions: complex, standard or quick.", default: "standard" },
+    tier: { type: "string", description: "The built-in or custom tier of the reviewing sessions.", default: "standard" },
   },
   steps: [
     { id: "read", title: "Read the pull request" },

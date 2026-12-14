@@ -1280,6 +1280,11 @@ input.scheme-color-well:disabled { cursor: not-allowed; opacity: .6; }
 .model-tier { display: grid; align-content: start; gap: 4px; min-width: 0; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); }
 .model-tier[data-over="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent-soft); }
 .model-tier h3 { display: flex; align-items: baseline; gap: 8px; min-width: 0; margin: 0 0 2px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+/* A tier of the user's own: its buttons at the end of its title, and its description under it. */
+.model-tier-actions { display: inline-flex; flex: none; gap: 0; margin-left: auto; text-transform: none; }
+.model-tier-actions .bp6-button { min-width: 22px; min-height: 22px; padding: 2px; }
+.model-tier-description { margin: 0 0 2px; overflow: hidden; color: var(--muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.model-tier-add-tier.bp6-button { justify-self: start; }
 .model-tier-gives { overflow: hidden; color: var(--muted); font-size: 11px; font-weight: normal; letter-spacing: 0; text-overflow: ellipsis; text-transform: none; white-space: nowrap; }
 .model-tier-targets { display: grid; gap: 3px; margin: 0; padding: 0; list-style: none; }
 .model-tier-target { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 30px; padding: 2px 2px 2px 4px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel); }

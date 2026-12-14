@@ -174,7 +174,7 @@ public sealed class AutomationHostTests
         Assert.AreEqual("refused", (await fixture.Rpc.SaveAsync(new(Epoch, Input("x"), "unknown"), default)).Status);
         Assert.AreEqual("invalid_request", (await fixture.Rpc.SaveAsync(new(Epoch, Input("x") with { Id = "not-an-id" }, null), default)).Status);
         Assert.AreEqual("invalid_request", (await fixture.Rpc.SaveAsync(new(Epoch, Input("x") with { Effort = "extreme" }, null), default)).Status);
-        Assert.AreEqual("invalid_request", (await fixture.Rpc.SaveAsync(new(Epoch, Input("x") with { Tier = "fastest" }, null), default)).Status);
+        Assert.AreEqual("invalid_request", (await fixture.Rpc.SaveAsync(new(Epoch, Input("x") with { Tier = "invalid_tier" }, null), default)).Status);
         Assert.AreEqual(("refused", "An automation runs on a tier or on a model, not both."), Outcome(await fixture.Rpc.SaveAsync(new(Epoch, Input("x") with { Tier = "quick", Provider = "codex" }, null), default)));
         StringAssert.Contains((await fixture.Rpc.SaveAsync(new(Epoch, Input("x") with { Tier = "quick", RunsOn = "mac" }, null), default)).Message, "names its model");
 
@@ -449,7 +449,7 @@ public sealed class AutomationHostTests
         Assert.AreEqual("adaptive:high", Text(await fixture.One("alta.automation", "automation", "show", Text(tiered, "id")!), "tier"));
         foreach (var (arguments, expected) in new (string[], string)[]
                  {
-                     (["automation", "create", "--name", "x", "--content", "y", "--tier", "fastest"], "usage.invalidTier"),
+                     (["automation", "create", "--name", "x", "--content", "y", "--tier", "invalid_tier"], "usage.invalidTier"),
                      (["automation", "create", "--name", "x", "--content", "y", "--tier", "quick", "--model", "codex"], "usage.modelConflict"),
                  })
         {
@@ -1392,7 +1392,7 @@ public sealed class AutomationHostTests
             var providerId = provider.Descriptor.ProviderId.Value;
             Assert.AreEqual("invalid_request", (await rpc.RunAsync(new(Epoch, "triage", project.Id, "{\"days\": 3}", ModelId: "fixture-model"), default)).Status, "a model without its provider");
             Assert.AreEqual("invalid_request", (await rpc.RunAsync(new(Epoch, "triage", project.Id, "{\"days\": 3}", ProviderId: providerId, Tier: "quick"), default)).Status, "a tier and a provider");
-            Assert.AreEqual("invalid_request", (await rpc.RunAsync(new(Epoch, "triage", project.Id, "{\"days\": 3}", Tier: "fastest"), default)).Status, "a tier that is none");
+            Assert.AreEqual("invalid_request", (await rpc.RunAsync(new(Epoch, "triage", project.Id, "{\"days\": 3}", Tier: "invalid_tier"), default)).Status, "a tier that is none");
             foreach (var (model, effort, expected) in new (string, string?, string)[]
                      {
                          ("other-model", null, "does not offer the model 'other-model'"),

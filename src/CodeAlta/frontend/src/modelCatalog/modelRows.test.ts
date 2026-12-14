@@ -22,7 +22,11 @@ const models = new Map([
   ]],
 ]);
 const tiers: TierState = { ...emptyTiers,
-  tiers: { complex: [{ providerKey: "Zeta", modelId: "Z-LARGE", reasoning: ["High"] }], standard: [], quick: [{ providerKey: "zeta", modelId: "z-small", reasoning: [] }, { providerKey: "gone", modelId: "a-open", reasoning: [] }] },
+  tiers: [
+    { ...emptyTiers.tiers[0], targets: [{ providerKey: "Zeta", modelId: "Z-LARGE", reasoning: ["High"] }] }, emptyTiers.tiers[1],
+    { ...emptyTiers.tiers[2], targets: [{ providerKey: "zeta", modelId: "z-small", reasoning: [] }, { providerKey: "gone", modelId: "a-open", reasoning: [] }] },
+    { tier: "review", builtIn: false, label: "Review", description: null, targets: [{ providerKey: "alpha", modelId: "a-mini", reasoning: [] }], choice: null },
+  ],
   adaptive: { level: "medium", levels: [
     { level: "low", model: { providerKey: "zeta", modelId: "z-small", reasoning: [] }, critics: [], choice: null },
     { level: "max", model: { providerKey: "zeta", modelId: "z-large", reasoning: [] }, critics: [{ providerKey: "alpha", modelId: "a-mini", reasoning: [] }, { providerKey: "zeta", modelId: "z-large", reasoning: [] }], choice: null },
@@ -40,12 +44,12 @@ test("the rows are the models of every provider, in the order of the providers a
 });
 
 test("a model says the tiers and the levels of Adaptive that use it, whatever the case of its names", () => {
-  assert.deepEqual(modelUses(tiers, "zeta", "z-large"), [{ kind: "tier", tier: "complex" }, { kind: "adaptive", level: "max", critic: false }, { kind: "adaptive", level: "max", critic: true }]);
-  assert.deepEqual(modelUses(tiers, "zeta", "z-small"), [{ kind: "tier", tier: "quick" }, { kind: "adaptive", level: "low", critic: false }]);
-  assert.deepEqual(modelUses(tiers, "alpha", "a-mini"), [{ kind: "adaptive", level: "max", critic: true }]);
+  assert.deepEqual(modelUses(tiers, "zeta", "z-large"), [{ kind: "tier", tier: "complex", label: null }, { kind: "adaptive", level: "max", critic: false }, { kind: "adaptive", level: "max", critic: true }]);
+  assert.deepEqual(modelUses(tiers, "zeta", "z-small"), [{ kind: "tier", tier: "quick", label: null }, { kind: "adaptive", level: "low", critic: false }]);
+  assert.deepEqual(modelUses(tiers, "alpha", "a-mini"), [{ kind: "tier", tier: "review", label: "Review" }, { kind: "adaptive", level: "max", critic: true }], "a tier of the user's own after those of CodeAlta");
   assert.deepEqual(modelUses(tiers, "alpha", "a-open"), [], "the same id of another provider is another model");
   assert.deepEqual(modelUses(null, "zeta", "z-large"), []);
-  assert.deepEqual(rows.map(row => row.uses.length), [3, 2, 0, 0, 1]);
+  assert.deepEqual(rows.map(row => row.uses.length), [3, 2, 0, 0, 2]);
 });
 
 test("the facets count the models of each value, and offer only what the catalog knows", () => {
@@ -53,7 +57,7 @@ test("the facets count the models of each value, and offer only what the catalog
   assert.deepEqual([...counts.provider], [["zeta", 3], ["alpha", 2]]);
   assert.deepEqual(Object.fromEntries(counts.capability), { reasoning: 2, tools: 4, image: 2, structured: 2 });
   assert.deepEqual(Object.fromEntries(counts.status), { current: 4, deprecated: 1 });
-  assert.deepEqual(Object.fromEntries(counts.used), { tiers: 2, adaptive: 3 });
+  assert.deepEqual(Object.fromEntries(counts.used), { tiers: 3, adaptive: 3 });
   assert.deepEqual(Object.fromEntries(counts.property), { price: 3, openWeights: 1 });
   // Without a deprecated model the status would not narrow the list; without tiers, prices or open weights there is nothing to choose.
   const plain = modelFacetCounts(modelRows(providers, new Map([["zeta", [model("one")]]]), null));
@@ -78,7 +82,7 @@ test("the filters combine with each other and with the text", () => {
   assert.deepEqual(ids(filterModels(rows, { status: ["deprecated"] }, "")), ["z-old"]);
   assert.deepEqual(ids(filterModels(rows, { status: ["current"] }, "")), ["z-large", "z-small", "a-open", "a-mini"]);
   // Used in a tier, in a level of Adaptive, or in either.
-  assert.deepEqual(ids(filterModels(rows, { used: ["tiers"] }, "")), ["z-large", "z-small"]);
+  assert.deepEqual(ids(filterModels(rows, { used: ["tiers"] }, "")), ["z-large", "z-small", "a-mini"]);
   assert.deepEqual(ids(filterModels(rows, { used: ["adaptive"] }, "")), ["z-large", "z-small", "a-mini"]);
   assert.deepEqual(ids(filterModels(rows, { used: ["tiers", "adaptive"], provider: ["alpha"] }, "")), ["a-mini"]);
   // The text is every word, in the provider, the name, the id or the description.

@@ -11,7 +11,7 @@ public enum SkillModelCandidateKind
     /// <summary>Explicitly keeps the active session's model (<c>inherit</c>).</summary>
     Inherit = 0,
 
-    /// <summary>Selects a model from a CodeAlta model tier (<c>tier:complex</c>, <c>tier:standard</c>, <c>tier:quick</c>).</summary>
+    /// <summary>Selects a model from a CodeAlta model tier (<c>tier:complex</c>, <c>tier:standard</c>, <c>tier:quick</c>, or <c>tier:&lt;custom&gt;</c>).</summary>
     Tier = 1,
 
     /// <summary>Selects a model by provider ref (<c>provider:model[@effort]</c>), bare model id, or family alias.</summary>
@@ -84,7 +84,7 @@ public static class SkillExecutionHintSyntax
     }
 
     /// <summary>
-    /// Parses a model tier hint (<c>complex</c>, <c>standard</c>, <c>quick</c>, or <c>inherit</c>).
+    /// Parses a model tier hint (<c>complex</c>, <c>standard</c>, <c>quick</c>, a custom tier name, or <c>inherit</c>).
     /// </summary>
     /// <param name="value">Frontmatter tier value.</param>
     /// <param name="tier">Parsed model tier, or <see langword="null"/> when <paramref name="isInherit"/> is <see langword="true"/>.</param>
@@ -106,7 +106,7 @@ public static class SkillExecutionHintSyntax
             return true;
         }
 
-        tier = ModelTiers.ModelTiers.Parse(trimmed);
+        tier = ModelTier.TryParse(trimmed, out var parsed) ? parsed : null;
         return tier is not null;
     }
 
@@ -152,9 +152,9 @@ public static class SkillExecutionHintSyntax
                 tierPart = tierPart[..tierAt].Trim();
             }
 
-            if (ModelTiers.ModelTiers.Parse(tierPart) is not { } parsedTier)
+            if (!ModelTier.TryParse(tierPart, out var parsedTier))
             {
-                error = $"Model entry '{trimmed}' has unrecognized tier '{tierPart}'. Use complex, standard, or quick.";
+                error = $"Model entry '{trimmed}' has unrecognized tier '{tierPart}'. Use complex, standard, quick or a tier of your own.";
                 return false;
             }
 

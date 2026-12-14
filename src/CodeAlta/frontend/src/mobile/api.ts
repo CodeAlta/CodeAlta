@@ -1,5 +1,5 @@
 import { isLocalMachine, localKey, machineOf, newRequestId, qualifyPage, qualifySession, sessionBase } from "./machines";
-import type { ActionResult, ApprovalAnswer, ApprovalPage, ApprovalResult, AskAnswerRequest, AskPage, AskResult, EventPage, JobOutput, JobPage, LatestEventPage, LinkedFilePage, MachinePage, NewSessionRequest, NewSessionResult, Options, ProjectList, PromptAttachment, PromptMode, PromptSelection, QueuePage, SearchPage, Session, SessionChoices, SessionPage, TakeOverResult, ToolCallDetail, ToolOutputPage, ToolOutputPlace, UnqueueResult, UnsteerResult, WaitingPage, WaitingRun, WorkItem, WorkItemAction, WorkItemActResult, WorkItemList, WorkItemPage, WorkItemStartRequest } from "./contract";
+import type { ActionResult, ApprovalAnswer, ApprovalPage, ApprovalResult, AskAnswerRequest, AskPage, AskResult, EventPage, JobOutput, JobPage, LatestEventPage, LinkedFilePage, MachinePage, NewSessionRequest, NewSessionResult, Options, TierOptions, ProjectList, PromptAttachment, PromptMode, PromptSelection, QueuePage, SearchPage, Session, SessionChoices, SessionPage, TakeOverResult, ToolCallDetail, ToolOutputPage, ToolOutputPlace, UnqueueResult, UnsteerResult, WaitingPage, WaitingRun, WorkItem, WorkItemAction, WorkItemActResult, WorkItemList, WorkItemPage, WorkItemStartRequest } from "./contract";
 
 /** What the page says when the server no longer knows this phone. */
 export const signedOutMessage = "This phone is no longer connected: scan the QR code of the Mobile tab again.";
@@ -224,6 +224,8 @@ export function createApi(options: Readonly<{ fetch: FetchLike; store: KeyValueS
     stopJob: (id: string, jobId: string) => command<ActionResult>(`${session(id)}/jobs/${encodeURIComponent(jobId)}/stop`),
     projects: (machine?: string | null) => call<ProjectList>("GET", machineRoute(machine, "/api/projects", "/projects")),
     options: (machine?: string | null) => call<Options>("GET", machineRoute(machine, "/api/options", "/options")),
+    tiers: (machine: string, project: string | null) => call<TierOptions>("GET", machineRoute(machine, "/api/tiers", "/tiers")
+      + (project === null ? "" : `?project=${encodeURIComponent(project)}`)),
     /** Starts a session on this computer, or on the machine named. */
     create: async (request: NewSessionRequest, machine?: string | null) => {
       const result = await call<NewSessionResult>("POST", machineRoute(machine, "/api/sessions", "/sessions"), request);

@@ -277,10 +277,11 @@ public sealed class SpaceCatalog
             if (space is null) return new(SpaceChangeStatus.NotFound, Message: $"No space has the id '{id}'.");
             var settings = change(space.Settings) ?? SpaceSettings.Empty;
             if (settings.Problem() is { } problem) return new(SpaceChangeStatus.Invalid, Message: problem);
-            if (settings == space.Settings) return new(SpaceChangeStatus.Ok, space);
+            if (settings == space.Settings && space.IdentityProblem is null && space.ModelTierProblem is null) return new(SpaceChangeStatus.Ok, space);
             space.Settings = settings;
             // The file is written with valid settings only: nothing of it is left out any more.
             space.IdentityProblem = null;
+            space.ModelTierProblem = null;
             return await WriteAsync(space, cancellationToken).ConfigureAwait(false)
                 ? new(SpaceChangeStatus.Ok, space)
                 : new(SpaceChangeStatus.Conflict, Message: "The file of the space changed meanwhile.");

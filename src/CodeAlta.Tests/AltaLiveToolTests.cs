@@ -3014,9 +3014,9 @@ public sealed partial class AltaLiveToolTests
         StringAssert.Contains(empty.Stdout + empty.Stderr, "usage.noTier");
         var conflict = await dispatcher.InvokeAsync(["session", "create", "--project", project.Id, "--tier", "quick", "--provider", "alpha"], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
         StringAssert.Contains(conflict.Stdout + conflict.Stderr, "usage.tierConflict");
-        var invalid = await dispatcher.InvokeAsync(["session", "create", "--project", project.Id, "--tier", "fast"], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
+        var invalid = await dispatcher.InvokeAsync(["session", "create", "--project", project.Id, "--tier", "bad_tier"], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
         Assert.AreNotEqual(AltaExitCodes.Success, invalid.ExitCode);
-        StringAssert.Contains(invalid.Stdout + invalid.Stderr, "complex, standard or quick");
+        StringAssert.Contains(invalid.Stdout + invalid.Stderr, "a tier of your own");
     }
 
     [TestMethod]
@@ -3073,8 +3073,16 @@ public sealed partial class AltaLiveToolTests
             [models.tiers]
             quick = ["alpha:small@low", "beta:mini@low"]
             standard = ["alpha:big@medium", "beta:big@medium"]
+
+            [[models.custom_tiers]]
+            name = "review"
+            models = ["beta:mini@low"]
             """);
-        var tiers = ModelSettings.Read(new CodeAltaModelSettingsDocument { Tiers = new CodeAltaModelTiersDocument { Quick = ["beta:tiny@minimal"] } }).Tiers;
+        var tiers = ModelSettings.Read(new CodeAltaModelSettingsDocument
+        {
+            Tiers = new CodeAltaModelTiersDocument { Quick = ["beta:tiny@minimal"] },
+            CustomTiers = [new() { Name = "work-review", Models = ["beta:tiny@minimal"] }],
+        }).Tiers;
         await spaces.UpdateSettingsAsync("business", settings => settings with { NewSessions = new SpaceNewSessions(null, SpaceModelTiers.From(tiers)) }).ConfigureAwait(false);
 
         async Task<string?> Created(params string[] more)
@@ -3086,6 +3094,26 @@ public sealed partial class AltaLiveToolTests
 
         Assert.AreEqual("beta:tiny@minimal", await Created("--space", "business", "--tier", "quick").ConfigureAwait(false), "The tiers of the space replace the global ones.");
         Assert.AreEqual("alpha:small@low", await Created("--space", "personal", "--tier", "quick").ConfigureAwait(false));
+        Assert.AreEqual("beta:mini@low", await Created("--space", "default", "--tier", "review").ConfigureAwait(false));
+        Assert.AreEqual("beta:tiny@minimal", await Created("--space", "business", "--tier", "work-review").ConfigureAwait(false));
+        var unknown = await dispatcher.InvokeAsync(["session", "create", "--project", project.Id, "--space", "business", "--tier", "review"], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Usage, unknown.ExitCode);
+        StringAssert.Contains(unknown.Stdout + unknown.Stderr, "'review' is not a tier of this space");
+        var listed = await dispatcher.InvokeAsync(["model", "tiers", "--space", "business"], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Success, listed.ExitCode, listed.Stderr);
+        var items = ReadJsonLines(listed.Stdout).Where(static line => line.GetProperty("type").GetString() == "alta.model.tier").ToArray();
+        CollectionAssert.AreEqual(new[] { "complex", "standard", "quick", "work-review" },
+            items.Select(static item => item.GetProperty("tier").GetString()).ToArray());
+        Assert.AreEqual("tiny", items[^1].GetProperty("modelId").GetString());
+
+        var scoped = await dispatcher.InvokeAsync(["model", "resolve", "--space", "business", "--tier", "work-review"], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Success, scoped.ExitCode, scoped.Stderr);
+        Assert.AreEqual("beta:tiny@minimal", ReadJsonLines(scoped.Stdout)
+            .Single(static line => line.GetProperty("type").GetString() == "alta.model.selection").GetProperty("modelRef").GetString());
+
+        var misspelled = await dispatcher.InvokeAsync(["model", "resolve", "--tier", "reviw"], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Usage, misspelled.ExitCode);
+        StringAssert.Contains(misspelled.Stdout + misspelled.Stderr, "See Settings > Models");
         // The default space has not got Alpha: the global standard tier gives Beta there.
         Assert.AreEqual("beta:big@medium", await Created("--space", "default", "--tier", "standard").ConfigureAwait(false));
         // Business has no standard tier of its own: none is taken there.

@@ -49,7 +49,12 @@ test("the phone page signs in from its link, lists and follows sessions, opens, 
   const minute = 60_000;
   let seq = 0;
   const event = (kind: string, text: string, activityId: string | null = null): TimelineEvent => ({ seq: ++seq, at: new Date().toISOString(), kind, text, activityId });
-  server.state.options = options;
+  server.state.options = { ...options, scopedTiers: true };
+  const docsTiers = { tiers: [...options.tiers, {
+    tier: "review", label: "Documentation review", description: "Check changes in this space.",
+    provider: "codex", model: "gpt-6.1", reasoning: "medium", error: null,
+  }], error: null };
+  server.state.projectTiers.set("p2", docsTiers);
   server.state.projects.push({ id: "audast", path: "C:\\code\\audast", name: "audast", space: { id: "default", name: "Default", color: null, icon: null } });
   server.state.sessions = [
     session("s1", "Fix the parser", "p1", 2, { kind: "assistant", line: "Fixed." }),
@@ -362,7 +367,23 @@ test("the phone page signs in from its link, lists and follows sessions, opens, 
     await waitFor(`document.querySelector('#detail-title').textContent === "Write the docs"`, "the docs session");
     await evaluate(tapMenuItem("#menu-new"));
     await waitFor(`document.getElementById('new-project').value === 'p2'`, "the viewed session's project");
-    await evaluate(`(() => { const select = document.getElementById('new-project'); select.value = 'p1'; select.dispatchEvent(new Event('change')); })()`);
+    await waitFor("!document.getElementById('new-start').disabled", "the destination tiers");
+    await click("#new-model");
+    await waitFor(shown("#tiers .tier-description"), "guidance visible without a pointer");
+    assert.deepEqual(await texts("#tiers .tier-description"), ["Check changes in this space."]);
+    await click("#tiers button:has(.tier-description)");
+    await waitFor(`document.getElementById('new-model-name').textContent.startsWith('Documentation review')`, "the selected custom tier");
+    await click("#model-done");
+    const chooseProject = (id: string) => evaluate(`(() => { const select = document.getElementById('new-project'); select.value = ${JSON.stringify(id)}; select.dispatchEvent(new Event('change')); })()`);
+    await chooseProject("p1");
+    server.state.projectTiers.set("p2", { error: "Could not read tiers." });
+    await chooseProject("p2");
+    await waitFor(`document.getElementById('new-note').textContent === 'Could not read tiers.'`, "a temporary read failure");
+    server.state.projectTiers.set("p2", docsTiers);
+    await chooseProject("p1");
+    await chooseProject("p2");
+    await waitFor(`document.getElementById('new-model-name').textContent.startsWith('Documentation review')`, "the tier is still remembered after a failed read");
+    await chooseProject("p1");
     await click("#back");
     await click("#new");
     await waitFor(`document.getElementById('new-project').value === 'p1'`, "the last selected project");
@@ -394,7 +415,7 @@ test("the phone page signs in from its link, lists and follows sessions, opens, 
 
     // A new session: the default tier of the settings; a prompt that did not go is back in the composer of its session.
     // The screen is the project, the prompt, and one line of chips beside Start.
-    await waitFor(`document.getElementById('new-model-name').textContent === "Standard · GPT-6.1 · medium"`, "the default tier");
+    await waitFor(`!document.getElementById('new-model').disabled && document.getElementById('new-model-name').textContent === "Standard · GPT-6.1 · medium"`, "the default tier");
     const bar = await evaluate<{ chip: number; more: number; attach: number; start: number; height: number }>(`(() => { const r = e => document.getElementById(e).getBoundingClientRect();
       return { chip: r("new-model").top, more: r("new-more").top, attach: r("new-attach").top, start: r("new-start").top, height: r("create-bar").height }; })()`);
     assert.ok(bar.chip === bar.start && bar.more === bar.start && bar.attach === bar.start, `the chips are on the line of Start (${JSON.stringify(bar)})`);
@@ -454,6 +475,7 @@ test("the phone page signs in from its link, lists and follows sessions, opens, 
     await evaluate("location.hash = '#/new'");
     await waitFor(`document.querySelector('#new-project').options[0]?.textContent === "None (Chat)"`, "the chats, first of the projects");
     await evaluate(`(() => { const select = document.getElementById('new-project'); select.value = '\\u0000chat'; select.dispatchEvent(new Event('change')); })()`);
+    await waitFor("!document.getElementById('new-more').disabled", "the destination tiers of a chat");
     await click("#new-more");
     await waitFor(shown("#new-more-sheet"), "the options of a new chat");
     assert.equal(await evaluate("document.getElementById('new-worktree').closest('label').hidden"), true, "no worktree for a chat");

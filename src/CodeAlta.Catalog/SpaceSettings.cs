@@ -195,10 +195,7 @@ public sealed record SpaceNewSessions(string? AgentPrompt = null, SpaceModelTier
             && value.All(static ch => char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_' or '.');
 }
 
-/// <summary>
-/// The model tiers of a space: for complex, standard and quick work, the targets to use in their order, each with
-/// its own reasoning efforts in their order.
-/// </summary>
+/// <summary>The built-in and custom model tiers of a space.</summary>
 /// <param name="Complex">The targets of complex work.</param>
 /// <param name="Standard">The targets of standard work.</param>
 /// <param name="Quick">The targets of quick work.</param>
@@ -207,36 +204,63 @@ public sealed record SpaceModelTiers(IReadOnlyList<ModelTierTarget> Complex, IRe
     /// <summary>The most targets of one tier.</summary>
     public const int MaximumTargets = 16;
 
-    /// <summary>Gets whether no tier lists a target.</summary>
-    public bool IsEmpty => Complex.Count == 0 && Standard.Count == 0 && Quick.Count == 0;
+    /// <summary>Gets the custom tiers of the space in display order.</summary>
+    public IReadOnlyList<CustomModelTier> CustomTiers { get; init; } = [];
+
+    // An explicit empty custom_tiers list keeps an otherwise empty override.
+    internal bool KeepEmpty { get; init; }
+
+    /// <summary>Gets whether the space inherits the global tiers.</summary>
+    public bool IsEmpty => !KeepEmpty && Complex.Count == 0 && Standard.Count == 0 && Quick.Count == 0 && CustomTiers.Count == 0;
 
     /// <summary>Tells what is wrong with the tiers.</summary>
     /// <returns>The first problem found, or <see langword="null"/>.</returns>
     public string? Problem()
-        => Complex.Count > MaximumTargets || Standard.Count > MaximumTargets || Quick.Count > MaximumTargets
-            ? $"A tier lists at most {MaximumTargets} models."
-            : null;
+    {
+        if (Complex.Count > MaximumTargets || Standard.Count > MaximumTargets || Quick.Count > MaximumTargets
+            || CustomTiers.Any(static custom => custom.Targets.Count > MaximumTargets))
+            return $"A tier lists at most {MaximumTargets} models.";
 
-    /// <summary>Keeps what is valid.</summary>
-    /// <returns>The tiers, each cut to its most targets; <see langword="null"/> when no tier lists one.</returns>
+        var errors = new List<string>();
+        ModelSettings.ValidateCustomTiers(errors, "new_sessions.custom_tiers", ToTierSettings().CustomTiersToDocument());
+        return errors.FirstOrDefault();
+    }
+
+    /// <summary>Trims target lists to their limit.</summary>
+    /// <returns>The tiers, or <see langword="null"/> when the global tiers apply.</returns>
     public SpaceModelTiers? Sanitized()
     {
-        var kept = new SpaceModelTiers([.. Complex.Take(MaximumTargets)], [.. Standard.Take(MaximumTargets)], [.. Quick.Take(MaximumTargets)]);
+        var kept = new SpaceModelTiers([.. Complex.Take(MaximumTargets)], [.. Standard.Take(MaximumTargets)], [.. Quick.Take(MaximumTargets)])
+        {
+            CustomTiers = [.. CustomTiers.Select(static custom => custom with { Targets = [.. custom.Targets.Take(MaximumTargets)] })],
+            KeepEmpty = KeepEmpty,
+        };
         return kept.IsEmpty ? null : kept;
     }
 
-    /// <summary>Gets the tiers as the session of the space uses them in place of the global ones.</summary>
+    /// <summary>Gets the settings used to resolve tiers in this space.</summary>
     /// <returns>The tiers.</returns>
-    public ModelTierSettings ToTierSettings() => new(Complex, Standard, Quick);
+    public ModelTierSettings ToTierSettings() => new(Complex, Standard, Quick, CustomTiers);
 
-    /// <summary>Gets the tiers of the space from tiers as the settings edit them; null when none has a target.</summary>
+    /// <summary>Gets the tiers of the space, or null when the space inherits the global tiers.</summary>
     /// <param name="tiers">The tiers.</param>
     /// <returns>The tiers of the space, or <see langword="null"/>.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="tiers"/> is null.</exception>
-    public static SpaceModelTiers? From(ModelTierSettings tiers)
+    public static SpaceModelTiers? From(ModelTierSettings tiers) => From(tiers, keepEmpty: false);
+
+    /// <summary>Gets the tiers of the space, optionally keeping an empty override.</summary>
+    /// <param name="tiers">The tiers.</param>
+    /// <param name="keepEmpty">Whether an empty override replaces the global tiers.</param>
+    /// <returns>The tiers of the space, or <see langword="null"/> when the space inherits the global tiers.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="tiers"/> is null.</exception>
+    public static SpaceModelTiers? From(ModelTierSettings tiers, bool keepEmpty)
     {
         ArgumentNullException.ThrowIfNull(tiers);
-        return tiers.IsEmpty ? null : new SpaceModelTiers(tiers.Complex, tiers.Standard, tiers.Quick);
+        return tiers.IsEmpty && !keepEmpty ? null : new SpaceModelTiers(tiers.Complex, tiers.Standard, tiers.Quick)
+        {
+            CustomTiers = tiers.CustomTiers,
+            KeepEmpty = keepEmpty && tiers.IsEmpty,
+        };
     }
 }
 

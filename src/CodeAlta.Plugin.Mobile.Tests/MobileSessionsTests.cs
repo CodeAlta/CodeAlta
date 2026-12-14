@@ -369,10 +369,52 @@ public sealed class MobileSessionsTests
         Assert.AreEqual("Fix the build", alta.Calls.Single(static call => call.Args[1] == "send").Stdin, "The prompt goes on the standard input, never as an argument.");
 
         Assert.AreEqual("Unknown project.", (string?)(await api.CreateAsync(new JsonObject { ["project"] = "p9", ["text"] = "Hi" }, default))["error"], "A project of another space.");
-        Assert.AreEqual("Unknown tier.", (string?)(await api.CreateAsync(new JsonObject { ["project"] = "p1", ["text"] = "Hi", ["tier"] = "huge" }, default))["error"]);
+        Assert.AreEqual("Invalid tier name.", (string?)(await api.CreateAsync(new JsonObject { ["project"] = "p1", ["text"] = "Hi", ["tier"] = "bad_tier" }, default))["error"]);
         Assert.IsNotNull((await api.CreateAsync(new JsonObject { ["project"] = "p1", ["text"] = "  " }, default))["error"]);
         await api.CreateAsync(new JsonObject { ["project"] = "p1", ["text"] = "Hi", ["provider"] = "--global", ["model"] = "m" }, default);
         Assert.IsFalse(alta.CallsOf("session create").Any(static args => args.Contains("--global")), "A value that looks like an option is not passed.");
+    }
+
+    [TestMethod]
+    public async Task TierOptions_UseTheDestinationSpaceAndPassTheChosenTierToSessionCreation()
+    {
+        static JsonObject Tier(string name, string label, string model) => new()
+        {
+            ["type"] = "alta.model.tier", ["tier"] = name, ["label"] = label, ["description"] = "Review changes.",
+            ["providerKey"] = "studio", ["modelId"] = model, ["reasoningEffort"] = "high",
+        };
+        var alta = new FakeAlta()
+            .Answer("project list --detailed --space personal", FakeAlta.Project("p1", "Personal", "/personal", "personal"))
+            .Answer("project list --detailed --space business", FakeAlta.Project("p2", "Business", "/business", "business"))
+            .Answer("model tiers --space personal", Tier("review", "Review", "opus"))
+            .Answer("model tiers --space business", Tier("work-review", "Work review", "sonnet"))
+            .Answer("session create", new JsonObject { ["type"] = "alta.session.created", ["sessionId"] = "new-1" })
+            .Answer("session send", new JsonObject { ["type"] = "alta.session.submitted", ["sessionId"] = "new-1" });
+        var api = new MobileApi(alta, new MobileSessions(alta, new FakeSpaces("personal", "business"), new MobileLive()));
+
+        var chat = await api.TierOptionsAsync(null, default);
+        Assert.AreEqual("review", (string?)chat["tiers"]![0]!["tier"]);
+        var project = (await api.TierOptionsAsync("p2", default))["tiers"]![0]!;
+        Assert.AreEqual(("work-review", "Work review", "Review changes.", "sonnet"),
+            ((string?)project["tier"], (string?)project["label"], (string?)project["description"], (string?)project["model"]));
+        Assert.AreEqual("Unknown project.", (string?)(await api.TierOptionsAsync("hidden", default))["error"]);
+
+        var created = await api.CreateAsync(new JsonObject { ["project"] = "p2", ["text"] = "Review", ["tier"] = "work-review" }, default);
+        Assert.AreEqual("new-1", (string?)created["id"]);
+        CollectionAssert.AreEqual(new[] { "session", "create", "--project", "p2", "--space", "business", "--tier", "work-review" },
+            alta.CallsOf("session create").Single());
+
+        foreach (var bad in new[] { "--worktree", "-review", "adaptive", "inherit" })
+        {
+            var invalid = await api.CreateAsync(new JsonObject { ["project"] = "p2", ["text"] = "Review", ["tier"] = bad }, default);
+            Assert.AreEqual("Invalid tier name.", (string?)invalid["error"], bad);
+        }
+
+        alta.Answer("session create", (_, _) => FakeAlta.Transcript(2,
+            new JsonObject { ["type"] = "alta.error", ["message"] = "The tier is not defined in this space." }));
+        var refused = await api.CreateAsync(new JsonObject { ["project"] = "p1", ["text"] = "Review", ["tier"] = "work-review" }, default);
+        Assert.AreEqual("The tier is not defined in this space.", (string?)refused["error"]);
+        Assert.HasCount(1, alta.CallsOf("session send"));
     }
 
     [TestMethod]

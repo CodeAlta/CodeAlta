@@ -79,7 +79,7 @@ sandbox = "off"
 sub_sessions = false
 ```
 
-On a tier, `tier` replaces `model`: `complex`, `standard`, `quick`, `adaptive` or `adaptive:<level>`.
+On a tier, `tier` replaces `model`: `complex`, `standard`, `quick`, a custom tier name, `adaptive` or `adaptive:<level>`.
 
 ```toml
 tier = "quick"

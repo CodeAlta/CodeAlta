@@ -102,7 +102,7 @@ prompt cache is lost. So:
 the session's project and space, builds the payload (the `SKILL.md` body and a bounded list of its files), journals
 the activation, and injects it into the session with a visible activity. When starting a run, `model` (a single value
 or an ordered fallback list of `provider:model[@effort]`, `tier:<name>`, bare model ids, Claude aliases `opus`/
-`sonnet`/`haiku`, or `inherit`), `tier` (`complex`, `standard`, `quick`, `inherit`), and `effort` (`none`, `minimal`,
+`sonnet`/`haiku`, or `inherit`), `tier` (`complex`, `standard`, `quick`, a custom tier name, or `inherit`), and `effort` (`none`, `minimal`,
 `low`, `medium`, `high`, `xhigh`, `max`, `inherit`; also read from `reasoning-effort` or `reasoning_effort`) are
 resolved against the session's provider and space tiers via `SkillModelOverrideResolver` and applied to that run only
 through `AgentSendOptions` without mutating the session's persisted model or effort. An unsupported effort is clamped

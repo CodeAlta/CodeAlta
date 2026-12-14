@@ -117,6 +117,8 @@ public sealed partial class SessionRuntimeService
         {
             var local = await ReadLatestLocalStateAsync(sessionId, entry.CreatedAt, CancellationToken.None).ConfigureAwait(false);
             var scope = await LoadModelTierScopeAsync(entry.SpaceId, entry.ProjectId, CancellationToken.None).ConfigureAwait(false);
+            var tier = ParseStoredTier(local?.Tier);
+            if (tier is { } recorded && !scope.Tiers.Contains(recorded)) return null;
             var sandboxed = (await GetSessionSandboxAsync(sessionId, CancellationToken.None).ConfigureAwait(false)).IsSandboxed;
             return fallback(new RunFailureNotice(
                 sessionId,
@@ -126,7 +128,7 @@ public sealed partial class SessionRuntimeService
                 entry.ReasoningEffort ?? local?.ReasoningEffort,
                 entry.PermissionMode,
                 entry.PendingAgentPromptId ?? entry.AgentPromptId,
-                ModelTiers.Parse(local?.Tier),
+                tier,
                 error,
                 local?.HasPendingQueuedPrompts() ?? false,
                 scope,
@@ -165,6 +167,8 @@ public sealed partial class SessionRuntimeService
                     var spaceId = entry is null ? session.SpaceId : entry.SpaceId;
                     var projectId = entry is null ? session.ProjectRef : entry.ProjectId;
                     var scope = await LoadModelTierScopeAsync(spaceId, projectId, token).ConfigureAwait(false);
+                    var tier = ParseStoredTier(local?.Tier);
+                    if (tier is { } recorded && !scope.Tiers.Contains(recorded)) return null;
                     var sandboxed = (await GetSessionSandboxAsync(sessionId, token).ConfigureAwait(false)).IsSandboxed;
                     return new RunFailureNotice(
                         sessionId,
@@ -174,7 +178,7 @@ public sealed partial class SessionRuntimeService
                         entry?.ReasoningEffort ?? local?.ReasoningEffort ?? session.ReasoningEffort,
                         entry is null ? local?.PermissionMode ?? session.PermissionMode : entry.PermissionMode,
                         entry?.PendingAgentPromptId ?? entry?.AgentPromptId ?? local?.AgentPromptId ?? session.AgentPromptId,
-                        ModelTiers.Parse(local?.Tier),
+                        tier,
                         error,
                         local?.HasPendingQueuedPrompts() ?? false,
                         scope,
@@ -212,7 +216,7 @@ public sealed partial class SessionRuntimeService
                         entry?.ReasoningEffort ?? local?.ReasoningEffort ?? session.ReasoningEffort,
                         entry is null ? local?.PermissionMode ?? session.PermissionMode : entry.PermissionMode,
                         entry?.PendingAgentPromptId ?? entry?.AgentPromptId ?? local?.AgentPromptId ?? session.AgentPromptId,
-                        ModelTiers.Parse(local?.Tier),
+                        TierInScope(local?.Tier, scope),
                         local?.Adaptive == true,
                         AdaptiveLevels.Parse(local?.AdaptiveLevel),
                         local?.HasPendingQueuedPrompts() ?? false,
@@ -356,7 +360,8 @@ public sealed partial class SessionRuntimeService
                     var session = await ResolveOwnedSessionBodyAsync(sessionId, token).ConfigureAwait(false);
                     if (session is null) return ((ModelTier?)null, false);
                     var local = await ReadLatestLocalStateAsync(sessionId, session.CreatedAt, token).ConfigureAwait(false);
-                    return (ModelTiers.Parse(local?.Tier), local?.Adaptive == true);
+                    var tier = await ResolveRecordedTierAsync(session, local?.Tier, token).ConfigureAwait(false);
+                    return (tier, local?.Adaptive == true);
                 }, CancellationToken.None).AsTask(),
                 cancellationToken)
             .WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -383,12 +388,57 @@ public sealed partial class SessionRuntimeService
             .WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    private static ModelTier? ParseStoredTier(string? name)
+        => ModelTier.TryParse(name, out var tier) ? tier : null;
+
+    private static ModelTier? TierInScope(string? name, ModelTierScope scope)
+        => ParseStoredTier(name) is { } tier && scope.Tiers.Contains(tier) ? tier : null;
+
     // Runs on the actor of the session.
     private async ValueTask<ModelTier?> ReadSessionTierAsync(string sessionId, CancellationToken token)
     {
         var session = await ResolveOwnedSessionBodyAsync(sessionId, token).ConfigureAwait(false);
         if (session is null) return null;
-        return ModelTiers.Parse((await ReadLatestLocalStateAsync(sessionId, session.CreatedAt, token).ConfigureAwait(false))?.Tier);
+        var local = await ReadLatestLocalStateAsync(sessionId, session.CreatedAt, token).ConfigureAwait(false);
+        return await ResolveRecordedTierAsync(session, local?.Tier, token).ConfigureAwait(false);
+    }
+
+    private async ValueTask<ModelTier?> ResolveRecordedTierAsync(SessionViewDescriptor session, string? name, CancellationToken token)
+    {
+        if (ParseStoredTier(name) is not { } tier) return null;
+        if (tier.IsBuiltIn) return tier;
+        _entries.TryGetValue(session.SessionId, out var entry);
+        var scope = await LoadModelTierScopeAsync(entry is null ? session.SpaceId : entry.SpaceId,
+            entry is null ? session.ProjectRef : entry.ProjectId, token).ConfigureAwait(false);
+        return scope.Tiers.Contains(tier) ? tier : null;
+    }
+
+    /// <summary>Clears a persisted custom tier that no longer exists in the session's scope.</summary>
+    internal async Task ClearRemovedSessionTierAsync(string sessionId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        await AdmitAsync(
+                () => GetActorForWork(sessionId).QueryAsync(async token =>
+                {
+                    var session = await ResolveOwnedSessionBodyAsync(sessionId, token).ConfigureAwait(false);
+                    if (session is not null) await ClearRemovedSessionTierOnActorAsync(session, token).ConfigureAwait(false);
+                    return true;
+                }, CancellationToken.None).AsTask(),
+                cancellationToken)
+            .WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    // Runs on the actor of the session.
+    private async ValueTask ClearRemovedSessionTierOnActorAsync(SessionViewDescriptor session, CancellationToken token)
+    {
+        var localState = await ReadLatestLocalStateAsync(session.SessionId, session.CreatedAt, token).ConfigureAwait(false);
+        if (ParseStoredTier(localState?.Tier) is not { IsBuiltIn: false } tier) return;
+        _entries.TryGetValue(session.SessionId, out var entry);
+        var scope = await LoadModelTierScopeAsync(entry is null ? session.SpaceId : entry.SpaceId,
+            entry is null ? session.ProjectRef : entry.ProjectId, token).ConfigureAwait(false);
+        if (scope.Tiers.Contains(tier)) return;
+        localState!.Tier = null;
+        await _sessionViewCatalog.JournalStore.AppendStateAsync(session, localState, token).ConfigureAwait(false);
     }
 
     // Runs on the actor of the session. A null adaptive keeps what the session records, and a null level the level it records.
@@ -396,7 +446,7 @@ public sealed partial class SessionRuntimeService
     {
         var session = await ResolveOwnedSessionBodyAsync(sessionId, token).ConfigureAwait(false);
         if (session is null) return false;
-        var name = tier is { } chosen ? ModelTiers.NameOf(chosen) : null;
+        var name = tier is { } chosen ? chosen.Name : null;
         var localState = await ReadLatestLocalStateAsync(sessionId, session.CreatedAt, token).ConfigureAwait(false);
         var recorded = adaptive is false ? null : adaptive ?? localState?.Adaptive;
         var levelName = recorded is not true ? null : level is { } asked ? AdaptiveLevels.NameOf(asked) : localState?.AdaptiveLevel;

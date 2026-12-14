@@ -580,10 +580,15 @@ public sealed class HeadlessSessionDriver : IAsyncDisposable
             }
             else if (request.Tier is not null)
             {
+                if (!scope.Tiers.Contains(asked))
+                {
+                    var place = scope.FromSpace ? "this space. See Settings > Spaces." : "the settings. See Settings > Models.";
+                    return ModelChoice.Fail(NotReady($"'{asked.Name}' is not a tier of {place}"));
+                }
                 var targets = scope.Tiers.Get(asked);
                 return ModelChoice.Fail(NotReady(targets.Count == 0
-                    ? $"The {ModelTiers.NameOf(asked)} tier has no model: set the tiers in the settings, or name a model."
-                    : $"No model of the {ModelTiers.NameOf(asked)} tier is ready ({string.Join(", ", targets.Select(static target => target.Format()))})."));
+                    ? $"The {asked.Name} tier has no model: set the tiers in the settings, or name a model."
+                    : $"No model of the {asked.Name} tier is ready ({string.Join(", ", targets.Select(static target => target.Format()))})."));
             }
         }
         else

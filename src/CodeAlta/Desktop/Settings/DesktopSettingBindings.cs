@@ -262,6 +262,24 @@ internal static class DesktopSettingBindings
                 writer.WriteEndArray();
             }
 
+            if (tiers.CustomTiers.Count > 0)
+            {
+                writer.WriteStartArray("custom_tiers");
+                foreach (var custom in tiers.CustomTiers)
+                {
+                    writer.WriteStartObject();
+                    writer.WriteString("name", custom.Definition.Tier.Name);
+                    if (custom.Definition.Label is not null) writer.WriteString("label", custom.Definition.Label);
+                    if (custom.Definition.Description is not null) writer.WriteString("description", custom.Definition.Description);
+                    writer.WriteStartArray("models");
+                    foreach (var target in custom.Targets) writer.WriteStringValue(target.Format());
+                    writer.WriteEndArray();
+                    writer.WriteEndObject();
+                }
+
+                writer.WriteEndArray();
+            }
+
             writer.WriteEndObject();
         }), null);
 

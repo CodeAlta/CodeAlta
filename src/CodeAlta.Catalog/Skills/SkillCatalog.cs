@@ -1538,7 +1538,7 @@ public sealed class SkillCatalog
             diagnostics.Add(CreateDiagnostic(
                 SkillValidationSeverity.Warning,
                 "tier-invalid",
-                $"Tier '{frontmatter.Tier}' is not recognized. Use complex, standard, quick, or inherit.",
+                $"Tier '{frontmatter.Tier}' is not recognized. Use complex, standard, quick, a tier of your own or inherit.",
                 "tier",
                 skillFilePath));
         }

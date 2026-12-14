@@ -381,9 +381,11 @@ public sealed class WorkItemHostTests
         Assert.AreEqual(new SessionStartSettings(null, null, null, null) { Tier = new(null, true, AdaptiveLevel.High) }, fixture.Runner.Settings[^1]);
         Assert.AreEqual("ok", (await fixture.Rpc.ActAsync(new(Epoch, fixture.Project.Id, "task", id, "start_session", Tier: "Adaptive"), default)).Status);
         Assert.AreEqual(new SessionStartTier(null, true, null), fixture.Runner.Settings[^1]!.Tier);
-        // A tier is not a model, and not something else.
+        Assert.AreEqual("ok", (await fixture.Rpc.ActAsync(new(Epoch, fixture.Project.Id, "task", id, "start_session", Tier: "review"), default)).Status);
+        Assert.AreEqual("review", fixture.Runner.Settings[^1]!.Tier?.Name);
+        // The form rejects a conflicting model choice or a malformed tier name.
         Assert.AreEqual("invalid_request", (await fixture.Rpc.ActAsync(new(Epoch, fixture.Project.Id, "task", id, "start_session", ProviderId: "anthropic", Tier: "quick"), default)).Status);
-        foreach (var invalid in new[] { "fast", "adaptive:extreme", "adaptive:", "" })
+        foreach (var invalid in new[] { "bad_tier", "adaptive:extreme", "adaptive:", "" })
             Assert.AreEqual("invalid_request", (await fixture.Rpc.ActAsync(new(Epoch, fixture.Project.Id, "task", id, "start_session", Tier: invalid), default)).Status, invalid);
     }
 

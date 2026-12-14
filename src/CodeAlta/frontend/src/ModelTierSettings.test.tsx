@@ -18,10 +18,10 @@ test("the tiers show their models in order with their efforts, the model each gi
   store.set("epoch", readTierState({
     fallback: { enabled: true, onQuota: true, onUnavailable: false, resume: false, maxResumes: 5 },
     tiers: [
-      { tier: "complex", targets: [{ providerKey: "claude-code", modelId: "opus", reasoning: ["High", "XHigh"] }, { providerKey: "gone", modelId: "m", reasoning: [] }],
+      { tier: "complex", builtIn: true, label: null, description: null, targets: [{ providerKey: "claude-code", modelId: "opus", reasoning: ["High", "XHigh"] }, { providerKey: "gone", modelId: "m", reasoning: [] }],
         choice: { providerKey: "claude-code", modelId: "opus", reasoning: "High", providerName: "Claude Code", modelName: "Opus" } },
-      { tier: "standard", targets: [], choice: null },
-      { tier: "quick", targets: [{ providerKey: "claude-code", modelId: "haiku", reasoning: ["Low"] }], choice: null },
+      { tier: "standard", builtIn: true, label: null, description: null, targets: [], choice: null },
+      { tier: "quick", builtIn: true, label: null, description: null, targets: [{ providerKey: "claude-code", modelId: "haiku", reasoning: ["Low"] }], choice: null },
     ],
   })!);
   const html = renderToStaticMarkup(createElement(ShellLanguageContext.Provider, { value: { locale: "en", choice: "en", setLanguage: never } },
@@ -66,7 +66,7 @@ test("tiers that are not read show no tier and no fallback to change, and say wh
   // Tiers that were read, and that the host no longer confirms: another window may have changed them, and a save
   // replaces them all. They are not offered to be changed until a reading answers.
   const read = { fallback: { enabled: true, onQuota: true, onUnavailable: true, resume: false, maxResumes: 5 },
-    tiers: [{ tier: "complex", targets: [{ providerKey: "claude-code", modelId: "opus", reasoning: [] }], choice: null }, { tier: "standard", targets: [], choice: null }, { tier: "quick", targets: [], choice: null }] };
+    tiers: [{ tier: "complex", builtIn: true, label: null, description: null, targets: [{ providerKey: "claude-code", modelId: "opus", reasoning: [] }], choice: null }, { tier: "standard", builtIn: true, label: null, description: null, targets: [], choice: null }, { tier: "quick", builtIn: true, label: null, description: null, targets: [], choice: null }] };
   const stale = createTierStore(() => Promise.reject(new Error("no answer")));
   stale.set("epoch", readTierState(read)!);
   const html = (store: typeof stale) => renderToStaticMarkup(createElement(ShellLanguageContext.Provider, { value: { locale: "en", choice: "en", setLanguage: never } },
@@ -84,7 +84,7 @@ test("tiers the settings file writes wrong say so above the empty tiers a change
   const render = () => renderToStaticMarkup(createElement(ShellLanguageContext.Provider, { value: { locale: "en", choice: "en", setLanguage: never } },
     createElement(ModelTierSettings, { epoch: "epoch", store, api: { saveModelTiers: never }, providers: [], models: new Map() })));
   const reply = { fallback: { enabled: false, onQuota: true, onUnavailable: true, resume: false, maxResumes: 5 },
-    tiers: [{ tier: "complex", targets: [], choice: null }, { tier: "standard", targets: [], choice: null }, { tier: "quick", targets: [], choice: null }] };
+    tiers: [{ tier: "complex", builtIn: true, label: null, description: null, targets: [], choice: null }, { tier: "standard", builtIn: true, label: null, description: null, targets: [], choice: null }, { tier: "quick", builtIn: true, label: null, description: null, targets: [], choice: null }] };
   store.set("epoch", readTierState({ ...reply, status: "invalid", message: "tiers.quick[0]: no model" })!);
   const invalid = render();
   assert.match(invalid, /role="alert"[^>]*>.*The settings file writes the model tiers wrong: they are shown as none, and a change here writes them again\.<div class="muted-text">tiers\.quick\[0\]: no model<\/div>/);
@@ -105,7 +105,7 @@ test("the resume after a limit is offered with the fallback on quota, and its nu
   const render = (fallback: { enabled: boolean; onQuota: boolean; resume: boolean; maxResumes: number }) => {
     const store = createTierStore(() => Promise.reject(new Error("not read")));
     store.set("epoch", readTierState({ fallback: { onUnavailable: true, ...fallback },
-      tiers: [{ tier: "complex", targets: [], choice: null }, { tier: "standard", targets: [], choice: null }, { tier: "quick", targets: [], choice: null }] })!);
+      tiers: [{ tier: "complex", builtIn: true, label: null, description: null, targets: [], choice: null }, { tier: "standard", builtIn: true, label: null, description: null, targets: [], choice: null }, { tier: "quick", builtIn: true, label: null, description: null, targets: [], choice: null }] })!);
     return renderToStaticMarkup(createElement(ShellLanguageContext.Provider, { value: { locale: "en", choice: "en", setLanguage: never } },
       createElement(ModelTierSettings, { epoch: "epoch", store, api: { saveModelTiers: never }, providers: [], models: new Map() })));
   };
@@ -125,9 +125,9 @@ test("the global tiers name the spaces of a provider that is not in all of them,
   const reply = {
     fallback: { enabled: false, onQuota: true, onUnavailable: true, resume: false, maxResumes: 5 },
     tiers: [
-      { tier: "complex", targets: [{ providerKey: "work-claude", modelId: "opus", reasoning: [] }, { providerKey: "claude-code", modelId: "opus", reasoning: [] }], choice: null },
-      { tier: "standard", targets: [], choice: null },
-      { tier: "quick", targets: [], choice: null },
+      { tier: "complex", builtIn: true, label: null, description: null, targets: [{ providerKey: "work-claude", modelId: "opus", reasoning: [] }, { providerKey: "claude-code", modelId: "opus", reasoning: [] }], choice: null },
+      { tier: "standard", builtIn: true, label: null, description: null, targets: [], choice: null },
+      { tier: "quick", builtIn: true, label: null, description: null, targets: [], choice: null },
     ],
   };
   store.set("epoch", readTierState(reply)!);

@@ -13,7 +13,7 @@ When a provider runs out of quota or stays unavailable, the fallback can move a 
 In CodeAlta Desktop, open **Settings > Models** and its **Tiers** tab.
 
 <figure class="alta-figure my-4">
-  <img src="{{site.basepath}}/img/alta-desktop-model-tiers.webp" alt="The Tiers tab of Settings > Models: the Complex, Standard and Quick tiers, each with its models in order and the model it gives now, and the switch of the fallback" loading="lazy">
+  <img src="{{site.basepath}}/img/alta-desktop-model-tiers.webp" alt="The built-in model tiers and a custom Review tier in Settings > Models > Tiers" loading="lazy">
   <figcaption class="small text-secondary mt-2">Settings > Models > Tiers: the models of each tier in order, and the fallback.</figcaption>
 </figure>
 
@@ -26,11 +26,19 @@ In CodeAlta Desktop, open **Settings > Models** and its **Tiers** tab.
 
 Every change is saved at once.
 
+## Your own tiers
+
+In **Settings > Models > Tiers**, choose **Add a tier**. Give the tier a name such as `review`, a display name for the Agent chip, and a short description that tells agents when to use it. You can add up to eight tiers. A name starts with a lowercase letter or digit, can be up to 32 characters, and uses lowercase letters, digits and hyphens.
+
+Use **Edit** to change the display name or description. Use the arrows to reorder your tiers after **Complex**, **Standard** and **Quick**. To change the name used by commands, create a tier with the new name and update the skills and automations that use it before deleting the old tier.
+
+Pick the tier in the **Agent** chip or pass its name to a command such as `alta session create --tier review`. If you remove a tier, its sessions keep their current model and no longer use model fallback.
+
 ## Use a tier
 
 Once tiers are set:
 
-- the model list of the **Agent** chip below the prompt shows **Complex**, **Standard** and **Quick** first, each with the model it gives now. Choosing one puts the session on that tier (see [Agent prompt, model and permissions](workspace/prompt.md#agent-and-model));
+- the model list of the **Agent** chip below the prompt shows **Complex**, **Standard** and **Quick** first, followed by your own tiers, each with the model it gives now. Choosing one puts the session on that tier (see [Agent prompt, model and permissions](workspace/prompt.md#agent-and-model));
 - a new session starts on **Standard**, also one an agent creates without naming a model;
 - agents give a tier to the sessions they create, **Quick** for a search and **Complex** for a hard problem, with `alta session create --tier quick`. The instructions of a session list the tiers, and `alta model resolve --tier` answers which model a tier gives now.
 
@@ -83,7 +91,7 @@ The tiers and the fallback of **Settings > Models** are the usual settings: thos
 
 A [space](spaces.md) can have tiers and a fallback of its own: in **Settings > Spaces**, open the space and set **Model tiers** to **Customize** in its **New sessions** section.
 
-- The tiers start as a copy of the global tiers and replace them for the sessions of that space, also for a tier they leave empty.
+- The space starts with a copy of the global tiers, including your own tiers, and replaces them for the sessions of that space (including any tier it leaves empty). Add, edit or remove tiers in the space to change what its sessions can use.
 - **Add a model** offers the providers of the space, so a provider you keep for that space alone, such as a work account, goes in its tiers. A row whose provider is not in the space says **Not in this space**.
 - The fallback switch, its two boxes and the resume when the limit resets are the space's own. Until you change them there, the space follows the fallback of Settings > Models.
 
@@ -137,6 +145,12 @@ complex  = ["claude-code:opus@high,xhigh", "codex:gpt-6.1@xhigh", "copilot:claud
 standard = ["claude-code:opus@medium", "codex:gpt-6.1@medium"]
 quick    = ["claude-code:haiku", "codex:gpt-6.1-mini@low"]
 
+[[models.custom_tiers]]
+name = "review"
+label = "Review"
+description = "Review code with a model from a different family."
+models = ["codex:gpt-6.1-sol@high"]
+
 [models.fallback]
 enabled = true
 on = ["quota", "unavailable"]   # the failures to fall back on; both by default
@@ -144,16 +158,21 @@ resume = true                   # resume by itself when the limit resets; off by
 max_resumes = 5                 # automatic resumes in a row, from 1 to 50; 5 by default
 ```
 
-The tiers of a space are in the file of the space, under `new_sessions.tiers`, written the same way, and its fallback under `new_sessions.fallback` (see [Files](spaces.md#files)):
+The tiers of a space are in the file of the space, with the built-in tiers under `new_sessions.tiers`, its own tiers under `new_sessions.custom_tiers`, and its fallback under `new_sessions.fallback` (see [Files](spaces.md#files)):
 
 ```yaml
 new_sessions:
   tiers:
     standard: ["work-claude:opus@medium", "codex:gpt-6.1@medium"]
+  custom_tiers:
+    - name: review
+      label: Work review
+      description: Review code with the work account.
+      models: ["work-codex:gpt-6.1-sol@high"]
   fallback: { enabled: true, on: [quota], resume: true, max_resumes: 3 }
 ```
 
-A space without `tiers` takes the tiers and the fallback of `config.toml`; one with `tiers` and no `fallback` takes the fallback of `config.toml`.
+A space without `tiers` or `custom_tiers` takes the tiers and fallback from `config.toml`. Setting `custom_tiers: []` alone keeps an empty override instead of inheriting the global tiers. A space with its own tiers can leave `fallback` out to use the global fallback.
 
 The global settings for Adaptive are in `[models.adaptive]`: a table for each level, with the model of its turns and its critics, written as the targets of a tier with one reasoning effort.
 

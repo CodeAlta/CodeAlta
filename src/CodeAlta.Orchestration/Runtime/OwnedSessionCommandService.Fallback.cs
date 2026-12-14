@@ -55,13 +55,24 @@ public sealed partial class OwnedSessionCommandService
     /// <param name="sessionId">The session.</param>
     /// <param name="tier">The tier, or null for a model chosen by hand.</param>
     /// <param name="cancellationToken">Stops waiting.</param>
-    /// <returns><c>ok</c>, <c>unavailable</c> for a session that is not known, or <c>closed</c>.</returns>
+    /// <returns><c>ok</c>, <c>invalid_request</c> for an undefined custom tier, <c>unavailable</c> for an unknown session, or <c>closed</c>.</returns>
     /// <exception cref="ArgumentException"><paramref name="sessionId"/> is blank.</exception>
     public async Task<string> SetSessionTierAsync(string sessionId, Catalog.ModelTiers.ModelTier? tier, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         lock (_gate) { if (_closed || _retained) return "closed"; }
-        try { return await _runtime.SetSessionModelChoiceAsync(sessionId, tier, adaptive: false, cancellationToken).ConfigureAwait(false) ? "ok" : "unavailable"; }
+        try
+        {
+            if (tier is { IsBuiltIn: false } custom)
+            {
+                var session = await _runtime.ResolveOwnedSessionAsync(sessionId, cancellationToken).ConfigureAwait(false);
+                if (session is null) return "unavailable";
+                var scope = await _runtime.LoadModelTierScopeAsync(session.SpaceId, session.ProjectRef, cancellationToken).ConfigureAwait(false);
+                if (!scope.Tiers.Contains(custom)) return "invalid_request";
+            }
+
+            return await _runtime.SetSessionModelChoiceAsync(sessionId, tier, adaptive: false, cancellationToken).ConfigureAwait(false) ? "ok" : "unavailable";
+        }
         catch (ObjectDisposedException) { return "closed"; }
     }
 

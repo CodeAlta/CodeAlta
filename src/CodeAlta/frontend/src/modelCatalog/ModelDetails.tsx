@@ -4,7 +4,7 @@ import type { ModelCatalogModel, SessionChoicesRequest, SessionChoicesResponse, 
 import { AppIcon } from "../AppIcon";
 import { inventoryNotice, type InventoryNotice } from "../inventoryNotice";
 import { formatLocale } from "../localization";
-import { adaptiveLevelLabels, tierLabels } from "../modelTiers";
+import { adaptiveLevelLabels, tierLabel } from "../modelTiers";
 import { catalogNextSendEffort, type CatalogNextSendTarget, type NextSendResult, type createNextSendSelectionStore } from "../nextSendSelection";
 import { ModelIcon } from "../ProviderIcon";
 import { maximumProviderModels } from "../providerModels";
@@ -106,7 +106,7 @@ export function ModelDetails({ epoch, row, nextSend: { target, readChoices, sele
     ].filter(Boolean).join(" · ");
     return `${t("{prices} per million tokens", { prices: parts })}${value.source ? ` (${t("price of {provider}", { provider: value.source })})` : ""}`;
   };
-  const useLabel = (use: ModelUse) => use.kind === "tier" ? t("{tier} tier", { tier: t(tierLabels[use.tier]) })
+  const useLabel = (use: ModelUse) => use.kind === "tier" ? t("{tier} tier", { tier: tierLabel(use, t) })
     : t(use.critic ? "Critic of Adaptive {level}" : "Adaptive {level}", { level: t(adaptiveLevelLabels[use.level]) });
   return <article className="model-details" aria-label={t("Details for {name}", { name: selected.name })}>
     <header className="model-details-header">

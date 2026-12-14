@@ -146,6 +146,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         Read("model list"),
         Read("model show"),
         Read("model resolve"),
+        Read("model tiers"),
         Read("prompt list", supportsCatalogOnlyContext: true),
         Read("prompt show", supportsCatalogOnlyContext: true),
         Mutating("prompt create", requiresRuntime: false, supportsCatalogOnlyContext: true),
@@ -1903,6 +1904,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         group.Add(CreateModelListCommand(context, providerGroupAlias: false));
         group.Add(CreateModelShowCommand(context));
         group.Add(CreateModelResolveCommand(context));
+        group.Add(CreateModelTiersCommand(context));
         AddHelpText(group, "Examples: `alta model list --provider codex`; `alta model resolve --same-model-as <session-id> --reasoning low`.");
         return group;
     }
@@ -1947,9 +1949,11 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
     private static Command CreateModelResolveCommand(AltaCommandContext context)
     {
         var options = new AltaModelSelectionOptions();
+        string? space = null;
         var command = Leaf("resolve", "Resolve model selection using session-create precedence rules.");
         AddModelSelectionOptions(command, options);
-        command.Add(async (_, _) => await HandleModelResolveAsync(context, options).ConfigureAwait(false));
+        command.Add("space=", "Space of the new session.", value => space = value);
+        command.Add(async (_, _) => await HandleModelResolveAsync(context, options, space).ConfigureAwait(false));
         return command;
     }
 
@@ -2085,12 +2089,12 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         command.Add("model=", "Model id.", value => options.ModelId = value);
         command.Add("reasoning=", "Reasoning effort: minimal, low, medium, high, xhigh, max, persistent, or none.", value => options.ReasoningEffort = ParseReasoningOption(value));
         command.Add("prompt-id=", "Agent prompt id from `alta prompt list`. Defaults to `default` for new sessions.", value => options.PromptId = value);
-        command.Add("tier=", "Tier of models from the settings: complex, standard or quick. Takes its first ready model.", value => options.Tier = ParseTierOption(value));
+        command.Add("tier=", "Tier of models from the settings: complex, standard, quick or a tier of your own. Takes its first ready model.", value => options.Tier = ParseTierOption(value));
     }
 
     private static ModelTier ParseTierOption(string? value)
-        => ModelTiers.Parse(value) ?? throw new CommandOptionException(
-            $"Tier '{value}' is not valid. Use complex, standard or quick.",
+        => ModelTier.TryParse(value, out var tier) ? tier : throw new CommandOptionException(
+            $"Tier '{value}' is not valid. Use complex, standard, quick or a tier of your own.",
             "--tier");
 
     private static AgentReasoningEffort? ParseReasoningOption(string? value)
@@ -3478,7 +3482,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             worktreeBranch = worktree?.Branch,
             worktreeWarning = worktree?.Warning,
             modelSelection = ToModelSelectionPayload(modelSelection.Selection!, promptId),
-            tier = modelSelection.Tier is { } chosenTier ? ModelTiers.NameOf(chosenTier) : null,
+            tier = modelSelection.Tier is { } chosenTier ? chosenTier.Name : null,
             permissionMode = session.PermissionMode,
             sandbox = SandboxRecord(await runtime.GetSessionSandboxAsync(session.SessionId, context.CancellationToken).ConfigureAwait(false)),
             options = SessionOptionsRecord(session.Options),
@@ -5632,9 +5636,12 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         return AltaExitCodes.Success;
     }
 
-    private static async ValueTask<int> HandleModelResolveAsync(AltaCommandContext context, AltaModelSelectionOptions options)
+    private static async ValueTask<int> HandleModelResolveAsync(AltaCommandContext context, AltaModelSelectionOptions options, string? space)
     {
-        var result = await ResolveModelSelectionAsync(context, options, "alta model resolve").ConfigureAwait(false);
+        const string path = "alta model resolve";
+        var (spaceId, exitCode) = await ResolveNewSessionSpaceAsync(context, space, path).ConfigureAwait(false);
+        if (exitCode != AltaExitCodes.Success) return exitCode;
+        var result = await ResolveModelSelectionAsync(context, options, path, projectRoot: null, sessionPreparation: false, spaceId, projectId: null).ConfigureAwait(false);
         if (result.ExitCode != AltaExitCodes.Success)
         {
             return result.ExitCode;
@@ -6136,9 +6143,6 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         return context.Services.Get<Scripts.CodeModeSessionTools>()?.Create(dispatcher, caller, tools, providerKey, modelId) ?? tools;
     }
 
-    private static Task<ModelResolutionResult> ResolveModelSelectionAsync(AltaCommandContext context, AltaModelSelectionOptions request, string commandPath = "alta model resolve")
-        => ResolveModelSelectionAsync(context, request, commandPath, projectRoot: null, sessionPreparation: false, spaceId: null, projectId: null);
-
     // projectRoot: the folder of the project a session is created in, whose configuration names the default provider first.
     private static async Task<ModelResolutionResult> ResolveModelSelectionAsync(AltaCommandContext context, AltaModelSelectionOptions request, string commandPath, string? projectRoot, bool sessionPreparation,
         string? spaceId, string? projectId)
@@ -6233,7 +6237,16 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             ? await ModelTierScope.LoadAsync(store, spaces, spaceId, projectId, context.CancellationToken).ConfigureAwait(false)
             : ModelTierScope.None;
         var tiers = scope.Tiers;
-        var name = ModelTiers.NameOf(tier);
+        var name = tier.Name;
+        if (!tiers.Contains(tier))
+        {
+            var place = scope.FromSpace ? "this space. See Settings > Spaces." : "the settings. See Settings > Models.";
+            return required
+                ? ModelResolutionResult.Fail(UsageError(context, "usage.unknownTier",
+                    $"'{name}' is not a tier of {place}", commandPath))
+                : null;
+        }
+
         if (tiers.Get(tier).Count == 0)
         {
             return required

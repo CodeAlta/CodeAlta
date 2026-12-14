@@ -9,6 +9,9 @@ import { useShellLanguage } from "./shellLanguage";
 /** A tier of models as the list of the composer offers it: its name, and the model it gives now (null when none is ready). */
 export type ComposerTier = Readonly<{ tier: string; label: string; detail: string | null; title?: string | null }>;
 
+/** The columns of the tiers at the top of the list: one a tier, three at most, and one for none (Adaptive alone). */
+export const composerTierColumns = (tiers: number) => Math.max(1, Math.min(3, tiers));
+
 /**
  * Adaptive as the list of the composer offers it: what its levels run on, or that it is not set up (choosing it then
  * offers to). A level whose model is not ready has no detail.
@@ -90,8 +93,8 @@ export function ComposerModelPicker({ id, value, models, order = null, providerK
   }
   const content = <div className="composer-model-picker" style={{ "--model-picker-rows": rows } as CSSProperties}>
     {(tiers && tiers.length > 0 && onChooseTier || adaptive && onChooseAdaptive) && <div className="composer-tiers" role="group" aria-label={t("Tiers")}
-      // A column per tier, Adaptive on a line of its own under them.
-      style={{ gridTemplateColumns: `repeat(${Math.max(1, onChooseTier ? tiers?.length ?? 0 : 0)}, minmax(0, 1fr))` }}>
+      // A column per tier, three at most a line so that more tiers stay readable, Adaptive on a line of its own under them.
+      style={{ gridTemplateColumns: `repeat(${composerTierColumns(onChooseTier ? tiers?.length ?? 0 : 0)}, minmax(0, 1fr))` }}>
       {onChooseTier && tiers?.map(tier => <Button key={tier.tier} variant="minimal" size="small" className="composer-tier" active={tier.tier === currentTier}
         aria-pressed={tier.tier === currentTier} disabled={!tier.detail} title={tier.title ?? undefined}
         onClick={() => { setOpen(false); onChooseTier(tier.tier); }}>

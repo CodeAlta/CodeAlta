@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { modelCatalog, workspace, type ConfigurationSnapshot, type ModelCatalogModel, type SessionPermissionModeChoice, type SessionPromptChoice } from "#neoastra";
+import { modelCatalog, workspace, type ConfigurationSnapshot, type ModelCatalogModel, type ModelTierChoiceItem, type SessionPermissionModeChoice, type SessionPromptChoice } from "#neoastra";
 import type { createMutationCapability } from "./sessionOperations";
 import { chosenNewSessionPreference, newSessionPreferencesKey, newSessionProvider, newSessionSelection, newSessionTier, providersInSpace, newSessionTierProvider, rememberNewSessionPreference,
   restoreNewSessionPreferences, tierNewSessionPreference, type NewSessionChoiceField } from "./newSessionPreferences";
-import { adaptiveChoice, adaptiveTier, adaptiveTierOf, useTiers } from "./modelTiers";
+import { adaptiveChoice, adaptiveTier, adaptiveTierOf, tierChoice, useTiers } from "./modelTiers";
 
 // Catalogs only. Draft choices are preferences, never send or provider-switch authority.
 export function useNewSessionChoices(epoch: string | undefined | null, projectId: string | null, projectPath: string | null,
@@ -26,7 +26,7 @@ export function useNewSessionChoices(epoch: string | undefined | null, projectId
   const draftPrompt = draftPrompts.get(scope);
   // With tiers in the settings, a new session the user chose nothing for starts on the standard tier.
   const tiers = useTiers(epoch, spaceId ? { spaceId } : null);
-  const standard = tiers?.choices.standard ?? null;
+  const standard = tierChoice(tiers, "standard");
   const provider = newSessionTierProvider(saved, providers, standard) ?? newSessionProvider(saved, providers);
   // A new session is in the space shown: its agent prompts, and the one its new sessions start with.
   const key = JSON.stringify([epoch, projectId, projectPath, provider, spaceId, sessionKind]);
@@ -116,8 +116,9 @@ export function useNewSessionChoices(epoch: string | undefined | null, projectId
   // The mode chosen while the provider still offers it; none runs the session in the default one, as an existing session.
   const value = { ...selection, permissionMode: permissionModes.find(mode => mode.id === saved?.permissionMode)?.id ?? null };
   // Adaptive is offered as a tier that gives the model of its usual level, and of each level (adaptive:<level>), while it is set up.
-  const tierChoices = tiers ? {
-    ...tiers.choices, [adaptiveTier]: adaptiveChoice(tiers),
+  // A map without a prototype: a tier of the user's own may be named as a property of an object (constructor).
+  const tierChoices: Readonly<Record<string, ModelTierChoiceItem | null>> | null = tiers ? {
+    __proto__: null, ...Object.fromEntries(tiers.tiers.map(entry => [entry.tier, entry.choice])), [adaptiveTier]: adaptiveChoice(tiers),
     ...Object.fromEntries((tiers.adaptive?.levels ?? []).map(level => [adaptiveTierOf(level.level), adaptiveChoice(tiers, level.level)])),
   } : null;
   const tier = newSessionTier(saved, value, tierChoices);
@@ -151,7 +152,7 @@ export function useNewSessionChoices(epoch: string | undefined | null, projectId
     tiers,
     /** Takes the model a tier gives now, and the tier with it; false when the tier gives none. */
     chooseTier(name: string) {
-      const choice = tierChoices?.[name as keyof typeof tierChoices];
+      const choice = tierChoices && Object.hasOwn(tierChoices, name) ? tierChoices[name] : null;
       if (!choice) return false;
       setRemembered(rememberNewSessionPreference(remembered, scope, tierNewSessionPreference(saved, name, choice, provider),
         stored => localStorage.setItem(newSessionPreferencesKey, stored)));

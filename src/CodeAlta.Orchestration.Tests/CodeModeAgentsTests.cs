@@ -465,7 +465,7 @@ public sealed class CodeModeAgentsTests
         await using var scope = root;
         await using var closing = driver;
 
-        var tier = await host.CodeModeAgents.RunAsync(parent.SessionId, new CodeModeAgentRequest("x") { RunId = "run-3", Tier = "huge" }, CancellationToken.None);
+        var tier = await host.CodeModeAgents.RunAsync(parent.SessionId, new CodeModeAgentRequest("x") { RunId = "run-3", Tier = "bad_tier" }, CancellationToken.None);
         var unknown = await host.CodeModeAgents.RunAsync(Guid.NewGuid().ToString(), new CodeModeAgentRequest("x") { RunId = "run-3" }, CancellationToken.None);
 
         Assert.AreEqual("refused", tier.Status);

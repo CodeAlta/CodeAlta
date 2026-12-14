@@ -2,49 +2,59 @@ using CodeAlta.Agent;
 
 namespace CodeAlta.Catalog.ModelTiers;
 
-/// <summary>The kind of work a tier of models is for.</summary>
-public enum ModelTier
+/// <summary>The name of a tier of models.</summary>
+public readonly record struct ModelTier
 {
-    /// <summary>Complex work: the strongest models.</summary>
-    Complex,
+    private ModelTier(string name) => Name = name;
 
-    /// <summary>Standard work: the models new sessions start with.</summary>
-    Standard,
+    /// <summary>The tier for complex work.</summary>
+    public static ModelTier Complex { get; } = new("complex");
 
-    /// <summary>Quick work, such as a plain search: the fastest models.</summary>
-    Quick,
+    /// <summary>The tier new sessions start with.</summary>
+    public static ModelTier Standard { get; } = new("standard");
+
+    /// <summary>The tier for quick work.</summary>
+    public static ModelTier Quick { get; } = new("quick");
+
+    /// <summary>Gets the tier's name in configuration and commands.</summary>
+    public string Name { get; }
+
+    /// <summary>Gets whether this is one of CodeAlta's three tiers.</summary>
+    public bool IsBuiltIn => this == Complex || this == Standard || this == Quick;
+
+    /// <summary>Parses a tier name, ignoring case and surrounding whitespace.</summary>
+    /// <param name="value">The written name.</param>
+    /// <param name="tier">The parsed tier.</param>
+    /// <returns>Whether the name is valid.</returns>
+    public static bool TryParse(string? value, out ModelTier tier)
+    {
+        tier = default;
+        var text = value?.Trim();
+        if (text is not { Length: > 0 and <= 32 }
+            || !char.IsAsciiLetterOrDigit(text[0])
+            || !text.All(static ch => char.IsAsciiLetterOrDigit(ch) || ch == '-'))
+            return false;
+
+        var name = text.ToLowerInvariant();
+        if (name is "adaptive" or "inherit") return false;
+        tier = new ModelTier(name);
+        return true;
+    }
+
+    /// <inheritdoc />
+    public override string ToString() => Name ?? string.Empty;
 }
 
-/// <summary>Names and parses the tiers of models.</summary>
-public static class ModelTiers
-{
-    /// <summary>Gets the tiers, from the strongest to the quickest.</summary>
-    public static IReadOnlyList<ModelTier> All { get; } = [ModelTier.Complex, ModelTier.Standard, ModelTier.Quick];
+/// <summary>The metadata of a tier.</summary>
+/// <param name="Tier">The tier's stable name.</param>
+/// <param name="Label">The display name, if specified.</param>
+/// <param name="Description">Guidance on when to use the tier, if specified.</param>
+public sealed record ModelTierDefinition(ModelTier Tier, string? Label = null, string? Description = null);
 
-    /// <summary>Gets the name of a tier as the configuration and the commands write it.</summary>
-    /// <param name="tier">The tier.</param>
-    /// <returns><c>complex</c>, <c>standard</c> or <c>quick</c>.</returns>
-    public static string NameOf(ModelTier tier)
-        => tier switch
-        {
-            ModelTier.Complex => "complex",
-            ModelTier.Standard => "standard",
-            ModelTier.Quick => "quick",
-            _ => tier.ToString().ToLowerInvariant(),
-        };
-
-    /// <summary>Parses the name of a tier, whatever its case.</summary>
-    /// <param name="value">The name.</param>
-    /// <returns>The tier, or <see langword="null"/> when the name is none of them.</returns>
-    public static ModelTier? Parse(string? value)
-        => value?.Trim().ToLowerInvariant() switch
-        {
-            "complex" => ModelTier.Complex,
-            "standard" => ModelTier.Standard,
-            "quick" => ModelTier.Quick,
-            _ => null,
-        };
-}
+/// <summary>A user-defined tier and its targets in order of preference.</summary>
+/// <param name="Definition">The tier's name and metadata.</param>
+/// <param name="Targets">The models the tier can use.</param>
+public sealed record CustomModelTier(ModelTierDefinition Definition, IReadOnlyList<ModelTierTarget> Targets);
 
 /// <summary>
 /// One target of a tier: a model of a configured provider, with the reasoning efforts to use in order of preference.
@@ -147,9 +157,12 @@ public sealed record ModelTierTarget(string ProviderKey, string ModelId, IReadOn
     public override string ToString() => Format();
 }
 
-/// <summary>The ordered targets of each tier, from the <c>[models.tiers]</c> table.</summary>
+/// <summary>The ordered tier definitions and targets.</summary>
 public sealed class ModelTierSettings
 {
+    private static IReadOnlyList<ModelTierDefinition> BuiltInDefinitions { get; } = Array.AsReadOnly<ModelTierDefinition>(
+        [new(ModelTier.Complex), new(ModelTier.Standard), new(ModelTier.Quick)]);
+
     /// <summary>Initializes the tiers.</summary>
     /// <param name="complex">The targets for complex work.</param>
     /// <param name="standard">The targets for standard work.</param>
@@ -159,6 +172,16 @@ public sealed class ModelTierSettings
         IReadOnlyList<ModelTierTarget> complex,
         IReadOnlyList<ModelTierTarget> standard,
         IReadOnlyList<ModelTierTarget> quick)
+        : this(complex, standard, quick, [])
+    {
+    }
+
+    /// <summary>Initializes the built-in and custom tiers.</summary>
+    internal ModelTierSettings(
+        IReadOnlyList<ModelTierTarget> complex,
+        IReadOnlyList<ModelTierTarget> standard,
+        IReadOnlyList<ModelTierTarget> quick,
+        IReadOnlyList<CustomModelTier> customTiers)
     {
         ArgumentNullException.ThrowIfNull(complex);
         ArgumentNullException.ThrowIfNull(standard);
@@ -166,10 +189,31 @@ public sealed class ModelTierSettings
         Complex = complex;
         Standard = standard;
         Quick = quick;
+        CustomTiers = Array.AsReadOnly(customTiers.ToArray());
+        Definitions = CustomTiers.Count == 0 ? BuiltInDefinitions
+            : Array.AsReadOnly(BuiltInDefinitions.Concat(CustomTiers.Select(static tier => tier.Definition)).ToArray());
     }
 
     /// <summary>Gets tiers with no target: the user set none.</summary>
     public static ModelTierSettings Empty { get; } = new([], [], []);
+
+    /// <summary>Gets the tier definitions in display order.</summary>
+    public IReadOnlyList<ModelTierDefinition> Definitions { get; }
+
+    /// <summary>Gets the custom tiers in display order.</summary>
+    public IReadOnlyList<CustomModelTier> CustomTiers { get; }
+
+    /// <summary>The most custom tiers in global settings or in one space.</summary>
+    public const int MaximumCustomTiers = 8;
+
+    /// <summary>The most model targets in one tier.</summary>
+    public const int MaximumTargets = 16;
+
+    /// <summary>The longest display label or description.</summary>
+    public const int MaximumMetadataLength = 200;
+
+    /// <summary>Gets whether this scope defines the tier.</summary>
+    public bool Contains(ModelTier tier) => Definitions.Any(definition => definition.Tier == tier);
 
     /// <summary>Gets the targets for complex work.</summary>
     public IReadOnlyList<ModelTierTarget> Complex { get; }
@@ -180,23 +224,23 @@ public sealed class ModelTierSettings
     /// <summary>Gets the targets for quick work.</summary>
     public IReadOnlyList<ModelTierTarget> Quick { get; }
 
-    /// <summary>Gets whether no tier has a target.</summary>
-    public bool IsEmpty => Complex.Count == 0 && Standard.Count == 0 && Quick.Count == 0;
+    /// <summary>Gets whether there are no custom tiers and no built-in targets.</summary>
+    public bool IsEmpty => CustomTiers.Count == 0 && Complex.Count == 0 && Standard.Count == 0 && Quick.Count == 0;
 
     /// <summary>Gets the targets of a tier, in order of preference.</summary>
     /// <param name="tier">The tier.</param>
     public IReadOnlyList<ModelTierTarget> Get(ModelTier tier)
-        => tier switch
+        => tier.Name switch
         {
-            ModelTier.Complex => Complex,
-            ModelTier.Standard => Standard,
-            ModelTier.Quick => Quick,
-            _ => [],
+            "complex" => Complex,
+            "standard" => Standard,
+            "quick" => Quick,
+            _ => CustomTiers.FirstOrDefault(custom => custom.Definition.Tier == tier)?.Targets ?? [],
         };
 
     /// <summary>
     /// Finds the tier a model belongs to, so that a session on a model chosen by hand falls back within it: the
-    /// tier where it comes first, standard before complex before quick when it comes as early in several.
+    /// tier where it comes first, with ties going to standard, complex, quick, then the custom tiers in order.
     /// </summary>
     /// <param name="providerKey">The provider key.</param>
     /// <param name="modelId">The model.</param>
@@ -205,7 +249,7 @@ public sealed class ModelTierSettings
     {
         ModelTier? found = null;
         var best = int.MaxValue;
-        foreach (var tier in (ReadOnlySpan<ModelTier>)[ModelTier.Standard, ModelTier.Complex, ModelTier.Quick])
+        foreach (var tier in FallbackOrder())
         {
             var targets = Get(tier);
             for (var index = 0; index < targets.Count && index < best; index++)
@@ -222,6 +266,14 @@ public sealed class ModelTierSettings
         return found;
     }
 
+    private IEnumerable<ModelTier> FallbackOrder()
+    {
+        yield return ModelTier.Standard;
+        yield return ModelTier.Complex;
+        yield return ModelTier.Quick;
+        foreach (var custom in CustomTiers) yield return custom.Definition.Tier;
+    }
+
     /// <summary>
     /// Gets the tiers once a provider is gone: without its targets when it was removed, or with its targets under its
     /// new key when it was renamed (a target whose model a tier already lists under that key is left out).
@@ -235,8 +287,9 @@ public sealed class ModelTierSettings
         ArgumentException.ThrowIfNullOrWhiteSpace(providerKey);
         var key = providerKey.Trim();
         var newKey = string.IsNullOrWhiteSpace(renamedTo) ? null : renamedTo.Trim().ToLowerInvariant();
-        if (!ModelTiers.All.Any(tier => Get(tier).Any(Names))) return this;
-        return new ModelTierSettings(Replace(Complex), Replace(Standard), Replace(Quick));
+        if (!Definitions.Any(definition => Get(definition.Tier).Any(Names))) return this;
+        return new ModelTierSettings(Replace(Complex), Replace(Standard), Replace(Quick),
+            [.. CustomTiers.Select(custom => custom with { Targets = Replace(custom.Targets) })]);
 
         bool Names(ModelTierTarget target) => string.Equals(target.ProviderKey, key, StringComparison.OrdinalIgnoreCase);
 
@@ -256,7 +309,7 @@ public sealed class ModelTierSettings
     /// <summary>Gets the targets of the tiers as the configuration writes them, or null when there are none.</summary>
     /// <returns>The table, or <see langword="null"/> when no tier has a target.</returns>
     public CodeAltaModelTiersDocument? ToDocument()
-        => IsEmpty
+        => Complex.Count == 0 && Standard.Count == 0 && Quick.Count == 0
             ? null
             : new CodeAltaModelTiersDocument
             {
@@ -264,6 +317,15 @@ public sealed class ModelTierSettings
                 Standard = Standard.Count == 0 ? null : [.. Standard.Select(static target => target.Format())],
                 Quick = Quick.Count == 0 ? null : [.. Quick.Select(static target => target.Format())],
             };
+
+    internal List<CodeAltaModelCustomTierDocument>? CustomTiersToDocument()
+        => CustomTiers.Count == 0 ? null : [.. CustomTiers.Select(static custom => new CodeAltaModelCustomTierDocument
+        {
+            Name = custom.Definition.Tier.Name,
+            Label = custom.Definition.Label,
+            Description = custom.Definition.Description,
+            Models = [.. custom.Targets.Select(static target => target.Format())],
+        })];
 }
 
 /// <summary>When a session goes on with the next target of its tier after a failure, from <c>[models.fallback]</c>.</summary>
@@ -348,12 +410,13 @@ public sealed record ModelSettings(ModelTierSettings Tiers, ModelFallbackSetting
         if (errors.Count > 0) throw new InvalidDataException(string.Join(Environment.NewLine, errors));
         return new ModelSettings(
             new ModelTierSettings(
-                ParseTier(document?.Tiers?.Complex),
-                ParseTier(document?.Tiers?.Standard),
-                ParseTier(document?.Tiers?.Quick)),
-            ReadFallback(document?.Fallback))
+                ParseTier(document.Tiers?.Complex),
+                ParseTier(document.Tiers?.Standard),
+                ParseTier(document.Tiers?.Quick),
+                ReadCustomTiers(document.CustomTiers)),
+            ReadFallback(document.Fallback))
         {
-            Adaptive = AdaptiveModelSettings.Read(document?.Adaptive),
+            Adaptive = AdaptiveModelSettings.Read(document.Adaptive),
         };
     }
 
@@ -364,9 +427,10 @@ public sealed record ModelSettings(ModelTierSettings Tiers, ModelFallbackSetting
     {
         var errors = new List<string>();
         if (document is null) return errors;
-        ValidateTier(errors, ModelTier.Complex, document.Tiers?.Complex);
-        ValidateTier(errors, ModelTier.Standard, document.Tiers?.Standard);
-        ValidateTier(errors, ModelTier.Quick, document.Tiers?.Quick);
+        ValidateTier(errors, "models.tiers.complex", document.Tiers?.Complex);
+        ValidateTier(errors, "models.tiers.standard", document.Tiers?.Standard);
+        ValidateTier(errors, "models.tiers.quick", document.Tiers?.Quick);
+        ValidateCustomTiers(errors, "models.custom_tiers", document.CustomTiers);
         foreach (var trigger in document.Fallback?.On ?? [])
         {
             if (trigger?.Trim().ToLowerInvariant() is not (ModelFallbackSettings.QuotaTrigger or ModelFallbackSettings.UnavailableTrigger))
@@ -389,18 +453,97 @@ public sealed record ModelSettings(ModelTierSettings Tiers, ModelFallbackSetting
     public CodeAltaModelSettingsDocument? ToDocument()
     {
         var tiers = Tiers.ToDocument();
+        var customTiers = Tiers.CustomTiersToDocument();
         var fallback = Fallback.ToDocument();
         var adaptive = Adaptive?.ToDocument();
-        return tiers is null && fallback is null && adaptive is null ? null : new CodeAltaModelSettingsDocument { Tiers = tiers, Fallback = fallback, Adaptive = adaptive };
+        return tiers is null && customTiers is null && fallback is null && adaptive is null
+            ? null
+            : new CodeAltaModelSettingsDocument { Tiers = tiers, CustomTiers = customTiers, Fallback = fallback, Adaptive = adaptive };
     }
 
-    private static void ValidateTier(List<string> errors, ModelTier tier, List<string>? targets)
+    internal static void ValidateCustomTiers(List<string> errors, string setting, List<CodeAltaModelCustomTierDocument>? customTiers)
+    {
+        if (customTiers is null) return;
+        if (customTiers.Count > ModelTierSettings.MaximumCustomTiers)
+            errors.Add($"{setting}: at most {ModelTierSettings.MaximumCustomTiers} custom tiers.");
+
+        var seen = new HashSet<ModelTier>();
+        for (var index = 0; index < customTiers.Count; index++)
+        {
+            var custom = customTiers[index];
+            var entry = $"{setting}[{index + 1}]";
+            if (!ModelTier.TryParse(custom?.Name, out var tier))
+            {
+                errors.Add($"{entry}.name: '{custom?.Name}' must start with an ASCII letter or digit and use ASCII letters, digits or '-' (1 to 32 characters). 'adaptive' and 'inherit' are reserved.");
+            }
+            else if (tier.IsBuiltIn)
+            {
+                errors.Add($"{entry}.name: '{tier.Name}' is a tier of CodeAlta. Choose another name.");
+            }
+            else if (!seen.Add(tier))
+            {
+                errors.Add($"{entry}.name: '{tier.Name}' is defined twice.");
+            }
+
+            ValidateMetadata(errors, $"{entry}.label", custom?.Label);
+            ValidateMetadata(errors, $"{entry}.description", custom?.Description);
+            ValidateTier(errors, $"{entry}.models", custom?.Models);
+        }
+    }
+
+    private static bool IsValidMetadata(string? value)
+        => value is null || (value.Length <= ModelTierSettings.MaximumMetadataLength
+            && !value.Any(static ch => char.IsControl(ch) || ch is '\u2028' or '\u2029'));
+
+    private static void ValidateMetadata(List<string> errors, string setting, string? value)
+    {
+        if (!IsValidMetadata(value))
+            errors.Add($"{setting}: at most {ModelTierSettings.MaximumMetadataLength} characters, on one line.");
+    }
+
+    internal static IReadOnlyList<CustomModelTier> ReadCustomTiers(List<CodeAltaModelCustomTierDocument>? customTiers)
+        => customTiers is null ? [] : [.. customTiers.Select(static custom =>
+        {
+            ModelTier.TryParse(custom.Name, out var tier);
+            return new CustomModelTier(new ModelTierDefinition(tier, OptionalText(custom.Label), OptionalText(custom.Description)), ParseTier(custom.Models));
+        })];
+
+    internal static IReadOnlyList<CustomModelTier> ReadValidCustomTiers(List<CodeAltaModelCustomTierDocument>? customTiers)
+    {
+        if (customTiers is null) return [];
+        var kept = new List<CustomModelTier>();
+        var seen = new HashSet<ModelTier>();
+        foreach (var custom in customTiers)
+        {
+            if (kept.Count >= ModelTierSettings.MaximumCustomTiers) break;
+            if (custom is null || !ModelTier.TryParse(custom.Name, out var tier) || tier.IsBuiltIn || !seen.Add(tier)) continue;
+            var targets = new List<ModelTierTarget>();
+            foreach (var raw in custom.Models ?? [])
+            {
+                if (targets.Count >= ModelTierSettings.MaximumTargets) break;
+                if (ModelTierTarget.TryParse(raw, out var target, out _) && !targets.Any(other => other.IsModel(target.ProviderKey, target.ModelId)))
+                    targets.Add(target);
+            }
+
+            kept.Add(new CustomModelTier(
+                new ModelTierDefinition(tier, IsValidMetadata(custom.Label) ? OptionalText(custom.Label) : null, IsValidMetadata(custom.Description) ? OptionalText(custom.Description) : null),
+                targets));
+        }
+
+        return kept;
+    }
+
+    private static string? OptionalText(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    private static void ValidateTier(List<string> errors, string tierSetting, List<string>? targets)
     {
         if (targets is null) return;
+        if (targets.Count > ModelTierSettings.MaximumTargets)
+            errors.Add($"{tierSetting}: at most {ModelTierSettings.MaximumTargets} models.");
         var seen = new List<ModelTierTarget>();
         for (var index = 0; index < targets.Count; index++)
         {
-            var setting = $"models.tiers.{ModelTiers.NameOf(tier)}[{index + 1}]";
+            var setting = $"{tierSetting}[{index + 1}]";
             if (!ModelTierTarget.TryParse(targets[index], out var target, out var error))
             {
                 errors.Add($"{setting}: {error}");

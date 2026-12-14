@@ -70,7 +70,7 @@ internal static class AutomationConfig
     }
 
     /// <summary>What is said of a <c>tier</c> that is none.</summary>
-    internal const string TierProblem = "The tier of an automation is complex, standard or quick, or adaptive, or adaptive:<level> (low, medium, high, max).";
+    internal const string TierProblem = "The tier of an automation is complex, standard, quick or a tier of your own, or adaptive, or adaptive:<level> (low, medium, high, max).";
 
     /// <summary>Checks a definition the way reading it back would, before it is written.</summary>
     /// <returns>What is wrong with it, or null.</returns>

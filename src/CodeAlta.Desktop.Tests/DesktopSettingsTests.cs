@@ -193,6 +193,23 @@ public sealed class DesktopSettingsTests
         Assert.AreEqual(AltaSettingStatus.NotFound, (await fixture.Settings.SetAsync("nothing.here", Value("1"), null, AltaSettingOrigin.Window, CancellationToken.None)).Status);
         Assert.AreEqual(AltaSettingStatus.Managed, (await fixture.Settings.GetAsync("mcp.servers", null, CancellationToken.None)).Status);
         Assert.AreEqual(AltaSettingStatus.Complex, (await fixture.Settings.SetAsync("models.tiers", Value("{}"), null, AltaSettingOrigin.Window, CancellationToken.None)).Status);
+
+        File.WriteAllText(fixture.ConfigPath, """
+            [models.tiers]
+            standard = ["codex:gpt-6.1@medium"]
+
+            [[models.custom_tiers]]
+            name = "review"
+            label = "Review"
+            description = "Check changes."
+            models = ["codex:gpt-6.1@high"]
+            """);
+        var tiersValue = (await fixture.Settings.GetAsync("models.tiers", null, CancellationToken.None)).Value!.Value;
+        Assert.AreEqual("codex:gpt-6.1@medium", tiersValue.GetProperty("standard")[0].GetString());
+        var customTier = tiersValue.GetProperty("custom_tiers")[0];
+        Assert.AreEqual(("review", "Review", "Check changes.", "codex:gpt-6.1@high"),
+            (customTier.GetProperty("name").GetString(), customTier.GetProperty("label").GetString(),
+                customTier.GetProperty("description").GetString(), customTier.GetProperty("models")[0].GetString()));
     }
 
     [TestMethod]

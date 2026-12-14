@@ -661,7 +661,7 @@ type = "fake-agent"
         var refused = SaveTiers(service, new(Epoch, [new("quick", [new("claude-code", "haiku", ["Huge"])])], new(false, true, true, false, 5)));
         Assert.AreEqual(("invalid", "'Huge' is not a reasoning effort."), (refused.Status, refused.Message));
         Assert.AreEqual("invalid", SaveTiers(service, new(Epoch, [new("quick", [new("", "haiku", [])])], new(false, true, true, false, 5))).Status);
-        Assert.AreEqual("invalid", SaveTiers(service, new(Epoch, [new("fast", [])], new(false, true, true, false, 5))).Status);
+        Assert.AreEqual("invalid", SaveTiers(service, new(Epoch, [new("invalid_tier", [])], new(false, true, true, false, 5))).Status);
         StringAssert.Contains(SaveTiers(service, new(Epoch, [new("quick", [new("a", "m", []), new("A", "M", [])])], new(false, true, true, false, 5))).Message, "listed twice");
         Assert.AreEqual(text, File.ReadAllText(fixture.ConfigPath));
 
@@ -875,6 +875,12 @@ type = "fake-agent"
 
             [models.tiers]
             standard = ["codex:gpt-6.1@high", "claude-code:opus@medium"]
+
+            [[models.custom_tiers]]
+            name = "review"
+            label = "Review"
+            description = "Review the change"
+            models = ["claude-code:haiku"]
             """);
         var spaces = new SpaceCatalog(new ProjectCatalog(new CatalogOptions { GlobalRoot = Path.GetDirectoryName(fixture.ConfigPath)! }));
         Assert.IsTrue((await spaces.CreateAsync("Business")).Succeeded);
@@ -900,12 +906,19 @@ type = "fake-agent"
         Assert.AreEqual("claude-code", ReadTiers(service, new(Epoch) { SessionId = "s1" }).Tiers[1].Choice?.ProviderKey, "A session is read as its space.");
         Assert.AreEqual("codex", ReadTiers(service, new(Epoch) { SpaceId = "personal" }).Tiers[1].Choice?.ProviderKey);
 
+        Assert.AreEqual(("review", "Review", "Review the change", false),
+            (business.Tiers[3].Tier, business.Tiers[3].Label, business.Tiers[3].Description, business.Tiers[3].BuiltIn));
+        Assert.IsTrue(business.Tiers[1].BuiltIn);
+
         // Tiers of its own, in the file of the space; the settings keep theirs.
         var global = File.ReadAllText(fixture.ConfigPath);
-        var own = SaveTiers(service, new(Epoch, [new("quick", [new("claude-code", "haiku", ["Low"])])], new(false, true, true, false, 5)) { SpaceId = "business" });
+        var own = SaveTiers(service, new(Epoch,
+            [new("quick", [new("claude-code", "haiku", ["Low"])]), new("work-review", []) { Label = "Work review" }],
+            new(false, true, true, false, 5)) { SpaceId = "business" });
         Assert.AreEqual(("ok", "space"), (own.Status, own.Source), own.Message);
         Assert.AreEqual(0, own.Tiers[1].Targets.Count, "The tiers of a space replace the global ones, also where it sets none.");
         Assert.AreEqual("haiku", own.Tiers[2].Choice?.ModelId);
+        Assert.AreEqual(("work-review", "Work review"), (own.Tiers[3].Tier, own.Tiers[3].Label));
         Assert.AreEqual(global, File.ReadAllText(fixture.ConfigPath));
         StringAssert.Contains(File.ReadAllText(Path.Combine(Path.GetDirectoryName(fixture.ConfigPath)!, "spaces", "business.md")), "claude-code:haiku@low");
         Assert.AreEqual("space", ReadTiers(service, new(Epoch) { SessionId = "s1" }).Source);
@@ -913,6 +926,7 @@ type = "fake-agent"
         // Back to the global tiers.
         var back = SaveTiers(service, new(Epoch, [], new(false, true, true, false, 5)) { SpaceId = "business", UseGlobal = true });
         Assert.AreEqual(("ok", "global"), (back.Status, back.Source));
+        Assert.AreEqual("review", back.Tiers[3].Tier);
         Assert.IsFalse(File.ReadAllText(Path.Combine(Path.GetDirectoryName(fixture.ConfigPath)!, "spaces", "business.md")).Contains("haiku", StringComparison.Ordinal));
 
         Assert.AreEqual("not_found", ReadTiers(service, new(Epoch) { SpaceId = "nowhere" }).Status);
@@ -968,6 +982,29 @@ type = "fake-agent"
         Assert.AreEqual(("ok", "global"), (back.Status, back.Source));
         Assert.AreEqual(usual, back.Fallback);
         Assert.IsFalse(File.ReadAllText(file).Contains("new_sessions", StringComparison.Ordinal));
+
+        // A space file with one invalid custom tier keeps the valid ones, reports invalid, and repairs on save.
+        File.WriteAllText(file, """
+            ---
+            name: Business
+            order: 1
+            new_sessions:
+              custom_tiers:
+                - name: work-review
+                  label: Work review
+                  models: ["work-claude:opus@high"]
+                - name: -bad
+                  models: ["not-a-target"]
+            ---
+            """);
+        var invalidSpace = ReadTiers(service, new(Epoch) { SpaceId = "business" });
+        Assert.AreEqual(("invalid", "space"), (invalidSpace.Status, invalidSpace.Source));
+        StringAssert.Contains(invalidSpace.Message, "new_sessions.custom_tiers[2].name");
+        Assert.IsTrue(invalidSpace.Tiers.Any(static list => list.Tier == "work-review" && list.Targets.Count == 1));
+        var repairedSpace = SaveTiers(service, new(Epoch, [.. invalidSpace.Tiers], usual) { SpaceId = "business" });
+        Assert.AreEqual(("ok", "space"), (repairedSpace.Status, repairedSpace.Source), repairedSpace.Message);
+        Assert.IsNull(repairedSpace.Message);
+        Assert.IsTrue(repairedSpace.Tiers.Any(static list => list.Tier == "work-review" && list.Targets.Count == 1));
     }
 
     [TestMethod]

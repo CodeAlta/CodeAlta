@@ -245,7 +245,7 @@ internal sealed partial class SessionFallbackCoordinator
                 // A limit that resets: the session can wait for it, when the settings ask for it.
                 if (await TryScheduleResumeAsync(notice, tier, failure, from, states, held).ConfigureAwait(false)) return;
                 await WriteCardAsync(notice.SessionId, AgentSessionUpdateKind.Warning,
-                    $"{Reason(from.Provider, from.Model, failure)}, and no other model of the {ModelTiers.NameOf(tier)} tier can take over. " +
+                    $"{Reason(from.Provider, from.Model, failure)}, and no other model of the {tier.Name} tier can take over. " +
                     NoResumeAdvice(failure),
                     Details(notice, failure, from.Ref, to: null)).ConfigureAwait(false);
                 await held.ReleaseAsync().ConfigureAwait(false);

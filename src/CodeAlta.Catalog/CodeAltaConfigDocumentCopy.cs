@@ -95,6 +95,10 @@ internal static class CodeAltaConfigDocumentCopy
                     Tiers = models.Tiers is { } tiers
                         ? new CodeAltaModelTiersDocument { Complex = Copy(tiers.Complex), Standard = Copy(tiers.Standard), Quick = Copy(tiers.Quick) }
                         : null,
+                    CustomTiers = models.CustomTiers?.Select(static tier => new CodeAltaModelCustomTierDocument
+                    {
+                        Name = tier.Name, Label = tier.Label, Description = tier.Description, Models = Copy(tier.Models),
+                    }).ToList(),
                     Fallback = models.Fallback is { } fallback
                         ? new CodeAltaModelFallbackDocument { Enabled = fallback.Enabled, On = Copy(fallback.On), Resume = fallback.Resume, MaxResumes = fallback.MaxResumes }
                         : null,

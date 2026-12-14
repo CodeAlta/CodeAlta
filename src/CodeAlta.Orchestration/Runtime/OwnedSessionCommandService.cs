@@ -1183,6 +1183,8 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
             // without a model while its provider lists one: a session that has none starts with the provider's.
             var keepsSessionModel = selection is { ModelId: null }
                 && string.Equals(selection.ProviderKey, session.ResolvedProviderKey, StringComparison.Ordinal);
+            if (selection is not null && !keepsSessionModel && !string.Equals(selection.ModelId, session.ModelId, StringComparison.OrdinalIgnoreCase))
+                await _runtime.ClearRemovedSessionTierAsync(session.SessionId, operation.Execution.Token).ConfigureAwait(false);
             var (modelId, effort) = await CompleteModelAsync(session.ResolvedProviderKey,
                 selection is null || keepsSessionModel ? session.ModelId : selection.ModelId,
                 selection is null || keepsSessionModel ? session.ReasoningEffort : selection.ReasoningEffort,

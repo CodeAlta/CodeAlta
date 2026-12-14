@@ -179,7 +179,8 @@ under its lock and forgets what the store kept.
 
 `[models.tiers]` lists, for `complex`, `standard` and `quick` work, ordered targets
 `<provider>:<model>@<effort>,<effort>`: the provider is a configured key, which names an account, and efforts are in
-order of preference. `[models.fallback]` (`enabled`, off by default; `on = ["quota", "unavailable"]`) says whether a
+order of preference. Up to eight user-defined tiers follow in `[[models.custom_tiers]]` (`name`, optional `label` and
+`description`, and `models`). `[models.fallback]` (`enabled`, off by default; `on = ["quota", "unavailable"]`) says whether a
 failed run continues on the next target ([runtime](runtime.md#provider-fallback)).
 
 ```toml
@@ -188,14 +189,20 @@ complex  = ["claude-code:opus@high,xhigh", "codex:gpt-6.1@xhigh"]
 standard = ["claude-code:opus@medium", "codex:gpt-6.1@medium"]
 quick    = ["claude-code:haiku@low"]
 
+[[models.custom_tiers]]
+name = "review"
+label = "Review"
+description = "Review changes with another model family."
+models = ["codex:gpt-6.1@high"]
+
 [models.fallback]
 enabled = true
 ```
 
 - `ModelTierResolver.Resolve` gives the first target whose provider is enabled, ready and lists the model, with the
   first effort the model supports. A missing or unready provider is skipped, never a validation error.
-- `ModelTierScope` is what a session uses: the tiers of its space when the space sets its own (`new_sessions.tiers`,
-  with its own `new_sessions.fallback`), else the global ones, filtered to providers of the space.
+- `ModelTierScope` is what a session uses: the tiers of its space when the space sets its own (`new_sessions.tiers` or
+  `new_sessions.custom_tiers`, with its own `new_sessions.fallback`), else the global ones, filtered to providers of the space.
 - The tier of a session is part of its local state, not configuration.
 - `[models.adaptive]` (`AdaptiveModelSettings`) sets Adaptive up, for every space: its levels (`low`, `medium`, `high`,
   `max`) each name the model of the turns and the critics that review its changes, of any provider, independent of the

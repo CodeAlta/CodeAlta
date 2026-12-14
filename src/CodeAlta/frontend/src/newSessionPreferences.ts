@@ -128,7 +128,7 @@ type TierChoice = Readonly<{ providerKey: string; modelId: string }>;
 export function newSessionTier(saved: NewSessionPreference | undefined, value: Readonly<{ providerKey: string; modelId: string | null }>,
   choices: Readonly<Record<string, TierChoice | null>> | null | undefined): string | null {
   const gives = (tier: string) => {
-    const choice = choices?.[tier];
+    const choice = choices && Object.hasOwn(choices, tier) ? choices[tier] : null;
     return !!choice && choice.providerKey === value.providerKey && choice.modelId === value.modelId;
   };
   if (saved?.tier) return saved.providerKey === value.providerKey && saved.modelId === value.modelId && gives(saved.tier) ? saved.tier : null;

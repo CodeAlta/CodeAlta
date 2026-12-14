@@ -41,7 +41,7 @@ internal static class AltaScriptAnnotations
         {
             Values = new Dictionary<string, AltaValue>(StringComparer.Ordinal)
             {
-                ["tier"] = AltaValue.Enum("complex", "standard", "quick"),
+                ["tier"] = AltaValue.String,
                 ["reasoning"] = ReasoningEffort,
                 // One of the modes the provider offers (default, acceptEdits, bypassPermissions; Claude Code also plan,
                 // auto, dontAsk): checked against the provider, so left a string.
@@ -880,7 +880,7 @@ internal static class AltaScriptAnnotations
           worktreeBranch?: string;
           worktreeWarning?: string;
           modelSelection: ModelSelection;
-          tier?: "complex" | "standard" | "quick";
+          tier?: string;
           permissionMode?: string;
           sandbox: SessionSandbox;
         }

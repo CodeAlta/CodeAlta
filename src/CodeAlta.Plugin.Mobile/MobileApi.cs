@@ -45,7 +45,7 @@ internal sealed partial class MobileApi(IPluginAltaService alta, MobileSessions 
     // Tailscale Serve would give up on the request.
     private static readonly TimeSpan DefaultPromptPatience = TimeSpan.FromSeconds(50);
 
-    private static readonly string[] Tiers = ["complex", "standard", "quick"];
+    private static readonly string[] LegacyTiers = ["complex", "standard", "quick"];
 
     // JSON as the page writes it (JSON.stringify): a '+' of base64 is not escaped.
     private static readonly JsonSerializerOptions AsThePhoneWrites = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
@@ -93,21 +93,10 @@ internal sealed partial class MobileApi(IPluginAltaService alta, MobileSessions 
         var resolved = MobileAlta.RunAsync(alta, ["model", "resolve"], null, cancellationToken);
         var prompts = MobileAlta.RunAsync(alta, ["prompt", "list"], null, cancellationToken);
         var providers = MobileAlta.RunAsync(alta, ["provider", "list", "--detailed"], null, cancellationToken);
-        // The tiers of the settings, each with the model it gives now (alta takes the first ready model of the tier).
-        var tiers = Tiers.Select(tier => MobileAlta.RunAsync(alta, ["model", "resolve", "--tier", tier], null, cancellationToken)).ToArray();
-        await Task.WhenAll([models, resolved, prompts, providers, .. tiers]).ConfigureAwait(false);
-
-        var tierList = new JsonArray();
-        for (var index = 0; index < Tiers.Length; index++)
-        {
-            var result = await tiers[index].ConfigureAwait(false);
-            var selection = result.OfType("alta.model.selection").FirstOrDefault();
-            tierList.Add(new JsonObject
-            {
-                ["tier"] = Tiers[index], ["provider"] = MobileAlta.Text(selection, "providerKey"), ["model"] = MobileAlta.Text(selection, "modelId"),
-                ["reasoning"] = MobileAlta.Text(selection, "reasoningEffort"), ["error"] = selection is null ? result.Error ?? "The tier has no ready model." : null,
-            });
-        }
+        var scopedTiers = ReadTiersAsync(ChatSpace, cancellationToken);
+        await Task.WhenAll(models, resolved, prompts, providers, scopedTiers).ConfigureAwait(false);
+        var scoped = await scopedTiers.ConfigureAwait(false);
+        var tierList = scoped ?? await ReadLegacyTiersAsync(cancellationToken).ConfigureAwait(false);
 
         var providerItems = (await providers.ConfigureAwait(false)).OfType("alta.provider.item").ToArray();
         var modelList = new JsonArray();
@@ -143,7 +132,7 @@ internal sealed partial class MobileApi(IPluginAltaService alta, MobileSessions 
         var defaults = (await resolved.ConfigureAwait(false)).OfType("alta.model.selection").FirstOrDefault();
         return new JsonObject
         {
-            ["models"] = modelList, ["prompts"] = agents, ["tiers"] = tierList, ["permissionModes"] = permissionModes, ["modelsOrders"] = modelsOrders,
+            ["models"] = modelList, ["prompts"] = agents, ["tiers"] = tierList, ["scopedTiers"] = scoped is not null, ["permissionModes"] = permissionModes, ["modelsOrders"] = modelsOrders,
             // A session that names no model starts on the standard tier, unless the settings say another default.
             ["defaultTier"] = MobileAlta.Text(defaults, "tier") ?? "standard",
             ["defaults"] = new JsonObject
@@ -152,6 +141,56 @@ internal sealed partial class MobileApi(IPluginAltaService alta, MobileSessions 
                 ["reasoning"] = MobileAlta.Text(defaults, "reasoningEffort"), ["prompt"] = MobileAlta.Text(defaults, "agentPromptId") ?? MobileAlta.Text(defaults, "promptId"),
             },
             ["error"] = (await models.ConfigureAwait(false)).Error ?? (await prompts.ConfigureAwait(false)).Error,
+        };
+    }
+
+    private string ChatSpace => sessions.Spaces.FirstOrDefault() ?? "default";
+
+    // Resolve the space exactly as session create does, using only projects the phone may see.
+    internal async Task<JsonObject> TierOptionsAsync(string? projectId, CancellationToken cancellationToken)
+    {
+        var space = ChatSpace;
+        if (projectId is not null)
+        {
+            var (projects, error) = await ReadProjectsAsync(cancellationToken).ConfigureAwait(false);
+            if (projects.FirstOrDefault(project => string.Equals(project.Id, projectId, StringComparison.OrdinalIgnoreCase)) is not { } project)
+                return Error(error ?? "Unknown project.");
+            space = project.Space;
+        }
+
+        return await ReadTiersAsync(space, cancellationToken).ConfigureAwait(false) is { } tiers
+            ? new JsonObject { ["tiers"] = tiers, ["error"] = null }
+            : Error("Could not read the model tiers of this space.");
+    }
+
+    private async Task<JsonArray?> ReadTiersAsync(string space, CancellationToken cancellationToken)
+    {
+        var result = await MobileAlta.RunAsync(alta, ["model", "tiers", "--space", space], null, cancellationToken).ConfigureAwait(false);
+        if (result.ExitCode != 0 || result.Truncated) return null;
+        var tiers = new JsonArray([.. result.OfType("alta.model.tier").Select(static tier => TierOption(
+            MobileAlta.Text(tier, "tier"), tier, label: MobileAlta.Text(tier, "label"), description: MobileAlta.Text(tier, "description")))]);
+        return tiers.Count == 0 ? null : tiers;
+    }
+
+    // Older machines do not expose scoped tier definitions.
+    private async Task<JsonArray> ReadLegacyTiersAsync(CancellationToken cancellationToken)
+    {
+        var tiers = await Task.WhenAll(LegacyTiers.Select(async tier =>
+        {
+            var result = await MobileAlta.RunAsync(alta, ["model", "resolve", "--tier", tier], null, cancellationToken).ConfigureAwait(false);
+            return TierOption(tier, result.OfType("alta.model.selection").FirstOrDefault(), result.Error);
+        })).ConfigureAwait(false);
+        return new JsonArray(tiers);
+    }
+
+    private static JsonObject TierOption(string? name, JsonObject? selection, string? error = null, string? label = null, string? description = null)
+    {
+        var model = MobileAlta.Text(selection, "modelId");
+        return new JsonObject
+        {
+            ["tier"] = name, ["label"] = label, ["description"] = description,
+            ["provider"] = MobileAlta.Text(selection, "providerKey"), ["model"] = model,
+            ["reasoning"] = MobileAlta.Text(selection, "reasoningEffort"), ["error"] = model is null ? error ?? "The tier has no ready model." : null,
         };
     }
 
@@ -176,7 +215,7 @@ internal sealed partial class MobileApi(IPluginAltaService alta, MobileSessions 
         var (files, attachmentError) = CheckAttachments(body.Attachments);
         if (attachmentError is not null) return Error(attachmentError);
         if ((!chat && project is null) || (text is null && files is null)) return Error("A project and a prompt are needed.");
-        if (UnknownTier(fields)) return Error("Unknown tier.");
+        if (InvalidTierOption(fields)) return Error("Invalid tier name.");
 
         // The session goes to a space of the plugin (one that has the project): without one alta would put it in the space the
         // window shows, which the phone may not see. A chat goes to the first space of the plugin, or the default one.
@@ -207,16 +246,24 @@ internal sealed partial class MobileApi(IPluginAltaService alta, MobileSessions 
         return new JsonObject { ["id"] = id, ["sendError"] = sent.Error, ["error"] = null };
     }
 
-    private static bool UnknownTier(JsonObject fields) => Option(fields, "tier") is { } tier && !Tiers.Contains(tier, StringComparer.Ordinal);
+    private static string? TierName(JsonObject fields)
+        => MobileAlta.Text(fields, "tier")?.Trim() is { Length: > 0 and <= 32 } name
+            && char.IsAsciiLetterOrDigit(name[0])
+            && name.All(static ch => char.IsAsciiLetterOrDigit(ch) || ch == '-')
+            && !string.Equals(name, "adaptive", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(name, "inherit", StringComparison.OrdinalIgnoreCase)
+            ? name : null;
+
+    private static bool InvalidTierOption(JsonObject fields) => fields["tier"] is not null && TierName(fields) is null;
 
     // Creates a session of a project (null: a chat, in no project) with the model, the effort, the agent prompt, the permission
     // mode and the worktree chosen on the phone. Its id, or why it was not created.
     private async Task<(string? Id, string? Error)> CreateSessionAsync(MobileProject? project, JsonObject fields)
     {
         List<string> args = project is null
-            ? ["session", "create", "--global", "--space", sessions.Spaces.FirstOrDefault() ?? "default"]
+            ? ["session", "create", "--global", "--space", ChatSpace]
             : ["session", "create", "--project", project.Id, "--space", project.Space];
-        if (Option(fields, "tier") is { } tier) args.AddRange(["--tier", tier]);
+        if (TierName(fields) is { } tier) args.AddRange(["--tier", tier]);
         else if (Option(fields, "provider") is { } provider && Option(fields, "model") is { } model) args.AddRange(["--provider", provider, "--model", model]);
         if (Option(fields, "reasoning") is { } reasoning) args.AddRange(["--reasoning", reasoning]);
         if (Option(fields, "prompt") is { } prompt) args.AddRange(["--prompt-id", prompt]);

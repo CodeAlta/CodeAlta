@@ -7,7 +7,7 @@ import { FilterBar, type FilterFacet } from "../fleet/console/FilterBar";
 import { inventoryNotice, type InventoryNotice } from "../inventoryNotice";
 import { formatLocale, type MessageKey } from "../localization";
 import { ModelPickerSettings } from "../ModelPickerSettings";
-import { adaptiveLevelLabels, tierLabels, type TierState } from "../modelTiers";
+import { adaptiveLevelLabels, tierLabel, type TierState } from "../modelTiers";
 import { ModelIcon, ProviderIcon } from "../ProviderIcon";
 import { useShellLanguage } from "../shellLanguage";
 import { ModelDetails, type ModelNextSend } from "./ModelDetails";
@@ -97,7 +97,7 @@ export function ModelList({ epoch, providers, providersError, models, errors, tr
   const mark = (value: boolean | null | undefined) => value == null ? "" : value ? "✓" : "–";
   // A price per million tokens, in US dollars as models.dev gives it.
   const dollars = (value: number | null | undefined) => value == null ? "" : value.toLocaleString(formatLocale(locale), { style: "currency", currency: "USD", minimumFractionDigits: 0, maximumFractionDigits: 4 });
-  const useName = (use: ModelUse) => use.kind === "tier" ? t(tierLabels[use.tier])
+  const useName = (use: ModelUse) => use.kind === "tier" ? tierLabel(use, t)
     : t(use.critic ? "Critic of Adaptive {level}" : "Adaptive {level}", { level: t(adaptiveLevelLabels[use.level]) });
   const column = (id: OptionalModelColumn | "model" | "provider", label: MessageKey, cell: DataColumn<ModelRow>["cell"], align?: "end"): DataColumn<ModelRow> =>
     ({ id, label, cell, align, sort: modelSortValue(id) ?? undefined });

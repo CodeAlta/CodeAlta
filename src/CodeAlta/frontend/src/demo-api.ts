@@ -364,7 +364,7 @@ type DemoFallback = GlobalConfigSaveModelTiersRequest["fallback"];
 // The fallback of a space is null while it follows the global one.
 type DemoTiers = Readonly<{ tiers: GlobalConfigSaveModelTiersRequest["tiers"]; fallback: DemoFallback | null }>;
 let demoGlobalTiers: Readonly<{ tiers: GlobalConfigSaveModelTiersRequest["tiers"]; fallback: DemoFallback }> = {
-  tiers: ["complex", "standard", "quick"].map(tier => ({ tier, targets: [], choice: null })),
+  tiers: ["complex", "standard", "quick"].map(tier => ({ tier, builtIn: true, label: null, description: null, targets: [], choice: null })),
   fallback: { enabled: false, onQuota: true, onUnavailable: true, resume: false, maxResumes: 5 } };
 const demoSpaceTiers = new Map<string, DemoTiers>();
 let demoAdaptive: AdaptiveSetting | null = null;

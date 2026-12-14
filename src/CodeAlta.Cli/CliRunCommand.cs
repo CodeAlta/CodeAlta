@@ -144,7 +144,7 @@ internal sealed class CliRunCommand(CliStreams streams, CliOutput output, CliEnv
 
         jsonl?.WriteHeader(new CliSessionHeader(session.SessionId, session.Created, session.Descriptor.WorkingDirectory ?? request.ProjectFolder!,
             session.ProviderKey, session.ModelId, ReasoningName(session.ReasoningEffort), session.AgentPromptId,
-            session.Tier is { } tier ? ModelTiers.NameOf(tier) : null, host.Storage.Name, host.DisabledPromptFeatures)
+            session.Tier is { } tier ? tier.Name : null, host.Storage.Name, host.DisabledPromptFeatures)
         {
             ProviderType = host.Host.ModelProviderRegistry.TryGetProvider(new ModelProviderId(session.ProviderKey), out var provider) ? provider.ProviderType : null,
             Options = await host.Host.RuntimeService.GetSessionOptionsAsync(session.SessionId, processToken).ConfigureAwait(false),
@@ -345,9 +345,9 @@ internal sealed class CliRunCommand(CliStreams streams, CliOutput output, CliEnv
             return false;
         }
 
-        if (options.Tier is not null && !adaptive && (tier = ModelTiers.Parse(options.Tier)) is null)
+        if (options.Tier is not null && !adaptive && (tier = ModelTier.TryParse(options.Tier, out var parsedTier) ? parsedTier : null) is null)
         {
-            error = $"'{options.Tier}' is not a tier: use complex, standard, quick, adaptive or adaptive:<level>.";
+            error = $"'{options.Tier}' is not a tier: use complex, standard, quick, a tier of your own, adaptive or adaptive:<level>.";
             return false;
         }
 

@@ -216,6 +216,14 @@ public sealed class DesktopOwnedSessionTests
         Assert.AreEqual("invalid_request", (await ChooseAsync("fast")).Status);
         Assert.AreEqual("stale_epoch", (await ChooseAsync("complex", "other-epoch")).Status);
         Assert.AreEqual("quick", await TierAsync());
+
+        var models = CodeAlta.Catalog.ModelTiers.ModelSettings.Read(new CodeAltaModelSettingsDocument
+        {
+            CustomTiers = [new() { Name = "review", Label = "Review" }],
+        });
+        new CodeAltaConfigStore(f.Host.CatalogOptions).SaveGlobalModelSettings(models);
+        Assert.AreEqual(new SessionTierResult("ok", "fixture-epoch", f.SessionId, "review"), await ChooseAsync("review"));
+        Assert.AreEqual("review", await TierAsync());
         // A model chosen by hand is no tier.
         Assert.AreEqual(new SessionTierResult("ok", "fixture-epoch", f.SessionId, null), await ChooseAsync(null));
         Assert.IsNull(await TierAsync());

@@ -19,7 +19,7 @@ public sealed record CodeModeAgentRequest(string Prompt)
     /// <summary>Gets the model (<c>provider:model@effort</c>), or null for the tier or the model of the script's session.</summary>
     public string? ModelRef { get; init; }
 
-    /// <summary>Gets the tier (<c>complex</c>, <c>standard</c>, <c>quick</c>), or null.</summary>
+    /// <summary>Gets the built-in or custom tier name, or null.</summary>
     public string? Tier { get; init; }
 
     /// <summary>Gets the reasoning effort, or null for the model's.</summary>

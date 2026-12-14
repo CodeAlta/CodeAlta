@@ -2868,11 +2868,59 @@ public sealed partial class CodeAltaConfigStore
                 var modeledTable = modeled.TryGetValue(targetKey, out var modeledValue) ? modeledValue as TomlTable : null;
                 ApplyModeledSettings(existingTable, modeledTable ?? new TomlTable(), updatedTable);
             }
+            else if (value is TomlTableArray updatedArray &&
+                string.Equals(targetKey, "custom_tiers", StringComparison.OrdinalIgnoreCase) &&
+                target.TryGetValue(targetKey, out var existingArrayValue) && existingArrayValue is TomlTableArray existingArray)
+            {
+                var modeledArray = modeled.TryGetValue(targetKey, out var modeledValue) ? modeledValue as TomlTableArray : null;
+                target[targetKey] = MergeCustomTiersArray(existingArray, modeledArray, updatedArray);
+            }
             else
             {
                 target[targetKey] = value;
             }
         }
+    }
+
+    // Merges [[models.custom_tiers]] entries by normalized name in the updated order, preserving unmodeled per-entry keys.
+    private static TomlTableArray MergeCustomTiersArray(TomlTableArray existing, TomlTableArray? modeled, TomlTableArray updated)
+    {
+        static string? TierNameOf(TomlTable table)
+            => FindKey(table, "name") is { } nameKey && table.TryGetValue(nameKey, out var raw) && raw is string name
+                && ModelTiers.ModelTier.TryParse(name, out var tier)
+                ? tier.Name
+                : null;
+
+        var existingByName = new Dictionary<string, TomlTable>(StringComparer.Ordinal);
+        foreach (var table in existing)
+        {
+            if (TierNameOf(table) is { } name) existingByName.TryAdd(name, table);
+        }
+
+        var modeledByName = new Dictionary<string, TomlTable>(StringComparer.Ordinal);
+        if (modeled is not null)
+        {
+            foreach (var table in modeled)
+            {
+                if (TierNameOf(table) is { } name) modeledByName.TryAdd(name, table);
+            }
+        }
+
+        var result = new TomlTableArray();
+        foreach (var updatedTable in updated)
+        {
+            if (TierNameOf(updatedTable) is { } name && existingByName.TryGetValue(name, out var existingTable))
+            {
+                ApplyModeledSettings(existingTable, modeledByName.GetValueOrDefault(name) ?? new TomlTable(), updatedTable);
+                result.Add(existingTable);
+            }
+            else
+            {
+                result.Add(updatedTable);
+            }
+        }
+
+        return result;
     }
 
     // The settings this version models of a provider it does not know are not compared: they are not its to drop.
@@ -3196,7 +3244,8 @@ public sealed partial class CodeAltaConfigStore
 
             if (models.Fallback is { Enabled: null or false, On: null, Resume: null or false, MaxResumes: null }) models.Fallback = null;
             // An [models.adaptive] table that names nothing still sets Adaptive up.
-            if (models is { Tiers: null, Fallback: null, Adaptive: null }) document.Models = null;
+            if (models.CustomTiers is { Count: 0 }) models.CustomTiers = null;
+            if (models is { Tiers: null, CustomTiers: null, Fallback: null, Adaptive: null }) document.Models = null;
         }
 
         if (document.Skills is not null)

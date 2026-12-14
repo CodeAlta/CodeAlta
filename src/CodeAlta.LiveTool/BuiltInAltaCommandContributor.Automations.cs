@@ -165,7 +165,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         command.Add("chat", "Run as a chat, in no project.", value => options.Chat = value is not null);
         command.Add("store=", "Where it is written: `user` (default, the configuration of the user) or `project` (the .alta/config.toml of its project, shared with the repository).", value => options.Store = value);
         command.Add("model=", "Model ref `provider[:model][@effort]`. Defaults to the default provider and its first model.", value => options.Model = value);
-        command.Add("tier=", "In place of `--model`, the tier of models its sessions run on: `complex`, `standard` or `quick`, or `adaptive` or `adaptive:<level>` for Adaptive. Each run starts on the model the tier gives then.", value => options.Tier = value);
+        command.Add("tier=", "In place of `--model`, a built-in or custom tier of models, or `adaptive` or `adaptive:<level>` for Adaptive. Each run starts on the model the tier gives then.", value => options.Tier = value);
         command.Add("agent=", "Agent prompt id. Defaults to the default one.", value => options.Agent = value);
         command.Add("disabled", "Create it with its triggers disabled. An automation an agent creates is always disabled: a person enables it.", value => options.Disabled = value is not null);
         command.Add("catch-up", "Run what was missed while CodeAlta was closed: once for a schedule, and for each issue or pull request of a trigger.", value => options.CatchUp = value is not null);
@@ -547,7 +547,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         var tier = SessionStartTier.Parse(NormalizeOptionalText(options.Tier));
         if (tier is null && NormalizeOptionalText(options.Tier) is not null)
         {
-            return UsageError(context, "usage.invalidTier", "`--tier` is complex, standard or quick, or adaptive, or adaptive:<level> (low, medium, high, max).", "alta automation create");
+            return UsageError(context, "usage.invalidTier", "`--tier` is complex, standard, quick or a tier of your own, or adaptive, or adaptive:<level> (low, medium, high, max).", "alta automation create");
         }
 
         if (tier is not null && NormalizeOptionalText(options.Model) is not null)

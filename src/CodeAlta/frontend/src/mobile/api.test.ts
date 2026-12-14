@@ -189,12 +189,14 @@ test("a session of another machine is read and driven through the routes of its 
   await api.permissions(remote).catch(() => { });
   await api.projects("m 2").catch(() => { });
   await api.options("m 2").catch(() => { });
+  await api.tiers("m 2", "folder/a").catch(() => { });
+  await api.tiers("local", null).catch(() => { });
   await api.projects("local").catch(() => { });
   await api.options(null).catch(() => { });
   await api.machines().catch(() => { });
   const base = "/api/machines/m%202/sessions/a%2Fb";
   assert.deepEqual(calls.map(c => c.url), [base, `${base}/events?since=3`, `${base}/events/latest?before=9`, `${base}/choices`, `${base}/tools/t1`, `${base}/jobs`, `${base}/queue`,
-    `${base}/ask`, `${base}/permissions`, "/api/machines/m%202/projects", "/api/machines/m%202/options", "/api/projects", "/api/options", "/api/machines"]);
+    `${base}/ask`, `${base}/permissions`, "/api/machines/m%202/projects", "/api/machines/m%202/options", "/api/machines/m%202/tiers?project=folder%2Fa", "/api/tiers", "/api/projects", "/api/options", "/api/machines"]);
 });
 
 test("the list asks for the machines it shows, and names the sessions of the others by their machines", async () => {
