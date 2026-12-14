@@ -4296,24 +4296,29 @@ public sealed class OpenAIRawApiModelProviderRuntimeTests
     }
 
     [TestMethod]
-    [DataRow(true)]
-    [DataRow(false)]
-    public async Task Responses_SendsPersistentAsDisabledOnlyWhenAdvertised(bool advertised)
+    [DataRow(true, AgentReasoningEffort.Persistent, AgentReasoningEffort.Low, "low")]
+    [DataRow(true, null, AgentReasoningEffort.Persistent, null)]
+    [DataRow(false, AgentReasoningEffort.Persistent, AgentReasoningEffort.Low, "low")]
+    [DataRow(false, AgentReasoningEffort.Persistent, null, null)]
+    public async Task Persistent_WithoutSessionContextNeverDisablesReasoning(bool codexSideQuestion,
+        AgentReasoningEffort? requested, AgentReasoningEffort? modelDefault, string? expectedEffort)
     {
         var client = new RecordingOpenAIResponseClient(
         [
             [CreateTextOnlyAssistantResponseUpdate("response-persistent", "astra", "Answer.")],
         ]);
-        var executor = new OpenAIResponsesTurnExecutor(new OpenAIProviderOptions
+        var executor = codexSideQuestion ? CreateCodexExecutor(client) : new OpenAIResponsesTurnExecutor(new OpenAIProviderOptions
         {
             ProviderKey = "openai",
             ResponsesClientFactory = _ => client,
         });
-        var request = CreateTurnRequest() with
+        var request = (codexSideQuestion ? CreateCodexTurnRequest() : CreateTurnRequest()) with
         {
             ModelId = "astra",
-            ReasoningEffort = AgentReasoningEffort.Persistent,
-            ModelInfo = new AgentModelInfo("astra", SupportedReasoningEfforts: advertised ? [AgentReasoningEffort.Persistent] : null),
+            IsStandalone = codexSideQuestion,
+            ReasoningEffort = requested,
+            ModelInfo = new AgentModelInfo("astra", DefaultReasoningEffort: modelDefault,
+                SupportedReasoningEfforts: [AgentReasoningEffort.Persistent, AgentReasoningEffort.High, AgentReasoningEffort.Low]),
         };
 
         _ = await executor.ExecuteTurnAsync(request, static (_, _) => ValueTask.CompletedTask).ConfigureAwait(false);
@@ -4321,7 +4326,10 @@ public sealed class OpenAIRawApiModelProviderRuntimeTests
         using var body = JsonDocument.Parse(client.Requests.Single().SerializedOptions);
         var effort = body.RootElement.TryGetProperty("reasoning", out var reasoning) && reasoning.TryGetProperty("effort", out var value)
             ? value.GetString() : null;
-        Assert.AreEqual(advertised ? "disabled" : null, effort);
+        Assert.AreEqual(expectedEffort, effort);
+        var input = body.RootElement.GetProperty("input").GetRawText();
+        Assert.IsFalse(input.Contains("persistent_mode", StringComparison.Ordinal));
+        Assert.IsFalse(input.Contains("Current UTC time:", StringComparison.Ordinal));
     }
 
     // Nobody reads the reasoning of a headless run: no summary is asked for, and the reasoning and its replay stay.

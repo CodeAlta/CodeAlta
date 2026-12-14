@@ -1565,12 +1565,19 @@ internal sealed class OpenAIResponsesTurnExecutor(
             options.ToolChoice = ResponseToolChoice.CreateAutoChoice();
         }
 
+        var sessionContext = request.IsStandalone ? null : requestContext;
         var persistent = false;
         if (request.Provider.Profile?.SupportsReasoningEffort ?? true)
         {
             var explicitReasoningEffort = request.ReasoningEffort;
-            var effectiveReasoningEffort = explicitReasoningEffort ??
-                (provider.CodexSubscription is not null ? request.ModelInfo?.DefaultReasoningEffort : null);
+            var modelDefault = request.ModelInfo?.DefaultReasoningEffort;
+            var effectiveReasoningEffort = explicitReasoningEffort ?? (requestContext is not null ? modelDefault : null);
+            // The wire value "disabled" only makes sense alongside the Codex session's persistent instructions.
+            if (effectiveReasoningEffort == AgentReasoningEffort.Persistent && sessionContext is null)
+            {
+                effectiveReasoningEffort = modelDefault == AgentReasoningEffort.Persistent ? null : modelDefault;
+            }
+
             var supportsEffectiveReasoningEffort = effectiveReasoningEffort is { } reasoningEffort &&
                 SupportsRequestedReasoningEffort(request, reasoningEffort);
             persistent = supportsEffectiveReasoningEffort && effectiveReasoningEffort == AgentReasoningEffort.Persistent;
@@ -1600,14 +1607,14 @@ internal sealed class OpenAIResponsesTurnExecutor(
         }
 
         var items = CreateConversationItems(conversation, freeformTools, imageDetail, deferral);
-        if (persistent && requestContext is not null && !request.IsStandalone && request.ModelInfo is { } model)
+        if (persistent && sessionContext is not null && request.ModelInfo is { } model)
         {
             var context = _persistentContexts.GetOrAdd(request.SessionId, static _ => new CodexPersistentContext());
-            context.AppendTo(options.InputItems, items, model, request.RunId, requestContext.StartedAt, !request.IsChildSession);
+            context.AppendTo(options.InputItems, items, model, request.RunId, sessionContext.StartedAt, !request.IsChildSession);
         }
         else
         {
-            if (requestContext is not null && !request.IsStandalone)
+            if (sessionContext is not null)
                 _persistentContexts.TryRemove(request.SessionId, out _);
             foreach (var item in items) options.InputItems.Add(item);
         }
