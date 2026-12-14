@@ -14,6 +14,7 @@ internal sealed class DesktopClosing
     private readonly TimeProvider _clock;
     private DateTimeOffset? _since;
     private string? _step;
+    private bool _failed;
 
     /// <summary>Creates the state of a host that is not closing.</summary>
     internal DesktopClosing() : this(TimeProvider.System) { }
@@ -42,15 +43,29 @@ internal sealed class DesktopClosing
         }
     }
 
+    /// <summary>Records that closing failed and the host cannot finish cleanly; immediately allows force exit.</summary>
+    internal void Fail(string? step = null)
+    {
+        lock (_gate)
+        {
+            _since ??= _clock.GetUtcNow();
+            if (step is not null) _step = step;
+            _failed = true;
+        }
+    }
+
     /// <summary>Whether the close was asked for.</summary>
     internal bool IsClosing { get { lock (_gate) return _since is not null; } }
 
-    /// <summary>Whether the close has run long enough for the page to offer ending the process.</summary>
+    /// <summary>Whether the close failed and ordinary shutdown cannot complete.</summary>
+    internal bool IsFailed { get { lock (_gate) return _failed; } }
+
+    /// <summary>Whether the close has run long enough, or failed, for the page to offer ending the process.</summary>
     internal bool CanForceExit
     {
         get
         {
-            lock (_gate) return _since is { } since && _clock.GetUtcNow() - since >= ForceExitDelay;
+            lock (_gate) return _since is { } since && (_failed || _clock.GetUtcNow() - since >= ForceExitDelay);
         }
     }
 
@@ -61,7 +76,7 @@ internal sealed class DesktopClosing
         {
             if (_since is not { } since) return null;
             var elapsed = _clock.GetUtcNow() - since;
-            return new(_step, (int)Math.Max(0, Math.Floor(elapsed.TotalSeconds)), elapsed >= ForceExitDelay);
+            return new(_step, (int)Math.Max(0, Math.Floor(elapsed.TotalSeconds)), _failed || elapsed >= ForceExitDelay) { Failed = _failed };
         }
     }
 }

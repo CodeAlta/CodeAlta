@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using CodeAlta.Core.Processes;
 using XenoAtom.Logging;
 
 namespace CodeAlta.Acp;
@@ -15,10 +16,13 @@ public sealed partial class AcpClient : IAsyncDisposable
     private static readonly TimeSpan HostedExitGrace = TimeSpan.FromSeconds(2);
 
     private AcpHostedProcess? _hosted;
+    private ProcessOutputLineReader? _hostedOutput;
     private readonly AcpJsonRpcTransport _transport;
     private readonly JsonSerializerOptions _jsonOptions;
     private InitializeResponse? _initializeResponse;
-    private bool _disposed;
+    private int _disposed;
+
+    private bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
     private AcpClient(
         AcpProcess? process,
@@ -144,14 +148,19 @@ public sealed partial class AcpClient : IAsyncDisposable
         var logger = LogManager.GetLogger("acp.client");
         var jsonOptions = CreateJsonSerializerOptions();
         var lines = new StreamReader(process.StandardOutput, new System.Text.UTF8Encoding(false), detectEncodingFromByteOrderMarks: false);
+        // On Windows, a synchronous pipe from a sandboxed process ignores CancellationToken during ReadLineAsync:
+        // read it through ProcessOutputLineReader so disposal always unblocks the transport read loop immediately.
+        var output = OperatingSystem.IsWindows()
+            ? ProcessOutputLineReader.StartOnThread(lines, $"ACP {process.Name} output")
+            : ProcessOutputLineReader.Start(lines, AcpProcess.ReadAheadLines);
         var transport = new AcpJsonRpcTransport(
-            lines.ReadLineAsync,
+            output.ReadLineAsync,
             process.StandardInput,
             jsonOptions,
             logger,
             process.DescribeExit,
             messageHandler);
-        var client = new AcpClient(process: null, transport, jsonOptions) { _hosted = process };
+        var client = new AcpClient(process: null, transport, jsonOptions) { _hosted = process, _hostedOutput = output };
         try
         {
             client._initializeResponse = await transport.SendRequestAsync<InitializeRequest, InitializeResponse>("initialize", initializeRequest, initializeTimeout, cancellationToken)
@@ -205,7 +214,7 @@ public sealed partial class AcpClient : IAsyncDisposable
         TResult result,
         CancellationToken cancellationToken = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
         return _transport.SendResponseAsync(requestId, result, cancellationToken);
     }
 
@@ -225,7 +234,7 @@ public sealed partial class AcpClient : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(message);
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
         return _transport.SendErrorResponseAsync(requestId, code, message, cancellationToken);
     }
 
@@ -239,7 +248,7 @@ public sealed partial class AcpClient : IAsyncDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(method);
         ArgumentNullException.ThrowIfNull(parameters);
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
         return _transport.SendRequestAsync<TParams, TResult>(method, parameters, cancellationToken);
     }
 
@@ -263,7 +272,7 @@ public sealed partial class AcpClient : IAsyncDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(method);
         ArgumentNullException.ThrowIfNull(parameters);
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
         return _transport.SendRequestAsync<TParams, TResult>(method, parameters, timeout, cancellationToken);
     }
 
@@ -277,7 +286,7 @@ public sealed partial class AcpClient : IAsyncDisposable
     public Task CancelSessionAsync(string sessionId, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
         return SessionCancelAsync(new CancelNotification { SessionId = new SessionId { Value = sessionId } }, cancellationToken);
     }
 
@@ -291,7 +300,7 @@ public sealed partial class AcpClient : IAsyncDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(method);
         ArgumentNullException.ThrowIfNull(parameters);
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
         return _transport.SendNotificationAsync(method, parameters, cancellationToken);
     }
 
@@ -311,12 +320,11 @@ public sealed partial class AcpClient : IAsyncDisposable
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
         }
 
-        _disposed = true;
         if (_hosted is not null)
         {
             // A read of the output of a process another component started may not stop when it is cancelled: the
@@ -333,6 +341,7 @@ public sealed partial class AcpClient : IAsyncDisposable
             await _hosted.End().ConfigureAwait(false);
         }
 
+        _hostedOutput?.Dispose();
         await _transport.DisposeAsync().ConfigureAwait(false);
         if (_process is not null)
         {

@@ -130,13 +130,13 @@ public sealed partial class McpPlugin
             Environment = await SessionEnvironmentAsync(request.SessionId, cancellationToken).ConfigureAwait(false),
         };
         var diagnostics = new List<McpRuntimeDiagnostic>();
-        async Task<McpSkillContent?> ReadAsync(McpRuntimeService runtime, IList<McpRuntimeDiagnostic> found)
+        async Task<McpSkillContent?> ReadAsync(McpRuntimeService runtime, IList<McpRuntimeDiagnostic> found, CancellationToken token)
         {
-            var entry = await runtime.GetSkillEntryAsync(runtimeRequest, server.Trim(), uri, found, cancellationToken).ConfigureAwait(false);
+            var entry = await runtime.GetSkillEntryAsync(runtimeRequest, server.Trim(), uri, found, token).ConfigureAwait(false);
             if (entry is null) return null;
             var read = entry.FindFile(uri) is { } file
-                ? await McpSkillReader.ReadFileAsync(runtime, runtimeRequest, server.Trim(), file, skills.Contents, cancellationToken).ConfigureAwait(false)
-                : await McpSkillReader.ReadUncheckedAsync(runtime, runtimeRequest, server.Trim(), uri, cancellationToken).ConfigureAwait(false);
+                ? await McpSkillReader.ReadFileAsync(runtime, runtimeRequest, server.Trim(), file, skills.Contents, token).ConfigureAwait(false)
+                : await McpSkillReader.ReadUncheckedAsync(runtime, runtimeRequest, server.Trim(), uri, token).ConfigureAwait(false);
             if (read.Bytes is not { } bytes)
             {
                 foreach (var diagnostic in read.Diagnostics) found.Add(diagnostic);
@@ -158,7 +158,7 @@ public sealed partial class McpPlugin
             else
             {
                 await using var runtime = _connections.CreateRuntime(_home);
-                content = await ReadAsync(runtime, diagnostics).ConfigureAwait(false);
+                content = await ReadAsync(runtime, diagnostics, cancellationToken).ConfigureAwait(false);
             }
         }
         catch (ObjectDisposedException)

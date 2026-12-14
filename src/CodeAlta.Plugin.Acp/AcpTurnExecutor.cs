@@ -161,9 +161,14 @@ internal sealed class AcpTurnExecutor :
             return;
         }
 
-        foreach (var sessionId in _sessions.Keys)
+        var sessionIds = _sessions.Keys.ToArray();
+        if (sessionIds.Length == 1)
         {
-            await DisposeProviderSessionAsync(sessionId).ConfigureAwait(false);
+            await DisposeProviderSessionAsync(sessionIds[0]).ConfigureAwait(false);
+        }
+        else if (sessionIds.Length > 1)
+        {
+            await Task.WhenAll(sessionIds.Select(id => DisposeProviderSessionAsync(id).AsTask())).ConfigureAwait(false);
         }
     }
 

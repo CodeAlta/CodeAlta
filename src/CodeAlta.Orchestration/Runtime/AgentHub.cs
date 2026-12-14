@@ -31,6 +31,45 @@ public sealed partial class AgentHub : IAsyncDisposable
     private Task? _disposeTask;
     private SessionEntry[]? _disposalEntries;
 
+    internal IReadOnlyList<string> DescribePendingSessions()
+    {
+        var entries = Volatile.Read(ref _disposalEntries);
+        if (entries is not null)
+        {
+            return entries
+                .Where(static entry => !entry.Lifetime.DependenciesReleased)
+                .Select(static entry => $"{entry.Coordinator.ProviderKey}:{entry.Coordinator.SessionId}")
+                .ToArray();
+        }
+
+        var acquired = false;
+        try
+        {
+            acquired = _gate.Wait(0);
+            if (!acquired)
+            {
+                return [];
+            }
+
+            return _sessions.Values
+                .Where(static entry => !entry.Lifetime.DependenciesReleased)
+                .Select(static entry => $"{entry.Coordinator.ProviderKey}:{entry.Coordinator.SessionId}")
+                .ToArray();
+        }
+        catch (ObjectDisposedException)
+        {
+            return [];
+        }
+        finally
+        {
+            if (acquired)
+            {
+                try { _gate.Release(); }
+                catch (ObjectDisposedException) { }
+            }
+        }
+    }
+
     internal IReadOnlyList<ModelProviderDescriptor> SelectionProviders => _modelProviderRegistry.ListProviders();
 
     internal async Task<IReadOnlyList<AgentModelInfo>> ListProviderModelsAsync(ModelProviderId providerId, CancellationToken cancellationToken)
@@ -566,7 +605,7 @@ public sealed partial class AgentHub : IAsyncDisposable
         try
         {
             sessions = _sessions.Values.ToArray();
-            _disposalEntries = sessions;
+            Volatile.Write(ref _disposalEntries, sessions);
         }
         finally
         {
@@ -1029,13 +1068,22 @@ public sealed partial class AgentHub : IAsyncDisposable
         private readonly object _subscriptionsGate = new();
         private IDisposable? _providerRuns;
 
+        private readonly string _sessionId;
+        private readonly string _providerKey;
+
         public AgentSessionCoordinator(IAgentSession session)
         {
             ArgumentNullException.ThrowIfNull(session);
 
             _session = session;
+            _sessionId = session.SessionId;
+            _providerKey = session.ProviderId.Value;
             _failureOwner = new CoordinatorFailureOwner(this);
         }
+
+        public string SessionId => _sessionId;
+
+        public string ProviderKey => _providerKey;
 
         /// <summary>Keeps the registration of the runs the provider of the session asks for, until the session is released.</summary>
         public void ObserveProviderRuns(IDisposable registration) => _providerRuns = registration;

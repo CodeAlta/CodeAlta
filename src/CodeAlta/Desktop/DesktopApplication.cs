@@ -373,6 +373,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         public TaskCompletionSource WorkspacePrepared { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public bool AllowClose;
         public bool ShutdownUnconfirmed;
+        public bool HasWorkspaceBridge;
         public bool BodyFailed;
 
         // Where the providers reach the model servers (llama.cpp) of this computer and of the paired machines, filled once they run.
@@ -604,7 +605,11 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             state.Closing.Begin();
             state.CloseRequested.TrySetResult();
             application.Dispatcher.Post(() => { if (!state.ShutdownUnconfirmed && !window.IsClosed) window.Title = "CodeAlta — shutdown pending; lease retained"; });
-        }) { Automated = options.Automated };
+        })
+        {
+            Automated = options.Automated,
+            NativeForceExitFallback = () => ShouldNativeCloseForceExit(state.ShutdownUnconfirmed, state.HasWorkspaceBridge) && ForceExit(state.Closing, DescribeCurrentHost),
+        };
         // The program that started an automated CodeAlta may exit it with a signal: it then exits as alta --exit asks.
         if (options.Automated) state.ExitSignals = DesktopExitSignals.Start(shell.RequestUserExit);
         // The computer does not go to idle sleep while CodeAlta runs, its window shown or hidden, unless the user
@@ -622,7 +627,17 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         {
             // Closing the window hides it while the application stays in the tray; otherwise it exits,
             // after a question when sessions are running.
-            if (!state.AllowClose) shell.Close(request);
+            if (!state.AllowClose)
+            {
+                if (ShouldNativeCloseForceExit(state.ShutdownUnconfirmed, state.HasWorkspaceBridge))
+                {
+                    request.Cancel();
+                    ForceExit(state.Closing, DescribeCurrentHost);
+                    return ValueTask.CompletedTask;
+                }
+
+                shell.Close(request);
+            }
             return ValueTask.CompletedTask; // Never await host cleanup inside the native deadline.
         };
         // The MCP server other applications drive the window through. It listens from now on, with the tools
@@ -832,7 +847,8 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         _hostCreation = Task.Run(() => CreateOwnedHostAsync(state));
         // The retained application flow reacts even while a native acquisition is awaiting.
         // No native callback awaits this work; a close during host creation waits its actual result.
-        _closeFlow = CloseOwnedHostWhenRequestedAsync(state.CloseRequested.Task, _hostCreation, state.Closing, () => CloseOwnedServicesAsync(state));
+        _closeFlow = CloseOwnedHostWhenRequestedAsync(state.CloseRequested.Task, _hostCreation, state.Closing,
+            state.StartupStatus, () => CloseOwnedServicesAsync(state), () => CloseOwnedPostHostServicesAsync(state));
     }
 
     private async Task<CodeAltaHost> CreateOwnedHostAsync(OwnedDesktopState state)
@@ -859,6 +875,8 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                 StartupScratchpadCleanup = state.StartupScratchpadCleanup,
                 // The start-up screen names the step the host is at.
                 StartupStep = step => state.StartupStatus.Text = step,
+                // The closing notice names each stage of host disposal.
+                ShutdownStep = step => state.Closing.Step(step),
                 RetentionProtection = state.RetentionProtection,
                 DiscoveryScope = roots.Home is null || roots.Instructions is null
                     ? null
@@ -991,8 +1009,6 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             ("reminders", async () => { if (state.Reminders is not null) await state.Reminders.DisposeAsync(); }),
             ("providers", async () => { if (state.Providers is not null) await state.Providers.DrainAsync(); }),
             ("pseudonymizer models", () => { _pseudonymizerModels?.Dispose(); return ValueTask.CompletedTask; }), // A download stops; the workers of the models end.
-            ("models.dev catalog", async () => { if (state.ModelsDev is not null) await state.ModelsDev.DisposeAsync(); }), // Its refresh stops; the runtimes that borrowed it ended with their sessions.
-            ("tool endpoints", () => state.ToolEndpoints.DisposeAsync()), // The agents of the providers of plugins ended with their sessions.
             ("provider sign-in", async () => { if (state.ProviderLogin is not null) await state.ProviderLogin.CloseAsync(); }), // A running sign-in is canceled and joined.
             ("provider usage", () => { state.ProviderUsage?.Dispose(); return ValueTask.CompletedTask; }),
             ("speech", async () => { if (state.Speech is not null) await state.Speech.CloseAsync(); }), // A download of a speech model stops, and the speech worker ends.
@@ -1002,6 +1018,21 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             ("MCP servers", async () => { if (state.McpServers is not null) await state.McpServers.CloseAsync(); }), // So is a running MCP authorization.
             ("plugin commands", async () => { if (state.PluginCommands is not null) await state.PluginCommands.CloseAsync(); }), // Plugin commands still waiting in a dialog end.
             ("canvases", () => { state.Canvases?.Dispose(); return ValueTask.CompletedTask; }), // The tabs of plugins end with the application.
+        ];
+        foreach (var (name, step) in steps)
+        {
+            await CloseStepAsync(closing, name, step);
+        }
+    }
+
+    // Disposes services that active host sessions and provider runtimes still borrow during host disposal.
+    private static async Task CloseOwnedPostHostServicesAsync(OwnedDesktopState state)
+    {
+        var closing = state.Closing;
+        (string Name, Func<ValueTask> Step)[] steps =
+        [
+            ("tool endpoints", () => state.ToolEndpoints.DisposeAsync()),
+            ("models.dev catalog", async () => { if (state.ModelsDev is not null) await state.ModelsDev.DisposeAsync(); }),
         ];
         foreach (var (name, step) in steps)
         {
@@ -1561,7 +1592,11 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         {
             RememberAppearance = state.RememberAppearance, ProviderSetup = NeedsProviderSetup(configStore), Closing = state.Closing,
         });
-        builder.AddDesktopShellService(new DesktopShellService(shell) { ForceExitHost = () => ForceExit(state.Closing), Drops = state.FileDrops });
+        builder.AddDesktopShellService(new DesktopShellService(shell)
+        {
+            ForceExitHost = () => ForceExit(state.Closing, DescribeCurrentHost),
+            Drops = state.FileDrops,
+        });
         // The windows: which one a page is, the tabs it holds, the tabs it moves or drags to another one.
         builder.AddWindowsService(new WindowsService(windows, () => application.GetWindowCapability(NeoWindowCapability.Placement).IsSupported));
         builder.AddColorSchemesService(new ColorSchemesService(options.CatalogRoot));
@@ -1955,6 +1990,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         if (state.CloseRequested.Task.IsCompleted) return;
 
         state.BindingLifetime = NeoRpcViewBinding.Bind(rpc, state.View);
+        state.HasWorkspaceBridge = true;
         // What the application document shows below the progress bar until the page has its workspace.
         state.StartupStatus.Text = "Loading the projects and sessions…";
         await state.View.NavigateAsync(ApplicationDocument);
@@ -2013,11 +2049,27 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         if (!hostConfirmed)
         {
             state.ShutdownUnconfirmed = true;
-            if (window is not null) window.Title = "CodeAlta — shutdown unconfirmed; native resources and lease retained";
+            state.Closing.Fail();
+            if (window is not null)
+            {
+                window.Title = state.HasWorkspaceBridge
+                    ? "CodeAlta — shutdown unconfirmed; native resources and lease retained"
+                    : "CodeAlta — shutdown unconfirmed; close window to force exit (lease retained)";
+            }
             Console.Error.WriteLine("Owned host termination is unconfirmed. Admission is closed; ordinary close is blocked. External termination is not confirmed cleanup.");
             if (window is not null) await state.Closed.Task;
             state.KeepNativeLifetimesAlive();
             return; // No native-resource disposal, lease release or ForceShutdown on this path.
+        }
+        if (_hostCreation is null)
+        {
+            try { await state.ToolEndpoints.DisposeAsync(); }
+            catch (Exception) { state.BodyFailed = true; }
+            if (state.ModelsDev is not null)
+            {
+                try { await state.ModelsDev.DisposeAsync(); }
+                catch (Exception) { state.BodyFailed = true; }
+            }
         }
         // The host has ended: nothing runs that needs the computer awake.
         state.KeepAwake?.Dispose();
@@ -2037,6 +2089,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             catch (Exception) { state.BodyFailed = true; }
         }
 
+        state.HasWorkspaceBridge = false;
         foreach (var resource in new[] { state.UiLifetime, state.BrowserViewsLifetime, state.BindingLifetime, state.ViewLifetime, state.RpcLifetime, state.InstanceLifetime, state.SessionTaskbarProgress, state.SessionTurnAlerts, state.ChromeLifetime, state.EnvironmentLifetime })
         {
             if (resource is null) continue;
@@ -2046,7 +2099,8 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         if (nativeFailed)
         {
             state.ShutdownUnconfirmed = true;
-            if (window is not null) window.Title = "CodeAlta — native shutdown unconfirmed; lease retained";
+            state.Closing.Fail("native resources");
+            if (window is not null) window.Title = "CodeAlta — native shutdown unconfirmed; close window to force exit (lease retained)";
             Console.Error.WriteLine("Native resource cleanup failed after host joining; lease release is not confirmed.");
             if (window is not null) await state.Closed.Task;
             state.KeepNativeLifetimesAlive();
@@ -2132,50 +2186,100 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         }
     }
 
-    private async Task CloseOwnedHostWhenRequestedAsync(Task closeRequested, Task<CodeAltaHost> creation, DesktopClosing closing, Func<Task> closeImports)
+    internal static bool ShouldNativeCloseForceExit(bool shutdownUnconfirmed, bool hasWorkspaceBridge)
+        => shutdownUnconfirmed && !hasWorkspaceBridge;
+
+    private string? DescribeCurrentHost()
+        => _hostCreation is { IsCompletedSuccessfully: true } created ? created.Result.DescribeShutdownState() : null;
+
+    private static string? TryDescribe(Func<string?>? describe)
+    {
+        if (describe is null) return null;
+        try { return describe(); }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            return $"diagnostics unavailable: {exception.GetType().Name}";
+        }
+    }
+
+    private async Task CloseOwnedHostWhenRequestedAsync(Task closeRequested, Task<CodeAltaHost> creation, DesktopClosing closing,
+        DesktopStartupStatus startupStatus, Func<Task> closeImports, Func<Task> closeAfterHost)
     {
         // The close runs off the thread of the window: a step that waits must not hold the thread through which the
         // page is told of the close and asks to force it.
         await closeRequested.ConfigureAwait(false);
         closing.Begin();
-        var host = await creation.ConfigureAwait(false);
+        CodeAltaHost host;
+        try
+        {
+            host = await creation.ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            closing.Fail("host startup");
+            startupStatus.Text = "CodeAlta could not finish closing (host startup). Close the window to force exit.";
+            LogManager.GetLogger("CodeAlta.Desktop").Error(exception, "Host creation failed before shutdown could close it.");
+            throw;
+        }
         await closeImports();
         closing.Step("host");
         _hostDisposal = host.DisposeAsync().AsTask();
         try
         {
-            await LogWhilePendingAsync(_hostDisposal, "the host");
-            closing.Step(null);
+            await LogWhilePendingAsync(_hostDisposal, "the host", host.DescribeShutdownState);
             LogManager.GetLogger("CodeAlta.Desktop").Info("The host is closed.");
         }
         catch (Exception exception)
         {
-            LogManager.GetLogger("CodeAlta.Desktop").Error(exception, "The host could not be closed.");
+            closing.Fail(host.FailedShutdownStage);
+            var detail = TryDescribe(host.DescribeShutdownState);
+            var suffix = string.IsNullOrWhiteSpace(detail) ? string.Empty : $" ({detail})";
+            LogManager.GetLogger("CodeAlta.Desktop").Error(exception, $"The host could not be closed{suffix}.");
             throw;
         }
+
+        await closeAfterHost();
+        closing.Step(null);
     }
 
     // A step of the close that lasts is logged every 15 seconds while it waits: the log says what a close that never
     // ends waits for.
-    private static async Task LogWhilePendingAsync(Task work, string name)
+    internal static async Task LogWhilePendingAsync(Task work, string name, Func<string?>? describeDetail = null, TimeSpan? interval = null)
     {
+        var wait = interval ?? TimeSpan.FromSeconds(15);
         var clock = System.Diagnostics.Stopwatch.StartNew();
-        while (await Task.WhenAny(work, Task.Delay(TimeSpan.FromSeconds(15))) != work)
-            LogManager.GetLogger("CodeAlta.Desktop").Warn($"Closing the host: still waiting for {name} after {(int)clock.Elapsed.TotalSeconds} s.");
+        while (await Task.WhenAny(work, Task.Delay(wait)) != work)
+        {
+            var detail = TryDescribe(describeDetail);
+            var suffix = string.IsNullOrWhiteSpace(detail) ? string.Empty : $" ({detail})";
+            if (LogManager.IsInitialized)
+            {
+                try
+                {
+                    LogManager.GetLogger("CodeAlta.Desktop").Warn($"Closing the host: still waiting for {name} after {(int)clock.Elapsed.TotalSeconds} s{suffix}.");
+                }
+                catch (InvalidOperationException)
+                {
+                }
+            }
+        }
         await work;
     }
 
     // The page asked to end the process of a host whose close lasts: what it waits for is logged and written to the
     // file, then the process ends at once, as it does when the user ends it from outside. The operating system releases
     // the lease and the native resources; an ordinary close keeps them until its host is confirmed closed.
-    private static bool ForceExit(DesktopClosing closing)
+    private static bool ForceExit(DesktopClosing closing, Func<string?>? describeHost = null)
     {
         if (!closing.CanForceExit) return false;
         var state = closing.Snapshot();
         try
         {
+            var detail = TryDescribe(describeHost);
+            var detailSuffix = string.IsNullOrWhiteSpace(detail) ? string.Empty : $" [{detail}]";
+            var mode = state?.Failed == true ? "after close failure at" : "waiting for";
             LogManager.GetLogger("CodeAlta.Desktop").Warn(
-                $"Force exit asked by the page after {state?.Seconds} s of close, waiting for {state?.Step ?? "nothing"}: the process ends.");
+                $"Force exit asked after {state?.Seconds} s of close, {mode} {state?.Step ?? "nothing"}{detailSuffix}: the process ends.");
             LogManager.Shutdown();
         }
         catch

@@ -421,7 +421,10 @@ public sealed partial class McpPlugin : PluginBase
             }
             catch (ObjectDisposedException)
             {
-                // The plugin stopped: the tools are listed as without a session, and their calls say it stopped.
+                return new McpRuntimeToolSearchResult
+                {
+                    Diagnostics = [new McpRuntimeDiagnostic { Code = "unavailable", Message = "The MCP plugin was stopped." }],
+                };
             }
         }
 

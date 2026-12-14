@@ -228,6 +228,232 @@ public sealed class AcpJsonRpcTransportTests
         Assert.IsGreaterThan(1, lines.Length, error.Message);
     }
 
+    [TestMethod]
+    public async Task SendNotificationAsync_CancelsPromptlyWhenOutputStreamBlocks()
+    {
+        var pipe = new Pipe();
+        using var releaseWrite = new ManualResetEventSlim(false);
+        using var blockedOutput = new BlockingWriteStream(releaseWrite, blockSynchronously: false);
+        await using var transport = new AcpJsonRpcTransport(pipe.Reader.AsStream(), blockedOutput, AcpClient.CreateJsonSerializerOptions());
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(100)); // not a limit
+            await Assert.ThrowsAsync<OperationCanceledException>(
+                    () => transport.SendNotificationAsync("session/cancel", new CancelNotification { SessionId = new SessionId { Value = "s1" } }, timeout.Token))
+                .WithinAsync(TestTime.Seconds(5))
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            releaseWrite.Set();
+            await pipe.Writer.CompleteAsync();
+        }
+    }
+
+    [TestMethod]
+    public async Task SendRequestAsync_TranslatesWritePhaseTimeoutToTimeoutExceptionWhenStreamBlocksSynchronously()
+    {
+        var pipe = new Pipe();
+        using var releaseWrite = new ManualResetEventSlim(false);
+        using var blockedOutput = new BlockingWriteStream(releaseWrite, blockSynchronously: true);
+        await using var transport = new AcpJsonRpcTransport(pipe.Reader.AsStream(), blockedOutput, AcpClient.CreateJsonSerializerOptions());
+        try
+        {
+            await Assert.ThrowsAsync<TimeoutException>(
+                    () => transport.SendRequestAsync<InitializeRequest, InitializeResponse>(
+                        "initialize",
+                        CreateInitializeRequest(),
+                        timeout: TimeSpan.FromMilliseconds(100), // not a limit
+                        cancellationToken: CancellationToken.None))
+                .WithinAsync(TestTime.Seconds(5))
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            releaseWrite.Set();
+            await pipe.Writer.CompleteAsync();
+        }
+    }
+
+    [TestMethod]
+    public async Task ConnectAsync_HostedProcess_DisposesPromptlyWhenStandardOutputBlocksIgnoringCancellation()
+    {
+        var initializeResponse = """{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{}}}""" + "\n";
+        using var initializeWritten = new ManualResetEventSlim(false);
+        using var blockingReadStarted = new ManualResetEventSlim(false);
+        using var releaseRead = new ManualResetEventSlim(false);
+        using var stdout = new SynchronizedLineThenBlockingReadStream(initializeResponse, initializeWritten, blockingReadStarted, releaseRead);
+        using var stdin = new SignalingWriteStream(initializeWritten);
+        using var stderr = new MemoryStream();
+        var exited = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hosted = new AcpHostedProcess("fake-hosted", stdout, stdin, stderr, exited.Task, () =>
+        {
+            exited.TrySetResult(0);
+            return ValueTask.CompletedTask;
+        });
+
+        var client = await AcpClient.ConnectAsync(
+                hosted,
+                CreateInitializeRequest(),
+                messageHandler: null,
+                initializeTimeout: TestTime.Seconds(5))
+            .WithinAsync(TestTime.Seconds(5))
+            .ConfigureAwait(false);
+
+        try
+        {
+            Assert.IsTrue(blockingReadStarted.Wait(TestTime.Seconds(5)), "The hosted output reader should enter its blocking read.");
+            // DisposeAsync must complete without waiting on releaseRead even if a descendant holds stdout open.
+            await client.DisposeAsync().AsTask().WithinAsync(TestTime.Seconds(5)).ConfigureAwait(false);
+        }
+        finally
+        {
+            releaseRead.Set();
+        }
+    }
+
+    [TestMethod]
+    public async Task WriteFailure_FaultsConnectionAndCompletesTransport()
+    {
+        var pipe = new Pipe();
+        using var failingOutput = new FailingWriteStream();
+        await using var transport = new AcpJsonRpcTransport(pipe.Reader.AsStream(), failingOutput, AcpClient.CreateJsonSerializerOptions());
+        try
+        {
+            // Exercise SendRequestAsync (which registers a pending response TCS) to confirm no unobserved fault escapes.
+            await Assert.ThrowsAsync<IOException>(
+                    () => transport.SendRequestAsync<InitializeRequest, InitializeResponse>(
+                        "initialize",
+                        CreateInitializeRequest(),
+                        timeout: TestTime.Seconds(5),
+                        cancellationToken: CancellationToken.None))
+                .WithinAsync(TestTime.Seconds(5))
+                .ConfigureAwait(false);
+
+            await transport.Completion.WithinAsync(TestTime.Seconds(5)).ConfigureAwait(false);
+            await Assert.ThrowsAsync<AcpConnectionClosedException>(
+                    () => transport.SendNotificationAsync("session/cancel", new CancelNotification { SessionId = new SessionId { Value = "s1" } }, CancellationToken.None))
+                .WithinAsync(TestTime.Seconds(5))
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            await pipe.Writer.CompleteAsync();
+        }
+    }
+
+    private sealed class FailingWriteStream : Stream
+    {
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => 0;
+        public override long Position { get => 0; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new IOException("Broken pipe");
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+            => ValueTask.FromException(new IOException("Broken pipe"));
+    }
+
+    private sealed class BlockingWriteStream(ManualResetEventSlim release, bool blockSynchronously) : Stream
+    {
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => 0;
+        public override long Position { get => 0; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => release.Wait();
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (blockSynchronously)
+            {
+                release.Wait();
+                return ValueTask.CompletedTask;
+            }
+
+            return new(Task.Run(() => release.Wait()));
+        }
+    }
+
+    private sealed class SignalingWriteStream(ManualResetEventSlim written) : MemoryStream
+    {
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            base.Write(buffer, offset, count);
+            if (count > 0) written.Set();
+        }
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            base.Write(buffer);
+            if (!buffer.IsEmpty) written.Set();
+        }
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            base.Write(buffer.Span);
+            if (!buffer.IsEmpty) written.Set();
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class SynchronizedLineThenBlockingReadStream(
+        string firstLine,
+        ManualResetEventSlim waitForWrite,
+        ManualResetEventSlim blockingReadStarted,
+        ManualResetEventSlim release) : Stream
+    {
+        private readonly byte[] _bytes = Encoding.UTF8.GetBytes(firstLine);
+        private int _offset;
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => _bytes.Length;
+        public override long Position { get => _offset; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (_offset < _bytes.Length)
+            {
+                waitForWrite.Wait();
+                var copy = Math.Min(count, _bytes.Length - _offset);
+                Array.Copy(_bytes, _offset, buffer, offset, copy);
+                _offset += copy;
+                return copy;
+            }
+
+            blockingReadStarted.Set();
+            release.Wait();
+            return 0;
+        }
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+            => new(Task.Run(() =>
+            {
+                if (_offset < _bytes.Length)
+                {
+                    waitForWrite.Wait();
+                    var copy = Math.Min(buffer.Length, _bytes.Length - _offset);
+                    _bytes.AsSpan(_offset, copy).CopyTo(buffer.Span);
+                    _offset += copy;
+                    return copy;
+                }
+
+                blockingReadStarted.Set();
+                release.Wait();
+                return 0;
+            }));
+    }
+
     private static InitializeRequest CreateInitializeRequest()
         => new()
         {

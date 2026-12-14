@@ -480,11 +480,18 @@ internal sealed class DesktopShell
     }
 
     /// <summary>
+    /// Optional native force-exit fallback evaluated before the one-shot exit guard when an earlier ordinary close
+    /// left shutdown unconfirmed and no workspace page is available to offer Force exit.
+    /// </summary>
+    internal Func<bool>? NativeForceExitFallback { get; set; }
+
+    /// <summary>
     /// Exit as the user asks for it outside the page (the tray's menu, <c>alta --exit</c>, a signal): the page exits in
     /// its own way, with its questions; without a page the application exits at once. An automated start asks nothing.
     /// </summary>
     internal void RequestUserExit()
     {
+        if (NativeForceExitFallback?.Invoke() == true) return;
         var action = Automated ? DesktopCloseAction.ExitWhenIdle : DecideUserExit(HasWatchers());
         Log($"Exit asked outside the page (the tray, the menu, alta --exit or a signal): {action}.");
         Apply(action, 0);
@@ -877,19 +884,33 @@ internal sealed class DesktopShell
                 _ = ExitWhenIdleAsync();
                 break;
             default:
-                lock (_gate)
+                if (TryDispatchExit(_gate, ref _exiting, NativeForceExitFallback, () =>
                 {
-                    if (_exiting) return;
-                    _exiting = true;
+                    Log("The application exits: its host closes.");
+                    _exit();
+                }))
+                {
+                    return;
                 }
-                Log("The application exits: its host closes.");
-                _exit();
                 break;
         }
     }
 
     // The page says why the application has not exited yet. Terminals do not hold the exit: a command that never ends
     // (a server) would hold it for good.
+    internal static bool TryDispatchExit(Lock gate, ref bool exiting, Func<bool>? nativeForceExitFallback, Action onExit)
+    {
+        if (nativeForceExitFallback?.Invoke() == true) return true;
+        lock (gate)
+        {
+            if (exiting) return false;
+            exiting = true;
+        }
+
+        onExit();
+        return true;
+    }
+
     private async Task ExitWhenIdleAsync()
     {
         var running = Count(RunningSessions);

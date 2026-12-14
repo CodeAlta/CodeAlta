@@ -146,6 +146,8 @@ internal sealed class ModelCatalogService(
         Task[] work;
         lock (_probeGate) { _closed = true; work = [.. _probes, .. _reads, _initialization]; }
         _closing.TrySetResult();
+        // Cancel in-flight cooperative probes immediately instead of waiting out their timeouts before host disposal runs.
+        initialization?.RequestShutdown();
         await Task.WhenAll(work).ConfigureAwait(false);
     }
 

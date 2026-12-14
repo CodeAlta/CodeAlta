@@ -905,6 +905,52 @@ public sealed class ModelProviderInitializationServiceTests
         await Assert.ThrowsExactlyAsync<KeyNotFoundException>(() => service.SetModelOptionAsync(new ModelProviderId("unknown"), "first", "context", "1m"));
     }
 
+    [TestMethod]
+    public async Task DrainAsync_CancelsInFlightCooperativeProbeImmediately()
+    {
+        await using var registry = new ModelProviderRegistry();
+        var descriptor = new ModelProviderDescriptor(new ModelProviderId("slow-probe"), "Slow Probe", "test");
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var canceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        registry.RegisterOrReplace(descriptor, () => new CancelableProbeRuntime(descriptor, started, canceled));
+        var service = new ModelProviderInitializationService(registry, new ModelProviderInitializationOptions
+        {
+            DefaultProbeTimeout = TimeSpan.FromMinutes(10),
+        });
+
+        var refresh = service.RefreshProviderAsync(descriptor.ProviderId);
+        await started.Task.WithinAsync(TestTime.Seconds(5));
+        CollectionAssert.Contains(service.GetPendingRefreshProviders().ToArray(), "slow-probe");
+
+        await service.DrainAsync().WithinAsync(TestTime.Seconds(5));
+        await canceled.Task.WithinAsync(TestTime.Seconds(5));
+        await refresh.WithinAsync(TestTime.Seconds(5));
+        Assert.AreEqual(0, service.GetPendingRefreshProviders().Count);
+    }
+
+    private sealed class CancelableProbeRuntime(ModelProviderDescriptor descriptor, TaskCompletionSource started, TaskCompletionSource canceled) : IModelProviderRuntime
+    {
+        public ModelProviderDescriptor Descriptor => descriptor;
+        public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task StopAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public async Task<ModelProviderProbeResult> ProbeAsync(CancellationToken cancellationToken = default)
+        {
+            started.TrySetResult();
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                canceled.TrySetResult();
+                throw;
+            }
+            return new() { ProviderId = descriptor.ProviderId, Availability = ModelProviderAvailability.Ready, Models = [] };
+        }
+        public IModelProviderTurnExecutor CreateTurnExecutor() => throw new NotSupportedException();
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
     private sealed class OptionsRuntime(ModelProviderDescriptor descriptor, IReadOnlyList<AgentModelInfo> models) : IModelProviderRuntime, IModelProviderModelOptions
     {
         private IReadOnlyList<AgentModelInfo> _models = models;

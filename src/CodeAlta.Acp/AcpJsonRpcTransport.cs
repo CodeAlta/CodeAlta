@@ -11,6 +11,7 @@ namespace CodeAlta.Acp;
 internal sealed class AcpJsonRpcTransport : IAsyncDisposable
 {
     private static readonly byte[] NewLine = [(byte)'\n'];
+    private static readonly TimeSpan CancelRequestWriteTimeout = TimeSpan.FromSeconds(2);
 
     private readonly Func<CancellationToken, ValueTask<string?>> _readLine;
     private readonly Stream _outputStream;
@@ -26,7 +27,9 @@ internal sealed class AcpJsonRpcTransport : IAsyncDisposable
     private readonly Logger? _logger;
     private long _nextId;
     private volatile Exception? _closedError;
-    private bool _disposed;
+    private int _disposed;
+
+    private bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
     internal AcpJsonRpcTransport(Stream inputStream, Stream outputStream, JsonSerializerOptions jsonOptions, Logger? logger = null)
         : this(CreateLineReader(inputStream), outputStream, jsonOptions, logger, describeClose: null)
@@ -109,25 +112,31 @@ internal sealed class AcpJsonRpcTransport : IAsyncDisposable
         try
         {
             await using var registration = token.Register(() => tcs.TrySetCanceled(token));
-            await WriteEnvelopeAsync(
-                    method,
-                    id,
-                    writer =>
-                    {
-                        writer.WritePropertyName("params");
-                        JsonSerializer.Serialize(writer, parameters, GetJsonTypeInfo<TParams>());
-                    },
-                    token)
-                .ConfigureAwait(false);
-
+            var requestSent = false;
             JsonElement resultElement;
             try
             {
+                await WriteEnvelopeAsync(
+                        method,
+                        id,
+                        writer =>
+                        {
+                            writer.WritePropertyName("params");
+                            JsonSerializer.Serialize(writer, parameters, GetJsonTypeInfo<TParams>());
+                        },
+                        token,
+                        cancelRequestIdOnLateWrite: id)
+                    .ConfigureAwait(false);
+                requestSent = true;
                 resultElement = await tcs.Task.ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (!_disposed && _closedError is null)
+            catch (OperationCanceledException) when (!IsDisposed && _closedError is null)
             {
-                await TrySendCancelRequestAsync(id).ConfigureAwait(false);
+                if (requestSent)
+                {
+                    await TrySendCancelRequestAsync(id).ConfigureAwait(false);
+                }
+
                 if (timeoutSource?.IsCancellationRequested == true && !cancellationToken.IsCancellationRequested)
                 {
                     throw new TimeoutException($"The ACP agent did not answer '{method}' within {timeout!.Value.TotalSeconds:0} seconds.");
@@ -142,6 +151,12 @@ internal sealed class AcpJsonRpcTransport : IAsyncDisposable
         finally
         {
             _pendingRequests.TryRemove(id, out _);
+            // Settle an abandoned request TCS before returning and observe any fault already set by FaultConnection.
+            tcs.TrySetCanceled();
+            if (tcs.Task.IsFaulted)
+            {
+                _ = tcs.Task.Exception;
+            }
         }
     }
 
@@ -182,6 +197,7 @@ internal sealed class AcpJsonRpcTransport : IAsyncDisposable
             writer.WriteEndObject();
         }
 
+        bufferWriter.Write(NewLine);
         await WriteBufferAsync(bufferWriter.WrittenMemory, cancellationToken).ConfigureAwait(false);
     }
 
@@ -220,17 +236,17 @@ internal sealed class AcpJsonRpcTransport : IAsyncDisposable
             writer.WriteEndObject();
         }
 
+        bufferWriter.Write(NewLine);
         await WriteBufferAsync(bufferWriter.WrittenMemory, cancellationToken).ConfigureAwait(false);
     }
 
     public async ValueTask DisposeAsync()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
         }
 
-        _disposed = true;
         _closedError ??= new AcpConnectionClosedException("The ACP connection was closed.");
         await _cts.CancelAsync().ConfigureAwait(false);
         FailPendingRequests();
@@ -245,7 +261,6 @@ internal sealed class AcpJsonRpcTransport : IAsyncDisposable
         }
 
         _completion.TrySetResult();
-        _writeLock.Dispose();
         _cts.Dispose();
     }
 
@@ -266,8 +281,11 @@ internal sealed class AcpJsonRpcTransport : IAsyncDisposable
 
     private async Task TrySendCancelRequestAsync(long id)
     {
+        CancellationTokenSource? cancelTimeout = null;
         try
         {
+            cancelTimeout = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+            cancelTimeout.CancelAfter(CancelRequestWriteTimeout);
             await WriteEnvelopeAsync(
                     "$/cancel_request",
                     id: null,
@@ -277,12 +295,16 @@ internal sealed class AcpJsonRpcTransport : IAsyncDisposable
                         writer.WriteNumber("requestId", id);
                         writer.WriteEndObject();
                     },
-                    CancellationToken.None)
+                    cancelTimeout.Token)
                 .ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException)
         {
-            // The agent is gone: nothing to cancel.
+            // The agent is gone or stopped reading its input: nothing to cancel.
+        }
+        finally
+        {
+            cancelTimeout?.Dispose();
         }
     }
 
@@ -290,7 +312,8 @@ internal sealed class AcpJsonRpcTransport : IAsyncDisposable
         string method,
         long? id,
         Action<Utf8JsonWriter>? writeParams,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        long? cancelRequestIdOnLateWrite = null)
     {
         var bufferWriter = new ArrayBufferWriter<byte>();
         using (var writer = new Utf8JsonWriter(bufferWriter))
@@ -307,23 +330,95 @@ internal sealed class AcpJsonRpcTransport : IAsyncDisposable
             writer.WriteEndObject();
         }
 
-        await WriteBufferAsync(bufferWriter.WrittenMemory, cancellationToken).ConfigureAwait(false);
+        bufferWriter.Write(NewLine);
+        await WriteBufferAsync(bufferWriter.WrittenMemory, cancellationToken, cancelRequestIdOnLateWrite).ConfigureAwait(false);
     }
 
-    private async Task WriteBufferAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken)
+    private volatile Exception? _writeError;
+
+    private async Task WriteBufferAsync(ReadOnlyMemory<byte> framedBuffer, CancellationToken cancellationToken, long? cancelRequestIdOnLateWrite = null)
     {
-        _logger?.Trace($"ACP Send: {Encoding.UTF8.GetString(buffer.Span)}");
+        var payload = framedBuffer.Length > 0 && framedBuffer.Span[^1] == (byte)'\n'
+            ? framedBuffer[..^1]
+            : framedBuffer;
+        _logger?.Trace($"ACP Send: {Encoding.UTF8.GetString(payload.Span)}");
 
         await _writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (_writeError is { } priorError)
+        {
+            _writeLock.Release();
+            throw new AcpConnectionClosedException($"The ACP output stream is closed after a previous write failure: {priorError.Message}", priorError);
+        }
+
+        if (!cancellationToken.CanBeCanceled)
+        {
+            await WriteLockedAsync(framedBuffer).ConfigureAwait(false);
+            return;
+        }
+
+        // Start the indivisible frame write on the thread pool so a stream that blocks synchronously inside WriteAsync
+        // cannot defeat the caller's WaitAsync(cancellationToken). The frame (payload + newline + flush) always finishes
+        // or faults the connection before _writeLock is released so no later write can interleave or corrupt framing.
+        var writeTask = Task.Run(() => WriteLockedAsync(framedBuffer));
         try
         {
-            await _outputStream.WriteAsync(buffer, cancellationToken).ConfigureAwait(false);
-            await _outputStream.WriteAsync(NewLine, cancellationToken).ConfigureAwait(false);
-            await _outputStream.FlushAsync(cancellationToken).ConfigureAwait(false);
+            await writeTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            _ = writeTask.ContinueWith(
+                static (task, state) =>
+                {
+                    if (task.IsFaulted)
+                    {
+                        _ = task.Exception;
+                        return;
+                    }
+
+                    // If an already-admitted request write finishes late after the caller timed out/canceled, send a bounded
+                    // $/cancel_request so the agent does not keep executing an unowned request.
+                    if (state is (AcpJsonRpcTransport transport, long lateRequestId) && !transport.IsDisposed && transport._closedError is null)
+                    {
+                        _ = transport.TrySendCancelRequestAsync(lateRequestId);
+                    }
+                },
+                cancelRequestIdOnLateWrite is { } lateId ? (object)(this, lateId) : null,
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+            throw;
+        }
+    }
+
+    private async Task WriteLockedAsync(ReadOnlyMemory<byte> framedBuffer)
+    {
+        try
+        {
+            await _outputStream.WriteAsync(framedBuffer, CancellationToken.None).ConfigureAwait(false);
+            await _outputStream.FlushAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            _writeError ??= exception;
+            FaultConnection(new AcpConnectionClosedException($"The ACP output stream failed: {exception.Message}", exception));
+            throw;
         }
         finally
         {
             _writeLock.Release();
+        }
+    }
+
+    private void FaultConnection(AcpConnectionClosedException error)
+    {
+        _closedError ??= error;
+        FailPendingRequests();
+        _incomingMessages.Writer.TryComplete();
+        _completion.TrySetResult();
+        if (!IsDisposed)
+        {
+            try { _cts.Cancel(); }
+            catch (ObjectDisposedException) { }
         }
     }
 

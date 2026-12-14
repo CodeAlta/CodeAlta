@@ -60,12 +60,12 @@ internal static class McpSkillCommands
 
             var request = await McpCommandFactory.CreateRuntimeRequestAsync(context, options).ConfigureAwait(false);
             var diagnostics = new List<McpRuntimeDiagnostic>();
-            var listed = await UseAsync(context, options, request, async (runtime, found) =>
+            var listed = await UseAsync(context, options, request, async (runtime, found, token) =>
             {
                 var all = new List<McpCachedSkillList>();
                 foreach (var searched in server is null && sandboxServers is not null ? sandboxServers.Select(static key => (string?)key) : [server])
                 {
-                    var (lists, listDiagnostics) = await runtime.ListSkillsAsync(request, searched, refresh, context.CancellationToken).ConfigureAwait(false);
+                    var (lists, listDiagnostics) = await runtime.ListSkillsAsync(request, searched, refresh, token).ConfigureAwait(false);
                     all.AddRange(lists);
                     foreach (var diagnostic in listDiagnostics) found.Add(diagnostic);
                 }
@@ -222,7 +222,7 @@ internal static class McpSkillCommands
 
             var diagnostics = new List<McpRuntimeDiagnostic>();
             var held = new McpHeldSkill(serverKey, entry);
-            var read = await UseAsync(context, options, prepared.Request, async (runtime, _) => await ReadAsync(runtime, prepared.Request, held, uri, skills, context.CancellationToken).ConfigureAwait(false), diagnostics).ConfigureAwait(false);
+            var read = await UseAsync(context, options, prepared.Request, async (runtime, _, token) => await ReadAsync(runtime, prepared.Request, held, uri, skills, token).ConfigureAwait(false), diagnostics).ConfigureAwait(false);
             if (read?.Bytes is not { } bytes)
             {
                 return ReportReadFailure(context, options, prepared, activation, held, uri, read, diagnostics);
@@ -304,7 +304,7 @@ internal static class McpSkillCommands
             {
                 var children = new List<McpRuntimeDiagnostic>();
                 var listed = await UseAsync(context, options, prepared.Request,
-                    async (runtime, found) => await runtime.ReadSkillDirectoryAsync(prepared.Request, serverKey, target!, found, context.CancellationToken).ConfigureAwait(false), children).ConfigureAwait(false);
+                    async (runtime, found, token) => await runtime.ReadSkillDirectoryAsync(prepared.Request, serverKey, target!, found, token).ConfigureAwait(false), children).ConfigureAwait(false);
                 if (listed is null) return WriteDiagnostics(context, children, "directory_read_failed", $"The folder `{target}` of the skill could not be listed.");
                 WriteFolder(context, serverKey, entry, target!, listed.Select(child => child.Uri.StartsWith(target + "/", StringComparison.Ordinal)
                     ? child.Uri[(target!.Length + 1)..] + (child.IsDirectory ? "/" : string.Empty) : child.Name).ToArray(), "server");
@@ -312,7 +312,7 @@ internal static class McpSkillCommands
             }
 
             var diagnostics = new List<McpRuntimeDiagnostic>();
-            var read = await UseAsync(context, options, prepared.Request, async (runtime, _) => await ReadAsync(runtime, prepared.Request, held, target!, skills, context.CancellationToken).ConfigureAwait(false), diagnostics).ConfigureAwait(false);
+            var read = await UseAsync(context, options, prepared.Request, async (runtime, _, token) => await ReadAsync(runtime, prepared.Request, held, target!, skills, token).ConfigureAwait(false), diagnostics).ConfigureAwait(false);
             if (read?.Bytes is not { } bytes) return ReportReadFailure(context, options, prepared, activation, held, target!, read, diagnostics);
             var text = McpSkillReader.TryDecode(bytes, out var decoded) ? decoded : null;
             var truncated = text is not null && text.Length > MaximumReadChars;
@@ -539,7 +539,7 @@ internal static class McpSkillCommands
     {
         var diagnostics = new List<McpRuntimeDiagnostic>();
         var entry = await UseAsync(context, options, request,
-            async (runtime, found) => await runtime.GetSkillEntryAsync(request, serverKey, uri, found, context.CancellationToken).ConfigureAwait(false), diagnostics).ConfigureAwait(false);
+            async (runtime, found, token) => await runtime.GetSkillEntryAsync(request, serverKey, uri, found, token).ConfigureAwait(false), diagnostics).ConfigureAwait(false);
         if (entry is null && !quiet) WriteDiagnostics(context, diagnostics, "skill_not_found", $"MCP server '{serverKey}' gives no skill at `{uri}`.");
         return entry;
     }
@@ -552,7 +552,7 @@ internal static class McpSkillCommands
 
     // A use of a runtime: on the connections of the session that calls, which its tool calls use, else on one of its own.
     private static async Task<T?> UseAsync<T>(PluginAltaCommandContext context, McpCommandFactoryOptions options, McpRuntimeRequest request,
-        Func<McpRuntimeService, IList<McpRuntimeDiagnostic>, Task<T?>> use, IList<McpRuntimeDiagnostic> diagnostics)
+        Func<McpRuntimeService, IList<McpRuntimeDiagnostic>, CancellationToken, Task<T?>> use, IList<McpRuntimeDiagnostic> diagnostics)
         where T : class
     {
         if (options.Connections is { } connections && !string.IsNullOrWhiteSpace(context.SourceSessionId))
@@ -569,7 +569,7 @@ internal static class McpSkillCommands
         }
 
         await using var runtime = McpCommandFactory.CreateRuntime(options);
-        return await use(runtime, diagnostics).ConfigureAwait(false);
+        return await use(runtime, diagnostics, context.CancellationToken).ConfigureAwait(false);
     }
 
     private static bool Matches(McpSkillEntry skill, string? query)

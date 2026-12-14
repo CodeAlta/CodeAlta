@@ -7056,7 +7056,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     <TabSwitcher key={spaceId} ref={tabSwitcher} current={dockReady && !settingsOpen && !searchOpen && !dialog ? frontTab : null} items={switcherItems} show={showRecentDockTab} />
     {(closing || hostState.busy || linkLost || !widthSaved) && <div className="shell-notices" data-neoastra-no-drag>
       {closing ? <div className="shell-notice" role="alert">
-        {closing.step ? t("CodeAlta is closing: waiting for {step} ({seconds} s).", { step: closing.step, seconds: closing.seconds }) : t("CodeAlta is closing.")}
+        {closing.failed
+          ? (closing.step ? t("CodeAlta could not finish closing ({step}).", { step: closing.step }) : t("CodeAlta could not finish closing."))
+          : closing.step ? t("CodeAlta is closing: waiting for {step} ({seconds} s).", { step: closing.step, seconds: closing.seconds }) : t("CodeAlta is closing.")}
         {closing.canForceExit && <Button size="small" intent="danger" onClick={forceExit}>{t("Force exit")}</Button>}</div>
       : hostState.lost ? <div className="shell-notice" role="alert">{t("This window lost its link to CodeAlta: reload it to go on.")}
         <Button size="small" intent="danger" onClick={() => window.location.reload()}>{t("Reload")}</Button></div>
