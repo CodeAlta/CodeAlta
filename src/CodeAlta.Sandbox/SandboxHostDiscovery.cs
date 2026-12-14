@@ -63,18 +63,12 @@ public static class SandboxHostDiscovery
             if (entry.Key is string key && entry.Value is string value) environment[key] = value;
         }
 
-        // The tool folders of PATH and of the variables tools are found with, read-only. mxc also grants the history
-        // of PSReadLine read-write; a sandbox has no interactive shell and gets nothing of the user's history.
-        var tools = MxcFilesystem.GetAvailableToolsPolicy(environment.ToDictionary(static pair => pair.Key, static pair => (string?)pair.Value, environment.Comparer)).ReadonlyPaths
-            .Where(static path => !string.IsNullOrWhiteSpace(path)).ToList();
-        tools.AddRange(LinkedToolFolders(tools));
-        if (OperatingSystem.IsMacOS() && DeveloperFolder() is { } developer) tools.Add(DeveloperGrant(developer));
         return new SandboxHost
         {
             DataRoot = dataRoot,
             HomeDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             Environment = environment,
-            ToolFolders = [.. tools.Distinct(SandboxPolicyBuilder.PathComparer)],
+            ToolFolders = ToolFolders(environment),
             ProgramFolders = ProgramFolders(),
             SecretFolders = [.. secretFolders],
         };
@@ -94,6 +88,35 @@ public static class SandboxHostDiscovery
         }
 
         return host with { OtherToolFolders = [.. folders], ClaudeFolder = tools.Claude.Error is null ? tools.Claude.Folder : null };
+    }
+
+    // The tool folders of PATH and of the variables tools are found with, read-only. mxc also grants the history
+    // of PSReadLine read-write; a sandbox has no interactive shell and gets nothing of the user's history.
+    internal static IReadOnlyList<string> ToolFolders(Dictionary<string, string> environment)
+    {
+        var tools = MxcFilesystem.GetAvailableToolsPolicy(environment.ToDictionary(static pair => pair.Key, static pair => (string?)pair.Value, environment.Comparer)).ReadonlyPaths
+            .Where(static path => !string.IsNullOrWhiteSpace(path)).ToList();
+        if (OperatingSystem.IsWindows()) tools.RemoveAll(UnusableToolFolder);
+        tools.AddRange(LinkedToolFolders(tools));
+        if (OperatingSystem.IsMacOS() && DeveloperFolder() is { } developer) tools.Add(DeveloperGrant(developer));
+        return [.. tools.Distinct(SandboxPolicyBuilder.PathComparer)];
+    }
+
+    // On Windows a stale PATH link (for example an uninstalled Node version) passes Directory.Exists
+    // and mxc's discovery, but its read-only grant fails CreateProcessSecurityEnvironment with ERROR_PATH_NOT_FOUND.
+    private static bool UnusableToolFolder(string path)
+    {
+        try
+        {
+            // Trim trailing separators so DirectoryInfo inspects the link itself and resolves relative targets from its parent.
+            var folder = new DirectoryInfo(Path.TrimEndingDirectorySeparator(path));
+            return !folder.Exists || (folder.Attributes & FileAttributes.ReparsePoint) != 0 && folder.ResolveLinkTarget(returnFinalTarget: true) is { Exists: false };
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // An optional grant that cannot be resolved is safer left out.
+            return true;
+        }
     }
 
     // The folders of a Homebrew prefix its commands need: `bin/node` is a link into `Cellar`, which loads its libraries
