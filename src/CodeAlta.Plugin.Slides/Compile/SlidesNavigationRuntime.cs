@@ -86,16 +86,17 @@ internal static class SlidesNavigationRuntime
               return n >= 1 && n <= state().slideCount ? n - 1 : -1;
             }
             const jumpBox = document.getElementById('deck-jump');
+            const elementOf = (target) => target instanceof Element ? target : target?.parentElement ?? null;
             // What a tap or a swipe leaves alone: the controls of the slide and of the page, and the box that goes to a slide.
             const leftAlone = (target) => (jumpBox && jumpBox.getAttribute('data-open') === 'true')
-              || !!(target instanceof Element && target.closest('a, button, input, select, textarea, label, summary, video, audio, iframe, [contenteditable], [role="button"], .deck-jump, .deck-nav'));
+              || !!elementOf(target)?.closest('a, button, input, select, textarea, label, summary, video, audio, iframe, [contenteditable], [role="button"], .deck-jump, .deck-nav');
             // The keys stay the player's: the bar and the address follow every change of slide or step.
             document.addEventListener('codealta:slide-changed', sync);
 
             if (nav) {
               nav.addEventListener('click', (e) => {
                 e.stopPropagation();
-                const button = e.target.closest('button');
+                const button = elementOf(e.target)?.closest('button');
                 if (button && !button.disabled) command({ cmd: button.dataset.go });
               });
               // Enter and Space press the focused button, not the player's keys, which would go on.
@@ -108,7 +109,7 @@ internal static class SlidesNavigationRuntime
             if (use.tap) {
               // A tap or a click on the slide: the left third goes back, the rest goes on.
               document.addEventListener('click', (e) => {
-                if (e.button !== 0 || Date.now() - swipedAt < 500 || leftAlone(e.target) || String(window.getSelection())) return;
+                if (e.button !== 0 || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || Date.now() - swipedAt < 500 || leftAlone(e.target) || window.getSelection()?.toString()) return;
                 command({ cmd: e.clientX < window.innerWidth / 3 ? 'prev' : 'next' });
               });
               if (nav) {
@@ -131,8 +132,9 @@ internal static class SlidesNavigationRuntime
                 const start = touchStart;
                 touchStart = null;
                 // A zoomed page pans with the finger instead.
-                if (!start || (window.visualViewport && window.visualViewport.scale > 1.01)) return;
-                const dx = e.changedTouches[0].clientX - start.x, dy = e.changedTouches[0].clientY - start.y;
+                const touch = e.changedTouches[0];
+                if (!start || !touch || (window.visualViewport && window.visualViewport.scale > 1.01)) return;
+                const dx = touch.clientX - start.x, dy = touch.clientY - start.y;
                 if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.5) {
                   swipedAt = Date.now();
                   command({ cmd: dx < 0 ? 'next' : 'prev' });
