@@ -2422,8 +2422,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   // Takes a tab out of this window without listing it among the closed tabs: it went to another window.
   function releaseTab(tab: MovedTab) {
     if ("session" in tab) {
-      if (!snapshot || snapshot !== currentSnapshot.current) return;
-      const closed = closeSessionTab(reconcileSessionTabs(tabs, snapshot), tab.session);
+      const current = currentSnapshot.current;
+      if (!current) return;
+      const closed = closeSessionTab(reconcileSessionTabs(tabs, current), tab.session);
       forgetSessionScroll([tab.session]);
       const next = { ...closed, closed: closed.closed.filter(value => value.sessionId !== tab.session.sessionId) };
       const file = fileTabs.active;
@@ -2436,6 +2437,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     if (isEditorTab(file)) setEditorRequests(current => { const next = new Map(current); next.delete(file.projectId); return next; });
     setFileTabs(state => { const next = closeFileTab(state, file); return { ...next, closed: next.closed.filter(value => !sameFileTab(value, file)) }; });
   }
+  const releaseTabLatest = useRef(releaseTab); releaseTabLatest.current = releaseTab;
   /** Moves a tab of this window to another window, or to a new one (no target). */
   async function moveTabToWindow(tab: MovedTab, target: string | null, requestId: string | null = null): Promise<string> {
     const why = unmovable(tab);
@@ -2445,7 +2447,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       return "not_movable";
     }
     const moved = await windowsHub.moveTab(movedRef(tab), transferOf(tab), spaceBound(tab), target, requestId);
-    if (moved === "ok") releaseTab(tab);
+    if (moved === "ok") releaseTabLatest.current(tab);
     else showToast({ message: t(moved === "other_space" ? "This window shows another space." : moved === "unavailable" ? "No window can be opened now." : "The tab could not be moved."),
       intent: "warning", icon: "warning-sign", timeout: 6000 });
     return moved;
@@ -2530,7 +2532,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     const why = unmovable(tab);
     if (why) { showToast({ message: t(why), intent: "warning", icon: "warning-sign", timeout: 6000 }); return; }
     const moved = await windowsHub.drop(movedRef(tab), transferOf(tab), spaceBound(tab), point);
-    if (moved === "ok") releaseTab(tab);
+    if (moved === "ok") releaseTabLatest.current(tab);
     else if (moved !== "here") showToast({ message: t(moved === "other_space" ? "This window shows another space." : moved === "unavailable" ? "No window can be opened now." : "The tab could not be moved."),
       intent: "warning", icon: "warning-sign", timeout: 6000 });
   }

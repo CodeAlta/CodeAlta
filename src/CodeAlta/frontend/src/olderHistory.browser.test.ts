@@ -434,3 +434,45 @@ test("a reader leaves the end of a timeline that grows with small turns of the w
     }
   }, options);
 });
+
+test("a mounted timeline recovers persisted turns when live disconnects, stalls, or hits transient history_changed retries (#633)", { skip: !edge, timeout: testLimit(120_000) }, async () => {
+  await withCanvas(async page => {
+    await turnsFrom(page, 9, "latest turn");
+    // 1. Live stream drops to null before the 500 ms tick and the run finishes: persisted turn still appears without remounting.
+    await page.evaluate(`olderFixture.show({ live: true, liveRevision: 1, running: true })`);
+    await pause(150);
+    await page.evaluate(`olderFixture.append(true); olderFixture.append(false); olderFixture.show({ live: false, running: false })`);
+    await page.until(`${ready} && [...document.querySelectorAll('.timeline-message')].some(row => row.textContent.includes('Prompt of turn 10'))`, "turn 10 appears after live disconnects and run ends");
+    assert.equal(await page.evaluate(`[...document.querySelectorAll('.timeline-message')].some(row => row.textContent.includes('New answer in turn 10'))`), true);
+
+    // 2. Live stream stays connected with a frozen revision while running: stamp fallback picks up new persisted messages.
+    await page.evaluate(`olderFixture.show({ live: true, liveRevision: 5, running: true })`);
+    await pause(650);
+    await page.evaluate(`olderFixture.append(true)`);
+    await page.until(`${ready} && [...document.querySelectorAll('.timeline-message')].some(row => row.textContent.includes('Prompt of turn 11'))`, "turn 11 appears via stamp fallback despite frozen live revision");
+
+    // 3. More than two consecutive transient history_changed failures recover automatically without needing another revision.
+    await page.evaluate(`olderFixture.state.tailFailures.push('history_changed', 'history_changed', 'history_changed'); olderFixture.append(true); olderFixture.show({ liveRevision: 6, running: false })`);
+    await page.until(`${ready} && [...document.querySelectorAll('.timeline-message')].some(row => row.textContent.includes('Prompt of turn 12'))`, "turn 12 recovers after >2 consecutive history_changed failures");
+    assert.equal(await page.evaluate(`document.querySelector('.history > .error-text')`), null, "transient error clears once recovered");
+  }, options);
+});
+
+test("sub-pixel wheel jitter with no scroll displacement does not unfollow the live tail (#633)", { skip: !edge, timeout: testLimit(120_000) }, async () => {
+  await withCanvas(async page => {
+    await turnsFrom(page, 9, "latest turn");
+    assert.equal(await page.evaluate(`${scroller}.dataset.following`), "true");
+    // Sub-pixel negative wheel delta (as on macOS trackpad bounce) must not pause following.
+    await page.evaluate(`${scroller}.dispatchEvent(new WheelEvent('wheel', { deltaY: -0.01, bubbles: true, cancelable: true }))`);
+    await pause(100);
+    assert.equal(await page.evaluate(`${scroller}.dataset.following`), "true", "sub-pixel wheel jitter keeps following");
+    // Switching away and back after new content still lands at the bottom.
+    await page.evaluate(`olderFixture.show({ sessionId: 'short' }); olderFixture.append(true)`);
+    await turnsFrom(page, 7, "other session");
+    await page.evaluate(`olderFixture.show({ sessionId: 'long' })`);
+    await page.until(`${ready} && [...document.querySelectorAll('.timeline-message')].some(row => row.textContent.includes('Prompt of turn 10'))`, "turn 10 shown");
+    await still(page);
+    assert.equal(await page.evaluate(`${scroller}.dataset.following`), "true");
+    assert.equal(await page.evaluate(atEnd), true);
+  }, options);
+});

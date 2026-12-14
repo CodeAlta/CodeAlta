@@ -1,6 +1,8 @@
 /* The work between two messages: one line that opens on its rows. Calm when it is over, moving while it goes on. */
 .timeline-activity { --activity-tone: var(--green); position: relative; display: flex; flex-direction: column; min-width: 0; border: 1px solid transparent; border-radius: var(--bp-surface-border-radius, 6px); }
-.messages > .timeline-activity { content-visibility: auto; contain-intrinsic-size: auto 30px; }
+@supports (overflow-anchor: auto) {
+  .messages > .timeline-activity { content-visibility: auto; contain-intrinsic-size: auto 30px; }
+}
 .timeline-activity[data-state="running"] { --activity-tone: var(--accent); border-color: color-mix(in srgb, var(--accent) 22%, var(--line)); background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 7%, transparent), transparent 70%); overflow: hidden; }
 .timeline-activity[data-state="failed"] { --activity-tone: var(--yellow); }
 /* An indeterminate sweep along the bottom edge of the work that goes on. */

@@ -398,31 +398,75 @@ export function History({ sessionId, initialPage, observing = true, onNotesChang
     return () => { abort.abort(); clearTimeout(retry); };
   }, [readPluginEvents, observing, sessionId, pluginKey, pluginFrom]);
   const current = state?.request === request ? state : undefined;
-  const liveRefresh = useRef<{ revision: string | undefined; ready: boolean; retry: boolean; refresh: () => void }>(null);
-  liveRefresh.current = { revision: live?.revision,
+  const tailRetry = historyCanRetry(current) && (target.explicitNewest || running === true || live !== null);
+  const runningSeen = useRef<{ sessionId: string; running: boolean | undefined; changed: boolean }>(null);
+  if (runningSeen.current?.sessionId !== sessionId) runningSeen.current = { sessionId, running, changed: false };
+  else if (running !== undefined && runningSeen.current.running !== undefined && running !== runningSeen.current.running) {
+    runningSeen.current.running = running;
+    runningSeen.current.changed = true;
+  } else if (running !== undefined && runningSeen.current.running === undefined) {
+    runningSeen.current.running = running;
+  }
+  const liveSeen = useRef<{ sessionId: string; active: boolean; hadLive: boolean; lost: boolean }>(null);
+  if (liveSeen.current?.sessionId !== sessionId) liveSeen.current = { sessionId, active: live !== null, hadLive: live !== null, lost: false };
+  else {
+    if (live !== null) liveSeen.current.hadLive = true;
+    else if (liveSeen.current.active) liveSeen.current.lost = true;
+    liveSeen.current.active = live !== null;
+  }
+  const liveRefresh = useRef<{ revision: string | undefined; liveActive: boolean; running: boolean | undefined; ready: boolean; retry: boolean; refresh: () => void }>(null);
+  liveRefresh.current = { revision: live?.revision, liveActive: live !== null, running,
     ready: (current?.kind === "ready" && window?.generation === target.generation && historySettled(current, window?.timeline)
-      || historyCanRetry(current))
+      || tailRetry)
       && observing && !sourceTarget && (canInspect?.() ?? true),
-    retry: historyCanRetry(current),
+    retry: tailRetry,
     refresh: () => { refreshNewest(false); } };
-  const refreshed = useRef<{ sessionId: string; revision: string | undefined; retries: number }>(null);
+  const refreshed = useRef<{ sessionId: string; revision: string | undefined; retries: number; nextRetryAt: number; lastCheckedAt: number; wasHidden: boolean }>(null);
   useEffect(() => {
     // The history of a tab nobody sees refreshes nothing, so it has no timer; what it had refreshed is kept for its return.
     if (!observing) return;
-    if (refreshed.current?.sessionId !== sessionId) refreshed.current = { sessionId, revision: undefined, retries: 0 };
+    if (refreshed.current?.sessionId !== sessionId)
+      refreshed.current = { sessionId, revision: undefined, retries: 0, nextRetryAt: 0, lastCheckedAt: 0, wasHidden: false };
     const done = refreshed.current;
-    // Live revisions invalidate persisted presentation. Coalesce journal reads,
-    // never cancel an in-progress page chain or replace an explicitly older view.
+    // Live revisions invalidate persisted presentation. Coalesce journal reads, never cancel an in-progress
+    // page chain or replace an explicitly older view, and keep independent recovery triggers (run transitions,
+    // display loss/resume, bounded transient-error retries, and cheap stamp-checked fallback) so a mounted
+    // pane never freezes if the live stream drops or stalls.
     const timer = globalThis.window.setInterval(() => {
       const value = liveRefresh.current;
-      if (!value?.ready || !value.revision) return;
-      if (value.revision === done.revision) {
-        if (!value.retry || done.retries++ >= 2) return;
-      } else done.retries = 0;
+      if (!value?.ready) return;
+      const now = performance.now();
+      const revisionChanged = !!value.revision && value.revision !== done.revision;
+      const runningChanged = runningSeen.current?.sessionId === sessionId && runningSeen.current.changed;
+      const liveLost = liveSeen.current?.sessionId === sessionId && liveSeen.current.lost;
+      const hasRuntime = value.running !== undefined || value.liveActive || (liveSeen.current?.sessionId === sessionId && liveSeen.current.hadLive);
+      const resumed = done.wasHidden && hasRuntime;
+      if (value.retry) {
+        if (!revisionChanged && !runningChanged && !resumed && now < done.nextRetryAt) return;
+        const backoff = Math.min(5000, 500 * (1 << Math.min(done.retries, 4)));
+        done.retries++;
+        done.nextRetryAt = now + backoff;
+      } else {
+        done.retries = 0;
+        done.nextRetryAt = 0;
+        const fallbackInterval = value.running === true || !value.liveActive ? 2000 : 4000;
+        const fallbackDue = hasRuntime && done.lastCheckedAt > 0 && now - done.lastCheckedAt >= fallbackInterval;
+        if (!revisionChanged && !runningChanged && !liveLost && !resumed && !fallbackDue) {
+          if (done.lastCheckedAt === 0) done.lastCheckedAt = now;
+          return;
+        }
+      }
+      if (runningSeen.current?.sessionId === sessionId) runningSeen.current.changed = false;
+      if (liveSeen.current?.sessionId === sessionId) liveSeen.current.lost = false;
       done.revision = value.revision;
+      done.wasHidden = false;
+      done.lastCheckedAt = now;
       value.refresh();
     }, 500);
-    return () => globalThis.window.clearInterval(timer);
+    return () => {
+      if (refreshed.current?.sessionId === sessionId) refreshed.current.wasHidden = true;
+      globalThis.window.clearInterval(timer);
+    };
   }, [sessionId, observing]);
   const accumulation = target.explicitNewest || target.all ? candidate : window;
   useLayoutEffect(() => {

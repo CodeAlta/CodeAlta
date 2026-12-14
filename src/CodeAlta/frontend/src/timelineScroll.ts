@@ -22,6 +22,18 @@ function codeCanScroll(code: HTMLElement, delta: number): boolean {
   return delta < 0 ? code.scrollTop > 0 : code.scrollTop < code.scrollHeight - code.clientHeight - 1;
 }
 
+function innerCanScroll(target: Element, scroller: HTMLElement, delta: number): boolean {
+  let node: Element | null = target;
+  while (node && node !== scroller) {
+    if (node instanceof HTMLElement && node.scrollHeight > node.clientHeight + 1) {
+      const overflow = getComputedStyle(node).overflowY;
+      if ((overflow === "auto" || overflow === "scroll") && codeCanScroll(node, delta)) return true;
+    }
+    node = node.parentElement;
+  }
+  return false;
+}
+
 export function distanceFromBottom(metrics: ScrollMetrics): number {
   return Math.max(0, metrics.scrollHeight - metrics.clientHeight - metrics.scrollTop);
 }
@@ -392,10 +404,11 @@ export function useTimelinePosition(sessionId: string, memory: ReturnType<typeof
     if (released && element && element.scrollTop <= scrollbarDragTop.current) askOlder();
   }
   function wheel(event: WheelEvent<HTMLDivElement>) {
-    if (event.defaultPrevented || event.ctrlKey || event.deltaY === 0) return;
+    if (event.defaultPrevented || event.ctrlKey || Math.abs(event.deltaY) < 1) return;
     const target = event.target as Element;
     const code = target.closest<HTMLElement>("pre.timeline-code");
     if (code ? codeCanScroll(code, event.deltaY) : target.closest(".event-details pre")) return;
+    if (innerCanScroll(target, event.currentTarget, event.deltaY)) return;
     if (event.deltaY > 0) moveDown();
     else moveUp();
   }

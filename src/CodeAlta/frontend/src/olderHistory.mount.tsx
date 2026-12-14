@@ -30,14 +30,18 @@ const journals: Record<string, HistoryEntry[]> = {
   short: journalOf("short", [...Array.from({ length: 6 }, () => 120), 2]),
   medium: journalOf("medium", [...Array.from({ length: 6 }, () => 120), 14]),
 };
-const state = { failTail: false, live: false, reads: [] as (string | null)[], failures: [] as string[], held: null as { wait: Promise<void>; release: () => void } | null };
+const state = { failTail: false, tailFailures: [] as string[], live: false, liveRevision: 1, running: undefined as boolean | undefined,
+  reads: [] as (string | null)[], failures: [] as string[], held: null as { wait: Promise<void>; release: () => void } | null };
 
 /** Reverse pages of a journal: the newest records first, then those before the cursor. A read of older records can be held back or made to fail. */
 async function read(request: HistoryRequest): Promise<TimelinePage> {
   const journal = journals[request.sessionId];
   const revision = { sessionId: request.sessionId, length: String(1000 + journal.length * 100), lastWriteUtcTicks: "7" };
+  const stamp = `stamp:${request.sessionId}:${journal.length}`;
   state.reads.push(request.cursor?.offset ?? null);
   if (!request.cursor && state.failTail) return { status: "read_failed", entries: [], next: null, tailOmitted: false };
+  if (!request.cursor && state.tailFailures.length) return { status: state.tailFailures.shift()!, entries: [], next: null, tailOmitted: false };
+  if (!request.cursor && request.known && request.known === stamp) return { status: "unchanged", entries: [], next: null, tailOmitted: false, stamp };
   if (request.cursor) {
     await state.held?.wait;
     const code = state.failures.shift();
@@ -46,7 +50,7 @@ async function read(request: HistoryRequest): Promise<TimelinePage> {
   const end = request.cursor ? journal.findIndex(entry => entry.offset === request.cursor!.offset) : journal.length;
   const start = Math.max(0, end - pageSize);
   const next: HistoryCursor | null = start > 0 ? { version: 2, ...revision, offset: journal[start].offset } : null;
-  return { status: "ok", entries: journal.slice(start, end), next, tailOmitted: false, revision, sources: [] };
+  return { status: "ok", entries: journal.slice(start, end), next, tailOmitted: false, revision, sources: [], stamp: request.cursor ? null : stamp };
 }
 
 const memory = createTimelineScrollMemory();
@@ -63,7 +67,7 @@ const fixture = {
   /** Holds the reads of older records back until `release`. */
   hold() { let release = () => { }; const wait = new Promise<void>(resolve => { release = resolve; }); state.held = { wait, release }; },
   release() { state.held?.release(); state.held = null; },
-  show: (_view: { sessionId?: string; observing?: boolean }) => { },
+  show: (_view: { sessionId?: string; observing?: boolean; live?: boolean; liveRevision?: number; running?: boolean | undefined }) => { },
   navigate: (_action: MessageNavigation): unknown => null,
   /** Shows the first message of a turn at the top of the view, as going to a bookmark does. */
   showTurn: (_turn: number): boolean => false,
@@ -82,14 +86,14 @@ let streamTimer = 0;
 Object.assign(window, { olderFixture: fixture });
 
 const noop = () => { };
-function Pane({ sessionId, observing }: { sessionId: string; observing: boolean }) {
+function Pane({ sessionId, observing, liveEnabled, liveRevision, running }: { sessionId: string; observing: boolean; liveEnabled: boolean; liveRevision: number; running?: boolean }) {
   const timeline = useTimelinePosition(sessionId, memory);
   const settled = useRef(() => { }); settled.current = () => timeline.settled();
   const onSettled = useCallback(() => settled.current(), []);
   const [sent, setSent] = useState(0);
   const newest = useExplicitNewestHistory(sessionId, null, null, timeline, noop, sent);
   fixture.send = () => { fixture.append(true); setSent(value => value + 1); };
-  const live: SessionDisplayView | null = state.live ? { sessionId, revision: String(1 + sent), statusKind: null, statusMessage: null,
+  const live: SessionDisplayView | null = liveEnabled || state.live ? { sessionId, revision: String(liveRevision + sent), statusKind: null, statusMessage: null,
     configuration: null, conversationWait: null, lifecycle: null, queuedPromptCount: null, generationRate: null, metadataTruncated: false,
     transportTruncated: false, evictedTextItems: "0", evictedToolActivities: "0", unsupportedEvents: "0", text: [], toolActivities: [] } : null;
   fixture.navigate = timeline.navigateMessage;
@@ -101,7 +105,7 @@ function Pane({ sessionId, observing }: { sessionId: string; observing: boolean 
       <div className="timeline-scroll" tabIndex={-1} data-following={timeline.following} ref={timeline.elementRef} style={{ height: "100%", overflowY: "auto" }}
         onScroll={event => timeline.scroll(event.currentTarget)} onWheel={timeline.wheel} onKeyDown={timeline.keyDown} onPointerDown={timeline.pointerDown}
         onPointerMove={timeline.pointerMove} onPointerUp={timeline.pointerEnd} onPointerCancel={timeline.pointerEnd}>
-        <History sessionId={sessionId} initialPage={timeline.initialPage} observing={observing} read={read as never} live={live} newestRequest={newest.requestRef} onNewestResult={newest.onResult} onNotesChange={noop} onSettled={onSettled}
+        <History sessionId={sessionId} initialPage={timeline.initialPage} observing={observing} read={read as never} live={live} running={running} newestRequest={newest.requestRef} onNewestResult={newest.onResult} onNotesChange={noop} onSettled={onSettled}
           onBeforeOlder={timeline.beforeOlderPage} onAfterOlder={timeline.afterOlderPage} olderRequest={timeline.olderRequestRef} />
         <div id="fixture-stream" />
       </div>
@@ -111,9 +115,17 @@ function Pane({ sessionId, observing }: { sessionId: string; observing: boolean 
 }
 
 function Fixture() {
-  const [view, setView] = useState({ sessionId: "long", observing: true });
-  fixture.show = next => flushSync(() => setView(current => ({ ...current, ...next })));
-  return <Pane key={view.sessionId} sessionId={view.sessionId} observing={view.observing} />;
+  const [view, setView] = useState<{ sessionId: string; observing: boolean; live: boolean; liveRevision: number; running: boolean | undefined }>({
+    sessionId: "long", observing: true, live: false, liveRevision: 1, running: undefined,
+  });
+  fixture.show = next => flushSync(() => setView(current => {
+    const updated = { ...current, ...next };
+    if ("live" in next) state.live = updated.live;
+    if ("liveRevision" in next) state.liveRevision = updated.liveRevision;
+    if ("running" in next) state.running = updated.running;
+    return updated;
+  }));
+  return <Pane key={view.sessionId} sessionId={view.sessionId} observing={view.observing} liveEnabled={view.live} liveRevision={view.liveRevision} running={view.running} />;
 }
 
 createRoot(document.getElementById("root")!).render(<StrictMode><Fixture /></StrictMode>);

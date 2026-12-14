@@ -502,8 +502,11 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .empty-history { padding: 60px 20px; color: var(--muted); text-align: center; }
 /* Reserve a two-line read-notice slot; longer notices still grow and wrap. */
 .history > .error-text { min-block-size: 2lh; }
-/* A long timeline lays out and paints only the rows near the view; a row keeps the height it last had. */
-.messages > .timeline-tool-group { content-visibility: auto; contain-intrinsic-size: auto 72px; }
+/* A long timeline lays out and paints only the rows near the view where native scroll anchoring prevents jumps;
+   WebKit lacks overflow-anchor and relies on restingRows.tsx for exact-height virtualization. */
+@supports (overflow-anchor: auto) {
+  .messages > .timeline-tool-group { content-visibility: auto; contain-intrinsic-size: auto 72px; }
+}
 /* A row far from the view rests (restingRows.tsx): a box of its height, with an empty element where each element of the
    row that others look up by an attribute was. */
 .messages > .timeline-rest { position: relative; min-width: 0; overflow: hidden; pointer-events: none; }
