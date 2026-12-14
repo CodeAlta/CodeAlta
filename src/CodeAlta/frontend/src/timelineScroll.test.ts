@@ -177,3 +177,31 @@ test("programmatic restoration and paused scroll echoes do not count as reader n
   assert.equal(reopened.scrollRecorded(), true, "genuine reader scroll is recorded");
   assert.deepEqual(memory.open("session").initialPage, { prompt: "100", end: "200", inset: -40, latest: true });
 });
+
+test("forget clears saved scroll position and page for closed or moved tabs without affecting others", () => {
+  const memory = createTimelineScrollMemory();
+  const closedKey = JSON.stringify(["project-1:session-a", "2026-12-14T00:00:00Z", 0]);
+  const keptKey = JSON.stringify(["project-1:session-b", "2026-12-14T00:00:00Z", 0]);
+
+  const closed = memory.open(closedKey);
+  closed.settle({ scrollTop: 0, scrollHeight: 1000, clientHeight: 200 });
+  closed.finishRestore();
+  closed.scroll({ scrollTop: 200, scrollHeight: 1000, clientHeight: 200 });
+  closed.rememberPage({ prompt: "10", end: "90", inset: 0, latest: false });
+
+  const kept = memory.open(keptKey);
+  kept.settle({ scrollTop: 0, scrollHeight: 1000, clientHeight: 200 });
+  kept.finishRestore();
+  kept.scroll({ scrollTop: 300, scrollHeight: 1000, clientHeight: 200 });
+  kept.rememberPage({ prompt: "20", end: "80", inset: -10, latest: false });
+
+  memory.forget(key => key.startsWith(`[${JSON.stringify("project-1:session-a")},`));
+
+  const reopenedClosed = memory.open(closedKey);
+  assert.equal(reopenedClosed.following(), true);
+  assert.equal(reopenedClosed.initialPage, undefined);
+
+  const reopenedKept = memory.open(keptKey);
+  assert.equal(reopenedKept.following(), false);
+  assert.deepEqual(reopenedKept.initialPage, { prompt: "20", end: "80", inset: -10, latest: false });
+});

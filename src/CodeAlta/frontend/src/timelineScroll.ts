@@ -142,6 +142,9 @@ export function createTimelineScrollMemory() {
         },
       };
     },
+    forget(match: (id: string) => boolean) {
+      for (const key of [...positions.keys()]) if (match(key)) positions.delete(key);
+    },
   };
 }
 
