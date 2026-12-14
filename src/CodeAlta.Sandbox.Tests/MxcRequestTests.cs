@@ -1,8 +1,11 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using CodeAlta.Sandbox.Mxc;
 using Microsoft.Mxc.Sdk.V1;
+using Microsoft.Win32.SafeHandles;
 
 namespace CodeAlta.Sandbox.Tests;
 
@@ -158,19 +161,25 @@ public sealed class MxcRequestTests
 
             access.AddAccessRule(deny);
             target.SetAccessControl(access);
-            Assert.ThrowsExactly<UnauthorizedAccessException>(() => Directory.GetFileSystemEntries(link));
 
             // Block listing the chained junction itself (as Windows does on compatibility junctions).
             // Its immediate target is inside the chain, but its final target is outside, so it must remain denied.
             Assert.AreEqual(0, RunIcacls(chainedOutside, "/L", "/deny", "*S-1-1-0:(RD)"));
-            Assert.ThrowsExactly<UnauthorizedAccessException>(() => Directory.GetFileSystemEntries(chainedOutside));
 
-            var blocked = MxcRequests.Create(policy, "cmd", null);
-            CollectionAssert.DoesNotContain(blocked.Filesystem!.DeniedPaths, link);
-            CollectionAssert.Contains(blocked.Filesystem.DeniedPaths, target.FullName);
-            CollectionAssert.Contains(blocked.Filesystem.DeniedPaths, chainedOutside);
-            var explicitDeny = MxcRequests.Create(policy with { Denied = [link] }, "cmd", null);
-            CollectionAssert.Contains(explicitDeny.Filesystem!.DeniedPaths, link);
+            // Elevated Git Bash (MSYS2, used by Windows CI) enables SeBackupPrivilege on its token, which makes
+            // directory opens (FILE_FLAG_BACKUP_SEMANTICS) bypass NTFS deny ACLs. Disable it on this thread only.
+            using (WithoutBackupPrivilege())
+            {
+                Assert.ThrowsExactly<UnauthorizedAccessException>(() => Directory.GetFileSystemEntries(link));
+                Assert.ThrowsExactly<UnauthorizedAccessException>(() => Directory.GetFileSystemEntries(chainedOutside));
+
+                var blocked = MxcRequests.Create(policy, "cmd", null);
+                CollectionAssert.DoesNotContain(blocked.Filesystem!.DeniedPaths, link);
+                CollectionAssert.Contains(blocked.Filesystem.DeniedPaths, target.FullName);
+                CollectionAssert.Contains(blocked.Filesystem.DeniedPaths, chainedOutside);
+                var explicitDeny = MxcRequests.Create(policy with { Denied = [link] }, "cmd", null);
+                CollectionAssert.Contains(explicitDeny.Filesystem!.DeniedPaths, link);
+            }
         }
         finally
         {
@@ -189,7 +198,7 @@ public sealed class MxcRequestTests
 
     private static int RunIcacls(params string[] arguments)
     {
-        using Microsoft.Win32.SafeHandles.SafeFileHandle nullHandle = File.OpenNullHandle();
+        using SafeFileHandle nullHandle = File.OpenNullHandle();
         return Process.Run(new ProcessStartInfo("icacls.exe", arguments)
         {
             StandardOutputHandle = nullHandle,
@@ -197,6 +206,94 @@ public sealed class MxcRequestTests
             CreateNoWindow = true,
             InheritedHandles = [],
         }).ExitCode;
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static ThreadBackupPrivilegeScope WithoutBackupPrivilege() => new();
+
+    [SupportedOSPlatform("windows")]
+    private sealed class ThreadBackupPrivilegeScope : IDisposable
+    {
+        private readonly bool _impersonating;
+
+        public ThreadBackupPrivilegeScope()
+        {
+            const int SecurityImpersonation = 2;
+            const uint TokenAdjustPrivileges = 0x0020;
+            const uint TokenQuery = 0x0008;
+
+            if (!ImpersonateSelf(SecurityImpersonation)) return;
+            _impersonating = true;
+            try
+            {
+                if (!OpenThreadToken(GetCurrentThread(), TokenAdjustPrivileges | TokenQuery, openAsSelf: true, out var token))
+                    return;
+                using (token)
+                {
+                    if (!LookupPrivilegeValueW(null, "SeBackupPrivilege", out var luid)) return;
+                    var privileges = new TokenPrivileges
+                    {
+                        PrivilegeCount = 1,
+                        Privileges = new LuidAndAttributes { Luid = luid, Attributes = 0 },
+                    };
+                    _ = AdjustTokenPrivileges(token, disableAllPrivileges: false, ref privileges, 0, nint.Zero, nint.Zero);
+                }
+            }
+            catch
+            {
+                Dispose();
+                throw;
+            }
+        }
+
+        public void Dispose()
+        {
+            if (_impersonating) _ = RevertToSelf();
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct Luid
+        {
+            public uint LowPart;
+            public int HighPart;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct LuidAndAttributes
+        {
+            public Luid Luid;
+            public uint Attributes;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct TokenPrivileges
+        {
+            public uint PrivilegeCount;
+            public LuidAndAttributes Privileges;
+        }
+
+        [DllImport("kernel32.dll")]
+        private static extern nint GetCurrentThread();
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool ImpersonateSelf(int impersonationLevel);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool OpenThreadToken(nint threadHandle, uint desiredAccess, [MarshalAs(UnmanagedType.Bool)] bool openAsSelf, out SafeAccessTokenHandle tokenHandle);
+
+        [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool LookupPrivilegeValueW(string? lpSystemName, string lpName, out Luid lpLuid);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool AdjustTokenPrivileges(SafeAccessTokenHandle tokenHandle, [MarshalAs(UnmanagedType.Bool)] bool disableAllPrivileges, ref TokenPrivileges newState, uint bufferLength, nint previousState, nint returnLength);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool RevertToSelf();
     }
 
     [TestMethod]
