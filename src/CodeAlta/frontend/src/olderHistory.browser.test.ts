@@ -328,6 +328,25 @@ test("reopening a growing session follows the live tail or restores a position w
   }, options);
 });
 
+test("a reader of the latest turn who comes back after a new turn started sees it below, where they were", { skip: !edge, timeout: testLimit(120_000) }, async () => {
+  await withCanvas(async page => {
+    await turnsFrom(page, 9, "latest turn");
+    // Up a little in the latest turn: no turn starts below the view, and the reader no longer follows the end.
+    await wheel(page, -400);
+    const top = await still(page);
+    assert.equal(await page.evaluate(`${scroller}.dataset.following`), "false");
+    await page.evaluate("olderFixture.show({sessionId:'short'}); olderFixture.append(true)");
+    await turnsFrom(page, 7, "other session");
+    await page.evaluate("olderFixture.show({sessionId:'long'})");
+    await turnsFrom(page, 9, "the turn being read");
+    assert.equal(await page.evaluate("document.querySelector('.history').dataset.newerOmitted"), undefined, "not an older window");
+    assert.equal(await page.evaluate("document.querySelector('.history .messages').children.length"), 121, "the turn being read and the new one");
+    assert.equal(await page.evaluate(`[...document.querySelectorAll('.timeline-message')].some(row => row.textContent.includes('Prompt of turn 10'))`), true);
+    assert.equal(await page.evaluate(`${scroller}.scrollTop`), top, "the reader is where they were");
+    assert.equal(await page.evaluate(`${scroller}.dataset.following`), "false");
+  }, options);
+});
+
 test("a reader leaves the end of a timeline that grows with small turns of the wheel, and comes back to it", { skip: !edge, timeout: testLimit(120_000) }, async () => {
   await withCanvas(async page => {
     await turnsFrom(page, 9, "the latest turn");

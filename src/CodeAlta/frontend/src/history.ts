@@ -94,11 +94,12 @@ const userPrompt = (entry: HistoryResponse["entries"][number]) => entry.kind?.to
 // Offsets are canonical decimal strings: a longer one, or a greater one of equal length, is higher.
 const offsetAfter = (left: string, right: string) => left.length > right.length || left.length === right.length && left > right;
 
-/** A newer prompt separates the saved view from the live tail. Growth of the same turn does not.
- * If this page already contains the saved prompt, keep it and the newer records together. */
-export function restoreHistoryCursor(page: TimelinePage, position: { prompt: string; end: string }): HistoryRequest["cursor"] {
+/** A newer prompt separates a saved view of older turns from the live tail: that view is opened again as it was.
+ * Growth of the same turn does not, and neither does a view of the latest turn: its reader reads on into the turns
+ * that started since. If this page already contains the saved prompt, keep it and the newer records together. */
+export function restoreHistoryCursor(page: TimelinePage, position: { prompt: string; end: string; latest: boolean }): HistoryRequest["cursor"] {
   const stamp = page.revision ?? page.next;
-  if (!stamp || !offsetAfter(stamp.length, position.end) || page.entries.some(row => row.offset === position.prompt)
+  if (position.latest || !stamp || !offsetAfter(stamp.length, position.end) || page.entries.some(row => row.offset === position.prompt)
     || !page.entries.some(row => userPrompt(row) && offsetAfter(row.offset, position.prompt))) return null;
   return { version: 2, sessionId: stamp.sessionId, length: stamp.length, lastWriteUtcTicks: stamp.lastWriteUtcTicks, offset: position.end };
 }

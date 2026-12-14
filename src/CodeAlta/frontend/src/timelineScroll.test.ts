@@ -68,7 +68,7 @@ test("switching sessions restores an unfollowed position only after history sett
 test("only an unfollowed position in the same conversation restores its page", () => {
   const memory = createTimelineScrollMemory();
   const selection = memory.open("one");
-  const page = { prompt: "120", end: "240", inset: -42 };
+  const page = { prompt: "120", end: "240", inset: -42, latest: false };
   selection.pauseAt(740);
   selection.rememberPage(page);
   assert.deepEqual(memory.open("one").initialPage, page);

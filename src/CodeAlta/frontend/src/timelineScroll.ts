@@ -63,8 +63,11 @@ export type MessageNavigation = "messagePrevious" | "messageNext" | "messageFirs
 /** `older`: there was no message to go to, and the turns before the loaded ones are being read. */
 export type MessageNavigationResult = Readonly<{ status: "moved" | "boundary" | "unavailable"; label?: string; older?: boolean }>;
 
-/** The visible turn's prompt, the exclusive end of the visible turns, and the prompt's distance from the viewport top. */
-export type TimelinePagePosition = Readonly<{ prompt: string; end: string; inset: number }>;
+/**
+ * The visible turn's prompt, the exclusive end of the visible turns, and the prompt's distance from the viewport top.
+ * `latest`: no turn of the newest window starts below the view, so the reader was reading the latest turn.
+ */
+export type TimelinePagePosition = Readonly<{ prompt: string; end: string; inset: number; latest: boolean }>;
 
 // App-owned, bounded in-memory preferences. Restore only after the journal settles, not on the loading skeleton.
 export function createTimelineScrollMemory() {
@@ -163,9 +166,11 @@ export function useTimelinePosition(sessionId: string, memory: ReturnType<typeof
       return lo;
     };
     const row = rows[Math.max(0, after(view.top + 8) - 1)];
-    const prompt = row.dataset.promptOffset, end = rows[after(view.bottom)]?.dataset.promptOffset ?? history.dataset.pageEnd;
+    const below = rows[after(view.bottom)]?.dataset.promptOffset;
+    const prompt = row.dataset.promptOffset, end = below ?? history.dataset.pageEnd;
     if (prompt && end && /^\d{1,19}$/.test(prompt) && /^\d{1,19}$/.test(end))
-      selection.rememberPage({ prompt, end, inset: row.getBoundingClientRect().top - view.top });
+      selection.rememberPage({ prompt, end, inset: row.getBoundingClientRect().top - view.top,
+        latest: below === undefined && history.dataset.newerOmitted !== "true" });
   }
   const restoreFrame = useRef(0);
   const observedHeight = useRef<number | null>(null);

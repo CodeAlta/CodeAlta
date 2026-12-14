@@ -567,6 +567,7 @@ export function History({ sessionId, initialPage, observing = true, onNotesChang
   }, []);
   return <section className="conversation history" aria-label={t("Session timeline")}
     data-page-end={timeline?.newerOmitted ? initialPage?.end : timeline?.revision?.length ?? timeline?.next?.length}
+    data-newer-omitted={timeline?.newerOmitted ? "true" : undefined}
     data-window-ready={current?.kind === "ready" && window?.generation === target.generation && historySettled(current, timeline)}>
     {/* Older rows join the window: a chunk the reader went up for, a batch of everything, what a stopped read brought. */}
     <OlderRows window={window} older={target.explicitOlder} before={onBeforeOlder} after={onAfterOlder} />
