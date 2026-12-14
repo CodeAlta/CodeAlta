@@ -140,7 +140,7 @@ Your schemes are files in `~/.alta/color-schemes/`, which you can copy, share or
 - **Notifications**: what tells you that a session is done or waits for you while CodeAlta is in the background (see [Done or waiting](readme.md#done-or-waiting)).
 - **External editor**: see [External editor](code.md#external-editor).
 
-**Sessions** has **Session titles** (see [Session titles](../sessions/readme.md#session-titles)), **Suggest the next prompt** (see [Prompt suggestions](../sessions/readme.md#prompt-suggestions)), with a Claude Code provider **Claude Code conversations from VS Code and the terminal** (see [Conversations from VS Code](../sessions/claude-code.md#conversations-from-vs-code)), **Review changes before commit** (see [Review before commit](../reviews.md#review-before-commit)), **Add CodeAlta as co-author** and the **Co-author line** (see [CodeAlta as co-author](../sessions/readme.md#codealta-as-co-author)), **Say that CodeAlta wrote it** and its **Instruction to agents** (see [What agents write elsewhere](../sessions/readme.md#what-agents-write-elsewhere)) and [Single tab for sessions](readme.md#single-tab-for-sessions).
+**Sessions** has **Session titles** (see [Session titles](../sessions/readme.md#session-titles)), **Suggest the next prompt** (see [Prompt suggestions](../sessions/readme.md#prompt-suggestions)), with a Claude Code provider **Claude Code conversations from VS Code and the terminal** (see [Conversations from VS Code](../sessions/claude-code.md#conversations-from-vs-code)), **Review changes before commit** (see [Review before commit](../reviews.md#review-before-commit)), **Add CodeAlta as co-author** and the **Co-author line** (see [CodeAlta as co-author](../sessions/readme.md#codealta-as-co-author)), **Say that CodeAlta wrote it** and its **Instruction to agents** (see [What agents write elsewhere](../sessions/readme.md#what-agents-write-elsewhere)), [Single tab for sessions](readme.md#single-tab-for-sessions) and [Keep hidden session tabs mounted](readme.md#keep-hidden-session-tabs-mounted).
 
 **Windows** is described in [Windows](readme.md#windows), and **Speech** in [Speech](../speech.md).
 
@@ -243,7 +243,7 @@ password_secret = "NETWORK_PROXY_PASSWORD"
 **Settings > Models** (`Ctrl+G Ctrl+O` or `/models`) has three tabs:
 
 - **Models** lists the models of every provider with their ids, context size, prices and capabilities (reasoning, tool calls, images), which you filter, sort and group. A model ref names a provider, a model and an effort, such as `codex:gpt-5.5@high`. See [List of the models](../model-providers/readme.md#list-of-the-models).
-- **Tiers** sets the models of the Complex, Standard and Quick tiers, the fallback to the next model of a tier when a provider fails, and the resume of a session when the limit resets. See [Model Tiers and Fallback](../model-tiers.md).
+- **Tiers** sets the models of the Complex, Standard, Quick and custom tiers, the fallback to the next model of a tier when a provider fails, and the resume of a session when the limit resets. See [Model Tiers and Fallback](../model-tiers.md).
 - **Adaptive** sets the model and the critics of each of its levels. See [Adaptive](../model-tiers.md#adaptive).
 
 ## Agent prompts
@@ -342,7 +342,7 @@ In CodeAlta TUI, the `G` and `P` checkboxes set the global and project state, an
 
 {{ alta_shot "alta-desktop-plugins.webp" "alta-plugins.png" "Plugin management" "Plugin management lists built-in and source plugins and lets you enable or disable them." }}
 
-Open **Plugins** with `Ctrl+G Ctrl+N` or `/plugins`. It lists global and project plugins with a switch for each. A source plugin has buttons to build and reload it, edit it in the code editor and remove it; **New plugin** creates one. See [Plugins](../plugins/readme.md).
+Open **Plugins** with `Ctrl+G Ctrl+N` or `/plugins`. It lists built-in, global, project and Git-sourced plugins with a switch for each. **Install from Git** installs shared plugins from a Git repository after review; a source plugin has buttons to build and reload it, edit it in the code editor and remove it; **New plugin** creates one. See [Plugins](../plugins/readme.md).
 
 {{ alta_shot "alta-desktop-mcp.webp" "alta-plugin-mcp.png" "MCP server configuration" "MCP servers are defined globally or per project, with a local command or an HTTP endpoint." }}
 
