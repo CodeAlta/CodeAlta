@@ -388,6 +388,48 @@ public sealed class ChatClientTurnExecutorTests
     }
 
     [TestMethod]
+    public async Task Persistent_DoesNotDisableThinkingOnGenericChatClients()
+    {
+        var client = new RecordingChatClient
+        {
+            Updates = [new ChatResponseUpdate(ChatRole.Assistant, [new TextContent("ok")]) { MessageId = "message-1" }],
+        };
+        var executor = new ChatClientTurnExecutor(
+            (_, _) => ValueTask.FromResult<IChatClient>(client),
+            static (_, _) => Task.FromResult<IReadOnlyList<AgentModelInfo>>([]));
+
+        _ = await executor.ExecuteTurnAsync(CreateTurnRequest() with { ReasoningEffort = AgentReasoningEffort.Persistent },
+            static (_, _) => ValueTask.CompletedTask, CancellationToken.None).ConfigureAwait(false);
+
+        Assert.IsNotNull(client.LastOptions);
+        Assert.IsNull(client.LastOptions.Reasoning);
+    }
+
+    [TestMethod]
+    public void Persistent_RequiresAnExplicitOfferAndFallsBackToTheModelDefault()
+    {
+        var model = new AgentModelInfo("other", DefaultReasoningEffort: AgentReasoningEffort.Low,
+            SupportedReasoningEfforts: [AgentReasoningEffort.Low, AgentReasoningEffort.High]);
+        Assert.AreEqual(AgentReasoningEffort.Low, AgentModelDefaults.ResolveReasoningEffort(model, AgentReasoningEffort.Persistent));
+        Assert.AreEqual(AgentReasoningEffort.High, AgentModelDefaults.ResolveReasoningEffort(model, null));
+        Assert.IsNull(AgentModelDefaults.ResolveReasoningEffort(new AgentModelInfo("unknown"), AgentReasoningEffort.Persistent));
+        Assert.IsNull(AgentModelDefaults.ResolveReasoningEffort(null, AgentReasoningEffort.Persistent));
+        var persistentFirst = new AgentModelInfo("astra", SupportedReasoningEfforts: [AgentReasoningEffort.Persistent, AgentReasoningEffort.Low]);
+        Assert.AreEqual(AgentReasoningEffort.Low, AgentModelDefaults.ResolveReasoningEffort(persistentFirst, null));
+        Assert.AreEqual(AgentReasoningEffort.Low, AgentModelDefaults.ResolveReasoningEffort(persistentFirst, AgentReasoningEffort.Medium));
+        Assert.IsNull(AgentModelDefaults.ResolveReasoningEffort(new AgentModelInfo("only-p", SupportedReasoningEfforts: [AgentReasoningEffort.Persistent]), null));
+    }
+
+    [TestMethod]
+    public void Persistent_IsNotAnApproximationOfAnOrdinaryEffort()
+    {
+        var model = new AgentModelInfo("astra", SupportedReasoningEfforts: [AgentReasoningEffort.Persistent, AgentReasoningEffort.High]);
+        Assert.AreEqual(AgentReasoningEffort.High, AgentModelDefaults.ResolveClosestReasoningEffort(model, AgentReasoningEffort.Medium));
+        Assert.AreEqual(AgentReasoningEffort.Persistent, AgentModelDefaults.ResolveClosestReasoningEffort(model, AgentReasoningEffort.Persistent));
+        Assert.IsNull(AgentModelDefaults.ResolveClosestReasoningEffort(null, AgentReasoningEffort.Persistent));
+    }
+
+    [TestMethod]
     public async Task ExecuteTurnAsync_TheMaxEffort_IsSentAsTheHighestEffort_ToAModelWithoutEffortMetadata()
     {
         var client = new RecordingChatClient

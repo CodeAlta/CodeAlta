@@ -77,6 +77,7 @@ public static class SkillExecutionHintSyntax
             "high" => AgentReasoningEffort.High,
             "xhigh" => AgentReasoningEffort.XHigh,
             "max" => AgentReasoningEffort.Max,
+            "persistent" => AgentReasoningEffort.Persistent,
             _ => null,
         };
         return effort is not null;
@@ -143,7 +144,7 @@ public static class SkillExecutionHintSyntax
                 var suffix = tierPart[(tierAt + 1)..].Trim();
                 if (!TryParseEffort(suffix, out var parsedEffort, out var isInherit) || isInherit || parsedEffort is null)
                 {
-                    error = $"Model entry '{trimmed}' has unrecognized reasoning effort '{suffix}'. Use none, minimal, low, medium, high, xhigh, or max.";
+                    error = $"Model entry '{trimmed}' has unrecognized reasoning effort '{suffix}'. Use none, minimal, low, medium, high, xhigh, max, or persistent.";
                     return false;
                 }
 

@@ -2557,6 +2557,7 @@ public sealed partial class CodeAltaConfigStore
             "high" => AgentReasoningEffort.High,
             "xhigh" => AgentReasoningEffort.XHigh,
             "max" => AgentReasoningEffort.Max,
+            "persistent" => AgentReasoningEffort.Persistent,
             _ => null,
         };
     }
@@ -2573,6 +2574,7 @@ public sealed partial class CodeAltaConfigStore
             AgentReasoningEffort.High => "high",
             AgentReasoningEffort.XHigh => "xhigh",
             AgentReasoningEffort.Max => "max",
+            AgentReasoningEffort.Persistent => "persistent",
             _ => null,
         };
     }

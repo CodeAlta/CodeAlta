@@ -106,6 +106,24 @@ public sealed class OpenAIListedModelsTests
     }
 
     [TestMethod]
+    public void OpenAIListedReasoning_IgnoresPersistentOnGenericOpenAIModels()
+    {
+        using var document = System.Text.Json.JsonDocument.Parse(
+            """
+            {
+              "reasoning": {
+                "supported_efforts": ["low", "high", "persistent"],
+                "default_effort": "persistent"
+              }
+            }
+            """);
+        var parsed = OpenAIListedReasoning.Read(document.RootElement);
+        Assert.IsNotNull(parsed);
+        CollectionAssert.AreEqual(new[] { AgentReasoningEffort.Low, AgentReasoningEffort.High }, parsed.Efforts.ToArray());
+        Assert.IsNull(parsed.DefaultEffort);
+    }
+
+    [TestMethod]
     public async Task ListModels_OfALlamaCppServer_ReadsItsContextAndWhetherItReadsImages()
     {
         // As llama-server 0.8.0 answers: the context in the meta of the data, the capabilities in a "models" array.

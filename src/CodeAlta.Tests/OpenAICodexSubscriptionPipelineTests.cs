@@ -1552,6 +1552,84 @@ public sealed class OpenAICodexSubscriptionPipelineTests
     }
 
     [TestMethod]
+    [DataRow("https://api.openai.com:443", null, true)]
+    [DataRow("https://custom.test", null, false)]
+    [DataRow("https://api.openai.com.example.test", null, false)]
+    [DataRow("https://api.openai.com:8443", null, false)]
+    [DataRow("http://api.openai.com", null, false)]
+    [DataRow("https://api.openai.com", "https://redirect.test/models", false)]
+    public async Task Persistent_OnlyOfficialCatalogCanSupplyDeveloperText(string origin, string? redirect, bool trusted)
+    {
+        using var temp = TempDirectory.Create();
+        await SaveCredentialAsync(temp.Path);
+        var options = new OpenAICodexSubscriptionOptions();
+        var auth = OpenAIProviderSdkFactory.CreateCodexSubscriptionAuthManager(
+            new OpenAIProviderOptions { ProviderKey = "codex", StateRootPath = temp.Path }, options, temp.Path);
+        using var final = redirect is null ? null : new HttpRequestMessage(HttpMethod.Get, redirect);
+        using var http = new HttpClient(new RecordingHttpMessageHandler(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            RequestMessage = final,
+            Content = new StringContent("""
+                {"models":[{"slug":"astra","model_messages":{"persistent_instructions":"catalog text",
+                  "persistent_turn_budget":{"budget_seconds":123,"instructions":"guidance","deadline_template":"By {{ deadline }}"}}}]}
+                """),
+        }));
+        var client = new CodexSubscriptionModelDiscoveryClient(http, auth, options, "CodeAlta/1.2.3");
+        var model = (await client.GetModelsAsync(new Uri(origin), CancellationToken.None)).Single();
+        Assert.AreEqual(trusted, model.PersistentMessages is not null);
+        if (trusted)
+        {
+            Assert.AreEqual("catalog text", model.PersistentMessages!["persistentInstructions"]);
+            Assert.AreEqual(123L, model.PersistentMessages["persistentBudgetSeconds"]);
+        }
+    }
+
+    [TestMethod]
+    [DataRow(0, 4096, 1024, 4294967295L, 4294967295L, true, true)]
+    [DataRow(16384, 4097, 1024, 1L, 1L, false, false)]
+    [DataRow(16385, 1, 1025, 1L, 1L, false, false)]
+    [DataRow(1, 1, 20, 4294967296L, 1L, false, false)]
+    [DataRow(1, 1, 20, 0L, 1L, false, false)]
+    [DataRow(1, 1, 20, 1L, 4294967296L, true, false)]
+    [DataRow(1, 1, 20, 1L, 0L, true, false)]
+    public async Task Persistent_CatalogLimitsAndExplicitlyEmptyTemplate(int length, int guideLength, int templateLength,
+        long seconds, long refresh, bool hasBudget, bool hasRefresh)
+    {
+        using var temp = TempDirectory.Create();
+        await SaveCredentialAsync(temp.Path);
+        var messages = new
+        {
+            persistent_instructions = new string('x', length),
+            persistent_turn_budget = new
+            {
+                instructions = new string('g', guideLength),
+                deadline_template = "{{ deadline }}".PadRight(templateLength),
+                budget_seconds = seconds,
+                refresh_interval_seconds = refresh,
+            },
+        };
+        var body = JsonSerializer.Serialize(new { models = new[] { new { slug = "astra", model_messages = messages } } });
+        using var http = new HttpClient(new RecordingHttpMessageHandler(
+            new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) }));
+        var options = new OpenAICodexSubscriptionOptions();
+        var auth = OpenAIProviderSdkFactory.CreateCodexSubscriptionAuthManager(
+            new OpenAIProviderOptions { ProviderKey = "codex", StateRootPath = temp.Path }, options, temp.Path);
+        var client = new CodexSubscriptionModelDiscoveryClient(http, auth, options, "CodeAlta/1.2.3");
+        var model = (await client.GetModelsAsync(new Uri("https://api.openai.com"), CancellationToken.None)).Single();
+        var fields = model.PersistentMessages!;
+        Assert.AreEqual(length <= 16384, fields.ContainsKey("persistentInstructions"));
+        Assert.AreEqual(hasBudget, fields.ContainsKey("persistentBudgetSeconds"));
+        Assert.AreEqual(hasRefresh, fields.ContainsKey("persistentRefreshSeconds"));
+        var input = new List<OpenAI.Responses.ResponseItem>();
+        new CodexPersistentContext().AppendTo(input, [], new AgentModelInfo("astra", Capabilities: fields),
+            new AgentRunId("run"), DateTimeOffset.UnixEpoch, includeBudget: true);
+        var text = ((OpenAI.Responses.MessageResponseItem)input.Single()).Content[0].Text;
+        Assert.AreEqual(length != 0, text.Contains("<persistent_mode>", StringComparison.Ordinal));
+        Assert.AreEqual(length > 16384, text.Contains("On resumption", StringComparison.Ordinal));
+        Assert.AreEqual(hasBudget, text.Contains("<developer_instructions>", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
     public async Task ModelDiscovery_UsesAdvertisedMaxAndIgnoresUnsupportedUltraReasoningEffort()
     {
         using var temp = TempDirectory.Create();
@@ -1568,10 +1646,20 @@ public sealed class OpenAICodexSubscriptionPipelineTests
                       "supported_in_api": true,
                       "visibility": "list",
                       "default_reasoning_level": "low",
+                      "model_messages": {
+                        "persistent_instructions": "Follow the outstanding work. Ask{{ approval_request_channel }} and use {{ async_message_tool }}.",
+                        "persistent_turn_budget": {
+                          "instructions": "Use the available time.",
+                          "deadline_template": "Due {{ deadline }}",
+                          "budget_seconds": 120,
+                          "refresh_interval_seconds": 60
+                        }
+                      },
                       "supported_reasoning_levels": [
                         { "effort": "low", "description": "Fast" },
                         { "effort": "xhigh", "description": "Extra high" },
                         { "effort": "max", "description": "Maximum" },
+                        { "effort": "persistent", "description": "Persistent" },
                         { "effort": "ultra", "description": "Maximum with delegation" }
                       ]
                     }
@@ -1599,12 +1687,44 @@ public sealed class OpenAICodexSubscriptionPipelineTests
 
         Assert.AreEqual(1, models.Count);
         Assert.AreEqual(AgentReasoningEffort.Low, models[0].DefaultReasoningEffort);
+        var clock = new CodexPersistentContext();
+        var now = DateTimeOffset.UnixEpoch;
+        string Context(AgentModelInfo model, DateTimeOffset time, bool includeBudget = true)
+        {
+            var input = new List<OpenAI.Responses.ResponseItem>();
+            (includeBudget ? clock : new CodexPersistentContext()).AppendTo(input, [], model, new AgentRunId("run"), time, includeBudget);
+            return ((OpenAI.Responses.MessageResponseItem)input.Single()).Content[0].Text;
+        }
+        var prompt = Context(models[0], now);
+        StringAssert.Contains(prompt, "Follow the outstanding work. Ask and use a progress message.");
+        Assert.IsFalse(prompt.Contains("{{", StringComparison.Ordinal));
+        StringAssert.Contains(prompt, "Use the available time.");
+        StringAssert.Contains(prompt, "Due 1970-01-01T00:02:00Z");
+        Assert.IsFalse(Context(models[0], now, includeBudget: false).Contains("Due ", StringComparison.Ordinal));
+        var fixedBudget = new Dictionary<string, object?>(models[0].Capabilities!);
+        fixedBudget.Remove("persistentRefreshSeconds");
+        StringAssert.Contains(Context(models[0] with { Capabilities = fixedBudget }, now.AddMinutes(1)), "Due 1970-01-01T00:02:00Z");
+        Assert.AreEqual(prompt, Context(models[0], now.AddSeconds(59)));
+        StringAssert.Contains(Context(models[0], now.AddSeconds(60)), "Due 1970-01-01T00:03:00Z");
+
+        var history = new CodexPersistentContext();
+        string Replay(string user, int elapsed)
+        {
+            var input = new List<OpenAI.Responses.ResponseItem>();
+            history.AppendTo(input, [OpenAI.Responses.ResponseItem.CreateUserMessageItem(user)], models[0],
+                new AgentRunId("same-run"), now.AddSeconds(elapsed), includeBudget: true);
+            return ((OpenAI.Responses.MessageResponseItem)input[1]).Content[0].Text;
+        }
+        Assert.AreEqual(prompt, Replay("Initial", 0));
+        StringAssert.Contains(Replay("Compacted", 45), "Due 1970-01-01T00:02:00Z");
+        StringAssert.Contains(Replay("Compacted", 60), "Due 1970-01-01T00:03:00Z");
         CollectionAssert.AreEqual(
             new[]
             {
                 AgentReasoningEffort.Low,
                 AgentReasoningEffort.XHigh,
                 AgentReasoningEffort.Max,
+                AgentReasoningEffort.Persistent,
             },
             models[0].SupportedReasoningEfforts!.ToArray());
     }

@@ -189,6 +189,121 @@ public sealed partial class AgentSessionTests
     }
 
     [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task Persistent_RetriesUnavailableCatalogOnNextRunAndKeepsThePreference(bool throws)
+    {
+        using var temp = TestTempDirectory.Create();
+        var store = new FileSystemAgentSessionStore(new AgentRuntimePathLayout(Path.Combine(temp.Path, "agents")));
+        var provider = CreateProvider();
+        var summary = CreateSummary("persistent-recovery") with { ModelId = "astra" };
+        var state = CreateState(summary.SessionId);
+        await store.UpsertSessionAsync(summary);
+        await store.UpsertStateAsync(state);
+        var catalog = new RecoveringCatalog(throws);
+        var efforts = new List<AgentReasoningEffort?>();
+        Task<AgentTurnResponse> Reply(AgentTurnRequest request, Func<AgentTurnDelta, CancellationToken, ValueTask> _, CancellationToken token)
+        {
+            efforts.Add(request.ReasoningEffort);
+            return Task.FromResult(new AgentTurnResponse
+            {
+                AssistantMessage = new(AgentConversationRole.Assistant, [new AgentMessagePart.Text("ok")]),
+            });
+        }
+
+        await using var session = new AgentSession(ModelProviderIds.OpenAIResponses, provider, summary, state, [], store,
+            new ScriptedTurnExecutor(Reply, Reply, Reply),
+            new AgentSessionCreateOptions { ProviderKey = provider.ProviderKey, Model = "astra",
+                ReasoningEffort = AgentReasoningEffort.Persistent, WorkingDirectory = temp.Path,
+                OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)) },
+            cachedModels: []) { ModelCatalog = catalog };
+
+        await session.SendAsync(new() { Input = AgentInput.Text("first") });
+        var changed = (await session.GetHistoryAsync()).OfType<AgentSessionUpdateEvent>().Single(evt => evt.Kind == AgentSessionUpdateKind.ModelChanged);
+        Assert.IsFalse(changed.Details!.Value.TryGetProperty("reasoningEffort", out _));
+        Assert.AreEqual("Persistent", changed.Details.Value.GetProperty("requestedReasoningEffort").GetString());
+        await session.SendAsync(new() { Input = AgentInput.Text("second") });
+        await session.SendAsync(new() { Input = AgentInput.Text("third") });
+        CollectionAssert.AreEqual(new AgentReasoningEffort?[] { null, AgentReasoningEffort.Persistent, AgentReasoningEffort.Persistent }, efforts);
+        Assert.AreEqual(2, catalog.Calls);
+    }
+
+    [TestMethod]
+    public async Task Persistent_RetriesStaticFallbackCatalogOnNextRunAndRecoversPersistent()
+    {
+        using var temp = TestTempDirectory.Create();
+        var store = new FileSystemAgentSessionStore(new AgentRuntimePathLayout(Path.Combine(temp.Path, "agents")));
+        var provider = CreateProvider();
+        var summary = CreateSummary("persistent-static-fallback") with { ModelId = "gpt-6.3-astra" };
+        var state = CreateState(summary.SessionId);
+        await store.UpsertSessionAsync(summary);
+        await store.UpsertStateAsync(state);
+        var catalog = new StaticFallbackRecoveringCatalog();
+        var efforts = new List<AgentReasoningEffort?>();
+        Task<AgentTurnResponse> Reply(AgentTurnRequest request, Func<AgentTurnDelta, CancellationToken, ValueTask> _, CancellationToken token)
+        {
+            efforts.Add(request.ReasoningEffort);
+            return Task.FromResult(new AgentTurnResponse
+            {
+                AssistantMessage = new(AgentConversationRole.Assistant, [new AgentMessagePart.Text("ok")]),
+            });
+        }
+
+        await using var session = new AgentSession(ModelProviderIds.OpenAIResponses, provider, summary, state, [], store,
+            new ScriptedTurnExecutor(Reply, Reply, Reply),
+            new AgentSessionCreateOptions { ProviderKey = provider.ProviderKey, Model = "gpt-6.3-astra",
+                ReasoningEffort = AgentReasoningEffort.Persistent, WorkingDirectory = temp.Path,
+                OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)) },
+            cachedModels: []) { ModelCatalog = catalog };
+
+        await session.SendAsync(new() { Input = AgentInput.Text("first") });
+        var changed = (await session.GetHistoryAsync()).OfType<AgentSessionUpdateEvent>().Single(evt => evt.Kind == AgentSessionUpdateKind.ModelChanged);
+        Assert.AreEqual("Low", changed.Details!.Value.GetProperty("reasoningEffort").GetString());
+        Assert.AreEqual("Persistent", changed.Details.Value.GetProperty("requestedReasoningEffort").GetString());
+        await session.SendAsync(new() { Input = AgentInput.Text("second") });
+        await session.SendAsync(new() { Input = AgentInput.Text("third") });
+        CollectionAssert.AreEqual(new AgentReasoningEffort?[] { AgentReasoningEffort.Low, AgentReasoningEffort.Persistent, AgentReasoningEffort.Persistent }, efforts);
+        Assert.AreEqual(2, catalog.Calls);
+    }
+
+    private sealed class StaticFallbackRecoveringCatalog : IModelProviderModelCatalog
+    {
+        public int Calls { get; private set; }
+
+        public Task<IReadOnlyList<AgentModelInfo>> ListModelsAsync(ModelProviderRuntimeDescriptor provider, CancellationToken cancellationToken = default)
+        {
+            if (++Calls == 1)
+            {
+                return Task.FromResult<IReadOnlyList<AgentModelInfo>>([new AgentModelInfo(
+                    "gpt-6.3-astra",
+                    DefaultReasoningEffort: AgentReasoningEffort.Low,
+                    SupportedReasoningEfforts: [AgentReasoningEffort.Low, AgentReasoningEffort.High],
+                    Capabilities: new Dictionary<string, object?> { [AgentModelInfo.CatalogFallbackKey] = true })]);
+            }
+
+            return Task.FromResult<IReadOnlyList<AgentModelInfo>>([new AgentModelInfo(
+                "gpt-6.3-astra",
+                DefaultReasoningEffort: AgentReasoningEffort.Low,
+                SupportedReasoningEfforts: [AgentReasoningEffort.Low, AgentReasoningEffort.High, AgentReasoningEffort.Persistent])]);
+        }
+    }
+
+    private sealed class RecoveringCatalog(bool throws) : IModelProviderModelCatalog
+    {
+        public int Calls { get; private set; }
+
+        public Task<IReadOnlyList<AgentModelInfo>> ListModelsAsync(ModelProviderRuntimeDescriptor provider, CancellationToken cancellationToken = default)
+        {
+            if (++Calls == 1)
+            {
+                if (throws) throw new HttpRequestException("Temporary catalog failure");
+                return Task.FromResult<IReadOnlyList<AgentModelInfo>>([new AgentModelInfo("another-model")]);
+            }
+            return Task.FromResult<IReadOnlyList<AgentModelInfo>>([new AgentModelInfo("astra", SupportedReasoningEfforts: [AgentReasoningEffort.Persistent])]);
+        }
+    }
+
+    [TestMethod]
     public async Task AgentSession_RenameAsync_RetainsTitleAfterJournalWriteAndCacheFailure()
     {
         using var temp = TestTempDirectory.Create();

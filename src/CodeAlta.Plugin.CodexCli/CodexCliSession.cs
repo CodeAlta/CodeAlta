@@ -660,7 +660,9 @@ internal sealed partial class CodexCliSession : IAsyncDisposable
             ApprovalPolicy = ApprovalPolicyOf(_permissionMode, _toolInterceptor?.IsReadOnly == true),
             Cwd = connection.WorkingDirectory,
             Model = string.IsNullOrWhiteSpace(request.ModelId) ? null : request.ModelId,
-            Effort = CodexCliModels.FromEffort(request.ReasoningEffort) is { } effort ? (ReasoningEffort?)new ReasoningEffort { Value = effort } : null,
+            Effort = CodexCliModels.FromEffort(request.ReasoningEffort == AgentReasoningEffort.Persistent
+                ? AgentModelDefaults.ResolveReasoningEffort(request.ModelInfo, request.ReasoningEffort) : request.ReasoningEffort)
+                is { } effort ? (ReasoningEffort?)new ReasoningEffort { Value = effort } : null,
             Summary = request.OmitReasoningSummaries ? ReasoningSummary.None : null,
             ServiceTierForTurn = CodexCliModels.ServiceTierForTurn(request.FastMode),
         };

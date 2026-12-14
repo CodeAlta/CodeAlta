@@ -1252,24 +1252,33 @@ internal sealed class ModelProvidersDialog
 
     private Visual CreateReasoningSelect(ModelProviderEditorItemViewModel item)
     {
+        var options = new List<ReasoningOption>(ReasoningOptions);
+        if (!string.IsNullOrWhiteSpace(item.ReasoningEffort) &&
+            !options.Any(option => string.Equals(option.Value, item.ReasoningEffort, StringComparison.OrdinalIgnoreCase)) &&
+            Enum.TryParse<AgentReasoningEffort>(item.ReasoningEffort.Trim(), ignoreCase: true, out var extra) &&
+            Enum.IsDefined(extra))
+        {
+            options.Add(new ReasoningOption(extra.ToString().ToLowerInvariant(), Presentation.Chat.ModelProviderPresentation.FormatReasoningEffort(extra)));
+        }
+
         var select = new Select<ReasoningOption>()
             .MinWidth(16)
             .IsEnabled(() => !item.UseDefaultReasoningEffort);
-        foreach (var option in ReasoningOptions)
+        foreach (var option in options)
         {
             select.Items.Add(option);
         }
 
-        select.SelectedIndex = Math.Max(0, Array.FindIndex(ReasoningOptions, option => string.Equals(option.Value, item.ReasoningEffort, StringComparison.Ordinal)));
+        select.SelectedIndex = Math.Max(0, options.FindIndex(option => string.Equals(option.Value, item.ReasoningEffort, StringComparison.OrdinalIgnoreCase)));
         select.SelectionChanged(
             (_, e) =>
             {
-                if ((uint)e.NewIndex >= (uint)ReasoningOptions.Length)
+                if ((uint)e.NewIndex >= (uint)options.Count)
                 {
                     return;
                 }
 
-                item.ReasoningEffort = ReasoningOptions[e.NewIndex].Value;
+                item.ReasoningEffort = options[e.NewIndex].Value;
             });
         return select;
     }

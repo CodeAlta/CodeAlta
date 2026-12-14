@@ -7005,6 +7005,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             "high" => AgentReasoningEffort.High,
             "xhigh" => AgentReasoningEffort.XHigh,
             "max" => AgentReasoningEffort.Max,
+            "persistent" => AgentReasoningEffort.Persistent,
             _ => null,
         };
     }

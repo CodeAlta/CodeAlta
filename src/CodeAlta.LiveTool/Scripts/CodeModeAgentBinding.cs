@@ -69,7 +69,7 @@ public sealed class CodeModeAgentBinding : ICodeModeCallHandler
         new("model", """{"type":"string","description":"provider:model or provider:model@reasoning, as alta.model.list({}) lists them; with `provider`, the id of a model of that provider. The model and the reasoning effort of this session when neither model nor tier is given."}""", Alias: "modelRef"),
         new("provider", """{"type":"string","description":"The provider of `model`, when `model` is only the id of a model."}"""),
         new("tier", """{"type":"string","description":"A built-in or custom tier of models of the session's settings, instead of a model."}"""),
-        new("reasoning", """{"type":"string","enum":["minimal","low","medium","high","xhigh","max","none"],"description":"The reasoning effort, over the one of the model or of the tier."}""", Alias: "effort"),
+        new("reasoning", """{"type":"string","enum":["minimal","low","medium","high","xhigh","max","persistent","none"],"description":"The reasoning effort, over the one of the model or of the tier."}""", Alias: "effort"),
         new("agent", """{"type":"string","description":"The agent prompt, such as default or plan (alta.prompt.list({}) lists them)."}""", Alias: "promptId"),
         new("sandbox", """{"type":"string","description":"A sandbox profile (alta.sandbox.list({}) lists them); a script turns a sandbox on, never off."}"""),
         new("subSessions", """{"type":"boolean","description":"false creates the session without sub-sessions: it cannot start sessions of its own, for a part it must do itself."}"""),
@@ -176,7 +176,7 @@ public sealed class CodeModeAgentBinding : ICodeModeCallHandler
         AgentReasoningEffort? reasoning = null;
         if (String(arguments, "reasoning") is { } reasoningName && !AltaModelRef.TryParseReasoning(reasoningName, out reasoning))
         {
-            return CodeModeCallResult.Failure(new CodeModeCallError("TypeError", $"{name}: '{reasoningName}' is not a reasoning effort: minimal, low, medium, high, xhigh, max or none."));
+            return CodeModeCallResult.Failure(new CodeModeCallError("TypeError", $"{name}: '{reasoningName}' is not a reasoning effort: minimal, low, medium, high, xhigh, max, persistent or none."));
         }
 
         // `provider` with the id of a model is the model `provider:model`, as `alta session create --provider --model`.

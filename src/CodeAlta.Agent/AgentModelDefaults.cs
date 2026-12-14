@@ -32,10 +32,22 @@ public static class AgentModelDefaults
     }
 
     /// <summary>
+    /// Keeps a saved selection when possible, using the configured effort for an ordinary unavailable level.
+    /// A model without a list may take an ordinary effort but never an unadvertised mode.
+    /// </summary>
+    public static AgentReasoningEffort? ResolveSavedEffort(AgentModelInfo? model, AgentReasoningEffort? saved, AgentReasoningEffort? configured)
+    {
+        if (saved == AgentReasoningEffort.Persistent) return ResolveReasoningEffort(model, saved);
+        if (model?.SupportedReasoningEfforts is not { Count: > 0 } supported) return saved;
+        return ResolveReasoningEffort(model, saved is { } effort && supported.Contains(effort) ? saved : configured);
+    }
+
+    /// <summary>
     /// Resolves the reasoning effort a model starts with: the preferred effort when the model supports it or does
     /// not report what it supports, then <see cref="AgentReasoningEffort.None"/> for a model whose own default it is (a
     /// model that reasons only when asked), then <see cref="AgentReasoningEffort.High"/>, then the model's own default,
-    /// then the first effort the model supports.
+    /// then the first effort the model supports. Persistent requires an explicit offer and falls back
+    /// to the model's own default before High.
     /// </summary>
     /// <param name="model">The selected model, or <see langword="null"/> when it is not known.</param>
     /// <param name="preferredReasoningEffort">The preferred reasoning effort.</param>
@@ -47,6 +59,13 @@ public static class AgentModelDefaults
         var supportedReasoningEfforts = model?.SupportedReasoningEfforts?
             .Distinct()
             .ToArray();
+        if (preferredReasoningEffort == AgentReasoningEffort.Persistent &&
+            supportedReasoningEfforts?.Contains(AgentReasoningEffort.Persistent) != true)
+        {
+            preferredReasoningEffort = model?.DefaultReasoningEffort is { } fallback && fallback != AgentReasoningEffort.Persistent
+                ? fallback : null;
+        }
+
         if (preferredReasoningEffort is { } requestedEffort &&
             (supportedReasoningEfforts is null || supportedReasoningEfforts.Contains(requestedEffort)))
         {
@@ -70,10 +89,18 @@ public static class AgentModelDefaults
                 return defaultEffort;
             }
 
-            return supportedReasoningEfforts[0];
+            foreach (var candidate in supportedReasoningEfforts)
+            {
+                if (candidate != AgentReasoningEffort.Persistent)
+                {
+                    return candidate;
+                }
+            }
+
+            return null;
         }
 
-        return model?.DefaultReasoningEffort;
+        return model?.DefaultReasoningEffort is AgentReasoningEffort.Persistent ? null : model?.DefaultReasoningEffort;
     }
 
     /// <summary>
@@ -84,11 +111,16 @@ public static class AgentModelDefaults
     /// <param name="requestedEffort">The requested reasoning effort.</param>
     /// <returns>
     /// The closest supported reasoning effort, <see langword="null"/> when the model declares a complete empty effort
-    /// list (no reasoning effort supported), or <paramref name="requestedEffort"/> when the model does not report its
-    /// supported efforts.
+    /// list (no reasoning effort supported), or the requested ordinary effort when the list is unknown.
+    /// Persistent is a mode, not a step on the scale. It requires an explicit offer.
     /// </returns>
     public static AgentReasoningEffort? ResolveClosestReasoningEffort(AgentModelInfo? model, AgentReasoningEffort requestedEffort)
     {
+        if (requestedEffort == AgentReasoningEffort.Persistent)
+        {
+            return ResolveReasoningEffort(model, requestedEffort);
+        }
+
         var supported = model?.SupportedReasoningEfforts;
         if (supported is null || supported.Count == 0)
         {
@@ -101,12 +133,13 @@ public static class AgentModelDefaults
         }
 
         var requestedRank = EffortRank(requestedEffort);
-        var best = supported[0];
-        var bestDistance = Math.Abs(EffortRank(best) - requestedRank);
-        var bestRank = EffortRank(best);
-        for (var index = 1; index < supported.Count; index++)
+        AgentReasoningEffort? best = null;
+        var bestDistance = int.MaxValue;
+        var bestRank = 0;
+        for (var index = 0; index < supported.Count; index++)
         {
             var candidate = supported[index];
+            if (candidate == AgentReasoningEffort.Persistent) continue;
             var candidateRank = EffortRank(candidate);
             var distance = Math.Abs(candidateRank - requestedRank);
             if (distance < bestDistance ||

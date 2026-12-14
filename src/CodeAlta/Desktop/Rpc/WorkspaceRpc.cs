@@ -424,6 +424,7 @@ internal sealed partial class WorkspaceService
         AgentReasoningEffort.High => "high",
         AgentReasoningEffort.XHigh => "xhigh",
         AgentReasoningEffort.Max => "max",
+        AgentReasoningEffort.Persistent => "persistent",
         AgentReasoningEffort.Minimal => "minimal",
         AgentReasoningEffort.None => "none",
         _ => null,

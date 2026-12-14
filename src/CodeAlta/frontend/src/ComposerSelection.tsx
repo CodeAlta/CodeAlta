@@ -231,14 +231,23 @@ export function ReasoningSlider({ value, efforts, complete = false, model = null
 }) {
   const { t } = useShellLanguage();
   const listed = efforts ?? [];
+  const selected = listed.find(effort => effort.toLowerCase() === value?.toLowerCase()) ?? value;
   if (complete && efforts && listed.length === 0)
     return <span className="composer-reasoning-static" data-none="true">{model ? t("{model} has no reasoning effort", { model }) : t("None")}</span>;
-  // A saved effort the selected model does not report stays visible as its own stop.
-  const stops = [...listed, ...(value && !listed.includes(value) ? [value] : [])];
+  // Only ordinary efforts can be used without an explicit offer.
+  const stops = [...listed, ...(selected && selected.toLowerCase() !== "persistent" && !listed.includes(selected) ? [selected] : [])];
   const label = (stop: string) => listed.includes(stop) ? stop : `${stop} · ${t(complete ? "Not used" : "Unverified")}`;
   // Nothing to choose: a model without reasoning, a single effort, or no listed model yet.
   if (stops.length < 2) return <span className="composer-reasoning-static">{stops.length ? label(stops[0]) : efforts ? t("None") : "—"}</span>;
-  const index = Math.max(0, stops.indexOf(value ?? ""));
+  // Persistent changes how a turn runs; it is not a level above Max.
+  const persistent = listed.find(effort => effort.toLowerCase() === "persistent");
+  if (persistent)
+    return <HTMLSelect fill aria-label={t("Reasoning")} disabled={disabled} value={selected ?? listed[0]}
+      onChange={event => onChange(event.target.value)}>
+      {stops.filter(effort => effort !== persistent).map(effort => <option key={effort} value={effort}>{label(effort)}</option>)}
+      <option value={persistent}>{persistent}</option>
+    </HTMLSelect>;
+  const index = Math.max(0, stops.indexOf(selected ?? ""));
   return <div className="composer-reasoning-slider" data-stops={stops.length}>
     <Slider min={0} max={stops.length - 1} stepSize={1} labelStepSize={1} value={index} disabled={disabled}
       handleHtmlProps={{ "aria-label": t("Reasoning") }} labelRenderer={stop => label(stops[stop])}

@@ -146,6 +146,13 @@ internal static class CodexCliStandaloneTurn
         var conversation = request.Conversation;
         var earlier = HarnessHistory.WithoutTrailingUserMessages(conversation);
         var preamble = HarnessHistory.CreatePreviousConversation(earlier);
+        // Standalone turns (such as side questions) never run in persistent mode; fall back to the model's ordinary default or omit effort.
+        var effectiveEffort = request.ReasoningEffort == AgentReasoningEffort.Persistent
+            ? (request.ModelInfo?.DefaultReasoningEffort is { } modelDefault && modelDefault != AgentReasoningEffort.Persistent
+                && (request.ModelInfo.SupportedReasoningEfforts is not { Count: > 0 } supported || supported.Contains(modelDefault))
+                ? modelDefault
+                : (AgentReasoningEffort?)null)
+            : request.ReasoningEffort;
         await client.TurnStartAsync(
                 new TurnStartParams
                 {
@@ -155,7 +162,7 @@ internal static class CodexCliStandaloneTurn
                     SandboxPolicy = new SandboxPolicy.ReadOnlySandboxPolicy { NetworkAccess = false },
                     Cwd = workingDirectory,
                     Model = string.IsNullOrWhiteSpace(request.ModelId) ? null : request.ModelId,
-                    Effort = CodexCliModels.FromEffort(request.ReasoningEffort) is { } effort ? (ReasoningEffort?)new ReasoningEffort { Value = effort } : null,
+                    Effort = CodexCliModels.FromEffort(effectiveEffort) is { } effort ? (ReasoningEffort?)new ReasoningEffort { Value = effort } : null,
                     Summary = request.OmitReasoningSummaries ? ReasoningSummary.None : null,
                     ServiceTierForTurn = CodexCliModels.ServiceTierForTurn(request.FastMode),
                 },

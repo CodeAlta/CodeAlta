@@ -25,6 +25,7 @@ internal sealed class ScriptedTurnProvider
     }
 
     internal string Model { get; }
+    internal IReadOnlyList<AgentReasoningEffort>? Efforts { get; set; }
     internal ModelProviderAvailability Availability { get; }
     internal ModelProviderDescriptor Descriptor { get; }
     internal ModelProviderId ProviderId => Descriptor.ProviderId;
@@ -96,7 +97,7 @@ internal sealed class ScriptedTurnProvider
                 CachedInputTokens: 40, ReasoningTokens: 5, Cost: 0.25, CostUnit: "USD")),
         };
 
-    private sealed class Runtime(ScriptedTurnProvider owner) : IAgentModelProviderRuntime
+    private sealed class Runtime(ScriptedTurnProvider owner) : IAgentModelProviderRuntime, IModelProviderModelCatalog
     {
         public ModelProviderDescriptor Descriptor => owner.Descriptor;
 
@@ -108,12 +109,19 @@ internal sealed class ScriptedTurnProvider
             TransportKind = AgentTransportKind.OpenAIResponses,
         };
 
-        public IModelProviderModelCatalog? ModelCatalog => null;
+        private IReadOnlyList<AgentModelInfo> Models => owner.Availability == ModelProviderAvailability.Ready
+            ? [new AgentModelInfo(owner.Model, DisplayName: owner.Model, SupportedReasoningEfforts: owner.Efforts)] : [];
+
+        public IModelProviderModelCatalog? ModelCatalog => owner.Efforts is null ? null : this;
+
+        public Task<IReadOnlyList<AgentModelInfo>> ListModelsAsync(ModelProviderRuntimeDescriptor provider, CancellationToken cancellationToken = default)
+            => Task.FromResult(Models);
 
         public AgentRuntimeProviderRegistration CreateProviderRegistration() => new()
         {
             Provider = RuntimeDescriptor,
             TurnExecutor = new Executor(owner),
+            ModelCatalog = ModelCatalog,
         };
 
         public IModelProviderTurnExecutor CreateTurnExecutor() => new Executor(owner);
@@ -127,7 +135,7 @@ internal sealed class ScriptedTurnProvider
             {
                 ProviderId = owner.Descriptor.ProviderId,
                 Availability = owner.Availability,
-                Models = owner.Availability == ModelProviderAvailability.Ready ? [new AgentModelInfo(owner.Model, DisplayName: owner.Model)] : [],
+                Models = Models,
                 SelectedModelId = owner.Model,
             });
 

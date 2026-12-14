@@ -31,6 +31,11 @@ public enum AgentReasoningEffort
     Max = 6,
 
     /// <summary>
+    /// Persistent mode on models that advertise it.
+    /// </summary>
+    Persistent = 7,
+
+    /// <summary>
     /// No additional reasoning effort.
     /// </summary>
     None = 4,

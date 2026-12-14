@@ -257,7 +257,7 @@ internal sealed class SessionOperationsService
                 choices.Prompts.Select(p => new SessionPromptChoice(p.Id, p.Name)).ToArray(),
                 choices.Models.Select(m => new SessionModelChoice(m.Id, m.Name, m.Efforts.Select(e => e.ToString()).ToArray())
                     {
-                        ImageInput = m.ImageInput, StartEffort = m.StartEffort?.ToString(), EffortsComplete = m.EffortsComplete ? true : null,
+                        ImageInput = m.ImageInput, StartEffort = m.StartEffort?.ToString(), DefaultEffort = m.DefaultEffort?.ToString(), EffortsComplete = m.EffortsComplete ? true : null,
                         Options = m.Options.Count == 0 ? null : [.. m.Options.Select(static option => new SessionModelOption(Bound(option.Id), Bound(option.Name),
                             [.. option.Values.Take(32).Select(static value => new SessionModelOptionValue(Bound(value.Value), Bound(value.Name ?? value.Value)))], Bound(option.Value))
                             {
@@ -946,6 +946,9 @@ internal sealed record SessionModelChoice(string Id, string Name, IReadOnlyList<
     public bool? ImageInput { get; init; }
     // The effort a session starts this model with: one of Efforts, null when the model reports none.
     public string? StartEffort { get; init; }
+    // The model's own ordinary default effort, when advertised; used when leaving a mode such as Persistent.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DefaultEffort { get; init; }
     // True when Efforts is all the model has and its provider sends no other one (Claude Code); absent otherwise,
     // where an effort the model does not list may still be sent.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

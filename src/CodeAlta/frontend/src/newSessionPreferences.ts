@@ -59,7 +59,9 @@ export function rememberNewSessionPreference(preferences: ReadonlyMap<string, Ne
 export function chosenNewSessionPreference(saved: NewSessionPreference | undefined, provider: string, field: NewSessionChoiceField, next: string): NewSessionPreference {
   const kept = (...names: NewSessionChoiceField[]): NewSessionPreference => Object.fromEntries(names.filter(name => saved?.[name]).map(name => [name, saved![name]]));
   if (field === "providerKey") return next ? { providerKey: next } : {};
-  if (field === "modelId") return next && provider ? { ...kept("permissionMode"), providerKey: provider, modelId: next }
+  // Keep the preference across models. A model without the mode shows its own default instead.
+  if (field === "modelId") return next && provider ? { ...kept("permissionMode"), providerKey: provider, modelId: next,
+    ...(saved?.reasoningEffort?.toLowerCase() === "persistent" ? kept("reasoningEffort") : {}) }
     : kept("providerKey", "permissionMode");
   const others = kept(...fields.filter(name => name !== field));
   return next ? { ...others, [field]: next } : others;
@@ -111,9 +113,9 @@ export function newSessionSelection(saved: NewSessionDraftChoice | undefined, pr
   const agentPromptId = prompts.find(prompt => prompt.id === saved?.agentPromptId)?.id
     ?? prompts.find(prompt => prompt.id === spaceDefaultPromptId)?.id ?? "default";
   return { providerKey: provider, agentPromptId, modelId,
-    reasoningEffort: model?.efforts.find(effort => effort === saved?.reasoningEffort)
+    reasoningEffort: model?.efforts.find(effort => effort.toLowerCase() === saved?.reasoningEffort?.toLowerCase())
       ?? (tierModel && modelId === tierModel.modelId ? model?.efforts.find(effort => effort === tierModel.reasoning) : undefined)
-      ?? defaultReasoningEffort(model, configured?.defaultReasoning) };
+      ?? defaultReasoningEffort(model, saved?.reasoningEffort?.toLowerCase() === "persistent" ? saved.reasoningEffort : configured?.defaultReasoning) };
 }
 
 type TierChoice = Readonly<{ providerKey: string; modelId: string }>;

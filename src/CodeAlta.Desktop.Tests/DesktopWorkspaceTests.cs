@@ -64,14 +64,18 @@ public sealed class DesktopWorkspaceTests
         var snapshot = WorkspaceService.ProjectSnapshot([],
         [
             Session("direct") with { ModelId = "claude-opus-5.5", ReasoningEffort = AgentReasoningEffort.XHigh },
+            Session("persistent") with { ModelId = "gpt-6.3-astra", ReasoningEffort = AgentReasoningEffort.Persistent },
             Session("viewstate") with { ViewState = new AgentSessionViewStateMetadata(ModelId: "gpt-6.2-astra", ReasoningEffort: AgentReasoningEffort.High) },
             Session("none"),
         ]);
         var direct = snapshot.Sessions.Single(row => row.Id == "direct");
+        var persistent = snapshot.Sessions.Single(row => row.Id == "persistent");
         var viewstate = snapshot.Sessions.Single(row => row.Id == "viewstate");
         var none = snapshot.Sessions.Single(row => row.Id == "none");
         Assert.AreEqual("claude-opus-5.5", direct.ModelId);
         Assert.AreEqual("xhigh", direct.ReasoningEffort);
+        Assert.AreEqual("gpt-6.3-astra", persistent.ModelId);
+        Assert.AreEqual("persistent", persistent.ReasoningEffort);
         Assert.AreEqual("gpt-6.2-astra", viewstate.ModelId);
         Assert.AreEqual("high", viewstate.ReasoningEffort);
         Assert.IsNull(none.ModelId);

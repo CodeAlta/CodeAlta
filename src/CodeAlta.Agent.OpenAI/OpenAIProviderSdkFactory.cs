@@ -333,14 +333,15 @@ internal static class OpenAIProviderSdkFactory
             LogWarn(
                 ex,
                 $"Codex model discovery failed; falling back to static catalog provider={providerDescriptor.ProviderKey} displayName={providerDescriptor.DisplayName}");
-            return ListCodexSubscriptionStaticModels(providerDescriptor);
+            return ListCodexSubscriptionStaticModels(providerDescriptor, isFallback: true);
         }
     }
 
     private static IReadOnlyList<AgentModelInfo> ListCodexSubscriptionStaticModels(
-        ModelProviderRuntimeDescriptor providerDescriptor)
+        ModelProviderRuntimeDescriptor providerDescriptor,
+        bool isFallback = false)
     {
-        var models = CodexSubscriptionStaticModelCatalog.List(providerDescriptor);
+        var models = CodexSubscriptionStaticModelCatalog.List(providerDescriptor, isFallback);
         LogInfo(
             $"Using Codex subscription static model catalog provider={providerDescriptor.ProviderKey} displayName={providerDescriptor.DisplayName} models={models.Count}");
         return models;
@@ -420,6 +421,11 @@ internal static class OpenAIProviderSdkFactory
             ["useResponsesLite"] = model.UseResponsesLite,
             ["requiresWebSocket"] = model.RequiresWebSocket,
         };
+        if (model.PersistentMessages is { } messages)
+        {
+            foreach (var pair in messages) capabilities[pair.Key] = pair.Value;
+        }
+
         // Codex's context_window is the input it sends at most (it compacts at 90% of it), under the larger input a model
         // accepts (models.dev gives 922,000 to GPT-5.5): it is the input limit of a session, as in OpenAIKnownModelLimits.
         if (model.ContextWindow is { } contextWindow)
@@ -506,6 +512,7 @@ internal static class OpenAIProviderSdkFactory
             "high" => AgentReasoningEffort.High,
             "xhigh" => AgentReasoningEffort.XHigh,
             "max" => AgentReasoningEffort.Max,
+            "persistent" => AgentReasoningEffort.Persistent,
             _ => null,
         };
 

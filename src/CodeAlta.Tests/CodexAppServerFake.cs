@@ -226,6 +226,7 @@ internal sealed class CodexFakeConnection
                         ["supportedReasoningEfforts"] = new JsonArray(
                             new JsonObject { ["reasoningEffort"] = "low", ["description"] = "Fast" },
                             new JsonObject { ["reasoningEffort"] = "high", ["description"] = "Deep" },
+                            new JsonObject { ["reasoningEffort"] = "persistent", ["description"] = "Persistent" },
                             new JsonObject { ["reasoningEffort"] = "ultra", ["description"] = "Deeper" }),
                     })]),
                 };

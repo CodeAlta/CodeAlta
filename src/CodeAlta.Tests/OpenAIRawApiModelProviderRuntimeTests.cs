@@ -4295,6 +4295,43 @@ public sealed class OpenAIRawApiModelProviderRuntimeTests
         Assert.IsTrue(responsesClient.Requests.Single().Options.IncludedProperties.Contains(IncludedResponseProperty.ReasoningEncryptedContent));
     }
 
+    [TestMethod]
+    [DataRow(true, AgentReasoningEffort.Persistent, AgentReasoningEffort.Low, "low")]
+    [DataRow(true, null, AgentReasoningEffort.Persistent, null)]
+    [DataRow(false, AgentReasoningEffort.Persistent, AgentReasoningEffort.Low, "low")]
+    [DataRow(false, AgentReasoningEffort.Persistent, null, null)]
+    public async Task Persistent_WithoutSessionContextNeverDisablesReasoning(bool codexSideQuestion,
+        AgentReasoningEffort? requested, AgentReasoningEffort? modelDefault, string? expectedEffort)
+    {
+        var client = new RecordingOpenAIResponseClient(
+        [
+            [CreateTextOnlyAssistantResponseUpdate("response-persistent", "astra", "Answer.")],
+        ]);
+        var executor = codexSideQuestion ? CreateCodexExecutor(client) : new OpenAIResponsesTurnExecutor(new OpenAIProviderOptions
+        {
+            ProviderKey = "openai",
+            ResponsesClientFactory = _ => client,
+        });
+        var request = (codexSideQuestion ? CreateCodexTurnRequest() : CreateTurnRequest()) with
+        {
+            ModelId = "astra",
+            IsStandalone = codexSideQuestion,
+            ReasoningEffort = requested,
+            ModelInfo = new AgentModelInfo("astra", DefaultReasoningEffort: modelDefault,
+                SupportedReasoningEfforts: [AgentReasoningEffort.Persistent, AgentReasoningEffort.High, AgentReasoningEffort.Low]),
+        };
+
+        _ = await executor.ExecuteTurnAsync(request, static (_, _) => ValueTask.CompletedTask).ConfigureAwait(false);
+
+        using var body = JsonDocument.Parse(client.Requests.Single().SerializedOptions);
+        var effort = body.RootElement.TryGetProperty("reasoning", out var reasoning) && reasoning.TryGetProperty("effort", out var value)
+            ? value.GetString() : null;
+        Assert.AreEqual(expectedEffort, effort);
+        var input = body.RootElement.GetProperty("input").GetRawText();
+        Assert.IsFalse(input.Contains("persistent_mode", StringComparison.Ordinal));
+        Assert.IsFalse(input.Contains("Current UTC time:", StringComparison.Ordinal));
+    }
+
     // Nobody reads the reasoning of a headless run: no summary is asked for, and the reasoning and its replay stay.
     [TestMethod]
     public async Task OpenAIResponsesTurnExecutor_AHeadlessTurnOfTheOpenAIApi_AsksForNoReasoningSummary()
@@ -4330,6 +4367,90 @@ public sealed class OpenAIRawApiModelProviderRuntimeTests
         // CodeAlta Desktop keeps them.
         using var desktop = JsonDocument.Parse(responsesClient.Requests[1].SerializedOptions);
         Assert.AreEqual("auto", desktop.RootElement.GetProperty("reasoning").GetProperty("summary").GetString());
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task Persistent_CatalogDefaultStillRequiresExplicitAdvertisement(bool advertised)
+    {
+        var client = new RecordingOpenAIResponseClient([[CreateTextOnlyAssistantResponseUpdate("mode", "astra", "OK")]]);
+        var request = CreateCodexTurnRequest() with
+        {
+            ModelId = "astra",
+            ReasoningEffort = null,
+            ModelInfo = new AgentModelInfo("astra", DefaultReasoningEffort: AgentReasoningEffort.Persistent,
+                SupportedReasoningEfforts: advertised ? [AgentReasoningEffort.Persistent] : null),
+        };
+        await CreateCodexExecutor(client).ExecuteTurnAsync(request, static (_, _) => ValueTask.CompletedTask);
+        var body = client.Requests.Single().SerializedOptions;
+        Assert.AreEqual(advertised, body.Contains("persistent_mode", StringComparison.Ordinal));
+        Assert.AreEqual(advertised, body.Contains("\"disabled\"", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    [DataRow(true, true)]
+    [DataRow(false, true)]
+    [DataRow(true, false)]
+    public async Task Persistent_CodexAddsContextOnlyWhenSelected(bool lite, bool selected)
+    {
+        var client = new RecordingOpenAIResponseClient(
+        [
+            [CreateTextOnlyAssistantResponseUpdate("response-mode", "astra", "OK")],
+        ]);
+        var request = CreateCodexTurnRequest() with
+        {
+            ModelId = "astra",
+            ReasoningEffort = selected ? AgentReasoningEffort.Persistent : AgentReasoningEffort.Low,
+            ModelInfo = new AgentModelInfo("astra",
+                SupportedReasoningEfforts: [AgentReasoningEffort.Low, AgentReasoningEffort.Persistent],
+                Capabilities: new Dictionary<string, object?> { ["useResponsesLite"] = lite }),
+        };
+        _ = await CreateCodexExecutor(client).ExecuteTurnAsync(request, static (_, _) => ValueTask.CompletedTask).ConfigureAwait(false);
+        using var document = JsonDocument.Parse(client.Requests.Single().SerializedOptions);
+        var body = document.RootElement;
+        Assert.AreEqual(selected ? "disabled" : "low", body.GetProperty("reasoning").GetProperty("effort").GetString());
+        var instructions = body.GetProperty("input").EnumerateArray().Where(item =>
+            item.TryGetProperty("role", out var role) && role.GetString() == "developer" &&
+            item.TryGetProperty("content", out _)).Select(item => item.GetRawText());
+        Assert.AreEqual(selected, instructions.Any(text => text.Contains("persistent_mode", StringComparison.Ordinal)));
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task Persistent_HttpToolReplayPreservesPrefixAndSwitchingOffDropsContext(bool lite)
+    {
+        var client = new RecordingOpenAIResponseClient(
+        [
+            [CreateToolCallResponseUpdate("first", "astra", "call-1", "inspect_file", "{}", "Read")],
+            [CreateTextOnlyAssistantResponseUpdate("second", "astra", "Done")],
+            [CreateTextOnlyAssistantResponseUpdate("third", "astra", "OK")],
+        ]);
+        var executor = CreateCodexExecutor(client);
+        var request = CreateCodexTurnRequest() with
+        {
+            ModelId = "astra",
+            ReasoningEffort = AgentReasoningEffort.Persistent,
+            ModelInfo = new AgentModelInfo("astra", SupportedReasoningEfforts: [AgentReasoningEffort.Low, AgentReasoningEffort.Persistent],
+                Capabilities: new Dictionary<string, object?> { ["useResponsesLite"] = lite }),
+        };
+        var first = await executor.ExecuteTurnAsync(request, static (_, _) => ValueTask.CompletedTask);
+        var next = request with
+        {
+            Conversation = [.. request.Conversation, first.AssistantMessage, new AgentConversationMessage(AgentConversationRole.Tool,
+                [new AgentMessagePart.ToolResult("call-1", new AgentToolResult(true, [new AgentToolResultItem.Text("ok")]))])],
+        };
+        await executor.ExecuteTurnAsync(next, static (_, _) => ValueTask.CompletedTask);
+        await executor.ExecuteTurnAsync(next with { ReasoningEffort = AgentReasoningEffort.Low }, static (_, _) => ValueTask.CompletedTask);
+
+        using var start = JsonDocument.Parse(client.Requests[0].SerializedOptions);
+        using var replay = JsonDocument.Parse(client.Requests[1].SerializedOptions);
+        var prefix = start.RootElement.GetProperty("input").EnumerateArray().Select(i => i.GetRawText()).ToArray();
+        var items = replay.RootElement.GetProperty("input").EnumerateArray().Select(i => i.GetRawText()).ToArray();
+        CollectionAssert.AreEqual(prefix, items.Take(prefix.Length).ToArray());
+        Assert.AreEqual(1, items.Count(i => i.Contains("Current UTC time", StringComparison.Ordinal)));
+        Assert.IsFalse(client.Requests[2].SerializedOptions.Contains("persistent_mode", StringComparison.Ordinal));
     }
 
     [TestMethod]
@@ -6124,9 +6245,10 @@ public sealed class OpenAIRawApiModelProviderRuntimeTests
     }
 
     [TestMethod]
-    [DataRow(null)]
-    [DataRow("priority")]
-    public async Task OpenAIResponsesTurnExecutor_CodexWebSocketReceivesFullReconnectPayloadForContinuation(string? tier)
+    [DataRow(null, false)]
+    [DataRow("priority", false)]
+    [DataRow(null, true)]
+    public async Task OpenAIResponsesTurnExecutor_CodexWebSocketReceivesFullReconnectPayloadForContinuation(string? tier, bool persistent)
     {
         var webSocketSession = new RecordingOpenAIResponsesWebSocketSession(
         [
@@ -6161,10 +6283,14 @@ public sealed class OpenAIRawApiModelProviderRuntimeTests
             [new AgentMessagePart.Text("First prompt")]);
         var firstRequest = CreateCodexTurnRequest() with
         {
-            ModelInfo = new AgentModelInfo("gpt-5.3-codex", Capabilities: new Dictionary<string, object?>
-            {
-                ["serviceTiers"] = new[] { "priority" },
-            }),
+            ReasoningEffort = persistent ? AgentReasoningEffort.Persistent : null,
+            ModelInfo = new AgentModelInfo("gpt-5.3-codex",
+                SupportedReasoningEfforts: persistent ? [AgentReasoningEffort.Persistent] : null,
+                Capabilities: new Dictionary<string, object?>
+                {
+                    ["serviceTiers"] = new[] { "priority" },
+                    ["persistentInstructions"] = "Stable guidance",
+                }),
             Conversation = [firstUserMessage],
             CanUseProviderContinuation = true,
         };
@@ -6173,10 +6299,9 @@ public sealed class OpenAIRawApiModelProviderRuntimeTests
                 firstRequest,
                 static (_, _) => ValueTask.CompletedTask)
             .ConfigureAwait(false);
-        var secondRequest = CreateCodexTurnRequest() with
+        var secondRequest = firstRequest with
         {
-            ModelInfo = firstRequest.ModelInfo,
-            CanUseProviderContinuation = true,
+            RunId = new AgentRunId("next-run"),
             Conversation =
             [
                 firstUserMessage,
@@ -6205,6 +6330,13 @@ public sealed class OpenAIRawApiModelProviderRuntimeTests
             BinaryData.FromString(webSocketSession.SerializedReconnectRequests.Last()), isHttp: false));
         var assistant = reconnect.RootElement.GetProperty("input").EnumerateArray().Single(item => item.GetProperty("role").ValueEquals("assistant"));
         Assert.AreEqual("final_answer", assistant.GetProperty("phase").GetString());
+        if (persistent)
+        {
+            StringAssert.Contains(webSocketSession.SerializedRequests[0], "Stable guidance");
+            Assert.IsFalse(webSocketSession.SerializedRequests[1].Contains("Stable guidance", StringComparison.Ordinal));
+            StringAssert.Contains(webSocketSession.SerializedRequests[1], "Current UTC time");
+            StringAssert.Contains(webSocketSession.SerializedReconnectRequests.Last(), "Stable guidance");
+        }
         foreach (var payload in webSocketSession.SerializedRequests.Concat(webSocketSession.SerializedReconnectRequests))
         {
             using var document = JsonDocument.Parse(payload);
@@ -6214,6 +6346,60 @@ public sealed class OpenAIRawApiModelProviderRuntimeTests
                 Assert.AreEqual("priority", serviceTier.GetString());
             }
             Assert.IsTrue(document.RootElement.GetProperty("parallel_tool_calls").GetBoolean());
+        }
+    }
+
+    [TestMethod]
+    public async Task Persistent_WebSocketContinuesAToolCallButNotAnEffortChange()
+    {
+        var tool = new ResponseResult { Id = "tool", CreatedAt = DateTimeOffset.UtcNow, Model = "astra" };
+        tool.OutputItems.Add(ResponseItem.CreateFunctionCallItem("call-1", "inspect_file", BinaryData.FromString("{}")));
+        var socket = new RecordingOpenAIResponsesWebSocketSession(
+        [
+            [CreateCompletedUpdate(tool)],
+            [CreateTextOnlyAssistantResponseUpdate("done", "astra", "Done")],
+            [CreateTextOnlyAssistantResponseUpdate("ordinary", "astra", "OK")],
+            [CreateTextOnlyAssistantResponseUpdate("back", "astra", "Back")],
+        ]);
+        await using var executor = new OpenAIResponsesTurnExecutor(new OpenAIProviderOptions
+        {
+            ProviderKey = "codex",
+            ResponsesClientFactory = _ => new RecordingOpenAIResponseClient([]),
+            ResponsesWebSocketSessionFactory = _ => ValueTask.FromResult<IOpenAIResponsesWebSocketSession>(socket),
+            CodexSubscription = new OpenAICodexSubscriptionOptions { Experimental = true, ResponseTransport = "websocket_with_http_fallback" },
+        });
+        var request = CreateCodexTurnRequest() with
+        {
+            ModelId = "astra",
+            CanUseProviderContinuation = true,
+            ReasoningEffort = AgentReasoningEffort.Persistent,
+            ModelInfo = new AgentModelInfo("astra", SupportedReasoningEfforts: [AgentReasoningEffort.Low, AgentReasoningEffort.Persistent]),
+        };
+        var first = await executor.ExecuteTurnAsync(request, static (_, _) => ValueTask.CompletedTask);
+        request = request with
+        {
+            Conversation = [.. request.Conversation, first.AssistantMessage, new AgentConversationMessage(AgentConversationRole.Tool,
+                [new AgentMessagePart.ToolResult("call-1", new AgentToolResult(true, [new AgentToolResultItem.Text("ok")]))])],
+        };
+        var answer = await executor.ExecuteTurnAsync(request, static (_, _) => ValueTask.CompletedTask);
+        Assert.AreEqual("tool", socket.Requests[1].PreviousResponseId);
+        Assert.AreEqual(1, socket.Requests[1].InputItemCount);
+        StringAssert.Contains(socket.SerializedRequests[1], "function_call_output");
+        Assert.IsFalse(socket.SerializedRequests[1].Contains("persistent_mode", StringComparison.Ordinal));
+        var index = 2;
+        foreach (var effort in new[] { AgentReasoningEffort.Low, AgentReasoningEffort.Persistent })
+        {
+            request = request with
+            {
+                RunId = new AgentRunId($"run-{index}"),
+                ReasoningEffort = effort,
+                Conversation = [.. request.Conversation, answer.AssistantMessage,
+                    new AgentConversationMessage(AgentConversationRole.User, [new AgentMessagePart.Text("Next")])],
+            };
+            answer = await executor.ExecuteTurnAsync(request, static (_, _) => ValueTask.CompletedTask);
+            Assert.IsNull(socket.Requests[index].PreviousResponseId);
+            var payload = socket.SerializedRequests[index++];
+            Assert.AreEqual(effort == AgentReasoningEffort.Persistent, payload.Contains("persistent_mode", StringComparison.Ordinal));
         }
     }
 
