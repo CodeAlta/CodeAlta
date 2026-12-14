@@ -65,3 +65,28 @@ test("what waits to leave an artifact is answered when its strip goes, and a pla
     await page.close();
   }
 });
+
+test("what a format keeps is checked again when its options change, not when its host draws it again", { skip: !browserExecutable, timeout: testLimit(120_000) }, async () => {
+  const page = await openReviewPage(new URL("./artifactExport.mount.tsx", import.meta.url), `!!${list}`);
+  try {
+    await page.evaluate(`${fixture}.render(true, true)`);
+    await page.until(`${fixture}.previews.length > 0 && !document.querySelector(".artifact-export .artifact-trust-note")`);
+    const checked = await page.value<number>(`${fixture}.previews.length`);
+    // The host gives new functions at each of its renders: the strip does not check again, and no note comes and goes.
+    for (let i = 0; i < 5; i++) {
+      await page.evaluate(`${fixture}.render(true, true)`);
+      await page.frames();
+    }
+    assert.equal(await page.value(`${fixture}.previews.length`), checked);
+    assert.equal(await page.value(`${fixture}.previews.at(-1)`), `html {"navigation":{"buttons":false,"swipe":false}}`);
+    // The options of a section are shown under its name.
+    assert.equal(await page.value(`document.querySelector('.artifact-export [role=group]')?.getAttribute('aria-label')`), "Navigation");
+
+    await page.evaluate(`document.querySelectorAll(".artifact-export [role=group] input[type=checkbox]")[1].click()`);
+    await page.until(`${fixture}.previews.length === ${checked + 1}`);
+    assert.equal(await page.value(`${fixture}.previews.at(-1)`), `html {"navigation":{"buttons":false,"swipe":true}}`);
+    assert.deepEqual(page.errors, [], "The page threw nothing and wrote no error.");
+  } finally {
+    await page.close();
+  }
+});

@@ -535,6 +535,9 @@ public sealed class SlidesHtmlExporter : IArtifactExporter
     /// <summary>Format id (<c>html</c> — overrides generic HTML for <c>type: "slides"</c>).</summary>
     public const string FormatId = "html";
 
+    /// <summary>Options of the offline players (<c>html</c> and <c>slides-web-zip</c>).</summary>
+    public const string OptionsSchema = """{"type":"object","properties":{"navigation":{"type":"object","title":"Navigation","description":"How the deck moves between slides besides the keys, which always work.","properties":{"buttons":{"type":"boolean","title":"Buttons","description":"Buttons for the previous and the next slide under the slide, with the position.","default":false},"tap":{"type":"boolean","title":"Tap or click","description":"A tap or a click on the slide: the left third goes back, the rest goes on.","default":false},"swipe":{"type":"boolean","title":"Swipe","description":"On a phone or a tablet: a swipe to the left goes on, to the right goes back.","default":false},"address":{"type":"boolean","title":"Slide in the address","description":"The address shows the slide (#5), so that a link opens it.","default":false}},"additionalProperties":false}},"additionalProperties":false}""";
+
     /// <summary>Gets the exporter contribution.</summary>
     public static ArtifactExporterContribution Contribution { get; } = new()
     {
@@ -544,8 +547,20 @@ public sealed class SlidesHtmlExporter : IArtifactExporter
         FileExtension = ".html",
         MediaType = "text/html",
         Types = [SlidesArtifactType.TypeId],
+        OptionsSchema = OptionsSchema,
         Handler = new SlidesHtmlExporter(),
     };
+
+    /// <summary>Reads the <c>navigation</c> options of <see cref="OptionsSchema"/>: each way is off unless set to <see langword="true"/>.</summary>
+    internal static SlidesPlayerNavigation ParseNavigation(JsonElement? options)
+    {
+        if (options is not { ValueKind: JsonValueKind.Object } obj
+            || !obj.TryGetProperty("navigation", out var navigation)
+            || navigation.ValueKind != JsonValueKind.Object)
+            return SlidesPlayerNavigation.KeysOnly;
+        bool On(string name) => navigation.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.True;
+        return new SlidesPlayerNavigation(On("buttons"), On("tap"), On("swipe"), On("address"));
+    }
 
     /// <inheritdoc />
     public async ValueTask<IReadOnlyList<ArtifactProblem>> ExportAsync(ArtifactExportContext context, Stream output, CancellationToken cancellationToken)
@@ -557,7 +572,7 @@ public sealed class SlidesHtmlExporter : IArtifactExporter
         if (SlidesCompiler.HasFatalCompileError(compiled.Diagnostics))
             throw new InvalidDataException($"Cannot export offline HTML with fatal source errors: {compiled.Diagnostics[0].Message}");
 
-        var (exportHtml, fontProblems) = SlidesCompiler.BuildAudienceExportIndexHtml(context.Folder);
+        var (exportHtml, fontProblems) = SlidesCompiler.BuildAudienceExportIndexHtml(context.Folder, ParseNavigation(context.Options));
         var (bundled, bundleProblems, exceeded) = SlidesHtmlBundler.BundleHtmlText(
             context.Folder,
             ArtifactContent.IndexDocument,
@@ -596,6 +611,7 @@ public sealed partial class SlidesWebZipExporter : IArtifactExporter
         FileExtension = ".zip",
         MediaType = "application/zip",
         Types = [SlidesArtifactType.TypeId],
+        OptionsSchema = SlidesHtmlExporter.OptionsSchema,
         Handler = new SlidesWebZipExporter(),
     };
 
@@ -610,7 +626,7 @@ public sealed partial class SlidesWebZipExporter : IArtifactExporter
         if (SlidesCompiler.HasFatalCompileError(compiled.Diagnostics))
             throw new InvalidDataException($"Cannot export Offline Web Bundle with fatal source errors: {compiled.Diagnostics[0].Message}");
 
-        var (indexText, fontProblems) = SlidesCompiler.BuildAudienceExportIndexHtml(context.Folder);
+        var (indexText, fontProblems) = SlidesCompiler.BuildAudienceExportIndexHtml(context.Folder, SlidesHtmlExporter.ParseNavigation(context.Options));
         // Walk ONLY real DOM media attributes and <style> blocks (never code/prose strings).
         var referencedAssets = SlidesHtmlBundler.CollectReferencedAssets(indexText, string.Empty);
         var nonRedistributableFonts = ArtifactFontCss.ReadCatalogFonts(context.Folder)

@@ -18,12 +18,23 @@ function readRevealDefault(): boolean {
 }
 
 interface ExportOptionField {
+  /** What names the option in the dialog: its name, or `<section>.<name>` for an option of a section. */
   key: string;
+  /** The name of the option in the schema, in its section when it has one. */
+  name: string;
   label: string;
   description?: string;
   type: "enum" | "boolean";
   options?: readonly string[];
   defaultValue: string | boolean;
+  /** The section the option is shown in: an option of the schema that is itself an object of options. */
+  section?: ExportOptionSection;
+}
+
+interface ExportOptionSection {
+  key: string;
+  label: string;
+  description?: string;
 }
 
 /** How a key or a value of an export option reads when its schema gives no title: its words, the first with a capital. */
@@ -32,28 +43,48 @@ export function exportOptionWords(id: string): string {
   return words ? words[0]!.toUpperCase() + words.slice(1) : id;
 }
 
-function parseExportOptionsSchema(schemaJson?: string | null): readonly ExportOptionField[] {
+type ExportOptionSchema = { type?: string; enum?: unknown[]; default?: unknown; description?: string; title?: string; properties?: Record<string, ExportOptionSchema> };
+
+/** The fields of the options of a format: an option that is an object of options is a section of its own, one level deep, which holds checkboxes. */
+export function parseExportOptionsSchema(schemaJson?: string | null): readonly ExportOptionField[] {
   if (!schemaJson) return [];
   try {
-    const parsed = JSON.parse(schemaJson) as { properties?: Record<string, { type?: string; enum?: unknown[]; default?: unknown; description?: string; title?: string }> };
-    const props = parsed?.properties;
-    if (!props || typeof props !== "object") return [];
+    const parsed = JSON.parse(schemaJson) as ExportOptionSchema;
     const fields: ExportOptionField[] = [];
-    for (const [key, def] of Object.entries(props)) {
-      if (!def || typeof def !== "object") continue;
-      const label = def.title || exportOptionWords(key);
-      if (Array.isArray(def.enum) && def.enum.every(v => typeof v === "string")) {
-        const options = def.enum as string[];
-        const defaultValue = typeof def.default === "string" && options.includes(def.default) ? def.default : (options[0] ?? "");
-        fields.push({ key, label, description: def.description, type: "enum", options, defaultValue });
-      } else if (def.type === "boolean") {
-        fields.push({ key, label, description: def.description, type: "boolean", defaultValue: def.default === true });
+    const add = (props: Record<string, ExportOptionSchema> | undefined, prefix: string, section?: ExportOptionSection) => {
+      if (!props || typeof props !== "object") return;
+      for (const [name, def] of Object.entries(props)) {
+        if (!def || typeof def !== "object") continue;
+        const key = prefix + name;
+        const label = def.title || exportOptionWords(name);
+        if (Array.isArray(def.enum) && def.enum.every(v => typeof v === "string")) {
+          const options = def.enum as string[];
+          const defaultValue = typeof def.default === "string" && options.includes(def.default) ? def.default : (options[0] ?? "");
+          // A section holds checkboxes only: a list of choices in it is neither shown nor sent.
+          if (!section) fields.push({ key, name, label, description: def.description, type: "enum", options, defaultValue });
+        } else if (def.type === "boolean") {
+          fields.push({ key, name, label, description: def.description, type: "boolean", defaultValue: def.default === true, section });
+        } else if (def.type === "object" && !section) {
+          add(def.properties, `${key}.`, { key, label, description: def.description });
+        }
       }
-    }
+    };
+    add(parsed?.properties, "");
     return fields;
   } catch {
     return [];
   }
+}
+
+/** The options as the format reads them: the options of a section in an object of their own. */
+export function exportOptionsJson(fields: readonly ExportOptionField[], values: Readonly<Record<string, string | boolean>>): string {
+  const out: Record<string, unknown> = {};
+  for (const field of fields) {
+    if (!(field.key in values)) continue;
+    const into = field.section ? (out[field.section.key] ??= {}) as Record<string, unknown> : out;
+    into[field.name] = values[field.key];
+  }
+  return JSON.stringify(out);
 }
 
 /**
@@ -191,12 +222,22 @@ export function ArtifactExport({ leaving, inProject, onExport, onPreviewExport, 
     }
     return out;
   }, [selectedFormat, optionFields, optionValuesByFormat]);
-  const currentOptionsJson = useMemo(() => currentOptions ? JSON.stringify(currentOptions) : null, [currentOptions]);
+  const currentOptionsJson = useMemo(() => currentOptions ? exportOptionsJson(optionFields, currentOptions) : null, [optionFields, currentOptions]);
+  const optionSections = useMemo(() => {
+    const sections: ExportOptionSection[] = [];
+    for (const field of optionFields) {
+      if (field.section && !sections.some(section => section.key === field.section!.key)) sections.push(field.section);
+    }
+    return sections;
+  }, [optionFields]);
   const previewRequired = Boolean(onPreviewExport && selectedFormat && optionFields.length > 0);
   const previewTupleKey = selectedFormat ? `${selectedFormat.id}|${review ? 1 : 0}|${currentOptionsJson ?? ""}` : "";
+  // The host gives a new function at each of its renders: the check runs again only when the format, its options or the comments change.
+  const previewExportRef = useRef(onPreviewExport); previewExportRef.current = onPreviewExport;
 
   useEffect(() => {
-    if (!previewRequired || !selectedFormat || !onPreviewExport) {
+    const previewExport = previewExportRef.current;
+    if (!previewRequired || !selectedFormat || !previewExport) {
       setPreviewState(null);
       return;
     }
@@ -204,7 +245,7 @@ export function ArtifactExport({ leaving, inProject, onExport, onPreviewExport, 
     const key = previewTupleKey;
     // Immediately invalidate any previous receipt for an earlier option/review/format tuple!
     setPreviewState({ key, status: "loading", result: null });
-    void onPreviewExport(selectedFormat.id, review, currentOptionsJson).then(res => {
+    void previewExport(selectedFormat.id, review, currentOptionsJson).then(res => {
       if (cancelled) return;
       if (res.status === "ok") {
         setPreviewState({ key, status: "ready", result: res });
@@ -215,7 +256,7 @@ export function ArtifactExport({ leaving, inProject, onExport, onPreviewExport, 
       }
     });
     return () => { cancelled = true; };
-  }, [previewRequired, onPreviewExport, selectedFormat?.id, review, currentOptionsJson, previewTupleKey]);
+  }, [previewRequired, selectedFormat?.id, review, currentOptionsJson, previewTupleKey]);
 
   const activePreview = previewState && previewState.key === previewTupleKey ? previewState : null;
   const preview = activePreview?.status === "ready" ? activePreview.result : null;
@@ -353,6 +394,23 @@ export function ArtifactExport({ leaving, inProject, onExport, onPreviewExport, 
     : undefined;
 
   // The dialog carries the class of the export: what is in it (its lists, its buttons, what it says) is found under it.
+  // A checkbox of a boolean option, in the section of the option or among the checkboxes of the dialog.
+  const optionCheckbox = (field: ExportOptionField) => (
+    <Checkbox
+      key={field.key}
+      disabled={busy}
+      checked={currentOptions?.[field.key] === true}
+      title={field.description}
+      onChange={e => {
+        if (!selectedFormat) return;
+        const nextChecked = e.currentTarget.checked;
+        const fmtId = selectedFormat.id;
+        const fieldKey = field.key;
+        setOptionValuesByFormat(prev => ({ ...prev, [fmtId]: { ...(prev[fmtId] ?? {}), [fieldKey]: nextChecked } }));
+      }}
+    >{field.label}</Checkbox>
+  );
+
   return <Dialog isOpen className="artifact-export" title={t("Export the artifact")} icon={<AppIcon name="download" size={18} />}
     canOutsideClickClose={!busy && !waiting} canEscapeKeyClose={!busy || canCancelBusy} isCloseButtonShown={!busy || canCancelBusy} onClose={close}>
     <DialogBody className="artifact-export-body">
@@ -423,21 +481,16 @@ export function ArtifactExport({ leaving, inProject, onExport, onPreviewExport, 
               />
             </div>
           ))}
+          {selectedFormat && currentOptions && optionSections.map(section => (
+            <div key={section.key} className="artifact-export-row artifact-export-section" role="group" aria-label={section.label} title={section.description}>
+              <span className="artifact-export-label">{section.label}</span>
+              <div className="artifact-export-checks">
+                {optionFields.filter(field => field.section?.key === section.key).map(field => optionCheckbox(field))}
+              </div>
+            </div>
+          ))}
           <div className="artifact-export-checks">
-            {selectedFormat && currentOptions && optionFields.filter(field => field.type === "boolean").map(field => (
-              <Checkbox
-                key={field.key}
-                disabled={busy}
-                checked={currentOptions[field.key] === true}
-                title={field.description}
-                onChange={e => {
-                  const nextChecked = e.currentTarget.checked;
-                  const fmtId = selectedFormat.id;
-                  const fieldKey = field.key;
-                  setOptionValuesByFormat(prev => ({ ...prev, [fmtId]: { ...(prev[fmtId] ?? {}), [fieldKey]: nextChecked } }));
-                }}
-              >{field.label}</Checkbox>
-            ))}
+            {selectedFormat && currentOptions && optionFields.filter(field => field.type === "boolean" && !field.section).map(field => optionCheckbox(field))}
             <Checkbox checked={review} disabled={busy} onChange={event => setReview(event.currentTarget.checked)}>{t("With its comments")}</Checkbox>
             {!place && onRevealExport && (
               <Checkbox

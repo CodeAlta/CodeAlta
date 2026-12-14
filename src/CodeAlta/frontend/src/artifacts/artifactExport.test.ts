@@ -1,7 +1,31 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { messages } from "../localization";
-import { exportProblem, findingLine, isOpenableExportPath, placeKey, placeLabel, revisionLine } from "./ArtifactExport";
+import { exportOptionsJson, exportProblem, findingLine, isOpenableExportPath, parseExportOptionsSchema, placeKey, placeLabel, revisionLine } from "./ArtifactExport";
+
+test("an option that is an object of options is a section of its own, and its options go back in an object", () => {
+  const fields = parseExportOptionsSchema(JSON.stringify({ type: "object", properties: {
+    profile: { type: "string", enum: ["editable", "strict"], default: "strict" },
+    navigation: { type: "object", title: "Navigation", description: "Besides the keys.", properties: {
+      buttons: { type: "boolean", title: "Buttons", default: true },
+      swipe: { type: "boolean" },
+      deeper: { type: "object", properties: { lost: { type: "boolean" } } },
+      mode: { type: "string", enum: ["a", "b"] },
+    } },
+    "page.size": { type: "boolean", default: true },
+  } }));
+  // A section holds checkboxes, one level deep: a deeper object and a list of choices in it are left out.
+  assert.deepEqual(fields.map(field => [field.key, field.label, field.defaultValue, field.section?.label ?? null]), [
+    ["profile", "Profile", "strict", null],
+    ["navigation.buttons", "Buttons", true, "Navigation"],
+    ["navigation.swipe", "Swipe", false, "Navigation"],
+    ["page.size", "Page.size", true, null],
+  ]);
+  assert.equal(fields[1]!.section?.description, "Besides the keys.");
+  // An option whose name has a dot stays an option of its own.
+  assert.equal(exportOptionsJson(fields, { profile: "strict", "navigation.buttons": true, "navigation.swipe": false, "page.size": true }),
+    '{"profile":"strict","navigation":{"buttons":true,"swipe":false},"page.size":true}');
+});
 
 test("an export that wrote nothing says why, in words, unless the person chose it", () => {
   for (const status of ["ok", "cancelled", "secrets"]) assert.equal(exportProblem(status), null, status);
