@@ -134,9 +134,14 @@ internal sealed record BootStatus(string State, string ProductName, string Versi
 
 /// <summary>
 /// A host that closes: the step of its close it waits for (<c>sessions</c>, <c>providers</c>, <c>host</c>...), or null
-/// before the first one, the seconds since the close was asked for, and whether the page may end the process.
+/// before the first one, the seconds since the close was asked for, whether the page may end the process, and whether
+/// closing failed so the host cannot finish cleanly.
 /// </summary>
-internal sealed record BootClosing(string? Step, int Seconds, bool CanForceExit);
+internal sealed record BootClosing(string? Step, int Seconds, bool CanForceExit)
+{
+    /// <summary>True when closing failed and ordinary shutdown cannot complete.</summary>
+    public bool Failed { get; init; }
+}
 
 [JsonSerializable(typeof(BootRequest))]
 [JsonSerializable(typeof(BootReportRequest))]

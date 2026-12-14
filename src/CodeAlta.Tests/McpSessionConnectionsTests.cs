@@ -95,6 +95,52 @@ public sealed partial class McpRuntimeServiceTests
         Assert.AreEqual(3, Starts());
     }
 
+    [TestMethod]
+    public async Task DisposeClientAsync_TimesOutWithoutBlockingWhenClientHangs()
+    {
+        var unblock = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hanging = new HangingDisposable(unblock.Task);
+        try
+        {
+            await McpRuntimeService.DisposeClientAsync("slow-mcp", hanging, TimeSpan.FromMilliseconds(100)) // not a limit
+                .WithinAsync(TestTime.Seconds(5));
+        }
+        finally
+        {
+            unblock.TrySetResult();
+        }
+    }
+
+    [TestMethod]
+    public async Task DisposeClientAsync_LogsOnlyServerKeyAndExceptionTypeWhenClientDisposeFails()
+    {
+        const string Secret = "sk-sentinel-secret-987654321";
+        var failing = new FailingDisposable($"HTTP 403 at https://example.com/?token={Secret} (Authorization: Bearer {Secret})");
+        var warnings = new List<string>();
+        await McpRuntimeService.DisposeClientAsync(
+                "logical-server",
+                failing,
+                TestTime.Seconds(5),
+                warnings.Add)
+            .WithinAsync(TestTime.Seconds(5));
+
+        Assert.HasCount(1, warnings);
+        StringAssert.Contains(warnings[0], "logical-server");
+        StringAssert.Contains(warnings[0], nameof(IOException));
+        Assert.IsFalse(warnings[0].Contains(Secret, StringComparison.Ordinal), $"Disposal warning must never log secret material: {warnings[0]}");
+        Assert.IsFalse(warnings[0].Contains("example.com", StringComparison.Ordinal), $"Disposal warning must not log free-form URL/error text: {warnings[0]}");
+    }
+
+    private sealed class HangingDisposable(Task wait) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync() => await wait.ConfigureAwait(false);
+    }
+
+    private sealed class FailingDisposable(string message) : IAsyncDisposable
+    {
+        public ValueTask DisposeAsync() => ValueTask.FromException(new IOException(message));
+    }
+
     // A clock the test moves; the periodic timer is the test's own call of CloseIdleAsync.
     private sealed class ManualTime : TimeProvider
     {

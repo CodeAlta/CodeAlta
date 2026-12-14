@@ -108,12 +108,12 @@ public sealed partial class McpPlugin
         ArgumentException.ThrowIfNullOrWhiteSpace(server);
         ArgumentException.ThrowIfNullOrWhiteSpace(tool);
         ArgumentException.ThrowIfNullOrWhiteSpace(resourceUri);
-        return await UseForViewAsync(request, async (runtime, runtimeRequest, diagnostics) =>
+        return await UseForViewAsync(request, async (runtime, runtimeRequest, diagnostics, token) =>
         {
-            var resource = await runtime.ReadAppResourceAsync(runtimeRequest, server, resourceUri, diagnostics, cancellationToken).ConfigureAwait(false);
+            var resource = await runtime.ReadAppResourceAsync(runtimeRequest, server, resourceUri, diagnostics, token).ConfigureAwait(false);
             if (resource is null) return null;
             // The tool is described for the view when the server still lists it; a view does without.
-            var described = await runtime.DescribeToolAsync(runtimeRequest, server, tool, new List<McpRuntimeDiagnostic>(), cancellationToken).ConfigureAwait(false);
+            var described = await runtime.DescribeToolAsync(runtimeRequest, server, tool, new List<McpRuntimeDiagnostic>(), token).ConfigureAwait(false);
             return new McpAppView(resource.Html, resource.Meta, described is null ? null : DescribeToolForView(described));
         }, cancellationToken).ConfigureAwait(false);
     }
@@ -141,9 +141,9 @@ public sealed partial class McpPlugin
             return new McpAppResult<string>(null, "invalid_arguments", error);
         }
 
-        return await UseForViewAsync(request, async (runtime, runtimeRequest, diagnostics) =>
+        return await UseForViewAsync(request, async (runtime, runtimeRequest, diagnostics, token) =>
         {
-            var result = await runtime.CallToolForViewAsync(runtimeRequest, server, tool, values, diagnostics, cancellationToken).ConfigureAwait(false);
+            var result = await runtime.CallToolForViewAsync(runtimeRequest, server, tool, values, diagnostics, token).ConfigureAwait(false);
             return result is null ? null : SerializeAnswer(result, diagnostics);
         }, cancellationToken).ConfigureAwait(false);
     }
@@ -162,16 +162,16 @@ public sealed partial class McpPlugin
         ArgumentNullException.ThrowIfNull(request);
         ArgumentException.ThrowIfNullOrWhiteSpace(server);
         ArgumentException.ThrowIfNullOrWhiteSpace(uri);
-        return await UseForViewAsync(request, async (runtime, runtimeRequest, diagnostics) =>
+        return await UseForViewAsync(request, async (runtime, runtimeRequest, diagnostics, token) =>
         {
-            var result = await runtime.ReadResourceForViewAsync(runtimeRequest, server, uri, diagnostics, cancellationToken).ConfigureAwait(false);
+            var result = await runtime.ReadResourceForViewAsync(runtimeRequest, server, uri, diagnostics, token).ConfigureAwait(false);
             return result is null ? null : SerializeAnswer(result, diagnostics);
         }, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<McpAppResult<T>> UseForViewAsync<T>(
         McpAppRequest request,
-        Func<McpRuntimeService, McpRuntimeRequest, IList<McpRuntimeDiagnostic>, Task<T?>> use,
+        Func<McpRuntimeService, McpRuntimeRequest, IList<McpRuntimeDiagnostic>, CancellationToken, Task<T?>> use,
         CancellationToken cancellationToken)
         where T : class
     {
@@ -193,7 +193,7 @@ public sealed partial class McpPlugin
         T? value;
         try
         {
-            value = await _connections.UseForViewAsync(request.SessionId, runtimeRequest, (runtime, found) => use(runtime, runtimeRequest, found), diagnostics, cancellationToken).ConfigureAwait(false);
+            value = await _connections.UseForViewAsync(request.SessionId, runtimeRequest, (runtime, found, token) => use(runtime, runtimeRequest, found, token), diagnostics, cancellationToken).ConfigureAwait(false);
         }
         catch (ObjectDisposedException)
         {

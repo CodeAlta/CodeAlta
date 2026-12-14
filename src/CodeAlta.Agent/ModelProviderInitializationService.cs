@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Threading.Channels;
 using XenoAtom.Logging;
 
@@ -26,6 +27,8 @@ public sealed class ModelProviderInitializationService : IModelProviderInitializ
     private readonly HashSet<string> _quietRefreshes = new(StringComparer.OrdinalIgnoreCase);
     // When the models of each provider were last asked again, so that a provider that does not answer is not asked at each look.
     private readonly Dictionary<string, DateTimeOffset> _revalidations = new(StringComparer.OrdinalIgnoreCase);
+    private readonly CancellationTokenSource _shutdown = new();
+    private readonly Lazy<Task> _shutdownCancel;
     private Task? _drainTask;
     private bool _closed;
     private readonly Channel<ModelProviderStateChanged> _changes = Channel.CreateUnbounded<ModelProviderStateChanged>(
@@ -64,6 +67,7 @@ public sealed class ModelProviderInitializationService : IModelProviderInitializ
         _registry = registry;
         _retentionAdmission = retentionAdmission;
         _options = options ?? new ModelProviderInitializationOptions();
+        _shutdownCancel = new Lazy<Task>(() => _shutdown.CancelAsync(), LazyThreadSafetyMode.ExecutionAndPublication);
         if (_options.DefaultProbeTimeout <= TimeSpan.Zero)
         {
             throw new ArgumentOutOfRangeException(nameof(options), _options.DefaultProbeTimeout, "The default provider probe timeout must be positive.");
@@ -405,7 +409,31 @@ public sealed class ModelProviderInitializationService : IModelProviderInitializ
         }
     }
 
-    /// <summary>Closes refresh admission and joins every original preparation before providers are released.</summary>
+    /// <summary>Gets the provider keys whose refresh or probe tasks are still running.</summary>
+    public IReadOnlyList<string> GetPendingRefreshProviders()
+    {
+        lock (_gate)
+        {
+            return _refreshTasks
+                .Where(static pair => !pair.Value.IsCompleted)
+                .Select(static pair => pair.Key)
+                .Order(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+        }
+    }
+
+    /// <summary>Closes refresh admission and starts canceling in-flight cooperative probes without waiting for them to finish.</summary>
+    public void RequestShutdown()
+    {
+        lock (_gate)
+        {
+            _closed = true;
+        }
+
+        _ = _shutdownCancel.Value;
+    }
+
+    /// <summary>Closes refresh admission, cancels in-flight probes, and joins every original preparation before providers are released.</summary>
     /// <remarks>Cancelable observers do not own this drainage. Retained failures stay rooted by this service.</remarks>
     /// <returns>The one original drainage task.</returns>
     /// <exception cref="AgentDependencyRetentionException">A preparation still owns unconfirmed dependencies.</exception>
@@ -414,18 +442,51 @@ public sealed class ModelProviderInitializationService : IModelProviderInitializ
         lock (_gate)
         {
             _closed = true;
-            return _drainTask ??= JoinRefreshesAsync(Task.WhenAll(_refreshTasks.Values));
+            if (_drainTask is not null) return _drainTask;
+        }
+
+        // Trigger cancellation outside _gate so cancellation callbacks cannot deadlock on _gate,
+        // and construct Task.WhenAll only once inside the winning _drainTask initialization.
+        var cancel = _shutdownCancel.Value;
+        lock (_gate)
+        {
+            return _drainTask ??= DrainCoreAsync(Task.WhenAll(_refreshTasks.Values), cancel);
         }
     }
 
-    private async Task JoinRefreshesAsync(Task original)
+    private async Task DrainCoreAsync(Task original, Task cancel)
     {
-        try { await original.ConfigureAwait(false); }
-        catch (Exception failure) when (AgentDependencyRetentionException.Contains(original.Exception ?? failure))
+        Exception? cancelFailure = null;
+        try
+        {
+            await cancel.ConfigureAwait(false);
+        }
+        catch (Exception failure)
+        {
+            cancelFailure = cancel.Exception is { InnerExceptions.Count: > 1 } aggregate ? aggregate : failure;
+        }
+
+        Exception? originalFailure = null;
+        try
+        {
+            await original.ConfigureAwait(false);
+        }
+        catch (Exception failure)
+        {
+            originalFailure = original.Exception is { InnerExceptions.Count: > 1 } aggregate ? aggregate : failure;
+        }
+
+        var failures = new List<Exception>(2);
+        if (cancelFailure is not null) failures.Add(cancelFailure);
+        if (originalFailure is not null) failures.Add(originalFailure);
+        if (failures.Any(AgentDependencyRetentionException.Contains))
         {
             throw new AgentDependencyRetentionException("provider initialization", "original preparation drainage",
-                [original.Exception ?? failure], new { Service = this, Original = original });
+                failures, new { Service = this, Original = original, Cancel = cancel });
         }
+
+        if (failures.Count == 1) ExceptionDispatchInfo.Throw(failures[0]);
+        if (failures.Count > 1) throw new AggregateException(failures);
     }
 
     // `quiet`: the provider was ready; it stays ready with its models while they are read, and keeps them when the read fails.
@@ -473,7 +534,8 @@ public sealed class ModelProviderInitializationService : IModelProviderInitializ
             // Never take the registry lock under _gate: factories may synchronously reenter DrainAsync.
             // Custom registries own their own mutation/disposal synchronization.
             preparation = (_registry as ModelProviderRegistry)?.ProtectPreparation(descriptor.ProviderId);
-            timeout = new CancellationTokenSource(_options.DefaultProbeTimeout);
+            timeout = CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token);
+            timeout.CancelAfter(_options.DefaultProbeTimeout);
             var acquisition = _registry.GetOrCreateRuntimeAsync(descriptor.ProviderId, timeout.Token).AsTask();
             original = acquisition;
             runtime = await acquisition.ConfigureAwait(false);
@@ -520,6 +582,10 @@ public sealed class ModelProviderInitializationService : IModelProviderInitializ
             retained = true;
             throw new AgentDependencyRetentionException("provider initialization", "unconfirmed dependency release", [original?.Exception ?? failure],
                 new RetainedPreparation(this, admission, preparation, runtime, original, timeout));
+        }
+        catch (OperationCanceledException) when (_shutdown.IsCancellationRequested)
+        {
+            // Host shutdown canceled this probe so disposal does not wait for its full timeout.
         }
         catch (OperationCanceledException)
         {

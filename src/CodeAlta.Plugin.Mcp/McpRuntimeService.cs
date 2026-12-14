@@ -13,6 +13,7 @@ using ModelContextProtocol.Authentication;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using Microsoft.Extensions.Logging.Abstractions;
+using XenoAtom.Logging;
 
 namespace CodeAlta.Plugin.Mcp;
 
@@ -220,7 +221,9 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
 
     private readonly McpConfigDiscovery _discovery = new();
     private readonly McpPolicyLoader _policyLoader = new();
+    private readonly Lock _serversGate = new();
     private readonly Dictionary<string, ServerRuntimeState> _servers = new(StringComparer.Ordinal);
+    private bool _disposed;
     private readonly McpHome _home;
     private readonly McpConfigCache? _configCache;
 
@@ -257,15 +260,64 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
     // Whether the servers are told that this host loads their skills (McpSkills.ExtensionId), and their skills are listed.
     public bool LoadsSkills { get; }
 
+    /// <summary>Maximum time to wait for a single MCP client to close during disposal before moving on.</summary>
+    internal TimeSpan ClientDisposeTimeout { get; init; } = TimeSpan.FromSeconds(5);
+
     public async ValueTask DisposeAsync()
     {
-        foreach (var state in _servers.Values)
+        (string ServerKey, McpClient Client)[] clients;
+        lock (_serversGate)
         {
-            if (state.Client is not null)
-            {
-                await state.Client.DisposeAsync().ConfigureAwait(false);
-            }
+            if (_disposed) return;
+            _disposed = true;
+            clients = _servers.Values
+                .Where(static state => state.Client is not null)
+                .Select(static state => (state.ServerKey, Client: state.Client!))
+                .ToArray();
+            _servers.Clear();
         }
+
+        if (clients.Length == 0) return;
+        if (clients.Length == 1)
+        {
+            await DisposeClientAsync(clients[0].ServerKey, clients[0].Client, ClientDisposeTimeout).ConfigureAwait(false);
+            return;
+        }
+
+        await Task.WhenAll(clients.Select(item => DisposeClientAsync(item.ServerKey, item.Client, ClientDisposeTimeout))).ConfigureAwait(false);
+    }
+
+    internal static Task DisposeClientAsync(string serverKey, IAsyncDisposable client, TimeSpan timeout)
+        => DisposeClientAsync(serverKey, client, timeout, LogDisposeWarning);
+
+    internal static async Task DisposeClientAsync(string serverKey, IAsyncDisposable client, TimeSpan timeout, Action<string> logWarning)
+    {
+        var disposeTask = client.DisposeAsync().AsTask();
+        try
+        {
+            await disposeTask.WaitAsync(timeout).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            _ = disposeTask.ContinueWith(
+                static task => _ = task.Exception,
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+            logWarning($"Closing MCP server '{serverKey}' timed out after {timeout.TotalSeconds.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)} s.");
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // Log only the logical server key and exception type so URLs, tokens or headers in free-form error text never leak.
+            logWarning($"Closing MCP server '{serverKey}' failed ({exception.GetType().Name}).");
+        }
+    }
+
+    private static void LogDisposeWarning(string message)
+    {
+        if (!LogManager.IsInitialized) return;
+        try { LogManager.GetLogger("CodeAlta.Plugin.Mcp").Warn(message); }
+        catch (InvalidOperationException) { }
     }
 
     public async Task<McpRuntimeToolSearchResult> SearchToolsAsync(
@@ -961,23 +1013,26 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
     // Forgets the servers that could not be started, so that the next request tries them again; the connections stay.
     internal void ForgetFailedServers()
     {
-        List<string>? failed = null;
-        foreach (var (cacheKey, state) in _servers)
+        lock (_serversGate)
         {
-            if (state.Client is null)
+            List<string>? failed = null;
+            foreach (var (cacheKey, state) in _servers)
             {
-                (failed ??= []).Add(cacheKey);
+                if (state.Client is null)
+                {
+                    (failed ??= []).Add(cacheKey);
+                }
             }
-        }
 
-        if (failed is null)
-        {
-            return;
-        }
+            if (failed is null)
+            {
+                return;
+            }
 
-        foreach (var cacheKey in failed)
-        {
-            _servers.Remove(cacheKey);
+            foreach (var cacheKey in failed)
+            {
+                _servers.Remove(cacheKey);
+            }
         }
     }
 
@@ -994,9 +1049,13 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
         }
 
         var cacheKey = CacheKeyOf(context, effective, out _);
-        if (!_servers.TryGetValue(cacheKey, out var kept))
+        ServerRuntimeState? kept;
+        lock (_serversGate)
         {
-            return;
+            if (_disposed || !_servers.TryGetValue(cacheKey, out kept))
+            {
+                return;
+            }
         }
 
         if (kept.Client is { } client && !client.Completion.IsCompleted && IsServerEnabled(context.Policy, key, out var serverPolicy))
@@ -1013,15 +1072,36 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
 
             if (changed)
             {
-                _servers[cacheKey] = ServerRuntimeState.Connected(client, tools, kept.Variant, kept.Skills, kept.Instructions, kept.Redact);
-                WriteToolList(context, effective.Definition, tools, kept.Variant, kept.Instructions, client);
+                var updated = false;
+                lock (_serversGate)
+                {
+                    if (!_disposed && _servers.TryGetValue(cacheKey, out var current) && ReferenceEquals(current.Client, client))
+                    {
+                        _servers[cacheKey] = ServerRuntimeState.Connected(key, client, tools, kept.Variant, kept.Skills, kept.Instructions, kept.Redact);
+                        updated = true;
+                    }
+                }
+
+                if (updated)
+                {
+                    WriteToolList(context, effective.Definition, tools, kept.Variant, kept.Instructions, client);
+                }
             }
 
             return;
         }
 
-        _servers.Remove(cacheKey);
-        if (kept.Client is { } closing)
+        McpClient? closing = null;
+        lock (_serversGate)
+        {
+            if (!_disposed && _servers.TryGetValue(cacheKey, out var current) && ReferenceEquals(current, kept))
+            {
+                _servers.Remove(cacheKey);
+                closing = kept.Client;
+            }
+        }
+
+        if (closing is not null)
         {
             await CloseClientAsync(closing).ConfigureAwait(false);
         }
@@ -1079,9 +1159,22 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
             return ServerRuntimeState.Failed(NotInSpace(key, context.Request.SpaceId!));
         }
 
-        if (_servers.TryGetValue(cacheKey, out var existing))
+        lock (_serversGate)
         {
-            return existing;
+            if (_disposed)
+            {
+                return ServerRuntimeState.Failed(new McpRuntimeDiagnostic
+                {
+                    Code = "unavailable",
+                    Server = key,
+                    Message = "The MCP plugin was stopped.",
+                });
+            }
+
+            if (_servers.TryGetValue(cacheKey, out var existing))
+            {
+                return existing;
+            }
         }
 
         if (!IsServerEnabled(context.Policy, key, out var serverPolicy))
@@ -1139,11 +1232,10 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
             var skills = LoadsSkills ? await ListServerSkillsAsync(context, effective.Definition, client, variant, secrets.Redact, timeout.Token, cancellationToken).ConfigureAwait(false) : null;
             var connectedClient = client;
             client = null;
-            return Cache(cacheKey, ServerRuntimeState.Connected(connectedClient, tools, variant, skills, instructions, secrets.Redact));
+            return Cache(cacheKey, ServerRuntimeState.Connected(key, connectedClient, tools, variant, skills, instructions, secrets.Redact));
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            await DisposeFailedStartupAsync(client, transport).ConfigureAwait(false);
             return Cache(cacheKey, ServerRuntimeState.Failed(new McpRuntimeDiagnostic
             {
                 Code = "server_startup_timeout",
@@ -1154,7 +1246,6 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested && FindBrowserTimeout(ex) is { } browserTimeout)
         {
-            await DisposeFailedStartupAsync(client, transport).ConfigureAwait(false);
             return Cache(cacheKey, ServerRuntimeState.Failed(new McpRuntimeDiagnostic
             {
                 Code = "oauth_login_timeout",
@@ -1165,13 +1256,19 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            await DisposeFailedStartupAsync(client, transport).ConfigureAwait(false);
             throw;
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested && IsRuntimeException(ex))
         {
-            await DisposeFailedStartupAsync(client, transport).ConfigureAwait(false);
             return Cache(cacheKey, ServerRuntimeState.Failed(CreateUnavailableDiagnostic(effective.Definition, ex, secrets.Redact)));
+        }
+        finally
+        {
+            // Guarantee any client or transport that was never transferred to Cache() is disposed regardless of exception type or cancellation state.
+            if (client is not null || transport is not null)
+            {
+                await DisposeFailedStartupAsync(client, transport).ConfigureAwait(false);
+            }
         }
     }
 
@@ -1513,8 +1610,32 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
 
     private ServerRuntimeState Cache(string key, ServerRuntimeState state)
     {
-        _servers[key] = state;
-        return state;
+        McpClient? orphaned = null;
+        lock (_serversGate)
+        {
+            if (_disposed)
+            {
+                orphaned = state.Client;
+            }
+            else
+            {
+                _servers[key] = state;
+                return state;
+            }
+        }
+
+        if (orphaned is not null)
+        {
+            // Runtime disposed while this connection was starting: dispose the late client so it never leaks.
+            _ = DisposeClientAsync(state.ServerKey, orphaned, ClientDisposeTimeout);
+        }
+
+        return ServerRuntimeState.Failed(new McpRuntimeDiagnostic
+        {
+            Code = "unavailable",
+            Server = state.ServerKey,
+            Message = "The MCP plugin was stopped.",
+        });
     }
 
     // The variables of a stdio server: those of the session first, then those its definition names, which win.
@@ -2483,9 +2604,10 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
 
     private sealed class ServerRuntimeState
     {
-        private ServerRuntimeState(McpClient? client, IReadOnlyList<McpRuntimeTool> tools, McpRuntimeDiagnostic? diagnostic, string? variant, McpCachedSkillList? skills, string? instructions,
+        private ServerRuntimeState(string serverKey, McpClient? client, IReadOnlyList<McpRuntimeTool> tools, McpRuntimeDiagnostic? diagnostic, string? variant, McpCachedSkillList? skills, string? instructions,
             Func<string, string>? redact = null)
         {
+            ServerKey = serverKey;
             Redact = redact ?? (static text => text);
             Client = client;
             Tools = tools;
@@ -2494,6 +2616,8 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
             Skills = skills;
             Instructions = instructions;
         }
+
+        public string ServerKey { get; }
 
         public McpClient? Client { get; }
 
@@ -2513,11 +2637,11 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
         // What the server said of its tools to the model at the connection (McpServerInstructions); null when it said nothing.
         public string? Instructions { get; }
 
-        public static ServerRuntimeState Connected(McpClient client, IReadOnlyList<McpRuntimeTool> tools, string? variant, McpCachedSkillList? skills = null, string? instructions = null,
+        public static ServerRuntimeState Connected(string serverKey, McpClient client, IReadOnlyList<McpRuntimeTool> tools, string? variant, McpCachedSkillList? skills = null, string? instructions = null,
             Func<string, string>? redact = null)
-            => new(client, tools, null, variant, skills, instructions, redact);
+            => new(serverKey, client, tools, null, variant, skills, instructions, redact);
 
         public static ServerRuntimeState Failed(McpRuntimeDiagnostic diagnostic)
-            => new(null, [], diagnostic, null, null, null);
+            => new(diagnostic.Server ?? string.Empty, null, [], diagnostic, null, null, null);
     }
 }

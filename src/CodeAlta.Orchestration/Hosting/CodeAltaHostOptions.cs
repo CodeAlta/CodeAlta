@@ -151,6 +151,9 @@ public sealed class CodeAltaHostOptions
     /// <remarks>Called on the thread that creates the host. The scratchpad cleanup and the build of plugins report their own progress.</remarks>
     public Action<string>? StartupStep { get; init; }
 
+    /// <summary>Gets what is told each step of the shutdown of the host, named for a closing notice; null for nothing.</summary>
+    public Action<string>? ShutdownStep { get; init; }
+
     /// <summary>Gets the instance-owned retention admission registry to install before providers or plugins can start work.</summary>
     /// <remarks>When absent, the host creates an unknown, fail-closed registry. Supplying it does not authorize deletion.</remarks>
     public SessionRetentionProtection? RetentionProtection { get; init; }

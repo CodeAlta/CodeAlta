@@ -263,6 +263,10 @@ public sealed partial class PluginRuntimeManager
     private bool _eventAdmissionClosed;
     private readonly List<PluginOwnedOperation> _lateEventControls = [];
     private PluginEventDependencyException? _retainedDependencyFailure;
+    private volatile string? _deactivatingPluginKey;
+
+    /// <summary>Gets the runtime key of the plugin currently being deactivated during shutdown, or null.</summary>
+    public string? DeactivatingPluginKey => _deactivatingPluginKey;
 
     internal Task RunOwnedStartAsync(Func<Task> body)
     {
@@ -402,8 +406,16 @@ public sealed partial class PluginRuntimeManager
                 lock (_lock) active = [.. _retired, .. _activePlugins];
                 foreach (var plugin in active.Reverse())
                 {
-                    await plugin.DeactivateOriginalAsync().ConfigureAwait(false);
-                    _diagnostics.AddRange(plugin.DeactivationDiagnostics);
+                    _deactivatingPluginKey = plugin.Descriptor.RuntimeKey;
+                    try
+                    {
+                        await plugin.DeactivateOriginalAsync().ConfigureAwait(false);
+                        _diagnostics.AddRange(plugin.DeactivationDiagnostics);
+                    }
+                    finally
+                    {
+                        _deactivatingPluginKey = null;
+                    }
                 }
                 lock (_lock) { _activePlugins.Clear(); _retired.Clear(); }
                 // A database the runtime opened itself ends with it, after the plugins that wrote to it.

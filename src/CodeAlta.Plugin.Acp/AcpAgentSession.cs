@@ -303,12 +303,13 @@ internal sealed partial class AcpAgentSession : IAsyncDisposable
 
         try
         {
-            await connection.Client.CancelSessionAsync(connection.AgentSessionId).ConfigureAwait(false);
-            await connection.Prompt!.WaitAsync(_options.CancelTimeout).ConfigureAwait(false);
+            using var timeout = new CancellationTokenSource(_options.CancelTimeout);
+            await connection.Client.CancelSessionAsync(connection.AgentSessionId, timeout.Token).ConfigureAwait(false);
+            await connection.Prompt!.WaitAsync(timeout.Token).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is TimeoutException or IOException or ObjectDisposedException or AcpJsonRpcException or OperationCanceledException)
         {
-            // The agent did not stop: its process is, and the next turn resumes its session.
+            // The agent did not stop in time (or stopped reading its input): end its process, and the next turn resumes its session.
             await CloseConnectionAsync().ConfigureAwait(false);
             return;
         }
