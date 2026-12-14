@@ -30,6 +30,8 @@ public sealed class CodeAltaHost : IAsyncDisposable
     private readonly Lazy<Task> _disposeTask;
     private readonly HostDisposalStage _earlyReadShutdown;
     private readonly HostDisposalStage _earlyCommandShutdown;
+    private readonly Action<string>? _shutdownStep;
+    private volatile string? _currentShutdownStep;
     private CancellationTokenSource? _scratchpadCleanupCts;
     private Task? _scratchpadCleanupTask;
     private CancellationTokenSource? _credentialsRefreshCts;
@@ -59,8 +61,10 @@ public sealed class CodeAltaHost : IAsyncDisposable
         SessionRetentionProtection retentionProtection,
         bool followExternalSessions,
         CodeAlta.Credentials.IUserPresenceVerifier? userPresence,
-        bool runsQueuesOfDetachedSessions)
+        bool runsQueuesOfDetachedSessions,
+        Action<string>? shutdownStep)
     {
+        _shutdownStep = shutdownStep;
         CatalogOptions = catalogOptions;
         StartupScratchpadCleanup = startupScratchpadCleanup;
         RetentionProtection = retentionProtection;
@@ -219,9 +223,9 @@ public sealed class CodeAltaHost : IAsyncDisposable
         _earlyCommandShutdown = new HostDisposalStage(() => Commands.DisposeAsync().AsTask());
         var disposal = CreateHostDisposal(
             DisposeCommandsAndRuntimeAsync,
-            AgentHub.DisposeAsync,
+            DisposeAgentHubAsync,
             DisposeModelProvidersAsync,
-            PluginRuntime.DisposeAsync,
+            DisposePluginsAsync,
             LogManager.Shutdown,
             ownsPluginRuntime,
             ownsLogging);
@@ -270,7 +274,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
 
     // The database ends after everything that writes to it: the sessions, the hub and the plugins. When a stage
     // keeps a dependency it could not release, work may still write: the database stays open then.
-    private static async Task DisposeWithDatabaseAsync(Lazy<Task> disposal, ApplicationDatabase database)
+    private async Task DisposeWithDatabaseAsync(Lazy<Task> disposal, ApplicationDatabase database)
     {
         Exception? failure = null;
         try
@@ -284,17 +288,100 @@ public sealed class CodeAltaHost : IAsyncDisposable
 
         if (failure is null || !OwnedProviderEventForwarding.HasRetention(failure))
         {
+            ReportShutdownStep("host: database");
+            var clock = System.Diagnostics.Stopwatch.StartNew();
             try
             {
                 await database.DisposeAsync().ConfigureAwait(false);
+                LogShutdownStage("database", clock);
             }
             catch (Exception exception)
             {
+                LogShutdownStage("database", clock, exception);
                 failure = failure is null ? exception : new AggregateException(failure, exception);
             }
         }
 
         if (failure is not null) ExceptionDispatchInfo.Throw(failure);
+    }
+
+    private readonly Lock _shutdownDiagnosticGate = new();
+    private readonly List<string> _failedShutdownSteps = [];
+
+    /// <summary>Gets the shutdown stage that failed, if any, preserving the first failure rather than a later successful stage.</summary>
+    public string? FailedShutdownStage
+    {
+        get
+        {
+            lock (_shutdownDiagnosticGate)
+            {
+                return _failedShutdownSteps.Count switch
+                {
+                    0 => null,
+                    1 => _failedShutdownSteps[0],
+                    _ => $"{_failedShutdownSteps[0]} (+{_failedShutdownSteps.Count - 1} more)",
+                };
+            }
+        }
+    }
+
+    /// <summary>Gets a short diagnostic summary of what host shutdown is currently waiting on, for logs and force-exit reports.</summary>
+    public string DescribeShutdownState()
+    {
+        var parts = new List<string>(6);
+        if (_currentShutdownStep is { Length: > 0 } step) parts.Add($"step={step}");
+        string[] failedStages;
+        lock (_shutdownDiagnosticGate) failedStages = [.. _failedShutdownSteps];
+        if (failedStages.Length > 0) parts.Add($"failed=[{string.Join(", ", failedStages)}]");
+        var pendingSessions = AgentHub.DescribePendingSessions();
+        if (pendingSessions.Count > 0) parts.Add($"pendingSessions=[{string.Join(", ", pendingSessions.Take(8))}{(pendingSessions.Count > 8 ? $", +{pendingSessions.Count - 8} more" : "")}]");
+        var pendingProbes = ModelProviderInitializationService.GetPendingRefreshProviders();
+        if (pendingProbes.Count > 0) parts.Add($"pendingProbes=[{string.Join(", ", pendingProbes)}]");
+        if (PluginRuntime.DeactivatingPluginKey is { Length: > 0 } plugin) parts.Add($"deactivatingPlugin={plugin}");
+        var runningScripts = CodeModeRuns.ListSessionsWithRunningScripts();
+        if (runningScripts.Count > 0) parts.Add($"runningScriptSessions={runningScripts.Count}");
+        return parts.Count == 0 ? "step=host" : string.Join("; ", parts);
+    }
+
+    private void ReportShutdownStep(string step)
+    {
+        _currentShutdownStep = step;
+        try { _shutdownStep?.Invoke(step); }
+        catch (Exception) { /* Progress observers must never break disposal. */ }
+    }
+
+    private void RecordFailedShutdownStep(string failedStep)
+    {
+        lock (_shutdownDiagnosticGate)
+        {
+            if (!_failedShutdownSteps.Contains(failedStep, StringComparer.Ordinal))
+            {
+                _failedShutdownSteps.Add(failedStep);
+            }
+        }
+    }
+
+    private void LogShutdownStage(string stage, System.Diagnostics.Stopwatch clock, Exception? failure = null, bool recordFailure = true)
+    {
+        if (failure is not null && recordFailure)
+        {
+            var failedStep = _currentShutdownStep is { Length: > 0 } current ? current : $"host: {stage}";
+            RecordFailedShutdownStep(failedStep);
+        }
+
+        if (!LogManager.IsInitialized) return;
+        try
+        {
+            var logger = LogManager.GetLogger("CodeAlta.Host");
+            if (failure is null)
+                logger.Info($"Closing the host: stage '{stage}' closed in {clock.ElapsedMilliseconds} ms.");
+            else
+                logger.Warn(failure, $"Closing the host: stage '{stage}' failed after {clock.ElapsedMilliseconds} ms.");
+        }
+        catch (InvalidOperationException)
+        {
+            // Logging shut down concurrently.
+        }
     }
 
     /// <summary>
@@ -956,7 +1043,8 @@ public sealed class CodeAltaHost : IAsyncDisposable
                 retentionProtection,
                 options.FollowExternalSessions,
                 options.UserPresenceVerifier,
-                options.RunsQueuesOfDetachedSessions);
+                options.RunsQueuesOfDetachedSessions,
+                options.ShutdownStep);
             // The markers written while no instance ran are read at once, beside the start of the frontend.
             host.ExternalSessions?.Start();
             // The policies of the organization kept from the last start apply before the first session attaches.
@@ -1158,15 +1246,102 @@ public sealed class CodeAltaHost : IAsyncDisposable
     /// <exception cref="AgentDependencyRetentionException">A required prerequisite was not released; dependent acquisitions remain owned.</exception>
     public ValueTask DisposeAsync() => PluginEventDependencyBarrier.EnterDispose(PluginRuntime, _disposeTask);
 
+    private async ValueTask DisposeAgentHubAsync()
+    {
+        ReportShutdownStep("host: active sessions");
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            await AgentHub.DisposeAsync().ConfigureAwait(false);
+            LogShutdownStage("active sessions", clock);
+        }
+        catch (Exception exception)
+        {
+            LogShutdownStage("active sessions", clock, exception);
+            throw;
+        }
+    }
+
     private async ValueTask DisposeModelProvidersAsync()
     {
-        await ModelProviderInitializationService.DrainAsync().ConfigureAwait(false);
-        await ModelProviderRegistry.DisposeAsync().ConfigureAwait(false);
-        // The code of the artifacts, which was built with the plugin runtime, stops before the runtime does.
-        await ArtifactCode.DisposeAsync().ConfigureAwait(false);
-        await ArtifactBrowser.DisposeAsync().ConfigureAwait(false);
-        await WebPreviews.DisposeAsync().ConfigureAwait(false);
-        ArtifactFonts.Dispose();
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var failures = new List<Exception>();
+        try
+        {
+            ReportShutdownStep("host: provider probes");
+            try
+            {
+                await ModelProviderInitializationService.DrainAsync().ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                RecordFailedShutdownStep("host: provider probes");
+                if (OwnedProviderEventForwarding.HasRetention(exception))
+                {
+                    throw;
+                }
+
+                // Original preparations joined; an ordinary cancellation-callback fault must not skip disposing providers/artifacts.
+                failures.Add(exception);
+            }
+
+            ReportShutdownStep("host: model providers");
+            try
+            {
+                await ModelProviderRegistry.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                RecordFailedShutdownStep("host: model providers");
+                if (OwnedProviderEventForwarding.HasRetention(exception))
+                {
+                    failures.Add(exception);
+                    throw new AgentDependencyRetentionException("host", "model provider disposal", failures, ModelProviderRegistry);
+                }
+
+                failures.Add(exception);
+            }
+
+            // The code of the artifacts, which was built with the plugin runtime, stops before the runtime does.
+            ReportShutdownStep("host: artifacts");
+            try
+            {
+                await ArtifactCode.DisposeAsync().ConfigureAwait(false);
+                await ArtifactBrowser.DisposeAsync().ConfigureAwait(false);
+                await WebPreviews.DisposeAsync().ConfigureAwait(false);
+                ArtifactFonts.Dispose();
+            }
+            catch (Exception exception)
+            {
+                RecordFailedShutdownStep("host: artifacts");
+                failures.Add(exception);
+            }
+
+            if (failures.Count == 1) ExceptionDispatchInfo.Throw(failures[0]);
+            if (failures.Count > 1) throw new AggregateException(failures);
+            LogShutdownStage("model providers", clock);
+        }
+        catch (Exception exception)
+        {
+            LogShutdownStage("model providers", clock, exception, recordFailure: false);
+            throw;
+        }
+    }
+
+    private async ValueTask DisposePluginsAsync()
+    {
+        ReportShutdownStep("host: plugins");
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            await PluginRuntime.DisposeAsync().ConfigureAwait(false);
+            LogShutdownStage("plugins", clock);
+        }
+        catch (Exception exception)
+        {
+            LogShutdownStage("plugins", clock, exception);
+            throw;
+        }
     }
 
     /// <summary>Closes owned read/command admission and starts their independent shutdown controls without joining them.</summary>
@@ -1220,55 +1395,84 @@ public sealed class CodeAltaHost : IAsyncDisposable
 
     private async ValueTask DisposeCommandsAndRuntimeAsync()
     {
-        // Stop any background startup scratchpad cleanup and join its worker so its handles and ownership hold unwind cleanly.
-        if (_scratchpadCleanupCts is { } scratchpadCts)
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var enteredOwnedWork = false;
+        try
         {
-            _scratchpadCleanupCts = null;
-            try { scratchpadCts.Cancel(); }
-            catch (ObjectDisposedException) { }
-            if (_scratchpadCleanupTask is { } scratchpadTask)
+            ReportShutdownStep("host: scripts");
+            // Stop any background startup scratchpad cleanup and join its worker so its handles and ownership hold unwind cleanly.
+            if (_scratchpadCleanupCts is { } scratchpadCts)
             {
-                _scratchpadCleanupTask = null;
-                try { await scratchpadTask.ConfigureAwait(false); }
+                _scratchpadCleanupCts = null;
+                try { scratchpadCts.Cancel(); }
+                catch (ObjectDisposedException) { }
+                if (_scratchpadCleanupTask is { } scratchpadTask)
+                {
+                    _scratchpadCleanupTask = null;
+                    try { await scratchpadTask.ConfigureAwait(false); }
+                    catch (Exception) { }
+                }
+                scratchpadCts.Dispose();
+            }
+            if (_credentialsRefreshCts is { } credentialsCts)
+            {
+                _credentialsRefreshCts = null;
+                try { credentialsCts.Cancel(); }
+                catch (ObjectDisposedException) { }
+                credentialsCts.Dispose();
+            }
+            // The scripts stop first: their calls run on the sessions that close next.
+            await CodeModeRuns.DisposeAsync().ConfigureAwait(false);
+            if (_codeModeAgents.IsValueCreated) await _codeModeAgents.Value.DisposeAsync().ConfigureAwait(false);
+            if (_adaptiveCritics.IsValueCreated) await _adaptiveCritics.Value.DisposeAsync().ConfigureAwait(false);
+            ReportShutdownStep("host: background services");
+            // Nothing is listed or followed any more while the sessions close.
+            if (ExternalSessions is { } follower) await follower.DisposeAsync().ConfigureAwait(false);
+            // The policies the sources gave stay in force until the sessions closed; their readings stop.
+            if (_managedPolicySources is { } sources) await sources.DisposeAsync().ConfigureAwait(false);
+            Credentials?.Dispose();
+            BeginShutdownControls();
+            // Join background memory extraction/hygiene after shutdown controls close synchronously, before runtime/provider disposal.
+            if (MemoryBackground is not null)
+            {
+                try { await MemoryBackground.DisposeAsync().ConfigureAwait(false); }
                 catch (Exception) { }
             }
-            scratchpadCts.Dispose();
+            ReportShutdownStep("host: commands and reads");
+            enteredOwnedWork = true;
+            await DisposeOwnedWorkAsync(
+                () => _earlyCommandShutdown.Reported,
+                () => _earlyReadShutdown.Reported,
+                () =>
+                {
+                    ReportShutdownStep("host: session runtime");
+                    return RuntimeService.DisposeAsync();
+                },
+                failure =>
+                {
+                    ReportShutdownStep("host: session runtime");
+                    return RuntimeService.DrainRetainedDependenciesAsync(failure);
+                },
+                PluginRuntime.QuiesceAgentEventsAsync,
+                RecordFailedShutdownStep).ConfigureAwait(false);
+            LogShutdownStage("commands and runtime", clock);
         }
-        if (_credentialsRefreshCts is { } credentialsCts)
+        catch (Exception exception)
         {
-            _credentialsRefreshCts = null;
-            try { credentialsCts.Cancel(); }
-            catch (ObjectDisposedException) { }
-            credentialsCts.Dispose();
+            LogShutdownStage("commands and runtime", clock, exception, recordFailure: !enteredOwnedWork);
+            throw;
         }
-        // The scripts stop first: their calls run on the sessions that close next.
-        await CodeModeRuns.DisposeAsync().ConfigureAwait(false);
-        if (_codeModeAgents.IsValueCreated) await _codeModeAgents.Value.DisposeAsync().ConfigureAwait(false);
-        if (_adaptiveCritics.IsValueCreated) await _adaptiveCritics.Value.DisposeAsync().ConfigureAwait(false);
-        // Nothing is listed or followed any more while the sessions close.
-        if (ExternalSessions is { } follower) await follower.DisposeAsync().ConfigureAwait(false);
-        // The policies the sources gave stay in force until the sessions closed; their readings stop.
-        if (_managedPolicySources is { } sources) await sources.DisposeAsync().ConfigureAwait(false);
-        Credentials?.Dispose();
-        BeginShutdownControls();
-        // Join background memory extraction/hygiene after shutdown controls close synchronously, before runtime/provider disposal.
-        if (MemoryBackground is not null)
-        {
-            try { await MemoryBackground.DisposeAsync().ConfigureAwait(false); }
-            catch (Exception) { }
-        }
-        await DisposeOwnedWorkAsync(
-            () => _earlyCommandShutdown.Reported,
-            () => _earlyReadShutdown.Reported,
-            RuntimeService.DisposeAsync,
-            RuntimeService.DrainRetainedDependenciesAsync,
-            PluginRuntime.QuiesceAgentEventsAsync).ConfigureAwait(false);
     }
 
     // Mandatory callback seam for this existing host stage, not a replacement lifetime owner.
-    internal static async ValueTask DisposeOwnedWorkAsync(
+    internal static ValueTask DisposeOwnedWorkAsync(
         Func<Task> disposeCommands, Func<Task> disposeReads, Func<ValueTask> disposeRuntime,
         Func<Exception, ValueTask> drainRetainedRuntime, Func<Task> quiescePlugins)
+        => DisposeOwnedWorkAsync(disposeCommands, disposeReads, disposeRuntime, drainRetainedRuntime, quiescePlugins, onStageFailed: null);
+
+    internal static async ValueTask DisposeOwnedWorkAsync(
+        Func<Task> disposeCommands, Func<Task> disposeReads, Func<ValueTask> disposeRuntime,
+        Func<Exception, ValueTask> drainRetainedRuntime, Func<Task> quiescePlugins, Action<string>? onStageFailed)
     {
         ArgumentNullException.ThrowIfNull(disposeCommands);
         ArgumentNullException.ThrowIfNull(disposeReads);
@@ -1286,14 +1490,29 @@ public sealed class CodeAltaHost : IAsyncDisposable
         commands.Launch();
         plugins.Launch();
         var failures = new List<Exception>();
-        if (await commands.ReportedOutcome.ConfigureAwait(false) is { } commandFailure) failures.Add(commandFailure);
-        if (await reads.ReportedOutcome.ConfigureAwait(false) is { } readFailure) failures.Add(readFailure);
+        if (await commands.ReportedOutcome.ConfigureAwait(false) is { } commandFailure)
+        {
+            onStageFailed?.Invoke("host: commands and reads");
+            failures.Add(commandFailure);
+        }
+        if (await reads.ReportedOutcome.ConfigureAwait(false) is { } readFailure)
+        {
+            onStageFailed?.Invoke("host: commands and reads");
+            failures.Add(readFailure);
+        }
         if (await plugins.ReportedOutcome.ConfigureAwait(false) is { } pluginFailure)
+        {
+            onStageFailed?.Invoke("host: plugin quiescence");
             failures.Add(new AgentDependencyRetentionException("host", "plugin quiescence", [pluginFailure], plugins));
+        }
         if (failures.Any(OwnedProviderEventForwarding.HasRetention))
             retained = failures.Count == 1 ? failures[0] : new AggregateException(failures);
         runtime.Launch();
-        if (await runtime.ReportedOutcome.ConfigureAwait(false) is { } runtimeFailure) failures.Add(runtimeFailure);
+        if (await runtime.ReportedOutcome.ConfigureAwait(false) is { } runtimeFailure)
+        {
+            onStageFailed?.Invoke("host: session runtime");
+            failures.Add(runtimeFailure);
+        }
         if (failures.Any(OwnedProviderEventForwarding.HasRetention))
             throw new AgentDependencyRetentionException("host", "owned work drainage", failures,
                 new { Commands = commands, Reads = reads, Plugins = plugins, Runtime = runtime });

@@ -183,6 +183,8 @@ export const messages = dictionary({
   "Restore": ["Restaurar", "Restaurer", "Wiederherstellen", "元に戻す", "还原"],
   "CodeAlta is not responding.": ["CodeAlta no responde.", "CodeAlta ne répond pas.", "CodeAlta reagiert nicht.", "CodeAlta が応答していません。", "CodeAlta 无响应。"],
   "CodeAlta is closing: waiting for {step} ({seconds} s).": ["CodeAlta se está cerrando: esperando a {step} ({seconds} s).", "CodeAlta se ferme : en attente de {step} ({seconds} s).", "CodeAlta wird beendet: wartet auf {step} ({seconds} s).", "CodeAlta を終了しています: {step} を待っています ({seconds} 秒)。", "CodeAlta 正在关闭：正在等待 {step}（{seconds} 秒）。"],
+  "CodeAlta could not finish closing ({step}).": ["CodeAlta no pudo terminar de cerrarse ({step}).", "CodeAlta n'a pas pu terminer sa fermeture ({step}).", "CodeAlta konnte nicht vollständig beendet werden ({step}).", "CodeAlta の終了を完了できませんでした ({step})。", "CodeAlta 无法完成关闭（{step}）。"],
+  "CodeAlta could not finish closing.": ["CodeAlta no pudo terminar de cerrarse.", "CodeAlta n'a pas pu terminer sa fermeture.", "CodeAlta konnte nicht vollständig beendet werden.", "CodeAlta の終了を完了できませんでした。", "CodeAlta 无法完成关闭。"],
   "Force exit": ["Forzar la salida", "Forcer la fermeture", "Beenden erzwingen", "強制終了", "强制退出"],
   "CodeAlta exits once the sessions at work end.": ["CodeAlta se cerrará cuando terminen las sesiones en curso.", "CodeAlta se fermera une fois les sessions en cours terminées.", "CodeAlta wird beendet, sobald die laufenden Sitzungen fertig sind.", "実行中のセッションが終わると CodeAlta は終了します。", "进行中的会话结束后，CodeAlta 将退出。"],
   "Exit now": ["Salir ahora", "Quitter maintenant", "Jetzt beenden", "今すぐ終了", "立即退出"],

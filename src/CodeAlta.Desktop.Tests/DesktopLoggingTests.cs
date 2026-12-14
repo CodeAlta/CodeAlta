@@ -283,6 +283,81 @@ public sealed class DesktopLoggingTests
         }
     }
 
+    [TestMethod]
+    public void Initialize_RotatesExistingNonEmptyLogOnStartup()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "CodeAlta-desktop-logging-" + Guid.NewGuid().ToString("N"));
+        Assert.IsFalse(LogManager.IsInitialized);
+        try
+        {
+            Assert.IsNotNull(DesktopLogging.Initialize(root, out var firstFlush));
+            LogManager.GetLogger("CodeAlta.Desktop").Warn("previous run force exit diagnostic");
+            firstFlush!();
+            LogManager.Shutdown();
+
+            Assert.IsNotNull(DesktopLogging.Initialize(root, out var secondFlush));
+            LogManager.GetLogger("CodeAlta.Desktop").Warn("second run started");
+            secondFlush!();
+            LogManager.Shutdown();
+
+            var files = Directory.GetFiles(Path.Combine(root, "logs"), "codealta*.log");
+            Assert.IsGreaterThanOrEqualTo(2, files.Length, "Restarting should archive the previous run's codealta.log.");
+            var current = File.ReadAllText(Path.Combine(root, "logs", "codealta.log"));
+            StringAssert.Contains(current, "second run started");
+            Assert.IsFalse(current.Contains("previous run force exit diagnostic", StringComparison.Ordinal));
+            var archived = string.Concat(files.Where(path => !string.Equals(Path.GetFileName(path), "codealta.log", StringComparison.OrdinalIgnoreCase))
+                .Select(File.ReadAllText));
+            StringAssert.Contains(archived, "previous run force exit diagnostic");
+        }
+        finally
+        {
+            LogManager.Shutdown();
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void Initialize_FallsBackToAppendModeWhenExistingLogCannotBeRenamed()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "CodeAlta-desktop-logging-" + Guid.NewGuid().ToString("N"));
+        Assert.IsFalse(LogManager.IsInitialized);
+        try
+        {
+            var logsDir = Path.Combine(root, "logs");
+            Directory.CreateDirectory(logsDir);
+            var logPath = Path.Combine(logsDir, "codealta.log");
+            using (var seed = new FileStream(logPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                // Seed above the 10 MiB rolling threshold to verify fallback disables rolling and still appends.
+                seed.SetLength(10L * 1024 * 1024 + 64);
+            }
+
+            // Hold codealta.log open allowing concurrent reads/writes but denying rename/delete on Windows.
+            using (var readerLock = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                Assert.IsNotNull(DesktopLogging.Initialize(root, out var flush));
+                LogManager.GetLogger("CodeAlta.Desktop").Warn("appended while locked");
+                flush!();
+                LogManager.Shutdown();
+            }
+
+            using var verifyStream = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            verifyStream.Seek(Math.Max(0, verifyStream.Length - 8192), SeekOrigin.Begin);
+            using var reader = new StreamReader(verifyStream);
+            var tail = reader.ReadToEnd();
+            StringAssert.Contains(tail, "appended while locked");
+            if (OperatingSystem.IsWindows())
+            {
+                StringAssert.Contains(tail, "Startup log rotation could not archive the previous codealta.log");
+            }
+        }
+        finally
+        {
+            LogManager.Shutdown();
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static string ReadLogs(string root)
         => string.Concat(Directory.GetFiles(Path.Combine(root, "logs")).Select(path =>
         {

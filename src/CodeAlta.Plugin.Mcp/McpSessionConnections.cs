@@ -1,3 +1,5 @@
+using XenoAtom.Logging;
+
 namespace CodeAlta.Plugin.Mcp;
 
 /// <summary>
@@ -16,8 +18,12 @@ internal sealed class McpSessionConnections : IAsyncDisposable
     /// <summary>How long the connections of a session stay open without a call or a listing.</summary>
     internal static readonly TimeSpan DefaultIdleLifetime = TimeSpan.FromMinutes(15);
 
+    /// <summary>How long shutdown waits for an in-flight MCP call to unwind after cancellation before closing connections.</summary>
+    internal TimeSpan ShutdownCallWait { get; init; } = TimeSpan.FromSeconds(5);
+
     private readonly Lock _gate = new();
     private readonly Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
+    private readonly CancellationTokenSource _lifetime = new();
     private readonly TimeSpan _idleLifetime;
     private readonly TimeProvider _time;
     private ITimer? _sweeper;
@@ -88,9 +94,9 @@ internal sealed class McpSessionConnections : IAsyncDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         ArgumentNullException.ThrowIfNull(request);
-        return await UseAsync(sessionId, request, async entry =>
+        return await UseAsync(sessionId, request, async (entry, token) =>
         {
-            var result = await entry.Runtime.CallToolAsync(request, server, tool, arguments, diagnostics, cancellationToken).ConfigureAwait(false);
+            var result = await entry.Runtime.CallToolAsync(request, server, tool, arguments, diagnostics, token).ConfigureAwait(false);
             if (result is null)
             {
                 // The server did not start, the call timed out or the connection broke: what is cached
@@ -113,7 +119,7 @@ internal sealed class McpSessionConnections : IAsyncDisposable
     public async Task<T?> UseForViewAsync<T>(
         string sessionId,
         McpRuntimeRequest request,
-        Func<McpRuntimeService, IList<McpRuntimeDiagnostic>, Task<T?>> use,
+        Func<McpRuntimeService, IList<McpRuntimeDiagnostic>, CancellationToken, Task<T?>> use,
         IList<McpRuntimeDiagnostic> diagnostics,
         CancellationToken cancellationToken)
         where T : class
@@ -122,9 +128,9 @@ internal sealed class McpSessionConnections : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(use);
         ArgumentNullException.ThrowIfNull(diagnostics);
-        return await UseAsync(sessionId, request, async entry =>
+        return await UseAsync(sessionId, request, async (entry, token) =>
         {
-            var result = await use(entry.Runtime, diagnostics).ConfigureAwait(false);
+            var result = await use(entry.Runtime, diagnostics, token).ConfigureAwait(false);
             if (result is null && diagnostics.Any(static diagnostic => diagnostic.Code is "tool_timeout" or "tool_call_failed" or "resource_timeout" or "resource_read_failed"))
             {
                 await entry.Runtime.DisposeAsync().ConfigureAwait(false);
@@ -154,11 +160,11 @@ internal sealed class McpSessionConnections : IAsyncDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(serverKeys);
-        return await UseAsync(sessionId, request, async entry =>
+        return await UseAsync(sessionId, request, async (entry, token) =>
         {
             try
             {
-                return await entry.Runtime.ListToolsForServersAsync(request, serverKeys, cancellationToken).ConfigureAwait(false);
+                return await entry.Runtime.ListToolsForServersAsync(request, serverKeys, token).ConfigureAwait(false);
             }
             finally
             {
@@ -169,16 +175,18 @@ internal sealed class McpSessionConnections : IAsyncDisposable
     }
 
     // Runs one use of the connections of a session: a call or a listing, one at a time.
-    private async Task<T> UseAsync<T>(string sessionId, McpRuntimeRequest request, Func<Entry, Task<T>> use, CancellationToken cancellationToken)
+    private async Task<T> UseAsync<T>(string sessionId, McpRuntimeRequest request, Func<Entry, CancellationToken, Task<T>> use, CancellationToken cancellationToken)
     {
         // A session attached again with another identity has other servers: the ones of its last identity close when idle.
         var key = string.Join('\n', sessionId, request.ProjectDirectory, request.Home.Key, McpRuntimeService.EnvironmentKey(request.Environment));
         while (true)
         {
             Entry entry;
+            CancellationTokenSource linked;
             lock (_gate)
             {
                 ObjectDisposedException.ThrowIf(_disposed, this);
+                linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
                 if (!_entries.TryGetValue(key, out entry!))
                 {
                     _entries[key] = entry = new Entry(CreateRuntime(request.Home));
@@ -187,18 +195,33 @@ internal sealed class McpSessionConnections : IAsyncDisposable
                 }
             }
 
-            await entry.Calls.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
+            using (linked)
             {
-                // Closed while this use waited for its turn: the session starts with new connections.
-                if (entry.Closed) continue;
-                return await use(entry).ConfigureAwait(false);
-            }
-            finally
-            {
-                // Also after a canceled use: the idle time counts from the end of the last one.
-                entry.LastUsed = _time.GetUtcNow();
-                entry.Calls.Release();
+                try
+                {
+                    await entry.Calls.WaitAsync(linked.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && _lifetime.IsCancellationRequested)
+                {
+                    throw new ObjectDisposedException(nameof(McpSessionConnections));
+                }
+
+                try
+                {
+                    // Closed while this use waited for its turn: the session starts with new connections.
+                    if (entry.Closed) continue;
+                    return await use(entry, linked.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && _lifetime.IsCancellationRequested)
+                {
+                    throw new ObjectDisposedException(nameof(McpSessionConnections));
+                }
+                finally
+                {
+                    // Also after a canceled use: the idle time counts from the end of the last one.
+                    entry.LastUsed = _time.GetUtcNow();
+                    entry.Calls.Release();
+                }
             }
         }
     }
@@ -245,19 +268,80 @@ internal sealed class McpSessionConnections : IAsyncDisposable
             _entries.Clear();
         }
 
-        foreach (var entry in entries)
+        // Bound and isolate lifetime cancellation so a blocking or failing cancellation callback never skips closing entries.
+        var cancelTask = _lifetime.CancelAsync();
+        try
         {
-            // A call in progress ends first: its server is not closed under it.
-            await entry.Calls.WaitAsync().ConfigureAwait(false);
-            entry.Closed = true;
-            entry.Calls.Release();
-            await CloseAsync(entry).ConfigureAwait(false);
+            await cancelTask.WaitAsync(ShutdownCallWait).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            LogWarning($"Canceling in-flight MCP session calls did not finish within {(int)ShutdownCallWait.TotalSeconds} s during shutdown; closing connections.");
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            LogWarning($"Canceling in-flight MCP session calls failed ({exception.GetType().Name}); closing connections.");
+        }
+
+        if (entries.Length == 1)
+        {
+            await DisposeEntryAsync(entries[0]).ConfigureAwait(false);
+        }
+        else if (entries.Length > 1)
+        {
+            await Task.WhenAll(entries.Select(DisposeEntryAsync)).ConfigureAwait(false);
+        }
+
+        if (cancelTask.IsCompleted)
+        {
+            _ = cancelTask.Exception;
+            _lifetime.Dispose();
+        }
+        else
+        {
+            _ = cancelTask.ContinueWith(
+                static (task, state) =>
+                {
+                    _ = task.Exception;
+                    ((CancellationTokenSource)state!).Dispose();
+                },
+                _lifetime,
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
         }
     }
 
-    private static async Task CloseAsync(Entry entry)
+    private async Task DisposeEntryAsync(Entry entry)
     {
-        try { await entry.Runtime.DisposeAsync().ConfigureAwait(false); }
+        // Cancel any in-flight call first and give it a bounded grace period to unwind cleanly before closing its runtime.
+        var acquired = await entry.Calls.WaitAsync(ShutdownCallWait).ConfigureAwait(false);
+        entry.Closed = true;
+        var runtime = entry.Runtime;
+        if (acquired)
+        {
+            entry.Calls.Release();
+        }
+        else
+        {
+            LogWarning($"An in-flight MCP session call did not finish within {(int)ShutdownCallWait.TotalSeconds} s during shutdown; closing connections.");
+        }
+
+        await CloseAsync(runtime).ConfigureAwait(false);
+    }
+
+    private static void LogWarning(string message)
+    {
+        if (!LogManager.IsInitialized) return;
+        try { LogManager.GetLogger("CodeAlta.Plugin.Mcp").Warn(message); }
+        catch (InvalidOperationException) { }
+    }
+
+    private static async Task CloseAsync(Entry entry) => await CloseAsync(entry.Runtime).ConfigureAwait(false);
+
+    private static async Task CloseAsync(McpRuntimeService runtime)
+    {
+        try { await runtime.DisposeAsync().ConfigureAwait(false); }
         catch (Exception exception) when (exception is IOException or InvalidOperationException or OperationCanceledException or TimeoutException)
         {
             // A server that does not close cleanly is closed all the same: there is nobody to tell.
@@ -266,9 +350,12 @@ internal sealed class McpSessionConnections : IAsyncDisposable
 
     private sealed class Entry(McpRuntimeService runtime)
     {
+        private volatile McpRuntimeService _runtime = runtime;
+        private volatile bool _closed;
+
         public SemaphoreSlim Calls { get; } = new(1, 1);
-        public McpRuntimeService Runtime { get; set; } = runtime;
+        public McpRuntimeService Runtime { get => _runtime; set => _runtime = value; }
         public DateTimeOffset LastUsed { get; set; } = DateTimeOffset.MaxValue;
-        public bool Closed { get; set; }
+        public bool Closed { get => _closed; set => _closed = value; }
     }
 }

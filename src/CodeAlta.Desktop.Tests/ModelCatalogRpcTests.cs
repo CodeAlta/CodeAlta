@@ -425,6 +425,53 @@ public sealed class ModelCatalogRpcTests
         Assert.AreEqual("not_found", (await service.Probe(new("epoch", "literal-32"), default)).Status);
     }
 
+    [TestMethod]
+    public async Task DrainAsync_CancelsCooperativeStartupProbeImmediately()
+    {
+        await using var registry = new ModelProviderRegistry();
+        var descriptor = new ModelProviderDescriptor(new("slow-cooperative"), "Slow Cooperative");
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var canceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        registry.RegisterOrReplace(descriptor, () => new CooperativeRuntime(descriptor, entered, canceled));
+        var initialization = new ModelProviderInitializationService(
+            registry,
+            new ModelProviderInitializationOptions { DefaultProbeTimeout = TimeSpan.FromSeconds(30) }); // not a limit
+        var service = new ModelCatalogService(registry, initialization, "epoch");
+
+        _ = service.StartInitialization(Task.CompletedTask);
+        await entered.Task.WithinAsync(TestTime.Seconds(5));
+
+        await service.DrainAsync().WithinAsync(TestTime.Seconds(5));
+        Assert.IsTrue(canceled.Task.IsCompletedSuccessfully, "Desktop provider drain should cancel cooperative startup probes immediately.");
+        await initialization.DrainAsync().WithinAsync(TestTime.Seconds(5));
+    }
+
+    private sealed class CooperativeRuntime(ModelProviderDescriptor descriptor, TaskCompletionSource entered, TaskCompletionSource canceled) : IModelProviderSessionRuntime
+    {
+        public ModelProviderDescriptor Descriptor => descriptor;
+        public Task StartAsync(CancellationToken token = default) => Task.CompletedTask;
+        public Task StopAsync(CancellationToken token = default) => Task.CompletedTask;
+        public async Task<ModelProviderProbeResult> ProbeAsync(CancellationToken token = default)
+        {
+            entered.TrySetResult();
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                canceled.TrySetResult();
+                throw;
+            }
+
+            return new ModelProviderProbeResult { ProviderId = descriptor.ProviderId };
+        }
+        public IModelProviderTurnExecutor CreateTurnExecutor() => throw new AssertFailedException("No turns.");
+        public Task<IAgentSession> CreateSessionAsync(AgentSessionCreateOptions options, CancellationToken token = default) => throw new AssertFailedException("No sessions.");
+        public Task<IAgentSession> ResumeSessionAsync(string id, AgentSessionResumeOptions options, CancellationToken token = default) => throw new AssertFailedException("No sessions.");
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
     private sealed class GatedRuntime(ModelProviderDescriptor descriptor, TaskCompletionSource entered,
         TaskCompletionSource release, Action count) : IModelProviderSessionRuntime
     {

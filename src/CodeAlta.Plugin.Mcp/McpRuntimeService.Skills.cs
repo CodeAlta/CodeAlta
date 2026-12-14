@@ -236,8 +236,19 @@ internal sealed partial class McpRuntimeService
     private async ValueTask ForgetServerAsync(RuntimeContext context, McpEffectiveServer effective)
     {
         var cacheKey = CacheKeyOf(context, effective, out _);
-        if (!_servers.Remove(cacheKey, out var kept) || kept.Client is not { } client) return;
-        await CloseClientAsync(client).ConfigureAwait(false);
+        McpClient? client = null;
+        lock (_serversGate)
+        {
+            if (!_disposed && _servers.Remove(cacheKey, out var kept))
+            {
+                client = kept.Client;
+            }
+        }
+
+        if (client is not null)
+        {
+            await CloseClientAsync(client).ConfigureAwait(false);
+        }
     }
 
     private static McpRuntimeDiagnostic NoSkills(string serverKey) => new()
