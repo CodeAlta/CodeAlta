@@ -25,8 +25,8 @@ export function SessionSettings({ epoch, api = globalConfig, onOpenFile, filesAp
     & Partial<Pick<typeof globalConfig, "claudeCodeConversationSettings" | "saveClaudeCodeConversationSettings">>;
   /** Called once the choice to list the Claude Code conversations was saved: the Explorer reads them again, or hides them. */
   onClaudeCodeConversationsSaved?: () => void;
-  /** Whether the sessions share a single tab, and what changes it; absent where the window has no tabs to set. */
-  tabs?: { single: boolean; setSingle: (value: boolean) => void };
+  /** Session tab preferences of the window; absent where the window has no tabs to set. */
+  tabs?: { single: boolean; setSingle: (value: boolean) => void; keepHidden: boolean; setKeepHidden: (value: boolean) => void };
   /** Called once the code editor was asked to show the configuration file: the window leaves Settings. */
   onOpenFile?: () => void;
   /** Says where the configuration file is and opens it; the host by default. */
@@ -101,6 +101,10 @@ export function SessionSettings({ epoch, api = globalConfig, onOpenFile, filesAp
         <Field setting="sessions.single_tab" label={t("Single tab for sessions")} htmlFor="settings-single-session-tab"
           notice={<p className="settings-field-help">{t("A session you open takes the place of the one shown.")}</p>}>
           <Switch id="settings-single-session-tab" className="settings-checkbox" checked={tabs.single} onChange={event => tabs.setSingle(event.currentTarget.checked)} />
+        </Field>
+        <Field setting="sessions.keep_hidden_tabs" label={t("Keep hidden session tabs mounted")} htmlFor="settings-keep-hidden-session-tabs"
+          notice={<p className="settings-field-help">{t("Keep hidden session tabs in memory so switching back preserves expanded cards, loaded history, search and scroll state without reloading. Uses more memory with many long sessions.")}</p>}>
+          <Switch id="settings-keep-hidden-session-tabs" className="settings-checkbox" checked={tabs.keepHidden} onChange={event => tabs.setKeepHidden(event.currentTarget.checked)} />
         </Field>
       </Card>}
       {listing && listing.claudeCodeConversations !== null && api.saveClaudeCodeConversationSettings

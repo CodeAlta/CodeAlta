@@ -1057,7 +1057,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     else if (scope.kind === "project") { closeSettings(); selectProject(scope.id); }
   }
   const { projectSort, setProjectSort, theme, variant, appearance, setTheme, darker, setDarker, colorScheme, shownScheme, setColorScheme, customSchemes, setCustomSchemes, railState, setDesktopCollapsed, toggleRail, closeNarrowRail, notices: preferenceNotices, recentSessionCount, setRecentSessionCount, subAgentCount, setSubAgentCount, confirms, setConfirm,
-    singleSessionTab: singleTab, setSingleSessionTab: setSingleTab, projectGrouping, setProjectGrouping, explorerViewMode, setExplorerViewMode, titleBarButtons, setTitleBarButtons } = useWindowPreferences();
+    singleSessionTab: singleTab, setSingleSessionTab: setSingleTab, keepHiddenSessionTabs: keepHiddenTabs, setKeepHiddenSessionTabs: setKeepHiddenTabs, projectGrouping, setProjectGrouping, explorerViewMode, setExplorerViewMode, titleBarButtons, setTitleBarButtons } = useWindowPreferences();
   // With a single tab for the sessions, whatever opens a session shows it in that tab, in the place of the one that
   // was there, and the tabs the window keeps are the one of the session shown.
   const tabMode = (mode: SessionTabMode): SessionTabMode => singleTab ? "single" : mode;
@@ -4465,7 +4465,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const pseudonymizerOn = useMemo(() => pseudonymizationOffered(settingEntries, spacesState.assignments, spaceId), [settingEntries, spacesState.assignments, spaceId]);
   const windowSettings = useWindowSettingBindings({ theme, setTheme, darker, setDarker, colorScheme, setColorScheme, customSchemes, projectSort, setProjectSort,
     recentSessionCount, setRecentSessionCount: setRecentSessionCount, subAgentCount, setSubAgentCount,
-    railCollapsed: railState.desktopCollapsed, setRailCollapsed: setDesktopCollapsed, titleBarButtons, setTitleBarButtons, confirms, setConfirm, singleTab, setSingleTab,
+    railCollapsed: railState.desktopCollapsed, setRailCollapsed: setDesktopCollapsed, titleBarButtons, setTitleBarButtons, confirms, setConfirm, singleTab, setSingleTab, keepHiddenTabs, setKeepHiddenTabs,
     language: language.choice, setLanguage: language.setLanguage,
     showOthers, setShowOthers,
     hideReleaseNotes: releaseNotesPreferences.hideOnStartup, setHideReleaseNotes: hideOnStartup => keepReleaseNotesPreferences({ ...releaseNotesPreferences, hideOnStartup }) });
@@ -7569,8 +7569,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
             selectDraft={draft => selectProject(draft.projectId)} closeDraft={closeScopeDraft} closePrompt={() => { leftPrompt.current = null; }} closeTabs={closeTabs}
             windowEntries={windowMenuEntries} dragOut={tabDragOut} externalDrag={externalDrag} arrival={arrival} onArrived={() => setArrival(null)}
             newSessionLabel={secondary ? t("Move a tab here") : newSessionTabLabel(selectedProject, creatingScope?.projectId === projectId)}
-            renderSession={(tab, visible) => {
-              if (!snapshot || !visible && !queuedSessions.includes(tab.sessionId) && !pluginTargets.some(target => target.sessionId === tab.sessionId)) return null;
+            renderSession={(tab, visible, docked = true) => {
+              const keepMounted = visible || (docked && keepHiddenTabs);
+              if (!snapshot || !keepMounted && !queuedSessions.includes(tab.sessionId) && !pluginTargets.some(target => target.sessionId === tab.sessionId)) return null;
               const listing = paneCatalog(snapshot, tab);
               const row = resolveSessionTab(listing, tab);
               if (!row) return !visible ? null : <NonIdealState className="session-unavailable" icon={<AppIcon name="error" size={32} />} title={t("Session unavailable")}
@@ -7594,7 +7595,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                 && listing.projects.some(project => project.id === tab.projectId && project.path === tab.path && !project.archived)
                 ? owners.reference({ expectedEpoch: status.hostEpoch, projectId: tab.projectId, projectPath: tab.path!, sessionId: row.id,
                   lifetime: creationGeneration.current, capturePopup: captureReferencePopup, observe: observeReference }) : null}>
-              {!visible ? status?.hostAvailable && status.hostEpoch && mutation?.epoch === status.hostEpoch && !archivedProjectScope(listing, tab.projectId)
+              {!keepMounted ? status?.hostAvailable && status.hostEpoch && mutation?.epoch === status.hostEpoch && !archivedProjectScope(listing, tab.projectId)
                 && !elsewhereSessions.has(row.id) && !inCloud(row) && !demoMode && <OwnedSessionPanel headless composerOwner={owners.composer} onRunActivity={(running, tasks) => reportActivity(running, runningBackgroundTasks(tasks ?? []).length)} active={false} observing={false}
                   sessionId={row.id} epoch={status.hostEpoch} projectId={tab.projectId} canAdmit={admitted}
                   submissions={submissions} steering={steering} compaction={compaction} abortRuns={abortRuns} queue={queue}
@@ -7622,8 +7623,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                     showing: status?.hostEpoch ? { key: `${status.hostEpoch}\n${row.id}`, read: signal => readShowingSession(status.hostEpoch!, row.id, signal) } : null }}
                   onStart={(item, start, request) => void startWork(item, start, { id: row.id, workingDirectory: row.workspacePath }, request)}
                   onOpenList={item => openWorkItems({ projectId: item.projectId, key: workItemKey(item) })} /> : undefined}
-                onRunActivity={reportActivity} notesReader={owners.notesReader} observing={view === "workspace" && !settingsOpen}
-                active={tab.sessionId === sessionId} notesHidden={!notesVisible} notesMemory={overlayMemory.notes(row.id)} onActivate={() => { if (sessionId !== tab.sessionId || fileTabs.active) selectSessionTab(tab, "preview"); }}
+                onRunActivity={reportActivity} notesReader={owners.notesReader} visible={visible} observing={visible && view === "workspace" && !settingsOpen}
+                active={visible && tab.sessionId === sessionId} notesHidden={!notesVisible} notesMemory={overlayMemory.notes(row.id)} onActivate={() => { if (sessionId !== tab.sessionId || fileTabs.active) selectSessionTab(tab, "preview"); }}
                 infoTrigger={sessionInfoTrigger} remindersTrigger={remindersTrigger} compactTrigger={compactTrigger}
                 infoLifetime={{ revision: 0, current: () => !!currentSnapshot.current && !!resolveSessionTab(currentSnapshot.current, tab)
                   && admitted() && currentView.current === "workspace" && !settingsVisible.current && currentHostEpoch.current === status?.hostEpoch }}
@@ -7915,7 +7916,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
         onEdit={owned ? folder => { closeSettings(); openPluginEditor(folder, { path: "plugin.cs", line: null, column: null, explorer: true }); } : undefined}
         onOpenFile={owned ? closeSettings : undefined} />
       : settingsSection === "sessions" ? <SessionSettings epoch={owned ? status!.hostEpoch : null} onOpenFile={owned ? closeSettings : undefined}
-        tabs={{ single: singleTab, setSingle: setSingleTab }} onClaudeCodeConversationsSaved={() => setClaudeCodeChoice(value => value + 1)} />
+        tabs={{ single: singleTab, setSingle: setSingleTab, keepHidden: keepHiddenTabs, setKeepHidden: setKeepHiddenTabs }} onClaudeCodeConversationsSaved={() => setClaudeCodeChoice(value => value + 1)} />
       : settingsSection === "worktrees" ? <WorktreeSettings epoch={owned ? status!.hostEpoch : null}
         pick={owned ? initial => pickFolder(desktopShell.pickFolder, t("Folder for worktrees"), initial) : undefined}
         onOpenFile={owned ? closeSettings : undefined} />
@@ -8515,7 +8516,7 @@ function promptBackComposer(sessionId: string): PromptBackComposer {
 // The run of a session whose prompt was last given back to its composer: a prompt is given back once, whatever reads the window again.
 const unsentPromptKey = (sessionId: string) => `codealta.desktop.unsentPrompt.${sessionId}`;
 
-function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellCommands, canAdmit, remoteControlRequest = null, cloud = null, session, snapshot, selectedProjectId, preferredComposerHeight, onComposerHeight, infoTrigger: sharedInfoTrigger, infoLifetime, remindersTrigger: sharedRemindersTrigger, compactTrigger: sharedCompactTrigger, onOpenReminders, onOpenHelp, onOpenCommands, onOpenDocumentation, readReminders, reminderActions, status, mutation, submissions, timelineImages, toolRecords, steering, compaction, abortRuns, queue, draftIndicators, askActions, display, scrollMemory, runtimeReader, permissionReviewer, heldReviewer, inputReviewer, configuration: configurationSnapshot, selections, timelineCommand, onOpenCatalog, active = true, observing = true, notesHidden = false, notesMemory, onActivate, notesReader, activeReminderCount = null, autoSend = null, onRunActivity, automation, workCards, rewinds = 0, branch = null, bookmarks = null, lineage, waitingSubSessions, subSessions, archive = null, sessionSpaces = null, heldElsewhere = null }: {
+function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellCommands, canAdmit, remoteControlRequest = null, cloud = null, session, snapshot, selectedProjectId, preferredComposerHeight, onComposerHeight, infoTrigger: sharedInfoTrigger, infoLifetime, remindersTrigger: sharedRemindersTrigger, compactTrigger: sharedCompactTrigger, onOpenReminders, onOpenHelp, onOpenCommands, onOpenDocumentation, readReminders, reminderActions, status, mutation, submissions, timelineImages, toolRecords, steering, compaction, abortRuns, queue, draftIndicators, askActions, display, scrollMemory, runtimeReader, permissionReviewer, heldReviewer, inputReviewer, configuration: configurationSnapshot, selections, timelineCommand, onOpenCatalog, visible = true, active = true, observing = true, notesHidden = false, notesMemory, onActivate, notesReader, activeReminderCount = null, autoSend = null, onRunActivity, automation, workCards, rewinds = 0, branch = null, bookmarks = null, lineage, waitingSubSessions, subSessions, archive = null, sessionSpaces = null, heldElsewhere = null }: {
   sideQuestions: SideQuestions;
   shellCommands: ShellCommands;
   canAdmit: () => boolean;
@@ -8566,6 +8567,7 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
   /** Active reminders of this session as last reported by the host; null while unknown. */
   activeReminderCount?: number | null;
   notesReader: ReturnType<typeof createNotesReader>;
+  visible?: boolean;
   observing?: boolean;
   active?: boolean; notesHidden?: boolean; onActivate?: () => void;
   session: WorkspaceSession;
@@ -8656,7 +8658,7 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
   const ownedSession = ownedHost && !archivedScope;
   useSyncExternalStore(submissions.subscribe, submissions.getSnapshot);
   const outgoing = ownedSession && status?.hostEpoch ? submissions.outgoing(status.hostEpoch, session.id) : noOutgoing;
-  const timeline = useTimelinePosition(positionKey, scrollMemory);
+  const timeline = useTimelinePosition(positionKey, scrollMemory, visible);
   const composer = useComposerLayout(preferredComposerHeight, onComposerHeight);
   const [messageNotice, setMessageNotice] = useState<TimelineNotice>(null);
   const newest = useExplicitNewestHistory(session.id, selectedProjectId, status?.hostEpoch ?? null, timeline, setMessageNotice, outgoing.length);
@@ -8833,7 +8835,7 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
   // It is read when a card shows it, and again when the run of the session starts or ends.
   const resumeHub = useMemo(() => cliEpoch ? createResumeHub(sessionOperations, cliEpoch, session.id) : null, [cliEpoch, session.id]);
   useEffect(() => { resumeHub?.noteRunning(running === true); }, [resumeHub, running]);
-  return <ArtifactTypesContext.Provider value={session.machineId ? null : artifactTypes}><SkillChoicesContext.Provider value={session.machineId ? null : skillChoices}><MarkdownLinkScopeContext.Provider value={linkScope}><SessionResumeContext.Provider value={resumeHub}><ScriptRunActionsContext.Provider value={scriptActions}><ClaudeCliEpochContext.Provider value={cliHost}><BackgroundCallsContext.Provider value={backgroundCallStates}><PaneObservingContext.Provider value={observing}><MessageReaderContext.Provider value={readMessage}><div className="session-workspace" data-side-source={canAskSideQuestion(ownedSession, session, inCloud(session)) ? session.id : undefined} inert={!canAdmit()} data-active={active} style={ownWidth} ref={composer.workspaceRef} onFocusCapture={onActivate} onPointerDownCapture={onActivate} {...timelineFind.keys}>
+  return <ArtifactTypesContext.Provider value={session.machineId ? null : artifactTypes}><SkillChoicesContext.Provider value={session.machineId ? null : skillChoices}><MarkdownLinkScopeContext.Provider value={linkScope}><SessionResumeContext.Provider value={resumeHub}><ScriptRunActionsContext.Provider value={scriptActions}><ClaudeCliEpochContext.Provider value={cliHost}><BackgroundCallsContext.Provider value={backgroundCallStates}><PaneObservingContext.Provider value={observing}><MessageReaderContext.Provider value={readMessage}><div className="session-workspace" data-side-source={canAskSideQuestion(ownedSession, session, inCloud(session)) ? session.id : undefined} inert={!canAdmit() || !visible} data-active={active} style={ownWidth} ref={composer.workspaceRef} onFocusCapture={onActivate} onPointerDownCapture={onActivate} {...timelineFind.keys}>
     {infoOpen && <SessionInfoDialog info={sessionInfoView(snapshot, session, selectedProjectId)} demo={demoMode} onClose={closeInfo}
       // The conversation of the Claude Code CLI the session continues: read when the window opens; another provider has none.
       conversation={ownedSession && !demoMode && session.providerConversation === true

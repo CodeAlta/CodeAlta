@@ -72,6 +72,7 @@ export function createTimelineScrollMemory() {
   return {
     open(id: string) {
       function remember(id: string, top: number, following: boolean) {
+        lastTop = top;
         positions.delete(id);
         if (following) page = undefined;
         positions.set(id, { top, following, page });
@@ -79,6 +80,7 @@ export function createTimelineScrollMemory() {
       }
       const kept = positions.get(id);
       const saved = kept ?? { top: 0, following: true, page: undefined };
+      let lastTop = saved.top;
       let following = saved.following;
       let page = saved.page;
       let restoring = true; // Ignore loading/layout scroll events even for a new following session.
@@ -88,6 +90,8 @@ export function createTimelineScrollMemory() {
       let lastScrollRecorded = false;
       return {
         initialPage: saved.page,
+        savedTop: () => lastTop,
+        currentPage: () => page,
         rememberPage(value: TimelinePagePosition) {
           page = value;
           const position = positions.get(id);
@@ -147,7 +151,7 @@ export function createTimelineScrollMemory() {
 
 // Keep scroller, history settlement and follow wiring together so mounted layout changes
 // receive the same per-session scroll policy as content mutations.
-export function useTimelinePosition(sessionId: string, memory: ReturnType<typeof createTimelineScrollMemory>) {
+export function useTimelinePosition(sessionId: string, memory: ReturnType<typeof createTimelineScrollMemory>, visible = true) {
   const elementRef = useRef<HTMLDivElement>(null);
   const [selection] = useState(() => memory.open(sessionId));
   const [following, setFollowing] = useState(selection.following);
@@ -249,11 +253,11 @@ export function useTimelinePosition(sessionId: string, memory: ReturnType<typeof
     if (!element) return;
     let frame = 0;
     const scrollBottom = () => {
-      if (!selection.following()) return;
+      if (!selection.following() || !element.clientHeight) return;
       layoutUntil.current = performance.now() + 120; // Native scroll anchoring can settle after the first resize frame.
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
-        if (selection.following()) element.scrollTop = bottomScrollTop(element);
+        if (selection.following() && element.clientHeight) element.scrollTop = bottomScrollTop(element);
       });
     };
     // DOM mutations do not report layout growth from images, fonts or CSS. Observe the
@@ -270,6 +274,27 @@ export function useTimelinePosition(sessionId: string, memory: ReturnType<typeof
     changed();
     return () => { observer.disconnect(); sizes.disconnect(); cancelAnimationFrame(frame); cancelAnimationFrame(restoreFrame.current); };
   }, [selection]);
+  const wasVisible = useRef(visible);
+  useLayoutEffect(() => {
+    const previous = wasVisible.current;
+    wasVisible.current = visible;
+    if (previous === visible || !visible) return;
+    const element = elementRef.current;
+    if (!element || !element.clientHeight) return;
+    if (selection.following()) {
+      element.scrollTop = bottomScrollTop(element);
+    } else {
+      const page = selection.currentPage();
+      const prompt = page && element.querySelector<HTMLElement>(`[data-prompt-offset="${page.prompt}"]`);
+      const target = prompt && page
+        ? element.scrollTop + prompt.getBoundingClientRect().top - element.getBoundingClientRect().top - page.inset
+        : Math.min(selection.savedTop(), bottomScrollTop(element));
+      element.scrollTop = Math.max(0, Math.min(target, bottomScrollTop(element)));
+      selection.pauseAt(element.scrollTop);
+    }
+    placed(element);
+    observedHeight.current = element.scrollHeight;
+  }, [visible, selection]);
   function settled() {
     const element = elementRef.current;
     if (!element) return;
@@ -302,6 +327,7 @@ export function useTimelinePosition(sessionId: string, memory: ReturnType<typeof
     lastScroll.current = { scrollTop: element.scrollTop, scrollHeight: element.scrollHeight, clientHeight: element.clientHeight };
   }
   function scroll(element: HTMLDivElement) {
+    if (!element.clientHeight) return;
     const last = lastScroll.current;
     placed(element);
     const readerUp = !!last && readerScrolledUp(last, element, performance.now() <= goingUp.current);

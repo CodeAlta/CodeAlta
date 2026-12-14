@@ -76,6 +76,8 @@ export type Confirmation = typeof confirmations[number];
 export const confirmationStorageKey = (confirmation: Confirmation) => `codealta.desktop.confirm.${confirmation}.v1`;
 /** Whether the sessions of the window share a single tab; nothing is kept until the user chooses. */
 export const singleSessionTabStorageKey = "codealta.desktop.single-session-tab.v1";
+/** Whether hidden session tabs stay mounted instead of unmounting behind other tabs; off by default. */
+export const keepHiddenSessionTabsStorageKey = "codealta.desktop.keep-hidden-session-tabs.v1";
 type Preference = "theme" | "scheme" | "sort" | "rail" | "recent" | "subAgents";
 export type PreferenceNotices = Partial<Record<Preference, PreferenceIssue>>;
 
@@ -117,6 +119,7 @@ export function useWindowPreferences() {
     rail: readPreference(projectRailVisibilityKey, ["expanded", "collapsed"], "expanded"),
     confirm: Object.fromEntries(confirmations.map(value => [value, readPreference(confirmationStorageKey(value), ["ask", "skip"], "ask").value === "ask"])) as Record<Confirmation, boolean>,
     singleTab: readPreference(singleSessionTabStorageKey, ["on", "off"], "off").value === "on",
+    keepHiddenTabs: readPreference(keepHiddenSessionTabsStorageKey, ["on", "off"], "off").value === "on",
     grouping: readPreference(projectGroupingStorageKey, ["labels", "flat"], "labels").value as ProjectGrouping,
     explorerViewMode: readPreference<ExplorerViewMode>(explorerViewModeStorageKey, explorerViewModes, "tree").value,
     titleBar: readPreference<TitleBarButtons>(titleBarButtonsStorageKey, titleBarButtonsChoices, "auto").value,
@@ -205,6 +208,12 @@ export function useWindowPreferences() {
     updateSingleSessionTab(value);
     try { localStorage.setItem(singleSessionTabStorageKey, value ? "on" : "off"); } catch { /* Several tabs again at the next start. */ }
   }
+  // Whether hidden session tabs stay mounted so switching back preserves their internal state without reloading.
+  const [keepHiddenSessionTabs, updateKeepHiddenSessionTabs] = useState(initial.keepHiddenTabs);
+  function setKeepHiddenSessionTabs(value: boolean) {
+    updateKeepHiddenSessionTabs(value);
+    try { localStorage.setItem(keepHiddenSessionTabsStorageKey, value ? "on" : "off"); } catch { /* Unmounted again at the next start. */ }
+  }
   // Whether the Explorer lists the projects under their labels. A choice that could not be kept still stands until the window is closed.
   const [projectGrouping, updateGrouping] = useState<ProjectGrouping>(initial.grouping);
   function setProjectGrouping(value: ProjectGrouping) {
@@ -242,5 +251,5 @@ export function useWindowPreferences() {
   const appearance: ShownAppearance = useMemo(() => ({ theme: shownTheme, scheme: colorScheme, palette: schemePalette(shownScheme, variant) }), [shownTheme, colorScheme, shownScheme, variant]);
   return { theme, shownTheme, variant, appearance, setTheme, darker, setDarker, colorScheme, shownScheme, setColorScheme, customSchemes, setCustomSchemes,
     projectSort, setProjectSort, railState, setDesktopCollapsed, toggleRail, closeNarrowRail, notices, recentSessionCount, setRecentSessionCount, subAgentCount, setSubAgentCount, confirms, setConfirm,
-    singleSessionTab, setSingleSessionTab, projectGrouping, setProjectGrouping, explorerViewMode, setExplorerViewMode, titleBarButtons, setTitleBarButtons };
+    singleSessionTab, setSingleSessionTab, keepHiddenSessionTabs, setKeepHiddenSessionTabs, projectGrouping, setProjectGrouping, explorerViewMode, setExplorerViewMode, titleBarButtons, setTitleBarButtons };
 }

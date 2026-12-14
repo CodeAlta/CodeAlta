@@ -183,7 +183,7 @@ export function SessionTabStrip({ state, snapshot, drafts, select, close, reopen
   /** The sessions another process holds, with its kind: their tab says so. */
   elsewhere?: ReadonlyMap<string, Readonly<{ kind: ElsewhereKind }>>;
   capture: () => () => boolean; children: ReactNode;
-  renderSession?: (tab: SessionTab, visible: boolean) => ReactNode;
+  renderSession?: (tab: SessionTab, visible: boolean, docked?: boolean) => ReactNode;
   newSessionLabel?: string;
   files?: FileTabs; renderFile?: (tab: FileTab, visible: boolean) => ReactNode;
   /** Activates a file tab, or with null returns to the session selection. */
@@ -595,9 +595,9 @@ export function SessionTabStrip({ state, snapshot, drafts, select, close, reopen
         const file = files.open.find(value => fileNodeId(value) === node.getId());
         if (file) return renderFile ? <SessionTabContent node={node}>{visible => renderFile(file, visible)}</SessionTabContent> : null;
         const tab = state.open.find(tab => sessionNodeId(tab) === node.getId());
-        return tab && renderSession ? <SessionTabContent node={node}>{visible => renderSession(tab, visible)}</SessionTabContent> : null;
+        return tab && renderSession ? <SessionTabContent node={node}>{visible => renderSession(tab, visible, true)}</SessionTabContent> : null;
       }} /></div>
-    {background?.map(tab => <Fragment key={sessionNodeId(tab)}>{renderSession?.(tab, false)}</Fragment>)}
+    {background?.map(tab => <Fragment key={sessionNodeId(tab)}>{renderSession?.(tab, false, false)}</Fragment>)}
     {drag.preview && <div className="session-drop-preview" aria-hidden="true" style={{ left: drag.preview.rect.x, top: drag.preview.rect.y,
       width: drag.preview.rect.width, height: drag.preview.rect.height }} />}
     {externalDrag && external && <div className="window-drop-indicator" data-refused={externalDrag.refused ? "true" : undefined} role="status"

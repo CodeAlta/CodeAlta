@@ -167,6 +167,10 @@ Right-click a tab, or press `Shift+F10` on it, for **Close**, **Close others**, 
 
 Turn on **Single tab for sessions** in **Settings > Sessions** (off by default) to show every session you open, and the new-session prompt of a project, in one tab. A session that leaves the tab keeps working; other tabs, such as editors, are not concerned.
 
+### Keep hidden session tabs mounted
+
+By default, a session tab hidden behind another tab unmounts its transcript to save memory and restores your scroll position when you switch back. Turn on **Keep hidden session tabs mounted** in **Settings > Sessions** (off by default) to keep hidden session tabs mounted in memory so expanded cards, loaded older history, in-pane search and scroll state stay as you left them across tab switches.
+
 ## Split panes
 
 In CodeAlta Desktop, tabs can be arranged in panes:

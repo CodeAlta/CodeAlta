@@ -23,7 +23,7 @@ export const windowSettingIds = Object.freeze(["appearance.theme", "appearance.d
   "appearance.collapse_rail", "appearance.title_bar_buttons", "appearance.focused_timeline", "appearance.folded_images",
   "appearance.entry_appearance", "appearance.changes_view", "general.language", "general.welcome_at_startup", "general.animate_welcome",
   "spaces.show_others", "providers.enabled_first", "models.group_by_provider", "plugins.pictures", "about.release_notes.hide_on_startup",
-  "permissions.confirm_session_delete", "permissions.confirm_project_archive", "permissions.confirm_plugin_stop", "sessions.single_tab", "models.picker_rows",
+  "permissions.confirm_session_delete", "permissions.confirm_project_archive", "permissions.confirm_plugin_stop", "sessions.single_tab", "sessions.keep_hidden_tabs", "models.picker_rows",
   "speech.microphone"] as const);
 export type WindowSettingId = typeof windowSettingIds[number];
 
@@ -42,6 +42,7 @@ export type WindowSettingSources = Readonly<{
   titleBarButtons: TitleBarButtons; setTitleBarButtons(value: TitleBarButtons): void;
   confirms: Readonly<Record<Confirmation, boolean>>; setConfirm(confirmation: Confirmation, ask: boolean): void;
   singleTab: boolean; setSingleTab(value: boolean): void;
+  keepHiddenTabs: boolean; setKeepHiddenTabs(value: boolean): void;
   language: string; setLanguage(value: string): void;
   showOthers: boolean; setShowOthers(value: boolean): void;
   hideReleaseNotes: boolean; setHideReleaseNotes(value: boolean): void;
@@ -65,7 +66,7 @@ export function useWindowSettingBindings(sources: WindowSettingSources): Readonl
   const [modelList, setModelList] = useModelListPreferences();
   const [pluginView, setPluginView] = usePluginViewPreferences();
   const latest = useRef(sources); latest.current = sources;
-  const { theme, darker, colorScheme, customSchemes, projectSort, recentSessionCount, subAgentCount, railCollapsed, titleBarButtons, confirms, singleTab, language, showOthers, hideReleaseNotes } = sources;
+  const { theme, darker, colorScheme, customSchemes, projectSort, recentSessionCount, subAgentCount, railCollapsed, titleBarButtons, confirms, singleTab, keepHiddenTabs, language, showOthers, hideReleaseNotes } = sources;
   return useMemo(() => {
     const now = () => latest.current;
     const schemeChoices = [...colorSchemes.map(scheme => ({ value: scheme.id, label: scheme.name })),
@@ -105,12 +106,13 @@ export function useWindowSettingBindings(sources: WindowSettingSources): Readonl
       "permissions.confirm_project_archive": { value: confirms.projectArchive, set: bool(value => now().setConfirm("projectArchive", value)) },
       "permissions.confirm_plugin_stop": { value: confirms.pluginStop, set: bool(value => now().setConfirm("pluginStop", value)) },
       "sessions.single_tab": { value: singleTab, set: bool(value => now().setSingleTab(value)) },
+      "sessions.keep_hidden_tabs": { value: keepHiddenTabs, set: bool(value => now().setKeepHiddenTabs(value)) },
       "models.picker_rows": { value: pickerRows,
         set: value => integer(value, minimumModelPickerRows, maximumModelPickerRows) ? (modelPickerPreferences.set(value as number), null) : `A count from ${minimumModelPickerRows} to ${maximumModelPickerRows}.` },
     };
     return new Map(Object.entries(entries));
   }, [theme, darker, colorScheme, customSchemes, fonts, setFonts, projectSort, recentSessionCount, subAgentCount, railCollapsed, titleBarButtons, emphasis, setEmphasis, changes, setChanges,
-    landing, confirms, singleTab, language, showOthers, hideReleaseNotes, pickerRows, providerList.enabledFirst, setProviderList, modelList.grouped, setModelList, pluginView.images, setPluginView]);
+    landing, confirms, singleTab, keepHiddenTabs, language, showOthers, hideReleaseNotes, pickerRows, providerList.enabledFirst, setProviderList, modelList.grouped, setModelList, pluginView.images, setPluginView]);
 }
 
 /**
