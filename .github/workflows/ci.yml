@@ -107,10 +107,11 @@ jobs:
       - name: "Build"
         run: dotnet build src/CodeAlta.slnx -c Release
       - name: "Test"
-        shell: bash
+        shell: pwsh
+        # Use pwsh so elevated Windows runners do not inherit MSYS2 Git Bash's SeBackupPrivilege (which bypasses NTFS deny ACLs).
         # A test that hangs is named and its run stopped, instead of the job running out of time. The limits of the tests
         # are 4 times longer on CI (src/TestSupport/TestTime.cs): a stuck test can take minutes to fail by itself.
-        run: dotnet test src/CodeAlta.slnx -c Release --no-build --blame-hang-timeout 25m --blame-hang-dump-type none --filter "$TEST_FILTER"
+        run: dotnet test src/CodeAlta.slnx -c Release --no-build --blame-hang-timeout 25m --blame-hang-dump-type none --filter "$env:TEST_FILTER"
 
   # The frontend tests import the generated contracts and @neoastra/client, not the built page.
   frontend-client:
