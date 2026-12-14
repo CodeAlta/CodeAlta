@@ -186,6 +186,7 @@ test("a computer that manages a machine through the server sees its providers an
 
 test("the computer that manages a machine signs it in from here: the page opens in this browser, and the machine keeps the sign-in", { skip: !edge, timeout: testLimit(90_000) }, async () => {
   await withCanvas(async page => {
+    await page.evaluate(`window.machineFixture.show("settings-managed")`);
     const section = ".machine-signins-section";
     await page.until(`document.querySelectorAll('${section} li').length === 5`, "the sign-ins of the machine");
     assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('${section} li')].map(row => row.dataset.state)`), ["signed_out", "signed_out", "unknown", "unknown", "signed_in"]);
@@ -199,6 +200,8 @@ test("the computer that manages a machine signs it in from here: the page opens 
     // Codex signs in with the browser of this computer: the dialog follows the machine until it is signed in.
     await page.clickText(`${section} .bp6-button`, "Sign in…");
     await page.until(`document.querySelector('.machine-provider-signin-dialog [role=status]')?.textContent.includes('browser that opened on this computer')`, "the browser opened");
+    // The Settings page can render again while the browser is open, for example when Fleet reports a change.
+    await page.evaluate(`window.machineFixture.refreshMachinePage()`);
     await page.until(`document.querySelector('.machine-provider-signin-dialog [role=status]')?.textContent.includes('signed in on build-box as me@example.com')`, "signed in");
     await page.clickText(".machine-provider-signin-dialog .bp6-button", "Done");
     await page.until(`document.querySelector('${section} li')?.dataset.state === 'signed_in'`, "Codex signed in");
@@ -227,7 +230,7 @@ test("the computer that manages a machine signs it in from here: the page opens 
     await page.clickText(`${section} li:nth-child(5) .bp6-button`, "Sign out");
     await page.until(`window.machineFixture.calls.some(call => call.includes('signOut'))`, "the sign-out asked");
     const asked = (await calls(page)).filter(call => call.signInStart || call.signInCode || call.signOut);
-    assert.deepEqual(asked.filter((call, index, all) => all.findIndex(other => JSON.stringify(other) === JSON.stringify(call)) === index),
+    assert.deepEqual(asked,
       [{ signInStart: ["provider", "codex"] }, { signInStart: ["provider", "vibe"] }, { signInStart: ["provider", "agent"] }, { signInCode: "agent" }, { signOut: ["mcp", "linear"] }]);
     assert.ok(!JSON.stringify(await calls(page)).includes("sk-agent"), "the key is never recorded by the page");
     assert.deepEqual(page.problems, []);
