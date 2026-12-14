@@ -592,7 +592,9 @@ public sealed class GitWorktreeService
                 // By its name, and never with a prune, which forgets every worktree whose folder is gone and not
                 // only this one. What git refuses to forget this way, such as a folder that lost its `.git`,
                 // stays listed, and what git said is the answer.
-                var forget = await _run(home, ["worktree", "remove", target.Path], ReadTimeout, cancellationToken).ConfigureAwait(false);
+                // When the parent is gone too, Git for Windows only matches the path with the slashes it lists.
+                var path = target.Path.Replace(Path.DirectorySeparatorChar, '/');
+                var forget = await _run(home, ["worktree", "remove", path], ReadTimeout, cancellationToken).ConfigureAwait(false);
                 if (!forget.Succeeded)
                 {
                     return new(StatusOf(forget), Message(forget));
