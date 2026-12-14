@@ -182,8 +182,20 @@ public sealed class FleetMachineAlta : IPluginAltaService
         var (provider, model) = (options.GetValueOrDefault("provider"), options.GetValueOrDefault("model"));
         if (options.GetValueOrDefault("tier") is { } tier)
         {
-            var resolved = await client.ReadSessionAsync(new FleetSessionReadParams("model.resolve") { Options = new Dictionary<string, string> { ["tier"] = tier } }, cancellationToken)
-                .ConfigureAwait(false);
+            var lookup = new Dictionary<string, string> { ["tier"] = tier };
+            if (options.TryGetValue("space", out var space)) lookup["space"] = space;
+            FleetSessionReadResult resolved;
+            try
+            {
+                resolved = await client.ReadSessionAsync(new("model.resolve") { Options = lookup }, cancellationToken).ConfigureAwait(false);
+            }
+            catch (FleetException exception) when (lookup.ContainsKey("space") && (tier is "complex" or "standard" or "quick")
+                && exception.Error.Code == FleetErrorCodes.InvalidParams && exception.Message.Contains("has no option 'space'", StringComparison.Ordinal))
+            {
+                // Older machines only resolve the three built-in tiers in their current space.
+                lookup.Remove("space");
+                resolved = await client.ReadSessionAsync(new("model.resolve") { Options = lookup }, cancellationToken).ConfigureAwait(false);
+            }
             var record = resolved.Records.FirstOrDefault(static item => Text(item, "providerKey") is not null || Text(item, "providerId") is not null);
             if (resolved.ExitCode != 0 || record.ValueKind != JsonValueKind.Object) return Failed("model.unresolved", resolved.Error ?? $"{_name} has no model for the tier '{tier}'.");
             (provider, model) = (Text(record, "providerKey") ?? Text(record, "providerId"), Text(record, "modelId"));
@@ -206,6 +218,12 @@ public sealed class FleetMachineAlta : IPluginAltaService
         for (var index = 0; index < words.Count; index++)
         {
             var word = words[index];
+            if (word.StartsWith("--tier=", StringComparison.Ordinal) && known.ContainsKey("tier"))
+            {
+                options["tier"] = word["--tier=".Length..];
+                continue;
+            }
+
             if (!word.StartsWith("--", StringComparison.Ordinal) || !known.TryGetValue(word[2..], out var takesValue)) return false;
             if (!takesValue) options[word[2..]] = "";
             else if (++index >= words.Count) return false;

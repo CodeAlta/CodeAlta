@@ -146,6 +146,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         Read("model list"),
         Read("model show"),
         Read("model resolve"),
+        Read("model tiers"),
         Read("prompt list", supportsCatalogOnlyContext: true),
         Read("prompt show", supportsCatalogOnlyContext: true),
         Mutating("prompt create", requiresRuntime: false, supportsCatalogOnlyContext: true),
@@ -1903,6 +1904,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         group.Add(CreateModelListCommand(context, providerGroupAlias: false));
         group.Add(CreateModelShowCommand(context));
         group.Add(CreateModelResolveCommand(context));
+        group.Add(CreateModelTiersCommand(context));
         AddHelpText(group, "Examples: `alta model list --provider codex`; `alta model resolve --same-model-as <session-id> --reasoning low`.");
         return group;
     }
@@ -1947,9 +1949,11 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
     private static Command CreateModelResolveCommand(AltaCommandContext context)
     {
         var options = new AltaModelSelectionOptions();
+        string? space = null;
         var command = Leaf("resolve", "Resolve model selection using session-create precedence rules.");
         AddModelSelectionOptions(command, options);
-        command.Add(async (_, _) => await HandleModelResolveAsync(context, options).ConfigureAwait(false));
+        command.Add("space=", "Space of the new session.", value => space = value);
+        command.Add(async (_, _) => await HandleModelResolveAsync(context, options, space).ConfigureAwait(false));
         return command;
     }
 
@@ -5632,9 +5636,12 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         return AltaExitCodes.Success;
     }
 
-    private static async ValueTask<int> HandleModelResolveAsync(AltaCommandContext context, AltaModelSelectionOptions options)
+    private static async ValueTask<int> HandleModelResolveAsync(AltaCommandContext context, AltaModelSelectionOptions options, string? space)
     {
-        var result = await ResolveModelSelectionAsync(context, options, "alta model resolve").ConfigureAwait(false);
+        const string path = "alta model resolve";
+        var (spaceId, exitCode) = await ResolveNewSessionSpaceAsync(context, space, path).ConfigureAwait(false);
+        if (exitCode != AltaExitCodes.Success) return exitCode;
+        var result = await ResolveModelSelectionAsync(context, options, path, projectRoot: null, sessionPreparation: false, spaceId, projectId: null).ConfigureAwait(false);
         if (result.ExitCode != AltaExitCodes.Success)
         {
             return result.ExitCode;
@@ -6135,9 +6142,6 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         // A session that an alta command creates gets the tools of Code Mode as the sessions of the window do.
         return context.Services.Get<Scripts.CodeModeSessionTools>()?.Create(dispatcher, caller, tools, providerKey, modelId) ?? tools;
     }
-
-    private static Task<ModelResolutionResult> ResolveModelSelectionAsync(AltaCommandContext context, AltaModelSelectionOptions request, string commandPath = "alta model resolve")
-        => ResolveModelSelectionAsync(context, request, commandPath, projectRoot: null, sessionPreparation: false, spaceId: null, projectId: null);
 
     // projectRoot: the folder of the project a session is created in, whose configuration names the default provider first.
     private static async Task<ModelResolutionResult> ResolveModelSelectionAsync(AltaCommandContext context, AltaModelSelectionOptions request, string commandPath, string? projectRoot, bool sessionPreparation,

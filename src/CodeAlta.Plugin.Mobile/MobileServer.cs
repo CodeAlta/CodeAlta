@@ -224,6 +224,7 @@ internal sealed partial class MobileServer : IAsyncDisposable
         api.MapGet("/sessions/{id}/jobs/{jobId}", async (string id, string jobId, CancellationToken ct) => Json(await _options.Api.JobAsync(id, jobId, false, ct).ConfigureAwait(false)));
         api.MapPost("/sessions/{id}/jobs/{jobId}/stop", async (string id, string jobId, CancellationToken ct) => Json(await _options.Api.JobAsync(id, jobId, true, ct).ConfigureAwait(false)));
         api.MapGet("/projects", async (CancellationToken ct) => Json(await _options.Api.ProjectsAsync(ct).ConfigureAwait(false)));
+        api.MapGet("/tiers", async (string? project, CancellationToken ct) => Json(await _options.Api.TierOptionsAsync(project, ct).ConfigureAwait(false)));
         api.MapGet("/options", async (CancellationToken ct) => Json(await _options.Api.OptionsAsync(ct).ConfigureAwait(false)));
         api.MapPost("/sessions", async (HttpRequest request, CancellationToken ct) =>
         {

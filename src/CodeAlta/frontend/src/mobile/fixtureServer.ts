@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Machine, WaitingRun } from "./contract";
-import type { ApprovalAutomation, ApprovalRequest, ApprovalResult, Ask, AskResult, BackgroundJob, Live, Options, PromptSelection, QueuedPrompt, SearchMessage, Session, SessionChoices, Space, TimelineEvent, ToolCallDetail, UnqueueResult, WorkItem } from "./contract";
+import type { ApprovalAutomation, ApprovalRequest, ApprovalResult, Ask, AskResult, BackgroundJob, Live, Options, PromptSelection, QueuedPrompt, SearchMessage, Session, SessionChoices, Space, TierOptions, TimelineEvent, ToolCallDetail, UnqueueResult, WorkItem } from "./contract";
 
 /** The policy the plugin's server sets on the page (the contract of the phone page). */
 export const mobilePolicy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -28,6 +28,7 @@ export async function startFixtureServer(files: Readonly<Record<string, Readonly
     /** The choices of the sessions; a session without is on the Codex ones (`fixtureChoices`). */
     choices: new Map<string, SessionChoices>(),
     options: null as Options | null,
+    projectTiers: new Map<string, TierOptions>(),
     projects: [{ id: "p1", path: "C:/code/parser", name: "parser", space: fixtureSpaces[0] }, { id: "p2", path: "C:/code/site", name: "site", space: fixtureSpaces[1] }],
     /** The spaces the phone sees (empty: every space). */
     spaces: [...fixtureSpaces] as Space[],
@@ -268,6 +269,7 @@ export async function startFixtureServer(files: Readonly<Record<string, Readonly
       if (result.ok) state.waiting = state.waiting.filter(run => run.runId !== (body as { runId: string }).runId);
       return send(response, 200, result);
     }
+    if (path === "/api/tiers") return send(response, 200, state.projectTiers.get(url.searchParams.get("project") ?? "") ?? { tiers: state.options?.tiers ?? [], error: null });
     if (path === "/api/options") return send(response, 200, machine !== "local" && state.machineOptions.has(machine) ? state.machineOptions.get(machine) : state.options);
     const queuePath = /^\/api\/sessions\/([^/]+)\/queue(?:\/([^/]+)\/remove)?$/.exec(path);
     if (queuePath) {

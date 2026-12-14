@@ -16,6 +16,11 @@ internal sealed partial class MobileServer
             var (page, error) = await MachineAsync(machineId, null, ct).ConfigureAwait(false);
             return error ?? Json(await page!.Api.ProjectsAsync(ct).ConfigureAwait(false));
         });
+        api.MapGet("/machines/{machineId}/tiers", async (string machineId, string? project, CancellationToken ct) =>
+        {
+            var (page, error) = await MachineAsync(machineId, null, ct).ConfigureAwait(false);
+            return error ?? Json(await page!.Api.TierOptionsAsync(project, ct).ConfigureAwait(false));
+        });
         api.MapGet("/machines/{machineId}/options", async (string machineId, CancellationToken ct) =>
         {
             var (page, error) = await MachineAsync(machineId, null, ct).ConfigureAwait(false);

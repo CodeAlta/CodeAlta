@@ -49,7 +49,12 @@ test("the phone page signs in from its link, lists and follows sessions, opens, 
   const minute = 60_000;
   let seq = 0;
   const event = (kind: string, text: string, activityId: string | null = null): TimelineEvent => ({ seq: ++seq, at: new Date().toISOString(), kind, text, activityId });
-  server.state.options = options;
+  server.state.options = { ...options, scopedTiers: true };
+  const docsTiers = { tiers: [...options.tiers, {
+    tier: "review", label: "Documentation review", description: "Check changes in this space.",
+    provider: "codex", model: "gpt-6.1", reasoning: "medium", error: null,
+  }], error: null };
+  server.state.projectTiers.set("p2", docsTiers);
   server.state.projects.push({ id: "audast", path: "C:\\code\\audast", name: "audast", space: { id: "default", name: "Default", color: null, icon: null } });
   server.state.sessions = [
     session("s1", "Fix the parser", "p1", 2, { kind: "assistant", line: "Fixed." }),
@@ -362,7 +367,23 @@ test("the phone page signs in from its link, lists and follows sessions, opens, 
     await waitFor(`document.querySelector('#detail-title').textContent === "Write the docs"`, "the docs session");
     await evaluate(tapMenuItem("#menu-new"));
     await waitFor(`document.getElementById('new-project').value === 'p2'`, "the viewed session's project");
-    await evaluate(`(() => { const select = document.getElementById('new-project'); select.value = 'p1'; select.dispatchEvent(new Event('change')); })()`);
+    await waitFor("!document.getElementById('new-start').disabled", "the destination tiers");
+    await click("#new-model");
+    await waitFor(shown("#tiers .tier-description"), "guidance visible without a pointer");
+    assert.deepEqual(await texts("#tiers .tier-description"), ["Check changes in this space."]);
+    await click("#tiers button:has(.tier-description)");
+    await waitFor(`document.getElementById('new-model-name').textContent.startsWith('Documentation review')`, "the selected custom tier");
+    await click("#model-done");
+    const chooseProject = (id: string) => evaluate(`(() => { const select = document.getElementById('new-project'); select.value = ${JSON.stringify(id)}; select.dispatchEvent(new Event('change')); })()`);
+    await chooseProject("p1");
+    server.state.projectTiers.set("p2", { error: "Could not read tiers." });
+    await chooseProject("p2");
+    await waitFor(`document.getElementById('new-note').textContent === 'Could not read tiers.'`, "a temporary read failure");
+    server.state.projectTiers.set("p2", docsTiers);
+    await chooseProject("p1");
+    await chooseProject("p2");
+    await waitFor(`document.getElementById('new-model-name').textContent.startsWith('Documentation review')`, "the tier is still remembered after a failed read");
+    await chooseProject("p1");
     await click("#back");
     await click("#new");
     await waitFor(`document.getElementById('new-project').value === 'p1'`, "the last selected project");

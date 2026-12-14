@@ -1,6 +1,8 @@
 using System.Buffers.Text;
 using System.Text.Json;
 using CodeAlta.Agent.Runtime;
+using CodeAlta.Catalog;
+using CodeAlta.Catalog.ModelTiers;
 using CodeAlta.Fleet.Client;
 using CodeAlta.Fleet.Identity;
 using CodeAlta.Fleet.NodeApi;
@@ -24,9 +26,25 @@ public sealed class FleetNodeReadTests
     // The old API has no upload. A refusal must not silently send just the text.
     private sealed class OlderMachine : IFleetSessionAccess
     {
-        public Task<FleetSessionReadResult> ReadSessionAsync(FleetSessionReadParams parameters, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public List<(string? Space, string? Tier)> TierReads { get; } = [];
+        public List<FleetCreateSessionParams> Creations { get; } = [];
+
+        public Task<FleetSessionReadResult> ReadSessionAsync(FleetSessionReadParams parameters, CancellationToken cancellationToken)
+        {
+            Assert.AreEqual("model.resolve", parameters.Read);
+            var space = parameters.Options?.GetValueOrDefault("space");
+            TierReads.Add((space, parameters.Options?.GetValueOrDefault("tier")));
+            if (space is not null)
+                throw new FleetException(FleetErrorCodes.InvalidParams, message: "'model.resolve' has no option 'space'.");
+            using var record = JsonDocument.Parse("""{"type":"alta.model.selection","providerKey":"old","modelId":"old-model"}""");
+            return Task.FromResult(new FleetSessionReadResult(0, [record.RootElement.Clone()], false));
+        }
         public Task<FleetSessionState> GetSessionStateAsync(string sessionId, CancellationToken cancellationToken) => throw new NotSupportedException();
-        public Task<FleetCreateSessionResult> CreateSessionAsync(FleetCreateSessionParams parameters, string? retryKey, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<FleetCreateSessionResult> CreateSessionAsync(FleetCreateSessionParams parameters, string? retryKey, CancellationToken cancellationToken)
+        {
+            Creations.Add(parameters);
+            return Task.FromResult(new FleetCreateSessionResult("session", "old", null));
+        }
         public Task<FleetCommandResult> SendAsync(FleetSendParams parameters, string? retryKey, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task<FleetQueueResult> QueueAsync(FleetQueueParams parameters, string? retryKey, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task<FleetCommandResult> SteerAsync(FleetSteerParams parameters, string? retryKey, CancellationToken cancellationToken) => throw new NotSupportedException();
@@ -48,6 +66,22 @@ public sealed class FleetNodeReadTests
             StringAssert.Contains(result.TranscriptJsonl, "Update CodeAlta");
         }
         finally { File.Delete(path); }
+    }
+
+    [TestMethod]
+    public async Task OlderMachine_OnlyRetriesBuiltInTiersWithoutTheSpaceOption()
+    {
+        var machine = new OlderMachine();
+        var alta = new FleetMachineAlta("old", _ => ValueTask.FromResult<IFleetSessionAccess?>(machine));
+        var builtin = await alta.InvokeAsync(["session", "create", "--global", "--space", "work", "--tier", "quick"], cancellationToken: TestContext.CancellationToken);
+        Assert.AreEqual(0, builtin.ExitCode, builtin.Error);
+        var created = machine.Creations.Single();
+        Assert.AreEqual(("work", "old-model"), (created.SpaceId, created.Selection?.ModelId));
+
+        var custom = await alta.InvokeAsync(["session", "create", "--global", "--space", "work", "--tier", "review"], cancellationToken: TestContext.CancellationToken);
+        Assert.AreNotEqual(0, custom.ExitCode);
+        CollectionAssert.AreEqual(new (string?, string?)[] { ("work", "quick"), (null, "quick"), ("work", "review") }, machine.TierReads.ToArray());
+        Assert.HasCount(1, machine.Creations);
     }
 
     [TestMethod]
@@ -179,6 +213,38 @@ public sealed class FleetNodeReadTests
         Assert.AreEqual(0, whole.ExitCode, whole.Error);
         var image = Records(whole).Single(item => Text(item, "type") == "alta.session.image");
         CollectionAssert.AreEqual(png, Convert.FromBase64String(image.GetProperty("base64").GetString()!));
+    }
+
+    [TestMethod]
+    [DataRow("work-review")]
+    [DataRow("--worktree")]
+    public async Task Phone_ReadsAndUsesCustomTiersOfTheDestinationSpace(string tierName)
+    {
+        var token = TestContext.CancellationToken;
+        await using var fixture = await NodeFixture.StartAsync(token);
+        var spaces = fixture.Node.Host.SpaceCatalog;
+        Assert.IsTrue((await spaces.CreateAsync("Review", cancellationToken: token)).Succeeded);
+        var tiers = ModelSettings.Read(new CodeAltaModelSettingsDocument
+        {
+            CustomTiers = [new() { Name = tierName, Label = "Work review", Models = [$"scripted:{ScriptedNodeProvider.Model}"] }],
+        });
+        Assert.IsTrue((await spaces.UpdateSettingsAsync("review",
+            _ => new SpaceSettings(new SpaceNewSessions(Tiers: SpaceModelTiers.From(tiers.Tiers))), token)).Succeeded);
+        await using var client = await FleetNodeClient.ConnectAsync(await fixture.PairViewerAsync(token), fixture.ViewerIdentity, token);
+        var alta = new FleetMachineAlta("test-node", _ => ValueTask.FromResult<FleetNodeClient?>(client));
+
+        var choices = await alta.InvokeAsync(["model", "tiers", "--space", "review"], cancellationToken: token);
+        Assert.AreEqual(0, choices.ExitCode, choices.Error);
+        var tier = Records(choices).Single(item => Text(item, "tier") == tierName);
+        Assert.AreEqual("Work review", Text(tier, "label"));
+        Assert.AreEqual(ScriptedNodeProvider.Model, Text(tier, "modelId"));
+
+        string[] selection = tierName.StartsWith('-') ? [$"--tier={tierName}"] : ["--tier", tierName];
+        var created = await alta.InvokeAsync(["session", "create", "--global", "--space", "review", .. selection], cancellationToken: token);
+        Assert.AreEqual(0, created.ExitCode, created.Error);
+        var refused = await alta.InvokeAsync(["session", "create", "--global", "--space", "default", .. selection], cancellationToken: token);
+        Assert.AreNotEqual(0, refused.ExitCode);
+        StringAssert.Contains(refused.Error, tierName);
     }
 
     [TestMethod]

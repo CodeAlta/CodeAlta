@@ -571,9 +571,10 @@ textarea:focus, select:focus { outline: 2px solid var(--accent); outline-offset:
 .reasoning-labels button.on { color: var(--accent); font-weight: 600; }
 .reasoning-static { display: block; padding: .5rem 0; color: var(--text); font-size: .875rem; }
 .model-picker { display: grid; gap: .5rem; }
-.tiers { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); gap: 4px; padding-bottom: .5rem; border-bottom: 1px solid var(--line); }
+.tiers { display: grid; grid-template-columns: repeat(auto-fit, minmax(max(5.5rem, calc((100% - 8px) / 3)), 1fr)); gap: 4px; padding-bottom: .5rem; border-bottom: 1px solid var(--line); }
 .sheet-panel .tier { display: grid; gap: 0; min-width: 0; min-height: 52px; }
-.tier-name { font-size: .6875rem; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; }
+.tier-name { font-size: .6875rem; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; overflow-wrap: anywhere; }
+.tier-description { padding-top: .25rem; color: var(--muted); font-size: .75rem; line-height: 1.35; overflow-wrap: anywhere; }
 .tier-model { max-width: 100%; min-width: 0; overflow: hidden; color: var(--muted); font-size: .6875rem; text-overflow: ellipsis; white-space: nowrap; }
 .sheet-panel .tier.on { background: color-mix(in srgb, var(--accent) 14%, transparent); }
 .sheet-panel .tier.on .tier-name { color: var(--accent); }

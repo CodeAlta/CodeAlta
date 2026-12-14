@@ -48,7 +48,7 @@ export type Choice = Readonly<{ tier: string | null; provider: string; model: st
 export type ProjectPreferences = Readonly<{ agentPromptId?: string; providerKey?: string; modelId?: string; reasoningEffort?: string; tier?: string; permissionMode?: string }>;
 
 export const tierLabels: Readonly<Record<string, string>> = { complex: "Complex", standard: "Standard", quick: "Quick" };
-export const tierLabel = (tier: string): string => tierLabels[tier] ?? tier;
+export const tierLabel = (tier: string, label?: string | null): string => label || (Object.hasOwn(tierLabels, tier) ? tierLabels[tier] : tier);
 
 export const modelsOf = (options: Options, provider: string): ModelOption[] => options.models.filter(model => model.provider === provider);
 export const findModel = (options: Options, provider: string | null, id: string | null): ModelOption | undefined =>
@@ -164,7 +164,7 @@ export function choiceLabel(options: Options, choice: Choice): string {
   const model = findModel(options, choice.provider, choice.model);
   const group = groupVariants(modelsOf(options, choice.provider)).find(g => g.members.some(x => x.model.id === choice.model));
   const name = (group && entryName(group.entry)) || model?.name || choice.model || "No model";
-  return choice.tier ? `${tierLabel(choice.tier)} · ${name}` : name;
+  return choice.tier ? `${tierLabel(choice.tier, options.tiers.find(tier => tier.tier === choice.tier)?.label)} · ${name}` : name;
 }
 
 /** The request of a choice: the tier alone, or the provider, the model and the effort. */

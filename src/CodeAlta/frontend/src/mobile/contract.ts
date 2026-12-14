@@ -280,7 +280,10 @@ export type ModelOption = Readonly<{ provider: string; id: string; name: string;
 export type PromptOption = Readonly<{ id: string; name: string; description: string | null }>;
 
 /** A model tier of the settings: its model, or why it has none. */
-export type TierOption = Readonly<{ tier: string; provider: string | null; model: string | null; reasoning: string | null; error: string | null }>;
+export type TierOption = Readonly<{ tier: string; label?: string | null; description?: string | null; provider: string | null; model: string | null; reasoning: string | null; error: string | null }>;
+
+/** Model tiers for the destination of a new session. */
+export type TierOptions = Readonly<{ tiers?: readonly TierOption[]; error: string | null }>;
 
 /** A permission mode a session can be given: its id, and the name and description alta gives it (the page names those it knows). */
 export type PermissionModeOption = Readonly<{ id: string; name?: string | null; description?: string | null }>;
@@ -290,6 +293,8 @@ export type Options = Readonly<{
   models: readonly ModelOption[];
   prompts: readonly PromptOption[];
   tiers: readonly TierOption[];
+  /** Whether the phone can read the tiers for the destination project or chat. */
+  scopedTiers?: boolean;
   defaultTier: string | null;
   defaults: Readonly<{ provider: string | null; model: string | null; reasoning: string | null; prompt: string | null }> | null;
   /** The modes a new session of each provider can start in; a provider that offers none is not there. */

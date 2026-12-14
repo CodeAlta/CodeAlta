@@ -109,7 +109,7 @@ internal sealed partial class MobileApi
     /// <returns>The session, with what kept the item from being given to it; null when the phone does not see the item.</returns>
     internal async Task<JsonObject?> StartWorkItemAsync(string projectId, string kind, string id, JsonObject body, CancellationToken cancellationToken)
     {
-        if (UnknownTier(body)) return Error("Unknown tier.");
+        if (InvalidTierOption(body)) return Error("Invalid tier name.");
         // The item, in its project as the phone sees it: what one start of it is told apart by.
         if (await ReadWorkItemAsync(projectId, kind, id, cancellationToken).ConfigureAwait(false) is not { } named) return null;
         var itemId = MobileAlta.Text(named.Record, "id")!;

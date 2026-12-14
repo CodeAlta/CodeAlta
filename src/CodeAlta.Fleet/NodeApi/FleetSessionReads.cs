@@ -100,6 +100,9 @@ public static class FleetSessionReads
 
         /// <summary>Ids separated by commas.</summary>
         Ids,
+
+        /// <summary>A built-in or custom model tier name.</summary>
+        Tier,
     }
 
     /// <summary>One read or action.</summary>
@@ -138,7 +141,8 @@ public static class FleetSessionReads
         new("project.list", ["project", "list"], Target.Machine) { Options = Options(("detailed", Kind.Flag), ("all", Kind.Flag), ("space", Kind.Id)) },
         new("space.list", ["space", "list"], Target.Machine),
         new("model.list", ["model", "list"], Target.Machine) { Options = Options(("detailed", Kind.Flag), ("provider", Kind.Id)) },
-        new("model.resolve", ["model", "resolve"], Target.Machine) { Options = Options(("tier", Kind.Id)) },
+        new("model.resolve", ["model", "resolve"], Target.Machine) { Options = Options(("tier", Kind.Tier), ("space", Kind.Id)) },
+        new("model.tiers", ["model", "tiers"], Target.Machine) { Options = Options(("space", Kind.Id)) },
         new("prompt.list", ["prompt", "list"], Target.Machine) { Options = Options(("project", Kind.Id)) },
         new("provider.list", ["provider", "list"], Target.Machine) { Options = Options(("detailed", Kind.Flag)) },
         // What changes a session without starting work: no admission of the machine is at stake.
@@ -271,6 +275,12 @@ public static class FleetSessionReads
                 case Kind.Number:
                     if (!IsNumber(value)) throw Invalid($"The option '{name}' takes a number.");
                     args.Add(value);
+                    break;
+                case Kind.Tier:
+                    if (value is not { Length: > 0 and <= 32 } || !value.All(static ch => char.IsAsciiLetterOrDigit(ch) || ch == '-'))
+                        throw Invalid($"The option '{name}' takes a tier name.");
+                    if (value.StartsWith('-')) args[^1] = $"--{name}={value}";
+                    else args.Add(value);
                     break;
                 case Kind.Id:
                     if (!IsId(value)) throw Invalid($"The option '{name}' takes an id.");
