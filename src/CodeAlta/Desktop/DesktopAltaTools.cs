@@ -94,7 +94,10 @@ internal static class DesktopAltaTools
                 var allowed = await host.RuntimeService.GetSandboxMcpServersAsync(request.SessionId, token).ConfigureAwait(false);
                 var snapshot = await plugin.GetCachedDirectorySnapshotAsync(request.SessionId, request.ProjectDirectory, request.SpaceId, allowed, token).ConfigureAwait(false);
                 return new CodeModeMcpMetadata(snapshot.Servers.ToDictionary(static server => server.ServerKey,
-                    static server => new CodeModeMcpServerMetadata(server.ServerKey, server.Summary, server.Instructions, server.UiToolNames), StringComparer.Ordinal),
+                    static server => new CodeModeMcpServerMetadata(server.ServerKey, server.Summary, server.Instructions, server.UiToolNames)
+                    {
+                        Title = server.Title, Description = server.Description,
+                    }, StringComparer.Ordinal),
                     snapshot.UncachedServers);
             });
         if (notifications is not null) codeMode = codeMode.WithNotifications(notifications);

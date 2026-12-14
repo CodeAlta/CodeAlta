@@ -47,6 +47,12 @@ public sealed class CodeModeDiscoveryRankingTests
             Assert.DoesNotContain("private-marker", hit.GetProperty("description").GetString()!);
         }
 
+        foreach (var query in new[] { "atlas", "refactoring" })
+        {
+            var matches = await SearchAsync(discovery, query);
+            Assert.HasCount(3, matches.EnumerateArray().ToArray());
+            foreach (var hit in matches.EnumerateArray()) StringAssert.StartsWith(hit.GetProperty("path").GetString(), "mcp.roslynk.");
+        }
         Assert.AreEqual(JsonValueKind.String, (await SearchAsync(discovery, "privatemarker")).ValueKind);
     }
 
@@ -97,7 +103,7 @@ public sealed class CodeModeDiscoveryRankingTests
             new AgentToolSpec("read_file", "Read a file.", default)), []);
         var metadata = new CodeModeMcpMetadata(new Dictionary<string, CodeModeMcpServerMetadata>
         {
-            ["roslynk"] = new("roslynk", "C# semantic analysis", "private-marker"),
+            ["roslynk"] = new("roslynk", "C# semantic analysis", "private-marker") { Title = "Atlas", Description = "Refactoring tools" },
         }, ["cold-server"]);
         var api = new CodeModeApi([.. tools.Functions, .. CodeModeDiscovery.Functions, .. CodeModeAgentBinding.Functions,
             new("alta.session.create") { Description = "Create a session." }, new("alta.session.send") { Description = "Send a prompt." }]);

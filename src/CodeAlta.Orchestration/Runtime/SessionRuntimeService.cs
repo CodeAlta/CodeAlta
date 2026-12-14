@@ -6954,6 +6954,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 tool.Spec.ReadOnly ? "read-only" : string.Empty,
                 tool.Spec.OutputSchema is { } schema ? CanonicalSchema(schema) : string.Empty,
                 tool.Spec.Group,
+                tool.Spec.GroupDescription,
                 tool.Spec.ScriptName,
                 Plugins.PluginOrchestrationBridge.ToolIdentity(tool)))
             .OrderBy(static signature => signature, StringComparer.Ordinal)

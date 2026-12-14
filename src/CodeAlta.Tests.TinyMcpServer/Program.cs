@@ -50,7 +50,11 @@ builder.Services
     {
         // The skills of the extension are specified against the revision that stamps `_meta` on every request.
         options.ProtocolVersion = settings.Skills ? null : "2025-06-18";
-        options.ServerInfo = new Implementation { Name = "codealta-tiny-mcp", Version = "1.0.0" };
+        options.ServerInfo = new Implementation
+        {
+            Name = "codealta-tiny-mcp", Version = "1.0.0",
+            Title = settings.ServerTitle, Description = settings.ServerDescription,
+        };
         options.ServerInstructions = settings.Instructions;
         options.Capabilities = new ServerCapabilities
         {
@@ -116,6 +120,8 @@ internal sealed record TinyMcpServerSettings(string? LogPath, string? StderrLine
             string.Equals(Environment.GetEnvironmentVariable("MCP_TEST_INCOMPATIBLE_TOOL"), "1", StringComparison.Ordinal))
         {
             StartDirectory = Environment.GetEnvironmentVariable("MCP_TEST_START_DIR"),
+            ServerTitle = Environment.GetEnvironmentVariable("MCP_TEST_SERVER_TITLE"),
+            ServerDescription = Environment.GetEnvironmentVariable("MCP_TEST_SERVER_DESCRIPTION"),
             Instructions = Environment.GetEnvironmentVariable("MCP_TEST_INSTRUCTIONS"),
             UiTools = string.Equals(Environment.GetEnvironmentVariable("MCP_TEST_UI_TOOLS"), "1", StringComparison.Ordinal),
             HostileView = string.Equals(Environment.GetEnvironmentVariable("MCP_TEST_UI_HOSTILE"), "1", StringComparison.Ordinal),
@@ -126,6 +132,8 @@ internal sealed record TinyMcpServerSettings(string? LogPath, string? StderrLine
 
     // What the server says of its tools to the model at the connection (MCP_TEST_INSTRUCTIONS); nothing when not set.
     public string? Instructions { get; init; }
+    public string? ServerTitle { get; init; }
+    public string? ServerDescription { get; init; }
 
     // The skills of the MCP Skills extension (MCP_TEST_SKILLS=1).
     public bool Skills { get; init; }

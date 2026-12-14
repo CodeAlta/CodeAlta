@@ -8,7 +8,14 @@ namespace CodeAlta.Plugin.Mcp;
 public sealed record McpDirectorySnapshot(IReadOnlyList<McpDirectoryServer> Servers, IReadOnlyList<string> UncachedServers);
 
 /// <summary>What a script can learn about a server, using the original server key and tool names.</summary>
-public sealed record McpDirectoryServer(string ServerKey, string Summary, string? Instructions, IReadOnlySet<string>? UiToolNames);
+public sealed record McpDirectoryServer(string ServerKey, string Summary, string? Instructions, IReadOnlySet<string>? UiToolNames)
+{
+    /// <summary>Gets the server's display title, if supplied.</summary>
+    public string? Title { get; init; }
+
+    /// <summary>Gets the server's description of its capabilities, if supplied.</summary>
+    public string? Description { get; init; }
+}
 
 internal static class McpServerDirectory
 {
@@ -31,7 +38,10 @@ internal static class McpServerDirectory
                 ? server.Loaded.Concat(server.Deferred).Where(static tool => tool.UiResourceUri is not null)
                     .Select(static tool => tool.Name).ToHashSet(StringComparer.Ordinal)
                 : null;
-            servers.Add(new McpDirectoryServer(server.ServerKey, Summary(server), server.Instructions, uiTools));
+            servers.Add(new McpDirectoryServer(server.ServerKey, Summary(server), server.Instructions, uiTools)
+            {
+                Title = server.ServerTitle, Description = server.ServerDescription,
+            });
         }
 
         return new McpDirectorySnapshot(servers, uncached);
@@ -79,14 +89,14 @@ internal static class McpServerDirectory
 
         if (exec)
         {
-            guidance.Append("\nCached tools need no activation in `exec`: `codemode.search({ query })`, `codemode.describe({ path })`, then `mcp.<server>.<tool>(args)`.");
+            guidance.Append("\nCached tools need no activation in `exec`. Get full server instructions and tools with `codemode.help({ path: \"mcp.<server>\" })`. Use `codemode.search({ query })`, `codemode.describe({ path })`, then `mcp.<server>.<tool>(args)`.");
         }
 
         if (context.HasAlta)
         {
             if (!exec && !deferred)
             {
-                guidance.Append("\nFind tools with `alta mcp tool search --server <id> --query <words>`; use `alta mcp tool describe` and `alta mcp tool call` without loading schemas.");
+                guidance.Append("\nFind tools with `alta mcp tool search --server <id> --query <words>`; inspect with `alta mcp tool describe --server <id> --tool <name>`; call with `alta mcp tool call --server <id> --tool <name> --arguments '<json>'`.");
             }
             else if (uncached)
             {
@@ -105,15 +115,30 @@ internal static class McpServerDirectory
             : server.Status != McpCachedServerStatus.Cached || !exec && !deferred ? "Inactive"
             : server.Deferred.Count == 0 ? "Loaded"
             : deferred ? "Deferred" : "Available in `exec`";
+        // Leave room for the closing code span and cache status even for an unusually long server key.
+        var key = Limit(McpPlugin.OneLine(server.ServerKey, ServerBytes), ServerBytes / 2);
+        var prefix = $"- {label}: `{key}` ";
+        return prefix + NamespaceDescription(server, ServerBytes - Encoding.UTF8.GetByteCount(prefix));
+    }
+
+    internal static string NamespaceDescription(McpCachedServer server) => NamespaceDescription(server, ServerBytes);
+
+    private static string NamespaceDescription(McpCachedServer server, int maxBytes)
+    {
         var count = server.EligibleToolCount switch
         {
             0 => string.Empty,
             1 => "1 tool: ",
             var n => FormattableString.Invariant($"{n} tools: "),
         };
-        // Leave room for the closing code span and cache status even for an unusually long server key.
-        var key = Limit(McpPlugin.OneLine(server.ServerKey, ServerBytes), ServerBytes / 2);
-        return Limit($"- {label}: `{key}` {count}{Summary(server)}", ServerBytes);
+        // Reserve space for the tool count and names even when both the key and title are long.
+        var title = McpPlugin.OneLine(server.ServerTitle ?? string.Empty, ServerBytes);
+        var description = McpPlugin.OneLine(server.ServerDescription ?? string.Empty, ServerBytes);
+        if (title.Equals(server.ServerKey, StringComparison.OrdinalIgnoreCase)) title = string.Empty;
+        var budget = Math.Min(110, maxBytes - 64);
+        var text = title.Length == 0 ? description : description.Length == 0 ? title : $"{Limit(title, budget / 2)} — {description}";
+        var heading = text.Length == 0 ? string.Empty : Limit(text, budget) + " · ";
+        return Limit($"{heading}{count}{Summary(server)}", maxBytes);
     }
 
     // Only capability names from the model-visible catalog, never free-form instructions in the directory.

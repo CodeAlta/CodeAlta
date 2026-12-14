@@ -11,9 +11,16 @@ public sealed record CodeModeMcpMetadataRequest(string SessionId, string? Projec
 /// <summary>Information shared by the tools of one MCP server, not part of their schemas.</summary>
 /// <param name="ServerKey">The configured server key, before conversion to a script identifier.</param>
 /// <param name="Summary">A short description of the server's capabilities.</param>
-/// <param name="Instructions">Server instructions applicable to this session, only for explicit help on this server.</param>
+/// <param name="Instructions">Server instructions applicable to this session, for help and declarations on this server.</param>
 /// <param name="UiToolNames">The server's own names of tools that can show a rendered view.</param>
-public sealed record CodeModeMcpServerMetadata(string ServerKey, string? Summary = null, string? Instructions = null, IReadOnlySet<string>? UiToolNames = null);
+public sealed record CodeModeMcpServerMetadata(string ServerKey, string? Summary = null, string? Instructions = null, IReadOnlySet<string>? UiToolNames = null)
+{
+    /// <summary>Gets the server's display title, if supplied.</summary>
+    public string? Title { get; init; }
+
+    /// <summary>Gets the server's description of its capabilities, if supplied.</summary>
+    public string? Description { get; init; }
+}
 
 /// <summary>The MCP directory visible to a single run, filtered by the host for the session's space and sandbox.</summary>
 /// <param name="Servers">Cached server information by configured server key.</param>

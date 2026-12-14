@@ -51,6 +51,8 @@ public sealed partial class McpRuntimeServiceTests
         cache.Write(definition, [CatalogTool("docs", "search"), CatalogTool("docs", "no_schema")]);
         var path = Directory.GetFiles(cache.Folder, "*.json").Single();
         var json = JsonNode.Parse(File.ReadAllText(path))!;
+        json.AsObject().Remove("serverTitle");
+        json.AsObject().Remove("serverDescription");
         foreach (var item in json["tools"]!.AsArray())
         {
             item!.AsObject().Remove("outputSchema");
@@ -59,7 +61,10 @@ public sealed partial class McpRuntimeServiceTests
         json["tools"]![1]!.AsObject().Remove("inputSchema");
         File.WriteAllText(path, json.ToJsonString());
 
-        var cached = cache.Read("docs", McpToolListCache.Fingerprint(definition))!.Tools[0];
+        var list = cache.Read("docs", McpToolListCache.Fingerprint(definition))!;
+        Assert.IsNull(list.ServerTitle);
+        Assert.IsNull(list.ServerDescription);
+        var cached = list.Tools[0];
         Assert.IsNull(cached.OutputSchema);
         Assert.IsNull(cached.ReadOnly);
         await using var service = new McpRuntimeService(_home.Path);
@@ -67,6 +72,67 @@ public sealed partial class McpRuntimeServiceTests
         Assert.AreEqual("search", tool.Name);
         Assert.IsNull(tool.OutputSchema);
         Assert.IsFalse(tool.ReadOnly);
+    }
+
+    [TestMethod]
+    public async Task CachedCatalog_ServerInfoSurvivesAStdioListingWithoutInstructionsOnlyInItsOwnScope()
+    {
+        using var project = TempDirectory.Create();
+        using var other = TempDirectory.Create();
+        var env = new Dictionary<string, string>
+        {
+            ["MCP_TEST_SERVER_TITLE"] = "  Tiny\n\t Library\u0001  ",
+            ["MCP_TEST_SERVER_DESCRIPTION"] = "  Find\r\nbooks " + new string('中', 287) + "🔍more",
+        };
+        WriteTinyServerConfig(project.Path, "tiny", logPath: null, extraEnv: env);
+        WriteTinyServerConfig(other.Path, "tiny", logPath: null, extraEnv: env);
+        var request = new McpRuntimeRequest { ProjectDirectory = project.Path };
+        await using var service = new McpRuntimeService(_home.Path);
+        var result = await service.SearchToolsAsync(request, "tiny", null, CancellationToken.None);
+        Assert.IsNotEmpty(result.Tools);
+        var definition = new McpConfigCache().Discover(project.Path, _home.Path).EffectiveServers.Single().Definition;
+        var cache = new McpToolListCache(McpToolListCache.FolderOf(_home.Path));
+        var list = cache.Read("tiny", McpToolListCache.Fingerprint(definition))!;
+        Assert.IsNull(list.Instructions);
+        Assert.AreEqual(McpRuntimeService.InstructionsScopeOf(definition, null), list.InstructionsScope);
+        Assert.AreEqual("Tiny Library", list.ServerTitle);
+        Assert.AreEqual("Find books " + new string('中', 287) + "…", list.ServerDescription);
+        var server = service.GetCachedCatalog(request).VisibleServers.Single();
+        Assert.AreEqual(list.ServerTitle, server.ServerTitle);
+        Assert.AreEqual(list.ServerDescription, server.ServerDescription);
+        var identity = new AgentProcessEnvironment(new Dictionary<string, string> { ["USER"] = "different" });
+        foreach (var changed in new[] { request with { Environment = identity }, request with { ProjectDirectory = other.Path } })
+        {
+            var hidden = service.GetCachedCatalog(changed).VisibleServers.Single();
+            Assert.IsNotEmpty(hidden.Deferred);
+            Assert.IsNull(hidden.ServerTitle);
+            Assert.IsNull(hidden.ServerDescription);
+        }
+    }
+
+    [TestMethod]
+    public void CachedCatalog_WritesOnlyChangedServerInfoAndScopesEachFieldIndependently()
+    {
+        using var project = TempDirectory.Create();
+        var (cache, definitions) = CreateCatalog(project.Path, "docs");
+        var definition = definitions["docs"];
+        McpCachedToolList Read() => cache.Read("docs", McpToolListCache.Fingerprint(definition))!;
+        void Write(string? title, string? description) => cache.Write(definition, [CatalogTool("docs", "search")],
+            instructionsScope: "scope", serverTitle: title, serverDescription: description);
+
+        Write("Library", null);
+        Assert.AreEqual("scope", Read().InstructionsScope);
+        Write("Library", "Books");
+        Assert.AreEqual("Books", Read().ServerDescription);
+        var path = Directory.GetFiles(cache.Folder, "*.json").Single();
+        File.WriteAllBytes(path, JsonSerializer.SerializeToUtf8Bytes(Read() with { ListedAt = DateTimeOffset.UnixEpoch }, McpToolListCacheJsonContext.Default.McpCachedToolList));
+        Write("Library", "Books");
+        Assert.AreEqual(DateTimeOffset.UnixEpoch, Read().ListedAt);
+        Write(null, "Books");
+        Assert.IsNull(Read().ServerTitle);
+        Assert.AreEqual("scope", Read().InstructionsScope);
+        Write(null, null);
+        Assert.IsNull(Read().InstructionsScope);
     }
 
     [TestMethod]
@@ -89,6 +155,10 @@ public sealed partial class McpRuntimeServiceTests
         Assert.AreEqual("from_cache", tool.Name);
         Assert.IsTrue(tool.ReadOnly);
         Assert.AreEqual("object", tool.OutputSchema!.Value.GetProperty("type").GetString());
+        cache.Write(definition, [tool], variant, TinyInstructions, "different scope");
+        var foreign = await reader.SearchToolsAsync(request, "tiny", null, CancellationToken.None);
+        Assert.AreEqual("from_cache", foreign.Tools.Single().Name);
+        Assert.IsEmpty(foreign.Instructions);
     }
 
     [TestMethod]

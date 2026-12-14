@@ -183,9 +183,7 @@ internal static class McpCommandFactory
             var availableNow = context.RunTools is { } runTools && requested.Length > 0 && requested.All(tool => runTools.IsDirect(tool.Alias));
             // What the servers of these tools say of them to the model: the run that activates them reads it here, the next
             // runs of the session in their prompt. A text that would not leave room for the record in the result is left to the prompt.
-            var instructions = McpServerInstructions.ForRecord(listed.Instructions.Where(pair => requested.Any(tool => string.Equals(tool.Server, pair.Key, StringComparison.Ordinal))))
-                .Select(static entry => new { server = entry.Server, instructions = entry.Instructions, omitted = entry.Instructions is null ? true : (bool?)null })
-                .ToArray();
+            var instructions = InstructionFields(listed.Instructions.Where(pair => requested.Any(tool => string.Equals(tool.Server, pair.Key, StringComparison.Ordinal))), activated: true);
 
             WriteRecord(context.Stdout, new
             {
@@ -204,10 +202,8 @@ internal static class McpCommandFactory
                 note = availableNow
                     ? "The tools are registered for this turn: call them as mcp__<server>__<tool> in your next step, or as mcp.<server>.<tool> in your next exec script. Do not end the turn and do not wait for another message."
                     : "Activated for future runs; tools are available on the next agent run as mcp__<server>__<tool>.",
-                serverInstructions = instructions.Length == 0 ? null : instructions,
-                serverInstructionsNote = instructions.Length == 0 ? null
-                    : "Read `serverInstructions` before you use these tools. " + McpServerInstructions.Provenance
-                        + (instructions.Any(static entry => entry.omitted == true) ? " An entry marked `omitted` was too long for this result: the prompt of the next run has it." : string.Empty),
+                serverInstructions = instructions.Entries,
+                serverInstructionsNote = instructions.Note,
             });
             return 0;
         });
@@ -408,6 +404,7 @@ internal static class McpCommandFactory
             var request = await CreateRuntimeRequestAsync(context, options).ConfigureAwait(false);
             var tools = new List<McpRuntimeTool>();
             var diagnostics = new List<McpRuntimeDiagnostic>();
+            var listedInstructions = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var searched in server is null && sandboxServers is not null ? sandboxServers.Select(static key => (string?)key) : [server])
             {
                 // A blank search filter means all servers to the runtime, never a sandbox grant.
@@ -415,6 +412,7 @@ internal static class McpCommandFactory
                 var found = await runtime.SearchToolsAsync(request, searched, query: null, context.CancellationToken, useCache: !refresh).ConfigureAwait(false);
                 tools.AddRange(found.Tools);
                 diagnostics.AddRange(found.Diagnostics);
+                foreach (var (key, text) in found.Instructions) listedInstructions[key] = text;
             }
 
             foreach (var diagnostic in diagnostics)
@@ -432,6 +430,7 @@ internal static class McpCommandFactory
                 WriteRecord(context.Stdout, CreateToolRecord("alta.mcp.tool", context, tool));
             }
             var matching = matched.Count;
+            var instructions = InstructionFields(listedInstructions);
 
             WriteRecord(context.Stdout, new
             {
@@ -441,6 +440,8 @@ internal static class McpCommandFactory
                 server,
                 query,
                 matchingToolCount = matching,
+                serverInstructions = instructions.Entries,
+                serverInstructionsNote = instructions.Note,
                 diagnosticCount = diagnostics.Count,
                 note = indexed is { Count: > 0 } ? "Indexed tools are available in the next `exec` without activation." : null,
             });
@@ -472,7 +473,8 @@ internal static class McpCommandFactory
 
             var diagnostics = new List<McpRuntimeDiagnostic>();
             await using var runtime = CreateRuntime(options);
-            var result = await runtime.DescribeToolAsync((await CreateRuntimeRequestAsync(context, options).ConfigureAwait(false)), serverKey, toolName, diagnostics, context.CancellationToken).ConfigureAwait(false);
+            var request = await CreateRuntimeRequestAsync(context, options).ConfigureAwait(false);
+            var (result, instructions) = await runtime.DescribeToolWithInstructionsAsync(request, serverKey, toolName, diagnostics, context.CancellationToken).ConfigureAwait(false);
             foreach (var diagnostic in diagnostics)
             {
                 WriteRecord(context.Stdout, CreateDiagnosticRecord(context, diagnostic));
@@ -483,7 +485,7 @@ internal static class McpCommandFactory
                 return 1;
             }
 
-            WriteRecord(context.Stdout, CreateToolRecord("alta.mcp.tool.describe", context, result));
+            WriteRecord(context.Stdout, CreateToolRecord("alta.mcp.tool.describe", context, result, instructions));
             return 0;
         });
         AddHelpText(command, "Example: `alta mcp tool describe --server memory --tool read_graph`.");
@@ -1243,8 +1245,28 @@ internal static class McpCommandFactory
         };
     }
 
-    private static object CreateToolRecord(string type, PluginAltaCommandContext context, McpRuntimeTool tool)
-        => new
+    private static (object[]? Entries, string? Note) InstructionFields(IEnumerable<KeyValuePair<string, string>> instructions, bool activated = false)
+    {
+        var entries = McpServerInstructions.ForRecord(instructions)
+            .Select(static entry => new { server = entry.Server, instructions = entry.Instructions, omitted = entry.Instructions is null ? true : (bool?)null })
+            .ToArray();
+        if (entries.Length == 0) return default;
+
+        var note = "Read `serverInstructions` before you use these tools. " + McpServerInstructions.Provenance;
+        if (entries.Any(static entry => entry.omitted == true))
+        {
+            note += activated
+                ? " An entry marked `omitted` was too long for this result: the prompt of the next run has it."
+                : " An entry marked `omitted` was too long for this result.";
+        }
+
+        return (entries, note);
+    }
+
+    private static object CreateToolRecord(string type, PluginAltaCommandContext context, McpRuntimeTool tool, string? serverInstructions = null)
+    {
+        var instructions = serverInstructions is null ? default : InstructionFields([new(tool.Server, serverInstructions)]);
+        return new
         {
             type,
             version = 1,
@@ -1258,7 +1280,10 @@ internal static class McpCommandFactory
             disabledReason = tool.DisabledReason,
             inputSchema = tool.InputSchema,
             outputSchema = tool.OutputSchema,
+            serverInstructions = instructions.Entries,
+            serverInstructionsNote = instructions.Note,
         };
+    }
 
     internal static object CreateDiagnosticRecord(PluginAltaCommandContext context, McpRuntimeDiagnostic diagnostic)
         => new

@@ -40,18 +40,19 @@ second write of the same size; a file that cannot be read is never cached.
 Exposure is progressive across every provider, so a session pays in context only for the tools it uses:
 
 1. **Bounded directory in the prompt (`McpServerDirectory`):** the prompt lists the configured, policy-enabled, space-
-   and sandbox-visible servers with deterministic representative tool names and cache state (capped at 250 UTF-8 bytes
-   per server and 4,096 UTF-8 bytes total), without connecting to any server. Temporary sandbox restrictions hide
-   disallowed servers without clearing existing session activations.
+   and sandbox-visible servers with the cached `ServerInfo` title and description, representative tool names and cache
+   state (250 UTF-8 bytes per server, 4,096 total), without connecting to any server. OpenAI Responses namespaces use the
+   same short summaries. Temporary sandbox restrictions hide disallowed servers without clearing session activations.
 2. **Script-only tools in Code Mode (`AgentToolExposure.Scripts`):** when Code Mode (`exec`) is on and the provider does
    not defer tools natively, cached model-visible MCP tools are offered only to scripts (`mcp.<server>.<tool>`), adding
-   zero JSON schemas to the model's top-level tool list by default. `codemode.search` (identifier-aware BM25F),
-   `codemode.help({ path: "mcp.<server>" })` (which also shows scoped server instructions on demand), and
-   `codemode.describe` discover and inspect tools before calling them; the server connects lazily on first call. Direct
-   model calls to script-only tools are rejected by `AgentSession`.
+   zero JSON schemas to the model's top-level tool list by default. `codemode.search` (identifier-aware BM25F) ranks tools using
+   the server title and description, never its instructions. `codemode.describe` includes up to 2,048 UTF-8 bytes of instructions
+   and points to `codemode.help({ path: "mcp.<server>" })` for the longer text and tool list. The server connects on
+   first call. Direct model calls to script-only tools are rejected by `AgentSession`.
 3. **Cold-cache discovery and explicit activation:** `alta mcp tool search --server <id>` indexes an uncached server's
    full eligible catalog into `McpToolListCache` and registers its tools as script-only for the next `exec` without
-   journaling an activation or changing the model's tool list. `alta mcp activate <server>|<server>/<tool>` (and
+   journaling an activation or changing the model's tool list. Search and `alta mcp tool describe` return bounded
+   instructions attributed to their servers. `alta mcp activate <server>|<server>/<tool>` (and
    `alta search load`) promotes absent, script-only, or deferred tools into direct model tools through host-wrapped
    `AgentRunTools.Promote` (preserving `PluginTool` sandbox and plugin-ownership checks) and journals the activation
    (`AgentRunTools.KeepLoaded`, `local.toolLoad`).
@@ -69,9 +70,10 @@ filtering) decide which stay loaded, and the rest are deferred and grouped by se
 server on first call. A server CodeAlta never listed stays marked uncached until listed.
 
 **The tool-list cache** (`McpToolListCache`, `~/.alta/cache/mcp/tools/`) keeps each listing (tools, input/output
-schemas, read-only hints, visibility, UI resource URIs, and scoped server `instructions`) under the fingerprint of
+schemas, read-only hints, visibility, UI resource URIs, and server metadata) under the fingerprint of
 the definition and a variant of its start. It keeps the names of variables and headers, never their values. Search,
-the prompt directory, Code Mode discovery, and deferred tools read it without starting servers.
+the prompt directory, Code Mode discovery, and deferred tools read it without starting servers. The server title,
+description and instructions also require a matching definition file and, for stdio, process identity.
 
 ## Runtime
 

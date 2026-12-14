@@ -74,6 +74,9 @@ public sealed record AgentToolSpec
     /// </summary>
     public string? Group { get; init; }
 
+    /// <summary>Gets the description of the namespace for providers that group deferred tools.</summary>
+    public string? GroupDescription { get; init; }
+
     /// <summary>
     /// Gets whether the tool finds deferred tools and loads them, by returning <see cref="AgentToolResultItem.ToolReference"/>
     /// items: it is sent only to a provider that defers tools, and only while some tool is deferred.

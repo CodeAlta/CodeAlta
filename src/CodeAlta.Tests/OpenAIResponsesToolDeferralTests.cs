@@ -97,6 +97,9 @@ public sealed class OpenAIResponsesToolDeferralTests
         Assert.AreEqual("string", search.GetProperty("parameters").GetProperty("properties").GetProperty("query").GetProperty("type").GetString());
         var groups = OfType(tools, "namespace");
         CollectionAssert.AreEqual(new[] { "mcp_slack", "mcp_slack_2", "tools" }, groups.Select(Name).ToArray());
+        Assert.AreEqual("Messaging and channels", groups[0].GetProperty("description").GetString());
+        Assert.AreEqual("Tools of mcp_slack_2.", groups[1].GetProperty("description").GetString());
+        Assert.AreEqual("Tools of tools.", groups[2].GetProperty("description").GetString());
         CollectionAssert.AreEqual(groups.Select(static group => group.GetRawText()).ToArray(),
             OfType(wire.Bodies[1].GetProperty("tools"), "namespace").Select(static group => group.GetRawText()).ToArray());
         CollectionAssert.AreEqual(new[] { "slack_post", "slack_read" }, groups[0].GetProperty("tools").EnumerateArray().Select(Name).ToArray());
@@ -342,10 +345,10 @@ public sealed class OpenAIResponsesToolDeferralTests
     private static AgentMessagePart.ToolResult Result(string id, params string[] hits)
         => new(id, new AgentToolResult(true, [new AgentToolResultItem.Text("Result"), .. hits.Select(static name => new AgentToolResultItem.ToolReference(name))]));
 
-    private static AgentToolDefinition Deferred(string name, string? group)
+    private static AgentToolDefinition Deferred(string name, string? group, string? description = null)
     {
         var tool = AgentToolDeferralTests.Tool(name, deferred: true);
-        return tool with { Spec = tool.Spec with { Group = group, InputSchema = JsonElement.Parse("""{"type":"object","properties":{},"additionalProperties":false}""") } };
+        return tool with { Spec = tool.Spec with { Group = group, GroupDescription = description, InputSchema = JsonElement.Parse("""{"type":"object","properties":{},"additionalProperties":false}""") } };
     }
 
     private static AgentTurnRequest Request() => new()
@@ -365,7 +368,8 @@ public sealed class OpenAIResponsesToolDeferralTests
         [
             AgentToolDeferralTests.Tool("alta"),
             AgentToolSearch.Create(static (_, _) => ValueTask.FromResult<IReadOnlyList<AgentToolSearchHit>>([])),
-            Deferred("slack_read", "mcp slack"), Deferred("calendar", "mcp.slack"), Deferred("slack_post", "mcp slack"), Deferred("script", null),
+            Deferred("slack_read", "mcp slack", " "), Deferred("calendar", "mcp.slack", " "),
+            Deferred("slack_post", "mcp slack", "Messaging and channels"), Deferred("script", null),
         ],
         State = new AgentSessionState { SessionId = "session", UpdatedAt = DateTimeOffset.UtcNow },
     };

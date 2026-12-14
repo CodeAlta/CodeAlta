@@ -41,7 +41,8 @@ internal sealed partial class OpenAIResponsesToolDeferral
                 functions.Add(new DeferredFunction(registeredName, tool.Spec, parameters, strict));
             }
 
-            _namespaces.Add(new ToolNamespace(name, functions));
+            var description = group.Select(static pair => pair.Value.Spec.GroupDescription).FirstOrDefault(static text => !string.IsNullOrWhiteSpace(text));
+            _namespaces.Add(new ToolNamespace(name, description ?? $"Tools of {name}.", functions));
         }
     }
 
@@ -138,7 +139,7 @@ internal sealed partial class OpenAIResponsesToolDeferral
     {
         writer.WriteString("type", "namespace");
         writer.WriteString("name", group.Name);
-        writer.WriteString("description", $"Tools of {group.Name}.");
+        writer.WriteString("description", group.Description);
         writer.WriteStartArray("tools");
         foreach (var function in functions)
         {
@@ -170,6 +171,6 @@ internal sealed partial class OpenAIResponsesToolDeferral
     [GeneratedRegex(@"[^a-zA-Z0-9_-]+")]
     private static partial Regex InvalidNamespaceCharacters();
 
-    private sealed record ToolNamespace(string Name, List<DeferredFunction> Functions);
+    private sealed record ToolNamespace(string Name, string Description, List<DeferredFunction> Functions);
     private sealed record DeferredFunction(string Name, AgentToolSpec Spec, JsonElement Parameters, bool Strict);
 }

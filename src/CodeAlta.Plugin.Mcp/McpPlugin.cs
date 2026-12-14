@@ -448,18 +448,20 @@ public sealed partial class McpPlugin : PluginBase
         var instructions = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var server in catalog.VisibleServers)
         {
+            if (server.EligibleToolCount == 0) continue;
+            var groupDescription = McpServerDirectory.NamespaceDescription(server);
             var offered = false;
             foreach (var tool in server.Loaded)
             {
                 if (active.Contains(tool.Alias)) continue;
-                loaded.Add(CreateAgentTool(tool, projectPath, _home, _connections, context.SpaceId, SessionEnvironmentAsync));
+                loaded.Add(CreateAgentTool(tool, projectPath, _home, _connections, context.SpaceId, SessionEnvironmentAsync, groupDescription));
                 offered = true;
             }
 
             foreach (var tool in server.Deferred)
             {
                 if (active.Contains(tool.Alias)) continue;
-                var definition = CreateAgentTool(tool, projectPath, _home, _connections, context.SpaceId, SessionEnvironmentAsync);
+                var definition = CreateAgentTool(tool, projectPath, _home, _connections, context.SpaceId, SessionEnvironmentAsync, groupDescription);
                 onDemand.Add(definition with
                 {
                     Spec = definition.Spec with
@@ -471,7 +473,7 @@ public sealed partial class McpPlugin : PluginBase
                 offered |= context.ProviderDefersTools;
             }
 
-            // A script-only server gives its instructions on demand in codemode.help, not in every prompt.
+            // A script-only server gives its instructions on demand in codemode.help and codemode.describe, not in every prompt.
             if (offered && catalog.DiscoverInPrompt && server.Instructions is { } text) instructions.Add(server.ServerKey, text);
         }
 
@@ -587,7 +589,7 @@ public sealed partial class McpPlugin : PluginBase
     }
 
     internal static AgentToolDefinition CreateAgentTool(McpRuntimeTool tool, string? projectPath, McpHome home, McpSessionConnections? connections,
-        string? spaceId = null, Func<string?, CancellationToken, ValueTask<AgentProcessEnvironment>>? environment = null)
+        string? spaceId = null, Func<string?, CancellationToken, ValueTask<AgentProcessEnvironment>>? environment = null, string? groupDescription = null)
     {
         var description = CreateToolDescription(tool);
         // The schema of the server is sent as it is: a provider that cannot take part of it rewrites it in its request.
@@ -597,6 +599,7 @@ public sealed partial class McpPlugin : PluginBase
                 // A script calls it as mcp.<server>.<tool>, at the same time as its other calls, and receives its
                 // structured content when the server declares one.
                 Group = tool.Server,
+                GroupDescription = groupDescription,
                 ScriptName = tool.Name,
                 RunsInParallel = true,
                 OutputSchema = tool.OutputSchema,

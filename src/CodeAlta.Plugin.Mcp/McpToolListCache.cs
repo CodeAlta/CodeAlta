@@ -57,6 +57,12 @@ public sealed record McpCachedToolList(string Server, string Fingerprint, DateTi
     /// <summary>Gets the version the server gave of itself when it listed them; null when it gave none.</summary>
     public string? ServerVersion { get; init; }
 
+    /// <summary>Gets the single-line title the server supplied at initialization, if any.</summary>
+    public string? ServerTitle { get; init; }
+
+    /// <summary>Gets the single-line description the server supplied at initialization, if any.</summary>
+    public string? ServerDescription { get; init; }
+
     /// <summary>
     /// Gets the instructions the server published for the model when it listed them (<see cref="McpServerInstructions"/>);
     /// null when it gave none, and in a list of an older version.
@@ -64,7 +70,7 @@ public sealed record McpCachedToolList(string Server, string Fingerprint, DateTi
     public string? Instructions { get; init; }
 
     /// <summary>
-    /// Gets what <see cref="Instructions"/> answers for: a hash of the file that defines the server and of the identity it
+    /// Gets the scope of the server title, description and instructions: a hash of the file that defines the server and of the identity it
     /// was started with. A session of another project or identity whose server has the same key and the same
     /// <see cref="Fingerprint"/> is not given them.
     /// </summary>
@@ -166,19 +172,25 @@ public sealed class McpToolListCache
         }
     }
 
-    internal void Write(McpServerDefinition definition, IReadOnlyList<McpRuntimeTool> tools, string? variant = null, string? instructions = null, string? instructionsScope = null)
+    internal void Write(McpServerDefinition definition, IReadOnlyList<McpRuntimeTool> tools, string? variant = null, string? instructions = null, string? instructionsScope = null,
+        string? serverTitle = null, string? serverDescription = null)
     {
-        if (instructions is null) instructionsScope = null;
+        if (instructions is null && serverTitle is null && serverDescription is null) instructionsScope = null;
         var list = new McpCachedToolList(definition.Key, Fingerprint(definition), DateTimeOffset.UtcNow,
             [.. tools.Select(static tool => new McpCachedTool(tool.Name, tool.Alias, tool.Title, tool.Description, ArgumentsOf(tool.InputSchema),
                 Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(tool.InputSchema.GetRawText())))[..32], tool.Enabled)
                 {
                     InputSchema = tool.InputSchema.Clone(), OutputSchema = tool.OutputSchema?.Clone(), ReadOnly = tool.ReadOnly,
                     UiResourceUri = tool.UiResourceUri, Visibility = tool.Visibility,
-                })]) { Variant = variant, ServerVersion = tools.FirstOrDefault()?.ServerVersion, Instructions = instructions, InstructionsScope = instructionsScope };
+                })])
+        {
+            Variant = variant, ServerVersion = tools.FirstOrDefault()?.ServerVersion, ServerTitle = serverTitle, ServerDescription = serverDescription,
+            Instructions = instructions, InstructionsScope = instructionsScope,
+        };
         var path = PathOf(definition.Key);
         // A list with the same tools is not written again: its time would only wake the readers for nothing.
         if (Read(definition.Key, list.Fingerprint) is { } previous && previous.Variant == variant && previous.ServerVersion == list.ServerVersion
+            && previous.ServerTitle == serverTitle && previous.ServerDescription == serverDescription
             && previous.Instructions == instructions && previous.InstructionsScope == instructionsScope
             && previous.Tools.SequenceEqual(list.Tools, ToolComparer.Instance)) return;
         Directory.CreateDirectory(Folder);

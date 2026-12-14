@@ -248,6 +248,15 @@ public sealed partial class McpRuntimeServiceTests
                 StringAssert.Contains(record.GetProperty("serverInstructionsNote").GetString(), "omitted");
             }
 
+            var search = await McpCommandAsync(plugin, project.Path, null, null, "tool", "search");
+            var summary = JsonElement.Parse(search.TrimEnd().Split('\n')[^1]);
+            var searched = summary.GetProperty("serverInstructions");
+            Assert.AreEqual(longest, searched[0].GetProperty("instructions").GetString());
+            Assert.AreEqual("beta", searched[1].GetProperty("server").GetString());
+            Assert.IsTrue(searched[1].GetProperty("omitted").GetBoolean());
+            Assert.IsFalse(searched[1].TryGetProperty("instructions", out _));
+            StringAssert.Contains(summary.GetProperty("serverInstructionsNote").GetString(), "omitted");
+
             // The prompt of the next run has both.
             var prompt = (await RunInstructionsAsync(plugin, RunContext(project.Path, "session")))!;
             StringAssert.Contains(prompt, "<mcp_server_instructions server=\"alpha\">\n" + longest);

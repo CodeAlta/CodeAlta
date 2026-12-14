@@ -162,6 +162,7 @@ public sealed class HostCapabilityPlumbingTests
         Assert.AreNotEqual(original, Signature(spec with { OutputSchema = Json("{}") }));
         Assert.AreNotEqual(original, Signature(spec with { OutputSchema = null }));
         Assert.AreNotEqual(original, Signature(spec with { Group = "server" }));
+        Assert.AreNotEqual(original, Signature(spec with { GroupDescription = "Search documents" }));
         Assert.AreNotEqual(original, Signature(spec with { ScriptName = "read" }));
     }
 

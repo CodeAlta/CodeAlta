@@ -101,8 +101,11 @@ public sealed partial class McpPlugin
             if (space) builder.Append(' ');
             space = false;
             builder.Append(character == '`' ? '\'' : character);
-            if (builder.Length >= maximum)
+            if (builder.Length > maximum)
             {
+                // Keep the ellipsis inside the limit and never split a surrogate pair.
+                builder.Length = maximum - 1;
+                if (builder.Length > 0 && char.IsHighSurrogate(builder[^1])) builder.Length--;
                 builder.Append('…');
                 break;
             }

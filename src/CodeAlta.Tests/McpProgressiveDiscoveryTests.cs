@@ -28,7 +28,7 @@ public sealed partial class McpRuntimeServiceTests
             CatalogTool("docs", "search") with { ReadOnly = true, OutputSchema = JsonElement.Parse("""{"type":"object"}""") },
             CatalogTool("docs", "fetch"), CatalogTool("docs", "hidden") with { Visibility = ["app"] },
         ], instructions: TinyInstructions + new string('x', McpServerInstructions.MaximumChars),
-            instructionsScope: McpRuntimeService.InstructionsScopeOf(definition, null));
+            instructionsScope: McpRuntimeService.InstructionsScopeOf(definition, null), serverTitle: "Library", serverDescription: "Find books");
         await using var plugin = new McpPlugin(null, _home.Path);
         var context = ScriptRun(project.Path);
         var run = await plugin.OnBeforeAgentRunAsync(context);
@@ -41,7 +41,7 @@ public sealed partial class McpRuntimeServiceTests
         Assert.IsTrue(search.ReadOnly);
         Assert.AreEqual("object", search.OutputSchema!.Value.GetProperty("type").GetString());
         var directory = await DirectoryAsync(plugin, project.Path);
-        StringAssert.Contains(directory, "2 tools: fetch, search");
+        StringAssert.Contains(directory, "`docs` Library — Find books · 2 tools: fetch, search");
         Assert.DoesNotContain("Lifecycle", directory!);
 
         WriteProjectPolicy(project.Path, "[plugins.mcp.servers.docs]\ndirect_tools = [\"fetch\"]\n");
@@ -54,6 +54,7 @@ public sealed partial class McpRuntimeServiceTests
         Assert.IsTrue(native!.AdditionalTools.All(static tool => tool.Spec.Exposure == AgentToolExposure.Direct));
         Assert.AreEqual("search", native.AdditionalTools.Single(static tool => tool.Spec.Deferred).Spec.ScriptName);
         Assert.IsNotEmpty(native.TemporaryPromptContributions);
+        Assert.IsTrue(native.AdditionalTools.All(static tool => tool.Spec.GroupDescription == "Library — Find books · 2 tools: fetch, search"));
 
         WriteProjectPolicy(project.Path, "[plugins.mcp]\ndirect_exposure = \"all\"\n");
         var eager = (await plugin.OnBeforeAgentRunAsync(context))!.AdditionalTools;
@@ -104,6 +105,7 @@ public sealed partial class McpRuntimeServiceTests
         StringAssert.Contains(result, "\"matchingToolCount\":1");
         StringAssert.Contains(result, "next `exec`");
         Assert.DoesNotContain("show_view", result);
+        Assert.DoesNotContain("serverInstructions", result);
         Assert.IsTrue(tools.IsDirect("mcp__tiny__secret"));
         var indexed = tools.Take()!;
         CollectionAssert.AreEquivalent(new[] { "echo", "model_only", "show_view" }, indexed.Select(static tool => tool.Spec.ScriptName).ToArray());
@@ -123,6 +125,31 @@ public sealed partial class McpRuntimeServiceTests
     }
 
     [TestMethod]
+    public async Task ProgressiveDiscovery_SearchAndDescribeGiveScopedInstructionsWithoutActivation()
+    {
+        using var project = TempDirectory.Create();
+        var log = Path.Combine(project.Path, "tiny.log");
+        WriteTinyServerConfig(project.Path, "tiny", logPath: log, extraEnv: WithInstructions());
+        await using var plugin = new McpPlugin(null, _home.Path);
+        async Task CheckAsync(string command, params string[] args)
+        {
+            var output = await McpCommandAsync(plugin, project.Path, null, null, ["tool", command, "--server", "tiny", .. args]);
+            var record = JsonElement.Parse(output.TrimEnd().Split('\n')[^1]);
+            Assert.AreEqual("alta.mcp.tool." + command, record.GetProperty("type").GetString());
+            var entry = record.GetProperty("serverInstructions").EnumerateArray().Single();
+            Assert.AreEqual("tiny", entry.GetProperty("server").GetString());
+            Assert.AreEqual(TinyInstructions, entry.GetProperty("instructions").GetString());
+            StringAssert.Contains(record.GetProperty("serverInstructionsNote").GetString(), McpServerInstructions.Provenance);
+        }
+
+        await CheckAsync("search", "--refresh");
+        await CheckAsync("search", "--query", "echo");
+        Assert.AreEqual(1, File.ReadLines(log).Count(static line => line == "LIST"));
+        await CheckAsync("describe", "--tool", "echo");
+        Assert.IsNull(await plugin.OnBeforeAgentRunAsync(RunContext(project.Path, "session")));
+    }
+
+    [TestMethod]
     public async Task ProgressiveDiscovery_DirectoryFollowsTheEffectiveCapabilities()
     {
         using var project = TempDirectory.Create();
@@ -134,7 +161,10 @@ public sealed partial class McpRuntimeServiceTests
         StringAssert.Contains(prompt, "Available in `exec`: `docs` 1 tool: search");
         StringAssert.Contains(prompt, "`cold` (not yet cached)");
         StringAssert.Contains(prompt, "`empty` (0 tools)");
-        StringAssert.Contains(prompt, "codemode.search");
+        StringAssert.Contains(prompt, """codemode.help({ path: "mcp.<server>" })""");
+        StringAssert.Contains(prompt, "codemode.search({ query })");
+        StringAssert.Contains(prompt, "codemode.describe({ path })");
+        StringAssert.Contains(prompt, "mcp.<server>.<tool>(args)");
         StringAssert.Contains(prompt, "next `exec`");
         Assert.DoesNotContain("tool_search", prompt!);
 
@@ -150,8 +180,8 @@ public sealed partial class McpRuntimeServiceTests
         var plain = await DirectoryAsync(plugin, project.Path, code: false);
         StringAssert.Contains(plain, "Inactive: `docs`");
         StringAssert.Contains(plain, "alta mcp tool search --server <id> --query <words>");
-        StringAssert.Contains(plain, "alta mcp tool describe");
-        StringAssert.Contains(plain, "alta mcp tool call");
+        StringAssert.Contains(plain, "alta mcp tool describe --server <id> --tool <name>");
+        StringAssert.Contains(plain, "alta mcp tool call --server <id> --tool <name> --arguments '<json>'");
         StringAssert.Contains(plain, "alta mcp activate <id>/<tool>");
         Assert.DoesNotContain("exec", plain!);
         var attachment = await DirectoryAsync(plugin, project.Path, run: false, alta: false, defers: true);
@@ -172,14 +202,19 @@ public sealed partial class McpRuntimeServiceTests
         var (cache, definitions) = CreateCatalog(project.Path, keys);
         var longName = "lookup\n`" + string.Concat(Enumerable.Repeat("中文🔍", 100));
         foreach (var (key, definition) in definitions)
-            cache.Write(definition, [CatalogTool(key, longName) with { Alias = "mcp__" + key + "__lookup" }]);
+            cache.Write(definition, [CatalogTool(key, longName) with { Alias = "mcp__" + key + "__lookup" }],
+                instructionsScope: McpRuntimeService.InstructionsScopeOf(definition, null),
+                serverTitle: key == "server01" ? "SERVER01" : "図書館\n" + new string('文', 150), serverDescription: "Find\tbooks " + longName);
         await using var plugin = new McpPlugin(null, _home.Path);
         WriteProjectPolicy(project.Path, "[plugins.mcp]\nprompt_max_servers = 40\n");
         var prompt = await DirectoryAsync(plugin, project.Path);
         Assert.IsNotNull(prompt);
         Assert.AreEqual(prompt, await DirectoryAsync(plugin, project.Path));
         StringAssert.Contains(prompt, "… (more servers)");
-        StringAssert.Contains(prompt, "lookup '中文🔍");
+        StringAssert.Contains(prompt, "`server01` Find books");
+        StringAssert.Contains(prompt, "`server02` 図書館 文");
+        StringAssert.Contains(prompt, "… — Find books");
+        StringAssert.Contains(prompt, "1 tool: lookup '中文🔍");
         Assert.DoesNotContain("�", prompt);
         var utf8 = new UTF8Encoding(false, true);
         Assert.IsTrue(utf8.GetByteCount(prompt) <= 4096);
@@ -195,6 +230,16 @@ public sealed partial class McpRuntimeServiceTests
         var snapshot = await plugin.GetCachedDirectorySnapshotAsync("session", project.Path, null, null, default);
         Assert.HasCount(40, snapshot.Servers);
         Assert.IsTrue(snapshot.Servers.All(server => utf8.GetByteCount(server.Summary) <= 250));
+
+        Assert.IsTrue(snapshot.Servers.All(server => server.Title?.Length <= 128 && server.Description?.Length <= 300));
+        var run = await plugin.OnBeforeAgentRunAsync(ScriptRun(project.Path, defers: true));
+        foreach (var tool in run!.AdditionalTools)
+        {
+            var summary = tool.Spec.GroupDescription!;
+            Assert.IsTrue(utf8.GetByteCount(summary) <= 250);
+            StringAssert.Contains(summary, "Find books");
+            StringAssert.Contains(summary, "1 tool: lookup");
+        }
 
         var uncached = new McpCachedServer(longName, McpCachedServerStatus.Uncached);
         var directory = McpServerDirectory.Format(new([longName], [uncached], true, 1), [], DirectoryContext(project.Path, null));
@@ -254,7 +299,10 @@ public sealed partial class McpRuntimeServiceTests
                 var allowed = await host.RuntimeService.GetSandboxMcpServersAsync(request.SessionId, token);
                 var snapshot = await plugin.GetCachedDirectorySnapshotAsync(request.SessionId, request.ProjectDirectory, request.SpaceId, allowed, token);
                 return new CodeModeMcpMetadata(snapshot.Servers.ToDictionary(static server => server.ServerKey,
-                    static server => new CodeModeMcpServerMetadata(server.ServerKey, server.Summary, server.Instructions, server.UiToolNames)),
+                    static server => new CodeModeMcpServerMetadata(server.ServerKey, server.Summary, server.Instructions, server.UiToolNames)
+                    {
+                        Title = server.Title, Description = server.Description,
+                    }),
                     snapshot.UncachedServers);
             },
         });

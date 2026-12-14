@@ -113,7 +113,7 @@ internal sealed record McpRuntimeToolSearchResult
 
     public IReadOnlyList<McpRuntimeDiagnostic> Diagnostics { get; init; } = [];
 
-    // The instructions of the servers that gave some, by server (McpServerInstructions): only a listing for servers has them.
+    // The instructions of the servers that gave some, by server (McpServerInstructions).
     public IReadOnlyDictionary<string, string> Instructions { get; init; } = McpServerInstructions.None;
 }
 
@@ -131,6 +131,8 @@ internal sealed record McpCachedServer(string ServerKey, McpCachedServerStatus S
     public int EligibleToolCount => Loaded.Count + Deferred.Count;
     public IReadOnlyList<string> RepresentativeToolNames { get; init; } = [];
     public bool HasUiTools { get; init; }
+    public string? ServerTitle { get; init; }
+    public string? ServerDescription { get; init; }
     public string? Instructions { get; init; }
 }
 
@@ -277,6 +279,7 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
         var context = LoadContext(request);
         var diagnostics = new List<McpRuntimeDiagnostic>();
         var tools = new List<McpRuntimeTool>();
+        Dictionary<string, string>? instructions = null;
         var matchedServer = false;
         foreach (var server in context.Config.EffectiveServers)
         {
@@ -287,28 +290,24 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
 
             matchedServer = true;
             // The tools CodeAlta listed less than a day ago are searched without starting the server.
-            if (useCache && CachedTools(context, server) is { } cached)
+            var listing = useCache ? CachedTools(context, server) : null;
+            if (listing is null)
             {
-                tools.AddRange(cached.Where(static tool => tool.Enabled && McpApps.IsVisibleToModel(tool.Visibility)));
-                continue;
-            }
-
-            var state = await GetServerStateAsync(context, server, cancellationToken).ConfigureAwait(false);
-            if (state.Diagnostic is not null)
-            {
-                diagnostics.Add(state.Diagnostic);
-                continue;
-            }
-
-            foreach (var tool in state.Tools)
-            {
-                // A tool only the view of its server calls (MCP Apps) is not offered to the model.
-                if (!tool.Enabled || !McpApps.IsVisibleToModel(tool.Visibility))
+                var state = await GetServerStateAsync(context, server, cancellationToken).ConfigureAwait(false);
+                if (state.Diagnostic is not null)
                 {
+                    diagnostics.Add(state.Diagnostic);
                     continue;
                 }
 
-                tools.Add(tool);
+                listing = (state.Tools, state.Instructions);
+            }
+
+            var listed = tools.Count;
+            tools.AddRange(listing.Value.Tools.Where(static tool => tool.Enabled && McpApps.IsVisibleToModel(tool.Visibility)));
+            if (listing.Value.Instructions is { } text && tools.Count > listed)
+            {
+                (instructions ??= new Dictionary<string, string>(StringComparer.Ordinal))[server.Definition.Key] = text;
             }
         }
 
@@ -334,6 +333,7 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
                 .ThenBy(static tool => tool.Name, StringComparer.Ordinal)
                 .ToArray(),
             Diagnostics = diagnostics,
+            Instructions = instructions ?? McpServerInstructions.None,
         };
     }
 
@@ -494,6 +494,10 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
     }
 
     public async Task<McpRuntimeTool?> DescribeToolAsync(
+        McpRuntimeRequest request, string serverKey, string toolName, IList<McpRuntimeDiagnostic> diagnostics, CancellationToken cancellationToken)
+        => (await DescribeToolWithInstructionsAsync(request, serverKey, toolName, diagnostics, cancellationToken).ConfigureAwait(false)).Tool;
+
+    internal async Task<(McpRuntimeTool? Tool, string? Instructions)> DescribeToolWithInstructionsAsync(
         McpRuntimeRequest request,
         string serverKey,
         string toolName,
@@ -506,7 +510,7 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(diagnostics);
         var context = LoadContext(request);
         var state = await ResolveToolStateAsync(context, serverKey.Trim(), toolName.Trim(), diagnostics, cancellationToken).ConfigureAwait(false);
-        return state?.Tool;
+        return (state?.Tool, state?.State.Instructions);
     }
 
     public async Task<McpRuntimeToolCallResult?> CallToolAsync(
@@ -876,15 +880,16 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
 
             // A matching fingerprint alone does not mean the instructions belong to this project and identity.
             var status = loaded.Count + deferred.Count == 0 ? McpCachedServerStatus.CachedEmpty : McpCachedServerStatus.Cached;
+            var scoped = status == McpCachedServerStatus.Cached && MatchesInstructionsScope(list, effective.Definition, context);
             visible.Add(new McpCachedServer(key, status)
             {
                 Loaded = loaded,
                 Deferred = deferred,
                 RepresentativeToolNames = SampleRepresentativeNames(eligibleNames, RepresentativeToolLimit),
                 HasUiTools = hasUiTools,
-                Instructions = status == McpCachedServerStatus.Cached && list.Instructions is not null
-                    && string.Equals(list.InstructionsScope, InstructionsScopeOf(effective.Definition, context.Request.Environment), StringComparison.Ordinal)
-                    ? McpServerInstructions.Normalize(list.Instructions) : null,
+                ServerTitle = scoped ? ServerText(list.ServerTitle, 128) : null,
+                ServerDescription = scoped ? ServerText(list.ServerDescription, 300) : null,
+                Instructions = scoped ? McpServerInstructions.Normalize(list.Instructions) : null,
             });
         }
 
@@ -921,7 +926,7 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
 
     // The tools of a server as CodeAlta last listed them, when the list is recent, made with this definition and has the
     // schemas; null when the server must be asked. What the space and the policy say now is applied, not what they said then.
-    private IReadOnlyList<McpRuntimeTool>? CachedTools(RuntimeContext context, McpEffectiveServer effective)
+    private (IReadOnlyList<McpRuntimeTool> Tools, string? Instructions)? CachedTools(RuntimeContext context, McpEffectiveServer effective)
     {
         var key = effective.Definition.Key;
         if (!context.Policy.IsServerInSpace(key, context.Request.SpaceId) || !IsServerEnabled(context.Policy, key, out var serverPolicy)) return null;
@@ -931,7 +936,8 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
         var variant = VariantOf(definition, serverAliasPart, context.Request.Environment);
         var list = new McpToolListCache(McpToolListCache.FolderOf(context.Request.Home)).Read(key, McpToolListCache.Fingerprint(effective.Definition));
         if (list is null || list.Variant != variant || DateTimeOffset.UtcNow - list.ListedAt > CachedToolsLifetime || list.Tools.Any(static tool => tool.InputSchema is null)) return null;
-        return [.. list.Tools.Select(tool => HydrateCachedTool(list, tool, tool.InputSchema!.Value, GetToolDisabledReason(key, tool.Name, serverPolicy)))];
+        var instructions = MatchesInstructionsScope(list, effective.Definition, context) ? McpServerInstructions.Normalize(list.Instructions) : null;
+        return ([.. list.Tools.Select(tool => HydrateCachedTool(list, tool, tool.InputSchema!.Value, GetToolDisabledReason(key, tool.Name, serverPolicy)))], instructions);
     }
 
     private static McpRuntimeTool HydrateCachedTool(McpCachedToolList list, McpCachedTool tool, JsonElement schema, string? disabledReason)
@@ -1008,7 +1014,7 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
             if (changed)
             {
                 _servers[cacheKey] = ServerRuntimeState.Connected(client, tools, kept.Variant, kept.Skills, kept.Instructions, kept.Redact);
-                WriteToolList(context, effective.Definition, tools, kept.Variant, kept.Instructions);
+                WriteToolList(context, effective.Definition, tools, kept.Variant, kept.Instructions, client);
             }
 
             return;
@@ -1034,15 +1040,21 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
     }
 
     // Every listing is kept, so that search finds the tools of the server without starting it.
-    private static void WriteToolList(RuntimeContext context, McpServerDefinition definition, IReadOnlyList<McpRuntimeTool> tools, string? variant, string? instructions)
+    private static void WriteToolList(RuntimeContext context, McpServerDefinition definition, IReadOnlyList<McpRuntimeTool> tools, string? variant, string? instructions, McpClient client)
     {
         try
         {
             new McpToolListCache(McpToolListCache.FolderOf(context.Request.Home)).Write(definition, tools, variant, instructions,
-                InstructionsScopeOf(definition, context.Request.Environment));
+                InstructionsScopeOf(definition, context.Request.Environment), ServerText(client.ServerInfo?.Title, 128), ServerText(client.ServerInfo?.Description, 300));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { /* The cache is written at the next listing. */ }
     }
+
+    private static string? ServerText(string? value, int maximum)
+        => value is not null && McpPlugin.OneLine(value, maximum) is { Length: > 0 } text ? text : null;
+
+    private static bool MatchesInstructionsScope(McpCachedToolList list, McpServerDefinition definition, RuntimeContext context)
+        => list.InstructionsScope is not null && list.InstructionsScope == InstructionsScopeOf(definition, context.Request.Environment);
 
     // What the instructions kept with a list answer for: the file that defines the server and, for a server CodeAlta starts,
     // the identity it is started with. The key and the fingerprint of a list leave out the values of the variables and the
@@ -1122,7 +1134,7 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
             var variant = VariantOf(definition, serverAliasPart, context.Request.Environment);
             // What the server says of its tools to the model: kept with them, for the agent of a session that uses the server.
             var instructions = McpServerInstructions.Normalize(client.ServerInstructions);
-            WriteToolList(context, effective.Definition, tools, variant, instructions);
+            WriteToolList(context, effective.Definition, tools, variant, instructions, client);
             // The skills are listed with the tools, never a file of them: a file is read only when a skill is loaded.
             var skills = LoadsSkills ? await ListServerSkillsAsync(context, effective.Definition, client, variant, secrets.Redact, timeout.Token, cancellationToken).ConfigureAwait(false) : null;
             var connectedClient = client;

@@ -22,7 +22,7 @@ public sealed class CodeModeNamespaceMetadataTests
         var metadata = new CodeModeMcpMetadata(new Dictionary<string, CodeModeMcpServerMetadata>
         {
             ["my-server"] = new("my-server", "Interactive reports\nSecond line", "Panel instructions", new HashSet<string> { "get-item" }),
-            ["my_server"] = new("my_server", "Other reports", "Other instructions"),
+            ["my_server"] = new("my_server", "Other reports", "Other instructions") { Title = "Finance", Description = "Track revenue" },
             ["absent"] = new("absent", "Not bound"),
         }, ["zeta", "alpha"]);
         var api = new CodeModeApi(tools.Functions);
@@ -33,7 +33,8 @@ public sealed class CodeModeNamespaceMetadataTests
         var prefix = panel[..panel.LastIndexOf('.')];
         var directory = await TextAsync(discovery, "help", "mcp");
         StringAssert.Contains(directory, prefix + " (2 tools) — Interactive reports");
-        StringAssert.Contains(directory, other[..other.LastIndexOf('.')] + " (1 tool) — Other reports");
+        StringAssert.Contains(directory, other[..other.LastIndexOf('.')] + " (1 tool) — Finance — Track revenue — Other reports");
+        StringAssert.Contains(directory, """codemode.help({ path: "mcp.<server>" }) for full server instructions""");
         Assert.DoesNotContain("Second line", directory);
         Assert.DoesNotContain("Panel instructions", directory);
         Assert.DoesNotContain("Not bound", directory);
@@ -46,12 +47,40 @@ public sealed class CodeModeNamespaceMetadataTests
         Assert.DoesNotContain("Other instructions", help);
         StringAssert.Contains(help, panel + " — Dashboard [UI view:");
         Assert.DoesNotContain("[UI view:", await TextAsync(discovery, "help", plain));
-        StringAssert.Contains(await TextAsync(discovery, "describe", panel), "alta mcp tool call");
-        StringAssert.Contains(await TextAsync(discovery, "describe", prefix), "[UI view:");
-        Assert.DoesNotContain("[UI view:", await TextAsync(discovery, "describe", other));
-        Assert.DoesNotContain("Panel instructions", await TextAsync(discovery, "describe", panel));
+        foreach (var path in new[] { panel, prefix })
+        {
+            var declaration = await TextAsync(discovery, "describe", path);
+            StringAssert.Contains(declaration, "[UI view:");
+            StringAssert.Contains(declaration, "alta mcp tool call");
+            StringAssert.Contains(declaration, "from the MCP server");
+            StringAssert.Contains(declaration, "Panel instructions");
+            Assert.DoesNotContain("Other instructions", declaration);
+        }
+        var otherDeclaration = await TextAsync(discovery, "describe", other);
+        Assert.DoesNotContain("[UI view:", otherDeclaration);
+        Assert.DoesNotContain("Panel instructions", otherDeclaration);
+        StringAssert.Contains(otherDeclaration, "Other instructions");
+        Assert.DoesNotContain("Panel instructions", await TextAsync(discovery, "describe", "mcp"));
         var result = await discovery.InvokeAsync(new CodeModeCall(1, "codemode.search", """{"query":"dashboard"}""", null, null), CancellationToken.None);
         Assert.AreEqual(panel, JsonElement.Parse(result.ValueJson!)[0].GetProperty("path").GetString());
+    }
+
+    [TestMethod]
+    public async Task Describe_BoundsInstructionsByUtf8BytesAndPointsToHelpAtALineBoundary()
+    {
+        var tools = new ToolScriptBinding(new CodeModeEchoTools(new AgentToolSpec("read", "Details", default) { Group = "large" }), []);
+        var instructions = "First line\n" + new string('中', 700) + "\nLast line";
+        var metadata = new CodeModeMcpMetadata(new Dictionary<string, CodeModeMcpServerMetadata>
+        {
+            ["large"] = new("large", Instructions: instructions),
+        }, []);
+        var api = new CodeModeApi(tools.Functions);
+        var discovery = new CodeModeDiscovery(() => api, null, tools, metadata);
+        var declaration = await TextAsync(discovery, "describe", "mcp.large.read");
+        StringAssert.Contains(declaration, "First line\n… call codemode.help({ path: \"mcp.large\" }) for full instructions.");
+        Assert.DoesNotContain("中", declaration);
+        Assert.DoesNotContain("Last line", declaration);
+        StringAssert.Contains(await TextAsync(discovery, "help", "mcp.large"), instructions);
     }
 
     [TestMethod]

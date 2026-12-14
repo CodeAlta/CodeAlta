@@ -179,10 +179,16 @@ public sealed partial class CodeModeDiscovery : ICodeModeCallHandler
             foreach (var (name, count) in Namespaces(api, prefix).OrderBy(static group => group.Name, StringComparer.Ordinal))
             {
                 directory.Append(name).Append(" (").Append(count.ToString(CultureInfo.InvariantCulture)).Append(count == 1 ? " tool)" : " tools)");
-                var summary = FirstLine(_servers.GetValueOrDefault(name)?.Summary);
-                if (summary.Length > 0)
+                if (_servers.TryGetValue(name, out var server))
                 {
-                    directory.Append(" — ").Append(summary);
+                    AppendDetail(server.Title);
+                    AppendDetail(server.Description);
+                    AppendDetail(server.Summary);
+                }
+
+                void AppendDetail(string? value)
+                {
+                    if (FirstLine(value) is { Length: > 0 } detail) directory.Append(" — ").Append(detail);
                 }
 
                 directory.Append('\n');
@@ -190,7 +196,7 @@ public sealed partial class CodeModeDiscovery : ICodeModeCallHandler
 
             if (directory.Length > 0)
             {
-                directory.Append("Call codemode.help({ path: \"mcp.<server>\" }) for its instructions and tools.\n");
+                directory.Append("Call codemode.help({ path: \"mcp.<server>\" }) for full server instructions and tools.\n");
             }
             else
             {
@@ -378,8 +384,9 @@ public sealed partial class CodeModeDiscovery : ICodeModeCallHandler
 
             var dot = function.Path.LastIndexOf('.');
             var scope = function.Path[..dot];
+            var metadata = _servers.TryGetValue(scope, out var server) ? $"{server.Title} {server.Description} {server.Summary}" : null;
             yield return new SearchEntry(function.Path, FirstLine(function.Description), function.Path[(dot + 1)..], scope,
-                function.Description, _servers.GetValueOrDefault(scope)?.Summary, function.InputSchemaJson);
+                function.Description, metadata, function.InputSchemaJson);
         }
 
         foreach (var script in scripts)
@@ -627,6 +634,18 @@ public sealed partial class CodeModeDiscovery : ICodeModeCallHandler
         if (trimmed.StartsWith(AltaScriptBinding.Namespace + ".", StringComparison.Ordinal) || trimmed == AltaScriptBinding.Namespace)
         {
             declarations += ReferencedTypes(declarations, AltaScriptBinding.Types);
+        }
+
+        // Use the resolved script namespace, not the configured key: different keys can normalize to the same name.
+        if (trimmed.StartsWith(ToolScriptBinding.McpNamespace + ".", StringComparison.Ordinal))
+        {
+            var prefix = _servers.ContainsKey(trimmed) ? trimmed : trimmed[..trimmed.LastIndexOf('.')];
+            if (_servers.GetValueOrDefault(prefix)?.Instructions is { Length: > 0 } instructions)
+            {
+                var excerpt = InstructionDocumentLoader.TruncateUtf8OnLineBoundary(instructions, 2048, out var truncated);
+                declarations += $"\n\nInstructions from the MCP server `{prefix}` (for its tools only):\n{excerpt}";
+                if (truncated) declarations += $"\n… call codemode.help({{ path: \"{prefix}\" }}) for full instructions.";
+            }
         }
 
         return CodeModeCallResult.Text(declarations);
