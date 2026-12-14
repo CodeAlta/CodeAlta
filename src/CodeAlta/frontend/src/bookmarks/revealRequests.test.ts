@@ -63,20 +63,18 @@ test("a request that no pane took is dropped after a moment; one a pane took las
   assert.equal(timers.length, 0);
 });
 
-test("a window shows a message it holds, reads older history for one before it, and newer history after it slid away", () => {
+test("a window shows a message it holds and reads older history for one before it", () => {
   const window = [{ offset: "900" }, { offset: "1000" }, { offset: "1200" }];
-  assert.equal(revealStep(window, true, false, "1000"), "shown");
-  assert.equal(revealStep(window, true, false, "900"), "shown");
-  assert.equal(revealStep(window, true, false, "400"), "older");
-  assert.equal(revealStep(window, false, false, "400"), "missing", "the journal has nothing older");
+  assert.equal(revealStep(window, true, "1000"), "shown");
+  assert.equal(revealStep(window, true, "900"), "shown");
+  assert.equal(revealStep(window, true, "400"), "older");
+  assert.equal(revealStep(window, false, "400"), "missing", "the journal has nothing older");
   // Offsets are compared as numbers written in decimal, not as text.
-  assert.equal(revealStep(window, true, false, "99"), "older");
-  assert.equal(revealStep([{ offset: "99" }, { offset: "1000" }], true, false, "1000"), "shown");
+  assert.equal(revealStep(window, true, "99"), "older");
+  assert.equal(revealStep([{ offset: "99" }, { offset: "1000" }], true, "1000"), "shown");
   // An offset inside the window that is no record of it names nothing the timeline has.
-  assert.equal(revealStep(window, true, false, "950"), "missing");
-  assert.equal(revealStep(window, true, false, "5000"), "missing", "a window that reaches the end of the journal has nothing after it");
-  assert.equal(revealStep(window, true, true, "5000"), "newest");
-  assert.equal(revealStep(window, true, true, "1000"), "shown");
-  assert.equal(revealStep([], true, false, "10"), "older");
-  assert.equal(revealStep([], false, false, "10"), "missing");
+  assert.equal(revealStep(window, true, "950"), "missing");
+  assert.equal(revealStep(window, true, "5000"), "missing", "a window that reaches the end of the journal has nothing after it");
+  assert.equal(revealStep([], true, "10"), "older");
+  assert.equal(revealStep([], false, "10"), "missing");
 });

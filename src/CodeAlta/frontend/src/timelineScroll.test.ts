@@ -68,7 +68,7 @@ test("switching sessions restores an unfollowed position only after history sett
 test("only an unfollowed position in the same conversation restores its page", () => {
   const memory = createTimelineScrollMemory();
   const selection = memory.open("one");
-  const page = { prompt: "120", end: "240", inset: -42, latest: false };
+  const page = { prompt: "120", inset: -42 };
   selection.pauseAt(740);
   selection.rememberPage(page);
   assert.deepEqual(memory.open("one").initialPage, page);
@@ -157,7 +157,7 @@ test("programmatic restoration and paused scroll echoes do not count as reader n
   initial.finishRestore();
   initial.scroll({ scrollTop: 300, scrollHeight: 1000, clientHeight: 200 });
   assert.equal(initial.scrollRecorded(), true);
-  initial.rememberPage({ prompt: "100", end: "200", inset: -40, latest: true });
+  initial.rememberPage({ prompt: "100", inset: -40 });
 
   const reopened = memory.open("session");
   assert.equal(reopened.restoring(), true);
@@ -175,7 +175,7 @@ test("programmatic restoration and paused scroll echoes do not count as reader n
   assert.equal(reopened.scrollRecorded(), false, "short-journal clamp is ignored");
   reopened.scroll({ scrollTop: 260, scrollHeight: 1000, clientHeight: 200 });
   assert.equal(reopened.scrollRecorded(), true, "genuine reader scroll is recorded");
-  assert.deepEqual(memory.open("session").initialPage, { prompt: "100", end: "200", inset: -40, latest: true });
+  assert.deepEqual(memory.open("session").initialPage, { prompt: "100", inset: -40 });
 });
 
 test("forget clears saved scroll position and page for closed or moved tabs without affecting others", () => {
@@ -187,13 +187,13 @@ test("forget clears saved scroll position and page for closed or moved tabs with
   closed.settle({ scrollTop: 0, scrollHeight: 1000, clientHeight: 200 });
   closed.finishRestore();
   closed.scroll({ scrollTop: 200, scrollHeight: 1000, clientHeight: 200 });
-  closed.rememberPage({ prompt: "10", end: "90", inset: 0, latest: false });
+  closed.rememberPage({ prompt: "10", inset: 0 });
 
   const kept = memory.open(keptKey);
   kept.settle({ scrollTop: 0, scrollHeight: 1000, clientHeight: 200 });
   kept.finishRestore();
   kept.scroll({ scrollTop: 300, scrollHeight: 1000, clientHeight: 200 });
-  kept.rememberPage({ prompt: "20", end: "80", inset: -10, latest: false });
+  kept.rememberPage({ prompt: "20", inset: -10 });
 
   memory.forget(key => key.startsWith(`[${JSON.stringify("project-1:session-a")},`));
 
@@ -203,5 +203,5 @@ test("forget clears saved scroll position and page for closed or moved tabs with
 
   const reopenedKept = memory.open(keptKey);
   assert.equal(reopenedKept.following(), false);
-  assert.deepEqual(reopenedKept.initialPage, { prompt: "20", end: "80", inset: -10, latest: false });
+  assert.deepEqual(reopenedKept.initialPage, { prompt: "20", inset: -10 });
 });

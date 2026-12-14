@@ -6,7 +6,7 @@ import { workspace, type HistoryRequest, type SessionDisplayView, type SessionPl
 import { ActivitySpinner } from "./ActivitySpinner";
 import { AppIcon } from "./AppIcon";
 import { BackgroundCallsContext } from "./BackgroundTaskViews";
-import { historyCanRetry, historyMessage, historySettled, loadHistory, mergeHistoryPage, olderHistoryStep, restoreHistoryCursor, type HistoryState, type HistoryTimeline } from "./history";
+import { historyCanRetry, historyMessage, historySettled, loadHistory, mergeHistoryPage, olderHistoryStep, type HistoryState, type HistoryTimeline } from "./history";
 import { liveTextItem, liveToolItem } from "./liveTimeline";
 import { orderTimelineRows, reconcileTimeline, type ReconciledRow } from "./reconcileTimeline";
 import { groupTimelineTools } from "./toolGroups";
@@ -54,7 +54,7 @@ export type OlderHistoryState = "none" | "more" | "loading";
 // window a refresh of the newest history keeps and appends to. `all` reads older history to the start of
 // the journal instead of one chunk of turns.
 type HistoryTarget = { request: HistoryRequest; explicitOlder: boolean; explicitNewest: boolean; generation: number;
-  olderFrom?: string; known?: HistoryTimeline; all?: boolean; restorePage?: TimelinePagePosition; pageEnd?: string };
+  olderFrom?: string; known?: HistoryTimeline; all?: boolean; restorePage?: TimelinePagePosition };
 
 /**
  * While everything is being loaded the timeline takes what was read in small batches: at least this many
@@ -236,7 +236,7 @@ function revisionOf(cursor: HistoryRequest["cursor"]): string | null {
   return cursor?.version === 2 ? JSON.stringify([cursor.length, cursor.lastWriteUtcTicks]) : null;
 }
 
-export function History({ sessionId, initialPage, observing = true, onNotesChange, onUsageChange, onUnsentPrompt, onSettled, onBeforeOlder, onAfterOlder, onNewerOmitted, onNavigationReset,
+export function History({ sessionId, initialPage, observing = true, onNotesChange, onUsageChange, onUnsentPrompt, onSettled, onBeforeOlder, onAfterOlder, onNavigationReset,
   newestRequest, olderRequest, onNewestResult, live, read, readPluginEvents, readImages, readTool, readPrompt, toolOutputs, canInspect, outgoing = [], onAcknowledgeOutgoing, onBranch,
   reveal = null, onReveal, running, find = null, findInWork = false, onOlderState, loadAllRequest, emptyText }: {
   initialPage?: TimelinePagePosition;
@@ -249,7 +249,6 @@ export function History({ sessionId, initialPage, observing = true, onNotesChang
   emptyText?: string | null;
   observing?: boolean;
   onBeforeOlder: () => void; onAfterOlder: () => void; live: SessionDisplayView | null;
-  onNewerOmitted?: (value: boolean) => void;
   onNavigationReset?: (generation: number, explicitNewest: boolean) => void;
   newestRequest?: RefObject<NewestHistoryRequest | null>;
   /** Filled with what reads the turns before the window when the reader goes up near its top. */
@@ -311,7 +310,7 @@ export function History({ sessionId, initialPage, observing = true, onNotesChang
     // One that slid away from the end is replaced by the latest turn.
     const current = state?.request === request ? state : undefined;
     const restoring = target.restorePage && (current?.kind !== "ready" || !historySettled(current, timeline));
-    const known = !restoring && timeline && !timeline.newerOmitted && timeline.sessionId === sessionId ? timeline : undefined;
+    const known = !restoring && timeline && timeline.sessionId === sessionId ? timeline : undefined;
     const retryPage = !keyboard && target.restorePage && historyCanRetry(current) ? target.restorePage : undefined;
     if (!known) retainedStart.current = retryPage?.prompt;
     if (keyboard && target.explicitNewest && !historySettled(current,
@@ -344,14 +343,6 @@ export function History({ sessionId, initialPage, observing = true, onNotesChang
     const keptRevision = window?.revision ?? null;
     void loadHistory(read, request, abort.signal, value => {
       if (value.kind === "ready") {
-        // Read the current revision before seeking: a running session may have appended to the
-        // journal since this turn was last shown. Never walk through intervening turns to reopen it.
-        const cursor = !target.pageEnd && target.restorePage && restoreHistoryCursor(value.page, target.restorePage);
-        if (cursor) {
-          setWindow(undefined);
-          setTarget({ ...target, generation: ++generation.current, request: { sessionId, cursor }, pageEnd: cursor.offset });
-          return;
-        }
         const revision = revisionOf(value.page.next ?? value.request.cursor);
         const prior = readingRevision.current;
         if (value.request.cursor && prior?.generation === target.generation && prior.revision !== revision) {
@@ -362,9 +353,6 @@ export function History({ sessionId, initialPage, observing = true, onNotesChang
         readingRevision.current = { generation: target.generation, revision };
       }
       if (value.kind === "error") {
-        // A saved byte boundary can disappear or its revision can change during the seek. Open the
-        // latest turn instead of leaving a reopened tab on a stale cursor.
-        if (target.pageEnd && (value.code === "history_changed" || value.code === "invalid_cursor")) { refreshNewest(false); return; }
         failedAt.current = performance.now();
       }
       setState(value);
@@ -374,7 +362,7 @@ export function History({ sessionId, initialPage, observing = true, onNotesChang
         const update = (current: typeof window) => {
           const timeline = mergeHistoryPage(current?.timeline, value.request, value.page, target.explicitOlder, retainedStart.current,
             { known: target.known, olderFrom: target.olderFrom, all: target.all });
-          return { timeline: target.pageEnd ? { ...timeline, newerOmitted: true } : timeline,
+          return { timeline,
             generation: target.generation, revision: value.page.status === "unchanged" ? keptRevision : revisionOf(value.page.next ?? value.request.cursor) };
         };
         if (target.explicitNewest || target.all) setCandidate(update);
@@ -384,18 +372,17 @@ export function History({ sessionId, initialPage, observing = true, onNotesChang
     return () => abort.abort();
   }, [read, target, observing]);
   useEffect(() => {
-    // Earlier pages can contain older notes, not the current note. Never promote them to latest.
-    if (!timeline?.newerOmitted) onNotesChange(latestNotes(timeline?.entries ?? []));
+    onNotesChange(latestNotes(timeline?.entries ?? []));
   }, [timeline, onNotesChange]);
   // Derived from the whole window: computed when the window changes, not on every page the panel reads.
-  const usageText = useMemo(() => timeline && !timeline.newerOmitted ? latestUsageText(timeline.entries) : null, [timeline]);
-  useEffect(() => { if (timeline && !timeline.newerOmitted) onUsageChange?.(usageText); }, [usageText, timeline?.sessionId, onUsageChange]);
-  const unsent = useMemo(() => timeline && !timeline.newerOmitted ? unsentPrompt(timeline.entries) : null, [timeline]);
-  useEffect(() => { if (timeline && !timeline.newerOmitted) onUnsentPrompt?.(unsent); }, [unsent?.runId, timeline?.sessionId, onUnsentPrompt]);
+  const usageText = useMemo(() => timeline ? latestUsageText(timeline.entries) : null, [timeline]);
+  useEffect(() => { if (timeline) onUsageChange?.(usageText); }, [usageText, timeline?.sessionId, onUsageChange]);
+  const unsent = useMemo(() => timeline ? unsentPrompt(timeline.entries) : null, [timeline]);
+  useEffect(() => { if (timeline) onUnsentPrompt?.(unsent); }, [unsent?.runId, timeline?.sessionId, onUnsentPrompt]);
   // Plugin cards follow the window: they are read again when a turn ends or older history is loaded, and
   // the previous ones stay until the new answer arrives.
   const [pluginCards, setPluginCards] = useState<{ sessionId: string; events: readonly SessionPluginEvent[] }>();
-  const pluginWindow = useMemo(() => timeline && !timeline.newerOmitted ? pluginEventsWindow(timeline.entries) : null, [timeline]);
+  const pluginWindow = useMemo(() => timeline ? pluginEventsWindow(timeline.entries) : null, [timeline]);
   const pluginKey = pluginWindow?.key, pluginFrom = pluginWindow?.notBefore;
   useEffect(() => {
     if (!readPluginEvents || !observing || !pluginKey || !pluginFrom) return;
@@ -415,7 +402,7 @@ export function History({ sessionId, initialPage, observing = true, onNotesChang
   liveRefresh.current = { revision: live?.revision,
     ready: (current?.kind === "ready" && window?.generation === target.generation && historySettled(current, window?.timeline)
       || historyCanRetry(current))
-      && observing && (!timeline?.newerOmitted || !!target.restorePage && historyCanRetry(current)) && !sourceTarget && (canInspect?.() ?? true),
+      && observing && !sourceTarget && (canInspect?.() ?? true),
     retry: historyCanRetry(current),
     refresh: () => { refreshNewest(false); } };
   const refreshed = useRef<{ sessionId: string; revision: string | undefined; retries: number }>(null);
@@ -441,13 +428,13 @@ export function History({ sessionId, initialPage, observing = true, onNotesChang
   useLayoutEffect(() => {
     if (accumulation?.timeline.turnReached && retainedStart.current === undefined) retainedStart.current = accumulation.timeline.entries[0]?.offset;
     // Older turns loaded on request stay part of the window that later refreshes keep.
-    if (target.explicitOlder && accumulation?.generation === target.generation && !accumulation.timeline.newerOmitted
+    if (target.explicitOlder && accumulation?.generation === target.generation
       && accumulation.timeline.entries.length) retainedStart.current = accumulation.timeline.entries[0].offset;
   }, [accumulation, target]);
   useEffect(() => {
     const accumulated = accumulation?.timeline;
     if (!observing || current?.kind !== "ready" || accumulation?.generation !== target.generation || !accumulated?.next ||
-        accumulated.sessionId !== sessionId || accumulated.limitReached || accumulated.turnReached || accumulated.newerOmitted && !target.pageEnd && !target.explicitOlder) return;
+        accumulated.sessionId !== sessionId || accumulated.limitReached || accumulated.turnReached) return;
     const timer = globalThis.window.setTimeout(() => setTarget({ ...target, request: { sessionId, cursor: accumulated.next } }), 0);
     return () => globalThis.window.clearTimeout(timer);
   }, [current, accumulation, sessionId, target, observing]);
@@ -478,12 +465,11 @@ export function History({ sessionId, initialPage, observing = true, onNotesChang
       requestedNewest.current = null;
       onNewestResult?.({ sessionId, generation: target.generation, revision: null, error: current.code });
     } else if (current?.kind === "ready" && window?.generation === target.generation && timeline &&
-      !timeline.newerOmitted && historySettled(current, timeline)) {
+      historySettled(current, timeline)) {
       requestedNewest.current = null;
       onNewestResult?.({ sessionId, generation: target.generation, revision: window.revision, error: null });
     }
   }, [current, window, timeline, target, sessionId, onNewestResult]);
-  useLayoutEffect(() => { onNewerOmitted?.(timeline?.newerOmitted === true); }, [timeline?.newerOmitted, onNewerOmitted]);
   function loadOlder(all: boolean) {
     if (!timeline?.next) return;
     // A read of everything continues from the window as it is.
@@ -514,8 +500,7 @@ export function History({ sessionId, initialPage, observing = true, onNotesChang
   // The rows of a long timeline are costly to build and to compare: they are rebuilt when the window or the
   // live view changes, and a row is rendered again only when its item did.
   const entries = timeline?.entries ?? noEntries;
-  const liveTail = timeline?.newerOmitted ? null : live;
-  const reconciled = useMemo(() => reconcileTimeline(entries, liveTail), [entries, liveTail]);
+  const reconciled = useMemo(() => reconcileTimeline(entries, live), [entries, live]);
   const sources = useMemo(() => new Map((timeline?.sources ?? []).map(source => [source.start, source])), [timeline?.sources]);
   // The prompts a session can be forked from or rewound to: worked out when the window changes, and only where it is offered.
   const promptKeys = useMemo(() => onBranch ? turnPromptKeys(entries) : undefined, [entries, !onBranch]);
@@ -539,9 +524,8 @@ export function History({ sessionId, initialPage, observing = true, onNotesChang
       return;
     }
     if (!timeline || current?.kind !== "ready" || window?.generation !== target.generation || !historySettled(current, timeline)) return;
-    const step = revealStep(timeline.entries, timeline.next !== null, timeline.newerOmitted, reveal.offset);
+    const step = revealStep(timeline.entries, timeline.next !== null, reveal.offset);
     if (step === "older") loadOlder(false);
-    else if (step === "newest") refreshNewest(false);
     else end(step);
   }, [reveal, current, window, timeline, target, observing]);
   // The reader goes up near the top of the window: the chunk of turns before it is read. Nothing is read
@@ -566,8 +550,6 @@ export function History({ sessionId, initialPage, observing = true, onNotesChang
     setSourceTarget({ ...value, current: () => generation.current === captured && (inspect.current?.() ?? true) });
   }, []);
   return <section className="conversation history" aria-label={t("Session timeline")}
-    data-page-end={timeline?.newerOmitted ? initialPage?.end : timeline?.revision?.length ?? timeline?.next?.length}
-    data-newer-omitted={timeline?.newerOmitted ? "true" : undefined}
     data-window-ready={current?.kind === "ready" && window?.generation === target.generation && historySettled(current, timeline)}>
     {/* Older rows join the window: a chunk the reader went up for, a batch of everything, what a stopped read brought. */}
     <OlderRows window={window} older={target.explicitOlder} before={onBeforeOlder} after={onAfterOlder} />
@@ -587,8 +569,8 @@ export function History({ sessionId, initialPage, observing = true, onNotesChang
       {readingOlder && <span className="load-more-progress load-more-reading" role="status"><ActivitySpinner size={14} />{t("Loading previous messages…")}</span>}
     </span>}</div>}
     <TimelineRows sessionId={sessionId} rows={reconciled} entries={entries} outgoing={outgoing} onAcknowledgeOutgoing={onAcknowledgeOutgoing}
-      pluginEvents={pluginCards?.sessionId === sessionId && timeline && !timeline.newerOmitted ? pluginCards.events : undefined}
-      echoes={!timeline?.newerOmitted} empty={reconciled.length === 0 && current?.kind === "ready"} emptyText={emptyText} revision={timeline?.revision ?? null} sources={sources}
+      pluginEvents={pluginCards?.sessionId === sessionId && timeline ? pluginCards.events : undefined}
+      echoes empty={reconciled.length === 0 && current?.kind === "ready"} emptyText={emptyText} revision={timeline?.revision ?? null} sources={sources}
       readImages={readImages} readTool={readTool} readPrompt={readPrompt} toolOutputs={toolOutputs} canInspect={inspectable} onOpenSource={openSource}
       promptKeys={promptKeys} onBranch={onBranch} running={running} shown={reveal?.offset ?? null} find={find} findInWork={findInWork} />
     {sourceTarget && sourceTarget.revision.sessionId === sessionId && <HistorySource key={JSON.stringify(sourceTarget)} target={sourceTarget}

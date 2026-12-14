@@ -54,12 +54,10 @@ const offsetAfter = (left: string, right: string) => left.length > right.length 
 
 /**
  * What a window of history does about a message it is asked to show: it holds it (`shown`); it has older history to
- * read first (`older`); it slid away from the end of the journal and the message is after it, so the newest history
- * is read first (`newest`); or the offset names nothing the timeline can have (`missing`).
+ * read first (`older`); or the offset names nothing the timeline can have (`missing`).
  */
-export function revealStep(entries: readonly Readonly<{ offset: string }>[], hasOlder: boolean, newerOmitted: boolean, offset: string): "shown" | "older" | "newest" | "missing" {
+export function revealStep(entries: readonly Readonly<{ offset: string }>[], hasOlder: boolean, offset: string): "shown" | "older" | "missing" {
   if (entries.length === 0) return hasOlder ? "older" : "missing";
   if (offsetAfter(entries[0].offset, offset)) return hasOlder ? "older" : "missing";
-  if (newerOmitted && offsetAfter(offset, entries[entries.length - 1].offset)) return "newest";
   return entries.some(entry => entry.offset === offset) ? "shown" : "missing";
 }

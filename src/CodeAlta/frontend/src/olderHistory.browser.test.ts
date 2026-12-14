@@ -284,7 +284,7 @@ test("a short latest turn, a read that fails, a timeline behind another tab, and
   }, options);
 });
 
-test("remount restores the turn being read, not all the turns previously loaded", { skip: !edge, timeout: testLimit(120_000) }, async () => {
+test("remount restores the turn being read while keeping the newest turn live", { skip: !edge, timeout: testLimit(120_000) }, async () => {
   await withCanvas(async page => {
     await turnsFrom(page, 9, "latest turn");
     await page.evaluate("document.querySelector('.load-more').click()");
@@ -297,29 +297,22 @@ test("remount restores the turn being read, not all the turns previously loaded"
     await page.evaluate("olderFixture.append(true); olderFixture.state.failTail = true; olderFixture.state.live = true; olderFixture.show({sessionId:'long'})");
     await page.until("document.querySelector('.history [role=alert]')", "first read failed");
     await page.evaluate("olderFixture.state.failTail = false");
-    await turnsFrom(page, 4, "the saved turn");
+    await turnsFrom(page, 4, "the saved turn and everything newer up to the live tail");
     assert.equal(await page.evaluate(promptTop(4)), top);
-    assert.equal(await page.evaluate("document.querySelector('.history .messages').children.length"), 120, "just the current turn");
+    assert.equal(await page.evaluate("document.querySelector('.history .messages').children.length"), 6 * 120 + 1, "turns 4 through 10 stay loaded with no omitted tail");
     assert.equal(await page.evaluate(`${scroller}.dataset.following`), "false");
-    assert.equal(await page.evaluate("document.querySelector('.timeline-bottom-button')?.textContent"), "Jump to latest visible",
-      "bottom button always proposes jumping to the latest visible turn, never a retained-window dead end");
-    // Clicking the bottom button from a restored older turn loads the newest turn and follows the tail.
+    assert.equal(await page.evaluate("document.querySelector('.timeline-bottom-button')?.textContent"), "Jump to latest visible");
+    // Clicking the bottom button jumps directly to the latest turn and follows the tail.
     await page.evaluate("document.querySelector('.timeline-bottom-button').click()");
-    await turnsFrom(page, 10, "clicking the bottom button from a restored older turn loads the newest turn");
-    assert.equal(await page.evaluate("document.querySelector('.history').dataset.newerOmitted"), undefined);
+    await still(page);
     assert.equal(await page.evaluate(atEnd), true);
     assert.equal(await page.evaluate(`${scroller}.dataset.following`), "true");
-    // Returning to turn 4 again and sending also loads the newest turn.
-    await page.evaluate("document.querySelector('.load-more').click()");
-    await turnsFrom(page, 1, "all turns loaded again");
+    // Scrolling back to turn 4 and sending also follows the new turn.
     await page.evaluate("olderFixture.showTurn(4)");
     await still(page);
-    await page.evaluate("olderFixture.show({sessionId:'short'})");
-    await turnsFrom(page, 7, "other session before send");
-    await page.evaluate("olderFixture.show({sessionId:'long'})");
-    await turnsFrom(page, 4, "restored turn 4 before send");
     await page.evaluate("olderFixture.send()");
-    await turnsFrom(page, 11, "sending from a restored older turn loads the newest turn");
+    await page.until(`${ready} && [...document.querySelectorAll('.timeline-message')].some(row => row.textContent.includes('Prompt of turn 11'))`, "sending shows turn 11");
+    await still(page);
     assert.equal(await page.evaluate(atEnd), true);
     assert.equal(await page.evaluate(`${scroller}.dataset.following`), "true");
   }, options);
@@ -356,23 +349,21 @@ test("a reader of the latest turn who comes back after a new turn started sees i
     await turnsFrom(page, 7, "other session");
     await page.evaluate("olderFixture.show({sessionId:'long'})");
     await turnsFrom(page, 9, "the turn being read");
-    assert.equal(await page.evaluate("document.querySelector('.history').dataset.newerOmitted"), undefined, "not an older window");
     assert.equal(await page.evaluate("document.querySelector('.history .messages').children.length"), 121, "the turn being read and the new one");
     assert.equal(await page.evaluate(`[...document.querySelectorAll('.timeline-message')].some(row => row.textContent.includes('Prompt of turn 10'))`), true);
     assert.equal(await page.evaluate(`${scroller}.scrollTop`), top, "the reader is where they were");
     assert.equal(await page.evaluate(`${scroller}.dataset.following`), "false");
 
-    // Switching away and back again without scrolling must keep the latest window live, not downgrade it to an older window.
+    // Switching away and back again without scrolling keeps the latest window live.
     await page.evaluate("olderFixture.show({sessionId:'short'}); olderFixture.append(false)");
     await turnsFrom(page, 7, "other session again");
     await page.evaluate("olderFixture.show({sessionId:'long'})");
     await turnsFrom(page, 9, "the turn being read on second return");
-    assert.equal(await page.evaluate("document.querySelector('.history').dataset.newerOmitted"), undefined, "still not an older window on second return");
     assert.equal(await page.evaluate("document.querySelector('.history .messages').children.length"), 122, "the turn being read and the growing new turn");
     assert.equal(await page.evaluate(`${scroller}.scrollTop`), top, "the reader is still where they were");
     assert.equal(await page.evaluate(`${scroller}.dataset.following`), "false");
 
-    // Scrolling slightly inside turn 9 while turn 10 sits below the viewport must also keep the live window across tab switches.
+    // Scrolling slightly inside turn 9 while turn 10 sits below the viewport keeps the live window across tab switches.
     await wheel(page, -120);
     const scrolledTop = await still(page);
     assert.ok(scrolledTop < top, "scrolled further up inside turn 9");
@@ -380,7 +371,6 @@ test("a reader of the latest turn who comes back after a new turn started sees i
     await turnsFrom(page, 7, "other session after scrolling up");
     await page.evaluate("olderFixture.show({sessionId:'long'})");
     await turnsFrom(page, 9, "still includes turn 9 and turn 10 after scrolling up");
-    assert.equal(await page.evaluate("document.querySelector('.history').dataset.newerOmitted"), undefined, "near-tail scroll does not drop the newest turn");
     assert.equal(await page.evaluate("document.querySelector('.history .messages').children.length"), 123, "turn 9 and all messages of turn 10 remain visible");
     assert.equal(await page.evaluate(`${scroller}.scrollTop`), scrolledTop, "exact scroll position inside turn 9 preserved");
     assert.equal(await page.evaluate("document.querySelector('.timeline-bottom-button')?.textContent"), "Jump to latest visible");
@@ -391,7 +381,7 @@ test("a reader of the latest turn who comes back after a new turn started sees i
   }, options);
 });
 
-test("a reader of the latest turn whose saved prompt aged past the initial window follows the live tail", { skip: !edge, timeout: testLimit(120_000) }, async () => {
+test("a reader whose saved prompt aged past the initial window follows the live tail", { skip: !edge, timeout: testLimit(120_000) }, async () => {
   await withCanvas(async page => {
     await turnsFrom(page, 9, "latest turn");
     await wheel(page, -400);
@@ -403,7 +393,6 @@ test("a reader of the latest turn whose saved prompt aged past the initial windo
     await page.evaluate("olderFixture.show({sessionId:'long'})");
     await page.until(`${ready} && ${firstTurn} === 10`, "the newest window past the initial entry limit");
     await still(page);
-    assert.equal(await page.evaluate("document.querySelector('.history').dataset.newerOmitted"), undefined, "not an older window");
     assert.equal(await page.evaluate(`${scroller}.dataset.following`), "true", "follows the live tail instead of a stale pixel offset");
     assert.equal(await page.evaluate(atEnd), true);
   }, options);

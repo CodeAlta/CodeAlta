@@ -63,11 +63,8 @@ export type MessageNavigation = "messagePrevious" | "messageNext" | "messageFirs
 /** `older`: there was no message to go to, and the turns before the loaded ones are being read. */
 export type MessageNavigationResult = Readonly<{ status: "moved" | "boundary" | "unavailable"; label?: string; older?: boolean }>;
 
-/**
- * The visible turn's prompt, the exclusive end of the visible turns, and the prompt's distance from the viewport top.
- * `latest`: no turn of the newest window starts below the view, so the reader was reading the latest turn.
- */
-export type TimelinePagePosition = Readonly<{ prompt: string; end: string; inset: number; latest: boolean }>;
+/** The visible turn's prompt offset and its distance from the viewport top. */
+export type TimelinePagePosition = Readonly<{ prompt: string; inset: number }>;
 
 // App-owned, bounded in-memory preferences. Restore only after the journal settles, not on the loading skeleton.
 export function createTimelineScrollMemory() {
@@ -154,42 +151,31 @@ export function useTimelinePosition(sessionId: string, memory: ReturnType<typeof
   const elementRef = useRef<HTMLDivElement>(null);
   const [selection] = useState(() => memory.open(sessionId));
   const [following, setFollowing] = useState(selection.following);
-  // A turn is the initial unit of history. Keep two byte offsets and the position within the turn,
+  // A turn is the initial unit of history. Keep the prompt offset and the position within the turn,
   // not its rows or the expanded state of any card. Search the prompt markers in document order.
   const prompts = useRef<NodeListOf<HTMLElement> | null>(null);
   const pageDirty = useRef(false);
   function rememberPage() {
     const element = elementRef.current;
     if (selection.following() || !element?.clientHeight) { pageDirty.current = false; return; }
-    // Any mounted window with a page end carries valid persisted offsets even while a live refresh runs in the background.
-    const history = element.querySelector<HTMLElement>(".history[data-page-end]");
+    const history = element.querySelector<HTMLElement>(".history");
     if (!history) { pageDirty.current = true; return; }
     const rows = prompts.current ??= history.querySelectorAll<HTMLElement>("[data-prompt-offset]");
     if (!rows.length) { pageDirty.current = true; return; }
     pageDirty.current = false;
     const view = element.getBoundingClientRect();
-    const after = (y: number, inclusive = true) => {
+    const after = (y: number) => {
       let lo = 0, hi = rows.length;
       while (lo < hi) {
         const mid = (lo + hi) >>> 1;
-        const top = rows[mid].getBoundingClientRect().top;
-        if (inclusive ? top <= y : top < y) lo = mid + 1; else hi = mid;
+        if (rows[mid].getBoundingClientRect().top <= y) lo = mid + 1; else hi = mid;
       }
       return lo;
     };
     const row = rows[Math.max(0, after(view.top + 8) - 1)];
-    const belowIndex = after(view.bottom, false);
-    const below = rows[belowIndex]?.dataset.promptOffset;
-    const prompt = row.dataset.promptOffset, end = below ?? history.dataset.pageEnd;
-    if (prompt && end && /^\d{1,19}$/.test(prompt) && /^\d{1,19}$/.test(end)) {
-      // Keep the live tail attached when the reader is in the live window and still near its end
-      // (reading the latest turn, or scrolled slightly up past a short newest turn): only deep older turns
-      // should seek into a truncated retained window on tab return.
-      const turnsBelow = below === undefined ? 0 : rows.length - belowIndex;
-      const nearTail = turnsBelow <= 1 || (turnsBelow <= 2 && distanceFromBottom(element) <= Math.max(2400, view.height * 3));
-      selection.rememberPage({ prompt, end, inset: row.getBoundingClientRect().top - view.top,
-        latest: history.dataset.newerOmitted !== "true" && nearTail });
-    }
+    const prompt = row.dataset.promptOffset;
+    if (prompt && /^\d{1,19}$/.test(prompt))
+      selection.rememberPage({ prompt, inset: row.getBoundingClientRect().top - view.top });
   }
   const restoreFrame = useRef(0);
   const observedHeight = useRef<number | null>(null);
@@ -294,8 +280,8 @@ export function useTimelinePosition(sessionId: string, memory: ReturnType<typeof
     }
     const page = selection.initialPage;
     const prompt = page && element.querySelector<HTMLElement>(`[data-prompt-offset="${page.prompt}"]`);
-    // When a saved latest-turn prompt aged past the initial newest window, follow the live tail instead of clamping to an unrelated pixel offset.
-    if (page?.latest && !prompt && element.querySelector('.history[data-window-ready="true"]')) {
+    // When a saved prompt is older than the initial newest window, follow the live tail instead of clamping to an unrelated pixel offset.
+    if (page && !prompt && element.querySelector('.history[data-window-ready="true"]')) {
       jump();
       return;
     }
@@ -571,10 +557,10 @@ export function useTimelinePosition(sessionId: string, memory: ReturnType<typeof
 
 // Only a user-requested, generation-matched settled tail can opt a reader into follow.
 // Pending intent belongs to the mounted selection, never to a global history request.
-// With `tailLoaded` the window already reaches the journal end: going to the newest message is then an
-// immediate jump, and the refresh behind it only appends what is new, without announcing itself.
+// The window always reaches the journal end: going to the newest message is an immediate jump,
+// and the refresh behind it appends what is new without announcing itself.
 export function useExplicitNewestHistory(sessionId: string, projectId: string | null, epoch: string | null,
-  position: ReturnType<typeof useTimelinePosition>, onNotice: (message: TimelineNotice) => void, tailLoaded = false, outgoingCount = 0) {
+  position: ReturnType<typeof useTimelinePosition>, onNotice: (message: TimelineNotice) => void, outgoingCount = 0) {
   const requestRef = useRef<NewestHistoryRequest | null>(null);
   const pending = useRef<{ generation: number; sessionId: string; projectId: string | null; epoch: string | null;
     wasFollowing: boolean; anchor: HTMLElement | null; anchorTop: number; quiet: boolean } | null>(null);
@@ -597,7 +583,7 @@ export function useExplicitNewestHistory(sessionId: string, projectId: string | 
     return false;
   }, []);
   function latest() {
-    const quiet = tailLoaded;
+    const quiet = position.messageReady();
     const wasFollowing = position.following;
     if (quiet) position.jump();
     const generation = requestRef.current?.();
@@ -630,9 +616,8 @@ export function useExplicitNewestHistory(sessionId: string, projectId: string | 
   }
   const shownOutgoing = useRef(outgoingCount);
   useLayoutEffect(() => {
-    // Following an old page's bottom would hide the new prompt. Load the live tail first.
     if (outgoingCount > shownOutgoing.current) {
-      if (!tailLoaded || position.initialPage && !position.messageReady()) latest();
+      if (position.initialPage && !position.messageReady()) latest();
       else position.jump();
     }
     shownOutgoing.current = outgoingCount;

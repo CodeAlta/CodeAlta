@@ -8659,8 +8659,7 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
   const timeline = useTimelinePosition(positionKey, scrollMemory);
   const composer = useComposerLayout(preferredComposerHeight, onComposerHeight);
   const [messageNotice, setMessageNotice] = useState<TimelineNotice>(null);
-  const [newerOmitted, setNewerOmitted] = useState(false);
-  const newest = useExplicitNewestHistory(session.id, selectedProjectId, status?.hostEpoch ?? null, timeline, setMessageNotice, !newerOmitted, outgoing.length);
+  const newest = useExplicitNewestHistory(session.id, selectedProjectId, status?.hostEpoch ?? null, timeline, setMessageNotice, outgoing.length);
   // Stable across History's auto-pages; do not cancel an admitted request on a parent render.
   // Ctrl+F anywhere in the session, the prompt included, finds in its timeline. A file under review in its place finds in itself.
   const timelineFind = useTimelineFind(timeline, !demoMode && !inCloud(session) && askMode !== "file", newest.cancel);
@@ -8869,7 +8868,7 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
         <PluginPaneContext.Provider value={timelinePane}><TimelineBookmarksContext.Provider value={bookmarkMarks}><McpAppsContext.Provider value={mcpAppsHost}><AutomationOriginContext.Provider value={automationOrigin}><History {...timelineFind.history} initialPage={timeline.initialPage} observing={observing} reveal={revealRequest} onReveal={onReveal} sessionId={session.id} canInspect={() => infoLifetime.current()} onNotesChange={onNotesChange} onUsageChange={setPersistedUsage} onUnsentPrompt={onUnsentPrompt} onSettled={onHistorySettled}
           emptyText={session.machineId && session.remoteQueuedPosition != null
             ? t("The first prompt of this session waits for its turn on {machine}: the conversation shows here once it starts.", { machine: session.machineName ?? session.machineId }) : null}
-          onBeforeOlder={timeline.beforeOlderPage} onAfterOlder={timeline.afterOlderPage} onNewerOmitted={setNewerOmitted}
+          onBeforeOlder={timeline.beforeOlderPage} onAfterOlder={timeline.afterOlderPage}
           onNavigationReset={resetMessageNotice} newestRequest={newest.requestRef} olderRequest={timeline.olderRequestRef} onNewestResult={newest.onResult}
           read={readTimeline} readPluginEvents={readPluginEvents} readImages={readImages} readTool={readTool} readPrompt={readPrompt} toolOutputs={toolOutputs}
           outgoing={outgoing}
@@ -8898,7 +8897,7 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
           fallbackMarkdown={historyNotes} hidden={notesHidden} reader={notesReader} memory={notesMemory} />
         {workCards}
         {bookmarks && bookmarkMarks && <BookmarkRail sessionId={session.id} hub={bookmarks.hub} marks={bookmarkMarks} scroll={timeline.elementRef} onGo={bookmarks.go} step={bookmarkStep} />}
-        {(!timeline.following || newerOmitted) && <button type="button" className="timeline-bottom-button" onClick={() => { if (newerOmitted) newest.latest(); else { newest.cancel(); timeline.jump(); } }}><AppIcon name="arrowDown" size={14} />{t("Jump to latest visible")}</button>}
+        {!timeline.following && <button type="button" className="timeline-bottom-button" onClick={() => { newest.cancel(); timeline.jump(); }}><AppIcon name="arrowDown" size={14} />{t("Jump to latest visible")}</button>}
         </div>
         {/* Message navigation is announced to assistive technology only: nothing is written above the prompt. */}
         {messageNotice && <p role="status" className="sr-only">{timelineNotice(languageLocale, messageNotice)}</p>}

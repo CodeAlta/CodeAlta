@@ -18,7 +18,6 @@ export type HistoryTimeline = Readonly<{
   next: HistoryResponse["next"];
   tailOmitted: boolean;
   limitReached: boolean;
-  newerOmitted: boolean;
   revision?: HistoryRevision | null;
   sources?: readonly HistorySourceRange[];
   pages?: number;
@@ -32,7 +31,7 @@ const maximumInitialEntries = 1000;
 const maximumInitialCharacters = 2 * 1024 * 1024;
 /**
  * What a window may grow to once the reader asks for older history: enough for the whole journal of a long
- * session. Beyond it the window slides instead of growing.
+ * session. Beyond it, loading older history stops and the window keeps the newest records.
  */
 export const maximumTimelineEntries = 200_000;
 export const maximumTimelineCharacters = 128 * 1024 * 1024;
@@ -83,8 +82,7 @@ export function olderHistoryStep(facts: Readonly<{
 }>): "older" | "refresh" | "none" {
   const { state, timeline } = facts;
   if (!facts.observing || facts.busy || !timeline?.next) return "none";
-  // A window that slid away from the end of the journal would be replaced by a refresh: it is left as it is.
-  if (state?.kind === "error") return historyCanRetry(state) && !timeline.newerOmitted && !facts.retried
+  if (state?.kind === "error") return historyCanRetry(state) && !facts.retried
     && facts.sinceFailure >= olderRetryMilliseconds ? "refresh" : "none";
   return state?.kind === "ready" && facts.shown && !facts.asked && historySettled(state, timeline) ? "older" : "none";
 }
@@ -93,16 +91,6 @@ const userPrompt = (entry: HistoryResponse["entries"][number]) => entry.kind?.to
   && (entry.eventType === "contentCompleted" || entry.eventType === "contentDelta");
 // Offsets are canonical decimal strings: a longer one, or a greater one of equal length, is higher.
 const offsetAfter = (left: string, right: string) => left.length > right.length || left.length === right.length && left > right;
-
-/** A newer prompt separates a saved view of older turns from the live tail: that view is opened again as it was.
- * Growth of the same turn does not, and neither does a view of the latest turn: its reader reads on into the turns
- * that started since. If this page already contains the saved prompt, keep it and the newer records together. */
-export function restoreHistoryCursor(page: TimelinePage, position: { prompt: string; end: string; latest: boolean }): HistoryRequest["cursor"] {
-  const stamp = page.revision ?? page.next;
-  if (position.latest || !stamp || !offsetAfter(stamp.length, position.end) || page.entries.some(row => row.offset === position.prompt)
-    || !page.entries.some(row => userPrompt(row) && offsetAfter(row.offset, position.prompt))) return null;
-  return { version: 2, sessionId: stamp.sessionId, length: stamp.length, lastWriteUtcTicks: stamp.lastWriteUtcTicks, offset: position.end };
-}
 
 /**
  * Merges one reverse page into the window being read.
@@ -137,7 +125,7 @@ export function mergeHistoryPage(previous: HistoryTimeline | undefined, request:
   // unchanged journal would have left it.
   if (page.status === "unchanged") {
     const known = options.known;
-    if (!explicitOlder && request.cursor === null && known?.sessionId === request.sessionId && !known.newerOmitted)
+    if (!explicitOlder && request.cursor === null && known?.sessionId === request.sessionId)
       return known.entries.length === 0 || known.limitReached === false && known.turnReached === true && known.pages === 1
         ? known : { ...known, limitReached: false, turnReached: true, pages: 1 };
     if (previous) return previous;
@@ -171,7 +159,7 @@ export function mergeHistoryPage(previous: HistoryTimeline | undefined, request:
   // Initial/latest navigation stops at the last user prompt, not an arbitrary
   // thousand-event window. The omitted prefix remains reachable by a byte cursor.
   let turnReached = false;
-  const known = !explicitOlder && options.known?.sessionId === request.sessionId && !options.known.newerOmitted
+  const known = !explicitOlder && options.known?.sessionId === request.sessionId
     && options.known.entries.length > 0 ? options.known : undefined;
   let sourcesBefore = retained?.sources ?? [];
   if (known) {
@@ -232,14 +220,13 @@ export function mergeHistoryPage(previous: HistoryTimeline | undefined, request:
       turnReached = true;
     }
   }
-  let newerOmitted = retained?.newerOmitted === true;
   // The first read of a session is small. A window the reader extended with older history, and the refreshes
-  // that keep it, may hold the whole journal.
+  // that keep it, may hold up to the maximum timeline cap while always keeping the live tail.
   const extended = explicitOlder || !!known;
   const maximumEntries = extended ? maximumTimelineEntries : maximumInitialEntries;
   const maximumCharacters = extended ? maximumTimelineCharacters : maximumInitialCharacters;
   let characters = 0;
-  // Counted from the newest record: an automatic read drops what is over the limit at the old end.
+  // Counted from the newest record: always keep the live tail and drop what exceeds the cap at the old end.
   let keepFrom = entries.length;
   while (keepFrom > 0 && entries.length - keepFrom < maximumEntries) {
     const size = historyEntryCharacters(entries[keepFrom - 1]);
@@ -247,22 +234,9 @@ export function mergeHistoryPage(previous: HistoryTimeline | undefined, request:
     characters += size;
     keepFrom--;
   }
-  let trimmed = keepFrom > 0;
-  if (trimmed && explicitOlder) {
-    // An explicit older-page request slides the window; never imply that newer events remain visible.
-    characters = 0;
-    let keepTo = 0;
-    while (keepTo < entries.length && keepTo < maximumEntries) {
-      const size = historyEntryCharacters(entries[keepTo]);
-      if (characters + size > maximumCharacters && keepTo > 0) break;
-      characters += size;
-      keepTo++;
-    }
-    trimmed = keepTo < entries.length;
-    if (trimmed) { entries.length = keepTo; newerOmitted = true; }
-  } else if (trimmed) {
-    // An automatic read must *always* keep the latest turn. The first retained record is a valid byte
-    // boundary for a truthful future older-page cursor, even if the page ended.
+  const trimmed = keepFrom > 0;
+  if (trimmed) {
+    // Always keep the latest turn. The first retained record is a valid byte boundary for an older-page cursor.
     entries.splice(0, keepFrom);
     const boundary = next ?? cursor;
     if (boundary?.version === 2) next = { ...boundary, offset: entries[0].offset };
@@ -279,7 +253,6 @@ export function mergeHistoryPage(previous: HistoryTimeline | undefined, request:
     tailOmitted: retained?.tailOmitted === true || page.tailOmitted,
     limitReached: next !== null && (trimmed || !extended && entries.length === maximumInitialEntries
       || !(explicitOlder && options.all) && pages >= olderChunkPages),
-    newerOmitted,
     revision: page.revision ?? retained?.revision, sources, pages, turnReached,
     // A newest read gives the stamp of its journal; the older pages that continue it keep it.
     stamp: cursor === null ? page.stamp ?? null : retained?.stamp ?? null,

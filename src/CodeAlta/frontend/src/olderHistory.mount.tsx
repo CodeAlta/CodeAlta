@@ -86,10 +86,10 @@ function Pane({ sessionId, observing }: { sessionId: string; observing: boolean 
   const timeline = useTimelinePosition(sessionId, memory);
   const settled = useRef(() => { }); settled.current = () => timeline.settled();
   const onSettled = useCallback(() => settled.current(), []);
-  const [omitted, setOmitted] = useState(false), [sent, setSent] = useState(0);
-  const newest = useExplicitNewestHistory(sessionId, null, null, timeline, noop, !omitted, sent);
+  const [sent, setSent] = useState(0);
+  const newest = useExplicitNewestHistory(sessionId, null, null, timeline, noop, sent);
   fixture.send = () => { fixture.append(true); setSent(value => value + 1); };
-  const live: SessionDisplayView | null = state.live ? { sessionId, revision: "1", statusKind: null, statusMessage: null,
+  const live: SessionDisplayView | null = state.live ? { sessionId, revision: String(1 + sent), statusKind: null, statusMessage: null,
     configuration: null, conversationWait: null, lifecycle: null, queuedPromptCount: null, generationRate: null, metadataTruncated: false,
     transportTruncated: false, evictedTextItems: "0", evictedToolActivities: "0", unsupportedEvents: "0", text: [], toolActivities: [] } : null;
   fixture.navigate = timeline.navigateMessage;
@@ -101,11 +101,11 @@ function Pane({ sessionId, observing }: { sessionId: string; observing: boolean 
       <div className="timeline-scroll" tabIndex={-1} data-following={timeline.following} ref={timeline.elementRef} style={{ height: "100%", overflowY: "auto" }}
         onScroll={event => timeline.scroll(event.currentTarget)} onWheel={timeline.wheel} onKeyDown={timeline.keyDown} onPointerDown={timeline.pointerDown}
         onPointerMove={timeline.pointerMove} onPointerUp={timeline.pointerEnd} onPointerCancel={timeline.pointerEnd}>
-        <History sessionId={sessionId} initialPage={timeline.initialPage} observing={observing} read={read as never} live={live} onNewerOmitted={setOmitted} newestRequest={newest.requestRef} onNewestResult={newest.onResult} onNotesChange={noop} onSettled={onSettled}
+        <History sessionId={sessionId} initialPage={timeline.initialPage} observing={observing} read={read as never} live={live} newestRequest={newest.requestRef} onNewestResult={newest.onResult} onNotesChange={noop} onSettled={onSettled}
           onBeforeOlder={timeline.beforeOlderPage} onAfterOlder={timeline.afterOlderPage} olderRequest={timeline.olderRequestRef} />
         <div id="fixture-stream" />
       </div>
-      {(!timeline.following || omitted) && <button type="button" className="timeline-bottom-button" onClick={() => { if (omitted) newest.latest(); else { newest.cancel(); timeline.jump(); } }}>Jump to latest visible</button>}
+      {!timeline.following && <button type="button" className="timeline-bottom-button" onClick={() => { newest.cancel(); timeline.jump(); }}>Jump to latest visible</button>}
     </div>
   </div></div>;
 }

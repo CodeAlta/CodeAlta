@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { HistoryRequest, HistoryResponse } from "#neoastra";
-import { loadHistory, historyCanRetry, historyMessage, historySettled, maximumTimelineEntries, mergeHistoryPage, olderHistoryStep, olderRetryMilliseconds, restoreHistoryCursor, type HistoryState, type HistoryTimeline, type TimelinePage } from "./history";
+import { loadHistory, historyCanRetry, historyMessage, historySettled, maximumTimelineEntries, mergeHistoryPage, olderHistoryStep, olderRetryMilliseconds, type HistoryState, type HistoryTimeline, type TimelinePage } from "./history";
 
 const page: HistoryResponse = { status: "ok", entries: [], next: null, tailOmitted: false };
 const request = { sessionId: "s", cursor: null };
@@ -93,7 +93,6 @@ test("an uneven initial page keeps the newest 1,000 and rewinds the older cursor
   assert.equal(older.entries[0].contentId, "105");
   assert.equal(older.entries.at(-1)?.contentId, "1204");
   assert.equal(older.entries.length, 1100);
-  assert.equal(older.newerOmitted, false);
   assert.equal(mergeHistoryPage(older, { sessionId: "s", cursor: { ...older.next!, version: 1 } },
     { ...page, entries: [entry(1)] }).entries.length, 1, "forward cursors cannot merge into the reverse window");
   assert.equal(mergeHistoryPage(older, { sessionId: "other", cursor: older.next },
@@ -287,10 +286,9 @@ test("timeline paging de-duplicates offsets and remains bounded", () => {
     { ...entries[0], offset: "98" }, { ...entries[0], offset: "99" }] }, true);
   assert.equal(older.entries.length, 1002);
   assert.equal(older.entries.at(-1)?.offset, "1099");
-  assert.equal(older.newerOmitted, false);
 });
 
-test("a window that reaches its largest size slides instead of growing", () => {
+test("a window that reaches its largest size keeps the newest records and stops growing", () => {
   const entry = (index: number) => ({
     offset: `${index + 100}`, eventType: "contentCompleted", providerId: "p", sessionId: "s", runId: null,
     timestamp: "2026-01-01T00:00:00Z", kind: "Assistant", phase: null, contentId: `${index}`,
@@ -299,15 +297,14 @@ test("a window that reaches its largest size slides instead of growing", () => {
   });
   const cursor = { version: 2, sessionId: "s", length: "900000", lastWriteUtcTicks: "7", offset: "100" };
   const full: HistoryTimeline = { sessionId: "s", entries: Array.from({ length: maximumTimelineEntries }, (_, index) => entry(index)), next: cursor,
-    tailOmitted: false, limitReached: false, newerOmitted: false, pages: 1 };
+    tailOmitted: false, limitReached: false, pages: 1 };
   const older = mergeHistoryPage(full, { ...request, cursor }, { ...page, entries: [{ ...entry(0), offset: "98" }, { ...entry(0), offset: "99" }],
     next: { ...cursor, offset: "98" } }, true, undefined, { olderFrom: "100", all: true });
   assert.equal(older.entries.length, maximumTimelineEntries);
-  assert.equal(older.entries[0].offset, "98");
-  assert.equal(older.entries.at(-1)?.offset, `${maximumTimelineEntries + 97}`);
-  assert.equal(older.newerOmitted, true, "the newest records left the window");
+  assert.equal(older.entries[0].offset, "100", "older rows past the cap are dropped instead of the live tail");
+  assert.equal(older.entries.at(-1)?.offset, `${maximumTimelineEntries + 99}`, "the newest record stays in the window");
   assert.equal(older.limitReached, true);
-  assert.equal(mergeHistoryPage(older, request, { ...page, entries: [entry(5)] }).newerOmitted, false);
+  assert.deepEqual(older.next, cursor);
 });
 
 test("history change resets the cursor", async () => {
@@ -369,7 +366,7 @@ test("a refresh of the newest history keeps the loaded window and appends what i
   const cursor = (length: number, offset: number) => ({ version: 2, sessionId: "s", length: `${length}`, lastWriteUtcTicks: `${length}`, offset: `${offset}` });
   // Two turns are loaded (the older one on request); the journal then grows by one answer and a new turn.
   const known: HistoryTimeline = { sessionId: "s", entries: [row(100, "User"), row(200), row(300, "User"), row(400)], next: cursor(500, 100),
-    tailOmitted: false, limitReached: false, newerOmitted: false, turnReached: true, pages: 2,
+    tailOmitted: false, limitReached: false, turnReached: true, pages: 2,
     revision: { sessionId: "s", length: "500", lastWriteUtcTicks: "500" }, sources: [{ start: "100", end: "200" }] };
   const tail = { ...page, entries: [row(400), row(500), row(600, "User"), row(700)], next: cursor(800, 400),
     revision: { sessionId: "s", length: "800", lastWriteUtcTicks: "800" }, sources: [{ start: "700", end: "800" }] };
@@ -388,25 +385,10 @@ test("a refresh of the newest history keeps the loaded window and appends what i
   assert.deepEqual(met.entries.map(entry => entry.offset), ["100", "200", "300", "400", "500", "900", "1000"]);
   assert.equal(met.turnReached, true);
 
-  // A window that slid away from the journal end, or another session's, is not kept.
-  for (const other of [{ ...known, newerOmitted: true }, { ...known, sessionId: "other" }]) {
-    const fresh = mergeHistoryPage(undefined, { sessionId: "s", cursor: null }, tail, false, undefined, { known: other });
-    assert.deepEqual(fresh.entries.map(entry => entry.offset), ["600", "700"]);
-  }
+  // Another session's window is not kept.
+  const fresh = mergeHistoryPage(undefined, { sessionId: "s", cursor: null }, tail, false, undefined, { known: { ...known, sessionId: "other" } });
+  assert.deepEqual(fresh.entries.map(entry => entry.offset), ["600", "700"]);
   assert.equal(mergeHistoryPage(undefined, { sessionId: "s", cursor: null }, { ...tail, next: null }, false, undefined, { known: { ...known, next: null } }).next, null);
-});
-
-test("a saved view of older turns is opened again as it was, a saved view of the latest turn reads on", () => {
-  const row = (offset: number, kind = "Assistant") => ({ offset: `${offset}`, eventType: "contentCompleted", providerId: "p", sessionId: "runtime", runId: "r",
-    timestamp: "2026-01-01T00:00:00Z", kind, phase: null, contentId: `${offset}`, activityId: null, parentActivityId: null, interactionId: null, sourceSessionId: null, prompt: null, name: null,
-    text: `${offset}`, details: null, textTruncated: false, tool: null, files: null, images: null, detailsTruncated: false, bodyOmitted: false } satisfies HistoryResponse["entries"][number]);
-  // The reader was in the turn of the prompt at 100, which the newest page no longer holds; a turn started at 600 since.
-  const tail: TimelinePage = { ...page, entries: [row(500), row(600, "User"), row(700)],
-    next: { version: 2, sessionId: "s", length: "800", lastWriteUtcTicks: "8", offset: "500" }, revision: { sessionId: "s", length: "800", lastWriteUtcTicks: "8" } };
-  assert.deepEqual(restoreHistoryCursor(tail, { prompt: "100", end: "300", latest: false }),
-    { version: 2, sessionId: "s", length: "800", lastWriteUtcTicks: "8", offset: "300" }, "the turns the reader read, up to the turn after them");
-  assert.equal(restoreHistoryCursor(tail, { prompt: "100", end: "600", latest: true }), null, "the latest turn then, and the turn that started since");
-  assert.equal(restoreHistoryCursor({ ...tail, entries: [row(500), row(700)] }, { prompt: "100", end: "300", latest: false }), null, "the same turn grew");
 });
 
 test("a refresh keeps a window that older history made larger than a first read", () => {
@@ -415,14 +397,13 @@ test("a refresh keeps a window that older history made larger than a first read"
     text: `${offset}`, details: null, textTruncated: false, tool: null, files: null, images: null, detailsTruncated: false, bodyOmitted: false } satisfies HistoryResponse["entries"][number]);
   // The whole journal was loaded: 5,000 records, far more than the 1,000 a first read keeps.
   const known: HistoryTimeline = { sessionId: "s", entries: Array.from({ length: 5000 }, (_, index) => row(index * 10, index % 10 === 0 ? "User" : "Assistant")), next: null,
-    tailOmitted: false, limitReached: false, newerOmitted: false, turnReached: false, pages: 50 };
+    tailOmitted: false, limitReached: false, turnReached: false, pages: 50 };
   const tail = { ...page, entries: [row(49_980), row(49_990), row(50_000)], next: { version: 2, sessionId: "s", length: "60000", lastWriteUtcTicks: "9", offset: "49980" } };
   const refreshed = mergeHistoryPage(undefined, { sessionId: "s", cursor: null }, tail, false, "0", { known });
   assert.equal(refreshed.entries.length, 5001, "the loaded history stays and the new record joins it");
   assert.equal(refreshed.entries[0], known.entries[0], "the records of the window are the same objects, so their rows are not rebuilt");
   assert.equal(refreshed.entries.at(-1)?.offset, "50000");
   assert.equal(refreshed.next, null);
-  assert.equal(refreshed.newerOmitted, false);
   assert.equal(historySettled({ kind: "ready", request: { sessionId: "s", cursor: null }, page }, refreshed), true);
 });
 
@@ -432,7 +413,7 @@ test("older history is read in chunks of whole turns", () => {
     text: `${offset}`, details: null, textTruncated: false, tool: null, files: null, images: null, detailsTruncated: false, bodyOmitted: false } satisfies HistoryResponse["entries"][number]);
   const cursor = (offset: number) => ({ version: 2, sessionId: "s", length: "900", lastWriteUtcTicks: "9", offset: `${offset}` });
   const window: HistoryTimeline = { sessionId: "s", entries: [row(700, "User"), row(800)], next: cursor(700),
-    tailOmitted: false, limitReached: false, newerOmitted: false, turnReached: true, pages: 31 };
+    tailOmitted: false, limitReached: false, turnReached: true, pages: 31 };
   const options = { olderFrom: "700" };
   // Turns of ten records: a prompt at every offset that ends in 0000.
   const turn = (from: number, to: number) => Array.from({ length: (to - from) / 1000 }, (_, index) => {
@@ -454,7 +435,6 @@ test("older history is read in chunks of whole turns", () => {
   assert.equal(second.entries[0].offset, "400000");
   assert.equal(second.entries.length, 302);
   assert.deepEqual(second.next, cursor(400_000));
-  assert.equal(second.newerOmitted, false);
   assert.equal(historySettled({ kind: "ready", request: { sessionId: "s", cursor: first.next }, page }, second), true);
   const exact = mergeHistoryPage(first, { sessionId: "s", cursor: first.next }, { ...page, entries: turn(400_000, 600_000), next: cursor(400_000) }, true, undefined, from);
   assert.equal(exact.entries[0].offset, "410000", "a turn that starts with the first record read is not cut at yet");
@@ -471,7 +451,7 @@ test("loading all older history reads to the start of the journal without cuttin
     text: `${offset}`, details: null, textTruncated: false, tool: null, files: null, images: null, detailsTruncated: false, bodyOmitted: false } satisfies HistoryResponse["entries"][number]);
   const cursor = (offset: number) => ({ version: 2, sessionId: "s", length: "900000", lastWriteUtcTicks: "9", offset: `${offset}` });
   let timeline: HistoryTimeline = { sessionId: "s", entries: [row(500_000, "User"), row(500_001)], next: cursor(500_000),
-    tailOmitted: false, limitReached: false, newerOmitted: false, turnReached: true, pages: 1 };
+    tailOmitted: false, limitReached: false, turnReached: true, pages: 1 };
   const options = { olderFrom: "500000", all: true };
   // Fifty pages of a hundred records, a prompt every ten: far past one chunk and its page budget.
   for (let end = 500_000; end > 0; end -= 10_000) {
@@ -486,7 +466,6 @@ test("loading all older history reads to the start of the journal without cuttin
   assert.equal(timeline.entries.length, 5002);
   assert.equal(timeline.entries[0].offset, "0");
   assert.equal(timeline.next, null);
-  assert.equal(timeline.newerOmitted, false);
 });
 
 test("a window cut at a turn keeps the preparation records written before the user's message", () => {
@@ -517,7 +496,7 @@ test("a window cut at a turn keeps the preparation records written before the us
 
 test("going up near the top reads the turns before a settled window once, and nothing while another read is at work", () => {
   const next = { version: 2, sessionId: "s", length: "900", lastWriteUtcTicks: "7", offset: "300" };
-  const window: HistoryTimeline = { sessionId: "s", entries: [], next, tailOmitted: false, limitReached: false, newerOmitted: false, turnReached: true };
+  const window: HistoryTimeline = { sessionId: "s", entries: [], next, tailOmitted: false, limitReached: false, turnReached: true };
   const ready: HistoryState = { kind: "ready", request, page };
   const facts = { observing: true, state: ready, timeline: window, shown: true, busy: false, asked: false, retried: false, sinceFailure: 0 };
   assert.equal(olderHistoryStep(facts), "older");
@@ -534,13 +513,11 @@ test("going up near the top reads the turns before a settled window once, and no
   // The start of the journal is loaded, or nothing is: there is nothing before.
   assert.equal(olderHistoryStep({ ...facts, timeline: { ...window, next: null } }), "none");
   assert.equal(olderHistoryStep({ ...facts, timeline: undefined }), "none");
-  // A window at its largest size still goes back: it slides, as it does for a reader who asks for everything.
-  assert.equal(olderHistoryStep({ ...facts, timeline: { ...window, turnReached: false, limitReached: true, newerOmitted: true } }), "older");
 });
 
 test("a read that failed is not asked again by itself: going up later reads the newest history again, once", () => {
   const next = { version: 2, sessionId: "s", length: "900", lastWriteUtcTicks: "7", offset: "300" };
-  const window: HistoryTimeline = { sessionId: "s", entries: [], next, tailOmitted: false, limitReached: false, newerOmitted: false, turnReached: true };
+  const window: HistoryTimeline = { sessionId: "s", entries: [], next, tailOmitted: false, limitReached: false, turnReached: true };
   const failed = (code: string): HistoryState => ({ kind: "error", request, code });
   const facts = { observing: true, state: failed("history_changed"), timeline: window, shown: true, busy: false, asked: false, retried: false,
     sinceFailure: olderRetryMilliseconds };
@@ -552,8 +529,6 @@ test("a read that failed is not asked again by itself: going up later reads the 
   // A failure that reading again does not mend stays as it is shown.
   for (const code of ["missing_session", "invalid_cursor", "corrupt_record", "record_too_large", "wire_limit"])
     assert.equal(olderHistoryStep({ ...facts, state: failed(code) }), "none");
-  // A refresh would replace a window that slid away from the end of the journal.
-  assert.equal(olderHistoryStep({ ...facts, timeline: { ...window, newerOmitted: true } }), "none");
   assert.equal(olderHistoryStep({ ...facts, observing: false }), "none");
   assert.equal(olderHistoryStep({ ...facts, busy: true }), "none");
 });

@@ -66,7 +66,7 @@ test("large pages bound the first window, preserve newest, and older history ext
   const older = mergeHistoryPage(timeline, { sessionId: "s", cursor: timeline.next }, { status: "ok", entries: [entry(1)], next: null, tailOmitted: false }, true);
   // The reader asked for more: the window grows past the size of a first read and keeps its newest records.
   assert.equal(older.entries[0].contentId, "1"); assert.equal(older.entries.at(-1)?.contentId, "99");
-  assert.equal(older.newerOmitted, false); assert.equal(older.next, null);
+  assert.equal(older.next, null);
 });
 
 test("metadata-only pages stop after a finite acquisition and later errors do not replace healthy rows", async () => {
