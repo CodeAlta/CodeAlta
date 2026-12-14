@@ -1245,8 +1245,16 @@ public sealed class DesktopWorktreeTests
         // The session finished and git let go: what stayed can go now, and the folder of the project is what is left.
         busy.Clear();
         await repository.GitAsync("worktree", "unlock", locked.Root!);
-        var rest = await service.RemoveManyAsync(new(Epoch, project.Id, [working.Root!, locked.Root!, forgotten.Root!]), default);
-        CollectionAssert.AreEqual(new[] { "ok", "ok", "ok" }, rest.Results.Select(static result => result.Status).ToArray());
+        var remaining = new[] { working.Root!, locked.Root!, forgotten.Root! };
+        var rest = await service.RemoveManyAsync(new(Epoch, project.Id, remaining), default);
+        Assert.AreEqual("ok", rest.Status);
+        CollectionAssert.AreEqual(remaining, rest.Results.Select(static result => result.Path).ToArray());
+        for (var index = 0; index < rest.Results.Length; index++)
+        {
+            var result = rest.Results[index];
+            Assert.AreEqual("ok", result.Status, $"Removal {index}: {result.Path}: {result.Message}");
+        }
+
         CollectionAssert.AreEqual(new[] { repository.Root }, (await service.InventoryAsync(new(Epoch, project.Id), default)).Worktrees.Select(static worktree => worktree.Path).ToArray());
         // What the window still showed is gone by now: it is said, and nothing else is touched.
         Assert.AreEqual("not_worktree", (await service.RemoveManyAsync(new(Epoch, project.Id, [working.Root!]), default)).Results.Single().Status);

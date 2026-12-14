@@ -607,10 +607,11 @@ public sealed partial class GitWorktreeServiceTests
         using var repository = Repository.Create();
         var asked = await repository.Service.CreateAsync(repository.Project);
         var other = await repository.Service.CreateAsync(repository.Project);
-        Repository.Delete(asked.Root!);
-        Repository.Delete(other.Root!);
+        // The parent folders can be gone too, as after removing the last checkout still on disk.
+        Repository.Delete(repository.Options.WorktreesRoot);
 
-        Assert.AreEqual(GitWorktreeService.Ok, (await repository.Service.RemoveAsync(repository.Root, asked.Root!, force: false)).Status);
+        var removed = await repository.Service.RemoveAsync(repository.Root, asked.Root!, force: false);
+        Assert.AreEqual(GitWorktreeService.Ok, removed.Status, removed.Message);
 
         // The other one was not asked to go: git still lists it, without its folder.
         var listed = (await repository.Service.ListAsync(repository.Root))!;
