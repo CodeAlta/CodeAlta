@@ -42,6 +42,8 @@ export function MachinesSettings({ epoch, api = machines, initialMachine = null,
   const [changes, setChanges] = useState(0);
   // One object for the life of the page: the pairing link of the section is made once per opening, not at each render.
   const thisComputerApi = useMemo(() => ({ ...machines, ...api }) as ThisComputerApi, [api]);
+  // Fleet updates refresh the list while dialogs on the machine page are open.
+  const machinePageApi = useMemo<MachinePageApi>(() => ({ ...machines, ...api }), [api]);
   useEffect(() => {
     if (!epoch) return;
     const abort = new AbortController();
@@ -60,7 +62,7 @@ export function MachinesSettings({ epoch, api = machines, initialMachine = null,
   }, [api, epoch, refresh]);
   // One list of the person's machines whatever the path: those paired with this computer and those it reaches through its server.
   const openedMachine = opened ? listing?.machines.find(machine => machine.id === opened) : undefined;
-  if (openedMachine && epoch) return <MachinePage epoch={epoch} machine={openedMachine} api={{ ...machines, ...api } as MachinePageApi} onBack={() => { setReturnedFrom(opened); setOpened(null); }} />;
+  if (openedMachine && epoch) return <MachinePage epoch={epoch} machine={openedMachine} api={machinePageApi} onBack={() => { setReturnedFrom(opened); setOpened(null); }} />;
   return <SettingsPage className="machines-settings" label={t("Machines")} group="Fleet" title="Machines"
     description="The computers that run sessions for this one."
     notice={notice} loading={loading} busy={busy} onReload={reload}

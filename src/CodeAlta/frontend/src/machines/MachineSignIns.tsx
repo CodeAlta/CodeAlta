@@ -104,6 +104,9 @@ export function SignInDialog({ epoch, machine, api, item, onClose }: {
     const abort = new AbortController();
     let attempt: string | null = null;
     void (async () => {
+      // StrictMode cleans up the first effect before the dialog should start the sign-in.
+      await Promise.resolve();
+      if (abort.signal.aborted) return;
       try {
         const started = await api.signInStart({ expectedEpoch: epoch, machineId: machine.id, kind: item.kind, key: item.key, space: item.space ?? null, way: null },
           { signal: abort.signal, timeoutMilliseconds: 90_000 });
