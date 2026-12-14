@@ -63,8 +63,11 @@ export type MessageNavigation = "messagePrevious" | "messageNext" | "messageFirs
 /** `older`: there was no message to go to, and the turns before the loaded ones are being read. */
 export type MessageNavigationResult = Readonly<{ status: "moved" | "boundary" | "unavailable"; label?: string; older?: boolean }>;
 
-/** The visible turn's prompt, the exclusive end of the visible turns, and the prompt's distance from the viewport top. */
-export type TimelinePagePosition = Readonly<{ prompt: string; end: string; inset: number }>;
+/**
+ * The visible turn's prompt, the exclusive end of the visible turns, and the prompt's distance from the viewport top.
+ * `latest`: no turn of the newest window starts below the view, so the reader was reading the latest turn.
+ */
+export type TimelinePagePosition = Readonly<{ prompt: string; end: string; inset: number; latest: boolean }>;
 
 // App-owned, bounded in-memory preferences. Restore only after the journal settles, not on the loading skeleton.
 export function createTimelineScrollMemory() {
@@ -85,6 +88,7 @@ export function createTimelineScrollMemory() {
       let pendingFinish = false;
       let suppressedTop: number | null = null;
       let pausedTop: number | null = null;
+      let lastScrollRecorded = false;
       return {
         initialPage: saved.page,
         rememberPage(value: TimelinePagePosition) {
@@ -93,11 +97,14 @@ export function createTimelineScrollMemory() {
           if (!following && position) position.page = value;
         },
         following: () => following,
+        restoring: () => restoring,
+        scrollRecorded: () => lastScrollRecorded,
         /**
          * The reader scrolled. `up`: the reader is going up, so the view does not follow the end even near it: a turn
          * of the wheel moves it less than the follow distance, and following would take it back at the next growth.
          */
         scroll(metrics: ScrollMetrics, up = false) {
+          lastScrollRecorded = false;
           if (restoring) return following;
           if (pausedTop !== null && metrics.scrollTop === pausedTop) return false;
           pausedTop = null;
@@ -110,6 +117,7 @@ export function createTimelineScrollMemory() {
           if (!following && bottomScrollTop(metrics) === 0) return false;
           following = !up && shouldFollowTimeline(metrics);
           remember(id, metrics.scrollTop, following);
+          lastScrollRecorded = true;
           return following;
         },
         settle(metrics: ScrollMetrics) {
@@ -134,6 +142,9 @@ export function createTimelineScrollMemory() {
         },
       };
     },
+    forget(match: (id: string) => boolean) {
+      for (const key of [...positions.keys()]) if (match(key)) positions.delete(key);
+    },
   };
 }
 
@@ -146,26 +157,32 @@ export function useTimelinePosition(sessionId: string, memory: ReturnType<typeof
   // A turn is the initial unit of history. Keep two byte offsets and the position within the turn,
   // not its rows or the expanded state of any card. Search the prompt markers in document order.
   const prompts = useRef<NodeListOf<HTMLElement> | null>(null);
+  const pageDirty = useRef(false);
   function rememberPage() {
     const element = elementRef.current;
-    if (selection.following() || !element?.clientHeight) return;
-    const history = element.querySelector<HTMLElement>('.history[data-window-ready="true"][data-page-end]');
-    if (!history) return;
+    if (selection.following() || !element?.clientHeight) { pageDirty.current = false; return; }
+    // Any mounted window with a page end carries valid persisted offsets even while a live refresh runs in the background.
+    const history = element.querySelector<HTMLElement>(".history[data-page-end]");
+    if (!history) { pageDirty.current = true; return; }
     const rows = prompts.current ??= history.querySelectorAll<HTMLElement>("[data-prompt-offset]");
-    if (!rows.length) return;
+    if (!rows.length) { pageDirty.current = true; return; }
+    pageDirty.current = false;
     const view = element.getBoundingClientRect();
-    const after = (y: number) => {
+    const after = (y: number, inclusive = true) => {
       let lo = 0, hi = rows.length;
       while (lo < hi) {
         const mid = (lo + hi) >>> 1;
-        if (rows[mid].getBoundingClientRect().top <= y) lo = mid + 1; else hi = mid;
+        const top = rows[mid].getBoundingClientRect().top;
+        if (inclusive ? top <= y : top < y) lo = mid + 1; else hi = mid;
       }
       return lo;
     };
     const row = rows[Math.max(0, after(view.top + 8) - 1)];
-    const prompt = row.dataset.promptOffset, end = rows[after(view.bottom)]?.dataset.promptOffset ?? history.dataset.pageEnd;
+    const below = rows[after(view.bottom, false)]?.dataset.promptOffset;
+    const prompt = row.dataset.promptOffset, end = below ?? history.dataset.pageEnd;
     if (prompt && end && /^\d{1,19}$/.test(prompt) && /^\d{1,19}$/.test(end))
-      selection.rememberPage({ prompt, end, inset: row.getBoundingClientRect().top - view.top });
+      selection.rememberPage({ prompt, end, inset: row.getBoundingClientRect().top - view.top,
+        latest: below === undefined && history.dataset.newerOmitted !== "true" });
   }
   const restoreFrame = useRef(0);
   const observedHeight = useRef<number | null>(null);
@@ -264,11 +281,20 @@ export function useTimelinePosition(sessionId: string, memory: ReturnType<typeof
     const element = elementRef.current;
     if (!element) return;
     const top = selection.settle(element);
-    if (top === null) return;
+    if (top === null) {
+      if (pageDirty.current) rememberPage();
+      return;
+    }
     const page = selection.initialPage;
     const prompt = page && element.querySelector<HTMLElement>(`[data-prompt-offset="${page.prompt}"]`);
+    // When a saved latest-turn prompt aged past the initial newest window, follow the live tail instead of clamping to an unrelated pixel offset.
+    if (page?.latest && !prompt && element.querySelector('.history[data-window-ready="true"]')) {
+      jump();
+      return;
+    }
     element.scrollTop = prompt && page ? element.scrollTop + prompt.getBoundingClientRect().top - element.getBoundingClientRect().top - page.inset : top;
     if (prompt) selection.pauseAt(element.scrollTop);
+    placed(element);
     observedHeight.current = element.scrollHeight;
     restoreFrame.current = requestAnimationFrame(() => selection.finishRestore());
   }
@@ -305,12 +331,15 @@ export function useTimelinePosition(sessionId: string, memory: ReturnType<typeof
       // reader is going down: reaching the end of a growing timeline follows it again.
       observedHeight.current = element.scrollHeight;
       if (selection.following()) element.scrollTop = bottomScrollTop(element);
-      else { selection.pauseAt(element.scrollTop); rememberPage(); }
+      else if (!selection.restoring()) {
+        selection.pauseAt(element.scrollTop);
+        if (readerUp || movingAway) rememberPage();
+      }
       return;
     }
     observedHeight.current = element.scrollHeight;
     setFollowing(selection.scroll(element, up));
-    rememberPage();
+    if (selection.scrollRecorded()) rememberPage();
   }
   function markScrollIntent(direction: -1 | 0 | 1) {
     const element = elementRef.current;
@@ -326,6 +355,7 @@ export function useTimelinePosition(sessionId: string, memory: ReturnType<typeof
     const element = elementRef.current;
     if (element && element.scrollTop > 0 && selection.following()) {
       selection.pauseAt(element.scrollTop);
+      rememberPage();
       setFollowing(false);
     }
     askOlder();
@@ -416,6 +446,7 @@ export function useTimelinePosition(sessionId: string, memory: ReturnType<typeof
     if (!selection.following()) selection.pauseAt(element.scrollTop);
   }
   function jump() {
+    pageDirty.current = false;
     const element = elementRef.current;
     if (element) {
       scrollIntent.current = null;
@@ -430,7 +461,10 @@ export function useTimelinePosition(sessionId: string, memory: ReturnType<typeof
   }
   function pause() {
     const element = elementRef.current;
-    if (element) selection.pauseAt(element.scrollTop);
+    if (element) {
+      selection.pauseAt(element.scrollTop);
+      rememberPage();
+    }
     setFollowing(false);
   }
   // The timeline was put where something is shown: the reader is then where they chose to be, not at the end.
@@ -479,6 +513,7 @@ export function useTimelinePosition(sessionId: string, memory: ReturnType<typeof
     element.scrollTop = Math.min(saved.top, bottomScrollTop(element));
     placed(element);
     selection.pauseAt(element.scrollTop);
+    rememberPage();
     setFollowing(false);
   }
   function messageReady() {
@@ -499,6 +534,7 @@ export function useTimelinePosition(sessionId: string, memory: ReturnType<typeof
       : anchoredIndex >= 0 ? anchoredIndex - 1 : firstAtOrBelow < 0 ? rows.length - 1 : firstAtOrBelow - 1;
     if (index < 0 || index >= rows.length) {
       selection.pauseAt(element.scrollTop);
+      rememberPage();
       setFollowing(false);
       // No message before the first loaded one: the turns before it are read, and the next press goes there.
       return { status: "boundary", older: action === "messagePrevious" && askOlder() };
@@ -515,6 +551,7 @@ export function useTimelinePosition(sessionId: string, memory: ReturnType<typeof
     placed(element);
     messageAnchor.current = { row, top: element.scrollTop };
     selection.pauseAt(element.scrollTop);
+    rememberPage();
     setFollowing(false);
     // The first loaded message is the top of what is loaded: going there reads the turns before it.
     if (action === "messageFirst") askOlder();

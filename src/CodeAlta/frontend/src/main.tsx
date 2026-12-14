@@ -1776,6 +1776,11 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     const shown = !valid.active && !fileTabs.active && draftKey(draft) === draftKey({ projectId, path: draft.path });
     if (shown && next.open.length) applyTabState({ ...next, active: next.open[0] }); else setTabs(next);
   }
+  function forgetSessionScroll(closing: readonly SessionTab[]) {
+    if (!closing.length) return;
+    const prefixes = closing.map(tab => `[${JSON.stringify(tabKey(tab))},`);
+    scrollMemory.forget(key => prefixes.some(prefix => key.startsWith(prefix)));
+  }
   // A move releases its tab without closing it. Only an explicit close retires a linked side fork.
   function closeSideTabs(closing: readonly SessionTab[]) {
     for (const tab of closing) {
@@ -1800,6 +1805,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     const next = closeSessionTabs(valid, closed.sessions, closed.drafts, show && "session" in show ? show.session : null);
     if (next === valid && !closing.files.length) return;
     closeSideTabs(closed.sessions);
+    forgetSessionScroll(closed.sessions);
     advanceBrowserRevision();
     closedTabKinds.current = [...closedTabKinds.current, ...valid.open.filter(tab => !next.open.includes(tab)).map(() => "session" as const)].slice(-64);
     tabFocusPending.current = true;
@@ -2418,6 +2424,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     if ("session" in tab) {
       if (!snapshot || snapshot !== currentSnapshot.current) return;
       const closed = closeSessionTab(reconcileSessionTabs(tabs, snapshot), tab.session);
+      forgetSessionScroll([tab.session]);
       const next = { ...closed, closed: closed.closed.filter(value => value.sessionId !== tab.session.sessionId) };
       const file = fileTabs.active;
       advanceBrowserRevision();
@@ -2992,6 +2999,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       else if (valid.active) {
         closedTabKinds.current = [...closedTabKinds.current, "session" as const].slice(-64);
         closeSideTabs([valid.active]);
+        forgetSessionScroll([valid.active]);
         tabFocusPending.current = true; applyTabState(closeSessionTab(valid, valid.active));
       } else {
         // The prompt of a new session closes when it has a tab of its own; the transient one stays, as the last tab does.
@@ -7636,6 +7644,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
             select={tab => selectSessionTab(tab, "preview")} close={tab => {
               if (!snapshot || snapshot !== currentSnapshot.current || !resolveSessionTab(snapshot, tab)) return;
               closeSideTabs([tab]);
+              forgetSessionScroll([tab]);
               const next = closeSessionTab(tabs, tab);
               advanceBrowserRevision();
               closedTabKinds.current = [...closedTabKinds.current, "session" as const].slice(-64);

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { HistoryRequest, HistoryResponse } from "#neoastra";
-import { loadHistory, historyCanRetry, historyMessage, historySettled, maximumTimelineEntries, mergeHistoryPage, olderHistoryStep, olderRetryMilliseconds, type HistoryState, type HistoryTimeline, type TimelinePage } from "./history";
+import { loadHistory, historyCanRetry, historyMessage, historySettled, maximumTimelineEntries, mergeHistoryPage, olderHistoryStep, olderRetryMilliseconds, restoreHistoryCursor, type HistoryState, type HistoryTimeline, type TimelinePage } from "./history";
 
 const page: HistoryResponse = { status: "ok", entries: [], next: null, tailOmitted: false };
 const request = { sessionId: "s", cursor: null };
@@ -394,6 +394,19 @@ test("a refresh of the newest history keeps the loaded window and appends what i
     assert.deepEqual(fresh.entries.map(entry => entry.offset), ["600", "700"]);
   }
   assert.equal(mergeHistoryPage(undefined, { sessionId: "s", cursor: null }, { ...tail, next: null }, false, undefined, { known: { ...known, next: null } }).next, null);
+});
+
+test("a saved view of older turns is opened again as it was, a saved view of the latest turn reads on", () => {
+  const row = (offset: number, kind = "Assistant") => ({ offset: `${offset}`, eventType: "contentCompleted", providerId: "p", sessionId: "runtime", runId: "r",
+    timestamp: "2026-01-01T00:00:00Z", kind, phase: null, contentId: `${offset}`, activityId: null, parentActivityId: null, interactionId: null, sourceSessionId: null, prompt: null, name: null,
+    text: `${offset}`, details: null, textTruncated: false, tool: null, files: null, images: null, detailsTruncated: false, bodyOmitted: false } satisfies HistoryResponse["entries"][number]);
+  // The reader was in the turn of the prompt at 100, which the newest page no longer holds; a turn started at 600 since.
+  const tail: TimelinePage = { ...page, entries: [row(500), row(600, "User"), row(700)],
+    next: { version: 2, sessionId: "s", length: "800", lastWriteUtcTicks: "8", offset: "500" }, revision: { sessionId: "s", length: "800", lastWriteUtcTicks: "8" } };
+  assert.deepEqual(restoreHistoryCursor(tail, { prompt: "100", end: "300", latest: false }),
+    { version: 2, sessionId: "s", length: "800", lastWriteUtcTicks: "8", offset: "300" }, "the turns the reader read, up to the turn after them");
+  assert.equal(restoreHistoryCursor(tail, { prompt: "100", end: "600", latest: true }), null, "the latest turn then, and the turn that started since");
+  assert.equal(restoreHistoryCursor({ ...tail, entries: [row(500), row(700)] }, { prompt: "100", end: "300", latest: false }), null, "the same turn grew");
 });
 
 test("a refresh keeps a window that older history made larger than a first read", () => {

@@ -68,7 +68,7 @@ test("switching sessions restores an unfollowed position only after history sett
 test("only an unfollowed position in the same conversation restores its page", () => {
   const memory = createTimelineScrollMemory();
   const selection = memory.open("one");
-  const page = { prompt: "120", end: "240", inset: -42 };
+  const page = { prompt: "120", end: "240", inset: -42, latest: false };
   selection.pauseAt(740);
   selection.rememberPage(page);
   assert.deepEqual(memory.open("one").initialPage, page);
@@ -148,4 +148,60 @@ test("a reader going up near the end does not follow it; going down there follow
   assert.equal(selection.scroll({ scrollTop: 760, scrollHeight: 1020, clientHeight: 200 }, true), false);
   assert.equal(selection.following(), false);
   assert.equal(selection.scroll({ scrollTop: 790, scrollHeight: 1020, clientHeight: 200 }), true);
+});
+
+test("programmatic restoration and paused scroll echoes do not count as reader navigation", () => {
+  const memory = createTimelineScrollMemory();
+  const initial = memory.open("session");
+  initial.settle({ scrollTop: 0, scrollHeight: 1000, clientHeight: 200 });
+  initial.finishRestore();
+  initial.scroll({ scrollTop: 300, scrollHeight: 1000, clientHeight: 200 });
+  assert.equal(initial.scrollRecorded(), true);
+  initial.rememberPage({ prompt: "100", end: "200", inset: -40, latest: true });
+
+  const reopened = memory.open("session");
+  assert.equal(reopened.restoring(), true);
+  reopened.scroll({ scrollTop: 0, scrollHeight: 1000, clientHeight: 200 });
+  assert.equal(reopened.scrollRecorded(), false, "loading scroll during restore is ignored");
+  reopened.settle({ scrollTop: 0, scrollHeight: 1000, clientHeight: 200 });
+  reopened.pauseAt(300);
+  reopened.scroll({ scrollTop: 300, scrollHeight: 1000, clientHeight: 200 });
+  assert.equal(reopened.scrollRecorded(), false, "programmatic restore before finishRestore is ignored");
+  reopened.finishRestore();
+  assert.equal(reopened.restoring(), false);
+  reopened.scroll({ scrollTop: 300, scrollHeight: 1000, clientHeight: 200 });
+  assert.equal(reopened.scrollRecorded(), false, "delayed pausedTop echo after finishRestore is ignored");
+  reopened.scroll({ scrollTop: 0, scrollHeight: 100, clientHeight: 200 });
+  assert.equal(reopened.scrollRecorded(), false, "short-journal clamp is ignored");
+  reopened.scroll({ scrollTop: 260, scrollHeight: 1000, clientHeight: 200 });
+  assert.equal(reopened.scrollRecorded(), true, "genuine reader scroll is recorded");
+  assert.deepEqual(memory.open("session").initialPage, { prompt: "100", end: "200", inset: -40, latest: true });
+});
+
+test("forget clears saved scroll position and page for closed or moved tabs without affecting others", () => {
+  const memory = createTimelineScrollMemory();
+  const closedKey = JSON.stringify(["project-1:session-a", "2026-12-14T00:00:00Z", 0]);
+  const keptKey = JSON.stringify(["project-1:session-b", "2026-12-14T00:00:00Z", 0]);
+
+  const closed = memory.open(closedKey);
+  closed.settle({ scrollTop: 0, scrollHeight: 1000, clientHeight: 200 });
+  closed.finishRestore();
+  closed.scroll({ scrollTop: 200, scrollHeight: 1000, clientHeight: 200 });
+  closed.rememberPage({ prompt: "10", end: "90", inset: 0, latest: false });
+
+  const kept = memory.open(keptKey);
+  kept.settle({ scrollTop: 0, scrollHeight: 1000, clientHeight: 200 });
+  kept.finishRestore();
+  kept.scroll({ scrollTop: 300, scrollHeight: 1000, clientHeight: 200 });
+  kept.rememberPage({ prompt: "20", end: "80", inset: -10, latest: false });
+
+  memory.forget(key => key.startsWith(`[${JSON.stringify("project-1:session-a")},`));
+
+  const reopenedClosed = memory.open(closedKey);
+  assert.equal(reopenedClosed.following(), true);
+  assert.equal(reopenedClosed.initialPage, undefined);
+
+  const reopenedKept = memory.open(keptKey);
+  assert.equal(reopenedKept.following(), false);
+  assert.deepEqual(reopenedKept.initialPage, { prompt: "20", end: "80", inset: -10, latest: false });
 });
