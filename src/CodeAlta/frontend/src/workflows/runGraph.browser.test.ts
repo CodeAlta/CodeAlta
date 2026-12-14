@@ -175,6 +175,30 @@ for (const light of [false, true]) {
   });
 }
 
+test("a rejected graph import leaves the timeline, run actions and tab readable", { skip: !edge, timeout: testLimit(240_000) }, async () => {
+  await withCanvas(async page => {
+    await page.evaluate(`runFixture.renderTimeline(true)`);
+    await page.until(`document.querySelector('.workflow-block-canvas [role="status"]')?.textContent.includes("Copy as Mermaid")`, "the graph fallback");
+    assert.equal(await page.evaluate(`document.querySelector('.workflow-pill').textContent`), "Completed");
+    await page.click(".tool-tile-title");
+    await page.until(`document.activeElement?.classList.contains('workflow-block')`, "the call still goes to its block");
+    await page.click('.workflow-block [aria-label="Copy as Mermaid"]');
+    await page.until(`runFixture.state.copied.length === 1`, "the graph copied as text");
+    assert.match(await page.evaluate<string>(`runFixture.state.copied[0]`), /Split the question/);
+
+    await page.evaluate(`runFixture.renderTab()`);
+    await page.until(`document.querySelector('.workflow-run-graph [role="status"]')?.textContent.includes("Copy as Mermaid")`, "the tab fallback");
+    assert.equal(await page.evaluate(`document.querySelectorAll('.workflow-run-sessions tbody tr').length`), 50);
+    assert.deepEqual(await page.evaluate(`[runFixture.state.stops, runFixture.state.reruns]`), [[], []]);
+  }, { ...options, plugins: [{
+    name: "unavailable-graph",
+    setup(bundle) {
+      // Reject the real lazy import at module evaluation, without a server or a stale build.
+      bundle.onLoad({ filter: /WorkflowFlow\.tsx$/ }, () => ({ contents: `throw new TypeError("Failed to fetch dynamically imported module");` }));
+    },
+  }] });
+});
+
 test("a background task goes to its place in the timeline: the block of its run, the tile of its call, the folded activity", { skip: !edge, timeout: testLimit(240_000) }, async () => {
   await withCanvas(async page => {
     await page.evaluate(`runFixture.renderTimeline(false)`);

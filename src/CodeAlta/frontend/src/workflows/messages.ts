@@ -61,6 +61,12 @@ export const workflowMessages = {
   "Timeline": ["Línea de tiempo", "Chronologie", "Zeitachse", "タイムライン", "时间线"],
   "Step": ["Paso", "Étape", "Schritt", "ステップ", "步骤"],
   "Graph of the run": ["Grafo de la ejecución", "Graphe de l’exécution", "Graph der Ausführung", "実行のグラフ", "运行的图"],
+  "The graph could not be loaded. Use “{action}” to copy it as text.": [
+    "No se pudo cargar el grafo. Usa «{action}» para copiarlo como texto.",
+    "Le graphe n’a pas pu être chargé. Utilisez « {action} » pour le copier sous forme de texte.",
+    "Der Graph konnte nicht geladen werden. Mit „{action}“ kopieren Sie ihn als Text.",
+    "グラフを読み込めませんでした。「{action}」でテキストとしてコピーできます。",
+    "无法加载图。使用“{action}”将其复制为文本。"],
   "Timeline of the steps and sessions of the run": ["Línea de tiempo de los pasos y sesiones de la ejecución", "Chronologie des étapes et des sessions de l’exécution",
     "Zeitachse der Schritte und Sitzungen der Ausführung", "実行のステップとセッションのタイムライン", "运行的步骤和会话的时间线"],
   "This run is no longer kept.": ["Esta ejecución ya no se conserva.", "Cette exécution n’est plus conservée.", "Diese Ausführung wird nicht mehr aufbewahrt.",
