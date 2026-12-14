@@ -232,9 +232,12 @@ export function ArtifactExport({ leaving, inProject, onExport, onPreviewExport, 
   }, [optionFields]);
   const previewRequired = Boolean(onPreviewExport && selectedFormat && optionFields.length > 0);
   const previewTupleKey = selectedFormat ? `${selectedFormat.id}|${review ? 1 : 0}|${currentOptionsJson ?? ""}` : "";
+  // The host gives a new function at each of its renders: the check runs again only when the format, its options or the comments change.
+  const previewExportRef = useRef(onPreviewExport); previewExportRef.current = onPreviewExport;
 
   useEffect(() => {
-    if (!previewRequired || !selectedFormat || !onPreviewExport) {
+    const previewExport = previewExportRef.current;
+    if (!previewRequired || !selectedFormat || !previewExport) {
       setPreviewState(null);
       return;
     }
@@ -242,7 +245,7 @@ export function ArtifactExport({ leaving, inProject, onExport, onPreviewExport, 
     const key = previewTupleKey;
     // Immediately invalidate any previous receipt for an earlier option/review/format tuple!
     setPreviewState({ key, status: "loading", result: null });
-    void onPreviewExport(selectedFormat.id, review, currentOptionsJson).then(res => {
+    void previewExport(selectedFormat.id, review, currentOptionsJson).then(res => {
       if (cancelled) return;
       if (res.status === "ok") {
         setPreviewState({ key, status: "ready", result: res });
@@ -253,7 +256,7 @@ export function ArtifactExport({ leaving, inProject, onExport, onPreviewExport, 
       }
     });
     return () => { cancelled = true; };
-  }, [previewRequired, onPreviewExport, selectedFormat?.id, review, currentOptionsJson, previewTupleKey]);
+  }, [previewRequired, selectedFormat?.id, review, currentOptionsJson, previewTupleKey]);
 
   const activePreview = previewState && previewState.key === previewTupleKey ? previewState : null;
   const preview = activePreview?.status === "ready" ? activePreview.result : null;
