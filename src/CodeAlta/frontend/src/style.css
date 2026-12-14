@@ -1157,7 +1157,11 @@ input.scheme-color-well:disabled { cursor: not-allowed; opacity: .6; }
 .composer-selection-part > span { overflow: hidden; text-overflow: ellipsis; }
 .composer-selection-part svg { flex: 0 0 auto; color: var(--accent); }
 .composer-selection-separator { opacity: .55; }
-.composer-selection-form { display: grid; width: min(420px, calc(100vw - 32px)); padding: 14px 16px 10px; }
+/* The form scrolls in a window too short for it (the popover keeps 8px from each edge). Its close button is placed in
+   the content of the popover, which Blueprint positions, not in the form: it stays at its corner while the form
+   scrolls, on the surface of the popover, so that what scrolls under it does not show through. */
+.composer-selection-form { display: grid; width: min(420px, calc(100vw - 32px)); max-height: calc(100dvh - 16px); overflow: hidden auto; padding: 14px 16px 10px; border-radius: inherit; background: inherit; }
+.composer-selection-close { position: absolute; top: 6px; right: 6px; display: flex; border-radius: 4px; background: inherit; }
 .composer-selection-form .bp6-form-group { margin: 0 0 12px; }
 /* The switch of the defaults heads the form of a session started by an automation, a task or an issue. */
 .composer-selection-form .composer-selection-defaults { margin: 0 0 12px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }

@@ -32,6 +32,16 @@ export function NewSessionPopover({ heading, scope, title, onTitle, choices, pla
   const input = useRef<HTMLInputElement>(null);
   const content = useRef<HTMLFormElement>(null);
   useEffect(() => { const timer = setTimeout(() => input.current?.focus()); return () => clearTimeout(timer); }, []);
+  // The pickers of the chips are popovers of their own, opened after this one.
+  const pickerOpen = () => !!content.current?.querySelector(".bp6-popover-open");
+  // A press elsewhere is told to every open popover, in no order that is known, and a picker it closes is no longer
+  // open for the next one: whether a picker is open is read before any of them hears of the press.
+  const pickerAtPress = useRef(false);
+  useEffect(() => {
+    const note = () => { pickerAtPress.current = pickerOpen(); };
+    document.addEventListener("mousedown", note, true);
+    return () => document.removeEventListener("mousedown", note, true);
+  }, []);
   function cancel() {
     const row = anchor.current?.closest(".project-action-row")?.querySelector<HTMLElement>(":scope > button")
       ?? anchor.current?.closest(".card-new-session-wrap")?.querySelector<HTMLElement>(":scope > button");
@@ -56,13 +66,15 @@ export function NewSessionPopover({ heading, scope, title, onTitle, choices, pla
       <Button type="submit" intent="primary" size="small" text={t("Create")} disabled={disabled} />
     </div>
   </form>;
-  // The pickers of the chips are popovers of their own, opened after this one: Blueprint keeps this one open for
-  // a click in them, and gives them Escape once the focus is in them. In the moment before that, Escape comes
-  // here: with a picker open it is not for the form, which stays with what was typed in it.
+  // Blueprint keeps this popover open for a click in a picker, and gives the picker Escape once the focus is in it.
+  // It closes every open popover on a press outside them all, and in the moment before the picker has the focus,
+  // Escape comes here: with a picker open neither is for the form, which stays with what was typed in it, also
+  // when the picker covers it (#631).
   return <PopoverNext isOpen content={form} placement="right-start" popoverClassName="rename-popover new-session-popover" className="rename-anchor" targetTagName="span"
     autoFocus={false} enforceFocus={false} shouldReturnFocusOnClose={false}
     onInteraction={(next, event) => {
-      const picker = (event?.nativeEvent ?? event) instanceof KeyboardEvent && !!content.current?.querySelector(".bp6-popover-open");
+      const native = event?.nativeEvent ?? event;
+      const picker = native instanceof KeyboardEvent ? pickerOpen() : native instanceof MouseEvent && native.type === "mousedown" && pickerAtPress.current;
       if (!next && !picker) cancel();
     }}>
     <span ref={anchor} aria-hidden="true" />

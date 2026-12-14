@@ -259,8 +259,44 @@ test("a new session is created from a form beside the row of its project or of t
     await escape();
     await gone(form, "the second Escape closes the form");
     assert.equal(await evaluate("document.activeElement.dataset.scope"), "project");
-    // A press elsewhere closes it, and so does a press on the button that opened it.
+    // The choices can cover the form they were opened from: each way to close them closes them alone, and the form
+    // is still there (#631). Their close button, at their corner, gives the focus back to the chip.
+    const choicesOpen = async () => {
+      await press(chip);
+      await until("!!document.activeElement.closest('.bp6-overlay')?.querySelector('.composer-selection-form')", "the choices are open and have the focus");
+      await settled(".composer-selection-popover");
+    };
+    // A form that closed with what it was opened from would do so in the moment after: the wait gives it that moment.
+    const formStays = async (what: string) => { await evaluate("new Promise(resolve => setTimeout(resolve, 150))"); assert.equal(await shown(form), true, what); };
     await open();
+    await choicesOpen();
+    assert.deepEqual(await evaluate(`(() => { const close = document.querySelector(".composer-selection-close button"), at = close.getBoundingClientRect(),
+      corner = document.querySelector(".composer-selection-form").getBoundingClientRect();
+      return [close.getAttribute("aria-label"), close.title, corner.right - at.right, at.top - corner.top]; })()`), ["Close", "Close", 6, 6], "a named button at the corner of the choices");
+    await press(".composer-selection-close");
+    await gone(".composer-selection-form", "the close button closes the choices");
+    await formStays("the close button leaves the form");
+    await until(`document.activeElement === document.querySelector(${JSON.stringify(chip)})`, "the chip has the focus again");
+    // Escape with the focus nowhere, as once the control that had it is disabled or gone.
+    await choicesOpen();
+    await evaluate("document.activeElement.blur()");
+    assert.equal(await evaluate("document.activeElement === document.body"), true, "nothing has the focus");
+    await escape();
+    await gone(".composer-selection-form", "Escape closes the choices that do not have the focus");
+    await formStays("Escape leaves the form");
+    // A press outside the choices and the form.
+    await choicesOpen();
+    await pressAt(1200, 700);
+    await gone(".composer-selection-form", "a press elsewhere closes the choices");
+    await formStays("a press elsewhere with the choices open leaves the form");
+    // The places are a picker of the form as well.
+    await press(placeChip);
+    await until("!!document.querySelector('.work-place-form')", "the places");
+    await settled(".work-place-popover");
+    await pressAt(1200, 700);
+    await gone(".work-place-form", "a press elsewhere closes the places");
+    await formStays("a press elsewhere with the places open leaves the form");
+    // With no picker open, a press elsewhere closes the form, and so does a press on the button that opened it.
     await pressAt(1200, 700);
     await gone(form, "a press elsewhere closes the form");
     await open();
@@ -372,6 +408,21 @@ test("a new session is created from a form beside the row of its project or of t
     assert.ok(choices.left >= 0 && choices.top >= 0 && choices.right <= 900 && choices.bottom <= 650, `the choices are in the page: ${JSON.stringify(choices)}`);
     await escape();
     await gone(".composer-selection-form", "the choices are closed");
+    // A window too short for the choices: they are in the page and scroll, over the form, and their close button
+    // stays at their corner, from where it closes them alone.
+    await command("Emulation.setDeviceMetricsOverride", { width: 900, height: 360, deviceScaleFactor: 1, mobile: false });
+    await settled(".new-session-popover");
+    await choicesOpen();
+    const short = await evaluate(`(() => { const choices = document.querySelector(".composer-selection-form"), at = choices.getBoundingClientRect();
+      const corner = () => { const close = document.querySelector(".composer-selection-close").getBoundingClientRect(); return [at.right - close.right, close.top - at.top]; };
+      const before = corner(); choices.scrollTop = choices.scrollHeight;
+      return { top: at.top, bottom: at.bottom, scrolls: choices.scrollHeight > choices.clientHeight, scrolled: choices.scrollTop > 0, level: choices.scrollWidth <= choices.clientWidth, before, after: corner() }; })()`) as
+      { top: number; bottom: number; scrolls: boolean; scrolled: boolean; level: boolean; before: number[]; after: number[] };
+    assert.deepEqual({ ...short, top: short.top >= 0, bottom: short.bottom <= 360 }, { top: true, bottom: true, scrolls: true, scrolled: true, level: true, before: [6, 6], after: [6, 6] },
+      `the choices scroll in the short page, under their close button: ${JSON.stringify(short)}`);
+    await press(".composer-selection-close");
+    await gone(".composer-selection-form", "the close button closes the choices that cover the form");
+    await formStays("the form is still there under them");
     await escape();
     await gone(form, "closed");
     await command("Emulation.setDeviceMetricsOverride", { width: 1600, height: 1000, deviceScaleFactor: 1, mobile: false });

@@ -739,7 +739,8 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
         select.dispatchEvent(new Event('change', { bubbles: true })); })()`);
       assert.equal(await wait("[...document.querySelectorAll('.bp6-toast')].some(toast=>toast.textContent.includes('The choice was not changed: choose an available model and agent prompt first.'))"), true);
       assert.equal(await evaluate(`${agent}.value`), "default", "the prompt of the session is still the one shown");
-      await evaluate("document.querySelector('.composer-selection').click()");
+      // The close button of the form closes it, as its chip does.
+      await evaluate("document.querySelector('.composer-selection-close button').click()");
       assert.equal(await wait("!document.querySelector('.composer-selection-popover')"), true);
       // The rest of the selection is as it was: a Send names none of it.
       await write("after the modes"); await enter();

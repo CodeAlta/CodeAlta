@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode, type SyntheticEvent } from "react";
+import { useEffect, useRef, useState, type ReactNode, type SyntheticEvent } from "react";
 import { Button, FormGroup, HTMLSelect, PopoverNext, Slider, Switch } from "@blueprintjs/core";
 import { AppIcon } from "./AppIcon";
 import { modelBrand } from "./brands";
@@ -82,10 +82,25 @@ export function ComposerSelectionFields({ sessionId, onOpenCatalog, agent, provi
 }) {
   const { t } = useShellLanguage();
   const [open, setOpen] = useState(false);
+  const shown = !disabled && (locked || open);
+  const content = useRef<HTMLDivElement>(null);
   useEffect(() => { if (openRequest > 0) setOpen(true); }, [openRequest]);
+  // Blueprint gives Escape to the form only while the focus is in it, and the focus is nowhere once the control that
+  // had it is disabled or gone: an Escape nothing took closes the form all the same, and goes no further. A list of
+  // the form that is open is closed first, by itself.
+  useEffect(() => {
+    if (!shown || locked) return;
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || content.current?.querySelector(".bp6-popover-open")) return;
+      event.preventDefault(); event.stopImmediatePropagation();
+      setOpen(false);
+    };
+    document.addEventListener("keydown", escape);
+    return () => document.removeEventListener("keydown", escape);
+  }, [shown, locked]);
   // Whether the model has a logo of its own (the family of its id), apart from the one of its provider.
   const modelLogo = modelBrand(summary.modelId).icon !== null;
-  const form = <div className="composer-selection-form" role="group" aria-label={t("Session configuration")}>
+  const form = <div ref={content} className="composer-selection-form" role="group" aria-label={t("Session configuration")}>
     {defaults && <Switch className="composer-selection-defaults" checked={defaults.on} disabled={defaults.disabled} label={t("Use the defaults")}
       onChange={event => defaults.onChange(event.currentTarget.checked)} />}
     <FormGroup label={t("Agent prompt")} labelFor={`composer-agent-${sessionId}`}>{agent}</FormGroup>
@@ -111,10 +126,14 @@ export function ComposerSelectionFields({ sessionId, onOpenCatalog, agent, provi
       <Button variant="minimal" size="small" icon={<AppIcon name="assistant" size={14} />} onClick={() => onOpenCatalog("prompts")}>{t("Browse agent prompts")}</Button>
       <Button variant="minimal" size="small" icon={<AppIcon name="model" size={14} />} onClick={() => onOpenCatalog("models")}>{t("Browse models")}</Button>
     </div>}
+    {/* The form can cover what it was opened from (the form of a new session, in a small window): it is closed from
+        itself, at its corner (#631). */}
+    <span className="composer-selection-close"><Button variant="minimal" size="small" icon={<AppIcon name="close" size={14} />}
+      aria-label={t("Close")} title={t("Close")} disabled={locked} onClick={() => setOpen(false)} /></span>
   </div>;
   // A window too short for the form above or below the chip keeps it whole in the page, over the chip.
   return <PopoverNext content={form} placement="top-start" popoverClassName="composer-selection-popover" middleware={{ shift: { crossAxis: true, padding: 8 } }}
-    canEscapeKeyClose={!locked} isOpen={!disabled && (locked || open)} disabled={disabled}
+    canEscapeKeyClose={!locked} isOpen={shown} disabled={disabled}
     onInteraction={(next: boolean, event?: SyntheticEvent<HTMLElement>) => { if (locked && !next) { event?.preventDefault(); return; } setOpen(next); }}>
     <Button variant="minimal" className="composer-selection" aria-label={t("Session configuration")} disabled={disabled} data-defaults={defaults?.on || undefined}
       title={[defaults?.on && t("Use the defaults"), `${t("Agent prompt")}: ${summary.agent}`, `${t("Provider")}: ${summary.provider}`,
