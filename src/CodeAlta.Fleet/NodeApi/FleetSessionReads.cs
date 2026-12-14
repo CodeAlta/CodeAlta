@@ -277,10 +277,9 @@ public static class FleetSessionReads
                     args.Add(value);
                     break;
                 case Kind.Tier:
-                    if (value is not { Length: > 0 and <= 32 } || !value.All(static ch => char.IsAsciiLetterOrDigit(ch) || ch == '-'))
+                    if (!CodeAlta.Catalog.ModelTiers.ModelTier.TryParse(value, out _))
                         throw Invalid($"The option '{name}' takes a tier name.");
-                    if (value.StartsWith('-')) args[^1] = $"--{name}={value}";
-                    else args.Add(value);
+                    args.Add(value);
                     break;
                 case Kind.Id:
                     if (!IsId(value)) throw Invalid($"The option '{name}' takes an id.");

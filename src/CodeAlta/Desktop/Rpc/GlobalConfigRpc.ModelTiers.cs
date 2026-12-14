@@ -8,7 +8,7 @@ namespace CodeAlta.Desktop.Rpc;
 
 internal sealed partial class GlobalConfigService
 {
-    private const int MaximumTierTargets = 16;
+    private const int MaximumTierTargets = ModelTierSettings.MaximumTargets;
 
     /// <summary>Gets the states of the configured providers, which say what each tier gives now; none when null.</summary>
     internal Func<IReadOnlyList<ModelProviderStateSnapshot>>? ProviderStates { get; init; }

@@ -1516,7 +1516,13 @@ export function startMobile(window: Window & typeof globalThis) {
   let formMachine = localMachineId;
   const optionsOf = new Map<string, Options>();
   let formRead = 0, tierRead = 0;
-  let tiersLoading = false;
+  let tiersLoading = false, creating = false;
+  function syncCreateControls() {
+    const busy = tiersLoading || creating;
+    $<HTMLButtonElement>("new-start").disabled = busy;
+    $<HTMLButtonElement>("new-model").disabled = busy;
+    $<HTMLButtonElement>("new-more").disabled = busy;
+  }
   let choice: Choice = { tier: null, provider: "", model: "", effort: "" };
   // Images go only to a model that says it reads them. A model that does not say is treated as one that does not.
   // Null until the choices are known: a photo picked then is kept and checked when they arrive.
@@ -1656,6 +1662,7 @@ export function startMobile(window: Window & typeof globalThis) {
       button.setAttribute("aria-pressed", String(on));
       button.append(make("span", "tier-name", tierLabel(tier.tier, tier.label)), make("span", "tier-model", tierText(o, tier)));
       if (tier.description) button.append(make("span", "tier-description", tier.description));
+      if (tier.error) button.title = tier.error;
       button.addEventListener("click", () => { const next = tierChoice(o, tier.tier); if (next) setChoice(next); });
       return button;
     }));
@@ -1702,13 +1709,13 @@ export function startMobile(window: Window & typeof globalThis) {
     newWorktree.closest("label")!.hidden = isChat() || !formAbility().offers("worktree-choice");
   }
   $("new-more").addEventListener("click", () => {
-    if (!options) return;
+    if (!options || tiersLoading || creating) return;
     renderNewMore();
     newMoreSheet.open(newAgent);
   });
   $("new-more-done").addEventListener("click", () => newMoreSheet.close());
   newProvider.addEventListener("change", () => {
-    if (!options) return;
+    if (!options || tiersLoading) return;
     const model = pickModel(options, newProvider.value);
     choice = { tier: null, provider: newProvider.value, model: model?.id ?? "", effort: pickEffort(options, model) };
     newPermission = "";
@@ -1716,8 +1723,8 @@ export function startMobile(window: Window & typeof globalThis) {
     remember({ ...(agentToRemember() ? { agentPromptId: agentToRemember() } : {}), providerKey: newProvider.value });
     renderChoice();
   });
-  newAgent.addEventListener("change", () => { if (!startingWork) remember({ ...projectPreferences(), agentPromptId: newAgent.value }); renderChoice(); });
-  newMode.addEventListener("change", () => { newPermission = newMode.value; rememberNew(); renderChoice(); });
+  newAgent.addEventListener("change", () => { if (tiersLoading) return; if (!startingWork) remember({ ...projectPreferences(), agentPromptId: newAgent.value }); renderChoice(); });
+  newMode.addEventListener("change", () => { if (tiersLoading) return; newPermission = newMode.value; rememberNew(); renderChoice(); });
   newWorktree.addEventListener("change", renderChoice);
 
   function initForm(savePreferences = true) {
@@ -1750,19 +1757,21 @@ export function startMobile(window: Window & typeof globalThis) {
     const current = () => token === tierRead && form === formRead && machine === formMachine && project === newProject.value;
     if (!base.scopedTiers || !project) {
       tiersLoading = false;
+      syncCreateControls();
       options = base;
       initForm();
       return;
     }
 
     tiersLoading = true;
-    const start = $<HTMLButtonElement>("new-start");
-    start.disabled = true;
+    modelSheet.close();
+    newMoreSheet.close();
+    syncCreateControls();
     newNote.textContent = "Reading model tiers…";
     try {
       const read = await api.tiers(machine, project === chatChoice ? null : project);
       if (!current()) return;
-      options = { ...base, tiers: read.tiers ?? [], defaultTier: "standard", error: read.error ?? base.error };
+      options = { ...base, tiers: read.tiers ?? [], defaultTier: base.defaultTier ?? "standard", error: read.error ?? base.error };
       initForm(!read.error && read.tiers !== undefined);
     } catch (error) {
       if (!current() || error instanceof SignedOutError) return;
@@ -1771,7 +1780,7 @@ export function startMobile(window: Window & typeof globalThis) {
     } finally {
       if (current()) {
         tiersLoading = false;
-        start.disabled = false;
+        syncCreateControls();
       }
     }
   }
@@ -1819,9 +1828,9 @@ export function startMobile(window: Window & typeof globalThis) {
       error => { if (startingWork && workKey(startingWork) === workKey(route) && !(error instanceof SignedOutError)) newNote.textContent = `Not read: ${failureText(error, host)}`; });
   }
   async function startWork(route: WorkItemRoute) {
-    if (!newProject.value || !options) return;
-    const start = $<HTMLButtonElement>("new-start");
-    start.disabled = true;
+    if (!newProject.value || !options || creating) return;
+    creating = true;
+    syncCreateControls();
     newNote.textContent = "Starting…";
     try {
       const created = await api.startWorkItem(route.projectId, route.kind, route.id,
@@ -1835,7 +1844,7 @@ export function startMobile(window: Window & typeof globalThis) {
       window.location.hash = sessionHash(key);
     } catch (error) {
       if (!(error instanceof SignedOutError)) newNote.textContent = `Not started: ${failureText(error, host)}`;
-    } finally { start.disabled = false; padComposer(); }
+    } finally { creating = false; syncCreateControls(); padComposer(); }
   }
 
   // "Run on": the machine the new session starts on, when the computer reaches several. A machine that is out of reach, or that does not
@@ -1875,7 +1884,7 @@ export function startMobile(window: Window & typeof globalThis) {
     const machine = formMachine, token = ++formRead;
     options = optionsOf.get(machine) ?? null;
     tiersLoading = false;
-    $<HTMLButtonElement>("new-start").disabled = false;
+    syncCreateControls();
     newNote.textContent = options ? "" : "Loading…";
     try {
       const [, read] = await Promise.all([readProjects(machine), options ? Promise.resolve(options) : api.options(machine)]);
@@ -1911,7 +1920,7 @@ export function startMobile(window: Window & typeof globalThis) {
   newText.addEventListener("input", () => drafts.set(newSessionDraft, newText.value));
   $("new-form").addEventListener("submit", async event => {
     event.preventDefault();
-    if (tiersLoading || !options) return;
+    if (tiersLoading || creating || !options) return;
     if (startingWork) { await startWork(startingWork); return; }
     const text = newText.value.trim();
     const held = files.get(newSessionFiles);
@@ -1920,8 +1929,8 @@ export function startMobile(window: Window & typeof globalThis) {
     if (!ability.canStart) { newNote.textContent = `${ability.name ?? "This computer"} does not let you start sessions from the phone.`; return; }
     if (held.length && !ability.offers("attachments")) { newNote.textContent = `${ability.name} does not take files from the phone: remove them to start the session there.`; return; }
     if (hasImages(held) && newSessionReadsImages(options, choice) === false) { files.note(newSessionFiles, "This model does not read images."); return; }
-    const start = $<HTMLButtonElement>("new-start");
-    start.disabled = true;
+    creating = true;
+    syncCreateControls();
     newNote.textContent = "Starting…";
     try {
       const created = await api.create({
@@ -1945,7 +1954,7 @@ export function startMobile(window: Window & typeof globalThis) {
       window.location.hash = sessionHash(key);
     } catch (error) {
       if (!(error instanceof SignedOutError)) newNote.textContent = `Not started: ${failureText(error, host)}`;
-    } finally { start.disabled = false; padComposer(); }
+    } finally { creating = false; syncCreateControls(); padComposer(); }
   });
   // "+" on the new-session screen starts the form again from the settings: the choices are read again (models, prompts,
   // projects), what was remembered for the project of the form is forgotten (not the other projects'), the prompt is cleared.

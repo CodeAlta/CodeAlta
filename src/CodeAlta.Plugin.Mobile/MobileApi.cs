@@ -248,7 +248,11 @@ internal sealed partial class MobileApi(IPluginAltaService alta, MobileSessions 
 
     private static string? TierName(JsonObject fields)
         => MobileAlta.Text(fields, "tier")?.Trim() is { Length: > 0 and <= 32 } name
-            && name.All(static ch => char.IsAsciiLetterOrDigit(ch) || ch == '-') ? name : null;
+            && char.IsAsciiLetterOrDigit(name[0])
+            && name.All(static ch => char.IsAsciiLetterOrDigit(ch) || ch == '-')
+            && !string.Equals(name, "adaptive", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(name, "inherit", StringComparison.OrdinalIgnoreCase)
+            ? name : null;
 
     private static bool InvalidTierOption(JsonObject fields) => fields["tier"] is not null && TierName(fields) is null;
 
@@ -259,12 +263,7 @@ internal sealed partial class MobileApi(IPluginAltaService alta, MobileSessions 
         List<string> args = project is null
             ? ["session", "create", "--global", "--space", ChatSpace]
             : ["session", "create", "--project", project.Id, "--space", project.Space];
-        if (TierName(fields) is { } tier)
-        {
-            // An option-shaped tier name stays part of the tier option, including when a phone starts a Fleet session.
-            if (tier.StartsWith('-')) args.Add($"--tier={tier}");
-            else args.AddRange(["--tier", tier]);
-        }
+        if (TierName(fields) is { } tier) args.AddRange(["--tier", tier]);
         else if (Option(fields, "provider") is { } provider && Option(fields, "model") is { } model) args.AddRange(["--provider", provider, "--model", model]);
         if (Option(fields, "reasoning") is { } reasoning) args.AddRange(["--reasoning", reasoning]);
         if (Option(fields, "prompt") is { } prompt) args.AddRange(["--prompt-id", prompt]);

@@ -413,6 +413,34 @@ public sealed partial class SessionRuntimeService
         return scope.Tiers.Contains(tier) ? tier : null;
     }
 
+    /// <summary>Clears a persisted custom tier that no longer exists in the session's scope.</summary>
+    internal async Task ClearRemovedSessionTierAsync(string sessionId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        await AdmitAsync(
+                () => GetActorForWork(sessionId).QueryAsync(async token =>
+                {
+                    var session = await ResolveOwnedSessionBodyAsync(sessionId, token).ConfigureAwait(false);
+                    if (session is not null) await ClearRemovedSessionTierOnActorAsync(session, token).ConfigureAwait(false);
+                    return true;
+                }, CancellationToken.None).AsTask(),
+                cancellationToken)
+            .WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    // Runs on the actor of the session.
+    private async ValueTask ClearRemovedSessionTierOnActorAsync(SessionViewDescriptor session, CancellationToken token)
+    {
+        var localState = await ReadLatestLocalStateAsync(session.SessionId, session.CreatedAt, token).ConfigureAwait(false);
+        if (ParseStoredTier(localState?.Tier) is not { IsBuiltIn: false } tier) return;
+        _entries.TryGetValue(session.SessionId, out var entry);
+        var scope = await LoadModelTierScopeAsync(entry is null ? session.SpaceId : entry.SpaceId,
+            entry is null ? session.ProjectRef : entry.ProjectId, token).ConfigureAwait(false);
+        if (scope.Tiers.Contains(tier)) return;
+        localState!.Tier = null;
+        await _sessionViewCatalog.JournalStore.AppendStateAsync(session, localState, token).ConfigureAwait(false);
+    }
+
     // Runs on the actor of the session. A null adaptive keeps what the session records, and a null level the level it records.
     private async ValueTask<bool> WriteSessionTierAsync(string sessionId, ModelTier? tier, bool? adaptive, AdaptiveLevel? level, CancellationToken token)
     {

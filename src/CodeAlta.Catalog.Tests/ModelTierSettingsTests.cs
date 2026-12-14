@@ -154,6 +154,7 @@ public sealed class ModelTierSettingsTests
                 name = "review"
                 label = "Review"
                 description = "Review a change."
+                future_flag = "keep-me"
                 models = ["test:critic@high", "test:second"]
 
                 [[models.custom_tiers]]
@@ -164,20 +165,28 @@ public sealed class ModelTierSettingsTests
             CollectionAssert.AreEqual(new[] { "complex", "standard", "quick", "review", "local" },
                 loaded.Tiers.Definitions.Select(static definition => definition.Tier.Name).ToArray());
             Assert.IsTrue(ModelTier.TryParse(" Review ", out var review));
+            Assert.IsFalse(ModelTier.TryParse("-review", out _));
+            Assert.IsFalse(ModelTier.TryParse("--worktree", out _));
             Assert.AreEqual(new ModelTierDefinition(review, "Review", "Review a change."), loaded.Tiers.Definitions[3]);
             CollectionAssert.AreEqual(new[] { "test:critic@high", "test:second" },
                 loaded.Tiers.Get(review).Select(static target => target.Format()).ToArray());
             var renamed = loaded.Tiers.ReplaceProvider("test", "renamed");
             Assert.AreEqual("renamed:critic@high", renamed.Get(review)[0].Format());
 
-            store.SaveGlobalModelTiers(renamed, loaded.Fallback);
-            StringAssert.Contains(File.ReadAllText(store.ConfigPath), "[[models.custom_tiers]]");
+            // Reordering preserves unmodeled per-entry keys on the moved entry.
+            var reordered = new ModelTierSettings([], renamed.Standard, [], [renamed.CustomTiers[1], renamed.CustomTiers[0]]);
+            store.SaveGlobalModelTiers(reordered, loaded.Fallback);
+            var afterReorder = File.ReadAllText(store.ConfigPath);
+            StringAssert.Contains(afterReorder, "[[models.custom_tiers]]");
+            StringAssert.Contains(afterReorder, "future_flag = \"keep-me\"");
             var saved = store.LoadGlobalModelSettings();
-            CollectionAssert.AreEqual(loaded.Tiers.Definitions.ToArray(), saved.Tiers.Definitions.ToArray());
+            CollectionAssert.AreEqual(new[] { "complex", "standard", "quick", "local", "review" },
+                saved.Tiers.Definitions.Select(static definition => definition.Tier.Name).ToArray());
             CollectionAssert.AreEqual(renamed.Get(review).ToArray(), saved.Tiers.Get(review).ToArray());
 
             store.SaveGlobalModelTiers(new ModelTierSettings([], saved.Tiers.Standard, []), loaded.Fallback);
             Assert.DoesNotContain("custom_tiers", File.ReadAllText(store.ConfigPath));
+            Assert.DoesNotContain("future_flag", File.ReadAllText(store.ConfigPath));
             Assert.HasCount(3, store.LoadGlobalModelSettings().Tiers.Definitions);
         });
     }
@@ -211,6 +220,20 @@ public sealed class ModelTierSettingsTests
         var exception = Assert.Throws<InvalidDataException>(() => ModelSettings.Read(document));
         StringAssert.Contains(exception.Message, "'quick' is a tier of CodeAlta");
         StringAssert.Contains(exception.Message, "'review' is defined twice");
+
+        var tooManyTargets = ModelSettings.Validate(new CodeAltaModelSettingsDocument
+        {
+            CustomTiers = [new() { Name = "many", Models = [.. Enumerable.Range(1, ModelTierSettings.MaximumTargets + 1).Select(static i => $"p:m{i}")] }],
+        });
+        Assert.HasCount(1, tooManyTargets);
+        StringAssert.Contains(tooManyTargets[0], "at most 16 models");
+
+        var leadingHyphen = ModelSettings.Validate(new CodeAltaModelSettingsDocument
+        {
+            CustomTiers = [new() { Name = "-review" }],
+        });
+        Assert.HasCount(1, leadingHyphen);
+        StringAssert.Contains(leadingHyphen[0], "models.custom_tiers[1].name");
     }
 
     [TestMethod]
@@ -258,15 +281,24 @@ public sealed class ModelTierSettingsTests
             new_sessions:
               agent_prompt: review
               custom_tiers:
+                - name: work-review
+                  label: Work review
+                  models: ["work:critic"]
                 - name: standard
                   models: ["invalid"]
             ---
             """);
-        StringAssert.Contains(space.ModelTierProblem, "new_sessions.custom_tiers[1].name");
-        StringAssert.Contains(space.ModelTierProblem, "new_sessions.custom_tiers[1].models[1]");
+        StringAssert.Contains(space.ModelTierProblem, "new_sessions.custom_tiers[2].name");
+        StringAssert.Contains(space.ModelTierProblem, "new_sessions.custom_tiers[2].models[1]");
         Assert.AreEqual("review", space.Settings.NewSessions?.AgentPrompt);
         Assert.IsTrue(Scope().FromSpace);
+        Assert.IsTrue(Scope().Tiers.Contains(workReview), "Valid custom tiers survive an invalid sibling entry.");
         Assert.IsFalse(Scope().Tiers.Contains(review));
+
+        // Serializing after an invalid read preserves the valid custom tier and drops only the invalid one.
+        var rewritten = serializer.DeserializeSpaceMarkdown(serializer.SerializeSpaceMarkdown(space));
+        Assert.IsNull(rewritten.ModelTierProblem);
+        Assert.IsTrue(ModelTierScope.Of(global, rewritten, SpaceAssignments.Empty).Tiers.Contains(workReview));
     }
 
     [TestMethod]

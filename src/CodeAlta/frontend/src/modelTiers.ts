@@ -115,8 +115,8 @@ export function tierLabel(entry: Readonly<{ tier: string; label?: string | null 
   return isBuiltInTier(entry.tier) ? t(builtInTierLabels[entry.tier]) : entry.label?.trim() || entry.tier;
 }
 
-/** Whether a name is written as a tier is: lower case letters, digits and hyphens, 1 to 32 characters. */
-export const tierNameWritten = (name: string) => name.length > 0 && name.length <= maximumTierNameLength && !/[^a-z0-9-]/.test(name);
+/** Whether a name is written as a tier is: starts with a lower case letter or digit, then letters, digits and hyphens, 1 to 32 characters. */
+export const tierNameWritten = (name: string) => name.length > 0 && name.length <= maximumTierNameLength && /^[a-z0-9][a-z0-9-]*$/.test(name);
 
 /** What is wrong with the name of a new tier of the user's own; null for a name it can take. */
 export function tierNameProblem(state: TierState, name: string): "written" | "builtIn" | "reserved" | "taken" | null {

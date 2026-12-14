@@ -7,6 +7,7 @@ import { AppWindow } from "../AppWindow";
 import { machineState } from "../machines/machines";
 import { useMachines, useRemoteChoices } from "../machines/RunOnChip";
 import { machineRunProviders, onMachine } from "../machines/machineProviderNames";
+import { isBuiltInTier, readAdaptiveTier } from "../modelTiers";
 import { SessionSettingsChip, useSessionSettingsChoices } from "../sessionSettings/SessionSettingsChip";
 import { sessionSettingsApi } from "../sessionSettings/sessionSettingsApi";
 import { unattendedSessionSpace, type Space } from "../spaces/spaces";
@@ -269,6 +270,7 @@ export function AutomationEditor({ hub, initial, projects, providers, spaces = n
       name: form.name || source.displayName });
   }
 
+  const clearCustomTier = (tier: string) => tier && !isBuiltInTier(tier) && !readAdaptiveTier(tier).adaptive ? "" : tier;
   return <AppWindow storageKey="codealta.desktop.window.automation.v1" className="automation-editor-dialog" titleId="automation-editor-title"
     title={t(form.id ? "Edit automation" : "New automation")} preferredSize={viewport => ({ width: Math.min(760, viewport.width - 40), height: Math.min(820, viewport.height - 40) })}
     minimumSize={{ width: 520, height: 420 }} onClose={onClose} closeLabel={t("Close")} onOpened={() => name.current?.focus()} keepOnOutsidePress
@@ -282,7 +284,7 @@ export function AutomationEditor({ hub, initial, projects, providers, spaces = n
         <div className="automation-editor-row">
           <FormGroup label={t("Runs in")} labelFor="automation-project">
             <HTMLSelect id="automation-project" fill value={form.projectId ?? ""} disabled={busy}
-              onChange={event => edit({ projectId: event.target.value || null, storeInProject: event.target.value ? form.storeInProject : false, agent: "" })}>
+              onChange={event => edit({ projectId: event.target.value || null, storeInProject: event.target.value ? form.storeInProject : false, agent: "", tier: clearCustomTier(form.tier) })}>
               <option value="">{t("A chat, in no project")}</option>
               {form.projectId && !project && <option value={form.projectId}>{t("Unavailable project")}</option>}
               {projects.map(candidate => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}
@@ -290,7 +292,7 @@ export function AutomationEditor({ hub, initial, projects, providers, spaces = n
           </FormGroup>
           {!form.storeInProject && <FormGroup label={t("Space")} labelFor="automation-space">
             <HTMLSelect id="automation-space" fill value={form.space ?? ""} disabled={busy}
-              onChange={event => edit({ space: event.target.value || null, agent: "" })}>
+              onChange={event => edit({ space: event.target.value || null, agent: "", tier: clearCustomTier(form.tier) })}>
               <option value="">{t("Automatic")}</option>
               {form.space && !spaces?.some(candidate => candidate.id === form.space) &&
                 <option value={form.space}>{t("Unavailable space: {id}", { id: form.space })}</option>}
@@ -298,7 +300,7 @@ export function AutomationEditor({ hub, initial, projects, providers, spaces = n
             </HTMLSelect>
           </FormGroup>}
           {project && <FormGroup label={t("Stored in")}>
-            <SegmentedControl size="small" value={form.storeInProject ? "project" : "user"} disabled={busy} onValueChange={value => edit({ storeInProject: value === "project", space: value === "project" ? null : form.space })}
+            <SegmentedControl size="small" value={form.storeInProject ? "project" : "user"} disabled={busy} onValueChange={value => edit({ storeInProject: value === "project", space: value === "project" ? null : form.space, tier: value === "project" ? clearCustomTier(form.tier) : form.tier })}
               options={[{ value: "user", label: t("My configuration") }, { value: "project", label: t("The project") }]} />
           </FormGroup>}
           {/* Another machine, or the machines with some tags, run it while this computer is closed; always shown, so that it is found. */}

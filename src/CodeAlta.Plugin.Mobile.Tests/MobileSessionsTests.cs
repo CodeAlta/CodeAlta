@@ -404,15 +404,17 @@ public sealed class MobileSessionsTests
         CollectionAssert.AreEqual(new[] { "session", "create", "--project", "p2", "--space", "business", "--tier", "work-review" },
             alta.CallsOf("session create").Single());
 
-        await api.CreateAsync(new JsonObject { ["project"] = "p2", ["text"] = "Review", ["tier"] = "--worktree" }, default);
-        CollectionAssert.AreEqual(new[] { "session", "create", "--project", "p2", "--space", "business", "--tier=--worktree" },
-            alta.CallsOf("session create").Last(), "The tier name cannot enable worktree creation.");
+        foreach (var bad in new[] { "--worktree", "-review", "adaptive", "inherit" })
+        {
+            var invalid = await api.CreateAsync(new JsonObject { ["project"] = "p2", ["text"] = "Review", ["tier"] = bad }, default);
+            Assert.AreEqual("Invalid tier name.", (string?)invalid["error"], bad);
+        }
 
         alta.Answer("session create", (_, _) => FakeAlta.Transcript(2,
             new JsonObject { ["type"] = "alta.error", ["message"] = "The tier is not defined in this space." }));
         var refused = await api.CreateAsync(new JsonObject { ["project"] = "p1", ["text"] = "Review", ["tier"] = "work-review" }, default);
         Assert.AreEqual("The tier is not defined in this space.", (string?)refused["error"]);
-        Assert.HasCount(2, alta.CallsOf("session send"));
+        Assert.HasCount(1, alta.CallsOf("session send"));
     }
 
     [TestMethod]

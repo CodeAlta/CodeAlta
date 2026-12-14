@@ -56,7 +56,11 @@ public sealed record SessionStartTier(ModelTier? Tier, bool Adaptive, AdaptiveLe
         }
 
         var name = Tier!.Value.Name;
-        if (!scope.Tiers.Contains(Tier.Value)) return (null, $"'{name}' is not a tier of the settings. See Settings > Models.");
+        if (!scope.Tiers.Contains(Tier.Value))
+        {
+            var place = scope.FromSpace ? "this space. See Settings > Spaces." : "the settings. See Settings > Models.";
+            return (null, $"'{name}' is not a tier of {place}");
+        }
         var targets = scope.Tiers.Get(Tier.Value);
         if (targets.Count == 0) return (null, $"The {name} tier has no model: set the tiers in Settings > Models.");
         return ModelTierSelection.SelectForNewSession(scope, Tier.Value, host.ModelProviderInitializationService.CurrentStates,

@@ -128,6 +128,17 @@ public sealed class SessionFallbackTests
         {
             await f.WaitForParentAsync(static prompts => prompts.Any(static prompt => prompt.Contains("failed or was cancelled", StringComparison.Ordinal)));
             Assert.AreEqual(0, f.B.SendCount);
+
+            // Clearing the stale tier after a manual model/provider change keeps a recreated tier name from reattaching.
+            await f.Host.RuntimeService.ClearRemovedSessionTierAsync(f.Child.SessionId);
+            Assert.IsNull((await f.ChildStateAsync()).Tier);
+            var restored = ModelSettings.Read(new CodeAltaModelSettingsDocument
+            {
+                Tiers = new CodeAltaModelTiersDocument { Standard = ["prov-a:model-a@high", "prov-b:model-b@high"] },
+                CustomTiers = [new() { Name = "review", Models = ["prov-a:model-a@medium", "prov-b:model-b@high"] }],
+            });
+            new CodeAltaConfigStore(f.Host.CatalogOptions).SaveGlobalModelTiers(restored.Tiers, f.Host.RuntimeService.LoadModelSettings().Fallback);
+            Assert.IsNull(await f.Host.RuntimeService.GetSessionTierAsync(f.Child.SessionId));
         }
         else
         {

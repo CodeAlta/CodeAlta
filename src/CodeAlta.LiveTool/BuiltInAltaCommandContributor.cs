@@ -6240,9 +6240,10 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         var name = tier.Name;
         if (!tiers.Contains(tier))
         {
+            var place = scope.FromSpace ? "this space. See Settings > Spaces." : "the settings. See Settings > Models.";
             return required
                 ? ModelResolutionResult.Fail(UsageError(context, "usage.unknownTier",
-                    $"'{name}' is not a tier of the settings. See Settings > Models.", commandPath))
+                    $"'{name}' is not a tier of {place}", commandPath))
                 : null;
         }
 

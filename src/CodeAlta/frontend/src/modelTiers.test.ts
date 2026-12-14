@@ -38,7 +38,7 @@ test("the tiers of the host are read with what each gives, and a reply that is n
 
 test("custom tier metadata and order round-trip while reserved, duplicate and malformed names are refused", () => {
   const withReview = addCustomTier(state(), { name: "review", label: "Code review", description: "Check changes." })!;
-  for (const name of ["standard", "adaptive", "inherit", "review", "bad_name", "bad\n"]) {
+  for (const name of ["standard", "adaptive", "inherit", "review", "bad_name", "-review", "--help", "bad\n"]) {
     assert.equal(addCustomTier(withReview, { name }), null, name);
   }
   const withLocal = addCustomTier(withReview, { name: "local" })!;

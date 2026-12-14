@@ -475,6 +475,7 @@ test("the phone page signs in from its link, lists and follows sessions, opens, 
     await evaluate("location.hash = '#/new'");
     await waitFor(`document.querySelector('#new-project').options[0]?.textContent === "None (Chat)"`, "the chats, first of the projects");
     await evaluate(`(() => { const select = document.getElementById('new-project'); select.value = '\\u0000chat'; select.dispatchEvent(new Event('change')); })()`);
+    await waitFor("!document.getElementById('new-more').disabled", "the destination tiers of a chat");
     await click("#new-more");
     await waitFor(shown("#new-more-sheet"), "the options of a new chat");
     assert.equal(await evaluate("document.getElementById('new-worktree').closest('label').hidden"), true, "no worktree for a chat");

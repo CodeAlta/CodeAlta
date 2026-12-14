@@ -38,8 +38,9 @@ export function TiersNotRead({ reading }: { reading: TierReading }) {
 export function TiersProblem({ tiers, here }: { tiers: TierState; here: boolean }) {
   const { t } = useShellLanguage();
   return tiers.problem === null ? null : <Callout compact intent="warning" role="alert" className="model-tiers-problem">
-    {t(here ? "The settings file writes the model tiers wrong: they are shown as none, and a change here writes them again."
-      : "The settings file writes the model tiers wrong. Repair them on the Tiers tab of Settings > Models.")}
+    {t(!here ? "The settings file writes the model tiers wrong. Repair them on the Tiers tab of Settings > Models."
+      : tiers.source === "space" ? "The space file writes the model tiers wrong: invalid entries were left out, and a change here writes them again."
+      : "The settings file writes the model tiers wrong: they are shown as none, and a change here writes them again.")}
     {tiers.problem && <div className="muted-text">{tiers.problem}</div>}</Callout>;
 }
 

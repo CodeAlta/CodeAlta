@@ -117,11 +117,10 @@ public static class ModelTierResolver
 
     /// <summary>
     /// Describes the tiers for agents in display order, using targets from providers available in the scope.
-    /// Custom tiers include their guidance, even when they have no available target.
     /// </summary>
     /// <param name="tiers">The tiers.</param>
     /// <param name="isProviderAllowed">Says whether a provider may be used, for instance in the space of the session; every provider when null.</param>
-    /// <returns>The line, or <see langword="null"/> when there are no custom tiers and no available targets.</returns>
+    /// <returns>The line, or <see langword="null"/> when no tier has an available target.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="tiers"/> is null.</exception>
     public static string? DescribeForAgents(ModelTierSettings tiers, Func<string, bool>? isProviderAllowed)
     {
@@ -129,19 +128,21 @@ public static class ModelTierResolver
         var described = tiers.Definitions
             .Select(definition => (Definition: definition, Targets: tiers.Get(definition.Tier)
                 .Where(target => isProviderAllowed?.Invoke(target.ProviderKey) != false).ToArray()))
-            .Where(static entry => entry.Targets.Length > 0 || !entry.Definition.Tier.IsBuiltIn)
+            .Where(static entry => entry.Targets.Length > 0)
             .Select(static entry =>
             {
                 var name = entry.Definition.Tier.Name;
-                var first = entry.Targets.FirstOrDefault();
-                var text = first is null ? "no model" : $"{first.ProviderKey}:{first.ModelId}";
-                if (first?.PreferredReasoning is { } effort) text += "@" + CodeAltaConfigStore.FormatReasoningEffort(effort);
+                var first = entry.Targets[0];
+                var text = $"{first.ProviderKey}:{first.ModelId}";
+                if (first.PreferredReasoning is { } effort) text += "@" + CodeAltaConfigStore.FormatReasoningEffort(effort);
                 if (entry.Targets.Length > 1) text += $", then {entry.Targets.Length - 1} more";
                 var description = entry.Definition.Description is { } guidance ? $": {guidance}" : string.Empty;
-                return $"`{name}` ({text}){description}";
+                return (Text: $"`{name}` ({text}){description}", HasDescription: entry.Definition.Description is not null);
             })
             .ToArray();
-        return described.Length == 0 ? null : string.Join(", ", described);
+        if (described.Length == 0) return null;
+        var separator = described.Any(static entry => entry.HasDescription) ? "; " : ", ";
+        return string.Join(separator, described.Select(static entry => entry.Text));
     }
 
     /// <summary>Finds the model a tier gives now in the space of a scope: its tiers, and its providers only.</summary>

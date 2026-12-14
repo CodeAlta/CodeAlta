@@ -982,6 +982,29 @@ type = "fake-agent"
         Assert.AreEqual(("ok", "global"), (back.Status, back.Source));
         Assert.AreEqual(usual, back.Fallback);
         Assert.IsFalse(File.ReadAllText(file).Contains("new_sessions", StringComparison.Ordinal));
+
+        // A space file with one invalid custom tier keeps the valid ones, reports invalid, and repairs on save.
+        File.WriteAllText(file, """
+            ---
+            name: Business
+            order: 1
+            new_sessions:
+              custom_tiers:
+                - name: work-review
+                  label: Work review
+                  models: ["work-claude:opus@high"]
+                - name: -bad
+                  models: ["not-a-target"]
+            ---
+            """);
+        var invalidSpace = ReadTiers(service, new(Epoch) { SpaceId = "business" });
+        Assert.AreEqual(("invalid", "space"), (invalidSpace.Status, invalidSpace.Source));
+        StringAssert.Contains(invalidSpace.Message, "new_sessions.custom_tiers[2].name");
+        Assert.IsTrue(invalidSpace.Tiers.Any(static list => list.Tier == "work-review" && list.Targets.Count == 1));
+        var repairedSpace = SaveTiers(service, new(Epoch, [.. invalidSpace.Tiers], usual) { SpaceId = "business" });
+        Assert.AreEqual(("ok", "space"), (repairedSpace.Status, repairedSpace.Source), repairedSpace.Message);
+        Assert.IsNull(repairedSpace.Message);
+        Assert.IsTrue(repairedSpace.Tiers.Any(static list => list.Tier == "work-review" && list.Targets.Count == 1));
     }
 
     [TestMethod]

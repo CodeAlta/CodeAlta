@@ -216,10 +216,9 @@ public sealed class FleetNodeReadTests
     }
 
     [TestMethod]
-    [DataRow("work-review")]
-    [DataRow("--worktree")]
-    public async Task Phone_ReadsAndUsesCustomTiersOfTheDestinationSpace(string tierName)
+    public async Task Phone_ReadsAndUsesCustomTiersOfTheDestinationSpace()
     {
+        const string tierName = "work-review";
         var token = TestContext.CancellationToken;
         await using var fixture = await NodeFixture.StartAsync(token);
         var spaces = fixture.Node.Host.SpaceCatalog;
@@ -239,12 +238,14 @@ public sealed class FleetNodeReadTests
         Assert.AreEqual("Work review", Text(tier, "label"));
         Assert.AreEqual(ScriptedNodeProvider.Model, Text(tier, "modelId"));
 
-        string[] selection = tierName.StartsWith('-') ? [$"--tier={tierName}"] : ["--tier", tierName];
-        var created = await alta.InvokeAsync(["session", "create", "--global", "--space", "review", .. selection], cancellationToken: token);
+        var created = await alta.InvokeAsync(["session", "create", "--global", "--space", "review", "--tier", tierName], cancellationToken: token);
         Assert.AreEqual(0, created.ExitCode, created.Error);
-        var refused = await alta.InvokeAsync(["session", "create", "--global", "--space", "default", .. selection], cancellationToken: token);
+        var refused = await alta.InvokeAsync(["session", "create", "--global", "--space", "default", "--tier", tierName], cancellationToken: token);
         Assert.AreNotEqual(0, refused.ExitCode);
         StringAssert.Contains(refused.Error, tierName);
+
+        await Assert.ThrowsAsync<FleetException>(() => client.ReadSessionAsync(
+            new FleetSessionReadParams("model.resolve") { Options = new Dictionary<string, string> { ["tier"] = "--worktree" } }, token));
     }
 
     [TestMethod]

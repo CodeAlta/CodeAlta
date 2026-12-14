@@ -30,7 +30,9 @@ public readonly record struct ModelTier
     {
         tier = default;
         var text = value?.Trim();
-        if (text is not { Length: > 0 and <= 32 } || !text.All(static ch => char.IsAsciiLetterOrDigit(ch) || ch == '-'))
+        if (text is not { Length: > 0 and <= 32 }
+            || !char.IsAsciiLetterOrDigit(text[0])
+            || !text.All(static ch => char.IsAsciiLetterOrDigit(ch) || ch == '-'))
             return false;
 
         var name = text.ToLowerInvariant();
@@ -203,6 +205,9 @@ public sealed class ModelTierSettings
 
     /// <summary>The most custom tiers in global settings or in one space.</summary>
     public const int MaximumCustomTiers = 8;
+
+    /// <summary>The most model targets in one tier.</summary>
+    public const int MaximumTargets = 16;
 
     /// <summary>The longest display label or description.</summary>
     public const int MaximumMetadataLength = 200;
@@ -469,7 +474,7 @@ public sealed record ModelSettings(ModelTierSettings Tiers, ModelFallbackSetting
             var entry = $"{setting}[{index + 1}]";
             if (!ModelTier.TryParse(custom?.Name, out var tier))
             {
-                errors.Add($"{entry}.name: '{custom?.Name}' must use ASCII letters, digits or '-' (1 to 32 characters). 'adaptive' and 'inherit' are reserved.");
+                errors.Add($"{entry}.name: '{custom?.Name}' must start with an ASCII letter or digit and use ASCII letters, digits or '-' (1 to 32 characters). 'adaptive' and 'inherit' are reserved.");
             }
             else if (tier.IsBuiltIn)
             {
@@ -486,10 +491,13 @@ public sealed record ModelSettings(ModelTierSettings Tiers, ModelFallbackSetting
         }
     }
 
+    private static bool IsValidMetadata(string? value)
+        => value is null || (value.Length <= ModelTierSettings.MaximumMetadataLength
+            && !value.Any(static ch => char.IsControl(ch) || ch is '\u2028' or '\u2029'));
+
     private static void ValidateMetadata(List<string> errors, string setting, string? value)
     {
-        if (value is not null && (value.Length > ModelTierSettings.MaximumMetadataLength
-            || value.Any(static ch => char.IsControl(ch) || ch is '\u2028' or '\u2029')))
+        if (!IsValidMetadata(value))
             errors.Add($"{setting}: at most {ModelTierSettings.MaximumMetadataLength} characters, on one line.");
     }
 
@@ -500,11 +508,38 @@ public sealed record ModelSettings(ModelTierSettings Tiers, ModelFallbackSetting
             return new CustomModelTier(new ModelTierDefinition(tier, OptionalText(custom.Label), OptionalText(custom.Description)), ParseTier(custom.Models));
         })];
 
+    internal static IReadOnlyList<CustomModelTier> ReadValidCustomTiers(List<CodeAltaModelCustomTierDocument>? customTiers)
+    {
+        if (customTiers is null) return [];
+        var kept = new List<CustomModelTier>();
+        var seen = new HashSet<ModelTier>();
+        foreach (var custom in customTiers)
+        {
+            if (kept.Count >= ModelTierSettings.MaximumCustomTiers) break;
+            if (custom is null || !ModelTier.TryParse(custom.Name, out var tier) || tier.IsBuiltIn || !seen.Add(tier)) continue;
+            var targets = new List<ModelTierTarget>();
+            foreach (var raw in custom.Models ?? [])
+            {
+                if (targets.Count >= ModelTierSettings.MaximumTargets) break;
+                if (ModelTierTarget.TryParse(raw, out var target, out _) && !targets.Any(other => other.IsModel(target.ProviderKey, target.ModelId)))
+                    targets.Add(target);
+            }
+
+            kept.Add(new CustomModelTier(
+                new ModelTierDefinition(tier, IsValidMetadata(custom.Label) ? OptionalText(custom.Label) : null, IsValidMetadata(custom.Description) ? OptionalText(custom.Description) : null),
+                targets));
+        }
+
+        return kept;
+    }
+
     private static string? OptionalText(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
     private static void ValidateTier(List<string> errors, string tierSetting, List<string>? targets)
     {
         if (targets is null) return;
+        if (targets.Count > ModelTierSettings.MaximumTargets)
+            errors.Add($"{tierSetting}: at most {ModelTierSettings.MaximumTargets} models.");
         var seen = new List<ModelTierTarget>();
         for (var index = 0; index < targets.Count; index++)
         {

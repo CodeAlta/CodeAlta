@@ -73,7 +73,7 @@ export function SpaceModelTiers({ space, hub, canEdit, busy, api = globalConfig,
     {tiers && invalidGlobal && <TiersProblem tiers={tiers} here={false} />}
     {/* While the choice is being saved, the tiers it leaves are not offered: a change of them would be saved after it, and bring them back. */}
     {own && epoch && !saving && <ModelTierSettings epoch={epoch} spaceId={space.id} spaces={spaces} providers={providers} models={models} api={api} store={store} />}
-    {epoch && tiers && !invalid && <AdaptiveSettings key={`${epoch}:${space.id}`} epoch={epoch} spaceId={space.id} state={tiers}
+    {epoch && tiers && !invalidGlobal && <AdaptiveSettings key={`${epoch}:${space.id}`} epoch={epoch} spaceId={space.id} state={tiers}
       disabled={!canEdit || busy} providers={providers.filter(provider => inSpace(spaces.of(provider.id), space.id))}
       models={models} api={api} store={store} onSourceChange={() => void hub.refresh()} />}
   </div>;

@@ -28,8 +28,10 @@ public sealed class ModelTierResolverTests
                 new() { Name = "local", Models = ["local:model"] },
             ],
         }).Tiers;
-        Assert.AreEqual("`quick` (work:fast), `review` (work:critic@high, then 1 more): Check changes., `local` (no model)",
+        Assert.AreEqual("`quick` (work:fast); `review` (work:critic@high, then 1 more): Check changes.",
             ModelTierResolver.DescribeForAgents(tiers, static key => key == "work"));
+        Assert.IsNull(ModelTierResolver.DescribeForAgents(tiers, static key => key == "other"),
+            "Custom tiers without an available model are not advertised to agents.");
     }
 
     [TestMethod]

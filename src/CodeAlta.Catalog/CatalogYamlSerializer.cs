@@ -552,10 +552,11 @@ public sealed class CatalogYamlSerializer
             ModelTiers.ModelSettings.ValidateCustomTiers(errors, "new_sessions.custom_tiers", sessions.CustomTiers);
             if (errors.Count != 0) modelTierProblem = string.Join(Environment.NewLine, errors);
             var written = sessions.Tiers;
+            var customTiers = ModelTiers.ModelSettings.ReadValidCustomTiers(sessions.CustomTiers);
             tiers = new SpaceModelTiers(Targets(written?.Complex), Targets(written?.Standard), Targets(written?.Quick))
             {
-                CustomTiers = modelTierProblem is null ? ModelTiers.ModelSettings.ReadCustomTiers(sessions.CustomTiers) : [],
-                KeepEmpty = modelTierProblem is not null || sessions.CustomTiers is { Count: 0 },
+                CustomTiers = customTiers,
+                KeepEmpty = sessions.CustomTiers is { Count: 0 } || (modelTierProblem is not null && customTiers.Count == 0),
             };
         }
         // A failure the fallback does not know is left out; without "on", it falls back on both.

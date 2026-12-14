@@ -189,7 +189,8 @@ public sealed class FleetMachineAlta : IPluginAltaService
             {
                 resolved = await client.ReadSessionAsync(new("model.resolve") { Options = lookup }, cancellationToken).ConfigureAwait(false);
             }
-            catch (FleetException exception) when (lookup.ContainsKey("space") && (tier is "complex" or "standard" or "quick")
+            catch (FleetException exception) when (lookup.ContainsKey("space")
+                && CodeAlta.Catalog.ModelTiers.ModelTier.TryParse(tier, out var parsedTier) && parsedTier.IsBuiltIn
                 && exception.Error.Code == FleetErrorCodes.InvalidParams && exception.Message.Contains("has no option 'space'", StringComparison.Ordinal))
             {
                 // Older machines only resolve the three built-in tiers in their current space.
@@ -218,12 +219,6 @@ public sealed class FleetMachineAlta : IPluginAltaService
         for (var index = 0; index < words.Count; index++)
         {
             var word = words[index];
-            if (word.StartsWith("--tier=", StringComparison.Ordinal) && known.ContainsKey("tier"))
-            {
-                options["tier"] = word["--tier=".Length..];
-                continue;
-            }
-
             if (!word.StartsWith("--", StringComparison.Ordinal) || !known.TryGetValue(word[2..], out var takesValue)) return false;
             if (!takesValue) options[word[2..]] = "";
             else if (++index >= words.Count) return false;

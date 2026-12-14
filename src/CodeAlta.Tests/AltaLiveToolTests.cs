@@ -3082,7 +3082,7 @@ public sealed partial class AltaLiveToolTests
         Assert.AreEqual("beta:tiny@minimal", await Created("--space", "business", "--tier", "work-review").ConfigureAwait(false));
         var unknown = await dispatcher.InvokeAsync(["session", "create", "--project", project.Id, "--space", "business", "--tier", "review"], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
         Assert.AreEqual(AltaExitCodes.Usage, unknown.ExitCode);
-        StringAssert.Contains(unknown.Stdout + unknown.Stderr, "'review' is not a tier of the settings");
+        StringAssert.Contains(unknown.Stdout + unknown.Stderr, "'review' is not a tier of this space");
         var listed = await dispatcher.InvokeAsync(["model", "tiers", "--space", "business"], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
         Assert.AreEqual(AltaExitCodes.Success, listed.ExitCode, listed.Stderr);
         var items = ReadJsonLines(listed.Stdout).Where(static line => line.GetProperty("type").GetString() == "alta.model.tier").ToArray();
