@@ -72,7 +72,8 @@ internal static class MxcRequests
     // folders there and write in them, which a default Windows lets every user do at the root of a disk. A link to a folder the sandbox needs stays:
     // mxc denies what a denied link names, and a Windows profile has such links (`Local Settings` names AppData\Local),
     // so that a shell that walks through that folder could not reach a project below it. What the link leads to is
-    // checked as by its real path. A file another program holds open is told apart by how it refuses to open:
+    // checked as by its real path. A compatibility junction Windows blocks is also left out (IsBlockedJunction).
+    // A file another program holds open is told apart by how it refuses to open:
     // - delete-on-close (the temporary files of %TEMP%): the container opens a denied path without sharing its deletion,
     //   which such a file refuses, and would not start; it is left out;
     // - held by the system for the whole sign-in (NTUSER.DAT and its logs): nobody else reads it; it is left out;
@@ -115,10 +116,10 @@ internal static class MxcRequests
         foreach (var folder in chain.Where(folder => !grants.Any(grant => SandboxPolicyBuilder.IsInside(grant, folder))
                      && (within is null || SandboxPolicyBuilder.IsInside(within, folder))).Order(comparer))
         {
-            List<string> entries;
+            List<FileSystemInfo> entries;
             try
             {
-                entries = [.. Directory.EnumerateFileSystemEntries(folder)];
+                entries = [.. new DirectoryInfo(folder).EnumerateFileSystemInfos()];
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
@@ -127,8 +128,9 @@ internal static class MxcRequests
 
             if (denied + entries.Count > MaximumChainEntries) continue;
             if (grantParents) filesystem.ReadonlyPaths.Add(folder);
-            foreach (var entry in entries)
+            foreach (var info in entries)
             {
+                var entry = info.FullName;
                 // An entry that leads to a grant stays (the data folder of the sandboxes, when it is not chained).
                 if (chain.Contains(entry) || grants.Any(grant => SandboxPolicyBuilder.IsInside(entry, grant))) continue;
                 if (!grantParents)
@@ -136,6 +138,10 @@ internal static class MxcRequests
                     if (IsLink(entry)) continue;
                 }
                 else if (FinalTargetOf(entry) is { } target && (roots.Contains(target) || chain.Contains(target) || grants.Any(grant => SandboxPolicyBuilder.IsInside(grant, target))))
+                {
+                    continue;
+                }
+                else if (IsBlockedJunction(info, chain))
                 {
                     continue;
                 }
@@ -247,6 +253,37 @@ internal static class MxcRequests
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             return null;
+        }
+    }
+
+    // Windows blocks listing compatibility junctions such as Documents\My Music, even for mxc when
+    // installing a deny. Only omit this generated rule when the target is covered by the parent chain.
+    private static bool IsBlockedJunction(FileSystemInfo entry, HashSet<string> chain)
+    {
+        const FileAttributes junction = FileAttributes.Directory | FileAttributes.Hidden | FileAttributes.System | FileAttributes.ReparsePoint;
+        if ((entry.Attributes & junction) != junction) return false;
+        try
+        {
+            if (entry.LinkTarget is not { } target || !Path.IsPathFullyQualified(target)
+                || !chain.Any(folder => SandboxPolicyBuilder.IsInside(folder, target))) return false;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+
+        try
+        {
+            _ = Directory.EnumerateFileSystemEntries(entry.FullName).Any();
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return true;
+        }
+        catch (IOException)
+        {
+            return false;
         }
     }
 

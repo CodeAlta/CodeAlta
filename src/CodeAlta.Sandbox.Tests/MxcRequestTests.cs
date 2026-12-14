@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using CodeAlta.Sandbox.Mxc;
 using Microsoft.Mxc.Sdk.V1;
 
@@ -95,6 +97,68 @@ public sealed class MxcRequestTests
 
         CollectionAssert.Contains(request.Filesystem!.ReadwritePaths, Path.GetPathRoot(project)!);
         Assert.IsNull(((Containment.ProcessContainer)request.Containment!).Filesystem, "mxc refuses that policy on a Windows without the capability");
+    }
+
+    [TestMethod]
+    public void WindowsToolFolders_KeepWorkingLinks_ButNotDanglingOnes()
+    {
+        if (!OperatingSystem.IsWindows()) Assert.Inconclusive("Windows reports a dangling directory link as an existing folder.");
+        using var temp = new TempTree();
+        var target = temp.Folder("version");
+        var link = Junction(Path.Combine(temp.Root, "nodejs"), target);
+        try
+        {
+            var environment = new Dictionary<string, string> { ["PATH"] = link };
+            Assert.Contains(link, SandboxHostDiscovery.ToolFolders(environment));
+            Directory.Delete(target);
+            Assert.DoesNotContain(link, SandboxHostDiscovery.ToolFolders(environment));
+        }
+        finally
+        {
+            Directory.Delete(link);
+        }
+    }
+
+    [TestMethod]
+    public void AHiddenSystemJunctionToASiblingOfAParent_IsLeftOutOnlyWhenWindowsBlocksIt()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Inconclusive("The chain of parent folders is for Windows.");
+            return;
+        }
+
+        using var temp = new TempTree();
+        var project = temp.Folder("Documents/project");
+        var target = new DirectoryInfo(temp.Folder("Music"));
+        var link = Junction(Path.Combine(temp.Root, "Documents", "My Music"), target.FullName);
+        var access = target.GetAccessControl();
+        var deny = new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid, null), FileSystemRights.ListDirectory, AccessControlType.Deny);
+        try
+        {
+            const FileAttributes attributes = FileAttributes.Hidden | FileAttributes.System;
+            File.SetAttributes(link, attributes);
+            Assert.AreEqual(attributes, File.GetAttributes(link) & attributes);
+            var policy = Policy(temp, project, SandboxNetwork.Off);
+            var accessible = MxcRequests.Create(policy, "cmd", null);
+            CollectionAssert.Contains(accessible.Filesystem!.DeniedPaths, link);
+
+            access.AddAccessRule(deny);
+            target.SetAccessControl(access);
+            Assert.ThrowsExactly<UnauthorizedAccessException>(() => Directory.GetFileSystemEntries(link));
+
+            var blocked = MxcRequests.Create(policy, "cmd", null);
+            CollectionAssert.DoesNotContain(blocked.Filesystem!.DeniedPaths, link);
+            CollectionAssert.Contains(blocked.Filesystem.DeniedPaths, target.FullName);
+            var explicitDeny = MxcRequests.Create(policy with { Denied = [link] }, "cmd", null);
+            CollectionAssert.Contains(explicitDeny.Filesystem!.DeniedPaths, link);
+        }
+        finally
+        {
+            access.RemoveAccessRuleSpecific(deny);
+            target.SetAccessControl(access);
+            Directory.Delete(link);
+        }
     }
 
     [TestMethod]
