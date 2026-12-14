@@ -415,7 +415,7 @@ test("the phone page signs in from its link, lists and follows sessions, opens, 
 
     // A new session: the default tier of the settings; a prompt that did not go is back in the composer of its session.
     // The screen is the project, the prompt, and one line of chips beside Start.
-    await waitFor(`document.getElementById('new-model-name').textContent === "Standard · GPT-6.1 · medium"`, "the default tier");
+    await waitFor(`!document.getElementById('new-model').disabled && document.getElementById('new-model-name').textContent === "Standard · GPT-6.1 · medium"`, "the default tier");
     const bar = await evaluate<{ chip: number; more: number; attach: number; start: number; height: number }>(`(() => { const r = e => document.getElementById(e).getBoundingClientRect();
       return { chip: r("new-model").top, more: r("new-more").top, attach: r("new-attach").top, start: r("new-start").top, height: r("create-bar").height }; })()`);
     assert.ok(bar.chip === bar.start && bar.more === bar.start && bar.attach === bar.start, `the chips are on the line of Start (${JSON.stringify(bar)})`);
