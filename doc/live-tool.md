@@ -171,9 +171,11 @@ agent ends its turn instead of polling:
 - `job start`: the result comes back as a prompt when the command ends (steered into a running turn, else queued).
 - `reminder create`: the prompt fires on its timer, whether or not the awaited thing ended.
 
-A child created without a model option inherits the provider, model and effort of its creator; `--tier
-complex|standard|quick` picks the first ready target of a tier of the user's settings instead of naming a model, and
-records the tier for the fallback. The runtime context lists the tiers when they are set.
+A child created without a model option inherits the provider, model and effort of its creator; `--tier <name>`
+(`complex`, `standard`, `quick`, or a custom tier of the space's settings) picks the first ready target of that tier
+instead of naming a model, and records the tier for the fallback. `alta model tiers [--space <space>]` lists the tiers
+and their current choices for a space, and `alta model resolve --tier <name> [--space <space>]` resolves one. The runtime
+context lists the tiers that have available models.
 
 ## Lifetimes
 

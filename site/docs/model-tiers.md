@@ -28,7 +28,7 @@ Every change is saved at once.
 
 ## Your own tiers
 
-In **Settings > Models > Tiers**, choose **Add a tier**. Give the tier a name such as `review`, a display name for the Agent chip, and a short description that tells agents when to use it. You can add up to eight tiers. A name can be up to 32 characters and uses lowercase letters, digits and hyphens.
+In **Settings > Models > Tiers**, choose **Add a tier**. Give the tier a name such as `review`, a display name for the Agent chip, and a short description that tells agents when to use it. You can add up to eight tiers. A name starts with a lowercase letter or digit, can be up to 32 characters, and uses lowercase letters, digits and hyphens.
 
 Use **Edit** to change the display name or description. Use the arrows to reorder your tiers after **Complex**, **Standard** and **Quick**. To change the name used by commands, create a tier with the new name and update the skills and automations that use it before deleting the old tier.
 
@@ -91,7 +91,7 @@ The tiers and the fallback of **Settings > Models** are the usual settings: thos
 
 A [space](spaces.md) can have tiers and a fallback of its own: in **Settings > Spaces**, open the space and set **Model tiers** to **Customize** in its **New sessions** section.
 
-- The space starts with a copy of the global tiers, including your own tiers. Add, edit or remove tiers in the space to change what its sessions can use.
+- The space starts with a copy of the global tiers, including your own tiers, and replaces them for the sessions of that space (including any tier it leaves empty). Add, edit or remove tiers in the space to change what its sessions can use.
 - **Add a model** offers the providers of the space, so a provider you keep for that space alone, such as a work account, goes in its tiers. A row whose provider is not in the space says **Not in this space**.
 - The fallback switch, its two boxes and the resume when the limit resets are the space's own. Until you change them there, the space follows the fallback of Settings > Models.
 
@@ -172,7 +172,7 @@ new_sessions:
   fallback: { enabled: true, on: [quota], resume: true, max_resumes: 3 }
 ```
 
-A space without `tiers` or `custom_tiers` takes the tiers and fallback from `config.toml`. A space with its own tiers can leave `fallback` out to use the global fallback.
+A space without `tiers` or `custom_tiers` takes the tiers and fallback from `config.toml`. Setting `custom_tiers: []` alone keeps an empty override instead of inheriting the global tiers. A space with its own tiers can leave `fallback` out to use the global fallback.
 
 The global settings for Adaptive are in `[models.adaptive]`: a table for each level, with the model of its turns and its critics, written as the targets of a tier with one reasoning effort.
 
