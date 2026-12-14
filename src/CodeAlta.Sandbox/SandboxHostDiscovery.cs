@@ -108,7 +108,8 @@ public static class SandboxHostDiscovery
     {
         try
         {
-            var folder = new DirectoryInfo(path);
+            // Trim trailing separators so DirectoryInfo inspects the link itself and resolves relative targets from its parent.
+            var folder = new DirectoryInfo(Path.TrimEndingDirectorySeparator(path));
             return !folder.Exists || (folder.Attributes & FileAttributes.ReparsePoint) != 0 && folder.ResolveLinkTarget(returnFinalTarget: true) is { Exists: false };
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)

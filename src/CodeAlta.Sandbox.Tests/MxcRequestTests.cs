@@ -106,15 +106,23 @@ public sealed class MxcRequestTests
         using var temp = new TempTree();
         var target = temp.Folder("version");
         var link = Junction(Path.Combine(temp.Root, "nodejs"), target);
+        var chained = Junction(Path.Combine(temp.Root, "nodejs-current"), link);
         try
         {
-            var environment = new Dictionary<string, string> { ["PATH"] = link };
-            Assert.Contains(link, SandboxHostDiscovery.ToolFolders(environment));
+            var trailing = chained + Path.DirectorySeparatorChar;
+            var environment = new Dictionary<string, string> { ["PATH"] = $"{link}{Path.PathSeparator}{trailing}" };
+            var working = SandboxHostDiscovery.ToolFolders(environment);
+            Assert.Contains(link, working);
+            Assert.IsTrue(working.Any(folder => SandboxPolicyBuilder.PathComparer.Equals(Path.TrimEndingDirectorySeparator(folder), chained)));
+
             Directory.Delete(target);
-            Assert.DoesNotContain(link, SandboxHostDiscovery.ToolFolders(environment));
+            var dangling = SandboxHostDiscovery.ToolFolders(environment);
+            Assert.DoesNotContain(link, dangling);
+            Assert.IsFalse(dangling.Any(folder => SandboxPolicyBuilder.PathComparer.Equals(Path.TrimEndingDirectorySeparator(folder), chained)));
         }
         finally
         {
+            Directory.Delete(chained);
             Directory.Delete(link);
         }
     }
@@ -132,13 +140,18 @@ public sealed class MxcRequestTests
         var project = temp.Folder("Documents/project");
         var target = new DirectoryInfo(temp.Folder("Music"));
         var link = Junction(Path.Combine(temp.Root, "Documents", "My Music"), target.FullName);
-        var access = target.GetAccessControl();
+        var outside = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        var hop = Junction(Path.Combine(temp.Root, "Hop"), outside);
+        var chainedOutside = Junction(Path.Combine(temp.Root, "Documents", "My Outside"), hop);
         var deny = new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid, null), FileSystemRights.ListDirectory, AccessControlType.Deny);
+        DirectorySecurity? access = null;
         try
         {
+            access = target.GetAccessControl();
             const FileAttributes attributes = FileAttributes.Hidden | FileAttributes.System;
             File.SetAttributes(link, attributes);
             Assert.AreEqual(attributes, File.GetAttributes(link) & attributes);
+            File.SetAttributes(chainedOutside, attributes);
             var policy = Policy(temp, project, SandboxNetwork.Off);
             var accessible = MxcRequests.Create(policy, "cmd", null);
             CollectionAssert.Contains(accessible.Filesystem!.DeniedPaths, link);
@@ -147,18 +160,43 @@ public sealed class MxcRequestTests
             target.SetAccessControl(access);
             Assert.ThrowsExactly<UnauthorizedAccessException>(() => Directory.GetFileSystemEntries(link));
 
+            // Block listing the chained junction itself (as Windows does on compatibility junctions).
+            // Its immediate target is inside the chain, but its final target is outside, so it must remain denied.
+            Assert.AreEqual(0, RunIcacls(chainedOutside, "/L", "/deny", "*S-1-1-0:(RD)"));
+            Assert.ThrowsExactly<UnauthorizedAccessException>(() => Directory.GetFileSystemEntries(chainedOutside));
+
             var blocked = MxcRequests.Create(policy, "cmd", null);
             CollectionAssert.DoesNotContain(blocked.Filesystem!.DeniedPaths, link);
             CollectionAssert.Contains(blocked.Filesystem.DeniedPaths, target.FullName);
+            CollectionAssert.Contains(blocked.Filesystem.DeniedPaths, chainedOutside);
             var explicitDeny = MxcRequests.Create(policy with { Denied = [link] }, "cmd", null);
             CollectionAssert.Contains(explicitDeny.Filesystem!.DeniedPaths, link);
         }
         finally
         {
-            access.RemoveAccessRuleSpecific(deny);
-            target.SetAccessControl(access);
+            if (access is not null)
+            {
+                access.RemoveAccessRuleSpecific(deny);
+                target.SetAccessControl(access);
+            }
+
+            _ = RunIcacls(chainedOutside, "/L", "/remove:d", "*S-1-1-0");
+            Directory.Delete(chainedOutside);
+            Directory.Delete(hop);
             Directory.Delete(link);
         }
+    }
+
+    private static int RunIcacls(params string[] arguments)
+    {
+        using Microsoft.Win32.SafeHandles.SafeFileHandle nullHandle = File.OpenNullHandle();
+        return Process.Run(new ProcessStartInfo("icacls.exe", arguments)
+        {
+            StandardOutputHandle = nullHandle,
+            StandardErrorHandle = nullHandle,
+            CreateNoWindow = true,
+            InheritedHandles = [],
+        }).ExitCode;
     }
 
     [TestMethod]

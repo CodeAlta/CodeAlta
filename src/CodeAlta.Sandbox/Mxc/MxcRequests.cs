@@ -137,18 +137,24 @@ internal static class MxcRequests
                 {
                     if (IsLink(entry)) continue;
                 }
-                else if (FinalTargetOf(entry) is { } target && (roots.Contains(target) || chain.Contains(target) || grants.Any(grant => SandboxPolicyBuilder.IsInside(grant, target))))
+                else
                 {
-                    continue;
-                }
-                else if (IsBlockedJunction(info, chain))
-                {
-                    continue;
-                }
-                else if (File.Exists(entry) && HoldOf(entry) is var hold && hold != FileHold.Free)
-                {
-                    if (hold == FileHold.Locked && !IsRegistryHive(entry)) locked.Add(entry);
-                    continue;
+                    var target = FinalTargetOf(entry);
+                    if (target is not null && (roots.Contains(target) || chain.Contains(target) || grants.Any(grant => SandboxPolicyBuilder.IsInside(grant, target))))
+                    {
+                        continue;
+                    }
+
+                    if (IsBlockedJunction(info, target, chain))
+                    {
+                        continue;
+                    }
+
+                    if (File.Exists(entry) && HoldOf(entry) is var hold && hold != FileHold.Free)
+                    {
+                        if (hold == FileHold.Locked && !IsRegistryHive(entry)) locked.Add(entry);
+                        continue;
+                    }
                 }
 
                 filesystem.DeniedPaths.Add(entry);
@@ -257,20 +263,13 @@ internal static class MxcRequests
     }
 
     // Windows blocks listing compatibility junctions such as Documents\My Music, even for mxc when
-    // installing a deny. Only omit this generated rule when the target is covered by the parent chain.
-    private static bool IsBlockedJunction(FileSystemInfo entry, HashSet<string> chain)
+    // installing a deny. Only omit this generated rule when the resolved final target is covered by the parent chain.
+    private static bool IsBlockedJunction(FileSystemInfo entry, string? finalTarget, HashSet<string> chain)
     {
         const FileAttributes junction = FileAttributes.Directory | FileAttributes.Hidden | FileAttributes.System | FileAttributes.ReparsePoint;
         if ((entry.Attributes & junction) != junction) return false;
-        try
-        {
-            if (entry.LinkTarget is not { } target || !Path.IsPathFullyQualified(target)
-                || !chain.Any(folder => SandboxPolicyBuilder.IsInside(folder, target))) return false;
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            return false;
-        }
+        if (finalTarget is null || !Path.IsPathFullyQualified(finalTarget)
+            || !chain.Any(folder => SandboxPolicyBuilder.IsInside(folder, finalTarget))) return false;
 
         try
         {
