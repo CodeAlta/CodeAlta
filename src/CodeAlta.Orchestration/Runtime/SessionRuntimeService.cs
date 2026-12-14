@@ -2692,7 +2692,11 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 // Whether a callback counts as activity is decided when it arrives, not when the actor reaches it:
                 // one delivered while the attachment is still being set up (a provider may call back from inside
                 // the subscription itself) must not count or be skipped depending on how fast it is forwarded.
-                @event => _ = PostAgentEventToActorAsync(actor, session.SessionId, projector, @event, entry.ActivityOpen),
+                @event =>
+                {
+                    entry.ObserveMemoryAuthorityEvent(@event);
+                    _ = PostAgentEventToActorAsync(actor, session.SessionId, projector, @event, entry.ActivityOpen);
+                },
                 cancellationToken)
             .ConfigureAwait(false);
         attachment.InstallSubscription(subscription);
@@ -7259,7 +7263,9 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         private string? _memoryModeNoted;
         private int _memoryTainted;
         private int _memorySnapshotInvalidated;
-        private string? _nonHumanRunId;
+        private readonly Lock _memoryAuthorityLock = new();
+        private string? _memoryAuthorityRunId;
+        private bool _memoryAuthorityNonHuman;
 
         /// <summary>Last memory mode noted to the agent on this attachment; cleared on compaction.</summary>
         public string? MemoryModeNoted
@@ -7278,16 +7284,60 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         /// <summary>
         /// True while the currently executing run on this attachment admitted a non-human prompt or consumed a
         /// non-human steering input (agent, CLI/MCP, provider-initiated, job, reminder, automation, workflow).
-        /// Bound strictly to the executing <see cref="ActiveRunId"/> via <see cref="ObserveEvent"/>.
+        /// Updated synchronously on event arrival via <see cref="ObserveMemoryAuthorityEvent"/> so tool calls
+        /// during a turn never race with asynchronous actor event projection.
         /// </summary>
         public bool IsActiveRunNonHuman
         {
             get
             {
-                var nonHumanRunId = Volatile.Read(ref _nonHumanRunId);
-                if (nonHumanRunId is null) return false;
-                var active = ActiveRunId?.Value;
-                return active is null || string.Equals(active, nonHumanRunId, StringComparison.Ordinal);
+                lock (_memoryAuthorityLock)
+                {
+                    return _memoryAuthorityNonHuman;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Updates run-scoped memory write authority synchronously when the provider publishes a user or terminal
+        /// event, before tool execution on that run queries memory authority and without racing the actor mailbox.
+        /// </summary>
+        public void ObserveMemoryAuthorityEvent(AgentEvent @event)
+        {
+            if (@event is AgentContentCompletedEvent { Kind: AgentContentKind.User, RunId: { } userRunId } userCompleted)
+            {
+                var isHuman = MemoryTranscriptExtractor.IsHumanUserEvent(userCompleted);
+                lock (_memoryAuthorityLock)
+                {
+                    if (!isHuman)
+                    {
+                        _memoryAuthorityRunId = userRunId.Value;
+                        _memoryAuthorityNonHuman = true;
+                    }
+                    else if (!string.Equals(_memoryAuthorityRunId, userRunId.Value, StringComparison.Ordinal))
+                    {
+                        // A new human run clears any non-human mark from a previous run, but a later human
+                        // steer on the same run must never lift a non-human restriction already applied to it.
+                        _memoryAuthorityRunId = userRunId.Value;
+                        _memoryAuthorityNonHuman = false;
+                    }
+                }
+
+                return;
+            }
+
+            if (@event is AgentErrorEvent or AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.Idle or AgentSessionUpdateKind.Shutdown })
+            {
+                lock (_memoryAuthorityLock)
+                {
+                    if (@event is AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.Shutdown }
+                        || @event.RunId is not { } terminalRunId
+                        || string.Equals(_memoryAuthorityRunId, terminalRunId.Value, StringComparison.Ordinal))
+                    {
+                        _memoryAuthorityRunId = null;
+                        _memoryAuthorityNonHuman = false;
+                    }
+                }
             }
         }
 
@@ -7524,41 +7574,10 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 PromptSuggestionRunId = suggested.AnsweredRunId?.Value;
             }
 
-            if (@event is AgentContentCompletedEvent { Kind: AgentContentKind.User, RunId: { } userRunId } userCompleted)
-            {
-                if (!MemoryTranscriptExtractor.IsHumanUserEvent(userCompleted))
-                {
-                    Volatile.Write(ref _nonHumanRunId, userRunId.Value);
-                }
-                else
-                {
-                    // A new human run clears any stale non-human mark from a previous run, but a later human
-                    // steer on the same run must never clear a non-human restriction already applied to it.
-                    var existing = Volatile.Read(ref _nonHumanRunId);
-                    if (existing is not null && !string.Equals(existing, userRunId.Value, StringComparison.Ordinal))
-                    {
-                        Interlocked.CompareExchange(ref _nonHumanRunId, null, existing);
-                    }
-                }
-            }
-
             if (@event is AgentErrorEvent or AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.Idle or AgentSessionUpdateKind.Shutdown })
             {
                 ActiveRunId = null;
                 ActiveRunFromQueue = false;
-                if (@event is AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.Shutdown } || @event.RunId is not { } terminalRunId)
-                {
-                    Volatile.Write(ref _nonHumanRunId, null);
-                }
-                else
-                {
-                    var existing = Volatile.Read(ref _nonHumanRunId);
-                    if (existing is not null && string.Equals(existing, terminalRunId.Value, StringComparison.Ordinal))
-                    {
-                        Interlocked.CompareExchange(ref _nonHumanRunId, null, existing);
-                    }
-                }
-
                 LastTerminalEventAt = @event.Timestamp;
             }
 
@@ -7728,6 +7747,15 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             var activeRunId = ActiveRunId;
             ActiveRunId = null;
             ActiveRunFromQueue = false;
+            lock (_memoryAuthorityLock)
+            {
+                if (activeRunId is not { } clearedRunId || string.Equals(_memoryAuthorityRunId, clearedRunId.Value, StringComparison.Ordinal))
+                {
+                    _memoryAuthorityRunId = null;
+                    _memoryAuthorityNonHuman = false;
+                }
+            }
+
             LastTerminalEventAt = DateTimeOffset.UtcNow;
             return activeRunId;
         }
