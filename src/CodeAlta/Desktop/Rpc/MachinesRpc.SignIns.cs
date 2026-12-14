@@ -16,7 +16,7 @@ namespace CodeAlta.Desktop.Rpc;
 internal sealed partial class MachinesService
 {
     private readonly Lock _forwardedSignInGate = new();
-    private readonly Dictionary<(RemoteSessionHost Host, string AttemptId), ForwardedSignIn> _forwardedSignIns = [];
+    private readonly Dictionary<(string MachineId, string AttemptId), ForwardedSignIn> _forwardedSignIns = [];
 
     /// <summary>Gets what opens the page of a sign-in of a machine in the browser of this computer; replaced by tests.</summary>
     internal Func<Uri, bool> OpenSignInPage { get; init; } = ProviderLoginService.OpenBrowser;
@@ -94,7 +94,7 @@ internal sealed partial class MachinesService
             return MachineSignInPromptView.Refused("signin.failed") with { Message = "The machine gave no page and address this computer can sign it in with." };
         }
 
-        if (StartForwardedSignIn(host, prompt, page, redirect, state) is { } problem)
+        if (StartForwardedSignIn(host, (id, prompt.AttemptId), prompt, page, redirect, state) is { } problem)
         {
             await CancelOnMachineAsync(host, prompt.AttemptId).ConfigureAwait(false);
             return problem;
@@ -103,20 +103,20 @@ internal sealed partial class MachinesService
         return new MachineSignInPromptView("ok", null, prompt.AttemptId, prompt.Way, page.AbsoluteUri, null, null, prompt.ExpiresAt);
     }
 
-    private MachineSignInPromptView? StartForwardedSignIn(RemoteSessionHost host, FleetMachineSignInPrompt prompt, Uri page, Uri redirect, string state)
+    private MachineSignInPromptView? StartForwardedSignIn(RemoteSessionHost host, (string MachineId, string AttemptId) key,
+        FleetMachineSignInPrompt prompt, Uri page, Uri redirect, string state)
     {
         lock (_forwardedSignInGate)
         {
             var now = DateTimeOffset.UtcNow;
-            foreach (var (key, attempt) in _forwardedSignIns)
+            foreach (var (existingKey, attempt) in _forwardedSignIns)
             {
-                if (attempt.Lifetime is null && attempt.ExpiresAt <= now) _forwardedSignIns.Remove(key);
+                if (attempt.Lifetime is null && attempt.ExpiresAt <= now) _forwardedSignIns.Remove(existingKey);
             }
 
             // The node returns the same prompt while an attempt is running. Keep accepting duplicate replies until it expires,
             // including replies already in flight when the browser callback finishes.
-            var id = (host, prompt.AttemptId);
-            if (_forwardedSignIns.ContainsKey(id)) return null;
+            if (_forwardedSignIns.ContainsKey(key)) return null;
 
             FleetLoopbackRedirect listener;
             try
@@ -144,8 +144,8 @@ internal sealed partial class MachinesService
             var expiresAt = prompt.ExpiresAt > now ? prompt.ExpiresAt : now.AddMinutes(1);
             var lifetime = new CancellationTokenSource(expiresAt - now);
             var signIn = new ForwardedSignIn(expiresAt) { Lifetime = lifetime };
-            _forwardedSignIns.Add(id, signIn);
-            _ = ForwardAsync(host, prompt.AttemptId, listener, state, signIn, lifetime);
+            _forwardedSignIns.Add(key, signIn);
+            signIn.Forwarding = ForwardAsync(host, key, listener, state, signIn, lifetime);
             return null;
         }
     }
@@ -190,13 +190,16 @@ internal sealed partial class MachinesService
     {
         if (Refuse(request?.ExpectedEpoch) is { } refused) return MachineSignInStateView.Refused(refused);
         if (request!.MachineId is not { Length: > 0 and <= 64 } id || request.AttemptId is not { Length: > 0 and <= 64 } attempt) return MachineSignInStateView.Refused("invalid_request");
-        if (_fleet!.Find(id) is not { } host) return MachineSignInStateView.Refused("not_found");
-        Task? cancel;
+        Task? cancel = null;
         lock (_forwardedSignInGate)
         {
-            cancel = _forwardedSignIns.GetValueOrDefault((host, attempt))?.Lifetime?.CancelAsync();
+            if (_forwardedSignIns.GetValueOrDefault((id, attempt)) is { Lifetime: { } lifetime } signIn)
+            {
+                cancel = Task.WhenAll(lifetime.CancelAsync(), signIn.Forwarding);
+            }
         }
         if (cancel is not null) await cancel.ConfigureAwait(false);
+        if (_fleet!.Find(id) is not { } host) return MachineSignInStateView.Refused("not_found");
         return await StateAsync(host, (client, token) => client.CancelSignInAsync(attempt, token), cancellationToken).ConfigureAwait(false);
     }
 
@@ -221,18 +224,20 @@ internal sealed partial class MachinesService
     }
 
     // Waits for the browser to come back to this computer, then gives the callback to the machine, which exchanges the code.
-    private async Task ForwardAsync(RemoteSessionHost host, string attemptId, FleetLoopbackRedirect listener, string state, ForwardedSignIn signIn,
-        CancellationTokenSource lifetime)
+    private async Task ForwardAsync(RemoteSessionHost host, (string MachineId, string AttemptId) key, FleetLoopbackRedirect listener, string state,
+        ForwardedSignIn signIn, CancellationTokenSource lifetime)
     {
+        var delivered = false;
         try
         {
-            using (listener)
+            var (_, callback) = await listener.WaitForCallbackAsync(state, lifetime.Token).ConfigureAwait(false);
+            await host.ManageAsync(async (client, token) =>
             {
-                var (_, callback) = await listener.WaitForCallbackAsync(state, lifetime.Token).ConfigureAwait(false);
-                await host.ManageAsync((client, token) => client.CompleteSignInAsync(new FleetMachineSignInCompleteParams(attemptId, callback.AbsoluteUri), token), changes: true,
-                    lifetime.Token).ConfigureAwait(false);
-                Changed();
-            }
+                var result = await client.CompleteSignInAsync(new FleetMachineSignInCompleteParams(key.AttemptId, callback.AbsoluteUri), token).ConfigureAwait(false);
+                delivered = true;
+                return result;
+            }, changes: true, lifetime.Token).ConfigureAwait(false);
+            Changed();
         }
         catch (Exception exception) when (exception is OperationCanceledException or ObjectDisposedException or FleetException or IOException or TimeoutException or SocketException)
         {
@@ -240,7 +245,12 @@ internal sealed partial class MachinesService
         }
         finally
         {
-            lock (_forwardedSignInGate) signIn.Lifetime = null;
+            lock (_forwardedSignInGate)
+            {
+                listener.Dispose();
+                if (delivered) signIn.Lifetime = null;
+                else _forwardedSignIns.Remove(key);
+            }
             lifetime.Dispose();
         }
     }
@@ -301,6 +311,8 @@ internal sealed partial class MachinesService
         public DateTimeOffset ExpiresAt { get; } = expiresAt;
 
         public CancellationTokenSource? Lifetime { get; set; }
+
+        public Task Forwarding { get; set; } = Task.CompletedTask;
     }
 }
 

@@ -5,6 +5,7 @@ using CodeAlta.Desktop.Rpc;
 using CodeAlta.Desktop.SessionHosts;
 using CodeAlta.Fleet.Client;
 using CodeAlta.Fleet.NodeApi;
+using CodeAlta.Fleet.Protocol;
 
 namespace CodeAlta.Desktop.Tests;
 
@@ -18,9 +19,10 @@ public sealed class MachineSignInPageTests
     public TestContext TestContext { get; set; } = null!;
 
     [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public async Task BrowserSignIn_ReusesTheListenerAndBrowserTab_AndReportsAnOccupiedPort(bool portOccupied)
+    [DataRow(false, false)]
+    [DataRow(true, false)]
+    [DataRow(false, true)]
+    public async Task BrowserSignIn_ReusesTheListenerAndBrowserTab_AndCanRetryAfterFailedCancel(bool portOccupied, bool cancelFails)
     {
         var token = TestContext.CancellationToken;
         using var reserved = new TcpListener(IPAddress.Loopback, 0);
@@ -57,6 +59,16 @@ public sealed class MachineSignInPageTests
             Assert.AreEqual(1, opened);
             Assert.AreEqual(0, signIns.Cancelled);
 
+            if (cancelFails)
+            {
+                signIns.RefuseNextCancel = true;
+                var canceled = await service.SignInCancelAsync(new(epoch, machine.DeviceId, BrowserSignIn.AttemptId), token);
+                Assert.AreNotEqual("completed", canceled.Status);
+                Assert.AreEqual(1, signIns.Cancelled);
+                Assert.AreEqual(results[0], await service.SignInStartAsync(request, token));
+                Assert.AreEqual(2, opened, "The node still returns the same attempt, so the retry must open a new listener and tab.");
+            }
+
             var returned = new Uri(callback, "?code=test-code&state=s1");
             using var client = new HttpClient(new HttpClientHandler { UseProxy = false });
             using var response = await client.GetAsync(returned, token);
@@ -80,6 +92,8 @@ public sealed class MachineSignInPageTests
 
         public int Cancelled;
 
+        public bool RefuseNextCancel { get; set; }
+
         public TaskCompletionSource<FleetMachineSignInCompleteParams> Completed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public Task<FleetMachineSignInPrompt> StartAsync(FleetMachineSignInStartParams parameters, CancellationToken cancellationToken) =>
@@ -95,6 +109,11 @@ public sealed class MachineSignInPageTests
         public Task<FleetMachineSignInState> CancelAsync(string attemptId)
         {
             Interlocked.Increment(ref Cancelled);
+            if (RefuseNextCancel)
+            {
+                RefuseNextCancel = false;
+                throw new FleetException(FleetNodeErrorCodes.SignInFailed, null, "The node did not cancel the attempt.");
+            }
             return Task.FromResult(new FleetMachineSignInState(attemptId, FleetMachineSignInStates.Failed, null, "canceled", null));
         }
 
