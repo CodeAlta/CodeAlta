@@ -96,7 +96,7 @@ test("browser demo answers the model tiers as a host where none is set, and keep
 
   // A space that saves tiers has its own, until it uses the global ones again; the fallback and Adaptive are kept too.
   const global = (await globalConfig.modelTiers({ expectedEpoch: "epoch", spaceId: null, sessionId: null })).fallback!;
-  const tiers = [{ tier: "quick", targets: [{ providerKey: "codex", modelId: "gpt-6.1", reasoning: ["Low"] }], choice: null }];
+  const tiers = [{ tier: "quick", builtIn: true, label: null, description: null, targets: [{ providerKey: "codex", modelId: "gpt-6.1", reasoning: ["Low"] }], choice: null }];
   const read = (spaceId: string | null) => globalConfig.modelTiers({ expectedEpoch: "epoch", spaceId, sessionId: null });
   const own = await globalConfig.saveModelTiers({ expectedEpoch: "epoch", spaceId: "work", useGlobal: false, tiers, fallback: global });
   assert.deepEqual([own.status, own.source, own.tiers[0].targets[0].modelId, own.fallback?.enabled], ["ok", "space", "gpt-6.1", false]);

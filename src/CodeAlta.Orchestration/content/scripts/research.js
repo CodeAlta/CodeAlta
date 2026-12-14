@@ -7,7 +7,7 @@ export const meta = {
   params: {
     question: { type: "string", description: "The question, with what the answer is for." },
     angles: { type: "integer", description: "How many sub-questions to research.", default: 4 },
-    tier: { type: "string", description: "The tier of the researching sessions: complex, standard or quick.", default: "standard" },
+    tier: { type: "string", description: "The built-in or custom tier of the researching sessions.", default: "standard" },
   },
   steps: [
     { id: "plan", title: "Split the question" },

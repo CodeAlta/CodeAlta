@@ -30,7 +30,7 @@ const spaces = {
   name: (id: string) => id === "business" ? "Business" : "Personal",
 };
 const list = (tier: string, targets: [string, string, string[]][]): ModelTierList =>
-  ({ tier, targets: targets.map(([providerKey, modelId, reasoning]) => ({ providerKey, modelId, reasoning })), choice: null });
+  ({ tier, builtIn: ["complex", "standard", "quick"].includes(tier), label: null, description: null, targets: targets.map(([providerKey, modelId, reasoning]) => ({ providerKey, modelId, reasoning })), choice: null });
 
 // What the host holds, by scope ("" for the global tiers), and what was saved.
 const held = new Map<string, ModelTierList[]>([

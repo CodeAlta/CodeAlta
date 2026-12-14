@@ -128,6 +128,10 @@ public sealed class ModelTierSettingsTests
             CollectionAssert.AreEqual(settings.Tiers.Quick.ToArray(), loaded.Tiers.Quick.ToArray());
             Assert.AreEqual(settings.Fallback, loaded.Fallback);
 
+            store.SaveGlobalModelSettings(loaded);
+            Assert.AreEqual(content, File.ReadAllText(store.ConfigPath));
+            Assert.DoesNotContain("custom_tiers", content);
+
             store.SaveGlobalModelSettings(ModelSettings.Default);
             content = File.ReadAllText(store.ConfigPath);
             StringAssert.Contains(content, "future = 1");
@@ -135,6 +139,134 @@ public sealed class ModelTierSettingsTests
             Assert.DoesNotContain("tiers", content);
             Assert.DoesNotContain("fallback", content);
         });
+    }
+
+    [TestMethod]
+    public void CustomTiers_RoundTripInOrderAndCanBeRemoved()
+    {
+        WithStore(store =>
+        {
+            File.WriteAllText(store.ConfigPath, """
+                [models.tiers]
+                standard = ["test:normal"]
+
+                [[models.custom_tiers]]
+                name = "review"
+                label = "Review"
+                description = "Review a change."
+                models = ["test:critic@high", "test:second"]
+
+                [[models.custom_tiers]]
+                name = "local"
+                models = []
+                """);
+            var loaded = store.LoadGlobalModelSettings();
+            CollectionAssert.AreEqual(new[] { "complex", "standard", "quick", "review", "local" },
+                loaded.Tiers.Definitions.Select(static definition => definition.Tier.Name).ToArray());
+            Assert.IsTrue(ModelTier.TryParse(" Review ", out var review));
+            Assert.AreEqual(new ModelTierDefinition(review, "Review", "Review a change."), loaded.Tiers.Definitions[3]);
+            CollectionAssert.AreEqual(new[] { "test:critic@high", "test:second" },
+                loaded.Tiers.Get(review).Select(static target => target.Format()).ToArray());
+            var renamed = loaded.Tiers.ReplaceProvider("test", "renamed");
+            Assert.AreEqual("renamed:critic@high", renamed.Get(review)[0].Format());
+
+            store.SaveGlobalModelTiers(renamed, loaded.Fallback);
+            StringAssert.Contains(File.ReadAllText(store.ConfigPath), "[[models.custom_tiers]]");
+            var saved = store.LoadGlobalModelSettings();
+            CollectionAssert.AreEqual(loaded.Tiers.Definitions.ToArray(), saved.Tiers.Definitions.ToArray());
+            CollectionAssert.AreEqual(renamed.Get(review).ToArray(), saved.Tiers.Get(review).ToArray());
+
+            store.SaveGlobalModelTiers(new ModelTierSettings([], saved.Tiers.Standard, []), loaded.Fallback);
+            Assert.DoesNotContain("custom_tiers", File.ReadAllText(store.ConfigPath));
+            Assert.HasCount(3, store.LoadGlobalModelSettings().Tiers.Definitions);
+        });
+    }
+
+    [TestMethod]
+    public void CustomTiers_ValidateNamesMetadataAndTargetsWithTheirSettings()
+    {
+        var document = new CodeAltaModelSettingsDocument
+        {
+            CustomTiers =
+            [
+                new() { Name = "bad_tier" },
+                new() { Name = "quick" },
+                new() { Name = "review" },
+                new() { Name = "REVIEW", Description = "A\nB", Label = new string('a', 201), Models = ["llama", "p:m", "p:m@high"] },
+                new() { Name = "adaptive" },
+                new() { Name = "inherit" },
+                new() { Name = new string('x', 33) },
+                new() { Name = "local" },
+                new() { Name = "extra" },
+            ],
+        };
+        var errors = ModelSettings.Validate(document);
+        CollectionAssert.AreEqual(new[]
+        {
+            "models.custom_tiers", "models.custom_tiers[1].name", "models.custom_tiers[2].name",
+            "models.custom_tiers[4].name", "models.custom_tiers[4].label", "models.custom_tiers[4].description",
+            "models.custom_tiers[4].models[1]", "models.custom_tiers[4].models[3]", "models.custom_tiers[5].name",
+            "models.custom_tiers[6].name", "models.custom_tiers[7].name",
+        }, errors.Select(static error => error[..error.IndexOf(':')]).ToArray());
+        var exception = Assert.Throws<InvalidDataException>(() => ModelSettings.Read(document));
+        StringAssert.Contains(exception.Message, "'quick' is a tier of CodeAlta");
+        StringAssert.Contains(exception.Message, "'review' is defined twice");
+    }
+
+    [TestMethod]
+    public void CustomTiers_SpaceYamlAndScopeDistinguishLocalEmptyAndGlobal()
+    {
+        var serializer = new CatalogYamlSerializer();
+        var space = serializer.DeserializeSpaceMarkdown("""
+            ---
+            name: Studio
+            new_sessions:
+              custom_tiers:
+                - name: work-review
+                  label: Work review
+                  description: Look for regressions.
+                  models: ["work:critic"]
+            ---
+            """);
+        var global = ModelSettings.Read(new CodeAltaModelSettingsDocument
+        {
+            CustomTiers = [new() { Name = "review", Models = ["home:critic"] }],
+        });
+        Assert.IsTrue(ModelTier.TryParse("review", out var review));
+        Assert.IsTrue(ModelTier.TryParse("work-review", out var workReview));
+
+        ModelTierScope Scope() => ModelTierScope.Of(global, space, SpaceAssignments.Empty);
+        var original = Scope();
+        Assert.IsTrue(original.FromSpace);
+        Assert.IsFalse(original.Tiers.Contains(review));
+        Assert.AreEqual("work:critic", original.Tiers.Get(workReview)[0].Format());
+        space = serializer.DeserializeSpaceMarkdown(serializer.SerializeSpaceMarkdown(space));
+        CollectionAssert.AreEqual(original.Tiers.Definitions.ToArray(), Scope().Tiers.Definitions.ToArray());
+
+        space.Settings = new SpaceSettings(new SpaceNewSessions(Tiers: SpaceModelTiers.From(ModelTierSettings.Empty, keepEmpty: true)));
+        space = serializer.DeserializeSpaceMarkdown(serializer.SerializeSpaceMarkdown(space));
+        Assert.IsTrue(Scope().FromSpace);
+        Assert.IsTrue(Scope().Tiers.IsEmpty);
+        space.Settings = new SpaceSettings();
+        Assert.IsFalse(Scope().FromSpace);
+        Assert.IsTrue(Scope().Tiers.Contains(review));
+        Assert.IsFalse(Scope().Tiers.Contains(workReview));
+
+        space = serializer.DeserializeSpaceMarkdown("""
+            ---
+            name: Studio
+            new_sessions:
+              agent_prompt: review
+              custom_tiers:
+                - name: standard
+                  models: ["invalid"]
+            ---
+            """);
+        StringAssert.Contains(space.ModelTierProblem, "new_sessions.custom_tiers[1].name");
+        StringAssert.Contains(space.ModelTierProblem, "new_sessions.custom_tiers[1].models[1]");
+        Assert.AreEqual("review", space.Settings.NewSessions?.AgentPrompt);
+        Assert.IsTrue(Scope().FromSpace);
+        Assert.IsFalse(Scope().Tiers.Contains(review));
     }
 
     [TestMethod]

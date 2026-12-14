@@ -3,10 +3,10 @@
 import { useSyncExternalStore } from "react";
 import type { ModelCatalogModel, ModelCatalogProvider } from "#neoastra";
 import { facetCounts, sortRows, type Facet, type FacetValues, type SortValue, type TableSort } from "../fleet/console/tableRows";
-import { tierNames, type AdaptiveLevelName, type TierName, type TierState, type TierTarget } from "../modelTiers";
+import type { AdaptiveLevelName, TierName, TierState, TierTarget } from "../modelTiers";
 
 /** Where the settings use a model: a tier, or a level of Adaptive, for its turns or as a critic. */
-export type ModelUse = Readonly<{ kind: "tier"; tier: TierName } | { kind: "adaptive"; level: AdaptiveLevelName; critic: boolean }>;
+export type ModelUse = Readonly<{ kind: "tier"; tier: TierName; label: string | null } | { kind: "adaptive"; level: AdaptiveLevelName; critic: boolean }>;
 
 /** A row of the list: a model of a provider, and where the settings use it. */
 export type ModelRow = Readonly<{ key: string; provider: ModelCatalogProvider; model: ModelCatalogModel; uses: readonly ModelUse[] }>;
@@ -21,7 +21,7 @@ export function modelUses(tiers: TierState | null, providerId: string, modelId: 
   if (!tiers) return [];
   const is = (target: TierTarget) => same(target.providerKey, providerId) && same(target.modelId, modelId);
   const uses: ModelUse[] = [];
-  for (const tier of tierNames) if (tiers.tiers[tier].some(is)) uses.push({ kind: "tier", tier });
+  for (const entry of tiers.tiers) if (entry.targets.some(is)) uses.push({ kind: "tier", tier: entry.tier, label: entry.label });
   for (const level of tiers.adaptive?.levels ?? []) {
     if (is(level.model)) uses.push({ kind: "adaptive", level: level.level, critic: false });
     if (level.critics.some(is)) uses.push({ kind: "adaptive", level: level.level, critic: true });

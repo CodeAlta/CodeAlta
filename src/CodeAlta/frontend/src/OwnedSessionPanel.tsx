@@ -55,7 +55,7 @@ import { useProviderName } from "./ProviderIcon";
 import { sessionProviderName } from "./machines/machineProviderNames";
 import type { createNextSendSelectionStore } from "./nextSendSelection";
 import { ComposerModelPicker } from "./ComposerModelPicker";
-import { adaptiveChoice, adaptiveLevelOf, adaptiveTier, composerAdaptiveEntry, composerTierEntries, tierLabels, tierStore, useTiers, type TierName } from "./modelTiers";
+import { adaptiveChoice, adaptiveLevelOf, adaptiveTier, composerAdaptiveEntry, composerTierEntries, tierChoice, tierLabel, tierOf, tierStore, useTiers } from "./modelTiers";
 import type { ModelTierChoiceItem } from "#neoastra";
 import { AdaptiveSetupDialog } from "./AdaptiveSetup";
 import { ComposerSurface, ComposerSelectionFields, ModelOptionFields, ReasoningSlider, SendSplitButton } from "./ComposerSurface";
@@ -1393,9 +1393,9 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
   // Adaptive gives the model of its level and records itself instead of a tier.
   async function chooseTier(tier: string, picked?: ModelTierChoiceItem, record: () => Promise<boolean> = () => recordTier(tier)): Promise<boolean> {
     if (!canAdmit() || !scope.current || scope.current.signal.aborted || !activeChoices || !selected || selectionDisabled) return false;
-    const choice = picked ?? tierState?.choices[tier as TierName];
+    const choice = picked ?? tierChoice(tierState, tier);
     if (!choice) {
-      showToast({ message: t("No model of the {tier} tier is ready.", { tier: t(tierLabels[tier as TierName] ?? "Standard") }), intent: "warning", icon: "warning-sign", timeout: 6000 });
+      showToast({ message: t("No model of the {tier} tier is ready.", { tier: tierLabel(tierOf(tierState, tier) ?? { tier }, t) }), intent: "warning", icon: "warning-sign", timeout: 6000 });
       return false;
     }
     const signal = scope.current.signal;

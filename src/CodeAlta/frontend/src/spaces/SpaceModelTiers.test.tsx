@@ -15,10 +15,10 @@ const reply = (source: "global" | "space"): GlobalConfigModelTiersResponse => ({
   status: "ok", message: null, source, spaceId: "business", adaptiveSource: "global", adaptive: null, adaptiveReady: false, adaptiveProposal: null, pending: false,
   fallback: { enabled: true, onQuota: true, onUnavailable: true, resume: false, maxResumes: 5 },
   tiers: [
-    { tier: "complex", targets: [{ providerKey: "claude-code", modelId: "opus", reasoning: ["High"] }],
+    { tier: "complex", builtIn: true, label: null, description: null, targets: [{ providerKey: "claude-code", modelId: "opus", reasoning: ["High"] }],
       choice: { providerKey: "claude-code", modelId: "opus", reasoning: "High", providerName: "Claude Code", modelName: "Opus" } },
-    { tier: "standard", targets: [], choice: null },
-    { tier: "quick", targets: source === "space" ? [{ providerKey: "claude-code", modelId: "haiku", reasoning: ["Low"] }] : [], choice: null },
+    { tier: "standard", builtIn: true, label: null, description: null, targets: [], choice: null },
+    { tier: "quick", builtIn: true, label: null, description: null, targets: source === "space" ? [{ providerKey: "claude-code", modelId: "haiku", reasoning: ["Low"] }] : [], choice: null },
   ],
 });
 
@@ -65,7 +65,7 @@ test("while the settings file writes the tiers wrong, a space is not offered to 
   // The host answers no tier for the space too, whatever it holds: Customize would replace its tiers by none.
   const store = createTierStore(() => Promise.reject(new Error("not read")));
   store.set("epoch", readTierState({ ...reply("global"), status: "invalid", message: "tiers.quick[0]: no model",
-    tiers: [{ tier: "complex", targets: [], choice: null }, { tier: "standard", targets: [], choice: null }, { tier: "quick", targets: [], choice: null }] })!, { spaceId: "business" });
+    tiers: [{ tier: "complex", builtIn: true, label: null, description: null, targets: [], choice: null }, { tier: "standard", builtIn: true, label: null, description: null, targets: [], choice: null }, { tier: "quick", builtIn: true, label: null, description: null, targets: [], choice: null }] })!, { spaceId: "business" });
   const invalid = render(null, store);
   assert.match(invalid, /<select[^>]*disabled=""/);
   assert.match(invalid, /role="alert"[^>]*>.*The settings file writes the model tiers wrong\. Repair them on the Tiers tab of Settings &gt; Models\.<div class="muted-text">tiers\.quick\[0\]: no model<\/div>/);

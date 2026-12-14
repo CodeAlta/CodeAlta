@@ -299,7 +299,7 @@ internal static class SkillModelOverrideResolver
                     return [];
                 }
 
-                failureReasons.Add(tierScope is null
+                failureReasons.Add(tierScope?.Tiers.Contains(tier) != true
                     ? $"model tier '{tier.Name}' is not configured"
                     : $"model tier '{tier.Name}' has no ready target");
                 continue;
@@ -426,9 +426,9 @@ internal static class SkillModelOverrideResolver
         SkillModelResolutionContext context)
     {
         var tierName = tier.Name;
-        if (context.TierScope is null)
+        if (context.TierScope is null || !context.TierScope.Tiers.Contains(tier))
         {
-            return CandidateOutcome.Failed($"model tier '{tierName}' is not available");
+            return CandidateOutcome.Failed($"model tier '{tierName}' is not configured");
         }
 
         var targets = context.TierScope.Tiers.Get(tier);

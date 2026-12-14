@@ -281,6 +281,7 @@ public sealed class SpaceCatalog
             space.Settings = settings;
             // The file is written with valid settings only: nothing of it is left out any more.
             space.IdentityProblem = null;
+            space.ModelTierProblem = null;
             return await WriteAsync(space, cancellationToken).ConfigureAwait(false)
                 ? new(SpaceChangeStatus.Ok, space)
                 : new(SpaceChangeStatus.Conflict, Message: "The file of the space changed meanwhile.");

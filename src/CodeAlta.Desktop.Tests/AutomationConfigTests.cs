@@ -126,8 +126,10 @@ public sealed class AutomationConfigTests
         Assert.AreEqual((new SessionStartTier(null, true, CodeAlta.Catalog.ModelTiers.AdaptiveLevel.High), true), (definitions.Single().Tier, definitions.Single().Model.IsEmpty));
         Assert.AreEqual("quick", AutomationConfig.Read(written.Replace("adaptive:high", " Quick ", StringComparison.Ordinal), Global).Definitions.Single().Tier!.Name);
 
+        Assert.AreEqual("review", AutomationConfig.Read(written.Replace("adaptive:high", "review", StringComparison.Ordinal), Global).Definitions.Single().Tier!.Name);
+
         // A tier that is none, a tier beside a model, and a tier for another machine, whose tiers are not these.
-        Assert.AreEqual(AutomationConfig.TierProblem, AutomationConfig.Read(written.Replace("adaptive:high", "fastest", StringComparison.Ordinal), Global).Faults.Single().Message);
+        Assert.AreEqual(AutomationConfig.TierProblem, AutomationConfig.Read(written.Replace("adaptive:high", "invalid_tier", StringComparison.Ordinal), Global).Faults.Single().Message);
         Assert.AreEqual("An automation runs on a tier or on a model, not both.", AutomationConfig.Validate(definition with { Model = new("codex", null, null) }));
         StringAssert.Contains(AutomationConfig.Validate(definition with { RunsOn = "mac" }), "names its model");
         StringAssert.Contains(AutomationConfig.Validate(definition with { RunsOnTags = ["gpu"] }), "names its model");

@@ -817,9 +817,9 @@ public sealed class SkillCatalogTests
             name: invalid-hints
             description: Declares unrecognized execution hints.
             model:
-              - tier:turbo
+              - tier:invalid_tier
               - ":missing-provider"
-            tier: ultra
+            tier: invalid_tier
             effort: extreme
             ---
             # Invalid Hints

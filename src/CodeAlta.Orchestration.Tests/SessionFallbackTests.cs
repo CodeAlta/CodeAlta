@@ -99,6 +99,44 @@ public sealed class SessionFallbackTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task CustomTier_FallsBackOnlyWhileItsDefinitionExists(bool removed)
+    {
+        await using var f = await Fixture.CreateAsync(Tiers + """
+
+            [[models.custom_tiers]]
+            name = "review"
+            models = ["prov-a:model-a@medium", "prov-b:model-b@high"]
+            """);
+        Assert.IsTrue(ModelTier.TryParse("review", out var review));
+        Assert.IsTrue(await f.Host.RuntimeService.SetSessionTierAsync(f.Child.SessionId, review));
+        Assert.AreEqual(review, await f.Host.RuntimeService.GetSessionTierAsync(f.Child.SessionId));
+        if (removed)
+        {
+            // The chosen model also belongs to Standard. Deleting its explicit tier must not trigger that fallback.
+            var current = f.Host.RuntimeService.LoadModelSettings();
+            var tiers = current.Tiers;
+            new CodeAltaConfigStore(f.Host.CatalogOptions).SaveGlobalModelTiers(new ModelTierSettings(tiers.Complex, tiers.Standard, tiers.Quick), current.Fallback);
+            Assert.IsNull(await f.Host.RuntimeService.GetSessionTierAsync(f.Child.SessionId));
+        }
+
+        f.A.Outcomes.Enqueue(Outcome.Fail(new AgentFailureInfo(AgentFailureKind.QuotaExhausted)));
+        f.Send("do the work");
+        await f.NextSendAsync(f.A);
+        if (removed)
+        {
+            await f.WaitForParentAsync(static prompts => prompts.Any(static prompt => prompt.Contains("failed or was cancelled", StringComparison.Ordinal)));
+            Assert.AreEqual(0, f.B.SendCount);
+        }
+        else
+        {
+            StringAssert.Contains((await f.NextSendAsync(f.B)).Text, "[CodeAlta fallback]");
+            Assert.AreEqual("review", (await f.ChildStateAsync()).Tier);
+        }
+    }
+
+    [TestMethod]
     public async Task SessionOfASpace_FallsBackAlongTheTiersOfItsSpace()
     {
         // The global tier has A only; the space lists B after it. Its file sets no fallback, as in 1.9.0: the global one is on.

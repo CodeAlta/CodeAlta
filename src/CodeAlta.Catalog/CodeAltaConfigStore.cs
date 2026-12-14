@@ -3194,7 +3194,8 @@ public sealed partial class CodeAltaConfigStore
 
             if (models.Fallback is { Enabled: null or false, On: null, Resume: null or false, MaxResumes: null }) models.Fallback = null;
             // An [models.adaptive] table that names nothing still sets Adaptive up.
-            if (models is { Tiers: null, Fallback: null, Adaptive: null }) document.Models = null;
+            if (models.CustomTiers is { Count: 0 }) models.CustomTiers = null;
+            if (models is { Tiers: null, CustomTiers: null, Fallback: null, Adaptive: null }) document.Models = null;
         }
 
         if (document.Skills is not null)

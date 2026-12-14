@@ -2085,12 +2085,12 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         command.Add("model=", "Model id.", value => options.ModelId = value);
         command.Add("reasoning=", "Reasoning effort: minimal, low, medium, high, xhigh, max, or none.", value => options.ReasoningEffort = ParseReasoningOption(value));
         command.Add("prompt-id=", "Agent prompt id from `alta prompt list`. Defaults to `default` for new sessions.", value => options.PromptId = value);
-        command.Add("tier=", "Tier of models from the settings: complex, standard or quick. Takes its first ready model.", value => options.Tier = ParseTierOption(value));
+        command.Add("tier=", "Tier of models from the settings: complex, standard, quick or a tier of your own. Takes its first ready model.", value => options.Tier = ParseTierOption(value));
     }
 
     private static ModelTier ParseTierOption(string? value)
         => ModelTier.TryParse(value, out var tier) ? tier : throw new CommandOptionException(
-            $"Tier '{value}' is not valid. Use complex, standard or quick.",
+            $"Tier '{value}' is not valid. Use complex, standard, quick or a tier of your own.",
             "--tier");
 
     private static AgentReasoningEffort? ParseReasoningOption(string? value)
@@ -6234,6 +6234,14 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             : ModelTierScope.None;
         var tiers = scope.Tiers;
         var name = tier.Name;
+        if (!tiers.Contains(tier))
+        {
+            return required
+                ? ModelResolutionResult.Fail(UsageError(context, "usage.unknownTier",
+                    $"'{name}' is not a tier of the settings. See Settings > Models.", commandPath))
+                : null;
+        }
+
         if (tiers.Get(tier).Count == 0)
         {
             return required

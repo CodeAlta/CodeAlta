@@ -1,38 +1,50 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { GlobalConfigModelTiersResponse } from "#neoastra";
-import { adaptiveChoice, adaptiveLevelOf, adaptiveLevelSummary, adaptiveTierOf, addTierTarget, composerAdaptiveEntry, composerTierEntries, readAdaptiveTier, createTierStore, emptyTiers, moveEffort, moveTierTarget, noTiers, readMaxResumes, readTierState,
-  removeTierTarget, replaceTierTarget, setTierReasoning, startingEfforts, tierLists, type TierState } from "./modelTiers";
+import { adaptiveChoice, adaptiveLevelOf, adaptiveLevelSummary, adaptiveTierOf, addCustomTier, addTierTarget, composerAdaptiveEntry, composerTierEntries, readAdaptiveTier, createTierStore, emptyTiers, moveEffort, moveTierTarget, noTiers, readMaxResumes, readTierState,
+  removeTierTarget, replaceTierTarget, setTierReasoning, startingEfforts, tierChoice, tierLists, tierOf, type TierState } from "./modelTiers";
 
 const reply = (changes: Partial<GlobalConfigModelTiersResponse> = {}): GlobalConfigModelTiersResponse => ({
   status: "ok", message: null, source: "global", spaceId: null, adaptiveSource: "global", adaptive: null, adaptiveReady: false, adaptiveProposal: null, pending: false,
   fallback: { enabled: true, onQuota: true, onUnavailable: false, resume: false, maxResumes: 5 },
   tiers: [
-    { tier: "complex", targets: [{ providerKey: "claude-code", modelId: "opus", reasoning: ["High", "XHigh"] }, { providerKey: "codex", modelId: "gpt-6.1", reasoning: ["XHigh"] }],
+    { tier: "complex", builtIn: true, label: null, description: null, targets: [{ providerKey: "claude-code", modelId: "opus", reasoning: ["High", "XHigh"] }, { providerKey: "codex", modelId: "gpt-6.1", reasoning: ["XHigh"] }],
       choice: { providerKey: "codex", modelId: "gpt-6.1", reasoning: "XHigh", providerName: "Codex", modelName: "GPT-6.1" } },
-    { tier: "standard", targets: [], choice: null },
-    { tier: "quick", targets: [{ providerKey: "claude-code", modelId: "haiku", reasoning: [] }], choice: null },
+    { tier: "standard", builtIn: true, label: null, description: null, targets: [], choice: null },
+    { tier: "quick", builtIn: true, label: null, description: null, targets: [{ providerKey: "claude-code", modelId: "haiku", reasoning: [] }], choice: null },
   ],
   ...changes,
 });
 
 const state = () => readTierState(reply())!;
+const targetsOf = (read: TierState, tier: string) => tierOf(read, tier)!.targets;
 
 test("the tiers of the host are read with what each gives, and a reply that is not one is refused", () => {
   const read = state();
-  assert.deepEqual(read.tiers.complex.map(target => target.modelId), ["opus", "gpt-6.1"]);
-  assert.deepEqual(read.tiers.complex[0].reasoning, ["High", "XHigh"]);
-  assert.equal(read.choices.complex?.modelName, "GPT-6.1");
-  assert.equal(read.choices.quick, null);
+  assert.deepEqual(targetsOf(read, "complex").map(target => target.modelId), ["opus", "gpt-6.1"]);
+  assert.deepEqual(targetsOf(read, "complex")[0].reasoning, ["High", "XHigh"]);
+  assert.equal(tierChoice(read, "complex")?.modelName, "GPT-6.1");
+  assert.equal(tierChoice(read, "quick"), null);
   assert.deepEqual(read.fallback, { enabled: true, onQuota: true, onUnavailable: false, resume: false, maxResumes: 5 });
   assert.equal(noTiers(read), false);
   assert.equal(noTiers(emptyTiers), true);
   assert.equal(noTiers(null), true);
-  assert.equal(readTierState(reply({ tiers: [{ tier: "fast", targets: [], choice: null }] })), null);
-  assert.equal(readTierState(reply({ tiers: [{ tier: "quick", targets: [{ providerKey: "", modelId: "m", reasoning: [] }], choice: null }] })), null);
+  assert.equal(readTierState(reply({ tiers: [{ tier: "Fast!", builtIn: false, label: null, description: null, targets: [], choice: null }] })), null);
+  assert.equal(readTierState(reply({ tiers: [{ tier: "quick", builtIn: true, label: null, description: null, targets: [{ providerKey: "", modelId: "m", reasoning: [] }], choice: null }] })), null);
   assert.equal(readTierState({ tiers: [], fallback: null }), null);
   // What is saved is the tiers in order, without what they give.
   assert.deepEqual(tierLists(read).map(list => [list.tier, list.targets.length, list.choice]), [["complex", 2, null], ["standard", 0, null], ["quick", 1, null]]);
+});
+
+test("custom tier metadata and order round-trip while reserved, duplicate and malformed names are refused", () => {
+  const withReview = addCustomTier(state(), { name: "review", label: "Code review", description: "Check changes." })!;
+  for (const name of ["standard", "adaptive", "inherit", "review", "bad_name", "bad\n"]) {
+    assert.equal(addCustomTier(withReview, { name }), null, name);
+  }
+  const withLocal = addCustomTier(withReview, { name: "local" })!;
+  const loaded = readTierState(reply({ tiers: tierLists(withLocal) }))!;
+  assert.deepEqual(loaded.tiers.slice(3).map(entry => [entry.tier, entry.label, entry.description]),
+    [["review", "Code review", "Check changes."], ["local", null, null]]);
 });
 
 test("Adaptive is read with its levels, ready only when the host says so, and offered by the composer level by level", () => {
@@ -91,21 +103,21 @@ test("the resume after a limit is read with its number of resumes in a row, the 
 
 test("a model is added once to a tier, removed, and given its efforts in order", () => {
   const added = addTierTarget(state(), "standard", { providerKey: "codex", modelId: "gpt-6.1", reasoning: ["Medium"] })!;
-  assert.deepEqual(added.tiers.standard.map(target => target.modelId), ["gpt-6.1"]);
+  assert.deepEqual(targetsOf(added, "standard").map(target => target.modelId), ["gpt-6.1"]);
   assert.equal(addTierTarget(added, "standard", { providerKey: "CODEX", modelId: "GPT-6.1", reasoning: [] }), null, "The same model of the same provider is once in a tier.");
   assert.ok(addTierTarget(added, "quick", { providerKey: "codex", modelId: "gpt-6.1", reasoning: [] }), "Another tier may have it.");
-  assert.deepEqual(removeTierTarget(added, "complex", 0).tiers.complex.map(target => target.modelId), ["gpt-6.1"]);
-  assert.deepEqual(setTierReasoning(added, "complex", 0, ["XHigh", "High", "XHigh"]).tiers.complex[0].reasoning, ["XHigh", "High"]);
+  assert.deepEqual(targetsOf(removeTierTarget(added, "complex", 0), "complex").map(target => target.modelId), ["gpt-6.1"]);
+  assert.deepEqual(targetsOf(setTierReasoning(added, "complex", 0, ["XHigh", "High", "XHigh"]), "complex")[0].reasoning, ["XHigh", "High"]);
 });
 
 test("a target moves in its tier and into another one, never twice into the same tier", () => {
   const read = state();
-  assert.deepEqual(moveTierTarget(read, { tier: "complex", index: 1 }, { tier: "complex", index: 0 })!.tiers.complex.map(target => target.modelId), ["gpt-6.1", "opus"]);
-  assert.deepEqual(moveTierTarget(read, { tier: "complex", index: 0 }, { tier: "complex", index: 2 })!.tiers.complex.map(target => target.modelId), ["gpt-6.1", "opus"]);
+  assert.deepEqual(moveTierTarget(read, { tier: "complex", index: 1 }, { tier: "complex", index: 0 })!.tiers.find(entry => entry.tier === "complex")!.targets.map(target => target.modelId), ["gpt-6.1", "opus"]);
+  assert.deepEqual(moveTierTarget(read, { tier: "complex", index: 0 }, { tier: "complex", index: 2 })!.tiers.find(entry => entry.tier === "complex")!.targets.map(target => target.modelId), ["gpt-6.1", "opus"]);
   assert.equal(moveTierTarget(read, { tier: "complex", index: 0 }, { tier: "complex", index: 1 }), null, "A move to where it is changes nothing.");
   const across = moveTierTarget(read, { tier: "complex", index: 0 }, { tier: "quick", index: 0 })!;
-  assert.deepEqual(across.tiers.quick.map(target => target.modelId), ["opus", "haiku"]);
-  assert.deepEqual(across.tiers.complex.map(target => target.modelId), ["gpt-6.1"]);
+  assert.deepEqual(targetsOf(across, "quick").map(target => target.modelId), ["opus", "haiku"]);
+  assert.deepEqual(targetsOf(across, "complex").map(target => target.modelId), ["gpt-6.1"]);
   const twice: TierState = addTierTarget(read, "quick", { providerKey: "codex", modelId: "gpt-6.1", reasoning: [] })!;
   assert.equal(moveTierTarget(twice, { tier: "complex", index: 1 }, { tier: "quick", index: 0 }), null);
 });
@@ -114,12 +126,12 @@ test("a target changes its model in its place, with the efforts the new model of
   const read = state();
   // The efforts the new model offers stay, in the order of the target, spelled as the model names them.
   const changed = replaceTierTarget(read, "complex", 0, { providerKey: "codex", modelId: "gpt-6.2" }, { efforts: ["low", "xhigh", "high"], defaultEffort: "low" })!;
-  assert.deepEqual(changed.tiers.complex.map(target => `${target.providerKey}:${target.modelId}`), ["codex:gpt-6.2", "codex:gpt-6.1"]);
-  assert.deepEqual(changed.tiers.complex[0].reasoning, ["high", "xhigh"]);
-  assert.equal(read.tiers.complex[0].modelId, "opus", "The tiers read are left as they are.");
+  assert.deepEqual(targetsOf(changed, "complex").map(target => `${target.providerKey}:${target.modelId}`), ["codex:gpt-6.2", "codex:gpt-6.1"]);
+  assert.deepEqual(targetsOf(changed, "complex")[0].reasoning, ["high", "xhigh"]);
+  assert.equal(targetsOf(read, "complex")[0].modelId, "opus", "The tiers read are left as they are.");
   // A model that offers none of them starts with its own effort; one without efforts with none.
-  assert.deepEqual(replaceTierTarget(read, "complex", 0, { providerKey: "claude-code", modelId: "sonnet" }, { efforts: ["Low", "Medium"], defaultEffort: "Medium" })!.tiers.complex[0].reasoning, ["Medium"]);
-  assert.deepEqual(replaceTierTarget(read, "complex", 0, { providerKey: "local", modelId: "small" }, { efforts: [], defaultEffort: null })!.tiers.complex[0].reasoning, []);
+  assert.deepEqual(replaceTierTarget(read, "complex", 0, { providerKey: "claude-code", modelId: "sonnet" }, { efforts: ["Low", "Medium"], defaultEffort: "Medium" })!.tiers.find(entry => entry.tier === "complex")!.targets[0].reasoning, ["Medium"]);
+  assert.deepEqual(replaceTierTarget(read, "complex", 0, { providerKey: "local", modelId: "small" }, { efforts: [], defaultEffort: null })!.tiers.find(entry => entry.tier === "complex")!.targets[0].reasoning, []);
   // A model the tier has already is refused, the target's own included; so is an index without a target.
   assert.equal(replaceTierTarget(read, "complex", 0, { providerKey: "CODEX", modelId: "GPT-6.1" }, { efforts: ["XHigh"], defaultEffort: null }), null);
   assert.equal(replaceTierTarget(read, "complex", 0, { providerKey: "claude-code", modelId: "opus" }, { efforts: ["High"], defaultEffort: null }), null);
@@ -273,7 +285,7 @@ test("a failure that was said stays said while a reading is only planned", async
 });
 
 test("tiers the settings file writes wrong are read as none, with what is wrong", () => {
-  const empty = [{ tier: "complex", targets: [], choice: null }, { tier: "standard", targets: [], choice: null }, { tier: "quick", targets: [], choice: null }];
+  const empty = [{ tier: "complex", builtIn: true, label: null, description: null, targets: [], choice: null }, { tier: "standard", builtIn: true, label: null, description: null, targets: [], choice: null }, { tier: "quick", builtIn: true, label: null, description: null, targets: [], choice: null }];
   const invalid = readTierState(reply({ status: "invalid", message: "models.tiers.quick[0]: unknown key 'modle'", tiers: empty }))!;
   assert.equal(invalid.problem, "models.tiers.quick[0]: unknown key 'modle'");
   assert.ok(noTiers(invalid));
@@ -329,13 +341,13 @@ test("a reading made while a provider of the tiers is prepared is made again unt
   const planned: (() => void)[] = [];
   const store = createTierStore(async request => {
     asked.push(request.spaceId ?? "");
-    return starting ? reply({ pending: true, tiers: [{ tier: "standard", targets: [{ providerKey: "custom", modelId: "glm", reasoning: [] }], choice: null }] })
-      : reply({ pending: false, tiers: [{ tier: "standard", targets: [{ providerKey: "custom", modelId: "glm", reasoning: [] }],
+    return starting ? reply({ pending: true, tiers: [{ tier: "standard", builtIn: true, label: null, description: null, targets: [{ providerKey: "custom", modelId: "glm", reasoning: [] }], choice: null }] })
+      : reply({ pending: false, tiers: [{ tier: "standard", builtIn: true, label: null, description: null, targets: [{ providerKey: "custom", modelId: "glm", reasoning: [] }],
         choice: { providerKey: "custom", modelId: "glm", reasoning: null, providerName: "Custom", modelName: "GLM" } }] });
   }, { delay: 10, reads: 3, schedule: run => { planned.push(run); } });
 
   await store.refresh("e1", { spaceId: "work" });
-  assert.equal(store.of("e1", { spaceId: "work" })?.choices.standard, null);
+  assert.equal(tierChoice(store.of("e1", { spaceId: "work" }), "standard"), null);
   assert.equal(planned.length, 1, "The reading is planned again.");
   await store.refresh("e1", { spaceId: "work" });
   assert.equal(planned.length, 1, "Once at a time.");
@@ -343,7 +355,7 @@ test("a reading made while a provider of the tiers is prepared is made again unt
   starting = false;
   planned.shift()!();
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(store.of("e1", { spaceId: "work" })?.choices.standard?.modelName, "GLM");
+  assert.equal(tierChoice(store.of("e1", { spaceId: "work" }), "standard")?.modelName, "GLM");
   assert.equal(planned.length, 0, "A reading that is not pending is not made again.");
 
   // A provider that never gets ready is read again a bounded number of times.

@@ -153,7 +153,7 @@ public static class SkillExecutionHintSyntax
 
             if (!ModelTier.TryParse(tierPart, out var parsedTier))
             {
-                error = $"Model entry '{trimmed}' has unrecognized tier '{tierPart}'. Use complex, standard, or quick.";
+                error = $"Model entry '{trimmed}' has unrecognized tier '{tierPart}'. Use complex, standard, quick or a tier of your own.";
                 return false;
             }
 

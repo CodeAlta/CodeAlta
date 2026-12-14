@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent, type ReactElement } from "react";
-import { Button, Callout, Checkbox, InputGroup, Menu, MenuDivider, MenuItem, NumericInput, PopoverNext, Switch, Tag } from "@blueprintjs/core";
+import { Alert, Button, Callout, Checkbox, Dialog, DialogBody, DialogFooter, FormGroup, InputGroup, Menu, MenuDivider, MenuItem, NumericInput, PopoverNext, Switch, Tag } from "@blueprintjs/core";
 import { globalConfig, type ModelCatalogModel, type ModelCatalogProvider } from "#neoastra";
 import { AppIcon } from "./AppIcon";
 import { matchingModels } from "./modelPicker";
-import { addTierTarget, emptyTiers, maximumMaxResumes, moveEffort, moveTierTarget, readTierState, removeTierTarget, replaceTierTarget, setTierReasoning, startingEfforts, tierLabels,
-  tierLists, tierNames, tierStore, useTierReading, type TierName, type TierReading, type TierState, type TierStore, type TierTarget } from "./modelTiers";
+import { addCustomTier, addTierTarget, editCustomTier, emptyTiers, maximumCustomTiers, maximumMaxResumes, maximumTierDescriptionLength, maximumTierLabelLength, maximumTierNameLength,
+  moveCustomTier, moveEffort, moveTierTarget, readTierState, removeCustomTier, removeTierTarget, replaceTierTarget, setTierReasoning, startingEfforts, tierDescriptionWritten, tierLabel,
+  tierLists, tierNameProblem, tierStore, useTierReading, type TierEntry, type TierName, type TierReading, type TierState, type TierStore, type TierTarget } from "./modelTiers";
 import { ProviderIcon } from "./ProviderIcon";
 import { useShellLanguage } from "./shellLanguage";
 import { inSpace } from "./spaces/spaces";
@@ -43,8 +44,11 @@ export function TiersProblem({ tiers, here }: { tiers: TierState; here: boolean 
 }
 
 /**
- * The tiers of models on the Tiers tab of Settings > Models and on the page of a space: three ordered lists, a row for
- * each model of a configured provider with its reasoning efforts in order, and the fallback. A change is saved at once;
+ * The tiers of models on the Tiers tab of Settings > Models and on the page of a space: an ordered list for each tier,
+ * the three of CodeAlta and then those of the user's own, a row for each model of a configured provider with its
+ * reasoning efforts in order, and the fallback. A tier of the user's own is added with "Add a tier", described with
+ * Edit, moved among the others of the user's with its arrows and removed with its cross (asked first while it has
+ * models); its name stays as it was created, as sessions, skills and automations keep it. A change is saved at once;
  * rows move by drag or with Alt+Arrow keys on their handle, and change their model in place from the button of their
  * name. The tiers of a space offer the providers it has; the global tiers, the usual settings of every space, offer
  * every provider and name the spaces of one that is not in all of them. Until the tiers are read, and when the host no
@@ -79,6 +83,9 @@ export function ModelTierSettings({ epoch, providers, models, spaceId = null, sp
   const [shown, setShown] = useState<Readonly<{ place: string; state: TierState }> | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [over, setOver] = useState<string | null>(null);
+  // The tier being added (null) or described (its entry), and the tier of the user's own whose removal is asked.
+  const [defining, setDefining] = useState<Readonly<{ entry: TierEntry | null }> | null>(null);
+  const [removing, setRemoving] = useState<TierEntry | null>(null);
   // The last change asked of each tiers shown here, and whether it is answered: until then, what it shows stays.
   const asked = useRef(new Map<string, Readonly<{ ticket: number; answered: boolean }>>());
   const drag = useRef<Drag | null>(null);
@@ -88,7 +95,7 @@ export function ModelTierSettings({ epoch, providers, models, spaceId = null, sp
   // A reading shows as it comes, except while a change waits for its answer: showing the reading then would offer the
   // tiers without that change, and the next one would save them so.
   useEffect(() => { if (asked.current.get(place)?.answered !== false) setShown(null); }, [read]);
-  useEffect(() => { setNotice(null); }, [place]);
+  useEffect(() => { setNotice(null); setDefining(null); setRemoving(null); }, [place]);
   const state = (shown?.place === place ? shown.state : null) ?? read ?? emptyTiers;
   useEffect(() => {
     const place = refocus.current;
@@ -147,13 +154,14 @@ export function ModelTierSettings({ epoch, providers, models, spaceId = null, sp
       else if (from.tier !== place.tier) setNotice(t("The tier has this model already."));
     },
   });
-  // Alt+Arrow on the handle moves the row up or down its tier, and into the tier beside it with Left and Right.
+  // Alt+Arrow on the handle moves the row up or down its tier, and into the tier before or after it with Left and Right.
   function moveWithKeys(event: KeyboardEvent, tier: TierName, index: number) {
     if (!event.altKey || event.ctrlKey || event.metaKey) return;
-    const column = tierNames.indexOf(tier);
+    const column = state.tiers.findIndex(entry => entry.tier === tier);
+    const beside = (at: number) => state.tiers[at] ? { tier: state.tiers[at].tier, index: state.tiers[at].targets.length } : null;
     const to = event.key === "ArrowUp" ? { tier, index: index - 1 } : event.key === "ArrowDown" ? { tier, index: index + 2 }
-      : event.key === "ArrowLeft" && column > 0 ? { tier: tierNames[column - 1], index: state.tiers[tierNames[column - 1]].length }
-      : event.key === "ArrowRight" && column < tierNames.length - 1 ? { tier: tierNames[column + 1], index: state.tiers[tierNames[column + 1]].length } : null;
+      : event.key === "ArrowLeft" && column > 0 ? beside(column - 1)
+      : event.key === "ArrowRight" ? beside(column + 1) : null;
     if (!to) return;
     event.preventDefault();
     if (to.index < 0) return;
@@ -162,8 +170,9 @@ export function ModelTierSettings({ epoch, providers, models, spaceId = null, sp
   }
 
   if (!read) return <TiersNotRead reading={reading} />;
-  // Tiers the file writes wrong are repaired on the global tiers: those of a space would only be replaced by none.
-  if (spaceId && read.problem !== null) return <TiersProblem tiers={read} here={false} />;
+  if (spaceId && read.source === "global" && read.problem !== null) return <TiersProblem tiers={read} here={false} />;
+  const firstCustom = state.tiers.findIndex(entry => !entry.builtIn);
+  const customCount = firstCustom < 0 ? 0 : state.tiers.length - firstCustom;
   return <section ref={section} className="model-tier-settings" data-space={spaceId ? "true" : undefined}
     {...(spaceId ? { "aria-label": t("Model tiers") } : { "aria-labelledby": "model-tiers-title" })}>
     {/* The tiers of a space are shown under its own heading, with its own fallback. */}
@@ -193,15 +202,27 @@ export function ModelTierSettings({ epoch, providers, models, spaceId = null, sp
     <TiersProblem tiers={state} here />
     {notice && <p role="alert" className="error-text">{notice}</p>}
     <div className="model-tier-columns">
-      {tierNames.map(tier => {
-        const targets = state.tiers[tier];
-        const choice = state.choices[tier];
-        const label = t(tierLabels[tier]);
-        return <section key={tier} className="model-tier" aria-label={label} {...dropZone({ tier, index: targets.length })}>
-          <h3><span>{label}</span>
+      {state.tiers.map((entry, column) => {
+        const { tier, targets, choice } = entry;
+        const label = tierLabel(entry, t);
+        const first = column === firstCustom, last = column === state.tiers.length - 1;
+        return <section key={tier} className="model-tier" aria-label={label} data-custom={entry.builtIn ? undefined : "true"} {...dropZone({ tier, index: targets.length })}>
+          <h3><span title={entry.builtIn ? undefined : [tier, entry.description].filter(Boolean).join("\n")}>{label}</span>
             {targets.length > 0 && <span className="model-tier-gives" title={choice ? `${choice.providerName} · ${choice.modelName}` : undefined}>
               {choice ? t("Gives {model}", { model: `${choice.modelName}${choice.reasoning ? ` · ${choice.reasoning}` : ""}` }) : t("No model ready")}</span>}
+            {/* A tier of the user's own: described, moved among the others of the user's, removed. */}
+            {!entry.builtIn && <span className="model-tier-actions">
+              <Button variant="minimal" size="small" icon={<AppIcon name="edit" size={13} />} aria-label={t("Edit {tier}", { tier: label })} title={t("Edit {tier}", { tier: label })}
+                onClick={() => setDefining({ entry })} />
+              <Button variant="minimal" size="small" icon={<AppIcon name="chevronLeft" size={13} />} disabled={first}
+                aria-label={t("Move {tier} earlier", { tier: label })} title={t("Move {tier} earlier", { tier: label })} onClick={() => void save(moveCustomTier(state, tier, -1))} />
+              <Button variant="minimal" size="small" icon={<AppIcon name="chevronRight" size={13} />} disabled={last}
+                aria-label={t("Move {tier} later", { tier: label })} title={t("Move {tier} later", { tier: label })} onClick={() => void save(moveCustomTier(state, tier, 1))} />
+              <Button variant="minimal" size="small" icon={<AppIcon name="close" size={13} />} aria-label={t("Remove the tier {tier}", { tier: label })} title={t("Remove the tier {tier}", { tier: label })}
+                onClick={() => { if (targets.length > 0) setRemoving(entry); else void save(removeCustomTier(state, tier)); }} />
+            </span>}
           </h3>
+          {entry.description && <p className="model-tier-description">{entry.description}</p>}
           <ol className="model-tier-targets">
             {targets.map((target, index) => {
               const provider = providerOf(target.providerKey);
@@ -254,7 +275,60 @@ export function ModelTierSettings({ epoch, providers, models, spaceId = null, sp
         </section>;
       })}
     </div>
+    <Button variant="minimal" size="small" className="model-tier-add-tier" icon={<AppIcon name="plus" size={14} />}
+      disabled={customCount >= maximumCustomTiers}
+      title={customCount >= maximumCustomTiers ? t("At most {count} tiers of your own.", { count: String(maximumCustomTiers) }) : undefined}
+      onClick={() => setDefining({ entry: null })}>{t("Add a tier")}</Button>
+    {defining && <TierDefinitionDialog state={state} entry={defining.entry} onClose={() => setDefining(null)}
+      onSave={next => { setDefining(null); void save(next); }} />}
+    <Alert isOpen={!!removing} intent="danger" icon={null} cancelButtonText={t("Cancel")} confirmButtonText={t("Remove")}
+      canEscapeKeyCancel canOutsideClickCancel onCancel={() => setRemoving(null)}
+      onConfirm={() => { const asked = removing; setRemoving(null); if (asked) void save(removeCustomTier(state, asked.tier)); }}>
+      <p>{removing && t("Remove the tier “{tier}” with its models? Sessions on it keep their model, without a tier.", { tier: tierLabel(removing, t) })}</p>
+    </Alert>
   </section>;
+}
+
+/**
+ * Adds a tier of the user's own (`entry` null): its name, fixed once it is created, what the user calls it and when agents
+ * take it. With an entry, changes what the user calls it and its description.
+ */
+function TierDefinitionDialog({ state, entry, onClose, onSave }: { state: TierState; entry: TierEntry | null; onClose: () => void; onSave: (next: TierState) => void }) {
+  const { t } = useShellLanguage();
+  const [name, setName] = useState(entry?.tier ?? "");
+  const [label, setLabel] = useState(entry?.label ?? "");
+  const [description, setDescription] = useState(entry?.description ?? "");
+  const problem = entry ? null : tierNameProblem(state, name);
+  const nameHelp = !name || !problem ? t("Lower case letters, digits and hyphens, such as review. It cannot be changed later.")
+    : problem === "builtIn" ? t("'{name}' is a tier of CodeAlta. Choose another name.", { name })
+    : problem === "reserved" ? t("'{name}' is reserved. Choose another name.", { name })
+    : problem === "taken" ? t("The tier '{name}' exists already.", { name })
+    : t("Lower case letters, digits and hyphens, such as review. It cannot be changed later.");
+  const describedWrong = !tierDescriptionWritten(description.trim());
+  const next = describedWrong ? null : entry ? editCustomTier(state, entry.tier, { label, description }) : addCustomTier(state, { name, label, description });
+  const submit = () => { if (next) onSave(next); };
+  return <Dialog isOpen className="model-tier-dialog" title={entry ? t("Edit {tier}", { tier: tierLabel(entry, t) }) : t("Add a tier")} onClose={onClose}>
+    <DialogBody>
+      <FormGroup label={t("Name")} labelFor="model-tier-name" helperText={entry ? t("The name stays as it was created: sessions, skills and automations keep it.") : nameHelp}
+        intent={name && problem ? "danger" : "none"}>
+        <InputGroup id="model-tier-name" autoFocus={!entry} disabled={!!entry} value={name} maxLength={maximumTierNameLength + 1} intent={name && problem ? "danger" : "none"}
+          onChange={event => setName(event.target.value)} onKeyDown={event => { if (event.key === "Enter") submit(); }} />
+      </FormGroup>
+      <FormGroup label={t("Display name")} labelFor="model-tier-label" helperText={t("Optional. Shown in the Agent chip and in Settings; the name when it is empty.")}>
+        <InputGroup id="model-tier-label" autoFocus={!!entry} value={label} maxLength={maximumTierLabelLength}
+          onChange={event => setLabel(event.target.value)} onKeyDown={event => { if (event.key === "Enter") submit(); }} />
+      </FormGroup>
+      <FormGroup label={t("Description")} labelFor="model-tier-description" intent={describedWrong ? "danger" : "none"}
+        helperText={t("When agents should take this tier, on one line of {count} characters at most.", { count: String(maximumTierDescriptionLength) })}>
+        <InputGroup id="model-tier-description" value={description} maxLength={maximumTierDescriptionLength} intent={describedWrong ? "danger" : "none"}
+          onChange={event => setDescription(event.target.value)} onKeyDown={event => { if (event.key === "Enter") submit(); }} />
+      </FormGroup>
+    </DialogBody>
+    <DialogFooter actions={<>
+      <Button onClick={onClose}>{t("Cancel")}</Button>
+      <Button intent="primary" disabled={!next} onClick={submit}>{entry ? t("Save") : t("Add tier")}</Button>
+    </>} />
+  </Dialog>;
 }
 
 // The reasoning efforts of a target in order: a chip each, removed with its cross, moved by drag or Alt+Left/Right,

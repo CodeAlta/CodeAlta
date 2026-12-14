@@ -2,21 +2,40 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 
 import { globalConfig, type GlobalConfigModelTiersResponse, type ModelFallbackSetting, type ModelTierChoiceItem, type ModelTierList } from "#neoastra";
 import { keepIfSame } from "./keepIfSame";
 
-// The tiers of models of the settings: complex, standard and quick, each an ordered list of targets (a model of a
-// configured provider with its reasoning efforts in order). A session asks for a tier and runs on its first ready model;
-// with the fallback on, it goes on with the next one when its provider fails.
+// The tiers of models of the settings: complex, standard and quick, then the tiers of the user's own in their order, each
+// an ordered list of targets (a model of a configured provider with its reasoning efforts in order). A session asks for a
+// tier and runs on its first ready model; with the fallback on, it goes on with the next one when its provider fails.
 
-export type TierName = "complex" | "standard" | "quick";
-export const tierNames: readonly TierName[] = Object.freeze(["complex", "standard", "quick"]);
-export const tierLabels: Readonly<Record<TierName, "Complex" | "Standard" | "Quick">> = Object.freeze({ complex: "Complex", standard: "Standard", quick: "Quick" });
+/** The name of a tier: one of CodeAlta (complex, standard, quick) or one of the user's own. */
+export type TierName = string;
+export type BuiltInTierName = "complex" | "standard" | "quick";
+export const builtInTierNames: readonly BuiltInTierName[] = Object.freeze(["complex", "standard", "quick"]);
+const builtInTierLabels: Readonly<Record<BuiltInTierName, "Complex" | "Standard" | "Quick">> = Object.freeze({ complex: "Complex", standard: "Standard", quick: "Quick" });
+
+/** The most tiers of the user's own, after those of CodeAlta. */
+export const maximumCustomTiers = 8;
+export const maximumTierNameLength = 32;
+export const maximumTierLabelLength = 200;
+export const maximumTierDescriptionLength = 200;
+/** Names a tier of the user's own cannot take: they mean something else where a tier is asked. */
+const reservedTierNames: readonly string[] = Object.freeze(["adaptive", "inherit"]);
+
+/** Whether a tier is one of CodeAlta, which cannot be removed, renamed or moved. */
+export const isBuiltInTier = (name: string | null | undefined): name is BuiltInTierName => builtInTierNames.some(builtIn => builtIn === name);
 
 /** A target of a tier. Efforts are written as the host names them (Low, Medium, High, XHigh…). */
 export type TierTarget = Readonly<{ providerKey: string; modelId: string; reasoning: readonly string[] }>;
 
-/** The tiers as the settings hold them, with the model each gives now and the fallback. */
+/**
+ * A tier as the settings hold it: its name, what the user calls it and when agents take it (for one of the user's own),
+ * its models in order, and the model it gives now.
+ */
+export type TierEntry = Readonly<{ tier: TierName; builtIn: boolean; label: string | null; description: string | null; targets: readonly TierTarget[]; choice: ModelTierChoiceItem | null }>;
+
+/** The tiers as the settings hold them, in order, with the model each gives now and the fallback. */
 export type TierState = Readonly<{
-  tiers: Readonly<Record<TierName, readonly TierTarget[]>>;
-  choices: Readonly<Record<TierName, ModelTierChoiceItem | null>>;
+  /** The tiers of CodeAlta first, always all three, then those of the user's own in their order. */
+  tiers: readonly TierEntry[];
   fallback: ModelFallbackSetting;
   /** Where the tiers come from: the space's own, or the global ones. */
   source: "global" | "space";
@@ -68,10 +87,10 @@ export function readMaxResumes(value: unknown): number {
 }
 const maximumEfforts = 8;
 const text = (value: unknown, limit = 256): value is string => typeof value === "string" && value.trim().length > 0 && value.length <= limit;
+const builtInEntry = (tier: BuiltInTierName): TierEntry => Object.freeze({ tier, builtIn: true, label: null, description: null, targets: Object.freeze([]), choice: null });
 
 export const emptyTiers: TierState = Object.freeze({
-  tiers: Object.freeze({ complex: [], standard: [], quick: [] }),
-  choices: Object.freeze({ complex: null, standard: null, quick: null }),
+  tiers: Object.freeze(builtInTierNames.map(builtInEntry)),
   fallback: Object.freeze({ enabled: false, onQuota: true, onUnavailable: true, resume: false, maxResumes: defaultMaxResumes }),
   source: "global",
   adaptiveSpaceId: null,
@@ -82,24 +101,57 @@ export const emptyTiers: TierState = Object.freeze({
 });
 
 /** Whether the user set no tier: the composer then offers none and new sessions keep the default provider. */
-export const noTiers = (state: TierState | null | undefined) => !state || tierNames.every(tier => state.tiers[tier].length === 0);
+export const noTiers = (state: TierState | null | undefined) => !state || state.tiers.every(entry => entry.targets.length === 0);
 
-/** The tiers a reply of the host gives; null for one that is not such a reading. A tier the host did not list is empty. */
+/** The tier of a name in the tiers; undefined for a tier they do not have. */
+export const tierOf = (state: TierState | null | undefined, name: string | null | undefined): TierEntry | undefined =>
+  name ? state?.tiers.find(entry => entry.tier === name) : undefined;
+
+/** The model a tier gives now; null for a tier that gives none or that the tiers do not have. */
+export const tierChoice = (state: TierState | null | undefined, name: string | null | undefined): ModelTierChoiceItem | null => tierOf(state, name)?.choice ?? null;
+
+/** The name a tier is shown with: the translated one of a tier of CodeAlta, else what the user calls it, else its name. */
+export function tierLabel(entry: Readonly<{ tier: string; label?: string | null }>, t: (key: "Complex" | "Standard" | "Quick") => string): string {
+  return isBuiltInTier(entry.tier) ? t(builtInTierLabels[entry.tier]) : entry.label?.trim() || entry.tier;
+}
+
+/** Whether a name is written as a tier is: lower case letters, digits and hyphens, 1 to 32 characters. */
+export const tierNameWritten = (name: string) => name.length > 0 && name.length <= maximumTierNameLength && !/[^a-z0-9-]/.test(name);
+
+/** What is wrong with the name of a new tier of the user's own; null for a name it can take. */
+export function tierNameProblem(state: TierState, name: string): "written" | "builtIn" | "reserved" | "taken" | null {
+  if (!tierNameWritten(name)) return "written";
+  if (isBuiltInTier(name)) return "builtIn";
+  if (reservedTierNames.includes(name)) return "reserved";
+  return state.tiers.some(entry => entry.tier === name) ? "taken" : null;
+}
+
+/** Whether a description is one agents can read: on one line, 200 characters at most. */
+export const tierDescriptionWritten = (description: string) => description.length <= maximumTierDescriptionLength && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(description);
+
+// The label and the description as the settings keep them: trimmed, and null for none.
+const metadata = (value: unknown, limit: number) => typeof value === "string" && value.trim() && value.length <= limit && tierDescriptionWritten(value) ? value.trim() : null;
+
+/** The tiers a reply of the host gives; null for one that is not such a reading. A tier of CodeAlta the host did not list is empty. */
 export function readTierState(reply: Pick<GlobalConfigModelTiersResponse, "tiers" | "fallback"> & Partial<Pick<GlobalConfigModelTiersResponse, "source" | "spaceId" | "adaptiveSource" | "adaptive" | "adaptiveReady" | "adaptiveProposal" | "status" | "message">> | null | undefined): TierState | null {
   if (!reply || !Array.isArray(reply.tiers) || !reply.fallback) return null;
-  const tiers: Record<TierName, TierTarget[]> = { complex: [], standard: [], quick: [] };
-  const choices: Record<TierName, ModelTierChoiceItem | null> = { complex: null, standard: null, quick: null };
+  const builtIn = new Map<string, TierEntry>(), custom: TierEntry[] = [];
   for (const list of reply.tiers) {
-    const tier = tierNames.find(name => name === list?.tier);
-    if (!tier || !Array.isArray(list.targets)) return null;
+    const tier = typeof list?.tier === "string" ? list.tier : "";
+    if (!tierNameWritten(tier) || reservedTierNames.includes(tier) || !Array.isArray(list.targets)) return null;
+    if (builtIn.has(tier) || custom.some(entry => entry.tier === tier)) return null;
+    const targets: TierTarget[] = [];
     for (const target of list.targets.slice(0, maximumTierTargets)) {
       if (!text(target?.providerKey) || !text(target.modelId) || !Array.isArray(target.reasoning)) return null;
-      tiers[tier].push({ providerKey: target.providerKey, modelId: target.modelId, reasoning: target.reasoning.filter((effort: unknown): effort is string => text(effort, 32)).slice(0, maximumEfforts) });
+      targets.push({ providerKey: target.providerKey, modelId: target.modelId, reasoning: target.reasoning.filter((effort: unknown): effort is string => text(effort, 32)).slice(0, maximumEfforts) });
     }
-    const choice = list.choice;
-    choices[tier] = choice && text(choice.providerKey) && text(choice.modelId) ? choice : null;
+    const choice = list.choice && text(list.choice.providerKey) && text(list.choice.modelId) ? list.choice : null;
+    if (isBuiltInTier(tier)) builtIn.set(tier, { tier, builtIn: true, label: null, description: null, targets, choice });
+    else if (custom.length < maximumCustomTiers) custom.push({ tier, builtIn: false, label: metadata(list.label, maximumTierLabelLength),
+      description: metadata(list.description, maximumTierDescriptionLength), targets, choice });
   }
-  return { tiers, choices, fallback: { enabled: reply.fallback.enabled === true, onQuota: reply.fallback.onQuota !== false, onUnavailable: reply.fallback.onUnavailable !== false,
+  const tiers = [...builtInTierNames.map(tier => builtIn.get(tier) ?? builtInEntry(tier)), ...custom];
+  return { tiers, fallback: { enabled: reply.fallback.enabled === true, onQuota: reply.fallback.onQuota !== false, onUnavailable: reply.fallback.onUnavailable !== false,
     resume: reply.fallback.resume === true, maxResumes: readMaxResumes(reply.fallback.maxResumes) },
     source: reply.source === "space" ? "space" : "global",
     adaptiveSpaceId: reply.adaptiveSource === "space" ? reply.spaceId ?? null : null,
@@ -167,13 +219,18 @@ export function readAdaptiveTier(tier: string | null | undefined): Readonly<{ ad
 
 const modelOfTarget = (target: TierTarget) => target.modelId;
 
-/** The name the Agent chip and the lists give a tier, or Adaptive at a level; null for none. */
-export function sessionTierLabel(tier: string | null | undefined, t: (key: "Complex" | "Standard" | "Quick" | "Adaptive" | "Low" | "Medium" | "High" | "Max") => string): string | null {
+/**
+ * The name the Agent chip and the lists give a tier, or Adaptive at a level; null for none. With the tiers of its scope,
+ * a tier they do not have is none (the session runs on its model, without a tier); without them, a tier of the user's
+ * own is named as it is written.
+ */
+export function sessionTierLabel(tier: string | null | undefined, t: (key: "Complex" | "Standard" | "Quick" | "Adaptive" | "Low" | "Medium" | "High" | "Max") => string,
+  tiers?: TierState | null): string | null {
   if (!tier) return null;
   const adaptive = readAdaptiveTier(tier);
   if (adaptive.adaptive) return adaptive.level ? `${t("Adaptive")} ${t(adaptiveLevelLabels[adaptive.level])}` : t("Adaptive");
-  const name = tierNames.find(candidate => candidate === tier);
-  return name ? t(tierLabels[name]) : null;
+  if (tiers) { const entry = tierOf(tiers, tier); return entry ? tierLabel(entry, t) : null; }
+  return isBuiltInTier(tier) || tierNameWritten(tier) ? tierLabel({ tier }, t) : null;
 }
 
 /** What a level does, in a few words: its model, and who reviews its changes (or its recheck). */
@@ -204,28 +261,66 @@ export function composerAdaptiveEntry(state: TierState | null | undefined,
   return { ready: true, detail, title: usual?.choice ? `${usual.choice.providerName} · ${detail}` : null, levels };
 }
 
-/** The tiers as the host saves them. */
+/** The tiers as the host saves them, in order: the label and the description go with the tiers of the user's own only. */
 export function tierLists(state: TierState): ModelTierList[] {
-  return tierNames.map(tier => ({ tier, targets: state.tiers[tier].map(target => ({ ...target, reasoning: [...target.reasoning] })), choice: null }));
+  return state.tiers.map(entry => ({ tier: entry.tier, builtIn: entry.builtIn, label: entry.label, description: entry.description,
+    targets: entry.targets.map(target => ({ ...target, reasoning: [...target.reasoning] })), choice: null }));
 }
 
 const sameModel = (left: TierTarget, right: TierTarget) =>
   left.providerKey.toLowerCase() === right.providerKey.toLowerCase() && left.modelId.toLowerCase() === right.modelId.toLowerCase();
 
+const targetsOf = (state: TierState, tier: TierName): readonly TierTarget[] => tierOf(state, tier)?.targets ?? [];
+
 function withTier(state: TierState, tier: TierName, targets: readonly TierTarget[]): TierState {
-  return { ...state, tiers: { ...state.tiers, [tier]: targets } };
+  return { ...state, tiers: state.tiers.map(entry => entry.tier === tier ? { ...entry, targets } : entry) };
 }
 
-/** Adds a model at the end of a tier; null when the tier has it already or is full. */
+/**
+ * Adds a tier of the user's own after the others, without a model; null for a name it cannot take (see
+ * `tierNameProblem`), a description agents cannot read, or when there are as many as the settings take.
+ */
+export function addCustomTier(state: TierState, tier: Readonly<{ name: string; label?: string | null; description?: string | null }>): TierState | null {
+  if (tierNameProblem(state, tier.name) || state.tiers.filter(entry => !entry.builtIn).length >= maximumCustomTiers) return null;
+  const label = tier.label?.trim() || null, description = tier.description?.trim() || null;
+  if ((label && !tierDescriptionWritten(label)) || (description && !tierDescriptionWritten(description))) return null;
+  return { ...state, tiers: [...state.tiers, { tier: tier.name, builtIn: false, label, description, targets: [], choice: null }] };
+}
+
+/** Changes what the user calls a tier of their own and when agents take it; null for one of CodeAlta, or text it cannot take. */
+export function editCustomTier(state: TierState, name: TierName, change: Readonly<{ label: string | null; description: string | null }>): TierState | null {
+  const entry = tierOf(state, name);
+  const label = change.label?.trim() || null, description = change.description?.trim() || null;
+  if (!entry || entry.builtIn || (label && !tierDescriptionWritten(label)) || (description && !tierDescriptionWritten(description))) return null;
+  return { ...state, tiers: state.tiers.map(item => item === entry ? { ...item, label, description } : item) };
+}
+
+/** Removes a tier of the user's own, with its models; null for one of CodeAlta. */
+export function removeCustomTier(state: TierState, name: TierName): TierState | null {
+  const entry = tierOf(state, name);
+  return !entry || entry.builtIn ? null : { ...state, tiers: state.tiers.filter(item => item !== entry) };
+}
+
+/** Moves a tier of the user's own one place earlier (-1) or later (1) among them; null when it cannot go there. */
+export function moveCustomTier(state: TierState, name: TierName, by: -1 | 1): TierState | null {
+  const at = state.tiers.findIndex(entry => entry.tier === name), to = at + by;
+  if (at < 0 || state.tiers[at].builtIn || to < 0 || to >= state.tiers.length || state.tiers[to].builtIn) return null;
+  const tiers = [...state.tiers];
+  [tiers[at], tiers[to]] = [tiers[to], tiers[at]];
+  return { ...state, tiers };
+}
+
+/** Adds a model at the end of a tier; null when the tier has it already, is full, or is not one of the tiers. */
 export function addTierTarget(state: TierState, tier: TierName, target: TierTarget): TierState | null {
-  const targets = state.tiers[tier];
+  if (!tierOf(state, tier)) return null;
+  const targets = targetsOf(state, tier);
   if (targets.length >= maximumTierTargets || targets.some(existing => sameModel(existing, target))) return null;
   return withTier(state, tier, [...targets, target]);
 }
 
 /** Removes the target at an index of a tier. */
 export function removeTierTarget(state: TierState, tier: TierName, index: number): TierState {
-  return withTier(state, tier, state.tiers[tier].filter((_, at) => at !== index));
+  return withTier(state, tier, targetsOf(state, tier).filter((_, at) => at !== index));
 }
 
 /**
@@ -233,9 +328,9 @@ export function removeTierTarget(state: TierState, tier: TierName, index: number
  * null for a move that changes nothing or that the other tier refuses (it has the model already, or is full).
  */
 export function moveTierTarget(state: TierState, from: Readonly<{ tier: TierName; index: number }>, to: Readonly<{ tier: TierName; index: number }>): TierState | null {
-  const source = state.tiers[from.tier];
+  const source = targetsOf(state, from.tier);
   const moved = source[from.index];
-  if (!moved) return null;
+  if (!moved || !tierOf(state, to.tier)) return null;
   if (from.tier === to.tier) {
     const index = Math.max(0, Math.min(to.index, source.length));
     if (index === from.index || index === from.index + 1) return null;
@@ -244,7 +339,7 @@ export function moveTierTarget(state: TierState, from: Readonly<{ tier: TierName
     return withTier(state, from.tier, [...rest.slice(0, at), moved, ...rest.slice(at)]);
   }
 
-  const target = state.tiers[to.tier];
+  const target = targetsOf(state, to.tier);
   if (target.length >= maximumTierTargets || target.some(existing => sameModel(existing, moved))) return null;
   const index = Math.max(0, Math.min(to.index, target.length));
   const removed = withTier(state, from.tier, source.filter((_, at) => at !== from.index));
@@ -258,7 +353,7 @@ export function moveTierTarget(state: TierState, from: Readonly<{ tier: TierName
  */
 export function replaceTierTarget(state: TierState, tier: TierName, index: number, target: Readonly<{ providerKey: string; modelId: string }>,
   model: Readonly<{ efforts: readonly string[]; defaultEffort: string | null }> | undefined): TierState | null {
-  const targets = state.tiers[tier];
+  const targets = targetsOf(state, tier);
   const replaced = targets[index];
   if (!replaced || targets.some(existing => sameModel(existing, { ...target, reasoning: [] }))) return null;
   const offered = model?.efforts ?? [];
@@ -269,7 +364,7 @@ export function replaceTierTarget(state: TierState, tier: TierName, index: numbe
 
 /** Gives the target at an index of a tier its reasoning efforts, in order. */
 export function setTierReasoning(state: TierState, tier: TierName, index: number, reasoning: readonly string[]): TierState {
-  return withTier(state, tier, state.tiers[tier].map((target, at) => at === index ? { ...target, reasoning: [...new Set(reasoning)].slice(0, maximumEfforts) } : target));
+  return withTier(state, tier, targetsOf(state, tier).map((target, at) => at === index ? { ...target, reasoning: [...new Set(reasoning)].slice(0, maximumEfforts) } : target));
 }
 
 /** Moves the effort at `from` before the one at `to` (the end for the length of the list). */
@@ -289,19 +384,21 @@ export function startingEfforts(model: Readonly<{ efforts: readonly string[]; de
 }
 
 /**
- * The tiers as the list of the composer offers them, with the model each gives now; none when the user set no tier.
- * A tier whose models are none of them ready is offered without a model.
+ * The tiers with a model as the list of the composer offers them, in order, with the model each gives now; none when
+ * the user set no tier. A tier whose models are none of them ready is offered without a model. The title of a tier of
+ * the user's own starts with its description.
  */
 export function composerTierEntries(state: TierState | null | undefined, t: (key: "Complex" | "Standard" | "Quick") => string)
   : readonly Readonly<{ tier: TierName; label: string; detail: string | null; title: string | null }>[] | undefined {
   if (!state || noTiers(state)) return undefined;
-  return tierNames.filter(tier => state.tiers[tier].length > 0).map(tier => {
-    const choice = state.choices[tier];
+  return state.tiers.filter(entry => entry.targets.length > 0).map(entry => {
+    const choice = entry.choice;
+    const gives = choice ? `${choice.providerName} · ${choice.modelName}${choice.reasoning ? ` · ${choice.reasoning}` : ""}` : null;
     return {
-      tier,
-      label: t(tierLabels[tier]),
+      tier: entry.tier,
+      label: tierLabel(entry, t),
       detail: choice ? `${choice.modelName}${choice.reasoning ? ` · ${choice.reasoning}` : ""}` : null,
-      title: choice ? `${choice.providerName} · ${choice.modelName}${choice.reasoning ? ` · ${choice.reasoning}` : ""}` : null,
+      title: [entry.description, gives].filter(Boolean).join("\n") || null,
     };
   });
 }

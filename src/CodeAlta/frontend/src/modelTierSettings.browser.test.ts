@@ -204,3 +204,54 @@ test("the tiers of a space offer its providers and have their own fallback; the 
     assert.deepEqual(page.problems, []);
   }, { entry: "../modelTierSettings.mount.tsx", fixture: "tiersFixture", rpcFixture: "../demo-api.ts", width: 1400, height: 900 });
 });
+
+test("custom tier metadata, order and model moves are saved in the selected scope", { skip: !edge, timeout: testLimit(90_000) }, async () => {
+  await withCanvas(async page => {
+    async function add(name: string, label: string) {
+      await page.click("#space .model-tier-add-tier");
+      await page.until('document.querySelector("#model-tier-name")', "the custom tier dialog");
+      await page.click("#model-tier-name");
+      await page.type(name);
+      await page.click("#model-tier-label");
+      await page.type(label);
+      await page.click("#model-tier-description");
+      await page.type("Review the change.");
+      await page.clickText(".model-tier-dialog button", "Add tier");
+    }
+
+    await add("review", "Review");
+    await page.until('tiersFixture.saved.length === 1', "the custom tier save");
+    assert.deepEqual(await page.evaluate('tiersFixture.saved[0].tiers.at(-1)'), {
+      tier: "review", builtIn: false, label: "Review", description: "Review the change.", targets: [], choice: null,
+    });
+    assert.equal(await page.evaluate('tiersFixture.saved[0].spaceId'), "business");
+    assert.equal(await page.evaluate('document.querySelector("#global [data-custom]")'), null);
+
+    await add("local", "Local");
+    await page.click('#space [aria-label="Move Local earlier"]');
+    await page.until('tiersFixture.saved.length === 3', "the tier reorder");
+    assert.deepEqual(await page.evaluate('tiersFixture.saved[2].tiers.map(entry => entry.tier)'), ["complex", "standard", "quick", "local", "review"]);
+
+    await page.click('#space [aria-label="Edit Local"]');
+    await page.until('document.querySelector("#model-tier-name")?.disabled', "the fixed name in the edit dialog");
+    await page.click("#model-tier-label");
+    await page.evaluate('document.querySelector("#model-tier-label").select()');
+    await page.type("Local checks");
+    await page.clickText(".model-tier-dialog button", "Save");
+    await page.until(`document.querySelector('#space [aria-label="Local checks"]')`, "the updated label");
+
+    await page.evaluate(`document.querySelector('#space [aria-label="Move Haiku"]').focus()`);
+    await page.command("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39, modifiers: 1 });
+    await page.command("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39, modifiers: 1 });
+    await page.until(`${rows("space", "Local checks")}.length === 1`, "the model moved into a custom tier");
+    assert.deepEqual(await page.evaluate(rows("space", "Local checks")), ["claude-code:haiku Low"]);
+
+    await page.click('#space [aria-label="Remove the tier Local checks"]');
+    await page.until('document.querySelector(".bp6-alert")', "confirmation before deleting a tier that has a model");
+    assert.deepEqual(await page.evaluate(rows("space", "Local checks")), ["claude-code:haiku Low"]);
+    await page.clickText(".bp6-alert button", "Remove");
+    await page.until(`tiersFixture.saved.length === 6 && !document.querySelector('#space [aria-label="Local checks"]')`, "the custom tier deletion");
+    assert.deepEqual(await page.evaluate('tiersFixture.saved[5].tiers.map(entry => entry.tier)'), ["complex", "standard", "quick", "review"]);
+    assert.deepEqual(page.problems, []);
+  }, tierOptions);
+});

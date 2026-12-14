@@ -234,6 +234,10 @@ public sealed class CatalogYamlSerializer
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public SpaceTiersFrontMatter? Tiers { get; set; }
 
+        [JsonPropertyName("custom_tiers")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public List<CodeAltaModelCustomTierDocument>? CustomTiers { get; set; }
+
         [JsonPropertyName("fallback")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public SpaceFallbackFrontMatter? Fallback { get; set; }
@@ -518,6 +522,7 @@ public sealed class CatalogYamlSerializer
         var document = ParseFrontMatter(markdown);
         var frontMatter = YamlSerializer.Deserialize(document.FrontMatter, SpaceYamlContext.Default.Space) ?? new SpaceFrontMatter();
         var description = document.Body.Trim();
+        var settings = ReadSpaceSettings(frontMatter, out var modelTierProblem);
         return new SpaceDescriptor
         {
             Id = frontMatter.Id ?? string.Empty,
@@ -526,19 +531,33 @@ public sealed class CatalogYamlSerializer
             Color = string.IsNullOrWhiteSpace(frontMatter.Color) ? null : frontMatter.Color.Trim(),
             Order = frontMatter.Order ?? 0,
             Description = description.Length == 0 ? null : description,
-            Settings = ReadSpaceSettings(frontMatter),
+            Settings = settings,
+            ModelTierProblem = modelTierProblem,
         };
     }
 
     // The settings as the file writes them, before any validation: a target of a tier that cannot be read is left out.
-    private static SpaceSettings ReadSpaceSettings(SpaceFrontMatter frontMatter)
+    private static SpaceSettings ReadSpaceSettings(SpaceFrontMatter frontMatter, out string? modelTierProblem)
     {
         static IReadOnlyList<ModelTiers.ModelTierTarget> Targets(List<string>? values)
             => [.. (values ?? []).Select(static value => ModelTiers.ModelTierTarget.TryParse(value, out var target, out _) ? target : null).OfType<ModelTiers.ModelTierTarget>()];
         static string? Text(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
         var sessions = frontMatter.NewSessions;
-        var tiers = sessions?.Tiers is { } written ? new SpaceModelTiers(Targets(written.Complex), Targets(written.Standard), Targets(written.Quick)) : null;
+        modelTierProblem = null;
+        SpaceModelTiers? tiers = null;
+        if (sessions?.Tiers is not null || sessions?.CustomTiers is not null)
+        {
+            var errors = new List<string>();
+            ModelTiers.ModelSettings.ValidateCustomTiers(errors, "new_sessions.custom_tiers", sessions.CustomTiers);
+            if (errors.Count != 0) modelTierProblem = string.Join(Environment.NewLine, errors);
+            var written = sessions.Tiers;
+            tiers = new SpaceModelTiers(Targets(written?.Complex), Targets(written?.Standard), Targets(written?.Quick))
+            {
+                CustomTiers = modelTierProblem is null ? ModelTiers.ModelSettings.ReadCustomTiers(sessions.CustomTiers) : [],
+                KeepEmpty = modelTierProblem is not null || sessions.CustomTiers is { Count: 0 },
+            };
+        }
         // A failure the fallback does not know is left out; without "on", it falls back on both.
         var on = sessions?.Fallback?.On?.Select(static trigger => trigger?.Trim().ToLowerInvariant()).ToArray();
         var fallback = sessions?.Fallback is { } own
@@ -589,9 +608,11 @@ public sealed class CatalogYamlSerializer
             frontMatter.NewSessions = new SpaceNewSessionsFrontMatter
             {
                 AgentPrompt = sessions.AgentPrompt,
-                Tiers = sessions.Tiers is { IsEmpty: false } tiers
+                Tiers = sessions.Tiers is { } tiers && (tiers.Complex.Count != 0 || tiers.Standard.Count != 0 || tiers.Quick.Count != 0)
                     ? new SpaceTiersFrontMatter { Complex = Targets(tiers.Complex), Standard = Targets(tiers.Standard), Quick = Targets(tiers.Quick) }
                     : null,
+                CustomTiers = sessions.Tiers?.ToTierSettings().CustomTiersToDocument()
+                    ?? (sessions.Tiers?.KeepEmpty == true ? [] : null),
                 // Written whole, "enabled: false" included: a fallback in the file is the space's own.
                 Fallback = sessions.Fallback is { } fallback
                     ? new SpaceFallbackFrontMatter

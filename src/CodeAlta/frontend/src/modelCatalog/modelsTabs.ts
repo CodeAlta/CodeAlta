@@ -1,7 +1,7 @@
 // The tabs of Settings > Models: their order, their titles, what each says of itself in a few words, and the link and the
 // settings that open one.
 import type { MessageKey } from "../localization";
-import { tierNames, type TierState } from "../modelTiers";
+import type { TierState } from "../modelTiers";
 
 /** The tabs of the page, in their order: the page opens on the first. */
 export const modelsTabs = Object.freeze(["models", "tiers", "adaptive"] as const);
@@ -45,7 +45,7 @@ export function modelsTabStatus(tab: ModelsTab, models: number | null, tiers: Ti
     case "models": return models === null ? null : String(models);
     case "tiers": {
       if (!tiers) return null;
-      const count = tierNames.reduce((sum, tier) => sum + tiers.tiers[tier].length, 0);
+      const count = tiers.tiers.reduce((sum, entry) => sum + entry.targets.length, 0);
       return [count === 1 ? t("1 model") : t("{count} models", { count }), tiers.fallback.enabled ? t("fallback on") : null].filter(Boolean).join(" · ");
     }
     case "adaptive": return tiers ? t(tiers.adaptive ? "Enabled" : "Disabled") : null;

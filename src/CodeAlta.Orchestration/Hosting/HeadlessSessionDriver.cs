@@ -578,6 +578,8 @@ public sealed class HeadlessSessionDriver : IAsyncDisposable
             }
             else if (request.Tier is not null)
             {
+                if (!scope.Tiers.Contains(asked))
+                    return ModelChoice.Fail(NotReady($"'{asked.Name}' is not a tier of the settings. See Settings > Models."));
                 var targets = scope.Tiers.Get(asked);
                 return ModelChoice.Fail(NotReady(targets.Count == 0
                     ? $"The {asked.Name} tier has no model: set the tiers in the settings, or name a model."

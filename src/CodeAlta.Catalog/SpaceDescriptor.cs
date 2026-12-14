@@ -58,6 +58,9 @@ public sealed class SpaceDescriptor
     /// </summary>
     public string? IdentityProblem { get; set; }
 
+    /// <summary>Gets validation errors from the space's custom tier settings, if present.</summary>
+    public string? ModelTierProblem { get; internal set; }
+
     /// <summary>Gets or sets the file the space was read from; <see langword="null"/> for a space without a file.</summary>
     public string? SourcePath { get; set; }
 

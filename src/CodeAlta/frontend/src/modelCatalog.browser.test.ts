@@ -479,3 +479,24 @@ test("the tiers and Adaptive are shown once their settings are read, never as if
     await page.until(`document.querySelector('.models-panel section.model-tier[aria-label="Complex"] .model-tier-model strong')?.textContent === 'first-mini'`, "the tiers again");
   }, options);
 });
+
+test("the composer wraps custom tiers after three columns and shows their label and guidance", { skip: !edge, timeout: testLimit(90_000) }, async () => {
+  await withCanvas(async page => {
+    await listed(page);
+    await page.evaluate("catalogFixture.showTierPicker()");
+    await page.click("#tier-picker");
+    await page.until("document.querySelectorAll('.composer-tiers > .composer-tier').length === 5", "all five tiers");
+    const rows = await page.evaluate(`[...document.querySelectorAll('.composer-tiers > .composer-tier')].map(button => [
+      button.querySelector('.composer-tier-name').textContent, button.getBoundingClientRect().top
+    ])`) as [string, number][];
+    assert.deepEqual(rows.map(([label]) => label), ["Complex", "Standard", "Quick", "Code review", "local"]);
+    assert.deepEqual(rows.map(([, top]) => top === rows[0][1]), [true, true, true, false, false]);
+    assert.equal(rows[3][1], rows[4][1]);
+    assert.match(await page.evaluate("document.querySelectorAll('.composer-tiers > .composer-tier')[3].title") as string, /Check for regressions\./);
+
+    await page.clickText(".composer-tier-name", "Code review");
+    await page.click("#tier-picker");
+    await page.until("document.querySelector('.composer-tier[aria-pressed=true] .composer-tier-name')?.textContent === 'Code review'", "the selected custom tier");
+    assert.deepEqual(page.problems, []);
+  }, options);
+});

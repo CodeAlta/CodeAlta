@@ -8,7 +8,7 @@ import { ComposerSelectionFields, ReasoningSlider } from "../ComposerSelection";
 import { PermissionModeSelect } from "../PermissionModeSelect";
 import { ReviewBeforeCommitSelect } from "../ReviewBeforeCommitSelect";
 import { permissionModeName } from "../permissionModes";
-import { adaptiveChoice, adaptiveLevelOf, adaptiveTier, adaptiveTierOf, composerAdaptiveEntry, composerTierEntries, readAdaptiveTier, sessionTierLabel, tierNames, useTiers,
+import { adaptiveChoice, adaptiveLevelOf, adaptiveTier, adaptiveTierOf, composerAdaptiveEntry, composerTierEntries, readAdaptiveTier, sessionTierLabel, tierChoice, useTiers,
   type TierState } from "../modelTiers";
 import { reasoningShown } from "../promptSurface/promptSurface";
 import { SessionSandboxSelect } from "../sandbox/SessionSandboxSelect";
@@ -75,7 +75,7 @@ export type SessionSettingsChoices = ReturnType<typeof useSessionSettingsChoices
 /** The choices of a tier: its model, with its effort, from what the tiers give now; null when it gives none. */
 function tierSettings(value: SessionSettings, tiers: TierState | null, tier: string, shownProviderId: string | null = null): SessionSettings | null {
   const adaptive = readAdaptiveTier(tier);
-  const choice = adaptive.adaptive ? adaptiveChoice(tiers, adaptive.level) : tiers?.choices[tierNames.find(name => name === tier) ?? "standard"] ?? null;
+  const choice = adaptive.adaptive ? adaptiveChoice(tiers, adaptive.level) : tierChoice(tiers, tier);
   if (!choice) return null;
   return chooseTier(value, tier, choice, shownProviderId);
 }
@@ -113,7 +113,7 @@ export function SessionSettingsChip({ id, providers, choices, value, onChange, d
   const onTier = (name: string) => { const next = tierSettings(value, choices.tiers, name, shown.providerId); if (next) onChange(next); };
   const shownTier = tiered ? value.tier ?? (withDefaults && defaults ? inheritedTier : null) : null;
   const shownAdaptive = readAdaptiveTier(shownTier);
-  const tierLabel = sessionTierLabel(shownTier, t);
+  const tierLabel = sessionTierLabel(shownTier, t, choices.tiers);
   const model = models.find(candidate => candidate.id === shown.modelId);
   const modelName = (candidate: SessionSettingsModel | undefined) => candidate ? candidate.name || candidate.id : undefined;
   const reasoning = reasoningShown(shown.reasoningEffort, model && { name: modelName(model)!, efforts: model.efforts, effortsComplete: model.effortsComplete });

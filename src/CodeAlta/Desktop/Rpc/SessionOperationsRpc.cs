@@ -1016,7 +1016,7 @@ internal sealed record SessionChoicesResponse(string Status, string? Epoch, stri
     // The keys of the enabled providers of the space of the session; absent where the host does not say.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? SpaceProviders { get; init; }
-    // The tier of models the session runs on (complex, standard or quick); absent for a model chosen by hand.
+    // The tier of models the session runs on; absent for a model chosen by hand.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Tier { get; init; }
     // True when CodeAlta chooses the models of each turn of the session (Adaptive).

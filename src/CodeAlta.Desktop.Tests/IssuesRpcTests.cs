@@ -187,10 +187,14 @@ public sealed class IssuesRpcTests
         Assert.AreEqual("ok", (await fixture.Rpc.StartAsync(new(Epoch, fixture.Project.Id, "github", "issue", "12", true, null, AgentPromptId: "plan", Branch: "fix/12-crash", Tier: "adaptive:high"), default)).Status);
         Assert.AreEqual(("adaptive:high", "plan", "fix/12-crash"), (fixture.Starter.Models[^1]?.Tier?.Name, fixture.Starter.Models[^1]?.AgentPromptId, fixture.Starter.Models[^1]?.Branch));
 
-        // A tier gives the model: a request that names both, or a tier that is none, starts nothing.
+        // A tier gives the model: a request that names both, or a malformed tier name, starts nothing.
         Assert.AreEqual("invalid_request", (await fixture.Rpc.StartAsync(new(Epoch, fixture.Project.Id, "github", "issue", "12", true, null, ProviderId: "codex", Tier: "quick"), default)).Status);
-        Assert.AreEqual("invalid_request", (await fixture.Rpc.StartAsync(new(Epoch, fixture.Project.Id, "github", "issue", "12", true, null, Tier: "fastest"), default)).Status);
+        Assert.AreEqual("invalid_request", (await fixture.Rpc.StartAsync(new(Epoch, fixture.Project.Id, "github", "issue", "12", true, null, Tier: "bad_tier"), default)).Status);
         Assert.AreEqual(2, fixture.Starter.Started.Count);
+
+        // A custom name is resolved by the starter in the destination scope.
+        Assert.AreEqual("ok", (await fixture.Rpc.StartAsync(new(Epoch, fixture.Project.Id, "github", "issue", "12", true, null, Tier: "review"), default)).Status);
+        Assert.AreEqual("review", fixture.Starter.Models[^1]?.Tier?.Name);
     }
 
     [TestMethod]

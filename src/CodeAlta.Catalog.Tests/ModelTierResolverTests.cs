@@ -17,6 +17,22 @@ public sealed class ModelTierResolverTests
     }).Tiers;
 
     [TestMethod]
+    public void DescribesCustomTierNamesAndGuidanceInOrder()
+    {
+        var tiers = ModelSettings.Read(new CodeAltaModelSettingsDocument
+        {
+            Tiers = new CodeAltaModelTiersDocument { Quick = ["work:fast"] },
+            CustomTiers =
+            [
+                new() { Name = "review", Label = "Reviewer", Description = "Check changes.", Models = ["work:critic@high,medium", "work:other"] },
+                new() { Name = "local", Models = ["local:model"] },
+            ],
+        }).Tiers;
+        Assert.AreEqual("`quick` (work:fast), `review` (work:critic@high, then 1 more): Check changes., `local` (no model)",
+            ModelTierResolver.DescribeForAgents(tiers, static key => key == "work"));
+    }
+
+    [TestMethod]
     public void Resolve_TakesTheFirstReadyTargetWhoseProviderKnowsTheModel()
     {
         var states = new[]

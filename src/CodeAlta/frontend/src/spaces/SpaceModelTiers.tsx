@@ -32,16 +32,16 @@ export function SpaceModelTiers({ space, hub, canEdit, busy, api = globalConfig,
   const [notice, setNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const own = tiers?.source === "space";
-  // While the settings file writes the tiers wrong, the host answers none for the space too, whatever it holds: nothing
-  // is chosen over that, which would replace the tiers of the space by none.
   const invalid = !!tiers && tiers.problem !== null;
+  // A space can recover from invalid custom tiers by saving them again or returning to the global tiers.
+  const invalidGlobal = invalid && !own;
   // An answer that comes once another space is shown is kept for its space, and said nowhere.
   const shownSpace = useRef(space.id);
   shownSpace.current = space.id;
   useEffect(() => { setNotice(null); }, [space.id]);
 
   async function choose(value: string) {
-    if (!epoch || !tiers || invalid || (value === "space") === own) return;
+    if (!epoch || !tiers || invalidGlobal || (value === "space") === own) return;
     const here = () => shownSpace.current === space.id;
     setSaving(true); setNotice(null);
     const ticket = store.begin(epoch, scope);
@@ -61,7 +61,7 @@ export function SpaceModelTiers({ space, hub, canEdit, busy, api = globalConfig,
   return <div className="space-model-tiers">
     <Field setting="spaces.model_tiers" label={t("Model tiers")} htmlFor={`space-tiers-${space.id}`}
       notice={!own && !invalid && gives ? <p className="settings-field-help">{gives.map(entry => `${entry.label}: ${entry.detail ?? t("No model ready")}`).join(" · ")}</p> : undefined}>
-      <HTMLSelect id={`space-tiers-${space.id}`} value={own ? "space" : "global"} disabled={!canEdit || busy || saving || !tiers || invalid || !epoch}
+      <HTMLSelect id={`space-tiers-${space.id}`} value={own ? "space" : "global"} disabled={!canEdit || busy || saving || !tiers || invalidGlobal || !epoch}
         onChange={event => void choose(event.target.value)}>
         <option value="global">{t("Use global")}</option>
         <option value="space">{t("Customize")}</option>
@@ -70,7 +70,7 @@ export function SpaceModelTiers({ space, hub, canEdit, busy, api = globalConfig,
     {notice && <p role="alert" className="error-text">{notice}</p>}
     {/* Until the tiers of the space are read, the choice above says nothing of them: this says that they load, or why not. */}
     {epoch && !tiers && <TiersNotRead reading={reading} />}
-    {tiers && invalid && <TiersProblem tiers={tiers} here={false} />}
+    {tiers && invalidGlobal && <TiersProblem tiers={tiers} here={false} />}
     {/* While the choice is being saved, the tiers it leaves are not offered: a change of them would be saved after it, and bring them back. */}
     {own && epoch && !saving && <ModelTierSettings epoch={epoch} spaceId={space.id} spaces={spaces} providers={providers} models={models} api={api} store={store} />}
     {epoch && tiers && !invalid && <AdaptiveSettings key={`${epoch}:${space.id}`} epoch={epoch} spaceId={space.id} state={tiers}

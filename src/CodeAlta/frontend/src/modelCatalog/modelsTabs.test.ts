@@ -31,11 +31,12 @@ test("every setting of the page opens the tab that holds it", () => {
 });
 
 test("a tab says in a few words what it holds, once it is read", () => {
-  const tiers: TierState = { ...emptyTiers, tiers: { complex: [{ providerKey: "a", modelId: "m", reasoning: [] }], standard: [], quick: [] } };
+  const model = { providerKey: "a", modelId: "m", reasoning: [] };
+  const tiers: TierState = { ...emptyTiers, tiers: emptyTiers.tiers.map(entry => entry.tier === "complex" ? { ...entry, targets: [model] } : entry) };
   assert.equal(modelsTabStatus("models", 128, tiers, t), "128");
   assert.equal(modelsTabStatus("models", null, tiers, t), null);
   assert.equal(modelsTabStatus("tiers", 128, tiers, t), "1 model");
-  assert.equal(modelsTabStatus("tiers", 0, { ...tiers, tiers: { ...tiers.tiers, quick: tiers.tiers.complex }, fallback: { ...tiers.fallback, enabled: true } }, t), "2 models · fallback on");
+  assert.equal(modelsTabStatus("tiers", 0, { ...tiers, tiers: tiers.tiers.map(entry => entry.tier === "quick" ? { ...entry, targets: [model] } : entry), fallback: { ...tiers.fallback, enabled: true } }, t), "2 models · fallback on");
   assert.equal(modelsTabStatus("tiers", 0, emptyTiers, t), "0 models");
   assert.equal(modelsTabStatus("adaptive", 0, tiers, t), "Disabled");
   assert.equal(modelsTabStatus("adaptive", 0, { ...tiers, adaptive: { level: "medium", levels: [] } }, t), "Enabled");

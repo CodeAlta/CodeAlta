@@ -347,7 +347,7 @@ internal sealed class CliRunCommand(CliStreams streams, CliOutput output, CliEnv
 
         if (options.Tier is not null && !adaptive && (tier = ModelTier.TryParse(options.Tier, out var parsedTier) ? parsedTier : null) is null)
         {
-            error = $"'{options.Tier}' is not a tier: use complex, standard, quick, adaptive or adaptive:<level>.";
+            error = $"'{options.Tier}' is not a tier: use complex, standard, quick, a tier of your own, adaptive or adaptive:<level>.";
             return false;
         }
 

@@ -14,7 +14,7 @@ namespace CodeAlta.Orchestration.Hosting;
 public sealed record SessionStartTier(ModelTier? Tier, bool Adaptive, AdaptiveLevel? Level)
 {
     /// <summary>
-    /// Reads a tier as the composer names it: <c>complex</c>, <c>standard</c> or <c>quick</c>, <c>adaptive</c> for
+    /// Reads a built-in or custom tier name, or <c>adaptive</c> for
     /// Adaptive at its default level, or <c>adaptive:&lt;level&gt;</c>.
     /// </summary>
     /// <param name="value">The name.</param>
@@ -56,6 +56,7 @@ public sealed record SessionStartTier(ModelTier? Tier, bool Adaptive, AdaptiveLe
         }
 
         var name = Tier!.Value.Name;
+        if (!scope.Tiers.Contains(Tier.Value)) return (null, $"'{name}' is not a tier of the settings. See Settings > Models.");
         var targets = scope.Tiers.Get(Tier.Value);
         if (targets.Count == 0) return (null, $"The {name} tier has no model: set the tiers in Settings > Models.");
         return ModelTierSelection.SelectForNewSession(scope, Tier.Value, host.ModelProviderInitializationService.CurrentStates,

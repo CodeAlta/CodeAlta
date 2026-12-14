@@ -9,7 +9,8 @@ import { createRoot } from "react-dom/client";
 import type { GlobalConfigModelTiersResponse, GlobalConfigSaveAdaptiveRequest, ModelCatalogModel, ModelCatalogModelsRequest, ModelCatalogProbeRequest, SessionChoicesRequest } from "#neoastra";
 import { ModelCatalogPanel, type ModelsTabFocus } from "./ModelCatalogPanel";
 import type { ModelsTab } from "./modelCatalog/modelsTabs";
-import { createTierStore, readTierState } from "./modelTiers";
+import { composerTierEntries, createTierStore, readTierState } from "./modelTiers";
+import { ComposerModelPicker } from "./ComposerModelPicker";
 import { createNextSendSelectionStore, type CatalogNextSendTarget } from "./nextSendSelection";
 
 const state = { reads: [] as string[], probes: [] as string[], listed: "retired", hold: false, pending: [] as (() => void)[],
@@ -51,7 +52,7 @@ const refreshModels = async (request: ModelCatalogProbeRequest) => {
 const target = (providerKey: string, modelId: string) => ({ providerKey, modelId, reasoning: [] });
 const tiers: GlobalConfigModelTiersResponse = { status: "ok", message: null, source: "global", spaceId: null, adaptiveSource: "global", pending: false,
   fallback: { enabled: true, onQuota: true, onUnavailable: true, resume: false, maxResumes: 5 },
-  tiers: [{ tier: "complex", targets: [target("first", "first-mini")], choice: null }, { tier: "standard", targets: [], choice: null }, { tier: "quick", targets: [], choice: null }],
+  tiers: [{ tier: "complex", builtIn: true, label: null, description: null, targets: [target("first", "first-mini")], choice: null }, { tier: "standard", builtIn: true, label: null, description: null, targets: [], choice: null }, { tier: "quick", builtIn: true, label: null, description: null, targets: [], choice: null }],
   adaptive: { level: "medium", levels: [{ level: "medium", model: target("second", "second-mini"), critics: [target("first", "first-mini")], choice: null, criticNames: null }] },
   adaptiveReady: true, adaptiveProposal: null };
 // What the host answers: these tiers, or none with what is wrong once the test says the settings file writes them wrong.
@@ -82,15 +83,26 @@ function Fixture() {
   const [generation, setGeneration] = useState(0);
   const [focus, setFocus] = useState<ModelsTabFocus | null>(null);
   const [session, setSession] = useState(false);
+  const [picker, setPicker] = useState(false);
+  const [chosenTier, setChosenTier] = useState<string>();
   const [tierStore, setTierStore] = useState(store);
   Object.assign(state, { unmount: () => setMounted(false), remount: () => setGeneration(value => value + 1),
     open: (tab: ModelsTab) => setFocus(current => ({ tab, ticket: (current?.ticket ?? 0) + 1 })),
-    selectSession: () => setSession(true), answerTiers,
+    selectSession: () => setSession(true), showTierPicker: () => setPicker(true), answerTiers,
     // The page opens again over tiers the host has not answered yet; `tierReads` answers them, or fails them with `false`.
     holdTiers: () => {
       setTierStore(createTierStore(() => new Promise((resolve, reject) => state.tierReads.push((answered = true) => answered ? resolve(tiers) : reject(new Error("no answer"))))));
       setGeneration(value => value + 1);
     } });
+  if (picker) {
+    const choices = ["complex", "standard", "quick", "review", "local"].map(tier => ({
+      tier, builtIn: tier !== "review" && tier !== "local", label: tier === "review" ? "Code review" : null,
+      description: tier === "review" ? "Check for regressions." : null, targets: [target("first", "first-mini")],
+      choice: { providerKey: "first", providerName: "First", modelId: "first-mini", modelName: "Mini", reasoning: null },
+    }));
+    return <ComposerModelPicker id="tier-picker" value="first-mini" models={[{ id: "first-mini", name: "Mini" }]} onChange={() => { }}
+      tiers={composerTierEntries(readTierState({ ...tiers, tiers: choices }), key => key)} currentTier={chosenTier} onChooseTier={setChosenTier} />;
+  }
   return <div className="settings-dialog-content" style={{ height: "100%" }}>{mounted && <ModelCatalogPanel key={generation} epoch="epoch" readProviders={readProviders} readModels={readModels}
     refreshModels={refreshModels} readChoices={readChoices} target={session ? { epoch: "epoch", sessionId: "session-1" } : null} focus={focus} tierApi={tierApi} store={tierStore}
     selections={selections} pendingSend={false} pendingSelection={null} onApply={async chosen => { state.applied.push(chosen); return "applied"; }} />}</div>;

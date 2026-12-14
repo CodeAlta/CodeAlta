@@ -99,7 +99,7 @@ internal sealed class CliAcpCommand(CliStreams streams, CliOutput output, CliEnv
         ModelTier? tier = null;
         if (options.Tier is not null && (tier = ModelTier.TryParse(options.Tier, out var parsedTier) ? parsedTier : null) is null)
         {
-            error = $"'{options.Tier}' is not a tier: use complex, standard or quick.";
+            error = $"'{options.Tier}' is not a tier: use complex, standard, quick or a tier of your own.";
             return false;
         }
 
