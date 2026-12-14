@@ -18,7 +18,18 @@ import { MarkdownLinkScopeContext, MarkdownLinksContext } from "../MarkdownConte
 import { PresentedParts } from "./PresentedParts";
 
 // React Flow and dagre are a chunk of their own, loaded with the first graph shown.
-const WorkflowFlow = lazy(() => import("./WorkflowFlow").then(module => ({ default: module.WorkflowFlow })));
+// A window can outlive that chunk. Resolve to a local fallback so a failed import never unmounts the transcript.
+const WorkflowFlow = lazy(() => import("./WorkflowFlow").then(
+  module => ({ default: module.WorkflowFlow }),
+  () => ({ default: GraphUnavailable }),
+));
+
+function GraphUnavailable() {
+  const { t } = useShellLanguage();
+  return <p className="workflow-flow-unavailable" role="status">
+    {t("The graph could not be loaded. Use “{action}” to copy it as text.", { action: t("Copy as Mermaid") })}
+  </p>;
+}
 
 type Rerun = Readonly<{ from?: string; all?: boolean }>;
 const none: ReadonlySet<string> = new Set();

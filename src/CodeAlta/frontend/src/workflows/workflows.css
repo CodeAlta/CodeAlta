@@ -144,6 +144,7 @@
 .workflow-minimap-waiting, .workflow-minimap-interrupted { fill: var(--yellow); }
 .workflow-flow .workflow-handle { width: 7px; height: 7px; min-width: 0; min-height: 0; border: 1.5px solid var(--panel); background: color-mix(in srgb, var(--step-tone) 85%, var(--line-strong)); }
 .workflow-flow-placeholder { max-width: 100%; }
+.workflow-flow-unavailable { margin: 0; padding: 12px; color: var(--muted); text-align: center; }
 
 /* A step: its state as a ring that fills while its sessions end, its title and facts, then its sessions. What has not run yet
    is there from the start, dim. */

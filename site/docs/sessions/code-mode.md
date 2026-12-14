@@ -94,7 +94,9 @@ A script that runs steps or starts sessions is a workflow: it gets a block of it
 - What the run waits for, or until when it sleeps, shows on a line under the head.
 - What the script presented with `present()`, part after part as it comes, under the graph. A script that presents gets this block even without steps.
 
-**Open run** opens the tab of the run: its graph large, which you pan and zoom (a minimap shows once it is larger than the view); the sessions it started (title, step, state, duration, tokens; each opens its session); a timeline of its steps, each with its sessions under it, in the colors of their states; its result and its script. **Copy as Mermaid** copies the graph as a Mermaid `flowchart`, as `alta workflow show <run-id> --format mermaid` gives it. The tab is restored when CodeAlta starts again, while the run is still kept.
+**Open run** opens the tab of the run: its graph large, which you pan and zoom (a minimap shows once it is larger than the view); the sessions it started (title, step, state, duration, tokens; each opens its session); a timeline of its steps, each with its sessions under it, in the colors of their states; its result and its script. The tab is restored when CodeAlta starts again, while the run is still kept.
+
+Even if the graph doesn't load, you can still read the session and use **Copy as Mermaid** in the block or the run tab. It copies the graph as a Mermaid `flowchart`, just like `alta workflow show <run-id> --format mermaid`.
 
 <figure class="alta-figure my-4">
   <img src="{{site.basepath}}/img/alta-desktop-workflow-tab.webp" alt="The tab of a run: its graph of three steps, the five sessions it started with their step, state, duration and tokens, and a timeline of its steps and sessions" loading="lazy">
