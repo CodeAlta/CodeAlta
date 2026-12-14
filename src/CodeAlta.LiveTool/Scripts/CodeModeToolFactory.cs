@@ -130,7 +130,7 @@ public static class CodeModeToolFactory
         - `sleep(duration)` waits (milliseconds, or "30s", "5m", "2h", "1d"; 7 days at most): a run CodeAlta ended during goes on by itself when it wakes.
         - `step(id, fn)` groups the calls of one part of the work; `log(...)`, `console.log(...)` and `text(...)` write output; `args` holds the arguments of the run.
         - `present(markdown)` shows Markdown to the user on the card of the run, at once; call it again to add a part. Use it when the user waits on a long run (progress, intermediate findings) or for a report the script writes for them; the result tells you what was presented, so do not repeat it. A quick script needs none: your answer presents its result. `image(path, { title })` attaches a picture to the result: the user sees it, and you too.
-        - `store(key, value)` keeps a JSON value for the later scripts of this session, and `load(key)` reads it back (undefined when there is none).
+        - `await store(key, value)` keeps a JSON value for the later scripts of this session, and `await load(key)` reads it back (undefined when there is none).
 
         Calls run at the same time under `Promise.all`; tools that change files run one at a time. Await every call whose result matters: calls still pending when the script returns are cancelled. A failed call throws an error you can catch (a `ToolError` for a tool), and the calls made before a failure are not undone. In a batch, use `Promise.allSettled`, or `parallel()`, which turns a failure into `null`, so that one failure does not lose the other results.
         """;

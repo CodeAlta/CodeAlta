@@ -100,22 +100,192 @@ public static class AgentToolSearch
         return new AgentToolResult(true, [new AgentToolResultItem.Text(text.ToString().TrimEnd()), .. loaded.Select(static hit => new AgentToolResultItem.ToolReference(hit.ToolName))]);
     }
 
-    // The deferred tools that have the most words of the query in their name and description.
     private static IEnumerable<AgentToolSearchHit> MatchWords(string query, IReadOnlyList<AgentToolSpec> tools, int limit)
     {
-        var words = query.Split([' ', '\t', ',', '.', '_', '-', '/'], StringSplitOptions.RemoveEmptyEntries)
-            .Where(static word => word.Length > 2)
-            .Select(static word => word.ToLowerInvariant())
-            .Distinct(StringComparer.Ordinal)
-            .ToArray();
-        if (words.Length == 0) return [];
-        return tools
-            .Select(tool => (Tool: tool, Score: words.Count(word => tool.Name.Contains(word, StringComparison.OrdinalIgnoreCase) || tool.Description.Contains(word, StringComparison.OrdinalIgnoreCase))))
-            .Where(static match => match.Score > 0)
-            .OrderByDescending(static match => match.Score)
-            .ThenBy(static match => match.Tool.Name, StringComparer.Ordinal)
+        var tails = new HashSet<string>(StringComparer.Ordinal);
+        var words = Tokens(query, tails).Distinct(StringComparer.Ordinal).Take(32).ToArray();
+        if (words.Length == 0 || tools.Count == 0) return [];
+
+        // Bound the BM25F pass as in Code Mode, but honor explicit names anywhere in the query.
+        var terms = query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+            .Where(static term => term.Length >= 2 && term.Any(char.IsLetterOrDigit))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var entries = tools.Select(tool => new SearchEntry(tool, terms)).ToArray();
+        Rank(entries, words, tails);
+
+        // A named tool must beat any number of incidental matches, even in a long multi-tool query.
+        return entries
+            .Where(static entry => entry.LiteralNameMatch || entry.Score > 0)
+            .OrderByDescending(static entry => entry.LiteralNameMatch)
+            .ThenByDescending(static entry => entry.IdentifierMatch)
+            .ThenByDescending(static entry => entry.Score)
+            .ThenBy(static entry => entry.Tool.Name.Length)
+            .ThenBy(static entry => entry.Tool.Name, StringComparer.Ordinal)
             .Take(limit)
-            .Select(static match => new AgentToolSearchHit(match.Tool.Name, FirstLine(match.Tool.Description)));
+            .Select(static entry => new AgentToolSearchHit(entry.Tool.Name, FirstLine(entry.Tool.Description)));
+    }
+
+    private sealed class SearchEntry
+    {
+        public SearchEntry(AgentToolSpec tool, HashSet<string> terms)
+        {
+            Tool = tool;
+            var separator = tool.Name.LastIndexOf("__", StringComparison.Ordinal);
+            var leaf = separator < 0 ? tool.Name : tool.Name[(separator + 2)..];
+            var script = string.IsNullOrWhiteSpace(tool.ScriptName) ? leaf : tool.ScriptName;
+            LiteralNameMatch = terms.Contains(tool.Name) || terms.Contains(leaf) || terms.Contains(script);
+            var scriptTokens = Tokens(script);
+            var nameTokens = Tokens(tool.Name);
+            Fields = [scriptTokens, nameTokens, Tokens(tool.Group), Tokens(tool.GroupDescription), Tokens(tool.Description)];
+            Names = [scriptTokens.LastOrDefault(), nameTokens.LastOrDefault(), leaf == script ? null : Tokens(leaf).LastOrDefault()];
+        }
+
+        public AgentToolSpec Tool { get; }
+        public string[][] Fields { get; }
+        private string?[] Names { get; }
+        public bool LiteralNameMatch { get; }
+        public bool IdentifierMatch { get; private set; }
+        public double Score { get; set; }
+
+        public double NameBoost(string word)
+        {
+            var boost = 0d;
+            foreach (var token in Fields[0])
+            {
+                if (token == word)
+                {
+                    boost = 1;
+                    break;
+                }
+
+                if (word.Length >= 3 && token.StartsWith(word, StringComparison.Ordinal)) boost = 0.4;
+            }
+
+            foreach (var name in Names)
+            {
+                if (name == word)
+                {
+                    IdentifierMatch = true;
+                    return 2;
+                }
+
+                if (word.Length >= 3 && name is not null && name.StartsWith(word, StringComparison.Ordinal))
+                {
+                    boost = 1.5;
+                }
+            }
+
+            return boost;
+        }
+
+        public double Frequency(string word, ReadOnlySpan<double> weights, ReadOnlySpan<double> averages)
+        {
+            const double B = 0.75;
+            var frequency = 0d;
+            for (var field = 0; field < Fields.Length; field++)
+            {
+                var tokens = Fields[field];
+                var count = tokens.AsSpan().Count(word);
+                frequency += weights[field] * count / (1 - B + B * tokens.Length / averages[field]);
+            }
+
+            return frequency;
+        }
+    }
+
+    // BM25F: normalize each field separately, then saturate the combined frequency once per tool.
+    private static void Rank(SearchEntry[] entries, string[] words, HashSet<string> tails)
+    {
+        const double K1 = 1.5;
+        // Leaf, full name, server, server summary, tool description.
+        ReadOnlySpan<double> weights = [8, 4, 4, 1.5, 0.5];
+        Span<double> averages = stackalloc double[weights.Length];
+        for (var field = 0; field < weights.Length; field++)
+        {
+            averages[field] = Math.Max(1, entries.Average(entry => entry.Fields[field].Length));
+        }
+
+        var matches = new (double Frequency, double Boost)[entries.Length];
+        foreach (var word in words)
+        {
+            var documents = 0;
+            var names = 0;
+            for (var i = 0; i < entries.Length; i++)
+            {
+                var entry = entries[i];
+                var frequency = entry.Frequency(word, weights, averages);
+                var boost = entry.NameBoost(word);
+                matches[i] = (frequency, boost);
+                if (frequency > 0) documents++;
+                if (boost > 0) names++;
+            }
+
+            // Server summaries can list every operation. A rare leaf word still distinguishes its tool.
+            var idf = Math.Log((entries.Length + 1d) / (documents + 0.5));
+            var nameIdf = Math.Log((entries.Length + 1d) / (names + 0.5));
+
+            // A guessed verb can be wrong: "find_callers" is stronger evidence for get_callers
+            // than a standalone mention of "callers" among other search terms.
+            if (tails.Contains(word)) nameIdf *= 2;
+            for (var i = 0; i < entries.Length; i++)
+            {
+                var (frequency, boost) = matches[i];
+                entries[i].Score += idf * (K1 + 1) * frequency / (K1 + frequency) + nameIdf * boost;
+            }
+        }
+    }
+
+    // Keep repeated parts for term frequency. The last token of an identifier is its joined spelling,
+    // so getDiagnostics, get_diagnostics and Get-Diagnostics match each other.
+    private static string[] Tokens(string? text, HashSet<string>? tails = null)
+    {
+        if (string.IsNullOrEmpty(text)) return [];
+
+        var tokens = new List<string>();
+        var index = 0;
+        while (index < text.Length)
+        {
+            if (!char.IsLetterOrDigit(text[index]))
+            {
+                index++;
+                continue;
+            }
+
+            var first = tokens.Count;
+            while (index < text.Length && (char.IsLetterOrDigit(text[index]) || text[index] is '_' or '-' or '.' or '/'))
+            {
+                if (!char.IsLetterOrDigit(text[index]))
+                {
+                    index++;
+                    continue;
+                }
+
+                var start = index++;
+                while (index < text.Length && char.IsLetterOrDigit(text[index]))
+                {
+                    var previous = text[index - 1];
+                    var current = text[index];
+                    if (char.IsDigit(previous) != char.IsDigit(current) ||
+                        (char.IsUpper(current) && (char.IsLower(previous) || (index + 1 < text.Length && char.IsLower(text[index + 1])))))
+                    {
+                        break;
+                    }
+
+                    index++;
+                }
+
+                tokens.Add(text[start..index].ToLowerInvariant());
+            }
+
+            if (tokens.Count > first + 1)
+            {
+                tails?.Add(tokens[^1]);
+                tokens.Add(string.Concat(tokens.Skip(first)));
+            }
+        }
+
+        tokens.RemoveAll(static token => token.Length < 2);
+        return tokens.ToArray();
     }
 
     private static string FirstLine(string text)
