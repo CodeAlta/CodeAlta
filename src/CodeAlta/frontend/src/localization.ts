@@ -5,6 +5,7 @@ import { issueBranchMessages } from "./issues/branchMessages";
 import { documentationMessages } from "./documentation/messages";
 import { findInSessionMessages } from "./findInPage/messages";
 import { bookmarkMessages } from "./bookmarks/messages";
+import { sessionImageMessages } from "./sessionImages/messages";
 import { storageMessages } from "./storage/messages";
 import { diskUsageMessages } from "./diskUsage/messages";
 import { networkMessages } from "./network/messages";
@@ -3270,6 +3271,7 @@ export const messages = dictionary({
   ...sessionChildrenMessages,
   ...sessionArchiveMessages,
   ...bookmarkMessages,
+  ...sessionImageMessages,
   ...speechMessages,
   ...modelTierMessages,
   ...adaptiveMessages,

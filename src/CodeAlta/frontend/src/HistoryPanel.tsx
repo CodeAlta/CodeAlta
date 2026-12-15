@@ -14,7 +14,7 @@ import { emphasisProperties, groupEntryTypes } from "./timelineEmphasis/timeline
 import { useTimelineEmphasis } from "./timelineEmphasis/useTimelineEmphasis";
 import type { HistorySources } from "./timelineGroupView";
 import { TimelineGroupView } from "./TimelineEntryGroup";
-import { activityExpanded, activitySummary, foldTimeline } from "./timelineActivity/activityFold";
+import { activityExpanded, activitySummary, foldTimeline, rowShows } from "./timelineActivity/activityFold";
 import { TimelineActivity, type TimelineGroupContext } from "./timelineActivity/TimelineActivity";
 import type { TimelineGroup } from "./toolGroups";
 import { latestNotes, latestUsageText, unsentPrompt, type UnsentPrompt } from "./timeline";
@@ -182,7 +182,7 @@ const TimelineRows = memo(function TimelineRows({ sessionId, rows, entries, outg
   // A message asked for in a closed activity opens it, and it stays open once the timeline has gone there.
   useLayoutEffect(() => {
     if (!shown) return;
-    const holder = blocks.find(block => block.kind === "activity" && block.groups.some(group => group.rows.some(row => row.source === "history" && row.item.key === shown)));
+    const holder = blocks.find(block => block.kind === "activity" && block.groups.some(group => group.rows.some(row => rowShows(row, shown))));
     if (holder?.kind === "activity" && !activityExpanded(holder.groups, chosen, focused)) toggleActivity(holder.groups, true);
   });
   // The rows far from the view rest (restingRows.tsx); a search reads the text of every row.

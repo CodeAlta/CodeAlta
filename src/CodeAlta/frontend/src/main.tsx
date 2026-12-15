@@ -63,6 +63,8 @@ import { createMarkdownImageCache, markdownImageRequest, type MarkdownImages } f
 import { MarkdownChartDataContext, MarkdownImagesContext, MarkdownLinkScopeContext, TerminalPasteContext } from "./MarkdownContent";
 import { readTimeline } from "./readTimeline";
 import { createTimelineImageCache } from "./timelineImages";
+import { SessionImagesWindow } from "./sessionImages/SessionImagesWindow";
+import { listSessionImages } from "./sessionImages/sessionImages";
 import { createToolCallCache } from "./toolCallReader";
 import { createSystemPromptCache } from "./systemPromptReader";
 import { SystemPromptDiffContext } from "./SystemPromptDialog";
@@ -4456,6 +4458,15 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
 
   // What plugins contribute for the selected project: their commands and shortcuts, and their prompt pickers.
   const pluginEpoch = owned ? status?.hostEpoch ?? null : null;
+  // The window of the images of a session, opened from the menu of its row or by a command; it reads them as its timeline does.
+  const [imagesWindow, setImagesWindow] = useState<Readonly<{ sessionId: string; title: string; rewinds: number }> | null>(null);
+  const imagesReader = useMemo(() => imagesWindow && pluginEpoch !== null ? timelineImages.reader(pluginEpoch, imagesWindow.sessionId, imagesWindow.rewinds) : null,
+    [timelineImages, pluginEpoch, imagesWindow]);
+  function openSessionImages(session: WorkspaceSession) {
+    setImagesWindow({ sessionId: session.id, title: session.title, rewinds: paneRewinds(session.id, session.rewindCount) });
+  }
+  const sessionImagesEntries = (session: WorkspaceSession): SessionMenuEntry[] => pluginEpoch === null ? []
+    : [{ key: "images", label: `${t("Images")}…`, icon: "images", onSelect: () => openSessionImages(session) }];
   // What plugins ask of the window for their tabs, and push to them, is read from the host that runs them.
   useEffect(() => pluginEpoch ? canvasHub.connect(pluginEpoch) : undefined, [canvasHub, pluginEpoch]);
   // The settings as one catalog: the search of Settings and of the window read it; the page of the main window keeps
@@ -4618,6 +4629,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     switch (command) {
       case "sessionInfo": case "messagePrevious": case "messageNext": case "messageFirst": case "messageLatest": case "toggleNotes": case "findInSession": return session;
       case "bookmarkPrevious": case "bookmarkNext": case "bookmarkSession": return ownedSession && bookmarkHost.hub.getSnapshot().available;
+      case "sessionImages": return ownedSession && pluginEpoch !== null;
       case "usage": case "reminders": case "nextPrompt": case "modelSelector": case "steer": return ownedSession;
       case "sideQuestion": return canAskSideQuestion(ownedSession, selectedSession, !!selectedSession && inCloud(selectedSession));
       case "shellCommand": return ownedSession && !!selectedSession && !selectedSession.machineId && !selectedSession.archived && !inCloud(selectedSession) && !!activeComposerControl("section.prompt-surface");
@@ -4768,6 +4780,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       case "bookmarks": openFile(bookmarksTab); break;
       case "reviews": openWorkItems({ projectId: null, kind: "review" }); break;
       case "bookmarkSession": if (selectedSession) void toggleSessionBookmark(selectedSession.id); break;
+      case "sessionImages": if (selectedSession) openSessionImages(selectedSession); break;
       case "bookmarkPrevious": case "bookmarkNext": {
         const pane = timelineCommand.current;
         if (pane?.sessionId === selectedSession?.id && !pane?.stepBookmark(command === "bookmarkNext" ? 1 : -1)) bookmarkNotice("There is no other bookmark that way.");
@@ -5291,7 +5304,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       onBrowse={() => scopeSessionAction(scope, "browse")} browseKeys={commandKeys(commandDefinitions.find(command => command.id === "browseSessions")!)[0]}
       extended={extra > 0} tree={sessionTree} marks={session => sessionMarks(session, scope)} claudeCode={claudeCodeGroup}
       access={session => rowAccess(session, scope)} questions={sessionRowQuestions}
-      onAction={(session, action, focusPrompt) => openScopeSession(scope, session, action, focusPrompt)} onKeep={session => keepSession(scope, session)} menuEntries={session => sessionCanvasEntries(session, project)} actionEntries={session => [...sessionCloudEntries(session, scope), ...sessionBookmarkEntries(session), ...sessionLineageEntries(session), ...sessionReviewEntries(session), ...sessionMachineEntries(session), ...sessionPreviewEntries(session)]}
+      onAction={(session, action, focusPrompt) => openScopeSession(scope, session, action, focusPrompt)} onKeep={session => keepSession(scope, session)} menuEntries={session => sessionCanvasEntries(session, project)} actionEntries={session => [...sessionCloudEntries(session, scope), ...sessionBookmarkEntries(session), ...sessionImagesEntries(session), ...sessionLineageEntries(session), ...sessionReviewEntries(session), ...sessionMachineEntries(session), ...sessionPreviewEntries(session)]}
       openEntries={sessionEditorEntries} deleteAsks={confirms.sessionDelete}
       archiveAsks={session => archivableDescendants(catalog.current?.sessions ?? [], session.id).length > 0}
       spaces={spacesState.available && spacesState.spaces.length > 1}
@@ -7345,7 +7358,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                 onNewSession={scope => { showScopeDraft(scope, false, true); showArtifactOfProject(scope); }}
                 secondaryMarks={cardSecondaryMarks}
                 menuEntries={(session, project) => sessionCanvasEntries(session, project)}
-                actionEntries={(session, scope) => [...sessionCloudEntries(session, scope), ...sessionBookmarkEntries(session), ...sessionLineageEntries(session), ...sessionReviewEntries(session), ...sessionMachineEntries(session), ...sessionPreviewEntries(session)]}
+                actionEntries={(session, scope) => [...sessionCloudEntries(session, scope), ...sessionBookmarkEntries(session), ...sessionImagesEntries(session), ...sessionLineageEntries(session), ...sessionReviewEntries(session), ...sessionMachineEntries(session), ...sessionPreviewEntries(session)]}
                 openEntries={sessionEditorEntries}
                 deleteAsks={confirms.sessionDelete}
                 archiveAsks={session => archivableDescendants(catalog.current?.sessions ?? [], session.id).length > 0}
@@ -7533,6 +7546,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                   ...openElsewhereEntries(t, session, providerLogos.get(session.providerKey?.toLowerCase() ?? "")?.type, access, action => runSessionMenuAction(action, session, menu)),
                   ...sessionCloudEntries(session, projectId),
                   ...sessionBookmarkEntries(session),
+                  ...sessionImagesEntries(session),
                   ...sessionLineageEntries(session),
                   ...sessionReviewEntries(session),
                   ...sessionMachineEntries(session),
@@ -8074,6 +8088,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       onSave={() => void saveAndLeaveSpace(leavingSpace)} onDiscard={() => showSpace(leavingSpace.spaceId, leavingSpace.target, true)}
       onCancel={() => { cancelSaveFollowUp(); setLeavingSpace(null); }} />}
     {dialog === "help" && <CommandHelp onClose={closeHelp} pluginCommands={pluginContributed.commands} />}
+    {imagesWindow && imagesReader && pluginEpoch !== null && <SessionImagesWindow key={imagesWindow.sessionId} title={plainTitle(imagesWindow.title)} read={imagesReader}
+      list={() => listSessionImages(promptImages.list, pluginEpoch, imagesWindow.sessionId)} onClose={() => setImagesWindow(null)}
+      onReveal={offset => { bookmarkHost.reveals.open(imagesWindow.sessionId, offset); void openAutomationSession(imagesWindow.sessionId); }} />}
     {releaseNotesShown && <ReleaseNotesDialog version={releaseNotesShown.version} onClose={() => setReleaseNotesShown(null)}
       update={owned ? availableUpdate(appUpdateResult) : null}
       onInstallUpdate={installUpdate} hideOnStartup={releaseNotesPreferences.hideOnStartup}

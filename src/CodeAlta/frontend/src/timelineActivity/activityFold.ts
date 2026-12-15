@@ -237,12 +237,20 @@ export function activityWorkflows(groups: readonly TimelineGroup[]): ActivityWor
  * that is not focused, open when it holds a row the timeline is asked to show, and, while the timeline is searched,
  * open when it holds what is looked for (`found`).
  */
+/**
+ * Whether a row of the history shows the record of a journal offset: its own, or the result of the tool call it is,
+ * which the timeline draws with the call (the images of a tool are found by the offset of the result).
+ */
+export function rowShows(row: TimelineGroup["rows"][number], offset: string): boolean {
+  return row.source === "history" && (row.item.key === offset || row.item.toolCall?.outputOffset === offset);
+}
+
 export function activityExpanded(groups: readonly TimelineGroup[], choices: ReadonlyMap<string, boolean>, focused: boolean, shown?: string | null, found?: RegExp | null): boolean {
   for (const group of groups) for (const row of group.rows) {
     const choice = choices.get(row.key);
     if (choice !== undefined) return choice;
   }
-  if (shown && groups.some(group => group.rows.some(row => row.source === "history" && row.item.key === shown))) return true;
+  if (shown && groups.some(group => group.rows.some(row => rowShows(row, shown)))) return true;
   return !focused || !!found && activityHolds(groups, found);
 }
 
