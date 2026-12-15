@@ -400,8 +400,17 @@ internal sealed class AcpJsonRpcTransport : IAsyncDisposable
         catch (Exception exception)
         {
             _writeError ??= exception;
-            FaultConnection(new AcpConnectionClosedException($"The ACP output stream failed: {exception.Message}", exception));
-            throw;
+            var closed = _closedError as AcpConnectionClosedException;
+            if (closed is null)
+            {
+                var description = _describeClose?.Invoke();
+                closed = new AcpConnectionClosedException(
+                    string.IsNullOrWhiteSpace(description) ? $"The ACP output stream failed: {exception.Message}" : description,
+                    exception);
+            }
+
+            FaultConnection(closed);
+            throw closed;
         }
         finally
         {

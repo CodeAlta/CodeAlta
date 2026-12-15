@@ -321,7 +321,7 @@ public sealed class AcpJsonRpcTransportTests
         try
         {
             // Exercise SendRequestAsync (which registers a pending response TCS) to confirm no unobserved fault escapes.
-            await Assert.ThrowsAsync<IOException>(
+            await Assert.ThrowsExactlyAsync<AcpConnectionClosedException>(
                     () => transport.SendRequestAsync<InitializeRequest, InitializeResponse>(
                         "initialize",
                         CreateInitializeRequest(),
@@ -335,6 +335,41 @@ public sealed class AcpJsonRpcTransportTests
                     () => transport.SendNotificationAsync("session/cancel", new CancelNotification { SessionId = new SessionId { Value = "s1" } }, CancellationToken.None))
                 .WithinAsync(TestTime.Seconds(5))
                 .ConfigureAwait(false);
+        }
+        finally
+        {
+            await pipe.Writer.CompleteAsync();
+        }
+    }
+
+    [TestMethod]
+    public async Task WriteFailure_ReportsDescribeCloseMessageAsAcpConnectionClosedException()
+    {
+        var pipe = new Pipe();
+        using var failingOutput = new FailingWriteStream();
+        await using var transport = new AcpJsonRpcTransport(
+            async ct =>
+            {
+                await Task.Delay(Timeout.Infinite, ct).ConfigureAwait(false);
+                return null;
+            },
+            failingOutput,
+            AcpClient.CreateJsonSerializerOptions(),
+            logger: null,
+            describeClose: static () => "The ACP agent 'dotnet' exited with code 1.\nThe file does not exist.");
+        try
+        {
+            var error = await Assert.ThrowsExactlyAsync<AcpConnectionClosedException>(
+                    () => transport.SendRequestAsync<InitializeRequest, InitializeResponse>(
+                        "initialize",
+                        CreateInitializeRequest(),
+                        timeout: TestTime.Seconds(5),
+                        cancellationToken: CancellationToken.None))
+                .WithinAsync(TestTime.Seconds(5))
+                .ConfigureAwait(false);
+
+            StringAssert.Contains(error.Message, "'dotnet' exited with code 1");
+            StringAssert.Contains(error.Message, "The file does not exist.");
         }
         finally
         {

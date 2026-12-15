@@ -146,8 +146,11 @@ public sealed class ArtifactBrowserServerTests
             Assert.AreEqual((HttpStatusCode.OK, 13L, true), (head.StatusCode, head.Content.Headers.ContentLength, asked[^1].Head));
         // What this server refuses is not asked of the machine: another method, another name of this computer, a page of a site, what is not below the page.
         using (var posted = await client.PostAsync(address, new StringContent("x"))) Assert.AreEqual(HttpStatusCode.MethodNotAllowed, posted.StatusCode);
+        // Use a separate client so the synthetic Host override does not share the loopback keep-alive pool: on Linux,
+        // managed HttpListener rejects an unmatched Host with 400 and can emit an empty 200 if that socket is reused.
+        using (var namedClient = new HttpClient())
         using (var named = new HttpRequestMessage(HttpMethod.Get, address) { Headers = { Host = "localhost:" + address.Port } })
-        using (var reply = await client.SendAsync(named)) Assert.AreNotEqual(HttpStatusCode.OK, reply.StatusCode);
+        using (var reply = await namedClient.SendAsync(named)) Assert.AreNotEqual(HttpStatusCode.OK, reply.StatusCode);
         using (var site = new HttpRequestMessage(HttpMethod.Get, new Uri(address, "page/a.html")) { Headers = { { "Origin", "https://site.example" } } })
         using (var reply = await client.SendAsync(site)) Assert.AreEqual(HttpStatusCode.Forbidden, reply.StatusCode);
         using (var beside = await client.GetAsync(new Uri(address, "other.html"))) Assert.AreEqual(HttpStatusCode.NotFound, beside.StatusCode);

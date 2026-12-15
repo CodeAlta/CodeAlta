@@ -234,6 +234,7 @@ public sealed partial class ArtifactBrowserServer : IAsyncDisposable
             if ((!head && request.HttpMethod != "GET") || request.Url is not { } url || port < 0 || request.UserHostName != $"127.0.0.1:{port}"
                 || ViewPath().Match(url.AbsolutePath) is not { Success: true } match)
             {
+                if (!head && request.HttpMethod != "GET") response.KeepAlive = false;
                 response.StatusCode = head || request.HttpMethod == "GET" ? 404 : 405;
                 return;
             }
