@@ -3775,9 +3775,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const openBrowserOfSession = useRef((_sessionId: string) => {});
   const [openBuiltInBrowser] = useState(() => (browserSessionId: string, address: string | null = null) => {
     showBrowser.current(browserSessionId);
-    // Opened without an address, it opens the start page of the session through the browser plugin, when there is one:
-    // the browser is then the one of the session, which its agent takes, and its pages have the toolbar.
-    if (!address) { openBrowserOfSession.current(browserSessionId); return; }
+    // The composer calls this without an address only when the session has no browser plugin.
+    if (!address) return;
     // The tab of the browser may not be shown yet: what kept the page from opening is told as a toast.
     const told = (status: string) => {
       const notice = browserNotice(status);
@@ -4549,7 +4548,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       .then(reply => { if (reply.status !== "started") unavailable(); }, unavailable);
   }
   // The command of the browser plugin that opens the browser of a session for the user, with the CodeAlta toolbar on its pages.
-  const browserOpenCommand = findPluginCommand(pluginContributed.commands, "browser-open", null);
+  const browserOpenCommand = pluginContributed.commands.find(command => command.pluginKey === "builtin:browser" && command.name === "browser-open");
   // The browser plugin takes the built-in browser of a session as the one the user opened: every page gets the toolbar.
   const openSessionBrowserTools = (sessionId: string) => {
     if (!browserOpenCommand) return;
@@ -8469,6 +8468,7 @@ function useComposerChrome(epoch: string | null, project: WorkspaceSnapshot["pro
   const worktreeRoot = session?.worktreeRoot ?? null;
   // A session of a paired machine works in a folder of that machine: its changes, editor, terminals and worktrees are not here.
   const remote = !!session?.machineId || !!project?.machineId;
+  const allowBrowser = Boolean(sessionId && !place && !session?.archived && !archived && !remote);
   // A project outside git has no other folder to send its session to.
   const noRepository = !!project?.noRepository;
   return useMemo(() => {
@@ -8493,16 +8493,16 @@ function useComposerChrome(epoch: string | null, project: WorkspaceSnapshot["pro
       // The linked artifact of an artifact session, restored or focused beside it.
       onOpenArtifact={artifactShell && project?.artifact && !archived ? () => artifactShell.openArtifactTab({ folder: path, title: name, projectId: id, beside: true }) : undefined}
       onOpenEditor={openEditor && !archived ? () => void checkout().then(folder => { if (folder !== undefined) openEditor({ id, path }, folder); }) : undefined}
-      // The built-in browser of a session that exists, beside it.
-      onOpenBrowser={openBrowser && sessionId && !place && !archived ? () => openBrowser(sessionId) : undefined}
       // A session that exists can be asked for a pull request of its work; a draft has no work yet.
       pullRequest={epoch && sessionId && !place && !archived ? <PullRequestButton labelled api={pullRequestPrompts} epoch={epoch} projectId={id} sessionId={sessionId}
         onOpenSettings={openPullRequestSettings ?? undefined} onNotice={message => showToast({ message, intent: "warning", icon: "warning-sign", timeout: 6000 })} /> : undefined} /> : undefined,
   status: epoch ? <>{regions && <PluginRegionSlot items={regionItems} projectId={id ?? null} sessionId={sessionId} region="inline" />}
     {sessionId && !archived && <ReviewComposerStatus epoch={epoch} projectId={id ?? null} checkout={shown} sessionId={sessionId} running={running} />}
-    <ComposerStatus epoch={epoch} projectId={id ?? null} sessionId={sessionId} read={composerStatus.read} readMcp={composerStatus.readMcp} /></> : undefined,
+    <ComposerStatus epoch={epoch} projectId={id ?? null} sessionId={sessionId} read={composerStatus.read} readMcp={composerStatus.readMcp}
+      allowBrowser={allowBrowser}
+      onOpenBuiltInBrowser={openBrowser && sessionId && allowBrowser ? () => openBrowser(sessionId) : undefined} /></> : undefined,
   footer: epoch && regions ? <PluginRegionSlot items={regionItems} projectId={id ?? null} sessionId={sessionId} region="footer" /> : undefined });
-  }, [epoch, id, name, path, project?.repositoryName, project?.subPath, project?.artifact, archived, sessionId, regions, regionItems, showChanges, openTerminal, openEditor, openBrowser, artifactShell, refreshSessions, switchFolder, newSessionBeside, openPullRequestSettings, worktreePath, worktreeName, worktreeRoot, worktreeMissing, place, running, remote, noRepository]);
+  }, [epoch, id, name, path, project?.repositoryName, project?.subPath, project?.artifact, archived, sessionId, regions, regionItems, showChanges, openTerminal, openEditor, openBrowser, allowBrowser, artifactShell, refreshSessions, switchFolder, newSessionBeside, openPullRequestSettings, worktreePath, worktreeName, worktreeRoot, worktreeMissing, place, running, remote, noRepository]);
 }
 
 // The composer of a session, as a prompt given back to it sees it: the one shown, else the draft stored for the session.

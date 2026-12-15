@@ -619,6 +619,8 @@ public sealed class DesktopBrowsersTests
 
     private static BrowserPlacement Place(string window, double x = 0) => new(window, x, 40, 600, 700);
 
+    internal static DesktopBrowsers CreateWithFakeViews() => new(new FakeViews());
+
     private sealed class FakeViews : IBrowserViews
     {
         private readonly Lock _gate = new();

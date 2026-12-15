@@ -26,7 +26,7 @@ const changesKey = () => commandKeys(commandDefinitions.find(command => command.
  * that exists can be sent to work elsewhere in the repository from the popover: another worktree, a new one, or the
  * folder of the project; and one that works in a worktree leads to the prompt of another session beside it, there.
  */
-export function WorkspaceChip({ epoch, project, sessionId = null, read, refreshKey, worktree = null, place, folderSwitch, onNewSession, onWorktreeGone, onShowChanges, onOpenEditor, onOpenTerminal, onOpenBrowser, onOpenArtifact, branches, pullRequest }: {
+export function WorkspaceChip({ epoch, project, sessionId = null, read, refreshKey, worktree = null, place, folderSwitch, onNewSession, onWorktreeGone, onShowChanges, onOpenEditor, onOpenTerminal, onOpenArtifact, branches, pullRequest }: {
   epoch: string | null; project: Readonly<{ id: string; name: string; path: string; repositoryName?: string | null; subPath?: string | null }>; read: ProjectGitRead; refreshKey?: unknown;
   /** The session the chip is about; null before it exists. The external editor and the file manager open the folder it works in. */
   sessionId?: string | null;
@@ -53,8 +53,6 @@ export function WorkspaceChip({ epoch, project, sessionId = null, read, refreshK
   onOpenEditor?: () => void;
   /** Opens a terminal in the folder. */
   onOpenTerminal?: () => void;
-  /** Opens the built-in browser of the session beside it; absent where the window has none, or before the session exists. */
-  onOpenBrowser?: () => void;
   /** Opens or restores the linked artifact tab beside this artifact session; absent for regular coding sessions. */
   onOpenArtifact?: () => void;
   /** Lets the branch be changed; false where the window cannot change it. */
@@ -162,7 +160,5 @@ export function WorkspaceChip({ epoch, project, sessionId = null, read, refreshK
       <AppIcon name="code" size={14} /></button>}
     {onOpenTerminal && <button type="button" className="workspace-chip-part workspace-chip-terminal" title={t("New terminal")} aria-label={t("New terminal")} onClick={onOpenTerminal}>
       <AppIcon name="terminal" size={14} /></button>}
-    {onOpenBrowser && <button type="button" className="workspace-chip-part workspace-chip-browser" title={t("Open the built-in browser beside this session")}
-      aria-label={t("Open the built-in browser beside this session")} onClick={onOpenBrowser}><AppIcon name="globe" size={14} /></button>}
   </div>;
 }

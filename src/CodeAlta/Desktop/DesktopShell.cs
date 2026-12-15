@@ -297,23 +297,23 @@ internal sealed class DesktopShell
     }
 
     /// <summary>
-    /// Tells the main page to show the built-in browser of a session in its tab beside the session (<c>show-browser</c>):
+    /// Tells the session's window to show the built-in browser beside the session (<c>show-browser</c>):
     /// the user opened it, or an agent began to browse in it. The window is not brought to the front: the user may be
     /// elsewhere while an agent works.
     /// </summary>
-    internal void ShowBrowser(string sessionId)
+    internal void ShowBrowser(string label, string sessionId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
-        PublishTo(Windows.DesktopWindows.MainLabel, new DesktopShellEvent("show-browser", 0, SessionId: sessionId));
+        PublishTo(label, new DesktopShellEvent("show-browser", 0, SessionId: sessionId));
     }
 
     /// <summary>
-    /// Tells the main page to close the built-in browser tab of a session (<c>hide-browser</c>) after its tabs were closed.
+    /// Tells the window holding the browser to close the built-in browser tab of a session (<c>hide-browser</c>) after its tabs were closed.
     /// </summary>
-    internal void HideBrowser(string sessionId)
+    internal void HideBrowser(string label, string sessionId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
-        PublishTo(Windows.DesktopWindows.MainLabel, new DesktopShellEvent("hide-browser", 0, SessionId: sessionId));
+        PublishTo(label, new DesktopShellEvent("hide-browser", 0, SessionId: sessionId));
     }
 
     /// <summary>

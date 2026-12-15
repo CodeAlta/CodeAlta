@@ -24,7 +24,7 @@ The agent turns the tools on for its session with `alta browser activate`, then 
 
 <figure class="alta-figure my-4" style="max-width: 48rem;">
   <img src="{{site.basepath}}/img/alta-desktop-browser-session.webp" alt="A CodeAlta session whose agent ran alta browser activate, navigate_page to codealta.io and take_screenshot: the screenshot in the timeline, and the Browser Edge chip in the composer" loading="lazy">
-  <figcaption class="small text-secondary mt-2">An agent opened the website of CodeAlta in Edge and took a screenshot, shown in the timeline; the chip of the prompt names its browser.</figcaption>
+  <figcaption class="small text-secondary mt-2">An agent opened the website of CodeAlta in Edge and took a screenshot, shown in the timeline.</figcaption>
 </figure>
 
 The browser tools and the [UI tools](ui-tools.md) have the same names: a session has one set or the other, and turning one on gives the other back.
@@ -39,9 +39,9 @@ Browse wherever you like: the agent sees the tabs of this browser and knows whic
 Look at this page: why is the menu cut off?
 ```
 
-Once open, the **Browser** item under the prompt shows its browser and tabs and brings its window to the front, and **Close the browser tabs of this session** in the menu of the session closes it. A browser you opened stays open until you close it, and an agent of the session uses it rather than starting another one, unless it names another browser or profile.
+Once open, the globe button above the prompt shows a status dot, names its browser and tabs in its tooltip, and brings its window to the front; **Close the browser tabs of this session** in the menu of the session closes it. A browser you opened stays open until you close it, and an agent of the session uses it rather than starting another one, unless it names another browser or profile.
 
-The menu of the session opens the browser of [Settings](#which-browser). The arrow beside the **Browser** item lists the other browsers of this computer, to switch this session to one of them, without changing Settings. CodeAlta asks first, since the tabs of the browser the session has close.
+Clicking the globe button (or **Open the browser of this session** in the menu of the session) opens the browser of [Settings](#which-browser), or brings the session's active browser to the front. The arrow beside the globe lists the browsers of this computer to launch or switch this session to one of them, without changing Settings. CodeAlta asks before replacing an open browser, including one running without a window, since its tabs may close.
 
 ## The built-in browser
 
@@ -49,19 +49,18 @@ CodeAlta Desktop has a browser of its own, on the web engine CodeAlta itself run
 
 To open it:
 
-- Click the globe button under the prompt, beside the terminal button. With no tab open, it opens on the start page of the session, and the browser is the one of the session: its agent works there, and its pages have the toolbar.
+- Click the globe button above the prompt (beside the terminal button) when **CodeAlta (built-in)** is your preferred browser, or click the arrow beside it and choose **CodeAlta (built-in)**. With no tab open, it opens on the start page of the session, and the browser is the one of the session: its agent works there, and its pages have the toolbar.
 - Or right-click a web link in the timeline, such as the address of a dev server the agent started, and choose **Open in the built-in browser**.
-- Or, when the session already browses, click the arrow beside its **Browser** item under the prompt and choose **CodeAlta (built-in)**.
 
-To have **Open the browser of this session** in the menu of the session open it too, make it the preferred browser in **Settings**, **Extensions**, **Browser**.
+To have the globe button and **Open the browser of this session** open it directly, make it the preferred browser in **Settings**, **Extensions**, **Browser**.
 
 Each session has one built-in browser, with tabs like any browser: **+** opens a tab, the address field takes an address such as `localhost:5173`, and a link that opens a new window opens a new tab. The tabs stay with the session and come back when CodeAlta starts again.
 
-In the window of its session, the browser shows and hides with the session as you switch sessions. In another window it stays as it is: the globe button under the prompt brings it to the front, and the speech-bubble button beside the address brings the session back.
+In the window of its session, the browser shows and hides with the session as you switch sessions. In another window it stays as it is: the globe button above the prompt brings it to the front, and the speech-bubble button beside the address brings the session back.
 
 The agent of the session works in the same tabs, so you see what it does as it does it. You can ask an agent for it too: `alta browser activate --browser codealta`. The CodeAlta toolbar for [annotations](#annotate-the-pages-of-your-project) works there as in Chrome: it is on every page, in the tabs you opened yourself too. When a page shows an alert, a confirmation or a question, the tab shows it over the page until you or the agent answer. While a page of the browser has the keyboard, the shortcuts of CodeAlta still work, such as `Ctrl+P` for the search; finding in the page (`Ctrl+F`, `F3`) and every other key stay the page's.
 
-The built-in browser is an addition. It never replaces Chrome, Edge, Firefox or Safari, and the automatic choice never picks it. It has limits:
+The built-in browser is an addition. It never replaces Chrome, Edge, Firefox or Safari, and the automatic choice never picks it for an agent. If it is the only browser available, clicking the globe opens it. It has limits:
 
 - It opens `http` and `https` addresses only. It downloads nothing, and refuses the camera, the microphone and the location.
 - Each session has its own cookies and storage. They are gone when CodeAlta ends, unless **Keep the sign-ins of the built-in browser** is on in **Settings**, **Extensions**, **Browser**; deleting the session deletes them then. That takes macOS 14 or later on a Mac.

@@ -663,8 +663,8 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             return new Ui.DesktopUiFiles(ui.FilesDirectory, folders, $"the folder of a project of CodeAlta, or {ui.FilesDirectory}");
         });
         // The browser built into the window shows its tab beside the session it belongs to, when it opens.
-        browserHost.ShowEmbedded = shell.ShowBrowser;
-        browserHost.CloseEmbedded = shell.HideBrowser;
+        browserHost.ShowEmbedded = sessionId => shell.ShowBrowser(Windows.DesktopWindows.LabelOf(windows.WindowOfSession(sessionId) ?? Windows.DesktopWindows.MainId), sessionId);
+        browserHost.CloseEmbedded = sessionId => shell.HideBrowser(Windows.DesktopWindows.LabelOf(windows.OwnerOf("browser:" + sessionId) ?? Windows.DesktopWindows.MainId), sessionId);
         sessionBrowsers.ShortcutTaken = shell.PressShortcut;
         browserHost.EmbeddedShown = sessionId => sessionBrowsers.Peek(sessionId) is { Window: not null, Pages.Count: > 0 };
         // The Tailscale network is a choice of Settings, unless the start named the address.

@@ -112,12 +112,12 @@ test("the prompt surface keeps one row above and one below the editor at every w
         glyph:visible('.background-tasks-glyph'),
         top:Math.round(box(surface.querySelector('.prompt-surface-top')).height),bottom:Math.round(box(surface.querySelector('.composer-toolbar')).height),
         overflow:surface.scrollWidth>surface.clientWidth+1||document.documentElement.scrollWidth>document.documentElement.clientWidth+1,
-        chipPartOverflow:[...surface.querySelectorAll('.workspace-chip-changes, .workspace-chip-artifact, .workspace-chip-editor, .workspace-chip-terminal, .workspace-chip-browser')].some(el=>el.getBoundingClientRect().width>0&&el.scrollWidth>el.clientWidth+1),
+        chipPartOverflow:[...surface.querySelectorAll('.workspace-chip-changes, .workspace-chip-artifact, .workspace-chip-editor, .workspace-chip-terminal')].some(el=>el.getBoundingClientRect().width>0&&el.scrollWidth>el.clientWidth+1),
         tokens:visible('.context-usage-tokens')?surface.querySelector('.context-usage-tokens').textContent:null,
         speed:visible('.context-usage + .prompt-generation-rate')?surface.querySelector('.prompt-generation-rate').textContent:null,
         cache:visible('.prompt-cache-countdown')?surface.querySelector('.prompt-cache-countdown').textContent:null,
         signIn:visible('.sign-in-end')?visible('.sign-in-end > span')?surface.querySelector('.sign-in-end').textContent:'icon':null,
-        send:visible('[aria-label="Send"]'),stop:visible('[aria-label="Cancel observed run"]'),workspace:visible('.workspace-chip'),mcp:visible('.composer-plugin-status-item'),
+        send:visible('[aria-label="Send"]'),stop:visible('[aria-label="Cancel observed run"]'),workspace:visible('.workspace-chip'),browser:visible('.composer-browser-split'),mcp:visible('.composer-plugin-status-item'),
         agent:visible('.composer-selection'),more:visible('.prompt-surface-more-button'),subAgents:visible('.prompt-surface-meters .sub-agents-chip'),
         folded:!!surface.querySelector('.prompt-surface-folded .sub-agents-chip'),mark:surface.querySelector('.prompt-surface-more-mark')?.textContent??null,
         jobs:visible('.background-tasks-status')}})()`);
@@ -178,6 +178,73 @@ test("the prompt surface keeps one row above and one below the editor at every w
     assert.deepEqual((await mcpWindow())?.servers, ["docs:active", "web:available"]);
     await evaluate("document.querySelector('dialog.mcp-session-dialog').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");
     assert.equal(await wait("!document.querySelector('dialog.mcp-session-dialog')"), true, "Escape closes the MCP window");
+
+    // The merged browser split button sits right beside the Workspace chip: idle shows Launch tooltip and dropdown; active shows dot, tab summary and selected browser.
+    assert.equal(await wait("!!document.querySelector('.composer-browser-split[data-split=\"true\"]')"), true, "the combined browser split button renders");
+    const idleBrowser = await evaluate(`(()=>{const split=document.querySelector('.composer-browser-split'),main=split.querySelector('.composer-browser-button'),caret=split.querySelector('.composer-browser-caret');
+      return {label:main.getAttribute('aria-label'),title:main.title,dot:!!main.querySelector('.composer-plugin-status-dot'),caretLabel:caret.getAttribute('aria-label'),
+        inside:split.getBoundingClientRect().right<=document.querySelector('.prompt-surface').getBoundingClientRect().right+1}})()`);
+    assert.deepEqual(idleBrowser, { label: "Launch CodeAlta (built-in)", title: "Launch CodeAlta (built-in)", dot: false, caretLabel: "Choose browser", inside: true });
+    await evaluate("document.querySelector('.composer-browser-button').click()");
+    assert.deepEqual(await evaluate("fixture.browserCalls()"), [{ commandId: "builtin:browser/command:browser-open", sessionId: "fixture-session", argument: null }]);
+    // Opening the dropdown shows all browsers with the default marked, and choosing Chrome launches Chrome.
+    await evaluate("document.querySelector('.composer-browser-caret').click()");
+    assert.equal(await wait("document.querySelectorAll('.composer-browser-popover .bp6-menu-item').length===4"), true, "the browser menu opens");
+    const idleMenu = await evaluate(`[...document.querySelectorAll('.composer-browser-popover .bp6-menu-item')].map(item=>({
+      text:item.querySelector('.bp6-text-overflow-ellipsis')?.textContent,selected:item.classList.contains('bp6-selected')||item.closest('[aria-selected]')?.getAttribute('aria-selected')==='true',
+      label:item.querySelector('.bp6-menu-item-label')?.textContent??null}))`);
+    assert.deepEqual(idleMenu, [
+      { text: "CodeAlta (built-in)", selected: true, label: "Default" },
+      { text: "Google Chrome", selected: false, label: null },
+      { text: "Microsoft Edge", selected: false, label: null },
+      { text: "Firefox", selected: false, label: null },
+    ]);
+    await evaluate("[...document.querySelectorAll('.composer-browser-popover .bp6-menu-item')].find(item=>item.textContent.includes('Google Chrome')).click()");
+    assert.equal(await wait("!document.querySelector('.composer-browser-popover .bp6-menu-item')"), true, "selecting a browser closes the menu");
+    assert.deepEqual(await evaluate("fixture.browserCalls()"), [
+      { commandId: "builtin:browser/command:browser-open", sessionId: "fixture-session", argument: null },
+      { commandId: "builtin:browser/command:browser-open", sessionId: "fixture-session", argument: "chrome" },
+    ]);
+    // Once Chrome is active with 2 tabs, the split button shows a status dot and Chrome's state in the tooltip and dropdown.
+    await evaluate(`fixture.setBrowser({ commandId: 'builtin:browser/command:browser-open', activeBrowserId: 'chrome', activeBrowserName: 'Chrome',
+      defaultBrowserId: 'codealta', defaultBrowserName: 'CodeAlta (built-in)', profile: 'isolated', isOpen: true, pageCount: 2, tone: 'info', sandboxed: false,
+      browsers: [{ id: 'codealta', name: 'CodeAlta (built-in)', builtIn: true }, { id: 'chrome', name: 'Google Chrome', builtIn: false },
+        { id: 'edge', name: 'Microsoft Edge', builtIn: false }, { id: 'firefox', name: 'Firefox', builtIn: false }] })`);
+    assert.equal(await wait("document.querySelector('.composer-browser-split')?.dataset.active==='true'"), true, "active browser state updates");
+    const activeBrowser = await evaluate(`(()=>{const main=document.querySelector('.composer-browser-button');
+      return {label:main.getAttribute('aria-label'),title:main.title,tone:main.dataset.tone,dot:!!main.querySelector('.composer-plugin-status-dot')}})()`);
+    assert.deepEqual(activeBrowser, { label: "Browser: Chrome · isolated · 2 tabs", title: "Browser: Chrome · isolated · 2 tabs\nBring Chrome to the front", tone: "info", dot: true });
+    const press = async (key: string, windowsVirtualKeyCode: number, code = key) => {
+      for (const type of ["keyDown", "keyUp"]) await command("Input.dispatchKeyEvent", { type, key, code, windowsVirtualKeyCode });
+    };
+    await evaluate("document.querySelector('.composer-browser-button').focus()");
+    await press("Tab", 9);
+    assert.equal(await evaluate("document.activeElement?.classList.contains('composer-browser-caret')"), true);
+    await press(" ", 32, "Space");
+    assert.equal(await wait("document.querySelectorAll('.composer-browser-popover .bp6-menu-item').length===4"), true, "Space opens the active browser menu");
+    const activeMenu = await evaluate(`[...document.querySelectorAll('.composer-browser-popover .bp6-menu-item')].map(item=>({
+      text:item.querySelector('.bp6-text-overflow-ellipsis')?.textContent,selected:item.classList.contains('bp6-selected')||item.closest('[aria-selected]')?.getAttribute('aria-selected')==='true',
+      label:item.querySelector('.bp6-menu-item-label')?.textContent??null}))`);
+    assert.deepEqual(activeMenu, [
+      { text: "CodeAlta (built-in)", selected: false, label: null },
+      { text: "Google Chrome", selected: true, label: "2 tabs" },
+      { text: "Microsoft Edge", selected: false, label: null },
+      { text: "Firefox", selected: false, label: null },
+    ]);
+    await picture("browser-menu-active-dark");
+    assert.equal(await evaluate("document.querySelector('.composer-browser-popover .bp6-menu').role"), "listbox");
+    assert.equal(await wait("document.activeElement?.closest('[role=option]')?.getAttribute('aria-selected')==='true'"), true, "focus starts on the active browser");
+    await press("ArrowDown", 40);
+    assert.equal(await evaluate("document.activeElement?.textContent"), "Microsoft Edge");
+    await press("Escape", 27);
+    assert.equal(await wait("!document.querySelector('.composer-browser-popover .bp6-menu-item')"), true, "Escape closes the browser menu");
+    assert.equal(await wait("document.activeElement?.classList.contains('composer-browser-caret')"), true, "focus returns to the caret");
+    await press("ArrowDown", 40);
+    assert.equal(await wait("document.activeElement?.closest('[role=option]')?.getAttribute('aria-selected')==='true'"), true);
+    await press("Enter", 13);
+    assert.equal(await wait("!document.querySelector('.composer-browser-popover .bp6-menu-item')"), true);
+    assert.deepEqual(await evaluate("fixture.browserCalls().map(call=>call.argument)"), [null, "chrome", "chrome"], "choosing the active browser names it exactly once");
+
     await evaluate("fixture.subAgents(3, 1)");
 
     const widths = [[1600, "wide"], [1200, "wide"], [900, "medium"], [600, "narrow"], [420, "tiny"]] as const;
@@ -200,7 +267,7 @@ test("the prompt surface keeps one row above and one below the editor at every w
           assert.equal(seen.cache, "37m", `the prompt cache countdown is shown at ${where}`);
           // Where room is short the warning stays, without the time left.
           assert.equal(seen.signIn, density === "narrow" || density === "tiny" ? "icon" : "2d", `the end of the sign-in is shown at ${where}`);
-          assert.ok(seen.workspace && seen.mcp && seen.agent && seen.more, `the chips and the menu are shown at ${where}`);
+          assert.ok(seen.workspace && seen.browser && seen.mcp && seen.agent && seen.more, `the chips and the menu are shown at ${where}`);
           assert.equal(running ? seen.stop : seen.send, true, `the main action is shown at ${where}`);
           if (running) assert.equal(seen.jobs, true, `the background jobs are shown at ${where}`);
           // Where the label of the tasks gives way, their glyph stands beside the count.
@@ -347,6 +414,7 @@ test("the prompt surface keeps one row above and one below the editor at every w
       return {text:name.getBoundingClientRect().width>0?name.scrollWidth>name.clientWidth+1?'cut':name.textContent:null,label:part.getAttribute('aria-label'),title:part.title,worktree:part.dataset.worktree??null,
         tinted:getComputedStyle(part).backgroundColor!=='rgba(0, 0, 0, 0)',order:[...document.querySelectorAll('.workspace-chip .workspace-chip-part')].map(part=>part.classList[1])}})()`;
     assert.equal(await wait("!!document.querySelector('.workspace-chip-work-place') && !!document.querySelector('.workspace-chip-changes .workspace-chip-counts')"), true);
+    assert.equal(await evaluate("!!document.querySelector('.composer-browser-split')"), false, "draft composers have no browser");
     assert.deepEqual(await evaluate(place), { text: "Project folder", label: "Where to work: Project folder", title: "The next session works in the folder of the project",
       worktree: null, tinted: false, order: ["workspace-chip-project", "workspace-chip-work-place", "workspace-chip-place", "workspace-chip-changes"] });
     // It opens the choice of 1.8: Work in, then for a worktree what it starts from and where it is created.

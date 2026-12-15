@@ -258,25 +258,8 @@ public sealed class BrowserPlugin : PluginBase
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         if (!_host.HasUser) return "This application has no user to open a browser for.";
-        if (browser is not null && SessionOf(sessionId) is { IsOpen: true } open && !string.Equals(open.Target.Browser.Id, browser, StringComparison.OrdinalIgnoreCase))
-        {
-            var name = Usages(_settings).FirstOrDefault(usage => string.Equals(usage.Browser.Id, browser, StringComparison.OrdinalIgnoreCase))?.Browser.Name ?? browser;
-            if (ui is null || !await ui.ConfirmAsync("Switch the browser?",
-                    $"This session browses in {open.Target.Browser.Name}. Open {name} instead? The tabs of {open.Target.Browser.Name} for this session close.", cancellationToken).ConfigureAwait(false))
-            {
-                return null;
-            }
-        }
-
-        var activation = await ActivateSessionAsync(sessionId, projectPath, browser, null, _host.UserBrowserHeadless, null, userAsked: true, cancellationToken).ConfigureAwait(false);
-        if (activation.Message is { } message) return message;
-        if (activation.Session is not { } session)
-        {
-            return "Safari is driven by its own MCP server, so CodeAlta cannot open it for a session: choose Chrome, Edge or Firefox in Settings > Extensions > Browser.";
-        }
-
-        // The browser built into the window shows its tabs in a tab of the window, beside the session.
-        if (session.Target.Browser.Engine == BrowserEngine.Embedded) _host.ShowEmbedded?.Invoke(sessionId);
+        var activation = await ActivateSessionAsync(sessionId, projectPath, browser, null, _host.UserBrowserHeadless, null, userAsked: true, cancellationToken, ui).ConfigureAwait(false);
+        if (activation.Session is not { } session) return activation.Message; // Also null when the user declined the switch.
         try
         {
             var result = await session.ShowAsync(() => session.StartPage ??= _files.PageAddress(async token =>
@@ -822,7 +805,7 @@ public sealed class BrowserPlugin : PluginBase
     // Gives a session its browser: the one it has when it fits, else a new one in its place. An agent asks the user before
     // their own browser; the user who opens the browser from the window has asked for it already.
     private async Task<Activation> ActivateSessionAsync(string sessionId, string? workingDirectory, string? browserText, string? profileText, bool headless,
-        Func<AgentPermissionRequest, CancellationToken, ValueTask<AgentPermissionDecision>>? askUser, bool userAsked, CancellationToken cancellationToken)
+        Func<AgentPermissionRequest, CancellationToken, ValueTask<AgentPermissionDecision>>? askUser, bool userAsked, CancellationToken cancellationToken, IPluginUiService? ui = null)
     {
         var settings = _settings;
         if (!BrowserProfileSpec.TryParse(profileText ?? settings.Profile, out var profile))
@@ -847,6 +830,7 @@ public sealed class BrowserPlugin : PluginBase
         if (sandbox is { Mode: "contained" } && (sandbox.Container is null || sandbox.StartProxy is null))
             return Activation.Refusal($"Sandbox profile '{sandbox.Profile}' requires a contained browser. Check mxc and proxy support on this computer.");
 
+        if (sandbox is not null && userAsked) profile = BrowserProfileSpec.Isolated;
         if (sandbox is not null && profile.Kind != BrowserProfileKind.Isolated)
         {
             return Activation.Refusal($"This session is sandboxed (profile '{sandbox.Profile}'): it browses in the isolated profile only, through the network of its sandbox.");
@@ -857,11 +841,23 @@ public sealed class BrowserPlugin : PluginBase
             return Activation.Refusal($"The sandbox of this session (profile '{sandbox.Profile}') cannot run now, so its browser would reach nothing: fix the sandbox, or ask the user.");
         }
 
-        // The browser the user opened from the window stays theirs: an agent that names no other browser nor profile takes it.
-        if (SessionOf(sessionId) is { OpenedByUser: true } opened && browserText is null && profileText is null && BrowserSandbox.SameReach(opened.Sandbox, sandbox))
+        // A user can bring an agent's browser to the front. An agent takes the user's browser only when
+        // it names neither a browser nor a profile, and never across a change of sandbox.
+        var existing = SessionOf(sessionId);
+        if (existing is not null && profileText is null && BrowserSandbox.SameReach(existing.Sandbox, sandbox)
+            && (userAsked ? browserText is null || string.Equals(existing.Target.Browser.Id, browserText, StringComparison.OrdinalIgnoreCase)
+                : existing.OpenedByUser && browserText is null))
         {
-            _host.Activated?.Invoke(sessionId);
-            return new Activation(opened, null, sandbox, null, null, false);
+            if (!userAsked || !existing.Target.Headless || existing.IsUserProfile || headless)
+            {
+                _host.Activated?.Invoke(sessionId);
+                if (userAsked && existing.Target.Browser.Engine == BrowserEngine.Embedded) _host.ShowEmbedded?.Invoke(sessionId);
+                return new Activation(existing, null, sandbox, null, null, false);
+            }
+
+            // A headless browser needs a new, visible window. Keep its browser and profile, not the defaults.
+            browserText = existing.Target.Browser.Id;
+            profile = existing.Target.Profile;
         }
 
         if (profile.Kind == BrowserProfileKind.User && UserProfileRefusal(settings, askUser is not null || userAsked) is { } refusal) return Activation.Refusal(refusal);
@@ -883,6 +879,7 @@ public sealed class BrowserPlugin : PluginBase
             ? usages.FirstOrDefault(usage => usage.Browser.Engine == BrowserEngine.Embedded && usage.Browser.Refusal(profile.Kind) is null) : null;
         string? notChosen = null;
         var choice = shown is not null ? new BrowserChoiceResult(shown.Browser, BrowserChoiceSource.User, "shown beside the session")
+            : userAsked ? ChooseForUser(usages, browserText, settings.Browser, profile.Kind, out notChosen)
             : BrowserChoice.Choose(usages, browserText, settings.Browser, profile.Kind, DateTimeOffset.UtcNow, out notChosen);
         if (choice is null)
         {
@@ -901,7 +898,6 @@ public sealed class BrowserPlugin : PluginBase
         {
             Sandboxed = sandbox is not null,
         };
-        var existing = SessionOf(sessionId);
         BrowserAgentSession session;
         if (existing is not null && existing.Target == target && BrowserSandbox.SameReach(existing.Sandbox, sandbox))
         {
@@ -909,6 +905,17 @@ public sealed class BrowserPlugin : PluginBase
         }
         else
         {
+            // Ask about the actual replacement, including a headless browser that cannot be focused.
+            if (userAsked && existing is { IsOpen: true })
+            {
+                var question = existing.Target.Browser.Id == target.Browser.Id
+                    ? $"Reopen {target.Browser.Name} in a new window? The current tabs of this session close."
+                    : $"This session browses in {existing.Target.Browser.Name}. Open {target.Browser.Name} instead? The tabs of {existing.Target.Browser.Name} for this session close.";
+                if (ui is null || !await ui.ConfirmAsync("Switch the browser?", question, cancellationToken).ConfigureAwait(false)
+                    || SessionOf(sessionId) != existing)
+                    return new Activation(null, null, sandbox, null, null, false);
+            }
+
             // The user's own browser: the user agrees for this session first, on its card.
             if (profile.Kind == BrowserProfileKind.User && !userAsked)
             {
@@ -950,6 +957,17 @@ public sealed class BrowserPlugin : PluginBase
         // What an agent does in the browser built into the window is seen where it happens: its tab beside the session.
         if (embedded) _host.ShowEmbedded?.Invoke(sessionId);
         return new Activation(session, choice, sandbox, null, null, false);
+    }
+
+    // Safari is driven only by its own MCP server. An explicit click on a lone built-in
+    // launcher can still open it when Automatic found no external browser.
+    private static BrowserChoiceResult? ChooseForUser(IReadOnlyList<BrowserUsage> usages, string? requested, string preferred,
+        BrowserProfileKind profile, out string? refusal)
+    {
+        var available = usages.Where(static usage => usage.Browser.Engine != BrowserEngine.Safari).ToArray();
+        if (requested is null && available is [{ Browser.Engine: BrowserEngine.Embedded }])
+            requested = BrowserPluginHost.EmbeddedId;
+        return BrowserChoice.Choose(available, requested, preferred, profile, DateTimeOffset.UtcNow, out refusal);
     }
 
     private string? UserProfileRefusal(BrowserSettings settings, bool canAsk)
@@ -1228,36 +1246,109 @@ public sealed class BrowserPlugin : PluginBase
     // this computer that a user can browse in, but the one the item shows. Read again at most every half minute.
     private IReadOnlyList<PluginStatusAlternative> Alternatives(string? current)
     {
-        var now = DateTimeOffset.UtcNow;
-        var known = _alternatives;
-        if (known is null || now - known.Read > TimeSpan.FromSeconds(30))
-        {
-            var settings = _settings;
-            BrowserProfileSpec.TryParse(settings.Profile, out var profile);
-            var usages = Usages(settings);
-            var chosen = BrowserChoice.Choose(usages, null, settings.Browser, profile.Kind, now, out _)?.Browser.Id;
-            var browsers = usages.Select(static usage => usage.Browser)
-                .Where(browser => browser.Engine != BrowserEngine.Safari && browser.Refusal(profile.Kind) is null && browser.Id != "custom")
-                .Select(static browser => (browser.Id, browser.Name)).ToArray();
-            _alternatives = known = new BrowserAlternatives(now, chosen, browsers);
-        }
-
-        var opens = current ?? known.Chosen;
-        return [.. known.Browsers.Where(browser => !string.Equals(browser.Id, opens, StringComparison.OrdinalIgnoreCase))
+        var known = CachedUsages();
+        var opens = current ?? known.Chosen?.Id;
+        return [.. known.Usages.Select(static usage => usage.Browser)
+            .Where(browser => browser.Engine != BrowserEngine.Safari && browser.Refusal(known.ProfileKind) is null && browser.Id != "custom"
+                && !string.Equals(browser.Id, opens, StringComparison.OrdinalIgnoreCase))
             .Select(static browser => new PluginStatusAlternative(browser.Name, OpenCommand, browser.Id))];
     }
 
-    private sealed record BrowserAlternatives(DateTimeOffset Read, string? Chosen, IReadOnlyList<(string Id, string Name)> Browsers);
+    /// <summary>
+    /// Describes the browser launcher and active browser state for a session in CodeAlta Desktop's composer bar,
+    /// combining the browser button and browser selection into one split control.
+    /// </summary>
+    internal async Task<ComposerBrowserDescriptor?> DescribeComposerBrowserAsync(string? sessionId, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId) || !OffersBrowser) return null;
+        var sandbox = _host.Sandbox is { } read ? await read(sessionId, cancellationToken).ConfigureAwait(false) : null;
+        var sandboxed = sandbox is not null;
+        var known = CachedUsages();
+        var profileKind = sandboxed ? BrowserProfileKind.Isolated : known.ProfileKind;
+        var usages = sandboxed ? [.. known.Usages.Where(static usage => usage.Browser.Engine != BrowserEngine.Embedded)] : known.Usages;
+        var chosen = sandboxed ? ChooseForUser(usages, null, known.SettingsBrowser, profileKind, out _)?.Browser : known.Chosen;
+        var session = SessionOf(sessionId);
+        if (sandboxed && session?.Target.Browser.Engine == BrowserEngine.Embedded) session = null;
+        var browsers = usages.Select(static usage => usage.Browser)
+            .Where(browser => browser.Engine != BrowserEngine.Safari && browser.Refusal(profileKind) is null && browser.Id != "custom")
+            .Select(static browser => new ComposerBrowserOptionDescriptor(browser.Id, browser.Name, browser.Engine == BrowserEngine.Embedded))
+            .ToList();
+        if (chosen is { Id: "custom" } && !browsers.Any(option => string.Equals(option.Id, chosen.Id, StringComparison.OrdinalIgnoreCase)))
+        {
+            browsers.Add(new ComposerBrowserOptionDescriptor(chosen.Id, chosen.Name, false));
+        }
+
+        if (session is not null && !browsers.Any(option => string.Equals(option.Id, session.Target.Browser.Id, StringComparison.OrdinalIgnoreCase)))
+        {
+            browsers.Add(new ComposerBrowserOptionDescriptor(session.Target.Browser.Id, session.Target.Browser.Name, session.Target.Browser.Engine == BrowserEngine.Embedded));
+        }
+
+        var tone = session is null ? (PluginStatusTone?)null
+            : session.IsUserProfile ? PluginStatusTone.Warning
+            : session.IsOpen ? PluginStatusTone.Info
+            : PluginStatusTone.Muted;
+
+        return new ComposerBrowserDescriptor(
+            ActiveBrowserId: session?.Target.Browser.Id,
+            ActiveBrowserName: session is null ? null : ShortBrowserName(session.Target.Browser.Name),
+            DefaultBrowserId: chosen?.Id,
+            DefaultBrowserName: chosen is null ? null : ShortBrowserName(chosen.Name),
+            Profile: session?.Target.Profile.Kind.ToString().ToLowerInvariant(),
+            IsOpen: session?.IsOpen ?? false,
+            PageCount: session?.PageCount ?? 0,
+            Tone: tone,
+            Sandboxed: sandboxed,
+            Browsers: browsers);
+    }
+
+    private BrowserAlternatives CachedUsages()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var settings = _settings;
+        var known = _alternatives;
+        if (known is null || now - known.Read > TimeSpan.FromSeconds(30)
+            || !string.Equals(known.SettingsBrowser, settings.Browser, StringComparison.Ordinal)
+            || !string.Equals(known.SettingsProfile, settings.Profile, StringComparison.Ordinal))
+        {
+            BrowserProfileSpec.TryParse(settings.Profile, out var profile);
+            var usages = Usages(settings);
+            var chosen = ChooseForUser(usages, null, settings.Browser, profile.Kind, out _)?.Browser;
+            _alternatives = known = new BrowserAlternatives(now, settings.Browser, settings.Profile, profile.Kind, chosen, usages);
+        }
+
+        return known;
+    }
+
+    private sealed record BrowserAlternatives(DateTimeOffset Read, string SettingsBrowser, string SettingsProfile, BrowserProfileKind ProfileKind, InstalledBrowser? Chosen, IReadOnlyList<BrowserUsage> Usages);
 
     private volatile BrowserAlternatives? _alternatives;
+
+    /// <summary>Browser launcher and active state of a session for CodeAlta Desktop's composer bar.</summary>
+    internal sealed record ComposerBrowserDescriptor(
+        string? ActiveBrowserId,
+        string? ActiveBrowserName,
+        string? DefaultBrowserId,
+        string? DefaultBrowserName,
+        string? Profile,
+        bool IsOpen,
+        int PageCount,
+        PluginStatusTone? Tone,
+        bool Sandboxed,
+        IReadOnlyList<ComposerBrowserOptionDescriptor> Browsers);
+
+    /// <summary>One selectable browser in CodeAlta Desktop's composer browser dropdown.</summary>
+    internal sealed record ComposerBrowserOptionDescriptor(string Id, string Name, bool BuiltIn);
+
+    internal static string ShortBrowserName(string name)
+        => name.StartsWith("Google ", StringComparison.Ordinal) || name.StartsWith("Microsoft ", StringComparison.Ordinal)
+            ? name[(name.IndexOf(' ') + 1)..]
+            : name;
 
     /// <summary>The status item of a session that has the browser tools: its browser, its profile and its tabs.</summary>
     internal static PluginStatusItem StatusItem(BrowserAgentSession session)
     {
         var pages = session.PageCount;
-        var name = session.Target.Browser.Name.StartsWith("Google ", StringComparison.Ordinal) || session.Target.Browser.Name.StartsWith("Microsoft ", StringComparison.Ordinal)
-            ? session.Target.Browser.Name[(session.Target.Browser.Name.IndexOf(' ') + 1)..]
-            : session.Target.Browser.Name;
+        var name = ShortBrowserName(session.Target.Browser.Name);
         return new PluginStatusItem
         {
             Label = "Browser",

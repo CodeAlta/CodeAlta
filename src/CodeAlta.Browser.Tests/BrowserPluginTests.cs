@@ -1681,6 +1681,100 @@ public sealed class BrowserPluginTests
         StringAssert.Contains(told, "page 2 (selected): Second page");
     }
 
+    [TestMethod]
+    public async Task ComposerBrowser_OpensTheSoleBrowserAndShowsItOncePerClick()
+    {
+        using var folder = new TempFolder();
+        var page = new FakeAnnotatablePage("https://example.com/");
+        var shown = new List<string>();
+        var host = new BrowserPluginHost(folder.Path)
+        {
+            HasUser = true,
+            Environment = new BrowserEnvironment { Platform = BrowserPlatform.Windows, Home = folder.Path, Variable = _ => null },
+            Embedded = _ => ValueTask.FromResult<IBrowserConnection>(new EmbeddedConnection(new EmbeddedContext([page]))),
+            ShowEmbedded = shown.Add,
+        };
+        await using var plugin = await StartAsync(host, new BrowserSettings { Browser = "auto" }, frontend: PluginFrontends.Desktop);
+        var idle = await plugin.DescribeComposerBrowserAsync("s1", default);
+        Assert.AreEqual(BrowserPluginHost.EmbeddedId, idle!.Browsers.Single().Id);
+        Assert.AreEqual(BrowserPluginHost.EmbeddedId, idle.DefaultBrowserId);
+        Assert.IsNull(await plugin.OpenForUserAsync("s1", folder.Path, default));
+        var active = await plugin.DescribeComposerBrowserAsync("s1", default);
+        Assert.AreEqual(BrowserPluginHost.EmbeddedId, active!.ActiveBrowserId);
+        Assert.IsTrue(active.IsOpen);
+        Assert.AreEqual(1, active.PageCount);
+        Assert.IsNull(await plugin.OpenForUserAsync("s1", folder.Path, active.ActiveBrowserId, null, default));
+        CollectionAssert.AreEqual(new[] { "s1", "s1" }, shown);
+        Assert.AreEqual(2, page.BroughtToFront);
+    }
+
+    [TestMethod]
+    public async Task ComposerBrowser_NeverReplacesHeadlessTabsWithoutConfirmation()
+    {
+        if (BrowserTestHost.Find(BrowserEngine.Chromium) is not { } browser)
+        {
+            Assert.Inconclusive("No Chromium browser is installed.");
+            return;
+        }
+
+        using var folder = new TempFolder();
+        var host = new BrowserPluginHost(folder.Path)
+        {
+            HasUser = true, StartTimeout = BrowserStart,
+            Embedded = _ => ValueTask.FromResult<IBrowserConnection>(new EmbeddedConnection(new EmbeddedContext([new FakeAnnotatablePage("https://example.com/")]))),
+        };
+        await using var plugin = await StartAsync(host, new BrowserSettings { Headless = true }, frontend: PluginFrontends.Desktop);
+        await RunAsync(plugin, folder, "s1", ["browser", "activate", "--browser", browser.Id]);
+        var agent = plugin.SessionOf("s1")!;
+        Assert.IsTrue((await CallAsync(plugin.CreateTools(agent), "s1", "list_pages", "{}")).Success);
+        Assert.IsTrue(agent.IsOpen && agent.Target.Headless);
+        Assert.IsNull(await plugin.OpenForUserAsync("s1", folder.Path, default));
+        Assert.IsNull(await plugin.OpenForUserAsync("s1", folder.Path, browser.Id, null, default));
+        Assert.AreSame(agent, plugin.SessionOf("s1"));
+        Assert.IsTrue(agent.IsOpen);
+    }
+
+    [TestMethod]
+    public async Task DescribeComposerBrowser_ReportsIdleAndSandboxedStates()
+    {
+        using var folder = new TempFolder();
+        var host = new BrowserPluginHost(folder.Path)
+        {
+            HasUser = true,
+            StartTimeout = BrowserStart,
+            Embedded = _ => throw new InvalidOperationException("Not opened in this test."),
+        };
+
+        // Non-desktop frontends (CLI/TUI) do not expose the Desktop composer browser split button.
+        await using (var cliPlugin = await StartAsync(host, new BrowserSettings { Browser = BrowserPluginHost.EmbeddedId }, frontend: PluginFrontends.Cli))
+        {
+            Assert.IsNull(await cliPlugin.DescribeComposerBrowserAsync("s1", CancellationToken.None));
+        }
+
+        await using var plugin = await StartAsync(host, new BrowserSettings { Browser = BrowserPluginHost.EmbeddedId }, frontend: PluginFrontends.Desktop);
+        Assert.IsNull(await plugin.DescribeComposerBrowserAsync(null, CancellationToken.None), "draft composers without a session show no browser button");
+
+        var idle = await plugin.DescribeComposerBrowserAsync("s1", CancellationToken.None);
+        Assert.IsNotNull(idle);
+        Assert.IsNull(idle.ActiveBrowserId);
+        Assert.AreEqual(BrowserPluginHost.EmbeddedId, idle.DefaultBrowserId);
+        Assert.AreEqual("CodeAlta (built-in)", idle.DefaultBrowserName);
+        Assert.IsFalse(idle.IsOpen);
+        Assert.IsNull(idle.Tone);
+        Assert.IsFalse(idle.Sandboxed);
+        Assert.IsTrue(idle.Browsers.Any(static option => option.Id == BrowserPluginHost.EmbeddedId && option.BuiltIn));
+
+        // A sandboxed session excludes the built-in browser from its options and default choice.
+        host.Sandbox = static (id, _) => ValueTask.FromResult<BrowserSandbox?>(id == "sandboxed"
+            ? new BrowserSandbox("strict", ["C:\\work"], ["C:\\work"], null)
+            : null);
+        var sandboxed = await plugin.DescribeComposerBrowserAsync("sandboxed", CancellationToken.None);
+        Assert.IsNotNull(sandboxed);
+        Assert.IsTrue(sandboxed.Sandboxed);
+        Assert.IsFalse(sandboxed.Browsers.Any(static option => option.BuiltIn), "sandboxed sessions cannot use the built-in browser");
+        Assert.AreNotEqual(BrowserPluginHost.EmbeddedId, sandboxed.DefaultBrowserId);
+    }
+
     // What a run of the session s1 is told of its tabs.
     private static async Task<string> ToldAsync(BrowserPlugin plugin)
     {
@@ -1713,7 +1807,7 @@ public sealed class BrowserPluginTests
             }, host.StateRoot);
     }
 
-    private static async Task<BrowserPlugin> StartAsync(BrowserPluginHost host, BrowserSettings settings, IPluginSessionService? sessions = null, MemoryState? state = null)
+    private static async Task<BrowserPlugin> StartAsync(BrowserPluginHost host, BrowserSettings settings, IPluginSessionService? sessions = null, MemoryState? state = null, PluginFrontends frontend = PluginFrontends.Cli)
     {
         state ??= new MemoryState();
         await state.WriteJsonAsync(PluginStateScope.User, "settings.json", settings);
@@ -1722,7 +1816,7 @@ public sealed class BrowserPluginTests
         plugin.AttachRuntimeContext(new PluginRuntimeContext
         {
             Plugin = PluginDescriptorFactory.FromType(typeof(BrowserPlugin)),
-            Host = new PluginHostInfo { ApplicationName = "CodeAlta", Version = "test", HostApiVersion = "1", UserDataDirectory = host.StateRoot, Frontend = PluginFrontends.Cli },
+            Host = new PluginHostInfo { ApplicationName = "CodeAlta", Version = "test", HostApiVersion = "1", UserDataDirectory = host.StateRoot, Frontend = frontend },
             Logger = services.Logger,
             Services = services,
             PackageDirectory = host.StateRoot,

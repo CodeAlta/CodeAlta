@@ -973,6 +973,8 @@ internal sealed record BootClosing(string? Step, int Seconds, bool CanForceExit)
 [JsonSerializable(typeof(CloudContinueResponse))]
 [JsonSerializable(typeof(BrowserSessionRequest))]
 [JsonSerializable(typeof(ComposerStatusAlternative))]
+[JsonSerializable(typeof(ComposerBrowserStatus))]
+[JsonSerializable(typeof(ComposerBrowserOption))]
 [JsonSerializable(typeof(BrowserOpenRequest))]
 [JsonSerializable(typeof(BrowserPageRequest))]
 [JsonSerializable(typeof(BrowserMoveRequest))]

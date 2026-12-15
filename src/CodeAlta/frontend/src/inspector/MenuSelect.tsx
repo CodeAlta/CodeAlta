@@ -18,8 +18,8 @@ export function menuSelectKeyTarget(key: string, index: number, count: number): 
     : key === "Home" ? 0 : key === "End" ? count - 1 : null;
 }
 
-// Up, Down, Home and End move through the options as they do in a native list.
-function moveFocus(event: KeyboardEvent<HTMLUListElement>) {
+/** Up, Down, Home and End move through the options as they do in a native list. */
+export function moveMenuOptionFocus(event: KeyboardEvent<HTMLUListElement>) {
   const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("[role=option] > .bp6-menu-item:not(.bp6-disabled)"));
   const next = menuSelectKeyTarget(event.key, items.indexOf(document.activeElement as HTMLElement), items.length);
   if (next === null) return;
@@ -47,7 +47,7 @@ export function MenuSelect<T extends string = string>({ id, value, options, disa
 }>) {
   const shown = options.find(option => option.value === value) ?? null;
   const menu = (
-    <Menu className="ca-menu-select-menu" role="listbox" aria-label={ariaLabel} onKeyDown={moveFocus}>
+    <Menu className="ca-menu-select-menu" role="listbox" aria-label={ariaLabel} onKeyDown={moveMenuOptionFocus}>
       {options.map((option, index) => (
         <Fragment key={option.value}>
           {option.group && option.group !== options[index - 1]?.group && <MenuDivider title={option.group} />}

@@ -1,4 +1,5 @@
 using CodeAlta.Catalog;
+using CodeAlta.Plugin.Browser;
 using CodeAlta.Plugin.Mcp;
 using CodeAlta.Plugins;
 using CodeAlta.Plugins.Abstractions;
@@ -23,6 +24,8 @@ internal sealed class ComposerStatusService
     /// <summary>Plugin id of the built-in MCP plugin, as used in the configuration.</summary>
     internal const string McpPluginId = "mcp";
 
+    private const string BrowserRuntimeKey = "builtin:" + BrowserPlugin.Id;
+
     /// <summary>Largest number of items in one response.</summary>
     internal const int MaximumItems = 8;
 
@@ -31,6 +34,9 @@ internal sealed class ComposerStatusService
 
     /// <summary>Largest number of other ways to run one item.</summary>
     internal const int MaximumAlternatives = 12;
+
+    /// <summary>The browser catalog also includes release channels, Chrome for Testing and a custom executable.</summary>
+    internal const int MaximumBrowsers = 32;
 
     /// <summary>Largest number of MCP servers in one <c>mcp</c> response.</summary>
     internal const int MaximumMcpServers = 64;
@@ -104,6 +110,7 @@ internal sealed class ComposerStatusService
         try
         {
             var items = new List<ComposerStatusItem>();
+            ComposerBrowserStatus? browser = null;
             var (snapshot, inSpace) = await SnapshotAsync(project.Root, request, cancellationToken).ConfigureAwait(false);
             var active = _plugins?.ActivePlugins ?? [];
             var plugin = active.Select(static plugin => plugin.Instance).OfType<McpPlugin>().FirstOrDefault();
@@ -120,10 +127,42 @@ internal sealed class ComposerStatusService
                 };
                 var statuses = _plugins.Adapter.GetStatusEntries(active, PluginUiRegion.SessionStatus, options);
                 var commands = _plugins.Adapter.GetContributions<PluginCommandContribution>(PluginPoint.Command, options);
+                var browserCommandId = commands.FirstOrDefault(candidate =>
+                    string.Equals(candidate.Handle.PluginRuntimeKey, BrowserRuntimeKey, StringComparison.Ordinal)
+                    && string.Equals(((PluginCommandContribution)candidate.Contribution).Name, BrowserPlugin.OpenCommand, StringComparison.OrdinalIgnoreCase))?.Handle.RuntimeContributionKey;
+                if (browserCommandId is not null && active.Select(static entry => entry.Instance).OfType<BrowserPlugin>().FirstOrDefault() is { } browserPlugin)
+                {
+                    var described = await browserPlugin.DescribeComposerBrowserAsync(request.SessionId, cancellationToken).ConfigureAwait(false);
+                    if (described is not null)
+                    {
+                        var browserOptions = described.Browsers.Take(MaximumBrowsers)
+                            .Select(static option => new ComposerBrowserOption(Cut(option.Id), Cut(option.Name), option.BuiltIn))
+                            .Where(static option => option.Id.Length > 0 && option.Name.Length > 0)
+                            .ToArray();
+                        browser = new ComposerBrowserStatus(
+                            browserCommandId,
+                            described.ActiveBrowserId is null ? null : Cut(described.ActiveBrowserId),
+                            described.ActiveBrowserName is null ? null : Cut(described.ActiveBrowserName),
+                            described.DefaultBrowserId is null ? null : Cut(described.DefaultBrowserId),
+                            described.DefaultBrowserName is null ? null : Cut(described.DefaultBrowserName),
+                            described.Profile is null ? null : Cut(described.Profile),
+                            described.IsOpen,
+                            Math.Max(0, described.PageCount),
+                            described.Tone is { } tone ? ToneName(tone) : null,
+                            described.Sandboxed,
+                            browserOptions);
+                    }
+                }
+
                 for (var index = 0; index < statuses.Count; index++)
                 {
                     // An item can run a command of its own plugin.
                     var (registration, item) = (statuses[index].Registration, statuses[index].Item);
+                    if (browser is not null && string.Equals(registration.Handle.PluginRuntimeKey, BrowserRuntimeKey, StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
                     string? CommandOf(string? name) => name is null ? null : commands.FirstOrDefault(candidate =>
                         string.Equals(candidate.Handle.PluginRuntimeKey, registration.Handle.PluginRuntimeKey, StringComparison.Ordinal)
                         && string.Equals(((PluginCommandContribution)candidate.Contribution).Name, name, StringComparison.OrdinalIgnoreCase))?.Handle.RuntimeContributionKey;
@@ -136,7 +175,7 @@ internal sealed class ComposerStatusService
                 }
             }
 
-            return new("ok", request.ProjectId, [.. items.Take(MaximumItems)]);
+            return new("ok", request.ProjectId, [.. items.Take(MaximumItems)], browser);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -239,14 +278,16 @@ internal sealed class ComposerStatusService
     }
 
     private static ComposerStatusItem Item(string pluginId, string name, PluginStatusItem status, string? settingsPage)
-        => new(pluginId, name, Cut(status.Label), Cut(status.Text), status.Tone switch
-        {
-            PluginStatusTone.Success => "success",
-            PluginStatusTone.Warning => "warning",
-            PluginStatusTone.Error => "error",
-            PluginStatusTone.Muted => "muted",
-            _ => "info",
-        }, settingsPage);
+        => new(pluginId, name, Cut(status.Label), Cut(status.Text), ToneName(status.Tone), settingsPage);
+
+    private static string ToneName(PluginStatusTone tone) => tone switch
+    {
+        PluginStatusTone.Success => "success",
+        PluginStatusTone.Warning => "warning",
+        PluginStatusTone.Error => "error",
+        PluginStatusTone.Muted => "muted",
+        _ => "info",
+    };
 
     private static string Cut(string text)
     {
@@ -265,7 +306,42 @@ internal sealed class ComposerStatusService
 internal sealed record ComposerStatusRequest(string ExpectedEpoch, string? ProjectId, string? SessionId = null);
 
 /// <summary><c>ok</c> with the items in display order, or a refusal code with none.</summary>
-internal sealed record ComposerStatusResponse(string Status, string? ProjectId, ComposerStatusItem[] Items);
+/// <param name="Status"><c>ok</c> or a refusal code.</param>
+/// <param name="ProjectId">The asked project.</param>
+/// <param name="Items">The status items in display order.</param>
+/// <param name="Browser">The combined browser launcher and active browser state for the session, or null.</param>
+internal sealed record ComposerStatusResponse(string Status, string? ProjectId, ComposerStatusItem[] Items, ComposerBrowserStatus? Browser = null);
+
+/// <summary>Combined browser launcher and active status for a session's composer bar.</summary>
+/// <param name="CommandId">The plugin command that opens or switches the browser.</param>
+/// <param name="ActiveBrowserId">The active browser id for this session, or null when no browser is active.</param>
+/// <param name="ActiveBrowserName">The short display name of the active browser, or null.</param>
+/// <param name="DefaultBrowserId">The browser id launched when no browser is active yet, or null.</param>
+/// <param name="DefaultBrowserName">The short display name of the default browser, or null.</param>
+/// <param name="Profile">The profile kind of the active browser (<c>isolated</c>, <c>persistent</c>, <c>user</c>), or null.</param>
+/// <param name="IsOpen">Whether the active browser currently has open tabs.</param>
+/// <param name="PageCount">The number of open tabs in the active browser.</param>
+/// <param name="Tone">The status dot tone when active (<c>info</c>, <c>warning</c>, <c>muted</c>), or null when idle.</param>
+/// <param name="Sandboxed">Whether the session is sandboxed (excluding the built-in browser).</param>
+/// <param name="Browsers">The browsers available to launch or switch to from the dropdown.</param>
+internal sealed record ComposerBrowserStatus(
+    string CommandId,
+    string? ActiveBrowserId,
+    string? ActiveBrowserName,
+    string? DefaultBrowserId,
+    string? DefaultBrowserName,
+    string? Profile,
+    bool IsOpen,
+    int PageCount,
+    string? Tone,
+    bool Sandboxed,
+    ComposerBrowserOption[] Browsers);
+
+/// <summary>One browser listed in the composer browser dropdown.</summary>
+/// <param name="Id">The browser identifier passed to the open command.</param>
+/// <param name="Name">The display name shown in the menu.</param>
+/// <param name="BuiltIn">Whether this option is CodeAlta's built-in browser.</param>
+internal sealed record ComposerBrowserOption(string Id, string Name, bool BuiltIn);
 
 /// <summary>One plugin status item of the composer.</summary>
 /// <param name="PluginId">The plugin that contributes the item.</param>

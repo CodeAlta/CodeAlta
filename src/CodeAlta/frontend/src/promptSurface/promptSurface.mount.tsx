@@ -1,7 +1,7 @@
 // Test-owned mount of the production prompt surface: the owned composer with the chrome the window gives it (the
 // Workspace chip, the MCP status, the sub-agents at work) against a scripted host. `fixture.split(true)` shows two
 // panes side by side, as a split view does.
-import { createElement, useSyncExternalStore } from "react";
+import { StrictMode, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { OwnedSessionPanel } from "../OwnedSessionPanel";
 import { ComposerChrome } from "../composerChrome";
@@ -21,6 +21,7 @@ import { Button } from "@blueprintjs/core";
 import { AppIcon } from "../AppIcon";
 import { ComposerSelectionFields, SendSplitButton } from "../ComposerSurface";
 import { ReadOnlyComposer } from "../ReadOnlyComposer";
+import { PluginUiContext, noPluginContributions, pluginsChangedEvent, type PluginUiValue } from "../pluginUi";
 import { ProviderBrandsContext, type ProviderBrands } from "../ProviderIcon";
 import { SpeechContext, type Speech } from "../speech/speech";
 import { createFixtureHost, createFixtureMicrophone } from "../speech/speechFixture";
@@ -62,8 +63,35 @@ const shared = {
 let archives = 0;
 const project = { id: "project-1", name: "CodeAlta", path: "C:\\Users\\alexa\\.alta\\worktrees\\codealta\\mellow-chisel-pz93" };
 const readGit = async () => ({ status: "ok", projectId: project.id, branch: "alta/mellow-chisel-pz93", detached: false, insertions: 94, deletions: 32, changedFiles: 7 });
+let browserState: Record<string, unknown> | null = {
+  commandId: "builtin:browser/command:browser-open",
+  activeBrowserId: null,
+  activeBrowserName: null,
+  defaultBrowserId: "codealta",
+  defaultBrowserName: "CodeAlta (built-in)",
+  profile: null,
+  isOpen: false,
+  pageCount: 0,
+  tone: null,
+  sandboxed: false,
+  browsers: [
+    { id: "codealta", name: "CodeAlta (built-in)", builtIn: true },
+    { id: "chrome", name: "Google Chrome", builtIn: false },
+    { id: "edge", name: "Microsoft Edge", builtIn: false },
+    { id: "firefox", name: "Firefox", builtIn: false },
+  ],
+};
+const browserCalls: Array<{ commandId: string; sessionId: string | null; argument: string | null }> = [];
+const pluginUiValue: PluginUiValue = {
+  epoch,
+  projectId: project.id,
+  contributions: noPluginContributions,
+  run: (commandId, pane) => { browserCalls.push({ commandId, sessionId: pane?.sessionId ?? null, argument: pane?.argument ?? null }); },
+  runNamed: () => { },
+};
 const readStatus = async ({ projectId }: { projectId: string | null }) => ({ status: "ok", projectId,
-  items: [{ pluginId: "mcp", name: "mcp-status", label: "MCP", text: "1/1 · tools not loaded", tone: "warning", settingsPage: "mcp" }] });
+  items: [{ pluginId: "mcp", name: "mcp-status", label: "MCP", text: "1/1 · tools not loaded", tone: "warning", settingsPage: "mcp" }],
+  browser: browserState });
 // The servers and tools the MCP chip shows: the session uses docs, and could activate web.
 const mcpTool = (name: string, description: string, active: boolean) => ({ name, alias: `mcp__docs__${name}`, title: null, description,
   arguments: [{ name: "query", description: "What to look for" }], enabled: true, active });
@@ -133,7 +161,7 @@ function Pane({ sessionId }: { sessionId: string }) {
         worktree={{ path: project.path, name: "mellow-chisel-pz93", missing: false }} onShowChanges={() => { changesShown++; }} onOpenEditor={() => { editorsOpened++; }}
         onOpenTerminal={() => { }} folderSwitch={{ running: run !== null, api: folderApi,
           onSwitch: async target => { folderSwitches.push(target); return { kind: "switched", worktreePath: target.kind === "worktree" ? target.folder : null, branch: null, warnings: [] }; } }} />,
-    status: <ComposerStatus epoch={epoch} projectId={project.id} sessionId={sessionId} read={readStatus} readMcp={readMcp} />,
+    status: <ComposerStatus epoch={epoch} projectId={project.id} sessionId={sessionId} read={readStatus} readMcp={readMcp} allowBrowser={!state.draft} />,
     subAgents: state.subAgents.length ? <SubAgentsChip sessions={state.subAgents} /> : undefined };
   // The composer at the bottom of its pane, as in the window.
   return <div className="session-workspace" style={{ flex: "1 1 0", minWidth: 0, alignSelf: "stretch", display: "flex", flexDirection: "column", justifyContent: "flex-end" }}>
@@ -164,12 +192,12 @@ function Fixture() {
   useSyncExternalStore(listener => { listeners.add(listener); return () => listeners.delete(listener); }, () => state);
   const speech = useSpeechInstall(speechHost.api, speechHost.epoch, "en", { microphones: speechMicrophone.microphones, silenceAfter: 300, sendWait: 1_500 });
   fixture.speech = speech;
-  return <SpeechContext.Provider value={speech}><ProviderBrandsContext.Provider value={brands}><ExternalOpenerContext.Provider value={externalOpener}>
+  return <PluginUiContext.Provider value={pluginUiValue}><SpeechContext.Provider value={speech}><ProviderBrandsContext.Provider value={brands}><ExternalOpenerContext.Provider value={externalOpener}>
     <div id="workspace-shell" className="ide-shell" style={{ display: "flex", gap: 8, alignItems: "flex-end", padding: 8, height: "100vh", boxSizing: "border-box" }}>
       <Pane sessionId="fixture-session" />
       {state.split && <Pane sessionId="fixture-session-2" />}
     </div>
-  </ExternalOpenerContext.Provider></ProviderBrandsContext.Provider></SpeechContext.Provider>;
+  </ExternalOpenerContext.Provider></ProviderBrandsContext.Provider></SpeechContext.Provider></PluginUiContext.Provider>;
 }
 
 const fixture = {
@@ -201,6 +229,10 @@ const fixture = {
   starts: () => starts,
   /** How many times Archive was chosen in the `⋯` menu. */
   archives: () => archives,
+  /** Updates the browser state returned by composerStatus.read and notifies composers. */
+  setBrowser(next: Record<string, unknown> | null) { browserState = next; window.dispatchEvent(new Event(pluginsChangedEvent)); },
+  /** Browser command invocations made through the merged browser split button. */
+  browserCalls: () => [...browserCalls],
 };
 Object.assign(window, { fixture });
-createRoot(document.getElementById("app")!).render(createElement(Fixture));
+createRoot(document.getElementById("app")!).render(<StrictMode><Fixture /></StrictMode>);

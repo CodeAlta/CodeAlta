@@ -1,5 +1,10 @@
+using CodeAlta.Browser.Drivers;
 using CodeAlta.Catalog;
+using CodeAlta.Desktop.Browser.Embedded;
 using CodeAlta.Desktop.Rpc;
+using CodeAlta.Plugin.Browser;
+using CodeAlta.Plugins;
+using CodeAlta.Plugins.Abstractions;
 
 namespace CodeAlta.Desktop.Tests;
 
@@ -131,6 +136,47 @@ public sealed class ComposerStatusRpcTests
         File.WriteAllText(fixture.GlobalPolicy, "[plugins.mcp]\nenabled = false\n");
         var disabled = await fixture.Service.ReadMcpAsync(new(Epoch, null), default);
         Assert.AreEqual(("ok", false, 0), (disabled.Status, disabled.Enabled, disabled.Servers.Length));
+    }
+
+    [TestMethod]
+    public async Task Read_PopulatesCombinedBrowserStatusAndSuppressesDuplicateStatusItem()
+    {
+        using var fixture = await Fixture.CreateAsync();
+        await using var browsers = DesktopBrowsersTests.CreateWithFakeViews();
+        var browserHost = new BrowserPluginHost(Path.Combine(fixture.Home, ".alta", "browser"))
+        {
+            HasUser = true,
+            Embedded = _ => ValueTask.FromResult<IBrowserConnection>(new EmbeddedBrowserConnection(browsers)),
+        };
+        await using var runtime = new PluginRuntimeManager();
+        await runtime.StartAsync(new PluginRuntimeManagerOptions
+        {
+            GlobalRoot = Path.Combine(fixture.Home, ".alta"),
+            Frontend = PluginFrontends.Desktop,
+            BuiltIns = [DesktopPlugins.BrowserDefinition(browserHost, PluginFrontends.Desktop)],
+        });
+        var service = new ComposerStatusService(fixture.Projects, Epoch, fixture.Home, runtime);
+
+        var draft = await service.ReadAsync(new(Epoch, fixture.Project.Id, null), default);
+        Assert.AreEqual("ok", draft.Status);
+        Assert.IsNull(draft.Browser, "a draft composer without a session has no browser launcher");
+
+        var session = await service.ReadAsync(new(Epoch, fixture.Project.Id, "session-1"), default);
+        Assert.AreEqual("ok", session.Status);
+        Assert.IsNotNull(session.Browser);
+        Assert.AreEqual(BrowserPluginHost.EmbeddedId, session.Browser.DefaultBrowserId);
+        Assert.AreEqual("CodeAlta (built-in)", session.Browser.DefaultBrowserName);
+        Assert.IsNull(session.Browser.ActiveBrowserId);
+        Assert.IsTrue(session.Browser.Browsers.Any(static option => option.Id == BrowserPluginHost.EmbeddedId && option.BuiltIn));
+        // Only a session that actually has browser tools contributes the old status item.
+        const string sessionId = "01a1aaa3-0f76-722b-820e-491d20e5d5d8";
+        var plugin = runtime.ActivePlugins.Select(entry => entry.Instance).OfType<BrowserPlugin>().Single();
+        Assert.AreEqual("ok", (await browsers.OpenAsync(sessionId, "example.com")).Status);
+        Assert.IsNull(await plugin.OpenForUserAsync(sessionId, null, default));
+        Assert.IsNotNull(plugin.StatusOf(sessionId));
+        var active = await service.ReadAsync(new(Epoch, null, sessionId), default);
+        Assert.AreEqual(BrowserPluginHost.EmbeddedId, active.Browser?.ActiveBrowserId);
+        Assert.IsFalse(active.Items.Any(static item => item.Label == "Browser"), "the merged browser control replaces the active Browser status item");
     }
 
     private sealed class Fixture : IDisposable

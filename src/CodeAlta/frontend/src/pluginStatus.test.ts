@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { composerStatusItems, sameComposerStatus } from "./pluginStatus";
+import { composerBrowserStatus, composerStatusItems, sameComposerBrowser, sameComposerStatus } from "./pluginStatus";
 
 const mcp = { pluginId: "mcp", name: "mcp-status", label: "MCP", text: "2/3 · 1 unavailable · tools not loaded", tone: "warning", settingsPage: "mcp", builtIn: true };
 
@@ -48,4 +48,68 @@ test("composer status keeps the other ways to run an item, and leaves out the ma
   assert.equal(sameComposerStatus([item], [same]), true);
   const [fewer] = composerStatusItems({ status: "ok", projectId: null, items: [{ ...browser, alternatives: browser.alternatives.slice(1) }] }, null)!;
   assert.equal(sameComposerStatus([item], [fewer]), false, "Another menu is another item.");
+});
+
+test("the browser catalog is not truncated to a plugin item's twelve alternatives", () => {
+  const browsers = Array.from({ length: 14 }, (_, index) => ({ id: `browser-${index}`, name: `Browser ${index}` }));
+  const browser = { commandId: "browser/open", activeBrowserId: "browser-13", browsers };
+  const status = composerBrowserStatus({ status: "ok", projectId: null, items: [], browser }, null);
+  assert.equal(status?.browsers.at(-1)?.id, browser.activeBrowserId);
+});
+
+test("composer browser status validates browser options and active state", () => {
+  const raw = {
+    commandId: "builtin:browser/command:browser-open",
+    activeBrowserId: "chrome",
+    activeBrowserName: "Chrome",
+    defaultBrowserId: "codealta",
+    defaultBrowserName: "CodeAlta (built-in)",
+    profile: "isolated",
+    isOpen: true,
+    pageCount: 2,
+    tone: "info",
+    sandboxed: false,
+    browsers: [
+      { id: "codealta", name: "CodeAlta (built-in)", builtIn: true },
+      { id: "chrome", name: "Google Chrome", builtIn: false },
+      { id: "CHROME", name: "Duplicate", builtIn: false },
+      { id: "", name: "Invalid", builtIn: false },
+      { id: "bad", name: "Bad\u0001", builtIn: false },
+    ],
+  };
+  const parsed = composerBrowserStatus({ status: "ok", projectId: "p1", items: [], browser: raw }, "p1");
+  assert.deepEqual(parsed, {
+    commandId: "builtin:browser/command:browser-open",
+    activeBrowserId: "chrome",
+    activeBrowserName: "Chrome",
+    defaultBrowserId: "codealta",
+    defaultBrowserName: "CodeAlta (built-in)",
+    profile: "isolated",
+    isOpen: true,
+    pageCount: 2,
+    tone: "info",
+    sandboxed: false,
+    browsers: [
+      { id: "codealta", name: "CodeAlta (built-in)", builtIn: true },
+      { id: "chrome", name: "Google Chrome", builtIn: false },
+    ],
+  });
+  assert.equal(composerBrowserStatus({ status: "ok", projectId: "p2", items: [], browser: raw }, "p1"), null);
+  assert.equal(composerBrowserStatus({ status: "ok", projectId: "p1", items: [], browser: null }, "p1"), null);
+  assert.equal(composerBrowserStatus({ status: "ok", projectId: "p1", items: [], browser: { ...raw, commandId: "" } }, "p1"), null);
+
+  // When idle (no activeBrowserId), active-only fields are cleared cleanly.
+  const idle = composerBrowserStatus({ status: "ok", projectId: "p1", items: [], browser: { ...raw, activeBrowserId: null, isOpen: true, pageCount: 3, tone: "warning" } }, "p1");
+  assert.equal(idle?.activeBrowserId, null);
+  assert.equal(idle?.isOpen, false);
+  assert.equal(idle?.pageCount, 0);
+  assert.equal(idle?.tone, null);
+
+  // Equality checks every visible field.
+  assert.equal(sameComposerBrowser(parsed, { ...parsed!, browsers: [...parsed!.browsers] }), true);
+  assert.equal(sameComposerBrowser(parsed, { ...parsed!, pageCount: 3 }), false);
+  assert.equal(sameComposerBrowser(parsed, { ...parsed!, tone: "warning" }), false);
+  assert.equal(sameComposerBrowser(parsed, { ...parsed!, browsers: parsed!.browsers.slice(0, 1) }), false);
+  assert.equal(sameComposerBrowser(parsed, null), false);
+  assert.equal(sameComposerBrowser(null, null), true);
 });

@@ -3490,7 +3490,7 @@ dialog.system-prompt-dialog .app-window-body pre.prompt-source-text { margin: 0;
 .workspace-chip { flex: 0 1 auto; display: inline-flex; align-items: stretch; min-width: 0; height: var(--prompt-chip-height); border: 1px solid var(--line); border-radius: 7px; background: var(--panel-2); overflow: hidden; }
 .workspace-chip > .bp6-popover-target { flex: 0 1 auto; display: inline-flex; align-items: stretch; min-width: 0; }
 .prompt-surface button.workspace-chip-part { display: inline-flex; align-items: center; gap: 6px; min-width: 0; min-height: 0; margin: 0; padding: 0 8px; border: 0; border-radius: 0; background: transparent; color: var(--muted); font: inherit; font-size: 12px; white-space: nowrap; overflow: hidden; cursor: pointer; }
-.workspace-chip-changes, .workspace-chip-artifact, .workspace-chip-editor, .workspace-chip-terminal, .workspace-chip-browser { flex: none; }
+.workspace-chip-changes, .workspace-chip-artifact, .workspace-chip-editor, .workspace-chip-terminal { flex: none; }
 .prompt-surface button.workspace-chip-part:not(.workspace-chip-project) { border-left: 1px solid var(--line); }
 .prompt-surface button.workspace-chip-part:hover, .prompt-surface button.workspace-chip-part:focus-visible, .prompt-surface button.workspace-chip-part[aria-expanded="true"] { background: var(--panel-3); color: var(--text); outline: none; }
 .workspace-chip-part svg { flex: none; }
@@ -3544,6 +3544,24 @@ span.workspace-chip-part.workspace-chip-changes { display: inline-flex; align-it
 .composer-plugin-status-item[data-tone="error"] .composer-plugin-status-dot { background: var(--red); }
 .composer-plugin-status-item[data-tone="muted"] .composer-plugin-status-dot { background: var(--muted); }
 .composer-plugin-status-item[data-tone="error"] strong { color: var(--red); }
+/* Combined browser launcher and picker split button: compact globe + optional status dot, joined with a dropdown caret. */
+.composer-browser-split { flex: none; display: inline-flex; align-items: stretch; }
+.composer-browser-split > .bp6-popover-target { display: inline-flex; align-items: stretch; }
+.composer-browser-button.bp6-button, .composer-browser-caret.bp6-button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: var(--prompt-chip-height); min-height: var(--prompt-chip-height); min-width: 0; padding: 0 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel-2); color: var(--muted); font-size: 12px; white-space: nowrap; }
+.composer-browser-button.bp6-button .bp6-button-text { display: inline-flex; align-items: center; gap: 5px; }
+.composer-browser-button.bp6-button:hover, .composer-browser-button.bp6-button:focus-visible, .composer-browser-caret.bp6-button:hover, .composer-browser-caret.bp6-button:focus-visible, .composer-browser-caret.bp6-button[aria-expanded="true"] { background: var(--panel-3); color: var(--text); }
+.composer-browser-button.bp6-button:focus-visible, .composer-browser-caret.bp6-button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.composer-browser-split[data-split="true"] > .composer-browser-button.bp6-button { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.composer-browser-split .composer-browser-caret.bp6-button { padding: 0 5px; border-left: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; }
+.composer-browser-button[data-tone="success"] .composer-plugin-status-dot, .composer-browser-menu-state[data-tone="success"] .composer-plugin-status-dot { background: var(--green); }
+.composer-browser-button[data-tone="warning"] .composer-plugin-status-dot, .composer-browser-menu-state[data-tone="warning"] .composer-plugin-status-dot { background: var(--yellow); }
+.composer-browser-button[data-tone="error"] .composer-plugin-status-dot, .composer-browser-menu-state[data-tone="error"] .composer-plugin-status-dot { background: var(--red); }
+.composer-browser-button[data-tone="muted"] .composer-plugin-status-dot, .composer-browser-menu-state[data-tone="muted"] .composer-plugin-status-dot { background: var(--muted); }
+.composer-browser-menu-state { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted); }
+.composer-browser-menu-default { font-size: 11.5px; color: var(--muted); }
+.composer-browser-popover .bp6-menu { min-width: 210px; max-width: min(400px, calc(100vw - 24px)); max-height: min(440px, 70vh); overflow-y: auto; }
+.composer-browser-popover .bp6-menu-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.composer-browser-popover .bp6-menu-item.bp6-selected { background: var(--accent-soft); }
 /* The MCP window of a session: a summary, a filter, then each server with its tools. Green is what the session has. */
 dialog.mcp-session-dialog[open] > .app-window > .app-window-body { padding: 0; }
 .mcp-session-page { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; }
@@ -3751,6 +3769,8 @@ dialog.mcp-session-dialog[open] > .app-window > .app-window-body { padding: 0; }
 .prompt-surface[data-density="tiny"] button.workspace-chip-part { padding: 0 6px; }
 .prompt-surface[data-density="tiny"] .workspace-chip-place .workspace-chip-name, .prompt-surface[data-density="tiny"] .workspace-chip-caret { display: none; }
 .prompt-surface[data-density="tiny"] .composer-plugin-status-item strong { display: none; }
+.prompt-surface[data-density="tiny"] .composer-browser-button.bp6-button { padding: 0 6px; }
+.prompt-surface[data-density="tiny"] .composer-browser-split .composer-browser-caret.bp6-button { padding: 0 4px; }
 /* The tiniest surface keeps the icon of the changes; the code editor stays in the Workspace popover. */
 .prompt-surface[data-density="tiny"] .workspace-chip-changes .workspace-chip-counts, .prompt-surface[data-density="tiny"] .workspace-chip-editor { display: none; }
 /* The reasoning is the first part of the Agent chip to go (it stays in its tooltip and its form), the agent prompt the
