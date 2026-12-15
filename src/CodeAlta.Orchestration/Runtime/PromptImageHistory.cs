@@ -1,7 +1,10 @@
 using System.Security;
 using System.Text;
 using System.Text.Json;
+using CodeAlta.Agent;
+using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog;
+using CodeAlta.Core.IO;
 
 namespace CodeAlta.Orchestration.Runtime;
 
@@ -34,6 +37,9 @@ public enum PromptImageReadStatus
 
     /// <summary>The journal or the file could not be read.</summary>
     ReadFailed,
+
+    /// <summary>The file is on the machine of a session of the fleet: this computer cannot open it.</summary>
+    Remote,
 }
 
 /// <summary>One image of a persisted user message, or the reason it is not served.</summary>
@@ -51,6 +57,69 @@ public static class PromptImageHistory
     /// <summary>Largest image file served, in bytes.</summary>
     public const int MaximumImageBytes = 8 * 1024 * 1024;
 
+    /// <summary>Most attachments <see cref="ListAttachmentsAsync"/> lists for one session: the newest ones.</summary>
+    public const int MaximumListedAttachments = 2000;
+
+    /// <summary>Lists the attachments of a session in journal order, keeping only the newest entries during the scan.</summary>
+    /// <param name="store">The session store that owns the journal.</param>
+    /// <param name="sessionId">An existing session identifier.</param>
+    /// <param name="cancellationToken">Cancels lookup, admission or scanning.</param>
+    /// <returns>The newest attachments, including their original indexes within their records.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="store"/> is null.</exception>
+    /// <exception cref="ArgumentException">The session identifier is blank.</exception>
+    /// <exception cref="IOException">The journal is missing or cannot be read.</exception>
+    /// <exception cref="UnauthorizedAccessException">Journal access is denied.</exception>
+    /// <exception cref="OperationCanceledException">The read is canceled.</exception>
+    public static async Task<SessionAttachmentList> ListAttachmentsAsync(FileSystemAgentSessionStore store, string sessionId, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        var attachments = new Queue<SessionAttachmentEntry>();
+        var truncated = false;
+        await store.ReadAttachmentRecordsAsync(sessionId, Visit, cancellationToken).ConfigureAwait(false);
+        return new(attachments.ToArray(), truncated);
+
+        void Visit(AgentSessionHistoryEntry record)
+        {
+            if (record.Event is not AgentContentCompletedEvent { Kind: AgentContentKind.User or AgentContentKind.ToolOutput } message) return;
+            var fromUser = message.Kind == AgentContentKind.User;
+            var tool = !fromUser && message.Details is { ValueKind: JsonValueKind.Object } details && Text(details, "toolName") is { } name
+                ? Label(name) : null;
+            Append(ReadImages(message.Details), SessionAttachmentKind.Image);
+            if (fromUser) Append(ReadFiles(message.Details), SessionAttachmentKind.File);
+
+            void Append(IReadOnlyList<PromptImageAttachmentReference> items, SessionAttachmentKind kind)
+            {
+                for (var index = 0; index < items.Count; index++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (attachments.Count == MaximumListedAttachments)
+                    {
+                        attachments.Dequeue();
+                        truncated = true;
+                    }
+
+                    var item = items[index];
+                    var file = FileName(item.Path);
+                    var mediaType = PromptImageAttachmentStore.ValidMediaType(item.MediaType) ? item.MediaType
+                        : kind == SessionAttachmentKind.Image ? "image/*" : "application/octet-stream";
+                    attachments.Enqueue(new(record.Offset, index, kind, Label(item.Title), mediaType, fromUser, tool, message.Timestamp,
+                        file.Length <= 200 && !file.Any(char.IsControl) ? file : ""));
+                }
+            }
+        }
+    }
+
+    // Display names sometimes repeat an absolute path. Keep only the name and bound retained text even
+    // for the live tool, which does not go through the desktop's history projection.
+    private static string Label(string text)
+    {
+        text = text.Trim();
+        if (text.StartsWith('/') || text.StartsWith('\\') || text.Length > 1 && text[1] == ':' && char.IsAsciiLetter(text[0]))
+            text = FileName(text);
+        if (text.Length <= 256) return text;
+        return text[..(char.IsHighSurrogate(text[255]) ? 255 : 256)];
+    }
+
     /// <summary>
     /// Lists the images recorded in the details of a user message or of a tool result, in the order their
     /// indexes name them.
@@ -58,8 +127,8 @@ public static class PromptImageHistory
     /// <param name="details">The details of a completed user or tool-output content event.</param>
     /// <returns>
     /// The <c>localImage</c> input items, then the entries of a legacy <c>attachments</c> list, then the
-    /// <c>localImage</c> items of a tool result. A missing title is the file name and a missing media type is
-    /// <c>image/*</c>.
+    /// <c>localImage</c> items of a tool result. A missing title is the name of the file the tool read, when it read one
+    /// alone (<c>readFiles</c>), else the name of the saved file; a missing media type is <c>image/*</c>.
     /// </returns>
     public static IReadOnlyList<PromptImageAttachmentReference> ReadImages(JsonElement? details)
     {
@@ -81,11 +150,25 @@ public static class PromptImageHistory
         if (root.TryGetProperty("result", out var result) && result.ValueKind == JsonValueKind.Object
             && result.TryGetProperty("items", out var resultItems) && resultItems.ValueKind == JsonValueKind.Array)
         {
+            // A tool that read one picture (Claude Code's Read) names it by its file, not by the copy the session saved.
+            var read = ReadFileName(root);
             foreach (var item in resultItems.EnumerateArray())
-                if (IsLocalImage(item)) Add(images, Text(item, "path"), Text(item, "displayName"), Text(item, "mediaType"));
+                if (IsLocalImage(item)) Add(images, Text(item, "path"), Text(item, "displayName") ?? read, Text(item, "mediaType"));
         }
 
         return images;
+    }
+
+    // The name of the one file a tool read, as its details record it; null when it read none or several.
+    private static string? ReadFileName(JsonElement details)
+    {
+        if (!details.TryGetProperty("readFiles", out var files) || files.ValueKind != JsonValueKind.Array || files.GetArrayLength() != 1) return null;
+        var file = files[0];
+        if (file.ValueKind != JsonValueKind.String) return null;
+        string? path;
+        try { path = file.GetString(); }
+        catch (InvalidOperationException) { return null; } // An escaped unpaired surrogate is not text.
+        return string.IsNullOrWhiteSpace(path) || FileName(path) is not { Length: > 0 } name ? null : name;
     }
 
     /// <summary>Lists the files attached to a user message (its <c>localFile</c> input items), in their order.</summary>
@@ -207,7 +290,7 @@ public static class PromptImageHistory
     /// <returns>The bytes and the media type found in the file's header, or the reason for the refusal.</returns>
     /// <remarks>
     /// The folder and every folder below it down to the file must be ordinary directories: a symbolic link or a
-    /// junction is refused, like a path that leaves the folder. The check and the read are not one atomic step.
+    /// junction is refused, like a path that leaves the folder. The read uses the checked file handle.
     /// </remarks>
     /// <exception cref="ArgumentException"><paramref name="directory"/> is blank.</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="maximumBytes"/> is not positive.</exception>
@@ -217,35 +300,16 @@ public static class PromptImageHistory
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(maximumBytes, 0);
         static PromptImageReadResult Refused(PromptImageReadStatus status) => new(status);
-        if (string.IsNullOrWhiteSpace(path) || path.Contains('\0') || !Path.IsPathFullyQualified(path)) return Refused(PromptImageReadStatus.OutsideStore);
+        cancellationToken.ThrowIfCancellationRequested();
+        var located = OpenFile(directory, path, out _, out var opened);
+        if (located != PromptImageReadStatus.Ok) return Refused(located);
         try
         {
-            var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
-            var full = Path.GetFullPath(path);
-            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-            if (full.Length <= root.Length + 1 || !full.StartsWith(root, comparison) || full[root.Length] != Path.DirectorySeparatorChar)
-                return Refused(PromptImageReadStatus.OutsideStore);
-            var segments = full[(root.Length + 1)..].Split(Path.DirectorySeparatorChar);
-            var current = root;
-            for (var index = 0; index <= segments.Length; index++)
-            {
-                FileAttributes attributes;
-                try { attributes = File.GetAttributes(current); }
-                catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
-                {
-                    return Refused(PromptImageReadStatus.MissingFile);
-                }
-
-                if ((attributes & FileAttributes.ReparsePoint) != 0) return Refused(PromptImageReadStatus.OutsideStore);
-                // Every segment but the last is a folder, and the last is a file.
-                if (((attributes & FileAttributes.Directory) != 0) == (index == segments.Length)) return Refused(PromptImageReadStatus.MissingFile);
-                if (index < segments.Length) current = Path.Combine(current, segments[index]);
-            }
-
-            await using var stream = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 64 * 1024, useAsync: true);
-            if (stream.Length > maximumBytes) return Refused(PromptImageReadStatus.TooLarge);
+            await using var stream = opened!;
+            var length = stream.Length;
+            if (length > maximumBytes || length >= int.MaxValue) return Refused(PromptImageReadStatus.TooLarge);
             // One byte more than the length shows a file that grew past the maximum while it was read.
-            var buffer = new byte[(int)stream.Length + 1];
+            var buffer = new byte[(int)length + 1];
             var count = 0;
             while (count < buffer.Length)
             {
@@ -270,6 +334,98 @@ public static class PromptImageHistory
         {
             return Refused(PromptImageReadStatus.OutsideStore); // Not a path this platform can name.
         }
+    }
+
+    /// <summary>Finds a file a record names when it is a file of a session's attachment folder.</summary>
+    /// <param name="directory">The session's attachment folder.</param>
+    /// <param name="path">The path a record names.</param>
+    /// <param name="fullPath">The full path of the file; null unless <see cref="PromptImageReadStatus.Ok"/>.</param>
+    /// <returns>
+    /// <see cref="PromptImageReadStatus.Ok"/>; <see cref="PromptImageReadStatus.OutsideStore"/> for a path that leaves the
+    /// folder, goes through a symbolic link or a junction, or is not one this platform can name;
+    /// <see cref="PromptImageReadStatus.MissingFile"/> when the file is not there; or
+    /// <see cref="PromptImageReadStatus.ReadFailed"/>.
+    /// </returns>
+    /// <remarks>The folder and every folder below it down to the file must be ordinary directories. The check is not atomic with what the caller does next.</remarks>
+    /// <exception cref="ArgumentException"><paramref name="directory"/> is blank.</exception>
+    public static PromptImageReadStatus LocateFile(string directory, string path, out string? fullPath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
+        var status = OpenFile(directory, path, out fullPath, out var opened);
+        opened?.Dispose();
+        return status;
+    }
+
+    private static PromptImageReadStatus OpenFile(string directory, string path, out string? fullPath, out FileStream? opened)
+    {
+        fullPath = null;
+        opened = null;
+        if (string.IsNullOrWhiteSpace(path) || path.Contains('\0') || !Path.IsPathFullyQualified(path)) return PromptImageReadStatus.OutsideStore;
+        // Reject network and device paths before normalization can probe a share for a short name.
+        if (OperatingSystem.IsWindows() && (path[1] != ':' || path.AsSpan(2).Contains(':'))) return PromptImageReadStatus.OutsideStore;
+        try
+        {
+            var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+            var full = Path.GetFullPath(path);
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            if (full.Length <= root.Length + 1 || !full.StartsWith(root, comparison) || full[root.Length] != Path.DirectorySeparatorChar)
+                return PromptImageReadStatus.OutsideStore;
+            // Keep the session's own spelling of the root even on case-sensitive Windows directories.
+            if (OperatingSystem.IsWindows()) full = string.Concat(root, full.AsSpan(root.Length));
+            // Resolve links above the session's attachment folder (for example a relocated ~/.alta),
+            // while checking the attachment folder itself and every segment below it without following links.
+            var parent = Path.GetDirectoryName(root);
+            var physicalRoot = parent is { Length: > 0 } ? Path.Combine(PhysicalPath.Resolve(parent), Path.GetFileName(root)) : root;
+            var physicalFull = string.Concat(physicalRoot, full.AsSpan(root.Length));
+            try
+            {
+                // Walk by handle from the attachment folder: no segment below it can redirect the read, and a hard link or a pipe is not a saved copy.
+                opened = parent is { Length: > 0 }
+                    ? RegularFileHandles.OpenGranted(physicalFull, physicalRoot, write: false)
+                    : RegularFileHandles.OpenRegular(physicalFull, physicalRoot, write: false);
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return ClassifyRejected(physicalRoot, physicalFull);
+            }
+
+            fullPath = physicalFull;
+            return PromptImageReadStatus.Ok;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            return PromptImageReadStatus.ReadFailed;
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException)
+        {
+            return PromptImageReadStatus.OutsideStore; // Not a path this platform can name.
+        }
+    }
+
+    // OpenGranted/OpenRegular refuses absent entries, links, directories and hard links with the same exception.
+    private static PromptImageReadStatus ClassifyRejected(string physicalRoot, string physicalFull)
+    {
+        var segments = physicalFull[(physicalRoot.Length + 1)..].Split(Path.DirectorySeparatorChar);
+        var current = physicalRoot;
+        for (var index = 0; index <= segments.Length; index++)
+        {
+            FileAttributes attributes;
+            try { attributes = File.GetAttributes(current); }
+            catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+            {
+                return PromptImageReadStatus.MissingFile;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+            {
+                return PromptImageReadStatus.ReadFailed;
+            }
+
+            if ((attributes & FileAttributes.ReparsePoint) != 0) return PromptImageReadStatus.OutsideStore;
+            if (((attributes & FileAttributes.Directory) != 0) == (index == segments.Length)) return PromptImageReadStatus.MissingFile;
+            if (index < segments.Length) current = Path.Combine(current, segments[index]);
+        }
+
+        return PromptImageReadStatus.OutsideStore;
     }
 
     /// <summary>Names the image format a file starts with.</summary>
@@ -302,3 +458,36 @@ public static class PromptImageHistory
         catch (InvalidOperationException) { return null; } // An escaped unpaired surrogate is not text.
     }
 }
+
+/// <summary>Where the saved copy of a file attached to a user message is, or why it is not found.</summary>
+/// <param name="Status">The outcome, as <see cref="PromptImageHistory.LocateFile"/> says it.</param>
+/// <param name="Path">The full path of the file; null unless <see cref="PromptImageReadStatus.Ok"/>.</param>
+public sealed record AttachedFileLocation(PromptImageReadStatus Status, string? Path);
+
+/// <summary>What an attachment of a session is.</summary>
+public enum SessionAttachmentKind
+{
+    /// <summary>An image of a user message or of a tool result (<see cref="PromptImageHistory.ReadImages"/>).</summary>
+    Image,
+
+    /// <summary>A file attached to a user message (<see cref="PromptImageHistory.ReadFiles"/>).</summary>
+    File,
+}
+
+/// <summary>One attachment a session keeps: where its record is in the journal, and what it is.</summary>
+/// <param name="Offset">The journal offset of the user message or tool result that names the attachment.</param>
+/// <param name="Index">The index of the attachment among those of its kind in the record.</param>
+/// <param name="Kind">Whether it is an image or another file.</param>
+/// <param name="Title">The title the record gives it, or the name of its file.</param>
+/// <param name="MediaType">The media type the record gives it: <c>image/*</c> or <c>application/octet-stream</c> when it gives none.</param>
+/// <param name="FromUser">Whether the user gave it in a message, rather than a tool in its result.</param>
+/// <param name="ToolName">The name of the tool whose result holds it; null for an attachment of the user.</param>
+/// <param name="Timestamp">When the record was written.</param>
+/// <param name="FileName">The name of its saved copy in the folder of the session, never a path.</param>
+public sealed record SessionAttachmentEntry(long Offset, int Index, SessionAttachmentKind Kind, string Title, string MediaType, bool FromUser, string? ToolName,
+    DateTimeOffset Timestamp, string FileName);
+
+/// <summary>The attachments a session keeps, in journal order.</summary>
+/// <param name="Attachments">The attachments, at most <see cref="PromptImageHistory.MaximumListedAttachments"/> of the newest.</param>
+/// <param name="Truncated">Whether the session has older attachments that are not listed.</param>
+public sealed record SessionAttachmentList(IReadOnlyList<SessionAttachmentEntry> Attachments, bool Truncated);

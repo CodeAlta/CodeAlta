@@ -63,6 +63,8 @@ import { createMarkdownImageCache, markdownImageRequest, type MarkdownImages } f
 import { MarkdownChartDataContext, MarkdownImagesContext, MarkdownLinkScopeContext, TerminalPasteContext } from "./MarkdownContent";
 import { readTimeline } from "./readTimeline";
 import { createTimelineImageCache } from "./timelineImages";
+import { SessionAttachmentsWindow } from "./sessionAttachments/SessionAttachmentsWindow";
+import { listSessionAttachments } from "./sessionAttachments/sessionAttachments";
 import { createToolCallCache } from "./toolCallReader";
 import { createSystemPromptCache } from "./systemPromptReader";
 import { SystemPromptDiffContext } from "./SystemPromptDialog";
@@ -4455,6 +4457,20 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
 
   // What plugins contribute for the selected project: their commands and shortcuts, and their prompt pickers.
   const pluginEpoch = owned ? status?.hostEpoch ?? null : null;
+  // The window of the attachments of a session, opened from the menu of its row, the menu of its prompt or by a command; it reads
+  // its images as its timeline does.
+  const [attachmentsWindow, setAttachmentsWindow] = useState<Readonly<{ sessionId: string; title: string; rewinds: number }> | null>(null);
+  // A rewind made here is known before the list of sessions says it; one made elsewhere (the alta tool) comes with the list.
+  const paneRewinds = (id: string, rewindCount: number) => Math.max(rewindCount, rewoundHere.get(id) ?? 0);
+  const attachmentRewinds = attachmentsWindow ? paneRewinds(attachmentsWindow.sessionId,
+    snapshot?.sessions.find(session => session.id === attachmentsWindow.sessionId)?.rewindCount ?? attachmentsWindow.rewinds) : 0;
+  const attachmentsReader = useMemo(() => attachmentsWindow && pluginEpoch !== null ? timelineImages.reader(pluginEpoch, attachmentsWindow.sessionId, attachmentRewinds) : null,
+    [timelineImages, pluginEpoch, attachmentsWindow, attachmentRewinds]);
+  function openSessionAttachments(session: WorkspaceSession) {
+    setAttachmentsWindow({ sessionId: session.id, title: session.title, rewinds: paneRewinds(session.id, session.rewindCount) });
+  }
+  const sessionAttachmentsEntries = (session: WorkspaceSession): SessionMenuEntry[] => pluginEpoch === null ? []
+    : [{ key: "attachments", label: `${t("Attachments")}…`, icon: "attach", onSelect: () => openSessionAttachments(session) }];
   // What plugins ask of the window for their tabs, and push to them, is read from the host that runs them.
   useEffect(() => pluginEpoch ? canvasHub.connect(pluginEpoch) : undefined, [canvasHub, pluginEpoch]);
   // The settings as one catalog: the search of Settings and of the window read it; the page of the main window keeps
@@ -4617,6 +4633,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     switch (command) {
       case "sessionInfo": case "messagePrevious": case "messageNext": case "messageFirst": case "messageLatest": case "toggleNotes": case "findInSession": return session;
       case "bookmarkPrevious": case "bookmarkNext": case "bookmarkSession": return ownedSession && bookmarkHost.hub.getSnapshot().available;
+      case "sessionAttachments": return ownedSession && pluginEpoch !== null;
       case "usage": case "reminders": case "nextPrompt": case "modelSelector": case "steer": return ownedSession;
       case "sideQuestion": return canAskSideQuestion(ownedSession, selectedSession, !!selectedSession && inCloud(selectedSession));
       case "shellCommand": return ownedSession && !!selectedSession && !selectedSession.machineId && !selectedSession.archived && !inCloud(selectedSession) && !!activeComposerControl("section.prompt-surface");
@@ -4767,6 +4784,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       case "bookmarks": openFile(bookmarksTab); break;
       case "reviews": openWorkItems({ projectId: null, kind: "review" }); break;
       case "bookmarkSession": if (selectedSession) void toggleSessionBookmark(selectedSession.id); break;
+      case "sessionAttachments": if (selectedSession) openSessionAttachments(selectedSession); break;
       case "bookmarkPrevious": case "bookmarkNext": {
         const pane = timelineCommand.current;
         if (pane?.sessionId === selectedSession?.id && !pane?.stepBookmark(command === "bookmarkNext" ? 1 : -1)) bookmarkNotice("There is no other bookmark that way.");
@@ -5290,7 +5308,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       onBrowse={() => scopeSessionAction(scope, "browse")} browseKeys={commandKeys(commandDefinitions.find(command => command.id === "browseSessions")!)[0]}
       extended={extra > 0} tree={sessionTree} marks={session => sessionMarks(session, scope)} claudeCode={claudeCodeGroup}
       access={session => rowAccess(session, scope)} questions={sessionRowQuestions}
-      onAction={(session, action, focusPrompt) => openScopeSession(scope, session, action, focusPrompt)} onKeep={session => keepSession(scope, session)} menuEntries={session => sessionCanvasEntries(session, project)} actionEntries={session => [...sessionCloudEntries(session, scope), ...sessionBookmarkEntries(session), ...sessionLineageEntries(session), ...sessionReviewEntries(session), ...sessionMachineEntries(session), ...sessionPreviewEntries(session)]}
+      onAction={(session, action, focusPrompt) => openScopeSession(scope, session, action, focusPrompt)} onKeep={session => keepSession(scope, session)} menuEntries={session => sessionCanvasEntries(session, project)} actionEntries={session => [...sessionCloudEntries(session, scope), ...sessionBookmarkEntries(session), ...sessionAttachmentsEntries(session), ...sessionLineageEntries(session), ...sessionReviewEntries(session), ...sessionMachineEntries(session), ...sessionPreviewEntries(session)]}
       openEntries={sessionEditorEntries} deleteAsks={confirms.sessionDelete}
       archiveAsks={session => archivableDescendants(catalog.current?.sessions ?? [], session.id).length > 0}
       spaces={spacesState.available && spacesState.spaces.length > 1}
@@ -7043,8 +7061,6 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const backgroundTabs = snapshot && status?.hostEpoch ? backgroundSessionTabs(snapshot, queuedSessions, tabView.open, wholeCatalog) : undefined;
   const paneCatalog = (shown: WorkspaceSnapshot, tab: SessionTab) => wholeCatalog && !shown.sessions.some(row => row.id === tab.sessionId)
     && backgroundTabs?.some(value => value.sessionId === tab.sessionId) ? wholeCatalog : shown;
-  // A rewind made here is known before the list of sessions says it; one made elsewhere (the alta tool) comes with the list.
-  const paneRewinds = (id: string, rewindCount: number) => Math.max(rewindCount, rewoundHere.get(id) ?? 0);
   const frontTab = activeDockNodeId(tabView, fileTabs);
   const dockReady = tabsReady && !!snapshot && view === "workspace";
   // The strip has reconciled its model by then, and the next key must see the tab just shown.
@@ -7344,7 +7360,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                 onNewSession={scope => { showScopeDraft(scope, false, true); showArtifactOfProject(scope); }}
                 secondaryMarks={cardSecondaryMarks}
                 menuEntries={(session, project) => sessionCanvasEntries(session, project)}
-                actionEntries={(session, scope) => [...sessionCloudEntries(session, scope), ...sessionBookmarkEntries(session), ...sessionLineageEntries(session), ...sessionReviewEntries(session), ...sessionMachineEntries(session), ...sessionPreviewEntries(session)]}
+                actionEntries={(session, scope) => [...sessionCloudEntries(session, scope), ...sessionBookmarkEntries(session), ...sessionAttachmentsEntries(session), ...sessionLineageEntries(session), ...sessionReviewEntries(session), ...sessionMachineEntries(session), ...sessionPreviewEntries(session)]}
                 openEntries={sessionEditorEntries}
                 deleteAsks={confirms.sessionDelete}
                 archiveAsks={session => archivableDescendants(catalog.current?.sessions ?? [], session.id).length > 0}
@@ -7532,6 +7548,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                   ...openElsewhereEntries(t, session, providerLogos.get(session.providerKey?.toLowerCase() ?? "")?.type, access, action => runSessionMenuAction(action, session, menu)),
                   ...sessionCloudEntries(session, projectId),
                   ...sessionBookmarkEntries(session),
+                  ...sessionAttachmentsEntries(session),
                   ...sessionLineageEntries(session),
                   ...sessionReviewEntries(session),
                   ...sessionMachineEntries(session),
@@ -7631,7 +7648,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                   && admitted() && currentView.current === "workspace" && !settingsVisible.current && currentHostEpoch.current === status?.hostEpoch }}
                 preferredComposerHeight={composerHeights.get(composerSizeKey(status?.hostEpoch ?? null, tab.projectId, row.id))}
                 onComposerHeight={height => setComposerHeights(sizes => rememberComposerHeight(sizes, composerSizeKey(status?.hostEpoch ?? null, tab.projectId, row.id), height))}
-                onOpenCatalog={navigate} onOpenDocumentation={openDocumentation} onOpenReminders={openSelectedReminders} onOpenHelp={openHelp} onOpenCommands={openCommandSearch}
+                onOpenCatalog={navigate} onOpenDocumentation={openDocumentation} onOpenReminders={openSelectedReminders} onOpenAttachments={pluginEpoch === null ? undefined : () => openSessionAttachments(row)} onOpenHelp={openHelp} onOpenCommands={openCommandSearch}
                 readReminders={readReminders} reminderActions={reminderActions} status={status} mutation={mutation}
                 activeReminderCount={activeReminders ? activeReminders.get(row.id) ?? 0 : null}
                 autoSend={autoSend.current?.sessionId === row.id ? { text: autoSend.current.text, images: autoSend.current.images, consume: () => { autoSend.current = null; } } : null}
@@ -8073,6 +8090,14 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       onSave={() => void saveAndLeaveSpace(leavingSpace)} onDiscard={() => showSpace(leavingSpace.spaceId, leavingSpace.target, true)}
       onCancel={() => { cancelSaveFollowUp(); setLeavingSpace(null); }} />}
     {dialog === "help" && <CommandHelp onClose={closeHelp} pluginCommands={pluginContributed.commands} />}
+    {attachmentsWindow && attachmentsReader && pluginEpoch !== null && <SessionAttachmentsWindow key={`${attachmentsWindow.sessionId}:${pluginEpoch}:${attachmentRewinds}`} title={plainTitle(attachmentsWindow.title)} read={attachmentsReader}
+      list={signal => listSessionAttachments(promptImages.list, pluginEpoch, attachmentsWindow.sessionId, signal)} onClose={() => setAttachmentsWindow(null)}
+      platform={demoMode ? null : shellPreferences?.platform ?? null}
+      onRevealFile={async file => {
+        try { return (await promptImages.revealFile({ expectedEpoch: pluginEpoch, sessionId: attachmentsWindow.sessionId, offset: file.offset, index: file.index })).status === "ok"; }
+        catch { return false; }
+      }}
+      onReveal={offset => { bookmarkHost.reveals.open(attachmentsWindow.sessionId, offset); void openAutomationSession(attachmentsWindow.sessionId); }} />}
     {releaseNotesShown && <ReleaseNotesDialog version={releaseNotesShown.version} onClose={() => setReleaseNotesShown(null)}
       update={owned ? availableUpdate(appUpdateResult) : null}
       onInstallUpdate={installUpdate} hideOnStartup={releaseNotesPreferences.hideOnStartup}
@@ -8518,7 +8543,7 @@ function promptBackComposer(sessionId: string): PromptBackComposer {
 // The run of a session whose prompt was last given back to its composer: a prompt is given back once, whatever reads the window again.
 const unsentPromptKey = (sessionId: string) => `codealta.desktop.unsentPrompt.${sessionId}`;
 
-function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellCommands, canAdmit, remoteControlRequest = null, cloud = null, session, snapshot, selectedProjectId, preferredComposerHeight, onComposerHeight, infoTrigger: sharedInfoTrigger, infoLifetime, remindersTrigger: sharedRemindersTrigger, compactTrigger: sharedCompactTrigger, onOpenReminders, onOpenHelp, onOpenCommands, onOpenDocumentation, readReminders, reminderActions, status, mutation, submissions, timelineImages, toolRecords, steering, compaction, abortRuns, queue, draftIndicators, askActions, display, scrollMemory, runtimeReader, permissionReviewer, heldReviewer, inputReviewer, configuration: configurationSnapshot, selections, timelineCommand, onOpenCatalog, visible = true, active = true, observing = true, notesHidden = false, notesMemory, onActivate, notesReader, activeReminderCount = null, autoSend = null, onRunActivity, automation, workCards, rewinds = 0, branch = null, bookmarks = null, lineage, waitingSubSessions, subSessions, archive = null, sessionSpaces = null, heldElsewhere = null }: {
+function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellCommands, canAdmit, remoteControlRequest = null, cloud = null, session, snapshot, selectedProjectId, preferredComposerHeight, onComposerHeight, infoTrigger: sharedInfoTrigger, infoLifetime, remindersTrigger: sharedRemindersTrigger, compactTrigger: sharedCompactTrigger, onOpenReminders, onOpenAttachments, onOpenHelp, onOpenCommands, onOpenDocumentation, readReminders, reminderActions, status, mutation, submissions, timelineImages, toolRecords, steering, compaction, abortRuns, queue, draftIndicators, askActions, display, scrollMemory, runtimeReader, permissionReviewer, heldReviewer, inputReviewer, configuration: configurationSnapshot, selections, timelineCommand, onOpenCatalog, visible = true, active = true, observing = true, notesHidden = false, notesMemory, onActivate, notesReader, activeReminderCount = null, autoSend = null, onRunActivity, automation, workCards, rewinds = 0, branch = null, bookmarks = null, lineage, waitingSubSessions, subSessions, archive = null, sessionSpaces = null, heldElsewhere = null }: {
   sideQuestions: SideQuestions;
   shellCommands: ShellCommands;
   canAdmit: () => boolean;
@@ -8581,6 +8606,8 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
   infoLifetime: SessionInfoLifetime;
   remindersTrigger: RefObject<HTMLButtonElement | null>;
   onOpenReminders: (sessionId: string, epoch: string, projectId: string | null) => void;
+  /** Opens the window of the attachments of the session; absent where they cannot be read. */
+  onOpenAttachments?: () => void;
   onOpenHelp: () => void;
   onOpenCommands: () => void;
   onOpenCatalog: (page: "models" | "prompts" | "providers") => void;
@@ -8930,7 +8957,7 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
               persistedUsage={persistedUsage} usageTarget={ownedSession && verifiedReminderCountTarget(snapshot, session, selectedProjectId) ? {
                 epoch: status.hostEpoch, sessionId: session.id, createdAt: session.createdAt, scope: selectedProjectId === null ? "global" : "project",
                 projectId: selectedProjectId, expectedProjectPath: selectedProjectId === null ? null : session.workspacePath } : null}
-              onOpenCatalog={onOpenCatalog} onOpenDocumentation={onOpenDocumentation} timelineNotices={timelineNotices} liveState={ownedSession ? live : null} inputLifetime={infoLifetime} remindersTrigger={remindersTrigger} compactTrigger={compactTrigger} infoControl={infoControl} projectId={selectedProjectId} onOpenReminders={() => onOpenReminders(session.id, status.hostEpoch!, selectedProjectId)} onOpenHelp={onOpenHelp} onOpenCommands={onOpenCommands}
+              onOpenCatalog={onOpenCatalog} onOpenDocumentation={onOpenDocumentation} timelineNotices={timelineNotices} liveState={ownedSession ? live : null} inputLifetime={infoLifetime} remindersTrigger={remindersTrigger} compactTrigger={compactTrigger} infoControl={infoControl} projectId={selectedProjectId} onOpenReminders={() => onOpenReminders(session.id, status.hostEpoch!, selectedProjectId)} onOpenAttachments={onOpenAttachments} onOpenHelp={onOpenHelp} onOpenCommands={onOpenCommands}
               onSideQuestion={ownedSession && !session.machineId ? question => { shellCommands.close(session.id); if (question) sideQuestions.ask(session.id, question); else sideQuestions.list(session.id); } : undefined}
               sideQuestionCount={sideQuestionView.threads.length}
               onSideQuestions={() => { if (sideQuestions.isOpen(session.id)) sideQuestions.close(session.id); else { shellCommands.close(session.id); sideQuestions.list(session.id); } }}

@@ -1,7 +1,7 @@
-import { useState, type ComponentProps } from "react";
-import { Button, ButtonGroup, Card, HTMLSelect, Slider, Switch } from "@blueprintjs/core";
+import type { ComponentProps } from "react";
+import { Button, ButtonGroup, Card, HTMLSelect, Switch } from "@blueprintjs/core";
 import { AppIcon, type IconName } from "./AppIcon";
-import { useElementSize } from "./AppWindow";
+import { MeasuredSlider } from "./MeasuredSlider";
 import { ChangesViewSetting } from "./changes/ChangesViewSetting";
 import { ColorSchemeSettings } from "./ColorSchemeSettings";
 import type { ProjectSort } from "./explorer/projectRail";
@@ -18,19 +18,10 @@ import { defaultRecentSessionCount, defaultSubAgentCount } from "./recentSession
 /** The icon of each theme choice, shared with the title-bar switch. */
 export const themeIcons: Readonly<Record<Theme, IconName>> = { dark: "themeDark", light: "themeLight", system: "themeSystem" };
 
-/**
- * The slider of the width of the conversation. Blueprint's slider measures its track once, when it is mounted, and
- * the pages of Settings are mounted before their dialog is shown, when nothing has a size: every press was then
- * read as the smallest or the largest width. The slider is made again when the room it has changes, so it always
- * reads a press on the track it is shown with.
- */
+/** The slider of the width of the conversation: the pages of Settings are mounted before their dialog is shown (see MeasuredSlider). */
 function SessionWidthSlider({ value, label, onChange }: { value: number; label: string; onChange: (value: number) => void }) {
-  const [room, setRoom] = useState<HTMLDivElement | null>(null);
-  const { width } = useElementSize(room);
-  return <div ref={setRoom} className="settings-session-slider">
-    <Slider key={width} min={minimumSessionWidth} max={maximumSessionWidth} stepSize={sessionWidthStep} labelRenderer={false}
-      value={clampSessionWidth(value)} onChange={next => { if (next !== value) onChange(next); }} handleHtmlProps={{ "aria-label": label }} />
-  </div>;
+  return <MeasuredSlider className="settings-session-slider" min={minimumSessionWidth} max={maximumSessionWidth} stepSize={sessionWidthStep} labelRenderer={false}
+    value={clampSessionWidth(value)} onChange={next => { if (next !== value) onChange(next); }} handleHtmlProps={{ "aria-label": label }} />;
 }
 
 export function AppearanceSettings({ theme, setTheme, darker, setDarker, schemes, sort, setSort, desktopCollapsed, setDesktopCollapsed, notices, recentSessionCount, setRecentSessionCount, subAgentCount, setSubAgentCount, titleBarButtons, setTitleBarButtons, sessionWidth, setSessionWidth }: {

@@ -108,7 +108,7 @@ export function sendFailureMessage(status: string, reason?: string): string {
 
 const noWaitingSubSessions: readonly WaitingSubSession[] = [];
 
-export function OwnedSessionPanel({ headless = false, remote = false, composerOwner, canAdmit = () => true, onRunActivity, toolOutputs, sessionId, epoch, projectId = null, usageTarget, persistedUsage = null, infoControl, submissions, steering, compaction, abortRuns, queue, capability, runtimeReader, permissionReviewer, heldReviewer = null, configuration, draftIndicators, selections, remindersTrigger, compactTrigger, onOpenReminders, onOpenHelp, onOpenCommands, reminderActions, readReminderCount, activeReminderCount = null, archive = null, autoSend = null, inputLifetime, liveState, timelineNotices, onOpenCatalog, onOpenDocumentation, onSideQuestion, sideQuestionCount = 0, onSideQuestions, shellCommands, shellSlot = null, onShellPanel, active = true, observing = true, remoteControlRequest = null, waitingSubSessions = noWaitingSubSessions, createSubSessionReviewer = null, sessionFolder = null }: {
+export function OwnedSessionPanel({ headless = false, remote = false, composerOwner, canAdmit = () => true, onRunActivity, toolOutputs, sessionId, epoch, projectId = null, usageTarget, persistedUsage = null, infoControl, submissions, steering, compaction, abortRuns, queue, capability, runtimeReader, permissionReviewer, heldReviewer = null, configuration, draftIndicators, selections, remindersTrigger, compactTrigger, onOpenReminders, onOpenAttachments, onOpenHelp, onOpenCommands, reminderActions, readReminderCount, activeReminderCount = null, archive = null, autoSend = null, inputLifetime, liveState, timelineNotices, onOpenCatalog, onOpenDocumentation, onSideQuestion, sideQuestionCount = 0, onSideQuestions, shellCommands, shellSlot = null, onShellPanel, active = true, observing = true, remoteControlRequest = null, waitingSubSessions = noWaitingSubSessions, createSubSessionReviewer = null, sessionFolder = null }: {
   remote?: boolean;
   /** The folder the session works in: the folder dialog of the attach menu opens there, and a folder chosen in it is a project reference. */
   sessionFolder?: string | null;
@@ -152,6 +152,8 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
   /** The live output of the session, for what its background jobs write. */
   toolOutputs?: ToolOutputs;
   onOpenReminders?: () => void;
+  /** Opens the window of every attachment of the session. */
+  onOpenAttachments?: () => void;
   /** A prompt from the New session tab: sent once, when this composer holds exactly that text and its choices are validated. */
   /** A first message to send once the composer holds it: its text, and how many images were pasted with it. */
   autoSend?: { text: string; images?: number; consume: () => void } | null;
@@ -1849,6 +1851,8 @@ ${value}` : value);
       {onOpenReminders && <Button ref={remindersTrigger} variant="minimal" icon={<AppIcon name="reminder" size={16} />} data-reminder-count=""
         disabled={invalidEpoch} aria-label={reminderLabel} title={`${reminderLabel} (Ctrl+G, Ctrl+D)`}
         onClick={onOpenReminders} endIcon={<span className="reminder-count" aria-hidden="true">{observedReminderCount ?? "?"}</span>}>{t("Reminders")}</Button>}
+      {onOpenAttachments && <Button variant="minimal" icon={<AppIcon name="attach" size={16} />} disabled={invalidEpoch} title={t("Show every attachment of this session: the images and files of its prompts and the images tools showed the model.")}
+        onClick={onOpenAttachments}>{`${t("Attachments")}…`}</Button>}
       {activeChoices?.supportsRemoteControl === true && <RemoteControlButton state={shownRemote} disabled={invalidEpoch}
         onSet={setRemoteControl} onOpenLink={openRemoteLink} openRequest={remoteControlRequest} />}
       {composerBusy && <Button variant="minimal" icon={<AppIcon name="steer" size={16} />} onClick={steerFromComposer}

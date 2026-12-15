@@ -392,6 +392,150 @@ public sealed class DesktopPromptImagesTests
     }
 
     [TestMethod]
+    public async Task List_ListsTheImagesAndFilesOfMessagesAndToolResults_InTheOrderOfTheConversation()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var empty = await fixture.Service.ListAsync(new(Epoch, Fixture.SessionId), default);
+        Assert.AreEqual("ok", empty.Status);
+        Assert.AreEqual(0, empty.Attachments!.Count, "A session without attachments lists none.");
+
+        var pasted = await fixture.SaveAsync(("First", Png), ("Second\u0007", Png));
+        var prompt = await fixture.AddUserAsync("Look", pasted);
+        await fixture.AddAsync(User("No image here", Items(("text", "No image here", null, null))));
+        var shot = await fixture.SaveAsync(("shot", Png));
+        var tool = await fixture.AddAsync(ToolOutput("Viewed image shot.png.", ToolResult(shot[0].Path)));
+        var report = await fixture.SaveFileAsync("report.pdf", "%PDF-1.7"u8.ToArray());
+        var files = await fixture.AddAsync(User("Read it", Items(("text", "Read it", null, null), ("localFile", report, "report.pdf", "application/pdf"),
+            ("localFile", report, "copy", "not a type"))));
+
+        var listed = await fixture.Service.ListAsync(new(Epoch, Fixture.SessionId), default);
+
+        Assert.AreEqual("ok", listed.Status);
+        Assert.IsFalse(listed.Truncated);
+        CollectionAssert.AreEqual(new PromptAttachmentListEntry[]
+        {
+            new("image", prompt, 0, "First", "image/png", true, null, DateTimeOffset.UnixEpoch),
+            // A title is sent without its control characters.
+            new("image", prompt, 1, "Second", "image/png", true, null, DateTimeOffset.UnixEpoch),
+            new("image", tool, 0, "shot.png", "image/png", false, "view_image", DateTimeOffset.UnixEpoch),
+            new("file", files, 0, "report.pdf", "application/pdf", true, null, DateTimeOffset.UnixEpoch),
+            // A media type that is not one is sent as a file of unknown type.
+            new("file", files, 1, "copy", "application/octet-stream", true, null, DateTimeOffset.UnixEpoch),
+        }, listed.Attachments!.ToArray());
+        // Every listed image is read where the list says it is.
+        foreach (var image in listed.Attachments!.Where(static attachment => attachment.Kind == "image"))
+            Assert.AreEqual("ok", (await fixture.Service.ReadAsync(new(Epoch, Fixture.SessionId, image.Offset, image.Index), default)).Status, image.Title);
+        Assert.IsFalse(System.Text.Json.JsonSerializer.Serialize(listed.Attachments).Contains(fixture.Root.Replace("\\", "\\\\"), StringComparison.Ordinal), "No path is sent.");
+
+        Assert.AreEqual("stale_epoch", (await fixture.Service.ListAsync(new("other", Fixture.SessionId), default)).Status);
+        Assert.AreEqual("invalid", (await fixture.Service.ListAsync(new(Epoch, " session-1"), default)).Status);
+        Assert.AreEqual("missing_session", (await fixture.Service.ListAsync(new(Epoch, "session-2"), default)).Status);
+    }
+
+    [TestMethod]
+    public async Task List_KeepsTheNewestAttachmentsWithTheirOriginalIndexesAndNoPathTitles()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        const string docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+        var items = Enumerable.Range(0, PromptImageHistory.MaximumListedAttachments + 1)
+            .Select(i => ("localFile", $"/store/{i}.docx", (string?)$@"C:\private\{i}.docx", (string?)docx)).ToArray();
+        var offset = await fixture.AddAsync(User("Files", Items(items)));
+        await fixture.AddUserAsync("Image", new PromptImageAttachmentReference("/private/photo.png", "/store/photo.png", "image/png"));
+
+        var listed = await fixture.Service.ListAsync(new(Epoch, Fixture.SessionId), default);
+        Assert.IsTrue(listed.Truncated);
+        Assert.AreEqual(PromptImageHistory.MaximumListedAttachments, listed.Attachments!.Count);
+        Assert.AreEqual(new PromptAttachmentListEntry("file", offset, 2, "2.docx", docx, true, null, DateTimeOffset.UnixEpoch), listed.Attachments[0]);
+        Assert.AreEqual("photo.png", listed.Attachments[^1].Title);
+    }
+
+    [TestMethod]
+    public async Task List_NamesAnImageOfAToolThatReadOneFile_ByThatFile()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var shot = await fixture.SaveAsync(("shot", Png));
+        JsonElement Details(string readFiles) => JsonDocument.Parse($$$"""
+            {"toolCallId":"call-1","toolName":"Read","readFiles":{{{readFiles}}},"result":{"success":true,"items":[
+            {"$type":"localImage","path":{{{JsonSerializer.Serialize(shot[0].Path)}}},"mediaType":"image/png"}]}}
+            """).RootElement.Clone();
+        var one = await fixture.AddAsync(ToolOutput("Read it.", Details("""["/repo/site/img/home.webp"]""")));
+        var several = await fixture.AddAsync(ToolOutput("Read them.", Details("""["/repo/a.png", "/repo/b.png"]""")));
+
+        var listed = (await fixture.Service.ListAsync(new(Epoch, Fixture.SessionId), default)).Attachments!;
+
+        Assert.AreEqual("home.webp", listed.Single(attachment => attachment.Offset == one).Title);
+        Assert.AreEqual(Path.GetFileName(shot[0].Path), listed.Single(attachment => attachment.Offset == several).Title, "Several files read: the saved copy names it.");
+    }
+
+    [TestMethod]
+    public async Task RevealFile_ShowsOnlyAFileOfTheSessionsFolder_ThatAMessageAttached()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var shown = new List<string>();
+        var service = fixture.CreateService(path => { shown.Add(path); return true; });
+        var report = await fixture.SaveFileAsync("report.pdf", "%PDF-1.7"u8.ToArray());
+        var outside = Path.Combine(fixture.Root, "outside.pdf");
+        await File.WriteAllBytesAsync(outside, "%PDF-1.7"u8.ToArray());
+        var offset = await fixture.AddAsync(User("Read it", Items(("text", "Read it", null, null), ("localFile", report, "report.pdf", "application/pdf"),
+            ("localFile", outside, "outside.pdf", "application/pdf"), ("localFile", Path.Combine(Path.GetDirectoryName(report)!, "gone.pdf"), "gone.pdf", "application/pdf"))));
+        var image = await fixture.AddUserAsync("Look", await fixture.SaveAsync(("First", Png)));
+        async Task<string> Reveal(string at, int index) => (await service.RevealFileAsync(new(Epoch, Fixture.SessionId, at, index), default)).Status;
+
+        Assert.AreEqual("ok", await Reveal(offset, 0));
+        CollectionAssert.AreEqual(new[] { Path.GetFullPath(report) }, shown);
+        // The path comes from the record, and only a file of the folder of the session is shown.
+        Assert.AreEqual("outside_store", await Reveal(offset, 1));
+        Assert.AreEqual("missing_file", await Reveal(offset, 2));
+        Assert.AreEqual("missing_file", await Reveal(offset, 3), "An index the message does not have.");
+        Assert.AreEqual("missing_file", await Reveal(image, 0), "An image is no attached file.");
+        Assert.AreEqual("missing_record", await Reveal("1", 0));
+        Assert.AreEqual("invalid", await Reveal("-1", 0));
+        Assert.AreEqual("stale_epoch", (await service.RevealFileAsync(new("other", Fixture.SessionId, offset, 0), default)).Status);
+        Assert.AreEqual("missing_session", (await service.RevealFileAsync(new(Epoch, "session-2", offset, 0), default)).Status);
+        Assert.AreEqual(1, shown.Count, "Nothing else was shown.");
+        Assert.AreEqual("failed", (await fixture.CreateService(_ => false).RevealFileAsync(new(Epoch, Fixture.SessionId, offset, 0), default)).Status, "The file manager did not open.");
+        Assert.AreEqual("unavailable", (await new PromptImagesService(fixture.Reads.ReadPromptImageAsync, Epoch).RevealFileAsync(new(Epoch, Fixture.SessionId, offset, 0), default)).Status);
+        var remote = new PromptImagesService(fixture.Reads.ReadPromptImageAsync, fixture.Reads.ReadSessionAttachmentsAsync,
+            (_, _, _, _) => Task.FromResult(new AttachedFileLocation(PromptImageReadStatus.Remote, null)), Epoch);
+        Assert.AreEqual("remote", (await remote.RevealFileAsync(new(Epoch, Fixture.SessionId, offset, 0), default)).Status);
+        if (OperatingSystem.IsWindows())
+        {
+            foreach (var invalid in new[] { report + ":stream", @"C:relative.pdf", @"\\server\share\report.pdf", @"\\?\" + report })
+            {
+                Assert.AreEqual(PromptImageReadStatus.OutsideStore, PromptImageHistory.LocateFile(Path.GetDirectoryName(report)!, invalid, out var path));
+                Assert.IsNull(path);
+            }
+        }
+    }
+
+    [TestMethod]
+    public async Task List_ReportsAnUnavailableFullOrClosedHostAndAFailedRead()
+    {
+        var request = new PromptAttachmentListRequest(Epoch, "session");
+        static Task<PromptImageReadResult> NoRead(string session, long offset, int index, CancellationToken token) => throw new AssertFailedException("No image is read.");
+        static Task<AttachedFileLocation> NoFile(string session, long offset, int index, CancellationToken token) => throw new AssertFailedException("No file is looked for.");
+        PromptImagesService Service(Func<string, CancellationToken, Task<SessionAttachmentList>> list) => new(NoRead, list, NoFile, Epoch);
+
+        Assert.AreEqual("unavailable", (await new PromptImagesService(NoRead, Epoch).ListAsync(request, default)).Status, "A service without a list lists nothing.");
+        Assert.AreEqual("capacity", (await Service((_, _) => throw new InvalidOperationException()).ListAsync(request, default)).Status);
+        Assert.AreEqual("capacity", (await Service((_, _) => Task.FromException<SessionAttachmentList>(new OwnedWorkspaceBusyException())).ListAsync(request, default)).Status);
+        Assert.AreEqual("closed", (await Service((_, _) => throw new ObjectDisposedException("reads")).ListAsync(request, default)).Status);
+        Assert.AreEqual("missing_session", (await Service((_, _) => Task.FromException<SessionAttachmentList>(new AgentSessionHistoryException("missing_session"))).ListAsync(request, default)).Status);
+        // An admitted read that fails names no path.
+        Assert.AreEqual(new PromptAttachmentListResponse("read_failed", null, false, false),
+            await Service((_, _) => Task.FromException<SessionAttachmentList>(new IOException(@"C:\secret\path"))).ListAsync(request, default));
+        var truncated = await Service((_, _) => Task.FromResult(new SessionAttachmentList([new(12, 3, SessionAttachmentKind.Image, "", "text/plain", false, "tool", DateTimeOffset.UnixEpoch, "x.png")], true)))
+            .ListAsync(request, default);
+        // A blank title and a media type that is not one of an image are sent as an image of unknown type.
+        Assert.AreEqual(new PromptAttachmentListEntry("image", "12", 3, "image", null, false, "tool", DateTimeOffset.UnixEpoch), truncated.Attachments!.Single());
+        Assert.IsTrue(truncated.Truncated);
+        using var canceled = new CancellationTokenSource();
+        canceled.Cancel();
+        await Assert.ThrowsExactlyAsync<OperationCanceledException>(() => Service((_, _) => throw new AssertFailedException("A canceled request reached the list."))
+            .ListAsync(request, canceled.Token));
+    }
+
+    [TestMethod]
     public async Task Read_ReportsAFullOrClosedHostAndAFailedRead()
     {
         var request = new PromptImageRequest(Epoch, "session", "12", 3);
@@ -500,7 +644,7 @@ public sealed class DesktopPromptImagesTests
             _store = store;
             _session = session;
             Reads = reads;
-            Service = new PromptImagesService(reads.ReadPromptImageAsync, Epoch);
+            Service = CreateService(DesktopFileRevealStub);
         }
 
         public string Root { get; }
@@ -510,6 +654,23 @@ public sealed class DesktopPromptImagesTests
         public OwnedSessionWorkspace Reads { get; }
 
         public PromptImagesService Service { get; }
+
+        // The file manager is not opened by the tests.
+        private static bool DesktopFileRevealStub(string path) => true;
+
+        /// <summary>The service over the reads of the fixture, with a file manager of the test.</summary>
+        public PromptImagesService CreateService(Func<string, bool> reveal)
+            => new(Reads.ReadPromptImageAsync, Reads.ReadSessionAttachmentsAsync, Reads.LocateAttachedFileAsync, Epoch) { RevealFile = reveal };
+
+        /// <summary>Saves a file in the folder of the session, as a sent prompt does, and returns its path.</summary>
+        public async Task<string> SaveFileAsync(string name, byte[] bytes)
+        {
+            var folder = new PromptImageAttachmentStore(Catalog.Options).GetAttachmentDirectory(_session);
+            Directory.CreateDirectory(folder);
+            var path = Path.Combine(folder, name);
+            await File.WriteAllBytesAsync(path, bytes);
+            return path;
+        }
 
         public static async Task<Fixture> CreateAsync()
         {

@@ -142,6 +142,76 @@ internal sealed partial class RemoteSessionHost
     }
 
     /// <inheritdoc />
+    /// <remarks>The machine lists them from its journal (<c>session attachments</c>); only the names of their files come back, never a path.</remarks>
+    public async Task<SessionAttachmentList> ReadSessionAttachmentsAsync(string sessionId, CancellationToken cancellationToken)
+    {
+        var client = RequireClient();
+        var answer = await new FleetMachineAlta(Machine.Name, _ => ValueTask.FromResult<FleetNodeClient?>(client))
+            .InvokeAsync(["session", "attachments", sessionId], options: new PluginAltaInvocationOptions { MaxOutputBytes = FleetSessionReads.MaxBytes },
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+        if (answer.ExitCode == AltaExitCodes.NotFound) throw new AgentSessionHistoryException("missing_session");
+        if (answer.ExitCode != 0 || answer.Truncated) throw new AgentSessionHistoryException("read_failed");
+        return ParseAttachments(answer.TranscriptJsonl, sessionId, cancellationToken);
+    }
+
+    internal static SessionAttachmentList ParseAttachments(string transcript, string sessionId, CancellationToken cancellationToken)
+    {
+        var attachments = new List<SessionAttachmentEntry>();
+        var seen = new HashSet<(long Offset, int Index, SessionAttachmentKind Kind)>();
+        try
+        {
+            using var lines = new StringReader(transcript);
+            while (lines.ReadLine() is { } line)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (line.Length == 0) continue;
+                using var json = JsonDocument.Parse(line);
+                var entry = json.RootElement;
+                if (!entry.TryGetProperty("type", out var type)) continue;
+                // The summary ends the list: it says whether older attachments were left out.
+                if (type.GetString() == "alta.session.attachments.summary")
+                {
+                    if (entry.GetProperty("count").GetInt32() != attachments.Count) throw new AgentSessionHistoryException("read_failed");
+                    return new(attachments, entry.GetProperty("truncated").GetBoolean());
+                }
+                if (type.GetString() != "alta.session.attachments.entry") continue;
+                // A machine of an older version lists images only, without their kind.
+                var kind = !entry.TryGetProperty("kind", out var named) ? SessionAttachmentKind.Image : named.GetString() switch
+                {
+                    "file" => SessionAttachmentKind.File,
+                    "image" => SessionAttachmentKind.Image,
+                    _ => throw new AgentSessionHistoryException("read_failed"),
+                };
+                if (entry.GetProperty("sessionId").GetString() != sessionId || entry.GetProperty("offset").GetString() is not { Length: > 0 and <= 19 } offsetText
+                    || offsetText.Any(static character => !char.IsAsciiDigit(character))
+                    || !long.TryParse(offsetText, NumberStyles.None, CultureInfo.InvariantCulture, out var offset))
+                    throw new AgentSessionHistoryException("read_failed");
+                var index = entry.GetProperty("index").GetInt32();
+                if (index < 0 || attachments.Count >= PromptImageHistory.MaximumListedAttachments || !seen.Add((offset, index, kind)))
+                    throw new AgentSessionHistoryException("read_failed");
+                attachments.Add(new(offset, index, kind,
+                    entry.GetProperty("title").GetString() ?? "",
+                    entry.GetProperty("mediaType").GetString() ?? (kind == SessionAttachmentKind.File ? "application/octet-stream" : "image/*"),
+                    entry.GetProperty("fromUser").GetBoolean(),
+                    entry.TryGetProperty("tool", out var tool) && tool.ValueKind == JsonValueKind.String ? tool.GetString() : null,
+                    entry.GetProperty("timestamp").GetDateTimeOffset(), entry.GetProperty("id").GetString() ?? ""));
+            }
+        }
+        catch (Exception exception) when (exception is JsonException or FormatException or InvalidOperationException or KeyNotFoundException or OverflowException)
+        {
+            throw new AgentSessionHistoryException("read_failed");
+        }
+
+        // A list without its summary was cut: it is not taken for the whole.
+        throw new AgentSessionHistoryException("read_failed");
+    }
+
+    /// <inheritdoc />
+    /// <remarks>The file is on the machine of the session: this computer cannot show it.</remarks>
+    public Task<AttachedFileLocation> LocateAttachedFileAsync(string sessionId, long offset, int index, CancellationToken cancellationToken)
+        => Task.FromResult(new AttachedFileLocation(PromptImageReadStatus.Remote, null));
+
+    /// <inheritdoc />
     /// <remarks>The system prompt of a remote session stays on its machine.</remarks>
     public Task<AgentSystemPromptRecord> ReadSystemPromptAsync(string sessionId, long offset, CancellationToken cancellationToken)
         => Task.FromException<AgentSystemPromptRecord>(new AgentSessionHistoryException("unsupported_format"));

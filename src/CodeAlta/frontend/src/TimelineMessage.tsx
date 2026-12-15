@@ -252,6 +252,8 @@ export const TimelineMessage = memo(function TimelineMessage({ item, canInspect,
     data-prompt-offset={item.category === "user" && /^\d+$/u.test(item.key) ? item.key : undefined}
     // The offset of a message the journal holds, by which the timeline goes to it; and whether it is bookmarked.
     data-row-offset={bookmarkable ? item.key : undefined} data-bookmarked={bookmarkId ? "true" : undefined}
+    // The record whose images the row shows, when it is not the row's own: the result of a tool call, or a card of images.
+    data-image-offset={item.toolCall?.outputOffset ?? (item.category === "image" && /^\d+$/u.test(item.key) ? item.key : undefined)}
     // The menu of the prompt, unless text is selected or the press is on a link or a field: those keep the menu of the system.
     onContextMenu={branch ? event => {
       if (event.defaultPrevented || window.getSelection()?.toString() || (event.target as HTMLElement).closest("a, input, textarea, dialog, .session-tab-popup")) return;

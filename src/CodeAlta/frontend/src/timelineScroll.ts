@@ -509,11 +509,11 @@ export function useTimelinePosition(sessionId: string, memory: ReturnType<typeof
     rememberPage();
     setFollowing(false);
   }
-  // Shows the message of a journal offset at the top of the timeline, when the window holds it. With `mark`, the
-  // row is pointed out for a moment.
+  // Shows the message of a journal offset at the top of the timeline, when the window holds it: a message, or the row
+  // that shows the images of that record (a tool call, a card of images). With `mark`, the row is pointed out for a moment.
   function showRow(key: string, mark = false): boolean {
     const element = elementRef.current;
-    const selector = `[data-row-offset="${key}"], [data-prompt-offset="${key}"]`;
+    const selector = `[data-row-offset="${key}"], [data-prompt-offset="${key}"], [data-image-offset="${key}"]`;
     const row = /^\d+$/u.test(key) ? element?.querySelector<HTMLElement>(selector) : null;
     if (!element || !row) return false;
     // A row at rest is where it would be drawn: the view goes there, and the row is drawn for the next frame (an effect

@@ -26,7 +26,7 @@ const keptLast = 4;
 const restStep = 60;
 
 /** The attributes rows are looked up by in the document: a stand-in mirrors the elements that carry one. */
-const mirrored = ["data-row-offset", "data-prompt-offset", "data-persisted-message", "data-tool-call", "data-tool-calls", "data-run-id", "data-workflow-row"] as const;
+const mirrored = ["data-row-offset", "data-prompt-offset", "data-image-offset", "data-persisted-message", "data-tool-call", "data-tool-calls", "data-run-id", "data-workflow-row"] as const;
 const mirroredSelector = mirrored.map(name => `[${name}]`).join(", ");
 /** What is never put to rest: it holds a state of its own that drawing it again would lose. */
 const keptAwake = "iframe, video, audio";

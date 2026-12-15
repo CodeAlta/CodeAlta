@@ -4,7 +4,7 @@ import type { HistoryResponse } from "#neoastra";
 import { reconcileTimeline } from "../reconcileTimeline";
 import { groupTimelineTools } from "../toolGroups";
 import { groupEntryTypes } from "../timelineEmphasis/timelineEmphasis";
-import { activityDuration, activityExpanded, activityHolds, activitySummary, foldTimeline, stepName, thoughtHeadline, type TimelineBlock } from "./activityFold";
+import { activityDuration, activityExpanded, activityHolds, activitySummary, foldTimeline, rowShows, stepName, thoughtHeadline, type TimelineBlock } from "./activityFold";
 
 type Entry = HistoryResponse["entries"][number];
 const entry = (offset: string, overrides: Partial<Entry> = {}): Entry => ({ offset, eventType: "contentCompleted", providerId: "provider",
@@ -48,6 +48,23 @@ test("the search opens the folded work that holds its text, while the reader's o
   assert.equal(activityExpanded(groups, none, true, null, other), false, "Work without the text stays folded.");
   const closed = new Map([[groups[0].rows[0].key, false]]);
   assert.equal(activityExpanded(groups, closed, true, null, build), false, "A fold the reader closed stays closed.");
+});
+
+test("the folded work opens on the result of a tool call it is asked to show, which the call draws", () => {
+  const output = entry("4", { kind: "ToolOutput", activityId: "a", parentActivityId: "a", text: "Took a screenshot.",
+    tool: { primary: null, isCommand: false, output: "Took a screenshot.", outputLines: 1, outputBytes: null, exitCode: null, added: null, removed: null, fields: [] } as unknown as Entry["tool"],
+    images: [{ index: 0, title: "screenshot", mediaType: "image/png" }] });
+  const block = fold([prompt("1"), call("2", "a", "Started"), call("3", "a"), output, entry("5")])[1];
+  assert.equal(block.kind, "activity");
+  const groups = block.kind === "activity" ? block.groups : [];
+  const rows = groups.flatMap(group => group.rows);
+  const callRow = rows.find(row => row.source === "history" && row.item.toolCall);
+  assert.equal(callRow?.source === "history" ? callRow.item.toolCall?.outputOffset : null, "4", "the call holds its result");
+  assert.equal(rows.some(row => rowShows(row, "4")), true, "the row of the call shows the result");
+  assert.equal(rows.some(row => rowShows(row, "6")), false);
+  const none = new Map<string, boolean>();
+  assert.equal(activityExpanded(groups, none, true), false);
+  assert.equal(activityExpanded(groups, none, true, "4"), true, "Asked for the result, the work opens.");
 });
 
 test("a lone one-line row between two messages is not folded, a lone call or thought is", () => {

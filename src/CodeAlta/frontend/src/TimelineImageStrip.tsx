@@ -133,6 +133,9 @@ function TimelineThumbnail({ image, source, enabled, onOpen }: { image: Timeline
   </>;
 }
 
+/** A way to the place an image comes from, such as its message in the timeline: a button of the viewer. */
+export type TimelineImageReveal = Readonly<{ label: string; onReveal: () => void }>;
+
 /** The file of a picture of the disk, shown under it: its path, which can be copied, and a way to show it in the file manager. */
 export type TimelineImageFile = Readonly<{ path: string; platform: string | null; onReveal?: () => void }>;
 
@@ -142,10 +145,10 @@ const fileBarHeight = 38;
 /**
  * The window of an image: the image scaled down to fit, Copy image, and the images of the same list one after the
  * other. It shows what the page already holds or reads by index: opening it grants no other read. A picture of the
- * disk also shows its `file`.
+ * disk also shows its `file`; `reveal` adds a button that goes to where the image comes from.
  */
-export function TimelineImageViewer({ images, source, index, initialSize, onIndex, onClose, file }: { images: ReadonlyArray<TimelineImage>; source?: TimelineImageSource;
-  index: number; initialSize: WindowSize | null; onIndex: (index: number) => void; onClose: () => void; file?: TimelineImageFile }) {
+export function TimelineImageViewer({ images, source, index, initialSize, onIndex, onClose, file, reveal }: { images: ReadonlyArray<TimelineImage>; source?: TimelineImageSource;
+  index: number; initialSize: WindowSize | null; onIndex: (index: number) => void; onClose: () => void; file?: TimelineImageFile; reveal?: TimelineImageReveal }) {
   const { t } = useShellLanguage();
   const dialog = useRef<HTMLDialogElement>(null);
   const close = useRef<HTMLButtonElement>(null);
@@ -187,6 +190,8 @@ export function TimelineImageViewer({ images, source, index, initialSize, onInde
         <Button variant="minimal" size="small" className={`timeline-image-copy copy-${copied}`} disabled={!url} aria-label={copyLabel} title={copyLabel}
           icon={<AppIcon name={copied === "copied" ? "checked" : copied === "failed" ? "error" : "copy"} size={16} />} onClick={() => { if (url) copy(url); }} />
         <span className="sr-only" aria-live="polite">{copied === "idle" ? "" : copyLabel}</span>
+        {reveal && <Button variant="minimal" size="small" className="timeline-image-reveal" icon={<AppIcon name="locate" size={16} />}
+          aria-label={reveal.label} title={reveal.label} onClick={reveal.onReveal} />}
         {images.length > 1 && <>
           <Button variant="minimal" size="small" icon={<AppIcon name="chevronLeft" size={16} />} aria-label={t("Previous image")} title={t("Previous image")} onClick={() => move(-1)} />
           <span className="timeline-image-position">{index + 1} / {images.length}</span>

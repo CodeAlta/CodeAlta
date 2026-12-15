@@ -61,6 +61,29 @@ public sealed class RemoteSessionHostTests
     }
 
     [TestMethod]
+    public void RemoteAttachments_RejectMalformedOrCutLists()
+    {
+        const string file = """
+            {"type":"alta.session.attachments.entry","sessionId":"s","kind":"file","offset":"1","index":0,"title":"file","mediaType":null,"fromUser":true,"timestamp":"2026-12-14T00:00:00Z","id":"file"}
+            """;
+        const string summary = """{"type":"alta.session.attachments.summary","count":1,"truncated":false}""";
+        static SessionAttachmentList Parse(string text) => RemoteSessionHost.ParseAttachments(text, "s", default);
+        var transcript = file + "\n" + summary;
+        Assert.AreEqual("application/octet-stream", Parse(transcript).Attachments.Single().MediaType);
+        Assert.IsTrue(Parse(transcript.Replace("\"truncated\":false", "\"truncated\":true", StringComparison.Ordinal)).Truncated);
+        // A machine of an older version lists images only, without their kind.
+        var unkinded = Parse(transcript.Replace("\"kind\":\"file\",", "", StringComparison.Ordinal)).Attachments.Single();
+        Assert.AreEqual(SessionAttachmentKind.Image, unkinded.Kind);
+        Assert.AreEqual("image/*", unkinded.MediaType);
+        foreach (var bad in new[] { file, summary, file + "\n" + transcript, transcript.Replace("\"file\"", "\"other\"", StringComparison.Ordinal),
+            transcript.Replace("\"s\"", "\"another\"", StringComparison.Ordinal), transcript.Replace("\"1\"", "null", StringComparison.Ordinal),
+            transcript.Replace("\"index\":0", "\"index\":-1", StringComparison.Ordinal) })
+        {
+            Assert.AreEqual("read_failed", Assert.ThrowsExactly<AgentSessionHistoryException>(() => Parse(bad)).Code);
+        }
+    }
+
+    [TestMethod]
     public async Task RemoteHost_ReadsTheImagesOfAToolResult_FromTheFilesOfTheMachine()
     {
         var token = TestContext.CancellationToken;
@@ -111,6 +134,18 @@ public sealed class RemoteSessionHostTests
         var served = await new PromptImagesService(registry, epoch).ReadAsync(new PromptImageRequest(epoch, created.SessionId, offset.ToString(System.Globalization.CultureInfo.InvariantCulture), 0), token);
         Assert.AreEqual("ok", served.Status);
         CollectionAssert.AreEqual(png, Convert.FromBase64String(served.Base64!));
+
+        // The machine lists the images of the session from its journal, with the name of the file and never its path.
+        var listed = (await host.ReadSessionAttachmentsAsync(created.SessionId, token)).Attachments.Single();
+        Assert.AreEqual(new SessionAttachmentEntry(offset, 0, SessionAttachmentKind.Image, "shot.png", "image/png", false, "view_image", DateTimeOffset.UnixEpoch, "shot.png"), listed);
+        var service = new PromptImagesService(registry, epoch);
+        var list = await service.ListAsync(new PromptAttachmentListRequest(epoch, created.SessionId), token);
+        Assert.AreEqual("ok", list.Status);
+        Assert.IsFalse(list.CanReveal, "A remote session never offers local file reveal.");
+        Assert.AreEqual(offset.ToString(System.Globalization.CultureInfo.InvariantCulture), list.Attachments!.Single().Offset);
+        // A file of a session of another machine is not on this computer.
+        Assert.AreEqual(PromptImageReadStatus.Remote, (await host.LocateAttachedFileAsync(created.SessionId, offset, 0, token)).Status);
+        Assert.AreEqual("remote", (await service.RevealFileAsync(new PromptFileRevealRequest(epoch, created.SessionId, list.Attachments!.Single().Offset, 0), token)).Status);
 
         File.Delete(Path.Combine(folder!, "shot.png"));
         Assert.AreEqual(PromptImageReadStatus.MissingFile, (await host.ReadPromptImageAsync(created.SessionId, offset, 0, token)).Status);

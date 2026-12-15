@@ -298,7 +298,7 @@ export const windows = Object.freeze({ current: async () => ({ status: "unavaila
   displays: async () => ({ status: "unavailable", displays: [] }), dragOver: unavailable, drop: unavailable });
 export const pullRequestPrompts = Object.freeze({ list: async () => ({ status: "unavailable", items: [] }), save: unavailable, delete: unavailable });
 export const startPrompts = Object.freeze({ list: async () => ({ status: "unavailable", items: [] }), save: unavailable, delete: unavailable });
-export const promptImages = unavailableService("read");
+export const promptImages = unavailableService("read", "list", "revealFile");
 export const toolCalls = unavailableService("read", "readJob", "observe");
 // A browser preview runs no MCP server: no tool call has a view to open.
 export const mcpApps = unavailableService("open", "callTool", "readResource", "close");
