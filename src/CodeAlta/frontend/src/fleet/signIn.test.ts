@@ -50,6 +50,12 @@ test("company sign-in needs an https issuer and a client id, and requiring it ne
   assert.equal(signInDraftProblem({ ...draft, issuer: "", clientId: "" }), "SSO needs its issuer and client id.");
   assert.equal(signInDraftProblem({ ...draft, issuer: "", clientId: "", enabled: ["passkey"], requireSso: true }), "Requiring SSO needs SSO on.");
   assert.equal(signInDraftProblem({ ...draft, enabled: ["passkey"], requireSso: true }), "Requiring SSO needs SSO on.");
+  // Requiring it needs a passkey of the owner, their way in when the provider fails: said before saving, not after.
+  const required = { ...draft, enabled: ["company", "passkey"], requireSso: true };
+  assert.equal(signInDraftProblem(required, undefined, true), null);
+  assert.equal(signInDraftProblem(required, undefined, false),
+    "Requiring SSO needs a passkey of yours first, to sign in if the provider fails: add one with Link… > Add a passkey.");
+  assert.equal(signInDraftProblem({ ...draft, requireSso: false }, undefined, false), null, "only requiring it needs the passkey");
 });
 
 test("a provider of the company's own may let in every account, with a warning; Google and Entra ID for several companies name whom they let in", () => {

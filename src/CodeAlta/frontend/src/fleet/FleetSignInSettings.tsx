@@ -269,6 +269,9 @@ export function ServerSignIn({ server, epoch, api = fleetServer, revision }: { s
   </div>;
 }
 
+/** Why saving SSO waits on a way in the owner does not have yet, and what to do. */
+const noWayInMessage = "Saving SSO asks you to confirm with a way to sign in linked to you, and you have none yet: link a passkey first (Link… > Add a passkey), or approve it on another of your computers.";
+
 /** The names of the roles a company sign-in may give, and of refusing it. */
 const roleNames: Record<string, MessageKey> = { admin: "Admin", member: "Member", auditor: "Auditor", guest: "Guest", [refuseNewPerson]: "Cannot sign in" };
 
@@ -375,13 +378,15 @@ function SignInDialog({ server, epoch, api, view, logins, onClose }: {
   }, [api, epoch, server.id, issuer, view.issuer]);
   // The methods the owner may confirm with: the ones linked to them, once each.
   const confirmWith = [...new Set(logins.map(login => login.method))];
+  // Saving SSO is confirmed with a way in linked to the owner: with none, they are told before they fill the fields.
+  const noWayIn = confirmWith.length === 0;
   const wayName = (way: string) => way === "passkey" ? t("Passkey") : methodNames[way] ?? way;
   // The kind of provider, as the server found it at the address when it read it, else as the address tells it.
   const kind = probe?.issuer === issuer && probe.state === "found" && probe.kind ? probe.kind : providerKind(draft.issuer);
   const everyAccount = letsInEveryAccount(draft, kind);
   // A role other than member, with groups named, is given at each sign-in to the people in none, those already here too.
   const noGroupRole = draft.groupRoles.length > 0 && draft.newPersonRole !== "member" && draft.newPersonRole !== refuseNewPerson;
-  const invalid = signInDraftProblem(draft, kind);
+  const invalid = signInDraftProblem(draft, kind, confirmWith.includes("passkey"));
   const update = (change: Partial<SignInDraft>) => setDraft(value => ({ ...value, ...change }));
   const toggle = (method: string, on: boolean) => update({ enabled: on ? [...draft.enabled.filter(item => item !== method), method] : draft.enabled.filter(item => item !== method) });
   async function save(method: string | null = null) {
@@ -440,6 +445,7 @@ function SignInDialog({ server, epoch, api, view, logins, onClose }: {
           <Switch checked={draft.enabled.includes("company")} disabled={working} labelElement={<span className="fleet-sign-in-method-label"><SignInMethodIcon method="company" />{t("Single sign-on (SSO)")}</span>} onChange={event => toggle("company", event.currentTarget.checked)} />
           <small className="muted-text">{t("OpenID Connect: Authentik, Keycloak, Entra ID, Okta…")}</small>
         </div>
+        {noWayIn && draft.enabled.includes("company") && <Callout compact intent="warning" className="fleet-sign-in-no-way-in">{t(noWayInMessage)}</Callout>}
         {(draft.enabled.includes("company") || hasCompany(draft)) && <div className="fleet-sign-in-company">
           <label><span>{t("Provider address")}</span>
             <InputGroup value={draft.issuer} disabled={working} placeholder="https://auth.example.com/application/o/codealta/" spellCheck={false}
@@ -489,7 +495,7 @@ function SignInDialog({ server, epoch, api, view, logins, onClose }: {
         <button type="submit" hidden />
       </form>
       {confirming && <Callout compact intent="primary" role="status" className="fleet-sign-in-confirm">
-        {t("Changing SSO needs you to sign in again, or to approve it on another of your computers.")}
+        {t(noWayIn ? noWayInMessage : "Changing SSO needs you to sign in again, or to approve it on another of your computers.")}
         {everyAccount && <div className="fleet-sign-in-confirm-every-account"><strong>{t("Anyone with an account at this provider can ask to join.")}</strong></div>}
         {noGroupRole && <div className="fleet-sign-in-confirm-no-group-role"><strong>{t("People in none of these groups get this role at their next SSO sign-in, people already here included.")}</strong></div>}
         <div className="fleet-sign-in-confirm-methods">{confirmWith.map(method => <Button key={method} size="small" disabled={working}

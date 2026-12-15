@@ -265,7 +265,7 @@ public sealed class SignInService : IDisposable
                 throw Invalid("The break-glass person must be an owner of the organization.");
             // Their way in is a passkey: without one, company sign-in required would leave the organization to its provider.
             if ((await _signIn.ListPasskeysAsync(keeper.Id, cancellationToken).ConfigureAwait(false)).Count == 0)
-                throw Invalid("The break-glass owner needs a passkey before SSO is required: add one in Link….");
+                throw Invalid("Requiring SSO needs a passkey of the owner who keeps a way in when the provider fails: add one with Link… > Add a passkey.");
             // The break-glass owner keeps the way in that company sign-in replaces: a passkey.
             if (!enabled.Contains(FleetSignInMethods.Passkey)) enabled = [.. enabled, FleetSignInMethods.Passkey];
         }
@@ -291,7 +291,7 @@ public sealed class SignInService : IDisposable
             case SignInSettingsWriteOutcome.VersionMoved:
                 throw CoordinatorException.Conflict(SignInErrorCodes.SettingsInvalid, "The sign-in settings changed meanwhile: read them again.");
             case SignInSettingsWriteOutcome.BreakGlassWithoutPasskey:
-                throw Invalid("The break-glass owner needs a passkey before SSO is required: add one in Link….");
+                throw Invalid("Requiring SSO needs a passkey of the owner who keeps a way in when the provider fails: add one with Link… > Add a passkey.");
         }
         return ToDto(new HeldSettings(document, secret, record.Version, record.UpdatedAt));
     }

@@ -212,9 +212,10 @@ export function newPersonRoleChange(draft: SignInDraft, view: Pick<FleetSignInSe
 
 /**
  * Why a draft cannot be saved; null when it can. The kind of provider is told by its address, or by what the server read
- * there when it read it (`kind`).
+ * there when it read it (`kind`). Requiring SSO needs a passkey of the owner who saves it (`hasPasskey`): the server keeps
+ * it as their way in when the provider fails.
  */
-export function signInDraftProblem(draft: SignInDraft, kind: string | null = providerKind(draft.issuer)): MessageKey | null {
+export function signInDraftProblem(draft: SignInDraft, kind: string | null = providerKind(draft.issuer), hasPasskey = true): MessageKey | null {
   if (hasCompany(draft)) {
     let url: URL | null = null;
     try { url = new URL(draft.issuer.trim()); } catch { url = null; }
@@ -228,6 +229,7 @@ export function signInDraftProblem(draft: SignInDraft, kind: string | null = pro
     return "SSO needs its issuer and client id.";
   }
   if (draft.requireSso && (!hasCompany(draft) || !draft.enabled.includes("company"))) return "Requiring SSO needs SSO on.";
+  if (draft.requireSso && !hasPasskey) return "Requiring SSO needs a passkey of yours first, to sign in if the provider fails: add one with Link… > Add a passkey.";
   const groups = draft.groupRoles.map(role => role.group.trim());
   if (groups.some(group => !group)) return "Each group needs its id.";
   if (new Set(groups).size !== groups.length) return "A group gives one role.";

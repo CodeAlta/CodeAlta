@@ -331,6 +331,18 @@ export const signInMessages = {
     "Entra ID はメールを確認しないため、メールのドメインを指定するとそのアカウントはすべて拒否されます。アカウントはテナント ID で受け入れます。",
     "Entra ID 不会确认邮箱，因此邮箱域名会拒绝其所有账户：请改用租户 ID 允许它们。"],
   "Tenant ids let in": ["Id. de inquilino admitidos", "Id. de locataire admis", "Zugelassene Mandanten-IDs", "受け入れるテナント ID", "允许的租户 ID"],
+  "Requiring SSO needs a passkey of yours first, to sign in if the provider fails: add one with Link… > Add a passkey.": [
+    "Exigir el SSO requiere antes una llave de acceso tuya, para iniciar sesión si el proveedor falla: añade una con Vincular… > Añadir una llave de acceso.",
+    "Exiger le SSO demande d’abord une clé d’accès à vous, pour vous connecter si le fournisseur tombe en panne : ajoutez-en une avec Lier… > Ajouter une clé d’accès.",
+    "Um SSO zu verlangen, brauchst du zuerst einen eigenen Passkey, um dich anzumelden, falls der Anbieter ausfällt: Füge einen mit Verknüpfen … > Passkey hinzufügen hinzu.",
+    "SSO を必須にするには、プロバイダーが使えなくなったときにサインインできるよう、先にあなたのパスキーが必要です。[リンク…] > [パスキーを追加] で追加してください。",
+    "要求 SSO 前需要先有你自己的通行密钥，以便在提供方出故障时登录：请通过“关联…”>“添加通行密钥”添加。"],
+  "Saving SSO asks you to confirm with a way to sign in linked to you, and you have none yet: link a passkey first (Link… > Add a passkey), or approve it on another of your computers.": [
+    "Guardar el SSO te pide confirmarlo con una forma de iniciar sesión vinculada a ti, y aún no tienes ninguna: vincula antes una llave de acceso (Vincular… > Añadir una llave de acceso), o apruébalo en otro de tus equipos.",
+    "Enregistrer le SSO vous demande de confirmer avec un moyen de connexion lié à vous, et vous n’en avez pas encore : liez d’abord une clé d’accès (Lier… > Ajouter une clé d’accès), ou approuvez-le sur un autre de vos ordinateurs.",
+    "Um SSO zu speichern, bestätigst du mit einer mit dir verknüpften Anmeldemöglichkeit, und du hast noch keine: Verknüpfe zuerst einen Passkey (Verknüpfen … > Passkey hinzufügen) oder genehmige es auf einem anderen deiner Computer.",
+    "SSO を保存するには、あなたにリンクされたサインイン方法で確認する必要がありますが、まだありません。先にパスキーをリンクする ([リンク…] > [パスキーを追加]) か、別のコンピューターで承認してください。",
+    "保存 SSO 需要用已关联到你的登录方式确认，而你还没有：请先关联通行密钥（“关联…”>“添加通行密钥”），或在你的另一台计算机上批准。"],
   "Requiring SSO needs SSO on.": [
     "Exigir el SSO requiere activarlo.",
     "Exiger le SSO demande de l’activer.",

@@ -359,6 +359,15 @@ test("the owner links a passkey, turns company sign-in on and requires it, and t
       "Google is not registered by the project yet");
     assert.match(await page.evaluate(`document.querySelector('.fleet-sign-in-logins').textContent`) as string, /None yet\./u);
 
+    // With no way in linked yet, turning SSO on says at once that saving it needs one, before any field is filled.
+    await page.clickText(".fleet-server-sign-in .bp6-button", "Change…");
+    await page.until(`document.querySelector('.fleet-sign-in-dialog .fleet-sign-in-methods')`, "the form");
+    await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-dialog .bp6-switch')].find(label => label.textContent === 'Single sign-on (SSO)').querySelector('input').click()`);
+    await page.until(`document.querySelector('.fleet-sign-in-no-way-in')?.textContent.startsWith('Saving SSO asks you to confirm with a way to sign in linked to you, and you have none yet')`,
+      "the way in needed, said first");
+    await page.clickText(".fleet-sign-in-dialog .bp6-button", "Cancel");
+    await page.until(`!document.querySelector('.fleet-sign-in-dialog')`, "the form closed");
+
     // Link… adds a passkey through the browser: the host does it, the row lists it.
     await page.clickText(".fleet-server-sign-in .bp6-button", "Link…");
     await page.until(`[...document.querySelectorAll('.bp6-menu-item')].some(item => item.textContent === 'Add a passkey')`, "what may be linked");
