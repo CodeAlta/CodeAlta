@@ -241,9 +241,16 @@ export const workspace = { snapshot: async () => {
       return new Promise<HistoryResponse>(resolve => historyReads.push(() => resolve(navigationHistory(request))));
     return Promise.resolve(navigationHistory(request));
   },
-  historyTimeline: async (request: HistoryRequest): Promise<TimelineHistoryResponse> => ({
-    page: await workspace.historyTail(request), revision: null, sources: [],
-  }),
+  historyTimeline: async (request: HistoryRequest): Promise<TimelineHistoryResponse> => {
+    const mode = localStorage.getItem("navigationFixture") ?? "default";
+    const stamp = `fixture-${mode}-${request.sessionId}`;
+    if (request.known === stamp) {
+      historyCalls.push(request);
+      return { page: { status: "unchanged", tailOmitted: false, next: null, entries: [] }, revision: null, sources: [], stamp };
+    }
+    const page = await workspace.historyTail(request);
+    return { page, revision: null, sources: [], stamp: page.status === "ok" && !request.cursor ? stamp : null };
+  },
   // Existing fixtures supply projected events, not physical journal bytes. Never invent full source.
   historySource: async (): Promise<HistorySourceResponse> => ({ status: "unconfigured", text: null, nextOffset: null }),
   openProject: unavailable, readProjectName: (request: { projectId: string; projectPath: string }) =>
