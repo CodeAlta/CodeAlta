@@ -138,7 +138,7 @@ These bypasses are read before any plugin's command-line options.
 
 ## Troubleshooting
 
-- **System verification unavailable.** Set up Windows Hello on Windows 11, or use Touch ID or your account password on macOS. Without system verification, Desktop cannot approve an installation.
+- **System verification unavailable.** On Windows, Windows Hello verifies you, or the Windows Security prompt where Windows Hello is unavailable, such as over Remote Desktop: enter the password of the account that runs CodeAlta. A blank password or another account does not count. On macOS, Touch ID or your account password verifies you. Where the system cannot verify you, the Plugins page and **Install from Git** say why.
 - **Modified** or the selection changed: refresh the list and review the source again. Edit the original repository, not the installed copy.
 - **Not started**: for a project plugin, start CodeAlta in that project. **Running previous version** after a failed upgrade: check the build errors on the card.
 - No **Upgrade** button? Check again if the result is over a day old. CodeAlta does not offer an upgrade if a tag moved or it cannot verify that the new commit follows the installed one.

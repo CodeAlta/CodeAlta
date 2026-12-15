@@ -93,6 +93,17 @@ internal sealed partial class PluginsService
     [NeoRpcMethod("list")]
     public async Task<PluginsListResponse> ListAsync(PluginsListRequest request, CancellationToken cancellationToken)
     {
+        var listing = await ListInventoryAsync(request, cancellationToken).ConfigureAwait(false);
+        if (listing.Status != "ok") return listing;
+        return listing with
+        {
+            Verification = CanManage ? await CheckVerificationAsync(cancellationToken).ConfigureAwait(false) : null,
+            Review = LiveReview(),
+        };
+    }
+
+    private async Task<PluginsListResponse> ListInventoryAsync(PluginsListRequest request, CancellationToken cancellationToken)
+    {
         ArgumentNullException.ThrowIfNull(request);
         PluginsListResponse Failed(string status) => new(status, request.ProjectId, [], 0);
         if (_projects is null || _store is null) return Failed("unavailable");
@@ -210,7 +221,6 @@ internal sealed partial class PluginsService
             {
                 GlobalConfig = CanManage && !options.Config.IgnoreUserConfig ? _store.ConfigPath : null,
                 ProjectConfig = CanManage && project.Root is { } rootPath && !_store.IsGlobalConfigOfProject(rootPath) ? Path.Combine(rootPath, ".alta", "config.toml") : null,
-                Review = LiveReview(),
             };
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
@@ -274,7 +284,7 @@ internal sealed partial class PluginsService
         }
         var guard = request.Enabled ? default : await ProtectAsync(request.Id!, projectScope ? "Project" : null, project.Root,
             cancellationToken, StillSelected).ConfigureAwait(false);
-        if (guard.Refusal is { } refusal) return new(refusal, null);
+        if (guard.Refusal is { } refusal) return new(refusal.Status, refusal.Reason);
         try
         {
             lock (_gate)
@@ -370,7 +380,7 @@ internal sealed partial class PluginsService
 
         var guard = await ProtectAsync(request.Id!, root.Scope.ToString(), root.ProjectPath, cancellationToken,
             () => Hosted().Any(p => p.Package.Matches(hosted.Package))).ConfigureAwait(false);
-        if (guard.Refusal is { } refusal) return new(refusal, null);
+        if (guard.Refusal is { } refusal) return new(refusal.Status, refusal.Reason);
         try
         {
             var result = await _runtime.ReloadPackageAsync(hosted.Package, force: false, cancellationToken, guard.RefuseStop).ConfigureAwait(false);
@@ -450,7 +460,7 @@ internal sealed partial class PluginsService
         if (!_trash.Available) return new("trash_unavailable", null);
         var guard = await ProtectAsync(id, root.Scope.ToString(), root.ProjectPath, cancellationToken,
             () => !PluginInventory.IsManagedPath(_projects.Options.GlobalRoot, file)).ConfigureAwait(false);
-        if (guard.Refusal is { } refusal) return new(refusal, null);
+        if (guard.Refusal is { } refusal) return new(refusal.Status, refusal.Reason);
 
         // Stopped first, as turning it off does: nothing of it runs while its folder goes.
         var hosted = Hosted().FirstOrDefault(package => PathComparer.Equals(package.Package.EntryFilePath, file));
@@ -686,6 +696,9 @@ internal sealed record PluginsProviderSessionsRequest(string? ExpectedEpoch, str
 /// <summary>How many sessions run now with a provider of the plugin, and the keys of those providers.</summary>
 internal sealed record PluginsProviderSessionsResponse(string Status, int Sessions, IReadOnlyList<string> Providers);
 
+/// <summary>Whether the operating system can verify the user for external plugin changes, and why not when it cannot.</summary>
+internal sealed record PluginsVerification(bool Available, string? Reason);
+
 /// <summary>The plugins that could be listed, and what could not be read.</summary>
 /// <param name="Omitted">How many plugins are neither listed nor named by a problem: past the limit, or an id of configuration that is no plugin id.</param>
 /// <param name="Problems">What could not be read; the plugins beside it are listed.</param>
@@ -694,6 +707,7 @@ internal sealed record PluginsListResponse(string Status, string? ProjectId, IRe
     public string? GlobalConfig { get; init; }
     public string? ProjectConfig { get; init; }
     public PluginsGitReview? Review { get; init; }
+    public PluginsVerification? Verification { get; init; }
 }
 
 /// <summary>

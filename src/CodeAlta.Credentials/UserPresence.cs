@@ -23,8 +23,8 @@ public enum UserPresenceResult
 }
 
 /// <summary>
-/// Asks the system to verify the user before a secret that asks before use is given: Windows Hello on Windows 11, Touch ID or
-/// the password of the account on macOS. It is a check CodeAlta makes, not an encryption.
+/// Asks the system to verify the user before a sensitive action or secret is allowed: Windows Hello or the Windows account
+/// credential prompt on Windows, Touch ID or the password of the account on macOS. It is a check CodeAlta makes, not an encryption.
 /// </summary>
 public interface IUserPresenceVerifier
 {

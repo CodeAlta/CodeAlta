@@ -465,7 +465,7 @@ export const skills = Object.freeze({
   forgetMcpApproval: async () => ({ status: "unavailable", changed: 0, message: null }),
 });
 export const plugins = Object.freeze({
-  list: async () => ({ status: "unavailable", projectId: null, plugins: [], omitted: 0, problems: null, globalConfig: null, projectConfig: null, review: null }),
+  list: async () => ({ status: "unavailable", projectId: null, plugins: [], omitted: 0, problems: null, globalConfig: null, projectConfig: null, review: null, verification: null }),
   git: async () => ({ status: "unavailable", token: null, candidates: null, review: null, outcomes: null, reason: null, files: null, text: null }),
   image: async () => ({ status: "unavailable", mime: null, data: null, token: null }),
   providerSessions: async () => ({ status: "unavailable", sessions: 0, providers: [] }),

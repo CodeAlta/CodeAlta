@@ -114,9 +114,15 @@ to unlock is given to the masking before the program starts.
 
 ## Ask before use
 
-A secret with `ask_before_use` is given only after the system verified the user (`IUserPresenceVerifier`: Windows Hello
-through `IUserConsentVerifierInterop` with the handle of the window, Touch ID through `LAContext`). A confirmation is
-kept per secret and use for its duration, so that something new that asks for the same secret asks the user again. A use
+A secret with `ask_before_use` is given only after the system verified the user (`IUserPresenceVerifier`). On Windows,
+Windows Hello through `IUserConsentVerifierInterop` with the handle of the window; where it is unavailable (Remote Desktop,
+Windows 10), the Windows credential prompt `CredUIPromptForWindowsCredentialsW`, whose answer `LsaLogonUser` (or
+`LogonUserW`) validates and whose token must carry the SID of the current user: a blank password or another account is
+not a verification, a logon denied as interactive is tried again only as the remote interactive logon of a Remote Desktop
+session, never as an unlock or a network logon, and a password typed on the secure desktop (trusted path policy) counts
+once LSA accepted it, although the process cannot read it. On macOS, Touch ID or the password of the account through
+`LAContext`. A confirmation is kept per secret and use for its duration, so that something new that asks for the same
+secret asks the user again. A use
 names what it is for, never a name another consumer can share: `provider <key>`, `MCP server <name> of <its file>` (and
 its space), `shell of the session <id>`, `triggers of the automations of the project <id>`. A confirmation of each use is
 taken by one operation: an MCP server reads its secrets once for its validation and its start. Without a user, the use is recorded as pending and the secret is not given;

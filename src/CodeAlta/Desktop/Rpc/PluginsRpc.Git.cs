@@ -121,7 +121,9 @@ internal sealed partial class PluginsService
         => root is null || _runtime?.StartOptions?.ProjectContext is { } project && (SameDirectory(project.ProjectPath, root)
             || project.InheritedRoots.Any(path => SameDirectory(path, root)));
 
-    private async Task<(string? Refusal, Func<SourcePluginPackage?, bool>? RefuseStop)> ProtectAsync(
+    private readonly record struct ConfirmationRefusal(string Status, string? Reason = null);
+
+    private async Task<(ConfirmationRefusal? Refusal, Func<SourcePluginPackage?, bool>? RefuseStop)> ProtectAsync(
         string id, string? scope, string? root, CancellationToken token, Func<bool> stillCurrent)
     {
         if (scope == "Project" && !AffectsStartup(root)) return default;
@@ -130,7 +132,7 @@ internal sealed partial class PluginsService
         {
             if (await ConfirmAsync($"Stop {affected.Length} running provider session(s) for plugin {id}?", token).ConfigureAwait(false) is { } refusal)
                 return (refusal, null);
-            if (!stillCurrent() || !affected.SequenceEqual(Running(Providers(id, scope, null)))) return ("stale", null);
+            if (!stillCurrent() || !affected.SequenceEqual(Running(Providers(id, scope, null)))) return (new ConfirmationRefusal("stale"), null);
         }
 
         // Re-evaluate the exact activation after waiting for the change gate and after any compilation.
@@ -138,17 +140,47 @@ internal sealed partial class PluginsService
             .Any(session => !affected.Contains(session, StringComparer.Ordinal)));
     }
 
-    private async Task<string?> ConfirmAsync(string message, CancellationToken token)
+    private async Task<PluginsVerification> CheckVerificationAsync(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (_closed) return new(false, null);
+        if (Verifier is null) return new(false, UserPresenceAvailability.None.Reason);
+        try
+        {
+            var availability = await Verifier.GetAvailabilityAsync(token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            return _closed ? new(false, null) : new(availability.Available, availability.Available ? null : availability.Reason);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            token.ThrowIfCancellationRequested();
+            return new(false, null);
+        }
+    }
+
+    private async Task<ConfirmationRefusal?> ConfirmAsync(string message, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         try
         {
-            if (_closed || Verifier is null || !(await Verifier.GetAvailabilityAsync(token).ConfigureAwait(false)).Available) return "unavailable";
-            var answer = await Verifier.VerifyAsync(message, token).ConfigureAwait(false);
+            var availability = await CheckVerificationAsync(token).ConfigureAwait(false);
+            if (!availability.Available) return new("unavailable", availability.Reason);
+            var answer = await Verifier!.VerifyAsync(message, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
-            return answer switch { UserPresenceResult.Verified when !_closed => null, UserPresenceResult.Unavailable => "unavailable", _ => "declined" };
+            if (answer == UserPresenceResult.Verified && !_closed) return null;
+            if (answer == UserPresenceResult.Unavailable)
+            {
+                var refreshed = await CheckVerificationAsync(token).ConfigureAwait(false);
+                return new("unavailable", refreshed.Reason);
+            }
+
+            return new("declined");
         }
-        catch (Exception ex) when (ex is not OperationCanceledException) { return "unavailable"; }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            token.ThrowIfCancellationRequested();
+            return new("unavailable");
+        }
     }
 
     private PluginSourceOwner Owner(SettingsProjectScope.Resolution project, string? scope)
@@ -209,12 +241,17 @@ internal sealed partial class PluginsService
             var project = await SettingsProjectScope.ResolveAsync(_projects, request.ProjectId, cancellationToken).ConfigureAwait(false);
             if (project.Status != "ok") return new(project.Status);
             if (!CanManage && request.Operation != "source") return new("unavailable");
+            if (request.Operation == "availability")
+            {
+                var availability = await CheckVerificationAsync(cancellationToken).ConfigureAwait(false);
+                return availability.Available ? new("ok") : new("unavailable", Reason: availability.Reason);
+            }
             if (request.Operation == "inspect")
             {
                 var owner = Owner(project, request.Scope);
                 if (new[] { request.Branch, request.Tag, request.Commit }.Count(s => s is not null) > 1) return new("invalid");
                 var spec = new PluginSourceSpec(request.Repo!, null, request.Branch, request.Tag, request.Commit);
-                if (await ContactAsync(spec, cancellationToken).ConfigureAwait(false) is { } refusal) return new(refusal);
+                if (await ContactAsync(spec, cancellationToken).ConfigureAwait(false) is { } refusal) return new(refusal.Status, Reason: refusal.Reason);
                 Task<bool> Current() => ScopeCurrentAsync(project, cancellationToken);
                 if (!await Current().ConfigureAwait(false) || Owner(project, request.Scope) != owner) return new("stale");
                 using var manager = Manager(cancellationToken, stillAllowed: Current);
@@ -244,19 +281,20 @@ internal sealed partial class PluginsService
             StillAllowed = stillAllowed,
         };
 
-    private Task<string?> ContactAsync(PluginSourceSpec spec, CancellationToken token)
+    private Task<ConfirmationRefusal?> ContactAsync(PluginSourceSpec spec, CancellationToken token)
         => ConfirmAsync($"Contact Git repository {spec.Git} to inspect external plugins?", token);
 
     internal async Task<PluginGitReply> RequestReviewAsync(PluginGitRequest caller, CancellationToken token)
     {
-        if (!CanManage || ShowReview is null || Verifier is null || !await caller.StillAllowed().ConfigureAwait(false)) return new("unavailable");
+        if (!CanManage || ShowReview is null || !await caller.StillAllowed().ConfigureAwait(false)) return new("unavailable");
+        if (Verifier is null) return new("unavailable", Reason: UserPresenceAvailability.None.Reason);
         var project = await SettingsProjectScope.ResolveAsync(_projects!, caller.Project, token).ConfigureAwait(false);
         if (project.Status != "ok") return new("stale");
         try
         {
             if (caller.Source is { } source)
             {
-                if (await ContactAsync(source, token).ConfigureAwait(false) is { } refusal) return new(refusal);
+                if (await ContactAsync(source, token).ConfigureAwait(false) is { } refusal) return new(refusal.Status, Reason: refusal.Reason);
                 if (!await caller.StillAllowed().ConfigureAwait(false)) return new("stale");
                 if (caller.Verb == "inspect")
                 {
@@ -267,10 +305,12 @@ internal sealed partial class PluginsService
             var request = new PluginsGitRequest(_epoch, caller.Project, caller.Verb, caller.Global ? "Global" : "Project",
                 [.. caller.Ids.Select(id => new PluginsGitSelection(id))]);
             var result = await PrepareAsync(request, project, caller, token).ConfigureAwait(false);
-            if (result.Review is null || CurrentReview() is not { } pending || pending.View != result.Review) return new(result.Status);
+            if (result.Review is null) return new(result.Status, Reason: result.Reason);
+            if (CurrentReview() is not { } pending || pending.View != result.Review) return new("stale");
             try
             {
-                if (!ShowReview(caller.Session)) return new("unavailable");
+                token.ThrowIfCancellationRequested();
+                if (_closed || !ShowReview(caller.Session)) return new("unavailable");
                 Notify?.Invoke();
                 return await pending.Completion.Task.WaitAsync(TimeSpan.FromMinutes(10), token).ConfigureAwait(false);
             }
@@ -281,7 +321,11 @@ internal sealed partial class PluginsService
                 Notify?.Invoke();
             }
         }
-        catch (Exception ex) when (ex is not OperationCanceledException) { return new(Failure(ex).Status); }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            var failure = Failure(ex);
+            return new(failure.Status, Reason: failure.Reason);
+        }
     }
 
     private async Task<PluginsGitResponse> PrepareAsync(PluginsGitRequest request, SettingsProjectScope.Resolution project,
@@ -317,7 +361,7 @@ internal sealed partial class PluginsService
         }
         else
         {
-            var listing = await ListAsync(new(_epoch, request.ProjectId), token).ConfigureAwait(false);
+            var listing = await ListInventoryAsync(new(_epoch, request.ProjectId), token).ConfigureAwait(false);
             if (listing.Status != "ok") return new(listing.Status);
             var checks = GitRows(context);
             foreach (var item in selected)
@@ -348,7 +392,7 @@ internal sealed partial class PluginsService
             if (owner.Revision != claim.Owner.Revision || claim.Owner.Inherited && operation != "approve") return new("stale");
             if (operation == "approve")
             {
-                if (await ContactAsync(claim.Spec!, token).ConfigureAwait(false) is { } refusal) return new(refusal);
+                if (await ContactAsync(claim.Spec!, token).ConfigureAwait(false) is { } refusal) return new(refusal.Status, Reason: refusal.Reason);
                 choices.Add(new(claim.PackageId, claim.Spec!, false));
             }
             else if (operation == "upgrade")
@@ -363,11 +407,8 @@ internal sealed partial class PluginsService
             }
         }
         if (CurrentReview() is not null) return new("busy");
-        try
-        {
-            if (Verifier is null || !(await Verifier.GetAvailabilityAsync(token).ConfigureAwait(false)).Available) return new("unavailable");
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException) { return new("unavailable"); }
+        var verification = await CheckVerificationAsync(token).ConfigureAwait(false);
+        if (!verification.Available) return new("unavailable", Reason: verification.Reason);
         var ids = selected.Select(s => s.Id).ToArray();
         var affected = Affected(owner, ids);
         var callerToken = caller is null ? CancellationToken.None : token;
@@ -416,6 +457,12 @@ internal sealed partial class PluginsService
                 operation is "remove" or "forget" ? rows.Single().Approval?.Generation : null);
             if (Interlocked.CompareExchange(ref _review, review, null) is not null) return new("busy");
             retained = true;
+            if (_closed || token.IsCancellationRequested)
+            {
+                Drop(review, "stale");
+                token.ThrowIfCancellationRequested();
+                return new("unavailable");
+            }
             return new("ok", Review: view);
         }
         finally { if (!retained) manager.Dispose(); }
@@ -473,8 +520,10 @@ internal sealed partial class PluginsService
             var refusal = await ConfirmAsync(message, token).ConfigureAwait(false);
             if (refusal is not null || !await Current().ConfigureAwait(false))
             {
-                reply = new(refusal ?? "stale", true);
-                return new(reply.Status);
+                var status = refusal?.Status ?? "stale";
+                var reason = refusal?.Reason;
+                reply = new(status, true, Reason: reason);
+                return new(status, Reason: reason);
             }
             IReadOnlyList<ExternalPluginResult> results = view.Operation switch
             {
@@ -493,7 +542,7 @@ internal sealed partial class PluginsService
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             var result = Failure(ex);
-            reply = new(result.Status, true);
+            reply = new(result.Status, true, Reason: result.Reason);
             return result;
         }
         finally

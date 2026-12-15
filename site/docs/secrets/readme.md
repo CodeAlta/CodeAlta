@@ -89,7 +89,7 @@ A secret kept in a locked vault is the same kind of error, and names the vault: 
 
 ## Ask before use
 
-Select a secret in **Secrets** and turn on **Ask before use**. CodeAlta gives its value only after the system checked that you are there: Windows Hello (PIN, fingerprint, face) on Windows, Touch ID or the password of your account on macOS. The prompt names the secret and what asks for it, such as a provider, an MCP server or the shell of a session.
+Select a secret in **Secrets** and turn on **Ask before use**. CodeAlta gives its value only after the system checked that you are there: on Windows, Windows Hello (PIN, fingerprint, face), or the password of your Windows account where Windows Hello is unavailable, such as over Remote Desktop; on macOS, Touch ID or the password of your account. The prompt names the secret and what asks for it, such as a provider, an MCP server or the shell of a session.
 
 When a use waits for you, CodeAlta Desktop asks at once: a prompt at the bottom right of the window, above Settings and the other windows, names the secret and what asks for it, a session by its title. **Confirm…** asks the system to check you, then the secret is given; **Deny** refuses it. While CodeAlta is in the background, a notification brings the window and its prompt back, as for a session that [waits for you](../workspace/readme.md#done-or-waiting), and follows the same setting.
 
@@ -100,7 +100,7 @@ When a use waits for you, CodeAlta Desktop asks at once: a prompt at the bottom 
 - Your answer is kept for that secret and what uses it, for the time you choose: each use, 15 minutes, 1 hour, or until CodeAlta closes. For the shell of a session, a use is a start of that session: with 15 minutes, the same session starting again within 15 minutes is not asked again. Something else that asks for the same secret asks you again: another provider, an MCP server of another file or space, the shell of another session, the automations of another project.
 - Where nobody can answer, such as an automation at night, `altacli`, `altanode` or the developer instance unless you [let it unlock the vaults](vaults.md#when-a-vault-is-asked), the secret is not given, and what needs it says that it waits for your confirmation. The uses that still wait appear above the settings tabs, with **Confirm…** and **Decline**.
 - **Activity** lists which secret was asked for, by what, when, and whether it was given. `alta secret uses` gives agents the same list.
-- Where the system cannot check you (Windows Hello not set up, Linux), the switch is off and says why.
+- Where the system cannot check you (for example a non-interactive Windows session or Linux), the switch is off and says why.
 
 > [!NOTE]
 > Ask before use is a check CodeAlta makes before it gives a value. A program that runs as you, such as a command of a session without the [sandbox](../sessions/sandbox.md), can still read what you can read.

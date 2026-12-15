@@ -58,6 +58,7 @@ export function pluginFailure(status: string, message?: string | null): Settings
     case "not_loaded": return { key: "CodeAlta loads the plugins of the project it was started in.", intent: "warning" };
     case "disabled": return { key: "The plugin is turned off.", intent: "warning" };
     case "exists": return { key: "A plugin with this id already exists.", intent: "warning" };
+    case "unavailable": return message ? { key: "System verification unavailable.", intent: "warning", detail: message } : settingsFailure(status, message);
     case "unknown": return settingsFailure("not_found");
     default: return settingsFailure(status, message);
   }

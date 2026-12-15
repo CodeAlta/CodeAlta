@@ -214,6 +214,34 @@ test("a settings page says where its files are, and opens, copies and shows them
       await act(`${fixture}.setProjectId("another")`);
       await act(`${fixture}.state.pendingGit()`);
       assert.equal(await evaluate('document.body.textContent.includes("stale-owner")'), false);
+
+      // When system verification is unavailable, opening Install from Git shows the reason up front and disables Inspect.
+      const reason = "Windows Hello is not available in a Remote Desktop session, and Windows credential verification is unavailable: This Windows session is not interactive.";
+      await act(`const f = ${fixture}; f.state.holdGit = false; f.state.verification = { available: false, reason: ${JSON.stringify(reason)} }; f.setEpoch("git-unverified")`);
+      await until(`document.querySelector(".plugin-git-notice")?.textContent.includes(${JSON.stringify(reason)})`, "external plugins surface verification unavailability up front");
+      await act(`${byText("Install from Git")}.click()`);
+      await until(`document.querySelector(".plugin-git-panel .plugin-git-warnings")?.textContent.includes(${JSON.stringify(reason)})`, "Install from Git shows the verification reason immediately");
+      await act(fill(".plugin-git-panel input", "https://github.com/team/tools"));
+      assert.equal(await evaluate(`${byText("Inspect")}.disabled`), true, "Inspect stays disabled while system verification is unavailable");
+      await act(`${byText("Install from Git")}.click()`);
+      await act(`const f = ${fixture}; f.state.verification = { available: true, reason: null }; f.setEpoch("git-verified")`);
+      await act(`${byText("Install from Git")}.click()`);
+      await until(`document.querySelector(".plugin-git-panel .plugin-git-warnings") === null`, "Install from Git clears the warning once verification is available");
+      await act(fill(".plugin-git-panel input", "https://github.com/team/tools"));
+      assert.equal(await evaluate(`${byText("Inspect")}.disabled`), false);
+
+      // A reopened panel checks again even without a new listing. An aborted probe must not affect its successor.
+      await act(`${byText("Install from Git")}.click(); ${fixture}.state.holdAvailability = true`);
+      await act(`${byText("Install from Git")}.click()`);
+      await act(fill(".plugin-git-panel input", "https://github.com/team/tools"));
+      assert.equal(await evaluate(`${byText("Inspect")}.disabled`), true, "wait for the new probe before inspecting");
+      await act(`${byText("Install from Git")}.click(); ${fixture}.state.holdAvailability = false`);
+      await act(`${byText("Install from Git")}.click()`);
+      await act(fill(".plugin-git-panel input", "https://github.com/team/tools"));
+      await until(`!${byText("Inspect")}.disabled`);
+      await act(`const f = ${fixture}; f.state.verification = { available: false, reason: "stale probe" }; f.state.pendingGit()`);
+      assert.equal(await evaluate(`${byText("Inspect")}.disabled`), false);
+      assert.equal(await evaluate('document.body.textContent.includes("stale probe")'), false);
     });
 
     // The Skills page, when the configuration file of the user does not parse: the skills are listed all the same,

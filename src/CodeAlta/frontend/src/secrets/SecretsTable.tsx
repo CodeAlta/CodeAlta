@@ -199,13 +199,13 @@ function SecretDetails({ secret, projects, busy, run, vaults, restriction }: {
   </div>;
 }
 
-/** Ask before use: off, or a confirmation by Windows Hello or Touch ID that lasts a while; off with its reason where the system cannot verify. */
+/** Ask before use: off, or a confirmation by the system (Windows Hello, the Windows password, Touch ID) that lasts a while; off with its reason where the system cannot verify. */
 export function AskBeforeUse({ secret, busy, run, vaults }: { secret: SecretView; busy: boolean; run: Run; vaults: SecretVaultActions }) {
   const { t } = useShellLanguage();
   const available = vaults.verification?.available === true;
   const choose = (duration: string | null) => void run(() => vaults.setAskBeforeUse(secret.name, duration));
   return <div className="secret-ask">
-    <p>{available ? t("Windows Hello or Touch ID verifies you before CodeAlta gives {name} to what asks for it.", { name: secret.name })
+    <p>{available ? t("Windows Hello, your Windows password or Touch ID verifies you before CodeAlta gives {name} to what asks for it.", { name: secret.name })
       : vaults.verification?.reason ?? t("This system cannot verify you.")}</p>
     <div className="secret-ask-choices" role="radiogroup" aria-label={t("Ask before use")}>
       <Button size="small" variant={secret.askBeforeUse ? "minimal" : "outlined"} active={!secret.askBeforeUse} text={t("Off")} disabled={busy} onClick={() => choose(null)} />

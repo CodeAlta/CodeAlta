@@ -69,7 +69,8 @@ const origins = [
 const state = {
   calls: [] as { method: string; request: unknown }[], opened: 0, edited: [] as string[], copied: [] as string[], openStatus: "ok", deleteStatus: "ok",
   listed: [entry("commits", "Global"), entry("local", "Project")] as PluginsEntry[],
-  pendingGit: null as (() => void) | null, holdGit: false,
+  verification: { available: true, reason: null as string | null },
+  pendingGit: null as (() => void) | null, holdGit: false, holdAvailability: false,
   problems: [{ kind: "config", path: "D:\\work\\a-project-with-a-long-name\\.alta\\config.toml", message: "(2,1): expected ]", scope: "Project" }] as PluginsProblem[],
   skills: invalidSkills ? [
     skill("broken-first", "", "ProjectAlta", { title: "Broken first", valid: false, folder: null }),
@@ -157,8 +158,14 @@ const mcpApi = {
 } satisfies typeof mcpServers;
 const api = {
   list: called("list", request => ({ status: "ok", projectId: request.projectId, plugins: state.listed, omitted: 0, problems: state.problems,
-    globalConfig: home.replace(/plugins$/, "config.toml"), projectConfig: work.replace(/plugins$/, "config.toml"), review: null })),
+    globalConfig: home.replace(/plugins$/, "config.toml"), projectConfig: work.replace(/plugins$/, "config.toml"), review: null, verification: state.verification })),
   git: called("git", async request => {
+    if (request.operation === "availability") {
+      if (state.holdAvailability) await new Promise<void>(resolve => { state.pendingGit = resolve; });
+      return state.verification.available
+        ? { status: "ok", token: null, candidates: null, review: null, outcomes: null, reason: null, files: null, text: null }
+        : { status: "unavailable", token: null, candidates: null, review: null, outcomes: null, reason: state.verification.reason, files: null, text: null };
+    }
     if (state.holdGit) await new Promise<void>(resolve => { state.pendingGit = resolve; });
     return { status: "ok", token: "inspection", candidates: request.operation === "inspect"
       ? [{ id: "root", path: "", commit: "a".repeat(40) }, { id: "deploy", path: "plugins/deploy", commit: "a".repeat(40) }] : null,

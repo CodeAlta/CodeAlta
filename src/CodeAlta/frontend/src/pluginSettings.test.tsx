@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { CanvasItem, PluginsEntry } from "#neoastra";
 import { locales, translate } from "./localization";
 import { PluginProblems, PluginRows, pluginCanvases, pluginFacts, pluginFailure, pluginRows, pluginSettingsPageOf } from "./PluginSettings";
-import { GitReview, upgradeCandidate } from "./plugins/GitPlugins";
+import { formatGitFailure, GitReview, upgradeCandidate } from "./plugins/GitPlugins";
 import { ShellLanguageContext } from "./shellLanguage";
 
 const never = () => assert.fail("rendering must not act");
@@ -229,6 +229,8 @@ test("a change that did not succeed says why in the words of plugins", () => {
   assert.deepEqual(pluginFailure("not_loaded"), { key: "CodeAlta loads the plugins of the project it was started in.", intent: "warning" });
   assert.deepEqual(pluginFailure("disabled"), { key: "The plugin is turned off.", intent: "warning" });
   assert.deepEqual(pluginFailure("exists"), { key: "A plugin with this id already exists.", intent: "warning" });
+  assert.deepEqual(pluginFailure("unavailable", "Windows Hello is not available in a Remote Desktop session."),
+    { key: "System verification unavailable.", intent: "warning", detail: "Windows Hello is not available in a Remote Desktop session." });
   assert.deepEqual(pluginFailure("unknown"), pluginFailure("not_found"));
   // Every notice of the page is a message of the application, in each of its languages.
   assert.deepEqual(pluginFailure("trash_failed"), { key: "It could not be moved to the Trash.", intent: "danger" });
@@ -348,4 +350,25 @@ test("the search and the filters of the page read the words of a row", () => {
   assert.deepEqual(facts("notes"), { id: "notes", name: "Notes", description: "Keeps notes.", enabled: true, builtIn: false, project: false, words: ["Ada", "writing", "Kanban"] });
   assert.equal(facts("local").project, true);
   assert.deepEqual([facts("git", true).builtIn, facts("git", true).project, facts("mobile", true).enabled], [true, false, false]);
+});
+
+test("Git verification unavailability preserves the operating system reason and blocks confirmation in review", () => {
+  const reason = "Windows Hello is not available in a Remote Desktop session, and Windows credential verification is unavailable: This Windows session is not interactive.";
+  for (const locale of locales) {
+    const t = (key: Parameters<typeof translate>[1]) => translate(locale, key);
+    assert.equal(formatGitFailure("unavailable", reason, t), `${t("System verification unavailable.")} ${reason}`);
+    assert.equal(formatGitFailure("unavailable", null, t), t("System verification unavailable."));
+    assert.equal(formatGitFailure("failed", "Authentication", t), t("Git authentication failed"));
+    assert.equal(formatGitFailure("busy", null, t), t("Plugin review already open."));
+  }
+
+  const blockedReview = renderToStaticMarkup(createElement(ShellLanguageContext.Provider, { value: { locale: "en", choice: "en", setLanguage: never } },
+    createElement(GitReview, {
+      busy: false, run: never, verification: { available: false, reason },
+      review: { token: "tok", operation: "approve", owner: "/project/.alta/config.toml", sessions: 0, projectId: "team",
+        changes: [{ id: "notes", repo: "https://github.com/team/tools", path: "plugins/notes", branch: "main", tag: null, pin: null, previous: null, previousTag: null,
+          commit: "a".repeat(40), editsConfig: false, baselineUnavailable: false, added: 1, removed: 0, changed: 0, files: ["plugin.cs"], directives: [] }] },
+    })));
+  assert.ok(blockedReview.includes(reason), blockedReview);
+  assert.match(blockedReview, /<button[^>]*disabled=""[^>]*>.*Review &amp; install/s);
 });

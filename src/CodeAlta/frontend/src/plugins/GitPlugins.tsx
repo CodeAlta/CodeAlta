@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type Dispatch, type KeyboardEvent, type ReactNode, type SetStateAction } from "react";
 import { AnchorButton, Button, Callout, Checkbox, ControlGroup, FormGroup, HTMLSelect, InputGroup, Section, SectionCard, SegmentedControl, Switch, Tag, type Intent } from "@blueprintjs/core";
-import type { plugins, PluginsEntry, PluginsGitCandidate, PluginsGitChange, PluginsGitInfo, PluginsGitRequest, PluginsGitResponse, PluginsGitReview, PluginsGitSelection, PluginsListResponse } from "#neoastra";
+import type { plugins, PluginsEntry, PluginsGitCandidate, PluginsGitChange, PluginsGitInfo, PluginsGitRequest, PluginsGitResponse, PluginsGitReview, PluginsGitSelection, PluginsListResponse, PluginsVerification } from "#neoastra";
 import { ActivitySpinner } from "../ActivitySpinner";
 import { AppIcon, type IconName } from "../AppIcon";
 import type { MessageKey } from "../localization";
@@ -30,6 +30,16 @@ const failures: Record<string, MessageKey> = { unavailable: "System verification
   stale_epoch: "Plugin selection changed. Refresh and review again.", exists: "A plugin with this id already exists.", busy: "Plugin review already open.",
   invalid: "Invalid", binary: "This file is binary or too large to display." };
 const selectorIcons: Record<string, IconName> = { branch: "branch", tag: "tag", commit: "goto" };
+
+/** Formats a failed or refused Git plugin response, preserving the OS verifier reason when system verification is unavailable. */
+export function formatGitFailure(status: string, reason: string | null | undefined, t: ReturnType<typeof useShellLanguage>["t"]): string {
+  if (status === "unavailable") {
+    const base = t(failures.unavailable);
+    return reason ? `${base} ${reason}` : base;
+  }
+  if (reason) return t(reasons[reason] ?? "Git operation failed");
+  return t(failures[status] ?? "Failed");
+}
 
 export type GitControls = {
   selected: readonly string[];
@@ -133,8 +143,8 @@ function GitProgress({ label, onCancel }: { label: string; onCancel?: () => void
     {onCancel && <Button size="small" variant="minimal" onClick={onCancel}>{t("Cancel")}</Button>}</span>;
 }
 
-function Install({ destination, project, busy, run, abort, close, progress }: {
-  destination: string; project: boolean; busy: boolean; run: Run;
+function Install({ destination, project, busy, checking, verification, run, abort, close, progress }: {
+  destination: string; project: boolean; busy: boolean; checking: boolean; verification: PluginsVerification | null; run: Run;
   /** Ends what runs and keeps the form; `close` ends it and closes the panel. */
   abort: () => void; close: () => void; progress: ReactNode;
 }) {
@@ -148,7 +158,8 @@ function Install({ destination, project, busy, run, abort, close, progress }: {
   const [folders, setFolders] = useState<Folder[]>([]);
   const selected = folders.filter(folder => folder.selected);
   const edit = (index: number, patch: Partial<Folder>) => setFolders(current => current.map((item, i) => i === index ? { ...item, ...patch } : item));
-  const ready = !busy && !!repo.trim() && (selector === "branch" || !!ref.trim());
+  const verificationBlocked = verification !== null && !verification.available;
+  const ready = !busy && !checking && !verificationBlocked && !!repo.trim() && (selector === "branch" || !!ref.trim());
   async function inspect() {
     const result = await run({ operation: "inspect", repo: repo.trim(), [selector]: ref.trim() || null });
     if (!result?.token) return;
@@ -156,6 +167,11 @@ function Install({ destination, project, busy, run, abort, close, progress }: {
   }
   const onEnter = (event: KeyboardEvent) => { if (event.key === "Enter" && ready) void inspect(); };
   return <Section className="plugin-git-panel" role="region" aria-label={t("Install from Git")} title={t("Install from Git")} {...panelHead(t, "branch", destination, undefined, close)}>
+    {verificationBlocked && <SectionCard className="plugin-git-warnings">
+      <Callout compact intent="warning" role="alert" icon={<AppIcon name="warning" size={16} className="bp6-icon" />}>
+        {formatGitFailure("unavailable", verification.reason, t)}
+      </Callout>
+    </SectionCard>}
     <SectionCard className="plugin-git-form">
       <FormGroup className="plugin-git-repo" label={t("Repository")} labelFor={`${id}repo`}>
         <InputGroup id={`${id}repo`} placeholder="https://github.com/owner/repository" aria-label={t("Repository")} value={repo} spellCheck={false} disabled={busy}
@@ -194,7 +210,7 @@ function Install({ destination, project, busy, run, abort, close, progress }: {
       {progress}
       <Button onClick={busy ? abort : close}>{t("Cancel")}</Button>
       {token && <Button icon={<AppIcon name="refresh" size={15} />} disabled={!ready} onClick={() => void inspect()}>{t("Inspect")}</Button>}
-      {token ? <Button intent="primary" endIcon={<AppIcon name="arrowRight" size={15} />} disabled={busy || !selected.length || selected.length > 16 || selected.some(s => !s.id.trim())}
+      {token ? <Button intent="primary" endIcon={<AppIcon name="arrowRight" size={15} />} disabled={busy || checking || verificationBlocked || !selected.length || selected.length > 16 || selected.some(s => !s.id.trim())}
           onClick={() => void run({ operation: "add", pin, token, selection: selected.map(item => ({ id: item.id.trim(), path: item.path, target: item.commit, key: null })) })}>{t("Review changes")}</Button>
         : <Button intent="primary" icon={<AppIcon name="search" size={15} />} disabled={!ready} onClick={() => void inspect()}>{t("Inspect")}</Button>}
     </SectionCard>
@@ -240,11 +256,12 @@ function Revision({ name, commit, tone }: { name?: string | null; commit?: strin
   return <span className="plugin-git-revision" data-tone={tone}>{name && <span>{name}</span>}{commit && <code>{commit}</code>}</span>;
 }
 
-export function GitReview({ review, run, busy, progress }: { review: PluginsGitReview; run: Run; busy: boolean; progress?: ReactNode }) {
+export function GitReview({ review, run, busy, progress, verification = null }: { review: PluginsGitReview; run: Run; busy: boolean; progress?: ReactNode; verification?: PluginsVerification | null }) {
   const { t } = useShellLanguage();
   const request = { token: review.token, projectId: review.projectId };
   const revoke = review.operation === "remove" || review.operation === "forget";
   const operation = t(actions[review.operation] ?? "Install");
+  const verificationBlocked = verification !== null && !verification.available;
   return <Section className="plugin-git-panel plugin-git-review" role="region" aria-label={t("Review changes")} title={t("Review changes")}
     {...panelHead(t, "shieldCheck", review.owner, <Tag minimal round intent={revoke ? "danger" : "primary"}>{operation}</Tag>)}>
     <SectionCard className="plugin-git-changes">
@@ -267,7 +284,10 @@ export function GitReview({ review, run, busy, progress }: { review: PluginsGitR
         </>}
       </article>)}
     </SectionCard>
-    {(review.sessions > 0 || !revoke) && <SectionCard className="plugin-git-warnings">
+    {(review.sessions > 0 || !revoke || verificationBlocked) && <SectionCard className="plugin-git-warnings">
+      {verificationBlocked && <Callout compact intent="warning" role="alert" icon={<AppIcon name="warning" size={16} className="bp6-icon" />}>
+        {formatGitFailure("unavailable", verification.reason, t)}
+      </Callout>}
       {review.sessions > 0 && <Callout compact intent="warning" icon={<AppIcon name="chat" size={16} className="bp6-icon" />}>
         {review.sessions === 1 ? t("A session runs with its agents: its turn is stopped. It can go on later.")
           : t("{count} sessions run with its agents: their turns are stopped. They can go on later.", { count: review.sessions })}</Callout>}
@@ -276,7 +296,7 @@ export function GitReview({ review, run, busy, progress }: { review: PluginsGitR
     <SectionCard className="plugin-git-foot">
       {progress}
       <Button disabled={busy} onClick={() => void run({ ...request, operation: "cancel" })}>{t("Not now")}</Button>
-      <Button disabled={busy} intent={revoke ? "danger" : "primary"} icon={<AppIcon name={revoke ? "trash" : "shieldCheck"} size={15} />}
+      <Button disabled={busy || verificationBlocked} intent={revoke ? "danger" : "primary"} icon={<AppIcon name={revoke ? "trash" : "shieldCheck"} size={15} />}
         onClick={() => void run({ ...request, operation: "apply" })}>{operation}</Button>
     </SectionCard>
   </Section>;
@@ -292,6 +312,8 @@ export function usePluginGit({ api, epoch, projectId, listing, scope, filters: v
   const [source, setSource] = useState<PluginsEntry | null>(null);
   const [progress, setProgress] = useState<string | null>(null);
   const [notice, setNotice] = useState<Readonly<{ text: string; intent: Intent }> | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [checkedVerification, setCheckedVerification] = useState<PluginsVerification | null>(null);
   const [checked, setChecked] = useState<string[]>([]);
   const [upgrades, setUpgrades] = useState(false);
   const destination = scope === "Global" ? listing?.globalConfig : listing?.projectConfig;
@@ -300,13 +322,14 @@ export function usePluginGit({ api, epoch, projectId, listing, scope, filters: v
   const defaults: PluginsGitRequest = { expectedEpoch: epoch, projectId, scope, operation: "", selection: null, token: null,
     repo: null, branch: null, tag: null, commit: null, pin: null, file: null, previous: false };
   useEffect(() => {
-    setInstalling(false); setPreview(null); setSource(null); setNotice(null); setProgress(null);
+    setInstalling(false); setPreview(null); setSource(null); setNotice(null); setProgress(null); setCheckedVerification(null);
     return () => {
       active.current?.abort();
       const old = pending.current; pending.current = null;
       if (old) void api.git({ ...defaults, operation: "cancel", token: old.token }).catch(() => {});
     };
   }, [epoch, projectId, scope]);
+  useEffect(() => setCheckedVerification(null), [listing]);
   const fingerprint = JSON.stringify(shown.map(entry => [entry.git!.key, entry.git!.latest, entry.git!.checkedAt, entry.git!.actions]));
   useEffect(() => setChecked([]), [epoch, projectId, scope, view, upgrades, fingerprint]);
   const eligible = shown.filter(entry => upgrades ? entry.scope === scope && upgradeCandidate(entry) : entry.git!.actions.includes("check"));
@@ -317,6 +340,22 @@ export function usePluginGit({ api, epoch, projectId, listing, scope, filters: v
   const review = preview ?? listing?.review;
   const busy = progress !== null;
   const blocked = busy || disabled || !!review;
+  const verification = checkedVerification ?? listing?.verification ?? null;
+  const verificationUnavailable = verification !== null && !verification.available;
+  const install = installing && !!destination && !review;
+  useEffect(() => {
+    if (!install || !epoch) { setChecking(false); return; }
+    const controller = new AbortController();
+    setChecking(true);
+    void api.git({ ...defaults, operation: "availability" }, { signal: controller.signal })
+      .then(reply => {
+        if (controller.signal.aborted) return;
+        if (reply.status === "ok") setCheckedVerification({ available: true, reason: null });
+        else if (reply.status === "unavailable") setCheckedVerification({ available: false, reason: reply.reason ?? null });
+      }, () => { /* The host still checks before contacting Git. */ })
+      .finally(() => { if (!controller.signal.aborted) setChecking(false); });
+    return () => controller.abort();
+  }, [api, install, epoch, projectId, scope, listing]);
   const run: Run = async input => {
     const controller = new AbortController();
     active.current?.abort(); active.current = controller;
@@ -334,7 +373,13 @@ export function usePluginGit({ api, epoch, projectId, listing, scope, filters: v
         const reason = input.operation === "check" && item.reason ? t(reasons[item.reason] ?? "Git operation failed") : item.reason;
         return [owner, `${item.id}: ${t(checkLabels[item.status] ?? "Failed")}`, item.runningPrevious && t("Running previous version"), reason].filter(Boolean).join(" · ");
       }).join(" · ") });
-      else if (!["ok", "applied", "declined"].includes(reply.status)) setNotice({ intent: "warning", text: t(reply.reason ? reasons[reply.reason] ?? "Git operation failed" : failures[reply.status] ?? "Failed") });
+      else if (!["ok", "applied", "declined"].includes(reply.status)) {
+        // A missing file, unavailable host or failed challenge is not an availability probe. Do not lock
+        // the panel on a transient error or overwrite a more specific verification reason with it.
+        if (reply.status === "unavailable" && reply.reason && install && (input.operation === "inspect" || input.operation === "add")) {
+          setCheckedVerification({ available: false, reason: reply.reason });
+        } else setNotice({ intent: "warning", text: formatGitFailure(reply.status, reply.reason, t) });
+      }
       if (input.operation === "check" || reply.status === "stale") reload();
       return reply;
     } catch { if (!controller.signal.aborted) setNotice({ intent: "danger", text: t("Failed") }); return null; }
@@ -349,19 +394,20 @@ export function usePluginGit({ api, epoch, projectId, listing, scope, filters: v
       void run({ operation, selection: entries.map(selection) });
     },
   };
-  const install = installing && !!destination && !review;
   // What runs is said in the panel that started it, beside its buttons; without a panel, on a line of its own.
   const working = (cancel: boolean) => busy && <GitProgress label={t(progress === "check" ? "Checking for updates…" : "Checking…")} onCancel={cancel ? abort : undefined} />;
   return {
     busy: busy || !!review, controls,
-    install: destination && <Button icon={<AppIcon name="branch" size={15} />} active={install} disabled={blocked} onClick={() => { setInstalling(!installing); setSource(null); }}>{t("Install from Git")}</Button>,
+    install: destination && <Button icon={<AppIcon name="branch" size={15} />} active={install} disabled={blocked} onClick={() => { setInstalling(!installing); setSource(null); setNotice(null); }}>{t("Install from Git")}</Button>,
     panel: <>
-      {install && <Install key={destination} destination={destination} project={scope === "Project"} busy={busy} run={run} abort={abort} close={() => { abort(); setInstalling(false); }} progress={working(false)} />}
+      {install && <Install key={destination} destination={destination} project={scope === "Project"} busy={busy} checking={checking} verification={verification} run={run} abort={abort} close={() => { abort(); setInstalling(false); }} progress={checking && !busy ? <GitProgress label={t("Checking…")} /> : working(false)} />}
       {source && !review && <Section className="plugin-git-panel" role="region" aria-label={t("View source")} title={source.id}
         {...panelHead(t, "fileCode", null, <Tag minimal round>{t("Source")}</Tag>, () => setSource(null))}>
         <SectionCard><SourceFiles key={source.git!.key} run={run} request={{ operation: "source", selection: [selection(source)] }} /></SectionCard></Section>}
-      {review && <GitReview key={review.token} review={review} run={run} busy={busy} progress={working(true)} />}
+      {review && <GitReview key={review.token} review={review} run={run} busy={busy} verification={verification} progress={working(true)} />}
       {busy && !install && !review && <div className="plugin-git-working">{working(true)}</div>}
+      {!install && !review && !notice && verificationUnavailable && (facts.some(f => f.external) || !!view.git)
+        && <Callout compact className="plugin-git-notice" intent="warning" role="status">{formatGitFailure("unavailable", verification.reason, t)}</Callout>}
       {notice && <Callout compact className="plugin-git-notice" intent={notice.intent} role="status">{notice.text}</Callout>}
     </>,
     filters: (!!view.git || facts.some(f => f.external)) && <SegmentedControl size="small" role="group" aria-label={t("External")} value={view.git ?? ""}

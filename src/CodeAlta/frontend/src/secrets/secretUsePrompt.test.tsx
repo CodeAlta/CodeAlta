@@ -63,7 +63,7 @@ test("the card names the secret and the session, offers Confirm… and Deny, and
   assert.match(html, /Without an answer by/);
   assert.match(html, /1 more waiting/);
   assert.match(html, />Deny</);
-  assert.match(html, /title="Windows Hello or Touch ID verifies you first\."[^>]*>|Confirm…/);
+  assert.match(html, /title="Windows Hello, your Windows password or Touch ID verifies you first\."[^>]*>|Confirm…/);
   assert.doesNotMatch(html, /<button[^>]*disabled=""[^>]*>(?:(?!<\/button>).)*Confirm…/, "Confirm is offered");
 });
 

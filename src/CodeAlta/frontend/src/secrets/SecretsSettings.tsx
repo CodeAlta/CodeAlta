@@ -187,7 +187,7 @@ function PendingUses({ listing, busy, onConfirm, onDecline }: {
         <span className="secret-meta">{new Date(pending.at).toLocaleTimeString()}</span>
         <span className="secret-actions">
           <Button size="small" intent="primary" icon={<AppIcon name="shield" size={14} />} text={t("Confirm…")} disabled={busy || !listing.verification?.available}
-            title={listing.verification?.available ? t("Windows Hello or Touch ID verifies you first.") : listing.verification?.reason ?? undefined}
+            title={listing.verification?.available ? t("Windows Hello, your Windows password or Touch ID verifies you first.") : listing.verification?.reason ?? undefined}
             onClick={() => void onConfirm(pending.name, pending.use)} />
           <Button size="small" variant="minimal" text={t("Decline")} disabled={busy} onClick={() => void onDecline(pending.name, pending.use)} />
         </span>

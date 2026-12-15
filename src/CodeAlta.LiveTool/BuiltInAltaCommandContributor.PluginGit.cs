@@ -11,7 +11,8 @@ namespace CodeAlta.LiveTool;
 internal sealed record PluginGitRequest(string Verb, string Session, string? Project, bool Global,
     string[] Ids, PluginSourceSpec? Source, bool Discover, Func<Task<bool>> StillAllowed);
 internal sealed record PluginGitReply(string Status, bool ReviewRequested = false,
-    IReadOnlyList<ExternalPluginCandidate>? Candidates = null, IReadOnlyList<ExternalPluginResult>? Results = null);
+    IReadOnlyList<ExternalPluginCandidate>? Candidates = null, IReadOnlyList<ExternalPluginResult>? Results = null,
+    string? Reason = null);
 
 internal sealed partial class BuiltInAltaCommandContributor
 {
@@ -162,6 +163,7 @@ internal sealed partial class BuiltInAltaCommandContributor
                     selected, source, path is null, Current), token).ConfigureAwait(false);
                 if (!await Current().ConfigureAwait(false)) return Denied();
                 AltaJsonlWriter.WriteRecord(context.Stdout, new { type = "alta.plugin." + verb, reply.ReviewRequested, reply.Status,
+                    reason = reply.Reason,
                     candidates = reply.Candidates?.Select(c => new { c.Path, c.SuggestedId, c.Target.Commit }).ToArray(),
                     results = reply.Results?.Select(r => new { r.Id, outcome = r.Outcome.ToString() }).ToArray() });
                 return reply.Status is "applied" or "ok" ? AltaExitCodes.Success : AltaExitCodes.Failure;

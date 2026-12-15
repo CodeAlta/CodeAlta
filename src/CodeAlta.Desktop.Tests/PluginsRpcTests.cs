@@ -573,8 +573,10 @@ public sealed class PluginsRpcTests
             Assert.AreEqual(0, service.ProviderSessions(new(Epoch, "agents", "Project")).Sessions);
             Assert.AreEqual(0, service.ProviderSessions(new(Epoch, "agents", "Global", "wrong-generation")).Sessions);
             Assert.IsTrue(service.WouldInterrupt(null));
-            Assert.AreEqual("unavailable", (await service.SetEnabledAsync(new(Epoch, null, "Global", "agents", false), default)).Status,
-                "A forged switch cannot dismiss the host-side check when other sessions are running.");
+            presence.Reason = "Windows Hello is not available in a Remote Desktop session.";
+            var blocked = await service.SetEnabledAsync(new(Epoch, null, "Global", "agents", false), default);
+            Assert.AreEqual(("unavailable", presence.Reason), (blocked.Status, blocked.Message),
+                "A forged switch cannot dismiss the host-side check when other sessions are running, and surfaces the verifier reason.");
             presence.Available = true;
             presence.DuringChallenge = () => anotherRunning = true;
             Assert.AreEqual("stale", (await service.SetEnabledAsync(new(Epoch, null, "Global", "agents", false), default)).Status,
@@ -597,15 +599,23 @@ public sealed class PluginsRpcTests
     private sealed class Presence : IUserPresenceVerifier
     {
         public bool Available { get; set; }
+        public string? Reason { get; set; }
+        public UserPresenceResult Answer { get; set; } = UserPresenceResult.Verified;
+        public Action? DuringAvailability { get; set; }
         public Action? DuringChallenge { get; set; }
         public int Challenges { get; private set; }
 
-        public ValueTask<UserPresenceAvailability> GetAvailabilityAsync(CancellationToken cancellationToken) => ValueTask.FromResult(new UserPresenceAvailability(Available, null));
+        public ValueTask<UserPresenceAvailability> GetAvailabilityAsync(CancellationToken cancellationToken)
+        {
+            DuringAvailability?.Invoke();
+            return ValueTask.FromResult(new UserPresenceAvailability(Available, Available ? null : Reason));
+        }
+
         public ValueTask<UserPresenceResult> VerifyAsync(string message, CancellationToken cancellationToken)
         {
             Challenges++;
             DuringChallenge?.Invoke();
-            return ValueTask.FromResult(UserPresenceResult.Verified);
+            return ValueTask.FromResult(Answer);
         }
     }
 
@@ -718,6 +728,22 @@ public sealed class PluginsRpcTests
         var refused = await job;
         Assert.AreEqual(("stale", true), (refused.Status, refused.ReviewRequested));
         Assert.AreEqual(original, File.ReadAllText(config));
+
+        // A live caller and the review panel receive the same refusal if verification disappears mid-challenge.
+        visible = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        live = new PluginsService(catalog, Epoch, runtime) { Verifier = verifier, ShowReview = visible.TrySetResult };
+        verifier.Reason = "Windows credential services could not be loaded.";
+        verifier.DuringChallenge = () => verifier.Available = false;
+        verifier.Answer = UserPresenceResult.Unavailable;
+        job = live.RequestReviewAsync(new("remove", "caller", project.Id, false, [row.Id], null, false,
+            static () => Task.FromResult(true)), default);
+        await visible.Task.WithinAsync(TestTime.Seconds(5));
+        pending = (await live.ListAsync(new(Epoch, project.Id), default)).Review!;
+        var refusal = await live.GitAsync(new(Epoch, project.Id, "apply", Token: pending.Token), default);
+        refused = await job.WithinAsync(TestTime.Seconds(5));
+        Assert.AreEqual(("unavailable", verifier.Reason), (refusal.Status, refusal.Reason));
+        Assert.AreEqual(("unavailable", true, verifier.Reason), (refused.Status, refused.ReviewRequested, refused.Reason));
+        Assert.AreEqual(original, File.ReadAllText(config));
     }
 
     [TestMethod]
@@ -791,6 +817,86 @@ public sealed class PluginsRpcTests
         Assert.IsFalse(installed.Enabled);
         Assert.AreEqual("Verified", installed.Git!.Admission);
         Assert.IsFalse(File.Exists(Path.Combine(root, "app", ".alta", "config.toml")));
+    }
+
+    [TestMethod]
+    public async Task GitVerificationAvailabilityAndReasonsAreReportedUpFrontAndThroughRefusals()
+    {
+        using var repo = new ExternalPluginRepository();
+        repo.Write("plugin.cs", "// one");
+        repo.Commit();
+        var catalog = new ProjectCatalog(new CatalogOptions { GlobalRoot = repo.Profile });
+        await using var runtime = new PluginRuntimeManager();
+        await runtime.StartAsync(repo.Options with { GitOverride = repo.Client });
+        const string rdpReason = "Windows Hello is not available in a Remote Desktop session, and Windows credential verification is unavailable: This Windows session is not interactive.";
+        var verifier = new Presence { Available = false, Reason = rdpReason };
+        var service = new PluginsService(catalog, Epoch, runtime) { Verifier = verifier, ShowReview = static _ => true };
+
+        var listedUnavailable = await service.ListAsync(new(Epoch, null), default);
+        Assert.AreEqual("ok", listedUnavailable.Status);
+        Assert.IsNotNull(listedUnavailable.Verification);
+        Assert.IsFalse(listedUnavailable.Verification.Available);
+        Assert.AreEqual(rdpReason, listedUnavailable.Verification.Reason);
+
+        var probeUnavailable = await service.GitAsync(new(Epoch, null, "availability"), default);
+        Assert.AreEqual(("unavailable", rdpReason), (probeUnavailable.Status, probeUnavailable.Reason));
+
+        var inspectRefused = await service.GitAsync(new(Epoch, null, "inspect", "Global", Repo: ExternalPluginRepository.Url), default);
+        Assert.AreEqual(("unavailable", rdpReason), (inspectRefused.Status, inspectRefused.Reason));
+
+        var callerRefused = await service.RequestReviewAsync(new("inspect", "session-1", null, true, [],
+            new(ExternalPluginRepository.Url, null, "main", null, null), true, static () => Task.FromResult(true)), default);
+        Assert.AreEqual(("unavailable", rdpReason), (callerRefused.Status, callerRefused.Reason));
+
+        verifier.Available = true;
+        var listedAvailable = await service.ListAsync(new(Epoch, null), default);
+        Assert.IsTrue(listedAvailable.Verification?.Available);
+        Assert.IsNull(listedAvailable.Verification?.Reason);
+        Assert.AreEqual("ok", (await service.GitAsync(new(Epoch, null, "availability"), default)).Status);
+
+        var inspected = await service.GitAsync(new(Epoch, null, "inspect", "Global", Repo: ExternalPluginRepository.Url), default);
+        Assert.AreEqual("ok", inspected.Status);
+        var candidate = inspected.Candidates!.Single();
+
+        // Becoming unavailable before PrepareAsync carries the reason.
+        verifier.Available = false;
+        var prepareRefused = await service.GitAsync(new(Epoch, null, "add", "Global",
+            [new("sample", Path: candidate.Path, Target: candidate.Commit)], Token: inspected.Token), default);
+        Assert.AreEqual(("unavailable", rdpReason), (prepareRefused.Status, prepareRefused.Reason));
+
+        // Becoming unavailable before FinishAsync ("apply") carries the reason as well.
+        verifier.Available = true;
+        var preview = await service.GitAsync(new(Epoch, null, "add", "Global",
+            [new("sample", Path: candidate.Path, Target: candidate.Commit)], Token: inspected.Token), default);
+        Assert.AreEqual("ok", preview.Status);
+        verifier.Available = false;
+        var applyRefused = await service.GitAsync(new(Epoch, null, "apply", Token: preview.Review!.Token), default);
+        Assert.AreEqual(("unavailable", rdpReason), (applyRefused.Status, applyRefused.Reason));
+
+        var inspect = new PluginsGitRequest(Epoch, null, "inspect", "Global", Repo: ExternalPluginRepository.Url);
+        verifier.Available = true;
+        verifier.Answer = UserPresenceResult.Unavailable;
+        verifier.DuringChallenge = () => verifier.Available = false;
+        var lost = await service.GitAsync(inspect, default);
+        Assert.AreEqual(("unavailable", rdpReason), (lost.Status, lost.Reason));
+
+        verifier.Available = true;
+        verifier.Answer = UserPresenceResult.Canceled;
+        verifier.DuringChallenge = null;
+        Assert.AreEqual("declined", (await service.GitAsync(inspect, default)).Status);
+        verifier.DuringAvailability = () => throw new InvalidOperationException(repo.Profile);
+        var failure = await service.GitAsync(inspect, default);
+        Assert.AreEqual("unavailable", failure.Status);
+        Assert.IsNull(failure.Reason, "Do not forward exceptions containing local paths.");
+
+        var challenges = verifier.Challenges;
+        using var stop = new CancellationTokenSource();
+        verifier.DuringAvailability = stop.Cancel;
+        await Assert.ThrowsAsync<OperationCanceledException>(() => service.GitAsync(inspect, stop.Token));
+        Assert.AreEqual(challenges, verifier.Challenges, "A canceled probe must not open a prompt.");
+        verifier.DuringAvailability = service.CloseReviews;
+        Assert.AreEqual("unavailable", (await service.GitAsync(inspect, default)).Status);
+        Assert.AreEqual(challenges, verifier.Challenges, "A closed service must not open a prompt.");
     }
 
     /// <summary>A built-in plugin that contributes nothing.</summary>

@@ -550,7 +550,7 @@ test("what a tab can do about a plugin that does not run comes from the plugins 
   let entries: PluginsEntry[] = [entry({})];
   let reload: { status: string; message: string | null } = { status: "ok", message: null };
   const api: CanvasPluginApi = {
-    list: async request => ({ status: "ok", projectId: request.projectId, plugins: entries, omitted: 0, problems: null, globalConfig: null, projectConfig: null, review: null }),
+    list: async request => ({ status: "ok", projectId: request.projectId, plugins: entries, omitted: 0, problems: null, globalConfig: null, projectConfig: null, review: null, verification: null }),
     reload: async request => { reloads.push(request); return { status: reload.status, message: reload.message, applied: reload.status === "ok" }; },
   };
 

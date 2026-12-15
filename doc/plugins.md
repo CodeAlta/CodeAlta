@@ -251,8 +251,9 @@ Git. A changed declaration, missing approval or modified file requires review, n
 
 - Desktop's `PluginsService` uses `IUserPresenceVerifier` to confirm contact before inspecting a repository or
   fetching a pending declaration. This is separate from confirming installation. No system verification means no
-  new approval. Upgrades and revocations also require verification. Settings and live requests use the same
-  `ExternalPluginManager`.
+  new approval. Upgrades and revocations also require verification. `plugins.list` and `plugins.git` (`availability`)
+  surface system verification availability and its reason up front, and refusals carry the verifier's reason to the UI
+  and `alta plugin` callers. Settings and live requests use the same `ExternalPluginManager`.
 - `ExternalPluginGit` runs host Git non-interactively against a bare cache in `cache/plugins/git/`, limited to
   HTTPS and SSH, with redirects, URL rewrites, hooks and submodule recursion excluded. `PluginGitRepository`
   walks the selected tree with `ls-tree -z` and reads raw blobs with `cat-file --batch`, without a checkout or

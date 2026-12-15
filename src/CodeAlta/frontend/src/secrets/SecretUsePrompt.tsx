@@ -93,7 +93,7 @@ export function SecretUsePromptCard({ use, names = [use.name], more, canConfirm,
       {more > 0 && <span className="secret-use-prompt-more">{t("{count} more waiting", { count: String(more) })}</span>}
       <Button variant="minimal" text={t("Deny")} disabled={busy} onClick={onDeny} />
       <Button intent="primary" icon={<AppIcon name="shield" size={14} />} text={t("Confirm…")} disabled={busy || !canConfirm}
-        title={canConfirm ? t("Windows Hello or Touch ID verifies you first.") : reason ?? undefined} onClick={onConfirm} />
+        title={canConfirm ? t("Windows Hello, your Windows password or Touch ID verifies you first.") : reason ?? undefined} onClick={onConfirm} />
     </div>
   </Card>;
 }
