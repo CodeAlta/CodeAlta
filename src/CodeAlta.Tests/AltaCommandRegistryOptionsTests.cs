@@ -4,7 +4,10 @@ using CodeAlta.Agent;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Reviews;
 using CodeAlta.Catalog.WorkItems;
+using CodeAlta.CodeMode;
 using CodeAlta.LiveTool;
+using CodeAlta.LiveTool.Scripts;
+using CodeAlta.Orchestration.Runtime.Scripts;
 using CodeAlta.Plugins;
 using CodeAlta.Plugins.Abstractions;
 using CodeAlta.Tests.Search;
@@ -430,6 +433,114 @@ public sealed class AltaCommandRegistryOptionsTests
         var boxedLocal = await bridge.InvokeAsync("plugin:session-cost", ["local"],
             options: new PluginAltaInvocationOptions { SourceSessionId = "boxed" });
         Assert.AreNotEqual(AltaExitCodes.Success, boxedLocal.ExitCode);
+    }
+
+    [TestMethod]
+    public async Task NonSessionCallers_AndDescribeAsync_EnforcePluginOriginAndSandboxBoundaries()
+    {
+        var factoryCalls = new Dictionary<string, int>(StringComparer.Ordinal);
+        AltaPluginCommandContribution CommandOf(string root, PluginOrigin origin) => new()
+        {
+            Origin = origin,
+            Plugin = new PluginDescriptor { RuntimeKey = $"plugin:{root}", TypeName = root, AssemblyName = root },
+            Services = NoopPluginServices.Create(),
+            Command = new PluginAltaCommandContribution
+            {
+                Path = root,
+                Description = $"Runs {root}.",
+                CreateCommandNode = pluginContext =>
+                {
+                    factoryCalls[root] = factoryCalls.GetValueOrDefault(root) + 1;
+                    var command = new XenoAtom.CommandLine.Command(root, $"Runs {root}.") { new CommandUsage(), new HelpOption() };
+                    command.Add((_, _) =>
+                    {
+                        AltaJsonlWriter.WriteRecord(pluginContext.Stdout, new { type = $"alta.{root}.ok", version = 1, pluginContext.CorrelationId });
+                        return ValueTask.FromResult(AltaExitCodes.Success);
+                    });
+                    return command;
+                },
+            },
+        };
+
+        var external = new PluginOrigin(PluginOriginKind.External, "owner", "revision");
+        var services = new AltaServiceCollection()
+            .Add<IAltaPluginCatalog>(new ListedPluginCatalog([
+                CommandOf("statistics", PluginOrigin.BuiltIn),
+                CommandOf("local", new(PluginOriginKind.Local)),
+                CommandOf("external", external),
+            ]))
+            .Add(new AltaSandboxedSessions((id, _) => Task.FromResult<AltaSessionSandbox?>(id == "free" ? null : new(id, []))));
+        var dispatcher = new AltaCommandDispatcher(new AltaCommandRegistry(), services);
+
+        // Non-session mcp and automation callers can invoke built-in/local plugin commands,
+        // while external plugin commands, plugin Git verbs, and sandboxed session attribution stay blocked.
+        foreach (var kind in new[] { "mcp", "automation" })
+        {
+            var caller = new AltaCallerIdentity { Kind = kind };
+            var stats = await dispatcher.InvokeAsync(["statistics"], caller: caller);
+            Assert.AreEqual(AltaExitCodes.Success, stats.ExitCode, $"{kind}: {stats.Stdout}{stats.Stderr}");
+            StringAssert.Contains(stats.Stdout, "alta.statistics.ok");
+
+            var local = await dispatcher.InvokeAsync(["local"], caller: caller);
+            Assert.AreEqual(AltaExitCodes.Success, local.ExitCode, $"{kind}: {local.Stdout}{local.Stderr}");
+
+            var ext = await dispatcher.InvokeAsync(["external"], caller: caller);
+            Assert.AreNotEqual(AltaExitCodes.Success, ext.ExitCode, $"{kind} must not invoke external plugins");
+
+            var git = await dispatcher.InvokeAsync(["plugin", "inspect"], caller: caller);
+            Assert.AreEqual(AltaExitCodes.PolicyDenied, git.ExitCode);
+
+            var boxed = await dispatcher.InvokeAsync(["statistics"], caller: caller with { SourceSessionId = "boxed" });
+            Assert.AreNotEqual(AltaExitCodes.Success, boxed.ExitCode);
+        }
+
+        // CLI and host callers (no SourceSessionId) can invoke built-in, local, and approved external plugin commands,
+        // while plugin Git verbs remain restricted to interactive unrestricted Desktop sessions.
+        foreach (var caller in new[] { AltaCallerIdentity.Cli, AltaCallerIdentity.Host })
+        {
+            var ext = await dispatcher.InvokeAsync(["external"], caller: caller);
+            Assert.AreEqual(AltaExitCodes.Success, ext.ExitCode, $"{caller.Kind}: {ext.Stdout}{ext.Stderr}");
+            StringAssert.Contains(ext.Stdout, "alta.external.ok");
+
+            var git = await dispatcher.InvokeAsync(["plugin", "inspect"], caller: caller);
+            Assert.AreEqual(AltaExitCodes.PolicyDenied, git.ExitCode);
+        }
+
+        // Unattributed agent callers fail closed.
+        factoryCalls.Clear();
+        var unbound = await dispatcher.InvokeAsync(["statistics"], caller: new AltaCallerIdentity { Kind = "agent" });
+        Assert.AreNotEqual(AltaExitCodes.Success, unbound.ExitCode);
+        Assert.IsEmpty(factoryCalls);
+
+        // DescribeAsync resolves session sandbox state: sandboxed sessions never call untrusted factories,
+        // while unsandboxed agent sessions receive built-in, local, and approved external plugin descriptors.
+        var boxedDescribed = await dispatcher.DescribeAsync(new AltaCallerIdentity { Kind = "agent", SourceSessionId = "boxed" }, null);
+        Assert.IsFalse(boxedDescribed.Any(static d => d.Path is "statistics" or "local" or "external"));
+        Assert.IsEmpty(factoryCalls);
+
+        var freeDescribed = await dispatcher.DescribeAsync(new AltaCallerIdentity { Kind = "agent", SourceSessionId = "free" }, null);
+        Assert.IsTrue(freeDescribed.Any(static d => d.Path == "statistics"));
+        Assert.IsTrue(freeDescribed.Any(static d => d.Path == "local"));
+        Assert.IsTrue(freeDescribed.Any(static d => d.Path == "external"));
+
+        // Code Mode (`exec`) uses DescribeAsync so unsandboxed agent sessions can call typed plugin functions directly.
+        await using var runs = new CodeModeRunRegistry(null);
+        var exec = CodeModeToolFactory.Create(dispatcher, new AltaSessionToolOptions { CallerKind = "agent" }, new CodeModeToolOptions
+        {
+            Runs = runs,
+            Cache = new CodeModeScriptCache(),
+        }).Single();
+        var freeExec = await exec.Handler(new AgentToolInvocation(new ModelProviderId("local"), "free", "call-free", exec.Spec.Name,
+            JsonSerializer.SerializeToElement(new { code = "return await alta.statistics({});" })), CancellationToken.None);
+        Assert.IsTrue(freeExec.Success, string.Join('\n', freeExec.Items.OfType<AgentToolResultItem.Text>().Select(static t => t.Value)));
+        StringAssert.Contains(string.Join('\n', freeExec.Items.OfType<AgentToolResultItem.Text>().Select(static t => t.Value)), "alta.statistics.ok");
+
+        factoryCalls.Clear();
+        var boxedExec = await exec.Handler(new AgentToolInvocation(new ModelProviderId("local"), "boxed", "call-boxed", exec.Spec.Name,
+            JsonSerializer.SerializeToElement(new { code = "try { await alta.statistics({}); return 'called'; } catch (e) { return 'blocked:' + e.message; }" })), CancellationToken.None);
+        Assert.IsTrue(boxedExec.Success, string.Join('\n', boxedExec.Items.OfType<AgentToolResultItem.Text>().Select(static t => t.Value)));
+        StringAssert.Contains(string.Join('\n', boxedExec.Items.OfType<AgentToolResultItem.Text>().Select(static t => t.Value)), "blocked:");
+        Assert.IsEmpty(factoryCalls);
     }
 
     private sealed class ListedPluginCatalog(IReadOnlyList<AltaPluginCommandContribution> contributions) : IAltaPluginCatalog

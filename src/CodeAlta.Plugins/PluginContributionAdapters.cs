@@ -16,6 +16,9 @@ public sealed record PluginAdapterOperationOptions
     /// <summary>True only after the host positively identified an unrestricted session.</summary>
     public bool UnrestrictedSession { get; init; }
 
+    /// <summary>True only for interactive host UI operations driven by the user rather than a session.</summary>
+    public bool UnrestrictedHostUi { get; init; }
+
     /// <summary>Whether the host offers exec after resolving Code Mode and disabled tools.</summary>
     public bool HasCodeMode { get; init; }
 
@@ -35,6 +38,14 @@ public sealed record PluginAdapterOperationOptions
     public bool IsRun { get; init; }
 
     internal bool Allows(PluginOrigin origin) => origin.Allows(UnrestrictedSession && !string.IsNullOrWhiteSpace(SessionId));
+
+    internal bool Allows(PluginOrigin origin, PluginPoint point)
+        => origin.Allows((UnrestrictedHostUi && HasInteractiveUi && !IsHeadless && IsHostUiPoint(point))
+            || (UnrestrictedSession && !string.IsNullOrWhiteSpace(SessionId)));
+
+    private static bool IsHostUiPoint(PluginPoint point)
+        => point is PluginPoint.Command or PluginPoint.PromptEditor or PluginPoint.PromptPicker
+            or PluginPoint.Ui or PluginPoint.Canvas or PluginPoint.LandingCard;
 
     /// <summary>Gets the current project id, when known.</summary>
     public string? ProjectId { get; init; }
@@ -507,7 +518,7 @@ public sealed partial class PluginContributionAdapterService
         var additionalTools = new List<AgentToolDefinition>();
         var owners = new List<ActivePluginInstance>();
         var sandboxed = (template.SandboxMcpServers ?? options?.SandboxMcpServers) is not null;
-        if (sandboxed && options is not null) options = options with { UnrestrictedSession = false };
+        if (sandboxed && options is not null) options = options with { UnrestrictedSession = false, UnrestrictedHostUi = false };
         foreach (var active in GetApplicableActivePlugins(activePlugins, options))
         {
             var context = CreateBeforeAgentRunContext(active, template, options, cancellationToken);
@@ -948,15 +959,30 @@ public sealed partial class PluginContributionAdapterService
     /// <returns>The cards in contribution order; a card that its plugin leaves out is not in the list.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="activePlugins"/> is null.</exception>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="timeout"/> is not positive.</exception>
-    public async ValueTask<IReadOnlyList<PluginLandingCardEntry>> GetLandingCardEntriesAsync(IReadOnlyList<ActivePluginInstance> activePlugins, string? spaceId,
+    public ValueTask<IReadOnlyList<PluginLandingCardEntry>> GetLandingCardEntriesAsync(IReadOnlyList<ActivePluginInstance> activePlugins, string? spaceId,
         IReadOnlySet<string>? spaceProjectIds, TimeSpan timeout, CancellationToken cancellationToken = default)
+        => GetLandingCardEntriesAsync(activePlugins, spaceId, spaceProjectIds, timeout, allowExternal: false, cancellationToken);
+
+    /// <summary>
+    /// Asks the active plugins for the cards they pin on the landing page of a space, optionally including verified
+    /// external plugins when called by an interactive host UI surface.
+    /// </summary>
+    /// <param name="activePlugins">Active plugins.</param>
+    /// <param name="spaceId">The space the landing page is shown in, or <see langword="null"/>.</param>
+    /// <param name="spaceProjectIds">The eligible projects of that space, or <see langword="null"/> to allow every project.</param>
+    /// <param name="timeout">How long to wait for one card. The activation retains a callback that outlives this wait until it ends.</param>
+    /// <param name="allowExternal">Whether verified external plugins are included.</param>
+    /// <param name="cancellationToken">A token to cancel the reading.</param>
+    /// <returns>The cards in contribution order; a card that its plugin leaves out is not in the list.</returns>
+    public async ValueTask<IReadOnlyList<PluginLandingCardEntry>> GetLandingCardEntriesAsync(IReadOnlyList<ActivePluginInstance> activePlugins, string? spaceId,
+        IReadOnlySet<string>? spaceProjectIds, TimeSpan timeout, bool allowExternal, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(activePlugins);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(timeout, TimeSpan.Zero);
         var pending = new List<Task<PluginLandingCardEntry?>>();
         foreach (var registration in _registry.GetSnapshot())
         {
-            if (!registration.Origin.Allows(false) || registration.Handle.Point != PluginPoint.LandingCard || registration.Contribution is not PluginLandingCardContribution card
+            if (!registration.Origin.Allows(allowExternal) || registration.Handle.Point != PluginPoint.LandingCard || registration.Contribution is not PluginLandingCardContribution card
                 || !IsAvailableInSpace(registration.PluginId, registration.Scope, spaceId)
                 || !TryGetActivePlugin(activePlugins, registration, out var active))
             {
@@ -1215,7 +1241,7 @@ public sealed partial class PluginContributionAdapterService
         var inheritedRoots = InheritedRootsOf(options);
         return _registry.GetSnapshot()
             .Where(registration => registration.Handle.Point == point
-                && (options?.Allows(registration.Origin) ?? registration.Origin.Allows(false))
+                && (options?.Allows(registration.Origin, point) ?? registration.Origin.Allows(false))
                 && IsAvailableInSpace(registration.PluginId, registration.Scope, options?.SpaceId)
                 && PluginContributionRegistry.AppliesToProject(registration, options?.ProjectId, options?.ProjectPath, inheritedRoots))
             .ToArray();

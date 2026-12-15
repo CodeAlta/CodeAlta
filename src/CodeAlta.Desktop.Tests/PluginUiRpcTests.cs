@@ -280,6 +280,152 @@ public sealed class PluginUiRpcTests
         Assert.AreEqual(new SessionPluginEventDetail("Details", "three", "<i>three</i>"), card.Details.Single());
     }
 
+    [TestMethod]
+    public async Task ExternalPlugin_ExposesDesktopStatusButtonsCommandsRegionsLandingCardsAndTimelineCards()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var canvases = new DesktopCanvases(fixture.Ui);
+        canvases.Attach(fixture.Runtime, () => null);
+        try
+        {
+            var package = new SourcePluginPackage
+            {
+                PackageId = "external-cost", EntryFilePath = "plugin.cs", PackageDirectory = fixture.Home,
+                Root = new PluginRoot { RootPath = fixture.Home, Scope = PluginScope.Global, Origin = new(PluginOriginKind.External, fixture.Home, "rev-1") },
+            };
+            var activation = await new PluginRuntimeActivator(fixture.Runtime.Registry).ActivateAsync(
+                new DiscoveredPluginType { Type = typeof(ExternalDesktopPlugin), Descriptor = PluginDescriptorFactory.FromType(typeof(ExternalDesktopPlugin)) },
+                package, null,
+                new PluginActivationOptions
+                {
+                    HostInfo = new PluginHostInfo { ApplicationName = "CodeAlta", Version = "1", HostApiVersion = "1", UserDataDirectory = fixture.Home, Frontend = PluginFrontends.Desktop, HasInteractiveUi = true },
+                    Services = new DesktopPluginServices(new PluginAltaServiceBridge(), fixture.Ui, canvases),
+                });
+            Assert.IsTrue(activation.Succeeded);
+            fixture.Runtime.OwnActivation(activation.ActivePlugin!);
+            var plugin = (ExternalDesktopPlugin)activation.ActivePlugin!.Instance!;
+
+            var uiService = new PluginUiService(fixture.Projects, fixture.Runtime, fixture.Ui, Epoch, canvases, fixture.Modules);
+            try
+            {
+                var contributions = await uiService.ContributionsAsync(new(Epoch, fixture.Project.Id), default);
+                var extCommand = contributions.Commands.Single(static c => c.Name == "ext-open");
+                Assert.IsTrue(contributions.Regions);
+
+                var composer = new ComposerStatusService(fixture.Projects, Epoch, fixture.Home, fixture.Runtime);
+                var statusNoSession = await composer.ReadAsync(new(Epoch, fixture.Project.Id), default);
+                var costItem = statusNoSession.Items.Single(static i => i.Label == "Cost");
+                Assert.AreEqual("$1.23", costItem.Text);
+                Assert.AreEqual(extCommand.Id, costItem.CommandId);
+
+                var statusWithSession = await composer.ReadAsync(new(Epoch, fixture.Project.Id, "session-1"), default);
+                Assert.IsTrue(statusWithSession.Items.Any(static i => i.Label == "Cost"));
+
+                var buttons = await uiService.ButtonsAsync(new(Epoch, "TitleBar", null, fixture.Project.Id), default);
+                var extButton = buttons.Buttons.Single(static b => b.ButtonId == "ext-costs");
+                Assert.AreEqual("sessions", extButton.Canvas);
+
+                var regions = await uiService.RegionsAsync(new(Epoch, fixture.Project.Id, "session-1"), default);
+                Assert.IsTrue(regions.Items.Any(static item => item.Region == "footer" && item.Text == "external footer"));
+
+                var landing = await uiService.LandingCardsAsync(new(Epoch, null), default);
+                var extCard = landing.Cards.Single(static c => c.CardId == "ext-card");
+                Assert.AreEqual("ok", extCard.State);
+                Assert.AreEqual(extCommand.Id, extCard.Actions.Single().CommandId);
+
+                var start = new DateTimeOffset(2026, 1, 1, 10, 0, 0, TimeSpan.Zero);
+                AgentEvent[] journal =
+                [
+                    new AgentContentCompletedEvent(new("provider"), "session", start, new("run"), AgentContentKind.User, "c1", null, "hi"),
+                    new AgentSessionUpdateEvent(new("provider"), "session", start.AddSeconds(2), new("run"), AgentSessionUpdateKind.Idle, null),
+                ];
+                var eventsService = new SessionPluginEventsService(
+                    (_, _, _) => Task.FromResult(new AgentSessionHistoryPage([.. journal.Select(static (item, index) => new AgentSessionHistoryEntry(index + 1, item))], null, false)),
+                    static (_, _) => Task.FromResult(false), Epoch, fixture.Projects, fixture.Runtime)
+                {
+                    IsUnrestrictedSession = static (id, _) => ValueTask.FromResult(id == "session-free"),
+                };
+                var timelineFree = await eventsService.ReadAsync(new(Epoch, "session-free", fixture.Project.Id, start), default);
+                Assert.IsTrue(timelineFree.Events.Any(static e => e.Markdown == "**External**"));
+
+                // Sandboxed sessions and unresolved/unwired callers must never feed agent events to external projections.
+                var timelineBoxed = await eventsService.ReadAsync(new(Epoch, "session-boxed", fixture.Project.Id, start), default);
+                Assert.IsFalse(timelineBoxed.Events.Any(static e => e.Markdown == "**External**"));
+
+                var unwiredEventsService = new SessionPluginEventsService(
+                    (_, _, _) => Task.FromResult(new AgentSessionHistoryPage([.. journal.Select(static (item, index) => new AgentSessionHistoryEntry(index + 1, item))], null, false)),
+                    static (_, _) => Task.FromResult(false), Epoch, fixture.Projects, fixture.Runtime);
+                var timelineUnwired = await unwiredEventsService.ReadAsync(new(Epoch, "session-free", fixture.Project.Id, start), default);
+                Assert.IsFalse(timelineUnwired.Events.Any(static e => e.Markdown == "**External**"));
+
+                var invoke = await uiService.InvokeCommandAsync(new(Epoch, extCommand.Id, fixture.Project.Id, null, false, null), default);
+                Assert.AreEqual("started", invoke.Status);
+                Assert.AreEqual(fixture.Project.Id, await plugin.Invoked.Task.WithinAsync(TestTime.Seconds(10)));
+            }
+            finally
+            {
+                await uiService.CloseAsync();
+            }
+        }
+        finally
+        {
+            canvases.Dispose();
+        }
+    }
+
+    public sealed class ExternalDesktopPlugin : PluginBase
+    {
+        public TaskCompletionSource<string?> Invoked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override IEnumerable<PluginCommandContribution> GetCommands()
+        {
+            yield return Command.Shell("ext-open", "Opens external view.", (context, _) =>
+            {
+                Invoked.TrySetResult(context.ProjectId);
+                return ValueTask.FromResult(PluginCommandResult.Handled);
+            });
+        }
+
+        public override IEnumerable<PluginCanvasContribution> GetCanvases()
+        {
+            yield return new PluginCanvasContribution { Id = "sessions", Title = "Session Costs", Scope = PluginCanvasScope.Application, Open = static (_, _) => ValueTask.FromResult(PluginCanvasView.Html("<p>ok</p>")) };
+        }
+
+        public override IEnumerable<PluginUiContribution> GetUiContributions()
+        {
+            yield return new PluginStatusContribution
+            {
+                Region = PluginUiRegion.SessionStatus,
+                Name = "ext-cost",
+                GetStatus = static _ => new PluginStatusItem { Label = "Cost", Text = "$1.23", Command = "ext-open" },
+            };
+            yield return PluginUi.Button(PluginButtonPlace.TitleBar, "ext-costs", icon: "dollar-sign", label: "Session Costs") with { Canvas = "sessions" };
+            yield return PluginUi.Content(PluginUiRegion.SessionFooter, static _ => new PluginRenderResult { Text = "external footer" }, "ext-footer");
+        }
+
+        public override IEnumerable<PluginLandingCardContribution> GetLandingCards()
+        {
+            yield return new PluginLandingCardContribution
+            {
+                Id = "ext-card",
+                Title = "External",
+                GetCard = static (_, _) => ValueTask.FromResult<PluginLandingCard?>(PluginLandingCard.Of("<p>ok</p>", PluginLandingCardAction.RunCommand("Open", "ext-open"))),
+            };
+        }
+
+        public override IEnumerable<PluginSessionEventProjectionContribution> GetSessionEventProjections()
+        {
+            yield return new PluginSessionEventProjectionContribution
+            {
+                Name = "ext-card",
+                ProjectAsync = static (context, _) => ValueTask.FromResult<IReadOnlyList<PluginDerivedSessionEvent>>(
+                [
+                    new PluginDerivedSessionEvent { EventId = "ext:" + context.SessionId, Markdown = "**External**" },
+                ]),
+            };
+        }
+    }
+
     private sealed class Fixture : IAsyncDisposable
     {
         private readonly string _root;
@@ -293,6 +439,7 @@ public sealed class PluginUiRpcTests
             Projects = projects;
             Project = project;
             Runtime = runtime;
+            Ui = ui;
             Modules = modules;
             Service = new PluginUiService(projects, runtime, ui, Epoch, null, modules);
             // Started on this thread, not on Task.Run: the page's watch is registered before the fixture is returned, so an event a test
@@ -331,6 +478,7 @@ public sealed class PluginUiRpcTests
             return new Fixture(root, projects, project, runtime, ui, modules);
         }
 
+        public DesktopPluginUi Ui { get; }
         public DesktopPluginModules Modules { get; }
 
         public ProjectCatalog Projects { get; }

@@ -4,7 +4,9 @@ using CodeAlta.LiveTool;
 using CodeAlta.LiveTool.Scripts;
 using CodeAlta.Orchestration.Runtime;
 using CodeAlta.Orchestration.Runtime.Scripts;
+using CodeAlta.Plugins;
 using CodeAlta.Plugins.Abstractions;
+using XenoAtom.CommandLine;
 
 namespace CodeAlta.Tests;
 
@@ -180,6 +182,84 @@ public sealed class UnattendedScriptRunnerTests
         Assert.IsFalse(UnattendedScriptRunner.Allows(Command("mcp tool call", null), [.. plugins, "mcp"]), "the tools of MCP servers run under no sandbox nor guard here");
         Assert.IsFalse(UnattendedScriptRunner.Allows(Command("mcp", null), [.. plugins, "mcp"]));
         Assert.IsFalse(UnattendedScriptRunner.Allows(Command("mailbox", null), plugins), "a prefix of a name is not the name");
+    }
+
+    [TestMethod]
+    public async Task AScriptWithoutAModel_CallsBuiltInAndLocalPluginCommands_EvenWhenSandboxLookupIsPresent_WhileExcludingExternalPlugins()
+    {
+        using var root = TestTempDirectory.Create();
+        var project = Path.Combine(root.Path, "project");
+        Directory.CreateDirectory(Path.Combine(project, ".git"));
+        var catalog = new CatalogOptions { GlobalRoot = Path.Combine(root.Path, "home") };
+        var library = new CodeModeScriptLibrary(catalog);
+        library.Save("plugin-caller", CodeModeScriptScope.Project, """
+            export const meta = { name: "plugin-caller" };
+            const res = await alta.branchLog({});
+            const works = async (call) => { try { await call(); return true; } catch { return false; } };
+            return {
+              ok: res.ok,
+              externalCalled: await works(() => alta.extOnly({})),
+              sessionCreateCalled: await works(() => alta.session.create({ title: "hijack" })),
+            };
+            """, project, null);
+
+        static AltaPluginCommandContribution Contribution(string path, PluginOrigin origin) => new()
+        {
+            Origin = origin,
+            Plugin = new PluginDescriptor { RuntimeKey = $"plugin:{path}", TypeName = path, AssemblyName = path },
+            Services = NoopPluginServices.Create(),
+            Command = new PluginAltaCommandContribution
+            {
+                Path = path,
+                Description = $"Runs {path}.",
+                CreateCommandNode = pluginContext =>
+                {
+                    var command = new XenoAtom.CommandLine.Command(path, $"Runs {path}.") { new CommandUsage(), new HelpOption() };
+                    command.Add((_, _) =>
+                    {
+                        AltaJsonlWriter.WriteRecord(pluginContext.Stdout, new { type = "alta.branch-log.ok", version = 1, ok = true });
+                        return ValueTask.FromResult(AltaExitCodes.Success);
+                    });
+                    return command;
+                },
+            },
+        };
+
+        var external = new PluginOrigin(PluginOriginKind.External, "owner", "revision");
+        var registry = new AltaCommandRegistry();
+        var services = new AltaServiceCollection()
+            .Add(catalog)
+            .Add(registry)
+            .Add(library)
+            .Add<IAltaPluginCatalog>(new SimplePluginCatalog([
+                Contribution("branch-log", new(PluginOriginKind.Local)),
+                Contribution("ext-only", external),
+                Contribution("session", external),
+            ]))
+            .Add(new AltaSandboxedSessions((_, _) => Task.FromResult<AltaSessionSandbox?>(new("strict", []))));
+        var dispatcher = new AltaCommandDispatcher(registry, services);
+        // Even if raw plugin declarations include a reserved built-in root like "session" or "plugin",
+        // mutating built-in commands must never become eligible for unattended scripts.
+        var runner = new UnattendedScriptRunner(dispatcher, library, null, () => ["branch-log", "ext-only", "session", "plugin"]);
+
+        var result = await runner.RunAsync(new UnattendedScriptRequest("run-plugin", "plugin-caller") { ProjectPath = project }, default);
+
+        Assert.IsTrue(result.Succeeded, result.Error);
+        using var parsed = JsonDocument.Parse(result.Value!);
+        Assert.IsTrue(parsed.RootElement.GetProperty("ok").GetBoolean());
+        Assert.IsFalse(parsed.RootElement.GetProperty("externalCalled").GetBoolean());
+        Assert.IsFalse(parsed.RootElement.GetProperty("sessionCreateCalled").GetBoolean());
+    }
+
+    private sealed class SimplePluginCatalog(IReadOnlyList<AltaPluginCommandContribution> contributions) : IAltaPluginCatalog
+    {
+        public IReadOnlyList<AltaPluginSummary> ListPlugins() => [];
+
+        public AltaPluginSummary? GetPlugin(string runtimeKey) => null;
+
+        public IReadOnlyList<AltaCommandPolicy> ListCommandPolicies() => [];
+
+        public IReadOnlyList<AltaPluginCommandContribution> ListCommandContributions() => contributions;
     }
 
     private static (UnattendedScriptRunner Runner, string Project) Create(string root)

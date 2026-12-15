@@ -116,6 +116,9 @@ public sealed class AltaCommandRegistry
     /// <param name="context">The invocation context captured by command actions.</param>
     /// <exception cref="InvalidOperationException">Commands require an owned <see cref="InvokeAsync"/> invocation when retention admission is registered.</exception>
     public CommandApp CreateCommandApp(AltaCommandContext context)
+        => CreateCommandAppCore(context, pluginRoots: null);
+
+    private CommandApp CreateCommandAppCore(AltaCommandContext context, HashSet<Command>? pluginRoots)
     {
         ArgumentNullException.ThrowIfNull(context);
         if (context.RetentionLifetime is null && context.Services.Get<ISessionRetentionAdmission>() is not null)
@@ -140,10 +143,15 @@ public sealed class AltaCommandRegistry
                 context.ClaimUnknownCommandWork();
             }
             var builtIn = contributor is BuiltInAltaCommandContributor;
+            var isPlugin = contributor is PluginAltaCommandContributor;
             foreach (var node in contributor.CreateCommandLineNodes(contributionContext))
             {
                 if (builtIn && node is Command { Name: var root } && !Options.AllowsBuiltInRoot(root)) continue;
-                if (node is Command command) ObserveCommandOriginals(command, context);
+                if (node is Command command)
+                {
+                    ObserveCommandOriginals(command, context);
+                    if (isPlugin) pluginRoots?.Add(command);
+                }
                 app.Add(node);
             }
         }
@@ -165,7 +173,8 @@ public sealed class AltaCommandRegistry
     {
         ArgumentNullException.ThrowIfNull(context);
         using var retentionLifetime = new AltaCommandRetentionLifetime(_retainedInvocations.Enqueue);
-        var app = CreateCommandApp(context with { RetentionLifetime = retentionLifetime });
+        var pluginRoots = new HashSet<Command>(ReferenceEqualityComparer.Instance);
+        var app = CreateCommandAppCore(context with { RetentionLifetime = retentionLifetime }, pluginRoots);
         var policies = new Dictionary<string, AltaCommandPolicy>(StringComparer.OrdinalIgnoreCase);
         foreach (var policy in GetPolicies(context))
         {
@@ -176,16 +185,50 @@ public sealed class AltaCommandRegistry
         var seen = new HashSet<Command>(ReferenceEqualityComparer.Instance);
         foreach (var command in app.SubCommands.Values)
         {
-            Describe(command, command.Name, policies, seen, commands);
+            Describe(command, command.Name, policies, seen, commands, pluginRoots.Contains(command));
         }
 
         return context.RestrictPlugins ? [.. commands.Where(static command => !IsRestrictedPluginPath(command.Path))] : commands;
     }
 
+    /// <summary>
+    /// Describes the commands of the tree a caller gets after resolving session sub-session, sandbox, and plugin gates.
+    /// </summary>
+    /// <param name="context">The context of the caller, which decides the roots and the commands of plugins it gets.</param>
+    /// <returns>The commands that run something, in the order of the tree.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="context"/> is null.</exception>
+    public async ValueTask<IReadOnlyList<Scripts.AltaCommandDescriptor>> DescribeAsync(AltaCommandContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        var (resolved, _) = await ResolveContextAsync(context, resolvePluginGit: true).ConfigureAwait(false);
+        return Describe(resolved);
+    }
+
+    private static async ValueTask<(AltaCommandContext Context, AltaSessionSandbox? Sandbox)> ResolveContextAsync(
+        AltaCommandContext context,
+        bool resolvePluginGit)
+    {
+        // A session without sub-sessions sees no command that starts a session, in its help as in its calls.
+        context = await AltaSubSessionsGate.ResolveAsync(context).ConfigureAwait(false);
+        // Parsing, help and describing policies can all execute plugin factories.
+        var (sandbox, unrestricted) = await AltaSandboxGate.ResolveAsync(context, context.Caller.SourceSessionId).ConfigureAwait(false);
+        context = context with
+        {
+            UnrestrictedSession = unrestricted,
+            Cwd = sandbox is null ? context.Cwd : await AltaSandboxGate.FolderOfCallerAsync(context).ConfigureAwait(false),
+        };
+        if (resolvePluginGit && unrestricted && context.Services.Get<AltaPluginWorkshop>()?.RequestReview is not null)
+        {
+            context = context with { PluginGitAllowed = await BuiltInAltaCommandContributor.CanManageGitAsync(context).ConfigureAwait(false) };
+        }
+
+        return (context, sandbox);
+    }
+
     private static bool IsRestrictedPluginPath(string path)
         => string.Equals(RootOf(path), "plugin", StringComparison.OrdinalIgnoreCase) && !AltaSandboxGate.Allows("alta " + path);
 
-    private static void Describe(Command command, string path, Dictionary<string, AltaCommandPolicy> policies, HashSet<Command> seen, List<Scripts.AltaCommandDescriptor> commands)
+    private static void Describe(Command command, string path, Dictionary<string, AltaCommandPolicy> policies, HashSet<Command> seen, List<Scripts.AltaCommandDescriptor> commands, bool isPluginCommand)
     {
         if (command.Hidden || !seen.Add(command))
         {
@@ -223,12 +266,12 @@ public sealed class AltaCommandRegistry
                 && policies.Values.FirstOrDefault(form => form.IsMutating && form.Path.StartsWith(path + " ", StringComparison.OrdinalIgnoreCase)) is { } changing
                 ? changing
                 : policies.GetValueOrDefault(path);
-            commands.Add(new Scripts.AltaCommandDescriptor(path, command.Description, arguments, options) { Policy = policy });
+            commands.Add(new Scripts.AltaCommandDescriptor(path, command.Description, arguments, options) { Policy = policy, IsPluginCommand = isPluginCommand });
         }
 
         foreach (var child in command.SubCommands.Values)
         {
-            Describe(child, path + " " + child.Name, policies, seen, commands);
+            Describe(child, path + " " + child.Name, policies, seen, commands, isPluginCommand);
         }
     }
 
@@ -315,15 +358,9 @@ public sealed class AltaCommandRegistry
         int commandExitCode;
         try
         {
-            // A session without sub-sessions sees no command that starts a session, in its help as in its calls.
-            context = await AltaSubSessionsGate.ResolveAsync(context).ConfigureAwait(false);
-            // Parsing, help and describing policies can all execute plugin factories.
-            var (sandbox, unrestricted) = await AltaSandboxGate.ResolveAsync(context, context.Caller.SourceSessionId).ConfigureAwait(false);
-            context = context with
-            {
-                UnrestrictedSession = unrestricted,
-                Cwd = sandbox is null ? context.Cwd : await AltaSandboxGate.FolderOfCallerAsync(context).ConfigureAwait(false),
-            };
+            var (resolved, sandbox) = await ResolveContextAsync(context, resolvePluginGit: false).ConfigureAwait(false);
+            context = resolved;
+            var unrestricted = context.UnrestrictedSession;
             // These operations require positive attribution even on hosts that cannot resolve a session.
             if (args.Count >= 2 && string.Equals(args[0], "plugin", StringComparison.OrdinalIgnoreCase)
                 && args[1].ToLowerInvariant() is "inspect" or "check-updates" or "add" or "upgrade" or "remove"

@@ -2,6 +2,7 @@ using System.Text.Json;
 using CodeAlta.Agent;
 using CodeAlta.Catalog;
 using CodeAlta.Orchestration.Runtime;
+using CodeAlta.Orchestration.Runtime.Plugins;
 using CodeAlta.Plugins;
 using CodeAlta.Plugins.Abstractions;
 using CodeAlta.Tui.App;
@@ -64,6 +65,26 @@ public sealed class PluginHostBridgeTests
             Assert.IsFalse((await tool.Handler(invocation, default)).Success);
         }
         Assert.AreEqual(1, plugin.Calls);
+
+        // Interactive TUI host UI (commands, status items) remains available to the user even for external plugins.
+        Assert.AreEqual(1, bridge.Frontend.GetCommandContributions().Count);
+        Assert.AreEqual(1, bridge.Frontend.GetStatusItems(PluginUiRegion.SessionStatus).Count);
+
+        // External timeline projections require a verified unrestricted session; sandboxed and headless projections exclude them.
+        var sampleEvents = new AgentEvent[]
+        {
+            new AgentContentCompletedEvent(new("local"), session.SessionId, DateTimeOffset.UtcNow, new("run-1"), AgentContentKind.User, "c1", null, "hi"),
+        };
+        var boxedProjected = await bridge.ProjectSessionEventsAsync(session, tab, sampleEvents, isReplay: false, default);
+        Assert.IsEmpty(boxedProjected.Events);
+
+        servers = null;
+        var freeProjected = await bridge.ProjectSessionEventsAsync(session, tab, sampleEvents, isReplay: false, default);
+        Assert.AreEqual("**External TUI**", freeProjected.Events.Single().Markdown);
+
+        var headlessProjected = await new SessionPluginDerivedEventProjector(new PluginOrchestrationBridge(runtime.Adapter, () => runtime.ActivePlugins))
+            .ProjectAsync(new SessionCommandContext { ProjectId = "p", ProjectPath = Environment.CurrentDirectory, SessionId = session.SessionId, PromptSessionId = session.SessionId, ModelProviderId = "local" }, sampleEvents, isReplay: false, default);
+        Assert.IsEmpty(headlessProjected.Events);
     }
 
     public sealed class ToolPlugin : PluginBase
@@ -78,6 +99,15 @@ public sealed class PluginHostBridgeTests
 
         public override IEnumerable<PluginSystemPromptContribution> GetSystemPromptContributions()
             => [new() { Channel = PluginPromptChannel.System, Title = "Private", Content = static (_, _) => ValueTask.FromResult<string?>("private") }];
+
+        public override IEnumerable<PluginCommandContribution> GetCommands()
+            => [Command.Shell("ext-tui", "External TUI command.", static (_, _) => ValueTask.FromResult(PluginCommandResult.Handled))];
+
+        public override IEnumerable<PluginUiContribution> GetUiContributions()
+            => [new PluginStatusContribution { Region = PluginUiRegion.SessionStatus, Name = "ext-status", GetStatus = static _ => new PluginStatusItem { Label = "Cost", Text = "$0.50" } }];
+
+        public override IEnumerable<PluginSessionEventProjectionContribution> GetSessionEventProjections()
+            => [new() { Name = "ext-tui-card", ProjectAsync = static (context, _) => ValueTask.FromResult<IReadOnlyList<PluginDerivedSessionEvent>>([new() { EventId = "ext:" + context.SessionId, Markdown = "**External TUI**" }]) }];
 
         public override IEnumerable<PluginAgentToolContribution> GetAgentTools()
             => [new() { Definition = Tool("registered"), ActivationPolicy = new() { SafeInSandbox = true } }];

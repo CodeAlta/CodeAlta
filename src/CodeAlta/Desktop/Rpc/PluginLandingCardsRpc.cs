@@ -40,7 +40,7 @@ internal sealed partial class PluginUiService
                     || project.Spaces.Contains(request.SpaceId, StringComparer.Ordinal)))
                 .Select(static project => project.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var active = _plugins!.ActivePlugins;
-            var entries = await _plugins.Adapter.GetLandingCardEntriesAsync(active, request.SpaceId, inSpace, LandingCardTimeout, cancellationToken).ConfigureAwait(false);
+            var entries = await _plugins.Adapter.GetLandingCardEntriesAsync(active, request.SpaceId, inSpace, LandingCardTimeout, allowExternal: true, cancellationToken).ConfigureAwait(false);
             var cards = new List<PluginUiLandingCard>();
             foreach (var entry in entries)
             {
@@ -87,7 +87,7 @@ internal sealed partial class PluginUiService
         var runnable = new List<PluginUiLandingCardCommand>();
         if (shown is not null)
         {
-            var options = new PluginAdapterOperationOptions { ProjectId = project?.Id, ProjectPath = project?.ProjectPath, SpaceId = spaceId, HasInteractiveUi = true };
+            var options = new PluginAdapterOperationOptions { ProjectId = project?.Id, ProjectPath = project?.ProjectPath, SpaceId = spaceId, HasInteractiveUi = true, UnrestrictedHostUi = true };
             var commands = _plugins!.Adapter.GetContributions<PluginCommandContribution>(PluginPoint.Command, options);
             foreach (var action in shown.Actions ?? [])
             {
