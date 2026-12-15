@@ -157,12 +157,12 @@ export const signInMessages = {
     "Le serveur ne peut pas lire de fournisseur à cette adresse.", "Der Server kann unter dieser Adresse keinen Anbieter lesen.",
     "サーバーはこのアドレスでプロバイダーを読み取れません。", "服务器无法在此地址读取提供方。"],
   "Email domains (optional)": ["Dominios de correo (opcional)", "Domaines d’e-mail (facultatif)", "E-Mail-Domänen (optional)", "メールのドメイン (任意)", "邮箱域名（可选）"],
-  "Leave the domains empty only if you decide who has an account there, as with your own Authentik or Keycloak. On a provider where anyone can make an account, name your domains. Each new computer still waits for your approval, and with groups under More, people in none can be refused.": [
-    "Deja los dominios vacíos solo si decides quién tiene una cuenta allí, como con tu propio Authentik o Keycloak. En un proveedor donde cualquiera puede crear una cuenta, indica tus dominios. Cada equipo nuevo sigue esperando tu aprobación y, con grupos en Más, se puede rechazar a quien no esté en ninguno.",
-    "Ne laissez les domaines vides que si vous décidez qui a un compte chez lui, comme avec votre propre Authentik ou Keycloak. Chez un fournisseur où chacun peut créer un compte, indiquez vos domaines. Chaque nouvel ordinateur attend toujours votre approbation et, avec des groupes sous Plus, les personnes hors de tout groupe peuvent être refusées.",
-    "Lass die Domänen nur leer, wenn du entscheidest, wer dort ein Konto hat, wie bei deinem eigenen Authentik oder Keycloak. Bei einem Anbieter, bei dem jeder ein Konto anlegen kann, gib deine Domänen an. Jeder neue Computer wartet weiterhin auf deine Genehmigung, und mit Gruppen unter Mehr können Personen ohne Gruppe abgewiesen werden.",
-    "ドメインを空のままにするのは、自分の Authentik や Keycloak のように、そこで誰がアカウントを持つかをあなたが決める場合だけにしてください。誰でもアカウントを作れるプロバイダーでは、ドメインを指定してください。新しいコンピューターはそれでもあなたの承認を待ちます。また、[その他] でグループを指定すると、どのグループにも属さないユーザーを拒否できます。",
-    "只有在你决定谁在那里拥有账户时（例如你自己的 Authentik 或 Keycloak）才将域名留空。在任何人都能创建账户的提供方，请填写你的域名。每台新计算机仍需等待你的批准；在“更多”中设置组后，可以拒绝不在任何组中的人。"],
+  "Leave the domains empty only if you decide who has an account there, as with your own Authentik or Keycloak. On a provider where anyone can make an account, name your domains. Each new computer still waits for your approval, and with groups in More options, people in none can be refused.": [
+    "Deja los dominios vacíos solo si decides quién tiene una cuenta allí, como con tu propio Authentik o Keycloak. En un proveedor donde cualquiera puede crear una cuenta, indica tus dominios. Cada equipo nuevo sigue esperando tu aprobación y, con grupos en «Más opciones», se puede rechazar a quien no esté en ninguno.",
+    "Ne laissez les domaines vides que si vous décidez qui a un compte chez lui, comme avec votre propre Authentik ou Keycloak. Chez un fournisseur où chacun peut créer un compte, indiquez vos domaines. Chaque nouvel ordinateur attend toujours votre approbation et, avec des groupes dans « Plus d’options », les personnes hors de tout groupe peuvent être refusées.",
+    "Lass die Domänen nur leer, wenn du entscheidest, wer dort ein Konto hat, wie bei deinem eigenen Authentik oder Keycloak. Bei einem Anbieter, bei dem jeder ein Konto anlegen kann, gib deine Domänen an. Jeder neue Computer wartet weiterhin auf deine Genehmigung, und mit Gruppen unter „Weitere Optionen“ können Personen ohne Gruppe abgewiesen werden.",
+    "ドメインを空のままにするのは、自分の Authentik や Keycloak のように、そこで誰がアカウントを持つかをあなたが決める場合だけにしてください。誰でもアカウントを作れるプロバイダーでは、ドメインを指定してください。新しいコンピューターはそれでもあなたの承認を待ちます。また、[その他のオプション] でグループを指定すると、どのグループにも属さないユーザーを拒否できます。",
+    "只有在你决定谁在那里拥有账户时（例如你自己的 Authentik 或 Keycloak）才将域名留空。在任何人都能创建账户的提供方，请填写你的域名。每台新计算机仍需等待你的批准；在“更多选项”中设置组后，可以拒绝不在任何组中的人。"],
   "People in none of these groups get this role at their next SSO sign-in, people already here included.": [
     "Las personas que no están en ninguno de estos grupos reciben este rol en su próximo inicio de sesión SSO, también las que ya están aquí.",
     "Les personnes hors de ces groupes reçoivent ce rôle à leur prochaine connexion SSO, y compris celles déjà présentes.",
@@ -192,12 +192,12 @@ export const signInMessages = {
     "Jeder mit einem Konto bei diesem Anbieter wird Administrator, sobald du seinen Computer genehmigst.",
     "このプロバイダーにアカウントがあれば誰でも、あなたがそのコンピューターを承認すると管理者になります。",
     "在此提供方拥有账户的任何人，在你批准其计算机后即成为管理员。"],
-  "More: name shown, groups and roles, require SSO": [
-    "Más: nombre mostrado, grupos y roles, exigir el SSO",
-    "Plus : nom affiché, groupes et rôles, exiger le SSO",
-    "Mehr: angezeigter Name, Gruppen und Rollen, SSO verlangen",
-    "その他: 表示名、グループとロール、SSO を必須にする",
-    "更多：显示名称、组和角色、要求 SSO"],
+  "More options: name shown, groups and roles, require SSO": [
+    "Más opciones: nombre mostrado, grupos y roles, exigir el SSO",
+    "Plus d’options : nom affiché, groupes et rôles, exiger le SSO",
+    "Weitere Optionen: angezeigter Name, Gruppen und Rollen, SSO verlangen",
+    "その他のオプション: 表示名、グループとロール、SSO を必須にする",
+    "更多选项：显示名称、组和角色、要求 SSO"],
   "Require SSO": [
     "Exigir el SSO",
     "Exiger le SSO",

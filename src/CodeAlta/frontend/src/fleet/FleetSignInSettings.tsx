@@ -308,7 +308,7 @@ function RedirectBox({ entra }: { entra: boolean }) {
 function EveryAccountWarning() {
   const { t } = useShellLanguage();
   return <Callout compact intent="warning" className="fleet-sign-in-every-account"><strong>{t("Anyone with an account at this provider can ask to join.")}</strong>{" "}
-    {t("Leave the domains empty only if you decide who has an account there, as with your own Authentik or Keycloak. On a provider where anyone can make an account, name your domains. Each new computer still waits for your approval, and with groups under More, people in none can be refused.")}</Callout>;
+    {t("Leave the domains empty only if you decide who has an account there, as with your own Authentik or Keycloak. On a provider where anyone can make an account, name your domains. Each new computer still waits for your approval, and with groups in More options, people in none can be refused.")}</Callout>;
 }
 
 /** The groups of the company's provider that give a role at each sign-in: the widest of a person's groups applies, a member in none; owners keep theirs. */
@@ -351,7 +351,7 @@ function SignInDialog({ server, epoch, api, view, logins, onClose }: {
   const [waitingOn, setWaitingOn] = useState<string | null>(null);
   // What the dialog says went wrong: a message, with the server's words under it; or, when the dialog composed the words itself, those.
   const [problem, setProblem] = useState<{ key: MessageKey; detail?: string | null; text?: string } | null>(null);
-  // Under More: the name shown, the groups and their roles, and whether company sign-in is required; open when one is set.
+  // Under More options: the name shown, the groups and their roles, and whether company sign-in is required; open when one is set.
   const [more, setMore] = useState(() => view.requireSso || (view.groupRoles ?? []).length > 0 || !!view.groupsClaim && view.groupsClaim !== "groups");
   // What the server read at the provider address typed, for that address.
   const [probe, setProbe] = useState<ProviderProbe | null>(null);
@@ -473,7 +473,7 @@ function SignInDialog({ server, epoch, api, view, logins, onClose }: {
               {t(everyAccount ? "Anyone with an account at this provider becomes an admin once you approve their computer."
                 : "Each new person becomes an admin once you approve their computer.")}</Callout>}
           <Button className="fleet-sign-in-more" size="small" variant="minimal" icon={<AppIcon name={more ? "chevronDown" : "chevronRight"} size={14} />}
-            text={t("More: name shown, groups and roles, require SSO")} aria-expanded={more} onClick={() => setMore(value => !value)} />
+            text={t("More options: name shown, groups and roles, require SSO")} aria-expanded={more} onClick={() => setMore(value => !value)} />
           {more && <div className="fleet-sign-in-more-fields">
             <div className="fleet-telemetry-choices">
               <label><span>{t("Name shown")}</span>

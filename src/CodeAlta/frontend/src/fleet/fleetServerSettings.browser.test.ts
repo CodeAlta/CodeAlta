@@ -425,9 +425,9 @@ test("the owner links a passkey, turns company sign-in on and requires it, and t
     await role("admin");
     await page.until(`document.querySelector('.fleet-sign-in-admin')?.textContent === 'Each new person becomes an admin once you approve their computer.'`, "the admin warning");
     await role("guest");
-    // The name shown, the groups and requiring company sign-in are under More, closed until used.
+    // The name shown, the groups and requiring company sign-in are under More options, closed until used.
     assert.equal(await page.evaluate(`document.querySelector('.fleet-sign-in-more-fields')`), null);
-    await page.clickText(".fleet-sign-in-dialog .bp6-button", "More: name shown, groups and roles, require SSO");
+    await page.clickText(".fleet-sign-in-dialog .bp6-button", "More options: name shown, groups and roles, require SSO");
     await page.until(`document.querySelector('.fleet-sign-in-more-fields')`, "More open");
     await set({ 4: "Contoso" });
     // With groups, the role is also the one of the people in none of them, those already here too: the window says so.
