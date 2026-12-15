@@ -142,6 +142,8 @@ export interface SignInDraft {
   /** The tenant ids company sign-in lets in, separated by commas or spaces. */
   allowedTenants: string;
   requireSso: boolean;
+  /** The role of new people and, when groups give roles, of people in none of them: a role of `groupRoleChoices`, or `refuse`. */
+  newPersonRole: string;
 }
 
 /** The roles a group may give: every role but owner, from the widest. */
@@ -158,7 +160,34 @@ export function signInDraft(view: FleetSignInSettingsView): SignInDraft {
     enabled: view.methods.filter(method => method.enabled).map(method => method.id), issuer: view.issuer ?? "", clientId: view.clientId ?? "", clientSecret: "",
     displayName: view.displayName ?? "", groupsClaim: view.groupsClaim || "groups", groupRoles: (view.groupRoles ?? []).map(role => ({ ...role })),
     allowedDomains: (view.allowedDomains ?? []).join(", "), allowedTenants: (view.allowedTenants ?? []).join(", "), requireSso: view.requireSso,
+    newPersonRole: view.newPersonRole || "member",
   };
+}
+
+/** The value of the role of new people that refuses the company sign-in of people in no group. */
+export const refuseNewPerson = "refuse";
+
+/**
+ * The kind of a company provider, from its address as typed (an issuer or a discovery URL), as the server tells it:
+ * `google` and Entra ID with several tenants (`entra-multi`) need whom they let in named; Entra ID with one tenant
+ * (`entra`) lets in that tenant; a provider of the company's own (`own`) may let in every account. Null for no address.
+ */
+export function providerKind(issuer: string): "own" | "entra" | "entra-multi" | "google" | null {
+  let url: URL;
+  try { url = new URL(issuer.trim()); } catch { return null; }
+  const host = url.hostname.toLowerCase();
+  if (host === "accounts.google.com") return "google";
+  if (!isEntraIssuer(issuer)) return "own";
+  const tenant = url.pathname.split("/").find(segment => segment.length > 0)?.toLowerCase();
+  return !tenant || tenant === "organizations" || tenant === "common" || tenant === "consumers" ? "entra-multi" : "entra";
+}
+
+/**
+ * Whether the draft lets in every account of its provider: a provider of the company's own with no domain and no tenant
+ * named. The window warns of it, and its confirmation says it again.
+ */
+export function letsInEveryAccount(draft: SignInDraft): boolean {
+  return hasCompany(draft) && providerKind(draft.issuer) === "own" && allowedValues(draft.allowedDomains).length === 0 && allowedValues(draft.allowedTenants).length === 0;
 }
 
 /** Whether the draft names a company provider. */
@@ -182,7 +211,10 @@ export function signInDraftProblem(draft: SignInDraft): MessageKey | null {
     if (!url || url.protocol !== "https:" && !(url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)) || url.search || url.hash)
       return "The issuer is an https:// address.";
     if (!draft.clientId.trim()) return "Company sign-in needs its client id.";
-    if (allowedValues(draft.allowedDomains).length === 0 && allowedValues(draft.allowedTenants).length === 0) return "Company sign-in needs the email domains or the tenant ids it lets in.";
+    // Anyone has a Google account, and Entra ID with several tenants lets in any company's: they need whom they let in named.
+    const kind = providerKind(draft.issuer);
+    if (kind === "google" && allowedValues(draft.allowedDomains).length === 0) return "Google needs the email domains it lets in: anyone has a Google account.";
+    if (kind === "entra-multi" && allowedValues(draft.allowedTenants).length === 0) return "Entra ID for several companies needs the tenant ids it lets in.";
   } else if (draft.enabled.includes("company")) {
     return "Company sign-in needs its issuer and client id.";
   }
@@ -190,6 +222,7 @@ export function signInDraftProblem(draft: SignInDraft): MessageKey | null {
   const groups = draft.groupRoles.map(role => role.group.trim());
   if (groups.some(group => !group)) return "Each group needs its id.";
   if (new Set(groups).size !== groups.length) return "A group gives one role.";
+  if (draft.newPersonRole === refuseNewPerson && groups.length === 0) return "Refusing the people in no group needs the groups that give a role.";
   return null;
 }
 

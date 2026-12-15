@@ -243,6 +243,20 @@ public sealed partial class FleetServerClient
             cancellationToken);
     }
 
+    /// <summary>Reads the address of a company provider without saving it; an owner's controller device only.</summary>
+    /// <param name="issuer">The address: the issuer, or the discovery URL.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>The issuer the server would save, the kind of provider and, for Entra ID with one tenant, its tenant.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="issuer"/> is null.</exception>
+    /// <exception cref="FleetServerException">The server refused, or could not read the provider (<c>sign_in.invalid_settings</c>).</exception>
+    /// <exception cref="HttpRequestException">The server does not answer.</exception>
+    public Task<ProbeSignInProviderResponse> ProbeSignInProviderAsync(string issuer, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(issuer);
+        return SendAsync(HttpMethod.Post, "api/v1/sign-in/settings/probe", Body(new ProbeSignInProviderRequest(issuer), FleetSignInJsonContext.Default.ProbeSignInProviderRequest),
+            FleetSignInJsonContext.Default.ProbeSignInProviderResponse, cancellationToken);
+    }
+
     /// <summary>
     /// Asks another controller device of this device's person to approve a change of the company sign-in, which this device
     /// then applies with <see cref="SetSignInSettingsAsync"/> naming the approval.

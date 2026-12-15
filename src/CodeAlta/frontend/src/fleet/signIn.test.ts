@@ -1,13 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { FleetSignInApprovalView, FleetSignInSettingsView } from "#neoastra";
-import { allowedValues, approvalLines, companyLinkMissing, confirmWays, isEntraIssuer, linkOffers, orderedSignInMethods, removableLogin, signInCode, signInDraft, signInDraftProblem, signInProblem, signInSummary } from "./signIn";
+import { allowedValues, approvalLines, companyLinkMissing, confirmWays, isEntraIssuer, letsInEveryAccount, linkOffers, orderedSignInMethods, providerKind, removableLogin, signInCode, signInDraft, signInDraftProblem, signInProblem, signInSummary } from "./signIn";
 const settings = (look: Partial<FleetSignInSettingsView> = {}): FleetSignInSettingsView => ({ methods: [
   { id: "company", name: "Contoso", enabled: true, available: true }, { id: "passkey", name: "Passkey", enabled: true, available: true },
   { id: "microsoft", name: "Microsoft", enabled: true, available: false }, { id: "google", name: "Google", enabled: false, available: true },
   { id: "github", name: "GitHub", enabled: true, available: true }], issuer: "https://login.contoso.example", clientId: "client", hasClientSecret: true, displayName: "Contoso",
   groupsClaim: "groups", groupRoles: [{ group: "g-admins", role: "admin" }], requireSso: false, version: 3, updatedAt: null, allowedDomains: ["contoso.example"], allowedTenants: [],
-  ...look });
+  everyAccount: false, newPersonRole: null, ...look });
 
 test("the groups that give roles name each group once, by its id", () => {
   const draft = signInDraft(settings());
@@ -52,12 +52,36 @@ test("company sign-in needs an https issuer and a client id, and requiring it ne
   assert.equal(signInDraftProblem({ ...draft, enabled: ["passkey"], requireSso: true }), "Requiring company sign-in needs company sign-in on.");
 });
 
-test("company sign-in names the domains or the tenants it lets in", () => {
+test("a provider of the company's own may let in every account, with a warning; Google and Entra ID for several companies name whom they let in", () => {
   const draft = signInDraft(settings());
   assert.equal(draft.allowedDomains, "contoso.example");
-  assert.equal(signInDraftProblem({ ...draft, allowedDomains: " , " }), "Company sign-in needs the email domains or the tenant ids it lets in.");
-  assert.equal(signInDraftProblem({ ...draft, allowedDomains: "", allowedTenants: "tenant-a" }), null);
+  assert.equal(letsInEveryAccount(draft), false);
+  assert.equal(signInDraftProblem({ ...draft, allowedDomains: " , " }), null, "no domain is the owner's choice");
+  assert.equal(letsInEveryAccount({ ...draft, allowedDomains: " , " }), true, "and the window warns of it");
+  assert.equal(signInDraftProblem({ ...draft, issuer: "https://accounts.google.com", allowedDomains: "" }), "Google needs the email domains it lets in: anyone has a Google account.");
+  assert.equal(signInDraftProblem({ ...draft, issuer: "https://login.microsoftonline.com/organizations/v2.0", allowedDomains: "" }),
+    "Entra ID for several companies needs the tenant ids it lets in.");
+  assert.equal(signInDraftProblem({ ...draft, issuer: "https://login.microsoftonline.com/organizations/v2.0", allowedDomains: "", allowedTenants: "tenant-a" }), null);
+  const oneTenant = { ...draft, issuer: "https://login.microsoftonline.com/72f988bf-86f1-41af-91ab-2d7cd011db47/v2.0", allowedDomains: "" };
+  assert.equal(signInDraftProblem(oneTenant), null, "the tenant is taken from the address");
+  assert.equal(letsInEveryAccount(oneTenant), false, "Entra ID with one tenant lets in that tenant only");
   assert.deepEqual(allowedValues(" Contoso.com, fabrikam.com;contoso.com\nexample.org "), ["contoso.com", "fabrikam.com", "example.org"]);
+});
+
+test("the kind of a provider is told by its address, the issuer or the discovery URL", () => {
+  assert.equal(providerKind(""), null);
+  assert.equal(providerKind("https://auth.example.com/application/o/codealta/.well-known/openid-configuration"), "own");
+  assert.equal(providerKind("https://accounts.google.com"), "google");
+  for (const tenant of ["organizations", "common", "Consumers"]) assert.equal(providerKind(`https://login.microsoftonline.com/${tenant}/v2.0`), "entra-multi", tenant);
+  assert.equal(providerKind("https://login.microsoftonline.com/contoso.onmicrosoft.com/v2.0/.well-known/openid-configuration"), "entra");
+});
+
+test("the role of new people is member unless set, and refusing people in no group needs groups", () => {
+  const draft = signInDraft(settings());
+  assert.equal(draft.newPersonRole, "member");
+  assert.equal(signInDraft(settings({ newPersonRole: "guest" })).newPersonRole, "guest");
+  assert.equal(signInDraftProblem({ ...draft, newPersonRole: "refuse" }), null, "groups are named");
+  assert.equal(signInDraftProblem({ ...draft, groupRoles: [], newPersonRole: "refuse" }), "Refusing the people in no group needs the groups that give a role.");
 });
 
 test("Entra ID is told by its issuer's host, whatever the tenant or the path", () => {

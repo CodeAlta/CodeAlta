@@ -151,6 +151,11 @@
 .fleet-sign-in-login { position: relative; display: inline-flex; }
 .fleet-sign-in-login-remove:disabled { cursor: default; opacity: 0.3; }
 .fleet-sign-in-dialog { width: min(560px, calc(100vw - 32px)); }
+.fleet-sign-in-company, .fleet-sign-in-more-fields { display: grid; gap: 8px; }
+.fleet-sign-in-redirect { display: grid; gap: 2px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 4px; }
+.fleet-sign-in-redirect-row { display: flex; align-items: center; gap: 8px; }
+small.fleet-sign-in-probe { display: inline-flex; align-items: center; gap: 4px; }
+.fleet-sign-in-more { justify-self: start; }
 .fleet-sign-in-groups { display: grid; gap: 6px; justify-items: start; }
 .fleet-sign-in-group { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 6px; align-items: center; width: 100%; }
 .join-organization-setup { margin-top: 6px; }

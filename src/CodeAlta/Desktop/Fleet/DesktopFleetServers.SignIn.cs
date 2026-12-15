@@ -502,6 +502,20 @@ internal sealed partial class DesktopFleetServers
         return await client.SetSignInSettingsAsync(request, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>Has the server of a link read the address of a company provider, without saving it; an owner's computer only.</summary>
+    /// <param name="linkId">The link.</param>
+    /// <param name="issuer">The address: the issuer, or the discovery URL.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>What the server read.</returns>
+    /// <exception cref="KeyNotFoundException">No such link.</exception>
+    /// <exception cref="FleetServerException">The server refused, or could not read the provider.</exception>
+    /// <exception cref="HttpRequestException">The server does not answer.</exception>
+    public async Task<ProbeSignInProviderResponse> ProbeSignInProviderAsync(string linkId, string issuer, CancellationToken cancellationToken)
+    {
+        using var client = Client(linkId);
+        return await client.ProbeSignInProviderAsync(issuer, cancellationToken).ConfigureAwait(false);
+    }
+
     /// <summary>
     /// Asks another computer of this computer's person to approve a change of the company sign-in, and waits until it did
     /// (at most the 10 minutes an approval waits).

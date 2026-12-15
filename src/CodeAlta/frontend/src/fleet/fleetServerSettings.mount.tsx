@@ -42,7 +42,7 @@ let signIn: FleetSignInSettingsView = { methods: [
   { id: "company", name: "Company sign-in", enabled: false, available: false }, { id: "passkey", name: "Passkey", enabled: true, available: true },
   { id: "microsoft", name: "Microsoft", enabled: true, available: true }, { id: "google", name: "Google", enabled: true, available: false },
   { id: "github", name: "GitHub", enabled: true, available: true }], issuer: null, clientId: null, hasClientSecret: false, displayName: null, groupsClaim: "groups", groupRoles: [],
-  requireSso: false, version: 0, updatedAt: null, allowedDomains: [], allowedTenants: [] };
+  requireSso: false, version: 0, updatedAt: null, allowedDomains: [], allowedTenants: [], everyAccount: false, newPersonRole: null };
 let logins: FleetSignInLoginView[] = [];
 const unavailable = async () => { throw new Error("not in this fixture"); };
 // Left, the page is empty; the recovery key of the person links it again.
@@ -117,13 +117,13 @@ const api: FleetServerApi = {
   },
   setSignInSettings: async (request: FleetSignInSettingsRequest) => {
     calls.push(JSON.stringify({ signIn: { version: request.version, enabled: request.enabled, issuer: request.issuer, clientId: request.clientId, secret: request.clientSecret,
-      name: request.displayName, requireSso: request.requireSso, domains: request.allowedDomains, confirmWith: request.confirmWith } }));
+      name: request.displayName, requireSso: request.requireSso, domains: request.allowedDomains, newPersonRole: request.newPersonRole, confirmWith: request.confirmWith } }));
     // As the server: a change of the company sign-in waits for the owner to sign in again.
     if (request.issuer !== signIn.issuer && !request.confirmWith) return { status: "sign_in.confirmation_required", settings: null, logins: [], message: null, approvals: null, linkApprovals: null, offered: null };
     // As the server: the Microsoft account the person picks to confirm is not one linked to them.
     if (request.confirmWith === "microsoft") return { status: "sign_in.not_linked", settings: null, logins: [], message: "This account is not linked to you: confirm with a method linked to you.", approvals: null, linkApprovals: null, offered: null };
     signIn = { ...signIn, version: signIn.version + 1, issuer: request.issuer, clientId: request.clientId, hasClientSecret: !!request.clientSecret, displayName: request.displayName,
-      requireSso: request.requireSso, allowedDomains: request.allowedDomains ?? [], methods: signIn.methods.map(method => ({ ...method, enabled: request.enabled.includes(method.id),
+      requireSso: request.requireSso, allowedDomains: request.allowedDomains ?? [], newPersonRole: request.newPersonRole, methods: signIn.methods.map(method => ({ ...method, enabled: request.enabled.includes(method.id),
         name: method.id === "company" ? request.displayName ?? method.name : method.name, available: method.id === "company" ? !!request.issuer : method.available })) };
     return { status: "ok", settings: signIn, logins: [], message: null, approvals: null, linkApprovals: null, offered: null };
   },
@@ -152,6 +152,14 @@ const api: FleetServerApi = {
     if (logins.filter(login => login.method !== "company").length <= 1 && !recoveryKey) return { status: "sign_in.last_way_in", message: null };
     logins = logins.filter(login => login.id !== request.loginId);
     return { status: "ok", message: null };
+  },
+  // As the server: the address of a provider is read without saving it; one with "nothing" in it answers nothing there.
+  probeSignInProvider: async (request: { issuer: string }) => {
+    calls.push(JSON.stringify({ probe: request.issuer }));
+    const issuer = request.issuer.replace(/\/\.well-known\/openid-configuration$/u, "");
+    if (issuer.includes("nothing")) return { status: "sign_in.invalid_settings", message: "The provider's discovery document could not be read.", issuer: null, kind: null, tenantId: null };
+    const entra = issuer.startsWith("https://login.microsoftonline.com/");
+    return { status: "ok", message: null, issuer, kind: entra ? (issuer.includes("/organizations/") ? "entra-multi" : "entra") : "own", tenantId: null };
   },
   openSignInPage: async (request: { handle: string }) => { calls.push(JSON.stringify({ openPage: request.handle })); return { status: "ok", message: null }; },
   watch: async (_: unknown, options?: { signal?: AbortSignal }) => (async function* () {
