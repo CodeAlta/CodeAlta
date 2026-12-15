@@ -6,7 +6,7 @@ import { ActivitySpinner } from "../ActivitySpinner";
 import { useShellLanguage } from "../shellLanguage";
 import type { MessageKey } from "../localization";
 import { serverProblem } from "./fleetServer";
-import { allowedValues, approvalLines, companyLinkMissing, confirmWays, groupRoleChoices, hasCompany, isEntraIssuer, letsInEveryAccount, linkOffers, providerKind, refuseNewPerson, removableLogin, signInCode, signInDraft, signInDraftProblem, signInProblem, signInSummary, type SignInCode as Code, type SignInDraft } from "./signIn";
+import { allowedValues, approvalLines, companyLinkMissing, confirmWays, groupRoleChoices, hasCompany, isEntraIssuer, letsInEveryAccount, linkOffers, newPersonRoleChange, providerKind, refuseNewPerson, removableLogin, signInCode, signInDraft, signInDraftProblem, signInProblem, signInSummary, type SignInCode as Code, type SignInDraft } from "./signIn";
 import { ConfirmPopover } from "../ConfirmPopover";
 import { SignInCode } from "./SignInCode";
 import { SignInMethodIcon } from "./SignInMethodIcon";
@@ -265,7 +265,7 @@ export function ServerSignIn({ server, epoch, api = fleetServer, revision }: { s
     </PopoverNext>
     {settings && <Button size="small" variant="minimal" onClick={() => setEditing(true)}>{t("Change…")}</Button>}
     {editing && settings && <SignInDialog server={server} epoch={epoch} api={api} view={settings} logins={logins}
-      onClose={changed => { setEditing(false); if (changed) setGeneration(value => value + 1); }} />}
+      onClose={(changed, notice) => { setEditing(false); if (changed) setGeneration(value => value + 1); if (notice) setProblem({ key: notice }); }} />}
   </div>;
 }
 
@@ -276,13 +276,14 @@ const roleNames: Record<string, MessageKey> = { admin: "Admin", member: "Member"
 const newPersonChoices = ["member", "auditor", "guest", "admin"] as const;
 
 /** What the server read at a provider address: reading it, what it found, or why it could not. */
-type ProviderProbe = { issuer: string; state: "reading" } | { issuer: string; state: "found"; found: string; tenantId: string | null }
+type ProviderProbe = { issuer: string; state: "reading" } | { issuer: string; state: "limited" } |{ issuer: string; state: "found"; found: string; kind: string | null; tenantId: string | null }
   | { issuer: string; state: "failed"; detail: string | null };
 
 /** The line under the provider address: what the server read there, before anything is saved. */
 function ProbeLine({ probe }: { probe: ProviderProbe }) {
   const { t } = useShellLanguage();
   if (probe.state === "reading") return <small className="fleet-sign-in-probe muted-text" role="status">{t("Reading the provider…")}</small>;
+  if (probe.state === "limited") return <small className="fleet-sign-in-probe muted-text" role="status">{t("The server read many addresses just now: it reads this one when you save.")}</small>;
   if (probe.state === "found") return <small className="fleet-sign-in-probe" role="status"><AppIcon name="check" size={12} /> {probe.tenantId
     ? t("Found: {issuer}, tenant {tenant}", { issuer: probe.found, tenant: probe.tenantId }) : t("Found: {issuer}", { issuer: probe.found })}</small>;
   return <Callout compact intent="warning" className="fleet-sign-in-probe">{t("The server cannot read a provider at this address.")}
@@ -339,7 +340,7 @@ function GroupRoles({ draft, working, update }: { draft: SignInDraft; working: b
  */
 function SignInDialog({ server, epoch, api, view, logins, onClose }: {
   server: FleetServerView; epoch: string; api: Pick<FleetSignInApi, "setSignInSettings" | "startSignInCode" | "openSignInPage" | "probeSignInProvider">; view: FleetSignInSettingsView;
-  logins: readonly FleetSignInLoginView[]; onClose: (changed: boolean) => void;
+  logins: readonly FleetSignInLoginView[]; onClose: (changed: boolean, notice?: MessageKey | null) => void;
 }) {
   const { t, locale } = useShellLanguage();
   const [draft, setDraft] = useState<SignInDraft>(() => signInDraft(view));
@@ -363,9 +364,10 @@ function SignInDialog({ server, epoch, api, view, logins, onClose }: {
     const timer = setTimeout(() => {
       api.probeSignInProvider({ expectedEpoch: epoch, linkId: server.id, issuer }, { signal: abort.signal, timeoutMilliseconds: 30_000 }).then(result => {
         if (abort.signal.aborted) return;
-        if (result.status === "ok" && result.issuer) setProbe({ issuer, state: "found", found: result.issuer, tenantId: result.tenantId });
-        // A server before this reading says nothing of the address: it is read when saved, as before.
+        if (result.status === "ok" && result.issuer) setProbe({ issuer, state: "found", found: result.issuer, kind: result.kind, tenantId: result.tenantId });
         else if (result.status === "sign_in.invalid_settings" || result.status === "sign_in.provider_unavailable") setProbe({ issuer, state: "failed", detail: result.message });
+        else if (result.status === "request.rate_limited") setProbe({ issuer, state: "limited" });
+        // A server before this reading says nothing of the address: it is read when saved, as before.
         else setProbe(null);
       }, () => { if (!abort.signal.aborted) setProbe(null); });
     }, probeDelayMilliseconds);
@@ -374,7 +376,12 @@ function SignInDialog({ server, epoch, api, view, logins, onClose }: {
   // The methods the owner may confirm with: the ones linked to them, once each.
   const confirmWith = [...new Set(logins.map(login => login.method))];
   const wayName = (way: string) => way === "passkey" ? t("Passkey") : methodNames[way] ?? way;
-  const invalid = signInDraftProblem(draft);
+  // The kind of provider, as the server found it at the address when it read it, else as the address tells it.
+  const kind = probe?.issuer === issuer && probe.state === "found" && probe.kind ? probe.kind : providerKind(draft.issuer);
+  const everyAccount = letsInEveryAccount(draft, kind);
+  // A role other than member, with groups named, is given at each sign-in to the people in none, those already here too.
+  const noGroupRole = draft.groupRoles.length > 0 && draft.newPersonRole !== "member" && draft.newPersonRole !== refuseNewPerson;
+  const invalid = signInDraftProblem(draft, kind);
   const update = (change: Partial<SignInDraft>) => setDraft(value => ({ ...value, ...change }));
   const toggle = (method: string, on: boolean) => update({ enabled: on ? [...draft.enabled.filter(item => item !== method), method] : draft.enabled.filter(item => item !== method) });
   async function save(method: string | null = null) {
@@ -393,14 +400,20 @@ function SignInDialog({ server, epoch, api, view, logins, onClose }: {
         handle = code.handle;
       }
       const company = hasCompany(draft);
+      const sentRole = company ? newPersonRoleChange(draft, view) : null;
       const result = await api.setSignInSettings({ expectedEpoch: epoch, linkId: server.id, version: view.version, enabled: draft.enabled,
         issuer: company ? draft.issuer.trim() : null, clientId: company ? draft.clientId.trim() : null, clientSecret: company && draft.clientSecret ? draft.clientSecret : null,
         displayName: company ? draft.displayName.trim() || null : null, groupsClaim: company ? draft.groupsClaim.trim() || null : null, requireSso: draft.requireSso,
         groupRoles: company ? draft.groupRoles.map(role => ({ group: role.group.trim(), role: role.role })) : null,
         allowedDomains: company ? allowedValues(draft.allowedDomains) : null, allowedTenants: company ? allowedValues(draft.allowedTenants) : null,
-        newPersonRole: company ? draft.newPersonRole : null, confirmWith: method, handle },
+        newPersonRole: sentRole, confirmWith: method, handle },
         { timeoutMilliseconds: method ? 11 * 60_000 : 60_000 });
-      if (result.status === "ok") { onClose(true); return; }
+      if (result.status === "ok") {
+        // A server before the role of new people saves the rest without it: say so rather than show it chosen.
+        const ignored = sentRole !== null && (result.settings?.newPersonRole || "member") !== sentRole;
+        onClose(true, ignored ? "This server keeps no role of new people: update it to choose one. The other settings were saved." : null);
+        return;
+      }
       if (result.status === "sign_in.confirmation_required") { setConfirming(true); return; }
       // An account that is not one of theirs cannot confirm: say which of their linked ways in can, not that no one linked it.
       const ways = method && method !== "device" && result.status === "sign_in.not_linked" ? confirmWays(method, logins, wayName) : [];
@@ -443,17 +456,19 @@ function SignInDialog({ server, epoch, api, view, logins, onClose }: {
           {isEntraIssuer(draft.issuer) && <Callout compact intent="warning" className="fleet-sign-in-entra">
             {t("Entra ID does not confirm emails, so an email domain would refuse all its accounts: they are let in by tenant id.")}</Callout>}
           {/* Only Entra ID for several companies needs its tenants named; one company's tenant is taken from its address. */}
-          {(providerKind(draft.issuer) === "entra-multi" || providerKind(draft.issuer) !== "entra" && allowedValues(draft.allowedTenants).length > 0) &&
+          {(kind === "entra-multi" || kind !== "entra" && allowedValues(draft.allowedTenants).length > 0) &&
             <label><span>{t("Tenant ids let in")}</span>
               <InputGroup value={draft.allowedTenants} disabled={working} spellCheck={false} onChange={event => update({ allowedTenants: event.target.value })} /></label>}
-          {letsInEveryAccount(draft) && <EveryAccountWarning />}
+          {everyAccount && <EveryAccountWarning />}
           <label><span>{t(draft.groupRoles.length > 0 ? "People in no group" : "Role of new people")}</span>
             <HTMLSelect className="fleet-sign-in-new-role" value={draft.newPersonRole} disabled={working} onChange={event => update({ newPersonRole: event.target.value })}
               options={[...newPersonChoices, ...(draft.groupRoles.length > 0 || draft.newPersonRole === refuseNewPerson ? [refuseNewPerson] : [])]
                 .map(choice => ({ value: choice, label: t(roleNames[choice]) }))} /></label>
-          {draft.newPersonRole === "admin" && <Callout compact intent="warning" className="fleet-sign-in-admin">
-            {t(letsInEveryAccount(draft) ? "Anyone with an account at this provider becomes an admin once you approve their computer."
-              : "Each new person becomes an admin once you approve their computer.")}</Callout>}
+          {noGroupRole ? <Callout compact intent="warning" className="fleet-sign-in-no-group-role">
+            {t("People in none of these groups get this role at their next company sign-in, people already here included.")}</Callout>
+            : draft.newPersonRole === "admin" && <Callout compact intent="warning" className="fleet-sign-in-admin">
+              {t(everyAccount ? "Anyone with an account at this provider becomes an admin once you approve their computer."
+                : "Each new person becomes an admin once you approve their computer.")}</Callout>}
           <Button className="fleet-sign-in-more" size="small" variant="minimal" icon={<AppIcon name={more ? "chevronDown" : "chevronRight"} size={14} />}
             text={t("More: name shown, groups and roles, require company sign-in")} aria-expanded={more} onClick={() => setMore(value => !value)} />
           {more && <div className="fleet-sign-in-more-fields">
@@ -472,7 +487,8 @@ function SignInDialog({ server, epoch, api, view, logins, onClose }: {
       </form>
       {confirming && <Callout compact intent="primary" role="status" className="fleet-sign-in-confirm">
         {t("Changing the company sign-in needs you to sign in again, or to approve it on another of your computers.")}
-        {letsInEveryAccount(draft) && <div className="fleet-sign-in-confirm-every-account"><strong>{t("Anyone with an account at this provider can ask to join.")}</strong></div>}
+        {everyAccount && <div className="fleet-sign-in-confirm-every-account"><strong>{t("Anyone with an account at this provider can ask to join.")}</strong></div>}
+        {noGroupRole && <div className="fleet-sign-in-confirm-no-group-role"><strong>{t("People in none of these groups get this role at their next company sign-in, people already here included.")}</strong></div>}
         <div className="fleet-sign-in-confirm-methods">{confirmWith.map(method => <Button key={method} size="small" disabled={working}
           text={t("Continue with {method}", { method: method === "passkey" ? t("Passkey") : methodNames[method] ?? method })} onClick={() => void save(method)} />)}
           <Button size="small" disabled={working} text={t("Approve on another of my computers")} onClick={() => void save("device")} /></div>

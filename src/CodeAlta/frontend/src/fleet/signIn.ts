@@ -49,9 +49,8 @@ export function approvalLines(approval: FleetSignInApprovalView, held: FleetSign
   if (approval.companyOff && approval.issuer) lines.push({ key: "Company sign-in turned off" });
   if (approval.allowedDomains.length > 0) lines.push({ key: "Email domains let in", value: approval.allowedDomains.join(", ") });
   if (approval.allowedTenants.length > 0) lines.push({ key: "Tenant ids let in", value: approval.allowedTenants.join(", ") });
-  // No domain and no tenant lets in every account of the provider; Entra ID with one tenant lets in that tenant, which the server reads from the address.
-  if (approval.issuer && approval.allowedDomains.length === 0 && approval.allowedTenants.length === 0 && !isEntraIssuer(approval.issuer))
-    lines.push({ key: "Anyone with an account at this provider can ask to join." });
+  // No domain and no tenant lets in every account of the provider (Entra ID with one tenant lets in that tenant, read from its address).
+  if (approval.everyAccount) lines.push({ key: "Anyone with an account at this provider can ask to join." });
   if (approval.groupRoles) lines.push(approval.groupRoles.length === 0 ? { key: "Roles from groups removed" }
     : { key: "Roles from groups", value: approval.groupRoles.map(role => `${role.group} → ${role.role}`).join(", ") });
   if (approval.newPersonRole === "refuse") lines.push({ key: "People in no group cannot sign in" });
@@ -186,8 +185,8 @@ export function providerKind(issuer: string): "own" | "entra" | "entra-multi" | 
  * Whether the draft lets in every account of its provider: a provider of the company's own with no domain and no tenant
  * named. The window warns of it, and its confirmation says it again.
  */
-export function letsInEveryAccount(draft: SignInDraft): boolean {
-  return hasCompany(draft) && providerKind(draft.issuer) === "own" && allowedValues(draft.allowedDomains).length === 0 && allowedValues(draft.allowedTenants).length === 0;
+export function letsInEveryAccount(draft: SignInDraft, kind: string | null = providerKind(draft.issuer)): boolean {
+  return hasCompany(draft) && kind === "own" && allowedValues(draft.allowedDomains).length === 0 && allowedValues(draft.allowedTenants).length === 0;
 }
 
 /** Whether the draft names a company provider. */
@@ -203,8 +202,19 @@ export function isEntraIssuer(issuer: string): boolean {
   } catch { return false; }
 }
 
-/** Why a draft cannot be saved; null when it can. */
-export function signInDraftProblem(draft: SignInDraft): MessageKey | null {
+/**
+ * The role of new people a change sends: null when the draft keeps the one held. A change that does not touch it then
+ * leaves it out of its approval, whose digest computers of the version before compute the same.
+ */
+export function newPersonRoleChange(draft: SignInDraft, view: Pick<FleetSignInSettingsView, "newPersonRole">): string | null {
+  return draft.newPersonRole === (view.newPersonRole || "member") ? null : draft.newPersonRole;
+}
+
+/**
+ * Why a draft cannot be saved; null when it can. The kind of provider is told by its address, or by what the server read
+ * there when it read it (`kind`).
+ */
+export function signInDraftProblem(draft: SignInDraft, kind: string | null = providerKind(draft.issuer)): MessageKey | null {
   if (hasCompany(draft)) {
     let url: URL | null = null;
     try { url = new URL(draft.issuer.trim()); } catch { url = null; }
@@ -212,7 +222,6 @@ export function signInDraftProblem(draft: SignInDraft): MessageKey | null {
       return "The issuer is an https:// address.";
     if (!draft.clientId.trim()) return "Company sign-in needs its client id.";
     // Anyone has a Google account, and Entra ID with several tenants lets in any company's: they need whom they let in named.
-    const kind = providerKind(draft.issuer);
     if (kind === "google" && allowedValues(draft.allowedDomains).length === 0) return "Google needs the email domains it lets in: anyone has a Google account.";
     if (kind === "entra-multi" && allowedValues(draft.allowedTenants).length === 0) return "Entra ID for several companies needs the tenant ids it lets in.";
   } else if (draft.enabled.includes("company")) {

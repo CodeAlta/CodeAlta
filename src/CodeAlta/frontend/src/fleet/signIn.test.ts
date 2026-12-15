@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { FleetSignInApprovalView, FleetSignInSettingsView } from "#neoastra";
-import { allowedValues, approvalLines, companyLinkMissing, confirmWays, isEntraIssuer, letsInEveryAccount, linkOffers, orderedSignInMethods, providerKind, removableLogin, signInCode, signInDraft, signInDraftProblem, signInProblem, signInSummary } from "./signIn";
+import { allowedValues, approvalLines, companyLinkMissing, confirmWays, isEntraIssuer, letsInEveryAccount, linkOffers, newPersonRoleChange, orderedSignInMethods, providerKind, removableLogin, signInCode, signInDraft, signInDraftProblem, signInProblem, signInSummary } from "./signIn";
 const settings = (look: Partial<FleetSignInSettingsView> = {}): FleetSignInSettingsView => ({ methods: [
   { id: "company", name: "Contoso", enabled: true, available: true }, { id: "passkey", name: "Passkey", enabled: true, available: true },
   { id: "microsoft", name: "Microsoft", enabled: true, available: false }, { id: "google", name: "Google", enabled: false, available: true },
@@ -82,6 +82,19 @@ test("the role of new people is member unless set, and refusing people in no gro
   assert.equal(signInDraft(settings({ newPersonRole: "guest" })).newPersonRole, "guest");
   assert.equal(signInDraftProblem({ ...draft, newPersonRole: "refuse" }), null, "groups are named");
   assert.equal(signInDraftProblem({ ...draft, groupRoles: [], newPersonRole: "refuse" }), "Refusing the people in no group needs the groups that give a role.");
+  // A change sends the role only when it changes it: one that does not keeps the digest of its approval for computers of the version before.
+  assert.equal(newPersonRoleChange(draft, settings()), null);
+  assert.equal(newPersonRoleChange({ ...draft, newPersonRole: "guest" }, settings()), "guest");
+  assert.equal(newPersonRoleChange({ ...draft, newPersonRole: "member" }, settings({ newPersonRole: "admin" })), "member", "back to member");
+  assert.equal(newPersonRoleChange({ ...draft, newPersonRole: "admin" }, settings({ newPersonRole: "admin" })), null);
+});
+
+test("what the server read at the address decides the kind of provider: an Entra ID address of no tenant it can read needs the tenant ids", () => {
+  const draft = { ...signInDraft(settings()), issuer: "https://sts.windows.net/72f988bf-86f1-41af-91ab-2d7cd011db47/", allowedDomains: "" };
+  assert.equal(signInDraftProblem(draft), null, "by its address, one tenant");
+  assert.equal(signInDraftProblem(draft, "entra-multi"), "Entra ID for several companies needs the tenant ids it lets in.");
+  assert.equal(letsInEveryAccount({ ...draft, issuer: "https://auth.example.com" }, "own"), true);
+  assert.equal(letsInEveryAccount({ ...draft, issuer: "https://auth.example.com" }, "google"), false);
 });
 
 test("Entra ID is told by its issuer's host, whatever the tenant or the path", () => {
@@ -142,7 +155,7 @@ test("a change to approve shows every field that decides who signs in, and what 
   const approval = (look: Partial<FleetSignInApprovalView> = {}): FleetSignInApprovalView => ({ id: "a", requestedBy: "Office", issuer: "https://login.contoso.example",
     clientId: "client", secretChanges: false, allowedDomains: ["contoso.example"], allowedTenants: [], requireSso: false, enabled: ["company", "passkey"],
     expiresAt: "2026-11-04T12:10:00Z", digest: "d", displayName: null, groupsClaim: null, groupRoles: null, secretRemoved: false, breakGlassPersonId: null, companyOff: false,
-    newPersonRole: null, ...look });
+    newPersonRole: null, everyAccount: false, ...look });
   const text = (lines: ReturnType<typeof approvalLines>) => lines.map(line => line.value === undefined ? line.key : `${line.key}: ${line.value}`);
   assert.deepEqual(text(approvalLines(approval({ groupRoles: [{ group: "g-admins", role: "admin" }], groupsClaim: "roles", requireSso: true, breakGlassPersonId: "p-2",
     secretChanges: true }), null)), ["Issuer: https://login.contoso.example · client", "Groups claim: roles", "Email domains let in: contoso.example",
@@ -154,9 +167,9 @@ test("a change to approve shows every field that decides who signs in, and what 
     ["Issuer: https://login.contoso.example · client", "Groups claim: groups", "Company sign-in turned off"]);
   assert.equal(text(approvalLines(approval({ issuer: null, clientId: null, allowedDomains: [], companyOff: true, enabled: ["passkey"] }), null))[0], "Company sign-in removed");
   // Every account of the provider, the role of new people, and the people in no group refused: each is said.
-  assert.deepEqual(text(approvalLines(approval({ allowedDomains: [], newPersonRole: "guest" }), null)).slice(2, 4),
+  assert.deepEqual(text(approvalLines(approval({ allowedDomains: [], everyAccount: true, newPersonRole: "guest" }), null)).slice(2, 4),
     ["Anyone with an account at this provider can ask to join.", "Role of new people: guest"]);
   assert.ok(!text(approvalLines(approval({ issuer: "https://login.microsoftonline.com/contoso.onmicrosoft.com/v2.0", allowedDomains: [] }), null))
-    .includes("Anyone with an account at this provider can ask to join."), "Entra ID with one tenant lets in that tenant");
+    .includes("Anyone with an account at this provider can ask to join."), "Entra ID with one tenant lets in that tenant: the change says it lets in no other account");
   assert.ok(text(approvalLines(approval({ groupRoles: [{ group: "g-admins", role: "admin" }], newPersonRole: "refuse" }), null)).includes("People in no group cannot sign in"));
 });

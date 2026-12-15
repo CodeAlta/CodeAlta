@@ -337,7 +337,8 @@ internal sealed partial class FleetServerService
             [.. change.AllowedDomains ?? []], [.. change.AllowedTenants ?? []], change.RequireSso, [.. change.EnabledMethods], Time(approval.ExpiresAt),
             FleetSignInApprovals.Digest(change), change.DisplayName, change.GroupsClaim,
             change.GroupRoles is { } roles ? [.. roles.Select(static role => new FleetSignInGroupRoleView(role.Group, role.Role))] : null,
-            change.ClientSecretSha256 is { Length: 0 }, change.BreakGlassPersonId, !change.EnabledMethods.Contains(FleetSignInMethods.Company), change.NewPersonRole);
+            change.ClientSecretSha256 is { Length: 0 }, change.BreakGlassPersonId, !change.EnabledMethods.Contains(FleetSignInMethods.Company), change.NewPersonRole,
+            change.EveryAccount == true);
     }
 
     /// <summary>The sign-in settings as the page shows them: never the client secret, only whether one is set.</summary>
@@ -531,9 +532,10 @@ internal sealed record FleetSignInLinkApprovalRequest(string ExpectedEpoch, stri
 /// <param name="BreakGlassPersonId">The break-glass owner it names; null for the person of the computer that asks (yours).</param>
 /// <param name="CompanyOff">Whether company sign-in is off after it.</param>
 /// <param name="NewPersonRole">The role of new people and of people in no group it sets (<c>refuse</c> refuses them), or null to keep it.</param>
+/// <param name="EveryAccount">Whether it lets in every account of the provider: no domain and no tenant named.</param>
 internal sealed record FleetSignInApprovalView(string Id, string RequestedBy, string? Issuer, string? ClientId, bool SecretChanges, string[] AllowedDomains, string[] AllowedTenants,
     bool RequireSso, string[] Enabled, string ExpiresAt, string Digest, string? DisplayName, string? GroupsClaim, FleetSignInGroupRoleView[]? GroupRoles, bool SecretRemoved,
-    string? BreakGlassPersonId, bool CompanyOff, string? NewPersonRole = null);
+    string? BreakGlassPersonId, bool CompanyOff, string? NewPersonRole = null, bool EveryAccount = false);
 
 /// <summary>A change to approve from this computer.</summary>
 /// <param name="ExpectedEpoch">The host epoch the page knows.</param>

@@ -210,6 +210,9 @@ One commit per step. Steps 1 and 2 are useful alone and could be released first.
 ## Risks
 
 - **Going back to an older server** after choosing "every account" refuses all company sign-ins until a domain is named. Said in the release notes; computers already approved keep working.
+- **Going back to an older server** after choosing **Cannot sign in** (or another role of new people) lets the people in no group in again, as members: an older server does not read the field. To say in the release notes with the case above.
+- **An older desktop** facing "every account" cannot save any change of the sign-in (a method, required or not) without naming a domain, which ends "every account": its form needs one. The owner changes them from an updated desktop.
+- **A newer desktop and an older server**: the server saves the rest and ignores the role of new people; the window says so ("This server keeps no role of new people").
 - **A provider anyone can join** (a public Auth0 or GitLab) with no domain named lets anyone ask to join. It cannot be recognized by its address: the warning of part 2 says why it is dangerous, the owner decides, and each new computer waits for an approval.
 - **Cannot sign in** with a provider that sends no groups would refuse everyone but owners. The window says it when the groups claim of the owner's own sign-in was empty.
 - **A provider that takes neither any port nor a pattern** could not be used, as today. Step 7 finds out; a port chosen by the owner would be its own change.

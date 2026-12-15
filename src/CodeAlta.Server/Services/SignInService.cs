@@ -316,10 +316,11 @@ public sealed class SignInService : IDisposable
     {
         const string Discovery = "/.well-known/openid-configuration";
         var trimmed = text?.Trim() ?? string.Empty;
-        if (trimmed.EndsWith(Discovery, StringComparison.OrdinalIgnoreCase)) trimmed = trimmed[..^Discovery.Length];
-        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var issuer) || issuer.Scheme != Uri.UriSchemeHttps && !(_options.AllowLoopbackHttpProviders && issuer.IsLoopback)
-            || !string.IsNullOrEmpty(issuer.Query) || !string.IsNullOrEmpty(issuer.Fragment))
+        if (trimmed.TrimEnd('/').EndsWith(Discovery, StringComparison.OrdinalIgnoreCase)) trimmed = trimmed.TrimEnd('/')[..^Discovery.Length];
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var issuer) || issuer.Scheme != Uri.UriSchemeHttps && !(_options.AllowLoopbackHttpProviders && issuer.IsLoopback))
             throw Invalid("The issuer of the company's provider must be an https:// address.");
+        if (!string.IsNullOrEmpty(issuer.Query) || !string.IsNullOrEmpty(issuer.Fragment))
+            throw Invalid("The address of the company's provider is its issuer or its discovery URL, without ? or #.");
         return issuer;
     }
 

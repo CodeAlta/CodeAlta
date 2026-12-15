@@ -430,6 +430,14 @@ test("the owner links a passkey, turns company sign-in on and requires it, and t
     await page.clickText(".fleet-sign-in-dialog .bp6-button", "More: name shown, groups and roles, require company sign-in");
     await page.until(`document.querySelector('.fleet-sign-in-more-fields')`, "More open");
     await set({ 4: "Contoso" });
+    // With groups, the role is also the one of the people in none of them, those already here too: the window says so.
+    assert.equal(await page.evaluate(`document.querySelector('.fleet-sign-in-no-group-role')`), null);
+    await page.clickText(".fleet-sign-in-dialog .bp6-button", "Add a group");
+    await set({ 6: "g-engineering" });
+    await page.until(`document.querySelector('.fleet-sign-in-no-group-role')?.textContent === 'People in none of these groups get this role at their next company sign-in, people already here included.'`,
+      "the warning of the role of people in no group");
+    assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-new-role option')].map(option => option.textContent)`),
+      ["Member", "Auditor", "Guest", "Admin", "Cannot sign in"]);
     await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-dialog .bp6-switch')].find(label => label.textContent === 'Require company sign-in').querySelector('input').click()`);
     await page.until(`!document.querySelector('.fleet-sign-in-dialog [role=alert]')`, "the form holds");
     await page.shot("fleet-sign-in-dialog");

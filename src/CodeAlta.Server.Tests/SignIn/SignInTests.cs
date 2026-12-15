@@ -836,6 +836,18 @@ public sealed class SignInTests
         var nothing = await server.SendAsync(owner, HttpMethod.Post, "/api/v1/sign-in/settings/probe", new ProbeSignInProviderRequest("http://127.0.0.1:1/nothing"));
         Assert.AreEqual((HttpStatusCode.BadRequest, SignInErrorCodes.ProviderUnavailable), Answer(nothing));
         Assert.AreEqual(SignInErrorCodes.SettingsInvalid, (await server.SendAsync(owner, HttpMethod.Post, "/api/v1/sign-in/settings/probe", new ProbeSignInProviderRequest("idp"))).Code);
+        var query = await server.SendAsync(owner, HttpMethod.Post, "/api/v1/sign-in/settings/probe", new ProbeSignInProviderRequest(issuer + "/.well-known/openid-configuration?p=b2c"));
+        Assert.AreEqual(SignInErrorCodes.SettingsInvalid, query.Code);
+        StringAssert.Contains(query.Body.ToString(), "without ? or #");
+        // The discovery URL as some providers show it, with a slash at its end.
+        Assert.AreEqual(issuer, (await server.SendAsync(owner, HttpMethod.Post, "/api/v1/sign-in/settings/probe",
+            new ProbeSignInProviderRequest(issuer + "/.well-known/openid-configuration/"))).Read<ProbeSignInProviderResponse>().Issuer);
+        // A provider still being set up names another issuer; once it is right, the next reading sees it, not the one before.
+        provider.DiscoveryIssuer = "https://elsewhere.example";
+        Assert.AreEqual((HttpStatusCode.BadRequest, SignInErrorCodes.ProviderUnavailable),
+            Answer(await server.SendAsync(owner, HttpMethod.Post, "/api/v1/sign-in/settings/probe", new ProbeSignInProviderRequest(issuer))));
+        provider.DiscoveryIssuer = null;
+        Assert.AreEqual(HttpStatusCode.OK, (await server.SendAsync(owner, HttpMethod.Post, "/api/v1/sign-in/settings/probe", new ProbeSignInProviderRequest(issuer))).Status);
 
         var confirmation = await ConfirmAsync(server, owner);
         var held = (await server.SendAsync(owner, HttpMethod.Get, "/api/v1/sign-in/settings")).Read<SignInSettingsDto>();

@@ -184,7 +184,7 @@ Object.assign(window, { fleetFixture: { calls, skip: (count: number) => { skippe
   ask: () => { approvals = [{ id: "approval-1", requestedBy: "Office desktop", issuer: "https://login.contoso.example", clientId: "contoso-client", secretChanges: true,
     allowedDomains: ["contoso.example"], allowedTenants: [], requireSso: true, enabled: ["company", "passkey"], expiresAt: "2026-11-04T12:10:00Z",
     digest: "digest-of-the-change-shown", displayName: "Contoso", groupsClaim: "roles", groupRoles: [{ group: "g-admins", role: "admin" }], secretRemoved: false,
-    breakGlassPersonId: null, companyOff: false, newPersonRole: null }]; } } });
+    breakGlassPersonId: null, companyOff: false, newPersonRole: null, everyAccount: false }]; } } });
 
 createRoot(document.getElementById("root")!).render(<StrictMode>
   <ShellLanguageContext.Provider value={{ locale: "en", choice: "en", setLanguage: () => {} }}>

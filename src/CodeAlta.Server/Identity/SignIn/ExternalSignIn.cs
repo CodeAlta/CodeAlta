@@ -357,7 +357,23 @@ public sealed class ExternalSignInClient : IDisposable
     public async Task<string> ProbeAsync(ExternalProvider provider, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(provider);
-        var configuration = await GetConfigurationAsync(provider, cancellationToken).ConfigureAwait(false);
+        // Read now, not from the documents kept for sign-ins: an owner reads an address while setting the provider up, and
+        // a document read before it was right would otherwise be kept for hours. Only the addresses saved are kept.
+        RequireTransport(provider.Authority);
+        var address = MetadataAddress(provider.Authority);
+        OpenIdConnectConfiguration configuration;
+        try
+        {
+            configuration = await OpenIdConnectConfigurationRetriever.GetAsync(address, new HttpDocumentRetriever(_http) { RequireHttps = !IsLoopbackHttp(new Uri(address)) },
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or IOException or HttpRequestException or ArgumentException or System.Text.Json.JsonException)
+        {
+            throw new ExternalSignInException(SignInErrorCodes.ProviderUnavailable, $"The discovery document of {provider.Authority} cannot be read.", exception);
+        }
+
+        // A provider fixed since its document was kept: its sign-ins read it again.
+        if (_configurations.TryGetValue(address, out var kept)) kept.RequestRefresh();
         // The issuer is the authority's; for the multi-tenant authorities of Entra ID, the template its tokens fill with
         // their tenant; for one tenant named by its domain, the same tenant by its id.
         if (!string.Equals(configuration.Issuer?.TrimEnd('/'), provider.Authority.AbsoluteUri.TrimEnd('/'), StringComparison.Ordinal)
@@ -597,14 +613,15 @@ public sealed class ExternalSignInClient : IDisposable
     private ConfigurationManager<OpenIdConnectConfiguration> Manager(ExternalProvider provider)
     {
         RequireTransport(provider.Authority);
-        var metadata = provider.Authority.AbsoluteUri.TrimEnd('/') + "/.well-known/openid-configuration";
-        return _configurations.GetOrAdd(metadata, address => new ConfigurationManager<OpenIdConnectConfiguration>(address, new OpenIdConnectConfigurationRetriever(),
+        return _configurations.GetOrAdd(MetadataAddress(provider.Authority), address => new ConfigurationManager<OpenIdConnectConfiguration>(address, new OpenIdConnectConfigurationRetriever(),
             new HttpDocumentRetriever(_http) { RequireHttps = !IsLoopbackHttp(new Uri(address)) })
         {
             AutomaticRefreshInterval = TimeSpan.FromHours(12),
             RefreshInterval = TimeSpan.FromMinutes(1),
         });
     }
+
+    private static string MetadataAddress(Uri authority) => authority.AbsoluteUri.TrimEnd('/') + "/.well-known/openid-configuration";
 
     private void RequireTransport(Uri address)
     {

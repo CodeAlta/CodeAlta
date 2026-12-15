@@ -298,9 +298,15 @@ public sealed record SetSignInSettingsRequest(long Version, IReadOnlyList<string
 /// digest computers of the version before compute, and one that uses it is refused by them (they do not see it, so the
 /// digest they compute is not the server's).
 /// </param>
+/// <param name="EveryAccount">
+/// True when the change lets in every account of its provider (no domain and no tenant named, a provider that allows it);
+/// null otherwise. Left out of the JSON when null, as <paramref name="NewPersonRole"/>: a computer of the version before,
+/// which reads empty lists as letting nobody in, refuses such a change rather than signing it without seeing it.
+/// </param>
 public sealed record SignInChangeDto(long Version, IReadOnlyList<string> EnabledMethods, string? Issuer, string? ClientId, string? ClientSecretSha256, string? DisplayName,
     string? GroupsClaim, IReadOnlyList<GroupRoleDto>? GroupRoles, IReadOnlyList<string>? AllowedDomains, IReadOnlyList<string>? AllowedTenants, bool RequireSso,
-    string? BreakGlassPersonId, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? NewPersonRole = null);
+    string? BreakGlassPersonId, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? NewPersonRole = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? EveryAccount = null);
 
 /// <summary>A change of the company sign-in that waits for another device of its owner to approve it.</summary>
 /// <param name="Id">The approval.</param>
@@ -393,7 +399,23 @@ public static class FleetSignInApprovals
         var secret = company?.ClientSecret is { } given ? given.Length == 0 ? string.Empty : Base64Url.EncodeToString(SHA256.HashData(Encoding.UTF8.GetBytes(given))) : null;
         return new SignInChangeDto(request.Version, [.. request.EnabledMethods], company?.Issuer, company?.ClientId, secret, company?.DisplayName, company?.GroupsClaim,
             company?.GroupRoles is { } roles ? [.. roles] : null, company?.AllowedDomains is { } domains ? [.. domains] : null,
-            company?.AllowedTenants is { } tenants ? [.. tenants] : null, request.RequireSso, request.BreakGlassPersonId, company?.NewPersonRole);
+            company?.AllowedTenants is { } tenants ? [.. tenants] : null, request.RequireSso, request.BreakGlassPersonId, company?.NewPersonRole,
+            LetsInEveryAccount(company) ? true : null);
+    }
+
+    /// <summary>
+    /// Whether a company provider as a change gives it lets in every account: no domain and no tenant named (both left
+    /// out keeps the ones set), at a provider that is neither Google nor Entra ID. The server refuses Google and Entra ID
+    /// with several tenants without them, and lets in its tenant for Entra ID with one.
+    /// </summary>
+    /// <param name="company">The provider, or null.</param>
+    /// <returns>Whether every account of the provider is let in.</returns>
+    public static bool LetsInEveryAccount(CompanySignInSettings? company)
+    {
+        if (company is null || company.AllowedDomains is null && company.AllowedTenants is null || company.AllowedDomains is { Count: > 0 } || company.AllowedTenants is { Count: > 0 }
+            || !Uri.TryCreate(company.Issuer?.Trim(), UriKind.Absolute, out var issuer)) return false;
+        return !(issuer.Host.Equals("accounts.google.com", StringComparison.OrdinalIgnoreCase) || issuer.Host.Equals("login.microsoftonline.com", StringComparison.OrdinalIgnoreCase)
+            || issuer.Host.Equals("login.microsoft.com", StringComparison.OrdinalIgnoreCase) || issuer.Host.Equals("sts.windows.net", StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>Gets the digest of a change: what an approval binds to, whatever device computes it.</summary>

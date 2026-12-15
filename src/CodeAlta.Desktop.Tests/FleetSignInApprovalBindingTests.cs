@@ -78,7 +78,17 @@ public sealed class FleetSignInApprovalBindingTests
             Assert.AreNotEqual(asked.Digest, FleetSignInApprovals.Digest(asked.Change with { NewPersonRole = null }));
             var unused = FleetSignInApprovals.Describe(shown with { Company = shown.Company! with { NewPersonRole = null } });
             StringAssert.DoesNotMatch(System.Text.Json.JsonSerializer.Serialize(unused, FleetSignInApprovalJsonContext.Default.SignInChangeDto),
-                new System.Text.RegularExpressions.Regex("newPersonRole"));
+                new System.Text.RegularExpressions.Regex("newPersonRole|everyAccount"));
+            // A change that lets in every account says so in what is digested: a computer of the version before, which reads
+            // no domain and no tenant as letting nobody in, signs none. Lists left out keep the ones set; Entra ID and Google
+            // never let in every account.
+            var open = shown.Company! with { AllowedDomains = [], AllowedTenants = null, NewPersonRole = null };
+            Assert.IsTrue(FleetSignInApprovals.Describe(shown with { Company = open }).EveryAccount);
+            Assert.AreNotEqual(FleetSignInApprovals.Digest(FleetSignInApprovals.Describe(shown with { Company = open })),
+                FleetSignInApprovals.Digest(FleetSignInApprovals.Describe(shown with { Company = open }) with { EveryAccount = null }));
+            Assert.IsNull(FleetSignInApprovals.Describe(shown with { Company = open with { AllowedDomains = null } }).EveryAccount, "both left out keep the ones set");
+            Assert.IsNull(FleetSignInApprovals.Describe(shown with { Company = open with { Issuer = "https://login.microsoftonline.com/contoso.onmicrosoft.com/v2.0" } }).EveryAccount);
+            Assert.IsNull(FleetSignInApprovals.Describe(shown with { Company = open with { Issuer = "https://accounts.google.com" } }).EveryAccount);
 
             // The server now answers another change, self-consistent with its own digest: the computer signs nothing.
             transport.Swap = change => change with { AllowedDomains = ["gmail.com"] };

@@ -67,6 +67,9 @@ internal sealed class FakeOidcProvider : IAsyncDisposable
     /// <summary>Gets or sets the issuer of the next ID tokens; null for the provider's.</summary>
     public string? TokenIssuer { get; set; }
 
+    /// <summary>Gets or sets the issuer its discovery document names, as a provider not set up yet; null for its own.</summary>
+    public string? DiscoveryIssuer { get; set; }
+
     /// <summary>Gets or sets the nonce of the next ID tokens; null for the one of the request.</summary>
     public string? Nonce { get; set; }
 
@@ -153,7 +156,7 @@ internal sealed class FakeOidcProvider : IAsyncDisposable
     {
         _app.MapGet("/.well-known/openid-configuration", () => Results.Text(JsonSerializer.Serialize(new Dictionary<string, object>
         {
-            ["issuer"] = Issuer.AbsoluteUri.TrimEnd('/'),
+            ["issuer"] = DiscoveryIssuer ?? Issuer.AbsoluteUri.TrimEnd('/'),
             ["authorization_endpoint"] = Issuer.AbsoluteUri.TrimEnd('/') + "/authorize",
             ["token_endpoint"] = Issuer.AbsoluteUri.TrimEnd('/') + "/token",
             ["jwks_uri"] = Issuer.AbsoluteUri.TrimEnd('/') + "/jwks",
