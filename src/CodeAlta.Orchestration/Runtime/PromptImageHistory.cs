@@ -1,6 +1,8 @@
 using System.Security;
 using System.Text;
 using System.Text.Json;
+using CodeAlta.Agent;
+using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog;
 
 namespace CodeAlta.Orchestration.Runtime;
@@ -50,6 +52,34 @@ public static class PromptImageHistory
 {
     /// <summary>Largest image file served, in bytes.</summary>
     public const int MaximumImageBytes = 8 * 1024 * 1024;
+
+    /// <summary>Most images <see cref="ListImages"/> lists for one session: the newest ones.</summary>
+    public const int MaximumListedImages = 2000;
+
+    /// <summary>Lists the images of the records of a journal that name images, newest last.</summary>
+    /// <param name="records">The completed user messages and tool results of a journal with their offsets, in journal order.</param>
+    /// <returns>
+    /// Each image with the offset of its record and its index there, as <see cref="ReadImages"/> numbers them, at most
+    /// <see cref="MaximumListedImages"/> of the newest. Its file is named by the name of its file only, never its path.
+    /// </returns>
+    /// <exception cref="ArgumentNullException"><paramref name="records"/> is null.</exception>
+    public static SessionImageList ListImages(IEnumerable<AgentSessionHistoryEntry> records)
+    {
+        ArgumentNullException.ThrowIfNull(records);
+        var images = new List<SessionImageEntry>();
+        foreach (var record in records)
+        {
+            if (record.Event is not AgentContentCompletedEvent { Kind: AgentContentKind.User or AgentContentKind.ToolOutput } message) continue;
+            var recorded = ReadImages(message.Details);
+            var fromUser = message.Kind == AgentContentKind.User;
+            var tool = fromUser || message.Details is not { ValueKind: JsonValueKind.Object } details ? null : Text(details, "toolName");
+            for (var index = 0; index < recorded.Count; index++)
+                images.Add(new(record.Offset, index, recorded[index].Title, recorded[index].MediaType, fromUser, tool, message.Timestamp, FileName(recorded[index].Path)));
+        }
+
+        var truncated = images.Count > MaximumListedImages;
+        return new(truncated ? images[^MaximumListedImages..] : images, truncated);
+    }
 
     /// <summary>
     /// Lists the images recorded in the details of a user message or of a tool result, in the order their
@@ -302,3 +332,20 @@ public static class PromptImageHistory
         catch (InvalidOperationException) { return null; } // An escaped unpaired surrogate is not text.
     }
 }
+
+/// <summary>One image a session keeps: where its record is in the journal, and what it is.</summary>
+/// <param name="Offset">The journal offset of the user message or tool result that names the image.</param>
+/// <param name="Index">The index of the image among those of the record (<see cref="PromptImageHistory.ReadImages"/>).</param>
+/// <param name="Title">The title the record gives the image, or the name of its file.</param>
+/// <param name="MediaType">The media type the record gives the image, or <c>image/*</c>.</param>
+/// <param name="FromUser">Whether the user gave the image in a message, rather than a tool in its result.</param>
+/// <param name="ToolName">The name of the tool whose result holds the image; null for an image of the user.</param>
+/// <param name="Timestamp">When the record was written.</param>
+/// <param name="FileName">The name of the saved copy of the image in the folder of the session, never a path.</param>
+public sealed record SessionImageEntry(long Offset, int Index, string Title, string MediaType, bool FromUser, string? ToolName,
+    DateTimeOffset Timestamp, string FileName);
+
+/// <summary>The images a session keeps, in journal order.</summary>
+/// <param name="Images">The images, at most <see cref="PromptImageHistory.MaximumListedImages"/> of the newest.</param>
+/// <param name="Truncated">Whether the session has older images that are not listed.</param>
+public sealed record SessionImageList(IReadOnlyList<SessionImageEntry> Images, bool Truncated);

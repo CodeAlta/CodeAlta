@@ -142,6 +142,45 @@ internal sealed partial class RemoteSessionHost
     }
 
     /// <inheritdoc />
+    /// <remarks>The machine lists them from its journal (<c>session images</c>); only the names of their files come back, never a path.</remarks>
+    public async Task<SessionImageList> ReadSessionImagesAsync(string sessionId, CancellationToken cancellationToken)
+    {
+        var client = RequireClient();
+        var answer = await new FleetMachineAlta(Machine.Name, _ => ValueTask.FromResult<FleetNodeClient?>(client))
+            .InvokeAsync(["session", "images", sessionId], options: new PluginAltaInvocationOptions { MaxOutputBytes = 4 * 1024 * 1024, MaxOutputRecords = PromptImageHistory.MaximumListedImages + 1 },
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+        if (answer.ExitCode == AltaExitCodes.NotFound) throw new AgentSessionHistoryException("missing_session");
+        if (answer.ExitCode != 0 || answer.Truncated) throw new AgentSessionHistoryException("read_failed");
+        var images = new List<SessionImageEntry>();
+        try
+        {
+            using var lines = new StringReader(answer.TranscriptJsonl);
+            while (lines.ReadLine() is { } line)
+            {
+                if (line.Length == 0) continue;
+                using var json = JsonDocument.Parse(line);
+                var image = json.RootElement;
+                if (!image.TryGetProperty("type", out var type)) continue;
+                // The summary ends the list: it says whether older images were left out.
+                if (type.GetString() == "alta.session.images.summary")
+                    return new(images, image.TryGetProperty("truncated", out var truncated) && truncated.ValueKind == JsonValueKind.True);
+                if (type.GetString() != "alta.session.images.entry") continue;
+                images.Add(new(long.Parse(image.GetProperty("offset").GetString()!, NumberStyles.None, CultureInfo.InvariantCulture), image.GetProperty("index").GetInt32(),
+                    image.GetProperty("title").GetString() ?? "", image.GetProperty("mediaType").GetString() ?? "image/*", image.GetProperty("fromUser").GetBoolean(),
+                    image.TryGetProperty("tool", out var tool) && tool.ValueKind == JsonValueKind.String ? tool.GetString() : null,
+                    image.GetProperty("timestamp").GetDateTimeOffset(), image.GetProperty("id").GetString() ?? ""));
+            }
+        }
+        catch (Exception exception) when (exception is JsonException or FormatException or InvalidOperationException or KeyNotFoundException or OverflowException)
+        {
+            throw new AgentSessionHistoryException("read_failed");
+        }
+
+        // A list without its summary was cut: it is not taken for the whole.
+        throw new AgentSessionHistoryException("read_failed");
+    }
+
+    /// <inheritdoc />
     /// <remarks>The system prompt of a remote session stays on its machine.</remarks>
     public Task<AgentSystemPromptRecord> ReadSystemPromptAsync(string sessionId, long offset, CancellationToken cancellationToken)
         => Task.FromException<AgentSystemPromptRecord>(new AgentSessionHistoryException("unsupported_format"));

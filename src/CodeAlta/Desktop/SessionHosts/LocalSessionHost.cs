@@ -96,6 +96,10 @@ internal sealed class LocalSessionHost : ISessionHost
         => Reads.ReadPromptImageAsync(sessionId, offset, index, cancellationToken);
 
     /// <inheritdoc />
+    public Task<SessionImageList> ReadSessionImagesAsync(string sessionId, CancellationToken cancellationToken)
+        => Reads.ReadSessionImagesAsync(sessionId, cancellationToken);
+
+    /// <inheritdoc />
     public Task<AgentSystemPromptRecord> ReadSystemPromptAsync(string sessionId, long offset, CancellationToken cancellationToken)
         => Reads.ReadSystemPromptAsync(sessionId, offset, cancellationToken);
 

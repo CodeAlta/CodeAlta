@@ -392,6 +392,67 @@ public sealed class DesktopPromptImagesTests
     }
 
     [TestMethod]
+    public async Task List_ListsTheImagesOfMessagesAndToolResults_InTheOrderOfTheConversation()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var empty = await fixture.Service.ListAsync(new(Epoch, Fixture.SessionId), default);
+        Assert.AreEqual("ok", empty.Status);
+        Assert.AreEqual(0, empty.Images!.Count, "A session without images lists none.");
+
+        var pasted = await fixture.SaveAsync(("First", Png), ("Second\u0007", Png));
+        var prompt = await fixture.AddUserAsync("Look", pasted);
+        await fixture.AddAsync(User("No image here", Items(("text", "No image here", null, null))));
+        var shot = await fixture.SaveAsync(("shot", Png));
+        var tool = await fixture.AddAsync(ToolOutput("Viewed image shot.png.", ToolResult(shot[0].Path)));
+
+        var listed = await fixture.Service.ListAsync(new(Epoch, Fixture.SessionId), default);
+
+        Assert.AreEqual("ok", listed.Status);
+        Assert.IsFalse(listed.Truncated);
+        CollectionAssert.AreEqual(new PromptImageListEntry[]
+        {
+            new(prompt, 0, "First", "image/png", true, null, DateTimeOffset.UnixEpoch),
+            // A title is sent without its control characters.
+            new(prompt, 1, "Second", "image/png", true, null, DateTimeOffset.UnixEpoch),
+            new(tool, 0, "shot.png", "image/png", false, "view_image", DateTimeOffset.UnixEpoch),
+        }, listed.Images!.ToArray());
+        // Every listed image is read where the list says it is.
+        foreach (var image in listed.Images!)
+            Assert.AreEqual("ok", (await fixture.Service.ReadAsync(new(Epoch, Fixture.SessionId, image.Offset, image.Index), default)).Status, image.Title);
+        Assert.IsFalse(System.Text.Json.JsonSerializer.Serialize(listed.Images).Contains(fixture.Root.Replace("\\", "\\\\"), StringComparison.Ordinal), "No path is sent.");
+
+        Assert.AreEqual("stale_epoch", (await fixture.Service.ListAsync(new("other", Fixture.SessionId), default)).Status);
+        Assert.AreEqual("invalid", (await fixture.Service.ListAsync(new(Epoch, " session-1"), default)).Status);
+        Assert.AreEqual("missing_session", (await fixture.Service.ListAsync(new(Epoch, "session-2"), default)).Status);
+    }
+
+    [TestMethod]
+    public async Task List_ReportsAnUnavailableFullOrClosedHostAndAFailedRead()
+    {
+        var request = new PromptImageListRequest(Epoch, "session");
+        static Task<PromptImageReadResult> NoRead(string session, long offset, int index, CancellationToken token) => throw new AssertFailedException("No image is read.");
+        PromptImagesService Service(Func<string, CancellationToken, Task<SessionImageList>> list) => new(NoRead, list, Epoch);
+
+        Assert.AreEqual("unavailable", (await new PromptImagesService(NoRead, Epoch).ListAsync(request, default)).Status, "A service without a list lists nothing.");
+        Assert.AreEqual("capacity", (await Service((_, _) => throw new InvalidOperationException()).ListAsync(request, default)).Status);
+        Assert.AreEqual("capacity", (await Service((_, _) => Task.FromException<SessionImageList>(new OwnedWorkspaceBusyException())).ListAsync(request, default)).Status);
+        Assert.AreEqual("closed", (await Service((_, _) => throw new ObjectDisposedException("reads")).ListAsync(request, default)).Status);
+        Assert.AreEqual("missing_session", (await Service((_, _) => Task.FromException<SessionImageList>(new AgentSessionHistoryException("missing_session"))).ListAsync(request, default)).Status);
+        // An admitted read that fails names no path.
+        Assert.AreEqual(new PromptImageListResponse("read_failed", null, false),
+            await Service((_, _) => Task.FromException<SessionImageList>(new IOException(@"C:\secret\path"))).ListAsync(request, default));
+        var truncated = await Service((_, _) => Task.FromResult(new SessionImageList([new(12, 3, "", "text/plain", false, "tool", DateTimeOffset.UnixEpoch, "x.png")], true)))
+            .ListAsync(request, default);
+        // A blank title and a media type that is not one of an image are sent as an image of unknown type.
+        Assert.AreEqual(new PromptImageListEntry("12", 3, "image", null, false, "tool", DateTimeOffset.UnixEpoch), truncated.Images!.Single());
+        Assert.IsTrue(truncated.Truncated);
+        using var canceled = new CancellationTokenSource();
+        canceled.Cancel();
+        await Assert.ThrowsExactlyAsync<OperationCanceledException>(() => Service((_, _) => throw new AssertFailedException("A canceled request reached the list."))
+            .ListAsync(request, canceled.Token));
+    }
+
+    [TestMethod]
     public async Task Read_ReportsAFullOrClosedHostAndAFailedRead()
     {
         var request = new PromptImageRequest(Epoch, "session", "12", 3);
@@ -500,7 +561,7 @@ public sealed class DesktopPromptImagesTests
             _store = store;
             _session = session;
             Reads = reads;
-            Service = new PromptImagesService(reads.ReadPromptImageAsync, Epoch);
+            Service = new PromptImagesService(reads.ReadPromptImageAsync, reads.ReadSessionImagesAsync, Epoch);
         }
 
         public string Root { get; }

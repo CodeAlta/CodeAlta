@@ -890,6 +890,8 @@ internal sealed record BootClosing(string? Step, int Seconds, bool CanForceExit)
 [JsonSerializable(typeof(ProjectGitShowEvent))]
 [JsonSerializable(typeof(PromptImageRequest))]
 [JsonSerializable(typeof(PromptImageResponse))]
+[JsonSerializable(typeof(PromptImageListRequest))]
+[JsonSerializable(typeof(PromptImageListResponse))]
 [JsonSerializable(typeof(ComposerStatusRequest))]
 [JsonSerializable(typeof(ComposerStatusResponse))]
 [JsonSerializable(typeof(ComposerMcpResponse))]

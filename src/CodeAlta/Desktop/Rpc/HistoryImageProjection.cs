@@ -132,7 +132,7 @@ internal static class HistoryImageProjection
     }
 
     // A title is user metadata: control characters and unpaired surrogates are dropped, never sent.
-    private static string Title(string value, string fallback)
+    internal static string Title(string value, string fallback)
     {
         var text = new StringBuilder(Math.Min(value.Length, MaximumTitleLength));
         for (var index = 0; index < value.Length && text.Length < MaximumTitleLength; index++)
@@ -158,7 +158,8 @@ internal static class HistoryImageProjection
             ? value.ToLowerInvariant() : "application/octet-stream";
     }
 
-    private static string? MediaType(string value)
+    // The media type of an image as recorded, when it is one; null otherwise.
+    internal static string? MediaType(string value)
         => value.Length is > 6 and <= MaximumMediaTypeLength && value.StartsWith("image/", StringComparison.OrdinalIgnoreCase)
             && !value.AsSpan(6).ContainsAnyExcept("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.+-")
             ? value.ToLowerInvariant() : null;

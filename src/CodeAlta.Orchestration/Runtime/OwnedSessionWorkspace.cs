@@ -76,6 +76,7 @@ public sealed class OwnedSessionWorkspace : IAsyncDisposable
         JournalPaths = async (sessionId, token) => await store.GetAttachmentDirectoryAsync(sessionId, token).ConfigureAwait(false) is { } folder
             && folder.EndsWith(AttachmentsSuffix, StringComparison.Ordinal) ? folder[..^AttachmentsSuffix.Length] + ".jsonl" : null;
         UsageUpdates = store.ReadUsageUpdatesAsync;
+        ImageRecords = store.ReadImageRecordsAsync;
         SystemPrompts = store.ReadSystemPromptAsync;
         var images = new PromptImageAttachmentStore(projects.Options);
         _promptImage = (sessionId, offset, index) => ReadPromptImageCoreAsync(store, images, sessionId, offset, index);
@@ -129,6 +130,9 @@ public sealed class OwnedSessionWorkspace : IAsyncDisposable
 
     // Literal usage test seam; production always sets the shared cached store's reader in its constructor.
     internal Func<string, CancellationToken, Task<IReadOnlyList<AgentSessionUsageUpdate>>>? UsageUpdates { get; init; }
+
+    // Literal image-list test seam; production always sets the shared cached store's reader in its constructor.
+    internal Func<string, CancellationToken, Task<IReadOnlyList<AgentSessionHistoryEntry>>>? ImageRecords { get; init; }
 
     /// <summary>Reads complete notes through the same eight-actual-read admission (bounded wait) and drain.</summary>
     /// <param name="sessionId">An explicit backend session identity.</param>
@@ -310,6 +314,29 @@ public sealed class OwnedSessionWorkspace : IAsyncDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         return Admit(() => (UsageUpdates ?? throw new InvalidOperationException("Usage reader not configured."))
             (sessionId, cancellationToken), cancellationToken, cancellationToken);
+    }
+
+    /// <summary>
+    /// Lists every image the journal of a session records, in the messages of the user and the results of tools,
+    /// through the same admitted/drained store owner.
+    /// </summary>
+    /// <param name="sessionId">Selected durable session identity.</param>
+    /// <param name="cancellationToken">
+    /// Cancels this wait and the read itself: it reads the whole journal, which nothing has to finish once its caller
+    /// is gone.
+    /// </param>
+    /// <returns>The images in journal order, at most <see cref="PromptImageHistory.MaximumListedImages"/> of the newest.</returns>
+    /// <exception cref="ArgumentException">The session identity is blank.</exception>
+    /// <exception cref="ObjectDisposedException">Admission is closed.</exception>
+    /// <exception cref="OwnedWorkspaceBusyException">No read slot was free within <see cref="ReadAdmissionWait"/>.</exception>
+    /// <exception cref="InvalidOperationException">The route is not configured.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancels.</exception>
+    /// <exception cref="AgentSessionHistoryException">The session is missing, or its journal cannot be read.</exception>
+    public Task<SessionImageList> ReadSessionImagesAsync(string sessionId, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        return Admit(async () => PromptImageHistory.ListImages(await (ImageRecords ?? throw new InvalidOperationException("Image reader not configured."))
+            (sessionId, cancellationToken).ConfigureAwait(false)), cancellationToken, cancellationToken);
     }
 
     // Literal prompt test seam; production always sets the shared cached store's reader in its constructor.

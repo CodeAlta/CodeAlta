@@ -76,6 +76,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         Read("session tail"),
         Read("session events"),
         Read("session turns"),
+        Read("session images"),
         Read("session image"),
         Mutating("session create"),
         Mutating("session send"),
@@ -887,6 +888,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         group.Add(CreateSessionMetricsCommand(context));
         group.Add(CreateSessionTailCommand(context));
         group.Add(CreateSessionEventsCommand(context));
+        group.Add(CreateSessionImagesCommand(context));
         group.Add(CreateSessionImageCommand(context));
         group.Add(CreateSessionTurnsCommand(context));
         group.Add(CreateSessionCreateCommand(context));
@@ -1119,6 +1121,80 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         command.Add(async (_, _) => await HandleSessionEventsAsync(context, sessionId, since, before: null, limit, options, fromTail: false).ConfigureAwait(false));
         AddHelpText(command, "Examples: `alta session events <session-id> --since 120 --limit 50 --include assistant,tool`; `alta session events <session-id> --kind assistant.message --fields timestamp,kind,content`.");
         return command;
+    }
+
+    private static Command CreateSessionImagesCommand(AltaCommandContext context)
+    {
+        string? sessionId = null;
+        var command = Leaf("images", "List the images a session keeps: those of its prompts and those its tools gave the model.");
+        command.Add("<session-id>", "CodeAlta session id.", value => sessionId = value);
+        command.Add(async (_, _) => await HandleSessionImagesAsync(context, sessionId).ConfigureAwait(false));
+        AddHelpText(
+            command,
+            "One `alta.session.images.entry` record for each image, in the order of the conversation, at most the 2,000 newest",
+            "(the `alta.session.images.summary` record says `truncated` when there are more): the `offset` of the message or tool",
+            "result that holds it and its `index` there, its `title`, `mediaType`, whether it came `fromUser`, the `tool` that gave it,",
+            "its `timestamp` and its `id`.",
+            "Example: `alta session images <session-id>`, then `alta session image <session-id> <id>` reads one.");
+        return command;
+    }
+
+    private static async ValueTask<int> HandleSessionImagesAsync(AltaCommandContext context, string? sessionId)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId))
+        {
+            return UsageError(context, "usage.missingSession", "Session id is required.", "alta session images");
+        }
+
+        if (!context.TryGetRequired<SessionViewCatalog>(nameof(SessionViewCatalog), out var catalog))
+        {
+            return AltaExitCodes.ServiceUnavailable;
+        }
+
+        var infoResult = await ResolveSessionInfoAsync(context, sessionId).ConfigureAwait(false);
+        if (infoResult.ExitCode != AltaExitCodes.Success)
+        {
+            return infoResult.ExitCode;
+        }
+
+        var session = infoResult.Info!.Session;
+        SessionImageList list;
+        try
+        {
+            list = PromptImageHistory.ListImages(await catalog.JournalStore.CreateSessionStore().ReadImageRecordsAsync(session.SessionId, context.CancellationToken).ConfigureAwait(false));
+        }
+        catch (AgentSessionHistoryException exception) when (exception.Code == "missing_session")
+        {
+            return NotFound(context, "session.notFound", $"Session '{session.SessionId}' has no journal.");
+        }
+        catch (Exception exception) when (exception is AgentSessionHistoryException or IOException or UnauthorizedAccessException)
+        {
+            AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "session.imagesUnreadable", AltaExitCodes.Failure, "The journal of the session could not be read.");
+            return AltaExitCodes.Failure;
+        }
+
+        // One record for each image: a session can have thousands, and a reader keeps only the records it can take.
+        foreach (var image in list.Images)
+        {
+            AltaJsonlWriter.WriteRecord(context.Stdout, new
+            {
+                type = "alta.session.images.entry",
+                version = 1,
+                correlationId = context.CorrelationId,
+                sessionId = session.SessionId,
+                offset = image.Offset.ToString(CultureInfo.InvariantCulture),
+                index = image.Index,
+                title = image.Title,
+                mediaType = image.MediaType,
+                fromUser = image.FromUser,
+                tool = image.ToolName,
+                timestamp = image.Timestamp,
+                id = image.FileName,
+            });
+        }
+
+        WriteSummary(context, "alta.session.images.summary", list.Images.Count, list.Truncated);
+        return AltaExitCodes.Success;
     }
 
     private static Command CreateSessionImageCommand(AltaCommandContext context)
