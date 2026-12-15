@@ -230,7 +230,7 @@ internal sealed class SessionPluginEventsService
         if (_plugins is null || _projects is null) return [];
         var project = await SettingsProjectScope.ResolveAsync(_projects, projectId, allowArchived: true, cancellationToken).ConfigureAwait(false);
         if (project.Status != "ok") return [];
-        var options = new CodeAlta.Plugins.PluginAdapterOperationOptions { ProjectId = projectId, ProjectPath = project.Root, HasInteractiveUi = true };
+        var options = new CodeAlta.Plugins.PluginAdapterOperationOptions { ProjectId = projectId, ProjectPath = project.Root, HasInteractiveUi = true, UnrestrictedHostUi = true };
         return [.. _plugins.Adapter.GetContributions<PluginSessionEventProjectionContribution>(PluginPoint.SessionEventProjection, options)
             .Where(static registration => !string.Equals(registration.Handle.PluginRuntimeKey, StatisticsHandle.PluginRuntimeKey, StringComparison.Ordinal))
             .Select(registration => (registration, project.Root))];

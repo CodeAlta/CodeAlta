@@ -64,6 +64,10 @@ public sealed class PluginHostBridgeTests
             Assert.IsFalse((await tool.Handler(invocation, default)).Success);
         }
         Assert.AreEqual(1, plugin.Calls);
+
+        // Interactive TUI host UI (commands, status items) remains available to the user even for external plugins.
+        Assert.AreEqual(1, bridge.Frontend.GetCommandContributions().Count);
+        Assert.AreEqual(1, bridge.Frontend.GetStatusItems(PluginUiRegion.SessionStatus).Count);
     }
 
     public sealed class ToolPlugin : PluginBase
@@ -78,6 +82,12 @@ public sealed class PluginHostBridgeTests
 
         public override IEnumerable<PluginSystemPromptContribution> GetSystemPromptContributions()
             => [new() { Channel = PluginPromptChannel.System, Title = "Private", Content = static (_, _) => ValueTask.FromResult<string?>("private") }];
+
+        public override IEnumerable<PluginCommandContribution> GetCommands()
+            => [Command.Shell("ext-tui", "External TUI command.", static (_, _) => ValueTask.FromResult(PluginCommandResult.Handled))];
+
+        public override IEnumerable<PluginUiContribution> GetUiContributions()
+            => [new PluginStatusContribution { Region = PluginUiRegion.SessionStatus, Name = "ext-status", GetStatus = static _ => new PluginStatusItem { Label = "Cost", Text = "$0.50" } }];
 
         public override IEnumerable<PluginAgentToolContribution> GetAgentTools()
             => [new() { Definition = Tool("registered"), ActivationPolicy = new() { SafeInSandbox = true } }];

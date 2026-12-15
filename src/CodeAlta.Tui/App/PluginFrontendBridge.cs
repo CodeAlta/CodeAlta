@@ -105,6 +105,7 @@ internal sealed class PluginFrontendBridge
             ProjectPath = project?.ProjectPath,
             SessionId = string.IsNullOrWhiteSpace(sessionId) ? null : sessionId,
             HasInteractiveUi = true,
+            UnrestrictedHostUi = true,
             SupportsTerminalVisuals = true,
         };
     }

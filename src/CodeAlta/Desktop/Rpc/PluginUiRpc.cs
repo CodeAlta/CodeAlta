@@ -463,7 +463,7 @@ internal sealed partial class PluginUiService
         var space = sessionId is not null && SessionSpace is { } ofSession
             ? await ofSession(sessionId, cancellationToken).ConfigureAwait(false)
             : shownSpaceId ?? ShownSpace?.Invoke();
-        return ("ok", new PluginAdapterOperationOptions { ProjectId = projectId, ProjectPath = project.Root, SpaceId = space, HasInteractiveUi = true });
+        return ("ok", new PluginAdapterOperationOptions { ProjectId = projectId, ProjectPath = project.Root, SpaceId = space, HasInteractiveUi = true, UnrestrictedHostUi = true });
     }
 
     /// <summary>Gets the space the window shows; null where the window says none.</summary>

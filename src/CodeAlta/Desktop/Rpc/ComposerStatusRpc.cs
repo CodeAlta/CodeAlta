@@ -114,7 +114,7 @@ internal sealed class ComposerStatusService
                 // The window is the interactive surface of these contributions.
                 var options = new PluginAdapterOperationOptions
                 {
-                    ProjectId = request.ProjectId, ProjectPath = project.Root, SessionId = request.SessionId, HasInteractiveUi = true,
+                    ProjectId = request.ProjectId, ProjectPath = project.Root, SessionId = request.SessionId, HasInteractiveUi = true, UnrestrictedHostUi = true,
                     // The plugins of the session's space only.
                     SpaceId = request.SessionId is { } sessionId && SessionSpace is { } space ? await space(sessionId, cancellationToken).ConfigureAwait(false) : inSpace?.SpaceId,
                 };
