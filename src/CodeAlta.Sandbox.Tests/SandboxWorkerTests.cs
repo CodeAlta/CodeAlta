@@ -60,6 +60,153 @@ public sealed class SandboxWorkerTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task BrowserRelay_ReportsBrowserStderrAndExitCodeOnNonZeroExit(bool firefox)
+    {
+        var (program, arguments) = OperatingSystem.IsWindows()
+            ? (Path.Combine(Environment.SystemDirectory, "cmd.exe"), new List<string> { "/d", "/c", "echo FATAL: socket path too long 1>&2 & exit /b 42" })
+            : ("/bin/sh", new List<string> { "-c", "echo 'FATAL: socket path too long' >&2; exit 42" });
+
+        using var toRelay = new AnonymousPipeServerStream(PipeDirection.Out);
+        using var relayInput = new AnonymousPipeClientStream(PipeDirection.In, toRelay.ClientSafePipeHandle);
+        using var fromRelay = new AnonymousPipeServerStream(PipeDirection.Out);
+        using var hostOutput = new AnonymousPipeClientStream(PipeDirection.In, fromRelay.ClientSafePipeHandle);
+        using var errorBuffer = new MemoryStream();
+
+        var workerTask = Task.Run(() => SandboxWorker.RunAsync(relayInput, fromRelay, errorBuffer, CancellationToken.None));
+        var channel = new SandboxWorkerChannel(hostOutput, toRelay);
+        await channel.WriteAsync(new SandboxWorkerMessage
+        {
+            Type = SandboxWorkerMessageTypes.BrowserRelay,
+            Command = program,
+            BrowserArguments = arguments,
+            Firefox = firefox,
+        }, CancellationToken.None).WithinAsync(Deadline);
+
+        await workerTask.WithinAsync(Deadline);
+        fromRelay.Dispose();
+        toRelay.Dispose();
+
+        var diagnostics = Encoding.UTF8.GetString(errorBuffer.ToArray());
+        StringAssert.Contains(diagnostics, "Browser exited with code 42.");
+        StringAssert.Contains(diagnostics, "FATAL: socket path too long");
+    }
+
+    [TestMethod]
+    public async Task BrowserRelay_StartAsync_CapturesContainerStderrAndExitCode()
+    {
+        using var temp = new TempTree();
+        var install = temp.Folder("browser");
+        var launch = new Core.Processes.BrowserContainerLaunch(Path.Combine(install, "browser"), [], false, temp.Folder("profile"), temp.Folder("uploads"), "127.0.0.1:8080");
+        var policy = SandboxPolicyBuilder.Browser(SandboxProfiles.Resolve("strict", []),
+            new SandboxSessionFolders { WorkingDirectory = temp.Folder("project") },
+            new SandboxHost { DataRoot = temp.Folder("data"), HomeDirectory = temp.Folder("home"), Environment = new Dictionary<string, string>() },
+            launch);
+
+        using var stdin = new MemoryStream();
+        using var stdout = new MemoryStream();
+        using var stderr = new MemoryStream(Encoding.UTF8.GetBytes("bwrap: failed to mount /tmp\nBrowser exited with code 134 (SIGABRT).\n"));
+        var fakeProcess = new FakeSandboxProcess(stdin, stdout, stderr, exitCode: 134);
+        var backend = new FakeSandboxBackend(fakeProcess);
+
+        await using var relay = await BrowserRelay.StartAsync(backend, policy, "relay", launch, CancellationToken.None).WithinAsync(Deadline);
+        Assert.IsNotNull(relay.ReadDiagnostics);
+        var diagnostics = await relay.ReadDiagnostics(TestTime.Seconds(5), CancellationToken.None).WithinAsync(Deadline);
+        StringAssert.Contains(diagnostics.StandardError, "bwrap: failed to mount /tmp");
+        StringAssert.Contains(diagnostics.StandardError, "SIGABRT");
+        Assert.AreEqual(134, diagnostics.ContainerExitCode);
+
+        // A killed live process has no spontaneous exit code to report.
+        var live = new FakeSandboxProcess(stdin, stdout, Stream.Null, exitCode: null);
+        await using var stopped = await BrowserRelay.StartAsync(new FakeSandboxBackend(live), policy, "relay", launch, default).WithinAsync(Deadline);
+        stopped.Kill();
+        Assert.IsNotNull(stopped.ReadDiagnostics);
+        Assert.IsNull((await stopped.ReadDiagnostics(TestTime.Seconds(1), default).WithinAsync(Deadline)).ContainerExitCode);
+
+        // The container can also be gone before the host finishes writing the first message.
+        var closed = new FakeSandboxProcess(new MemoryStream([], writable: false), stdout, Stream.Null, exitCode: 42);
+        var failure = await Assert.ThrowsExactlyAsync<SandboxUnavailableException>(() =>
+            BrowserRelay.StartAsync(new FakeSandboxBackend(closed), policy, "relay", launch, default).WithinAsync(Deadline));
+        StringAssert.Contains(failure.Message, "Container exited with code 42.");
+    }
+
+    [TestMethod]
+    public void BrowserRelay_StderrTail_BoundsOutputAndHandlesSplitUtf8AndControlChars()
+    {
+        var tail = new BrowserRelay.StderrTail(64);
+        var prefix = new string('é', 40); // 80 bytes > 64-byte capacity, splits UTF-8 sequence across ring boundary
+        tail.Append(Encoding.UTF8.GetBytes(prefix));
+        tail.Append("line1\r\n\0\u001bline2\n"u8);
+
+        var snapshot = tail.Snapshot();
+        Assert.IsFalse(snapshot.StartsWith('\uFFFD'), $"Leading replacement character after truncation: {snapshot}");
+        StringAssert.Contains(snapshot, "line1\nline2");
+        Assert.IsFalse(snapshot.Contains('\0'));
+        Assert.IsFalse(snapshot.Contains('\u001b'));
+        Assert.IsLessThanOrEqualTo(64, Encoding.UTF8.GetByteCount(snapshot));
+
+        tail.Append("\u009b31m\u001b[31mred\u001b[0m\u202e"u8);
+        Assert.IsTrue(tail.Snapshot().EndsWith("line2\nred", StringComparison.Ordinal));
+        tail.Append(Enumerable.Repeat((byte)0xff, 64).ToArray());
+        Assert.IsLessThanOrEqualTo(64, Encoding.UTF8.GetByteCount(tail.Snapshot()));
+    }
+
+    [TestMethod]
+    public async Task BrowserRelay_FirefoxScansBoundedLinesAndKeepsReadAhead()
+    {
+        var tail = new BrowserRelay.StderrTail(BrowserRelay.MaxStderrTailBytes);
+        var port = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Place the loopback announcement across a read boundary after an oversized line and a rejected host.
+        var partial = "WebDriver BiDi listening on ws://127.0.0.1:12".PadLeft(BrowserRelay.MaxStderrTailBytes, 'x');
+        var text = partial + "3456\n" + new string('x', 1024 * 1024 - 69) + "\nWebDriver BiDi listening on ws://example.org:9000\n" +
+            "WebDriver BiDi listening on ws://127.0.0.1:12345\r\nfinal diagnostic 🦊";
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(text));
+        await tail.DrainAsync(stream, default, port).WithinAsync(Deadline);
+        Assert.AreEqual(12345, await port.Task.WithinAsync(Deadline));
+        Assert.IsTrue(tail.Snapshot().EndsWith("final diagnostic 🦊", StringComparison.Ordinal));
+        Assert.IsLessThanOrEqualTo(BrowserRelay.MaxStderrTailBytes, Encoding.UTF8.GetByteCount(tail.Snapshot()));
+    }
+
+    [TestMethod]
+    public void BrowserRelayDiagnostics_FormatsPosixSignalsAndWindowsExitCodes()
+    {
+        Assert.AreEqual("Browser exited with code 134 (SIGABRT).", Core.Processes.BrowserRelayDiagnostics.FormatExitStatus("Browser", 134, isWindows: false, isMacOS: false));
+        Assert.AreEqual("Browser exited with code 134 (SIGABRT).", Core.Processes.BrowserRelayDiagnostics.FormatExitStatus("Browser", 134, isWindows: false, isMacOS: true));
+        Assert.AreEqual("Browser exited with code 137 (SIGKILL).", Core.Processes.BrowserRelayDiagnostics.FormatExitStatus("Browser", 137, isWindows: false, isMacOS: false));
+        Assert.AreEqual("Browser exited with code 139 (SIGSEGV).", Core.Processes.BrowserRelayDiagnostics.FormatExitStatus("Browser", 139, isWindows: false, isMacOS: false));
+        Assert.AreEqual("Browser exited with code 135 (SIGBUS).", Core.Processes.BrowserRelayDiagnostics.FormatExitStatus("Browser", 135, isWindows: false, isMacOS: false));
+        Assert.AreEqual("Browser exited with code 138 (SIGBUS).", Core.Processes.BrowserRelayDiagnostics.FormatExitStatus("Browser", 138, isWindows: false, isMacOS: true));
+        Assert.AreEqual("Browser exited with code 159 (SIGSYS).", Core.Processes.BrowserRelayDiagnostics.FormatExitStatus("Browser", 159, isWindows: false, isMacOS: false));
+        Assert.AreEqual("Browser exited with code 140 (SIGSYS).", Core.Processes.BrowserRelayDiagnostics.FormatExitStatus("Browser", 140, isWindows: false, isMacOS: true));
+        Assert.AreEqual("Browser exited with code 160 (signal 32).", Core.Processes.BrowserRelayDiagnostics.FormatExitStatus("Browser", 160, isWindows: false, isMacOS: false));
+        Assert.AreEqual("Browser exited with code 160.", Core.Processes.BrowserRelayDiagnostics.FormatExitStatus("Browser", 160, isWindows: false, isMacOS: true));
+        Assert.AreEqual("Browser exited with code 42.", Core.Processes.BrowserRelayDiagnostics.FormatExitStatus("Browser", 42, isWindows: false, isMacOS: false));
+        Assert.AreEqual("Browser exited with code -1073741819 (0xC0000005).", Core.Processes.BrowserRelayDiagnostics.FormatExitStatus("Browser", unchecked((int)0xC0000005), isWindows: true, isMacOS: false));
+        Assert.AreEqual("Container exited unexpectedly.", Core.Processes.BrowserRelayDiagnostics.FormatExitStatus("Container", null, isWindows: false, isMacOS: false));
+    }
+
+    private sealed class FakeSandboxBackend(ISandboxProcess process) : ISandboxBackend
+    {
+        public SandboxAvailability GetAvailability() => new(true, "fake", null, null, new HashSet<SandboxNetwork> { SandboxNetwork.Off, SandboxNetwork.Hosts, SandboxNetwork.On });
+
+        public Task<ISandboxProcess> StartAsync(SandboxPolicy policy, string commandLine, string? proxyEndpoint, CancellationToken cancellationToken)
+            => Task.FromResult(process);
+    }
+
+    private sealed class FakeSandboxProcess(Stream input, Stream output, Stream error, int? exitCode) : ISandboxProcess
+    {
+        private readonly TaskCompletionSource<int> _exit = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int Id => 1;
+        public Stream StandardInput { get; } = input;
+        public Stream StandardOutput { get; } = output;
+        public Stream StandardError { get; } = error;
+        public Task<int> WaitForExitAsync(CancellationToken cancellationToken) => exitCode is int code ? Task.FromResult(code) : _exit.Task;
+        public void Kill() => _exit.TrySetResult(137);
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    [TestMethod]
     public async Task TheFileTools_RunInTheWorker_AndAskTheirPermissionsToCodeAlta()
     {
         using var temp = new TempTree();

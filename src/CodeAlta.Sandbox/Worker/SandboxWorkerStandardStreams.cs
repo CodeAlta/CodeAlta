@@ -15,44 +15,69 @@ internal static partial class SandboxWorkerStandardStreams
     private const int StdError = -12;
     private const uint HandleFlagInherit = 1;
 
-    /// <summary>Takes the standard input and output of the process; afterwards, its standard streams are the null device.</summary>
-    /// <returns>The streams of the protocol.</returns>
-    public static (Stream Input, Stream Output) Take()
+    /// <summary>
+    /// Takes the standard input, output and error streams of the process; afterwards, its standard streams are the null device
+    /// so child processes never inherit the protocol or container error pipes.
+    /// </summary>
+    /// <returns>The streams of the protocol and the preserved container error stream.</returns>
+    public static (Stream Input, Stream Output, Stream Error) Take()
         => OperatingSystem.IsWindows() ? TakeOnWindows() : TakeOnUnix();
 
-    private static (Stream Input, Stream Output) TakeOnWindows()
+    private static (Stream Input, Stream Output, Stream Error) TakeOnWindows()
     {
         var input = GetStdHandle(StdInput);
         var output = GetStdHandle(StdOutput);
+        var error = GetStdHandle(StdError);
         // Not inherited by what the worker starts, which gets the null device instead.
-        SetHandleInformation(input, HandleFlagInherit, 0);
-        SetHandleInformation(output, HandleFlagInherit, 0);
+        var hasError = error is not (0 or -1) && error != output && error != input;
+        if (!SetHandleInformation(input, HandleFlagInherit, 0) || !SetHandleInformation(output, HandleFlagInherit, 0)
+            || (hasError && !SetHandleInformation(error, HandleFlagInherit, 0)))
+            throw new IOException("The worker could not isolate its standard handles.");
         var nul = File.OpenHandle("NUL", FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
         var nulHandle = nul.DangerousGetHandle();
         // The null device stays open as the standard handles of the process for its whole life: nothing closes it.
         nul.SetHandleAsInvalid();
-        SetHandleInformation(nulHandle, HandleFlagInherit, HandleFlagInherit);
-        SetStdHandle(StdInput, nulHandle);
-        SetStdHandle(StdOutput, nulHandle);
-        SetStdHandle(StdError, nulHandle);
-        return (new FileStream(new SafeFileHandle(input, ownsHandle: false), FileAccess.Read, 1), new FileStream(new SafeFileHandle(output, ownsHandle: false), FileAccess.Write, 1));
+        if (!SetHandleInformation(nulHandle, HandleFlagInherit, HandleFlagInherit) ||
+            !SetStdHandle(StdInput, nulHandle) || !SetStdHandle(StdOutput, nulHandle) || !SetStdHandle(StdError, nulHandle))
+            throw new IOException("The worker could not replace its standard handles.");
+        Stream errorStream = hasError
+            ? new FileStream(new SafeFileHandle(error, ownsHandle: true), FileAccess.Write, 1)
+            : Stream.Null;
+        return (new FileStream(new SafeFileHandle(input, ownsHandle: true), FileAccess.Read, 1),
+            new FileStream(new SafeFileHandle(output, ownsHandle: true), FileAccess.Write, 1),
+            errorStream);
     }
 
-    private static (Stream Input, Stream Output) TakeOnUnix()
+    private static (Stream Input, Stream Output, Stream Error) TakeOnUnix()
     {
-        const int CloseOnExec = 1;
-        const int SetDescriptorFlags = 2;
-        // Copies of the protocol descriptors, closed in what the worker executes; then the null device as 0, 1 and 2.
-        var input = Dup(0);
-        var output = Dup(1);
-        _ = Fcntl(input, SetDescriptorFlags, CloseOnExec);
-        _ = Fcntl(output, SetDescriptorFlags, CloseOnExec);
+        // Open first: if stderr was closed, fill descriptor 2 before dup can reuse it for the protocol.
         var nul = Open("/dev/null", 2);
-        if (input < 0 || output < 0 || nul < 0) throw new IOException("The worker could not take its standard streams.");
-        _ = Dup2(nul, 0);
-        _ = Dup2(nul, 1);
-        _ = Dup2(nul, 2);
-        return (new FileStream(new SafeFileHandle(input, ownsHandle: true), FileAccess.Read, 1), new FileStream(new SafeFileHandle(output, ownsHandle: true), FileAccess.Write, 1));
+        if (nul < 2) throw new IOException("The worker could not take its standard streams.");
+        try
+        {
+            var input = Copy(0);
+            var output = Copy(1);
+            var error = Copy(2);
+            if (Dup2(nul, 0) < 0 || Dup2(nul, 1) < 0 || Dup2(nul, 2) < 0)
+                throw new IOException("The worker could not replace its standard streams.");
+            return (new FileStream(input, FileAccess.Read, 1), new FileStream(output, FileAccess.Write, 1),
+                new FileStream(error, FileAccess.Write, 1));
+        }
+        finally
+        {
+            if (nul > 2) _ = Close(nul);
+        }
+
+        static SafeFileHandle Copy(int descriptor)
+        {
+            // FIOCLEX needs no variadic argument (unlike fcntl(F_SETFD) on Apple arm64).
+            var copy = Dup(descriptor);
+            if (copy < 0) throw new IOException("The worker could not duplicate a standard stream.");
+            var handle = new SafeFileHandle(copy, ownsHandle: true);
+            if (Ioctl(copy, OperatingSystem.IsMacOS() ? 0x20006601u : 0x5451u) == 0) return handle;
+            handle.Dispose();
+            throw new IOException("The worker could not isolate a standard stream.");
+        }
     }
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
@@ -72,9 +97,12 @@ internal static partial class SandboxWorkerStandardStreams
     [LibraryImport("libc", EntryPoint = "dup2", SetLastError = true)]
     private static partial int Dup2(int descriptor, int target);
 
-    [LibraryImport("libc", EntryPoint = "fcntl", SetLastError = true)]
-    private static partial int Fcntl(int descriptor, int command, int argument);
+    [LibraryImport("libc", EntryPoint = "ioctl", SetLastError = true)]
+    private static partial int Ioctl(int descriptor, nuint request);
 
     [LibraryImport("libc", EntryPoint = "open", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
     private static partial int Open(string path, int flags);
+
+    [LibraryImport("libc", EntryPoint = "close", SetLastError = true)]
+    private static partial int Close(int descriptor);
 }

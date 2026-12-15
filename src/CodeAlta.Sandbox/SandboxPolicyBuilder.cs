@@ -569,6 +569,18 @@ public static class SandboxPolicyBuilder
         }
     }
 
+    internal enum SandboxPlatform
+    {
+        Windows,
+        MacOS,
+        Linux,
+    }
+
+    internal static SandboxPlatform CurrentPlatform()
+        => OperatingSystem.IsWindows() ? SandboxPlatform.Windows
+            : OperatingSystem.IsMacOS() ? SandboxPlatform.MacOS
+            : SandboxPlatform.Linux;
+
     /// <summary>
     /// Builds a browser's grants from scratch. In particular neither PATH, the profile's environment and mounts,
     /// nor the project's home and caches belong to a process that executes web content.
@@ -576,6 +588,10 @@ public static class SandboxPolicyBuilder
     /// <exception cref="SandboxUnavailableException">A grant would expose the project or a private folder.</exception>
     public static SandboxPolicy Browser(ResolvedSandboxProfile profile, SandboxSessionFolders folders, SandboxHost host,
         CodeAlta.Core.Processes.BrowserContainerLaunch launch)
+        => Browser(profile, folders, host, launch, CurrentPlatform());
+
+    internal static SandboxPolicy Browser(ResolvedSandboxProfile profile, SandboxSessionFolders folders, SandboxHost host,
+        CodeAlta.Core.Processes.BrowserContainerLaunch launch, SandboxPlatform platform)
     {
         ArgumentNullException.ThrowIfNull(profile);
         ArgumentNullException.ThrowIfNull(folders);
@@ -584,9 +600,18 @@ public static class SandboxPolicyBuilder
         static string Resolve(string path) => RealPath(path) ?? throw new SandboxUnavailableException("A browser folder could not be resolved.");
         var install = Path.GetDirectoryName(Path.GetFullPath(launch.Executable))!;
         // macOS keeps the frameworks beside MacOS in the app bundle.
-        if (OperatingSystem.IsMacOS() && Path.GetFileName(install) == "MacOS") install = Path.GetDirectoryName(install)!;
+        if (platform == SandboxPlatform.MacOS && Path.GetFileName(install) == "MacOS") install = Path.GetDirectoryName(install)!;
         var read = Distinct([install, .. host.ProgramFolders]);
-        var write = new[] { launch.Profile, launch.Uploads };
+        var write = new List<string> { launch.Profile, launch.Uploads };
+        string? customTemp = null;
+        if (platform == SandboxPlatform.MacOS && !string.IsNullOrWhiteSpace(launch.TempDirectory))
+        {
+            if (!ContainedBrowserTemp.IsPrivateDirectory(launch.TempDirectory))
+                throw new SandboxUnavailableException("The browser temporary folder must be a private per-launch directory.");
+            customTemp = launch.TempDirectory;
+            write.Add(customTemp);
+        }
+
         var projects = new[] { folders.WorkingDirectory }.Concat(folders.ProjectFolders).Concat(folders.Repositories).Concat(folders.Writable).Select(Resolve).ToArray();
         var user = Resolve(host.HomeDirectory);
         var privateRoots = host.SecretFolders.Select(Resolve).Append(Path.Combine(user, ".alta")).Distinct(PathComparer).ToArray();
@@ -607,18 +632,31 @@ public static class SandboxPolicyBuilder
         {
             var real = Resolve(grant);
             if (!privatePlugins.Allows(grant) || projects.Any(project => IsInside(real, project) || IsInside(project, real)) ||
-                OverlapsSecret(real) || (!PathComparer.Equals(real, Full(grant)) && !OperatingSystem.IsMacOS()))
+                OverlapsSecret(real) || (!PathComparer.Equals(real, Full(grant)) && platform != SandboxPlatform.MacOS))
                 throw new SandboxUnavailableException("The browser or its relay overlaps the project or a private folder. Use an installation outside the project.");
         }
 
         var home = launch.Profile;
+        string temp;
+        if (platform == SandboxPlatform.Linux)
+        {
+            // Bubblewrap mounts a fresh per-container tmpfs at /tmp, isolated from the host's /tmp.
+            // Pointing TMPDIR there keeps Chromium's ProcessSingleton socket well under Linux's 107-byte sun_path limit
+            // without adding the host's /tmp to ReadWrite.
+            temp = "/tmp";
+        }
+        else
+        {
+            temp = customTemp ?? home;
+        }
+
         var environment = new Dictionary<string, string>
         {
             ["HOME"] = home, ["USERPROFILE"] = home, ["APPDATA"] = home, ["LOCALAPPDATA"] = home,
-            ["TEMP"] = home, ["TMP"] = home, ["TMPDIR"] = home, ["MOZ_CRASHREPORTER_DISABLE"] = "1",
+            ["TEMP"] = temp, ["TMP"] = temp, ["TMPDIR"] = temp, ["MOZ_CRASHREPORTER_DISABLE"] = "1",
             ["DOTNET_EnableDiagnostics"] = "0",
         };
-        if (OperatingSystem.IsWindows())
+        if (platform == SandboxPlatform.Windows)
         {
             var windows = System.Environment.GetFolderPath(System.Environment.SpecialFolder.Windows);
             environment["SystemRoot"] = environment["windir"] = windows;
@@ -630,8 +668,8 @@ public static class SandboxPolicyBuilder
 
         return new SandboxPolicy
         {
-            ProfileName = profile.Name, WorkingDirectory = home, ReadOnly = read, ReadWrite = write, ExactGrants = true,
-            Home = home, Temp = home, Environment = environment, Denied = [], Protected = [],
+            ProfileName = profile.Name, WorkingDirectory = home, ReadOnly = read, ReadWrite = Distinct(write), ExactGrants = true,
+            Home = home, Temp = temp, Environment = environment, Denied = [], Protected = [],
             // Even "on" must not use the Windows direct-internet policy. The session proxy already
             // knows the effective hosts (including none or all), local ports and live reservations.
             Network = SandboxNetwork.Hosts, Hosts = profile.Network == SandboxNetwork.Off ? [] : profile.Hosts, LocalPorts = profile.LocalPorts,

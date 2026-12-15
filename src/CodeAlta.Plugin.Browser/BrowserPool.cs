@@ -1,9 +1,12 @@
+using CodeAlta.Browser.Annotations;
 using CodeAlta.Browser.Discovery;
 using CodeAlta.Browser.Drivers;
 using CodeAlta.Browser.Drivers.BiDi;
 using CodeAlta.Browser.Drivers.Cdp;
 using CodeAlta.Browser.Launch;
 using CodeAlta.Browser.Tools;
+using CodeAlta.Core.Processes;
+using XenoAtom.Logging;
 
 namespace CodeAlta.Plugin.Browser;
 
@@ -26,6 +29,8 @@ internal sealed record BrowserTarget(InstalledBrowser Browser, BrowserProfileSpe
 /// </summary>
 internal sealed class BrowserPool : IAsyncDisposable
 {
+    private static readonly Logger Logger = LogManager.GetLogger("CodeAlta.Plugin.Browser");
+
     private readonly BrowserPluginHost _host;
     private readonly Lock _gate = new();
     private readonly Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
@@ -150,13 +155,60 @@ internal sealed class BrowserPool : IAsyncDisposable
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
+            var timedOut = timeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested;
+            BrowserRelayDiagnostics? diagnostics = null;
+            if (!cancellationToken.IsCancellationRequested && process?.ReadDiagnostics is { } readDiagnostics)
+            {
+                try
+                {
+                    // Cancellation and broken pipes already abort the relay. A live connection may instead
+                    // have refused CreateContext: snapshot before disposal, not the exit caused by our kill.
+                    var wait = timedOut ? TimeSpan.FromMilliseconds(250) :
+                        connection is { IsClosed: false } ? TimeSpan.Zero : TimeSpan.FromSeconds(1);
+                    diagnostics = await readDiagnostics(wait, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception diagException) when (diagException is not OutOfMemoryException)
+                {
+                    // Diagnostics are best-effort.
+                }
+            }
+
             await CloseAsync().ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
-            var hint = OperatingSystem.IsWindows() && !firefox && process is not null
-                ? "Some Windows browsers refuse debugging when mxc hides the default profile. Try Chrome for Testing or Firefox."
-                : "Check mxc and proxy support, or choose another installed browser.";
-            throw new BrowserToolException("launch-failed", $"Cannot start contained {target.Browser.Name}. {hint} {exception.Message}", exception);
+            var message = FormatContainedLaunchFailure(target.Browser.Name, firefox, process is not null, timedOut, launch.StartTimeout,
+                exception.Message, diagnostics, connected: connection is not null);
+            if (LogManager.IsInitialized) Logger.Warn($"Browser: {message}");
+            throw new BrowserToolException("launch-failed", message, exception);
         }
+    }
+
+    internal static string FormatContainedLaunchFailure(string browserName, bool firefox, bool containerStarted, bool timedOut,
+        TimeSpan startTimeout, string errorMessage, BrowserRelayDiagnostics? diagnostics, bool connected = false)
+    {
+        // Neither the protocol error nor the relay's stderr is trusted. Keep credentials and URL
+        // parameters out of both the tool result and the warning log.
+        static string Clean(string text) => string.Join('\n', text.Split('\n').Select(AnnotationRedaction.Text)).Trim();
+        var detail = string.IsNullOrWhiteSpace(diagnostics?.StandardError) ? null : Clean(diagnostics.StandardError);
+        if (!timedOut && diagnostics?.ContainerExitCode is { } containerExit && containerExit is not 0 and not -1)
+        {
+            var status = BrowserRelayDiagnostics.FormatExitStatus("Container", containerExit);
+            detail = detail is null ? status : $"{detail}\n{status}";
+        }
+
+        if (OperatingSystem.IsLinux() && detail is not null && ChromiumLauncher.MissingLibrary(detail) is { } library)
+        {
+            return $"Cannot start contained {browserName}. It needs the Linux shared library {library}. Ask your system administrator to install it.\n{detail}";
+        }
+
+        var failure = timedOut ? $"Timed out after {startTimeout.TotalSeconds:0} s." : Clean(errorMessage);
+        var hint = string.Empty;
+        if (OperatingSystem.IsWindows() && !firefox && containerStarted && !connected && !timedOut &&
+            (detail is null || detail == BrowserRelayDiagnostics.FormatExitStatus("Browser", 0) ||
+             detail.Contains("remote debugging requires a non-default data directory", StringComparison.OrdinalIgnoreCase)))
+            hint = " Some Windows browsers refuse debugging when mxc hides the default profile. Try Chrome for Testing or Firefox.";
+        else if (!containerStarted && !timedOut && detail is null)
+            hint = " Check mxc and proxy support, or choose another installed browser.";
+        return $"Cannot start contained {browserName}. {failure}{hint}" + (detail is null ? string.Empty : $"\n{detail}");
     }
 
     private async Task<IBrowserConnection> ConnectAsync(Entry entry)

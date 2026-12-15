@@ -15,6 +15,39 @@ public sealed class CliSandboxWorkerTests
     private static readonly TimeSpan Deadline = TestTime.Minutes(2);
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task BrowserRelay_RealWorkerReportsStartupFailureOnStderrOnly(bool firefox)
+    {
+        // Use the real process entry point to exercise standard handle replacement, not just the stream overload.
+        var executable = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "altacli.exe" : "altacli");
+        using var worker = Core.Processes.ChildProcess.Start(new ProcessStartInfo(executable, [SandboxWorker.Option]),
+            Core.Processes.ChildProcessStreams.All);
+        try
+        {
+            var stderr = worker.StandardError.ReadToEndAsync();
+            var stdout = worker.StandardOutput.ReadToEndAsync();
+            var command = OperatingSystem.IsWindows() ? Path.Combine(Environment.SystemDirectory, "cmd.exe") : "/bin/sh";
+            string[] arguments = OperatingSystem.IsWindows()
+                ? ["/d", "/c", "echo FATAL: test launch 1>&2 & exit /b 42"]
+                : ["-c", "echo 'FATAL: test launch' >&2; exit 42"];
+            NativeEngines.WorkerFrames.Write(worker.StandardInput.BaseStream, 1, 0,
+                JsonSerializer.SerializeToUtf8Bytes(new { type = "browser_relay", command, browser_arguments = arguments, firefox }));
+
+            // Keep stdin open as the browser host does, until the relay finishes.
+            Assert.AreEqual(0, await worker.WaitForExitAsync(default).WithinAsync(Deadline));
+            Assert.AreEqual(string.Empty, await stdout.WithinAsync(Deadline));
+            var diagnostics = await stderr.WithinAsync(Deadline);
+            StringAssert.Contains(diagnostics, "FATAL: test launch");
+            StringAssert.Contains(diagnostics, "Browser exited with code 42.");
+        }
+        finally
+        {
+            worker.Kill();
+        }
+    }
+
+    [TestMethod]
     public Task BrowserRelay_InheritsOnlyItsPipesAndCannotReadTheProject()
         => CheckBrowserRelayAsync(null);
 
@@ -40,18 +73,31 @@ public sealed class CliSandboxWorkerTests
             File.WriteAllText(secret, "private");
             await using var proxy = Sandbox.Network.SandboxNetworkProxy.Start([], [], []);
             var suffix = OperatingSystem.IsWindows() ? ".exe" : "";
+            await using var tempDir = OperatingSystem.IsMacOS() ? ContainedBrowserTemp.Create() : null;
             var launch = new Core.Processes.BrowserContainerLaunch(browser ?? Path.Combine(AppContext.BaseDirectory, "CodeAlta.Tests.TinyMcpServer" + suffix),
                 browser is null ? ["--test-browser-pipe", secret] :
                 [$"--user-data-dir={profile}", "--headless", "--no-first-run", "--no-default-browser-check", "--disable-background-networking",
                  "--edge-skip-compat-layer-relaunch", "--no-sandbox", "--remote-debugging-pipe", "--no-startup-window", $"--proxy-server={proxy.Endpoint}"],
-                false, profile, uploads, new Uri(proxy.Endpoint).Authority);
+                false, profile, uploads, new Uri(proxy.Endpoint).Authority)
+            {
+                TempDirectory = tempDir?.DirectoryPath,
+            };
             var policy = SandboxPolicyBuilder.Browser(SandboxProfiles.Resolve("strict", []),
                 new SandboxSessionFolders { WorkingDirectory = project }, SandboxHostDiscovery.Current(root, []), launch);
             var executable = Path.Combine(AppContext.BaseDirectory, "altacli" + suffix);
             await using var relay = await BrowserRelay.StartAsync(backend, policy, $"\"{executable}\" {SandboxWorker.Option}", launch, default).WithinAsync(Deadline);
             await relay.Input.WriteAsync("{\"id\":1,\"method\":\"Browser.getVersion\"}\0"u8.ToArray());
             await relay.Input.FlushAsync();
-            var response = await new Core.Processes.BrowserPipeReader(relay.Output).ReadAsync(default).AsTask().WithinAsync(Deadline);
+            ReadOnlyMemory<byte> response;
+            try
+            {
+                response = await new Core.Processes.BrowserPipeReader(relay.Output).ReadAsync(default).AsTask().WithinAsync(Deadline);
+            }
+            catch (EndOfStreamException exception) when (relay.ReadDiagnostics is { } read)
+            {
+                var diagnostics = await read(TestTime.Seconds(1), default).WithinAsync(Deadline);
+                throw new AssertFailedException($"{exception.Message} Container: {diagnostics.ContainerExitCode}. {diagnostics.StandardError}", exception);
+            }
             using var message = JsonDocument.Parse(response);
             Assert.AreEqual(1, message.RootElement.GetProperty("id").GetInt32());
             Assert.IsNotNull(message.RootElement.GetProperty("result").GetProperty("protocolVersion").GetString());

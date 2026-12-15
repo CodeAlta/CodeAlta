@@ -101,6 +101,96 @@ public sealed class SandboxPolicyBuilderTests
     }
 
     [TestMethod]
+    public async Task BrowserContainer_UsesShortTempPathWithinPosixSocketLimits()
+    {
+        using var temp = new TempTree();
+        var project = temp.Folder("project");
+        var install = temp.Folder("browser");
+        var runtime = temp.Folder("runtime");
+        var longProfile = temp.Folder(Path.Combine("very-long-user-home-segment", "browser", "temp", Guid.NewGuid().ToString("N"), "profile"));
+        var uploads = temp.Folder("uploads");
+        var profile = SandboxProfiles.Resolve("strict", []) with { Browser = "contained" };
+        var folders = new SandboxSessionFolders { WorkingDirectory = project };
+        var host = new SandboxHost
+        {
+            DataRoot = temp.Folder("data"),
+            HomeDirectory = temp.Folder("home"),
+            ProgramFolders = [runtime],
+            Environment = new Dictionary<string, string>(),
+        };
+        var launch = new Core.Processes.BrowserContainerLaunch(Path.Combine(install, "browser"), [], false, longProfile, uploads, "127.0.0.1:8080");
+
+        // Linux (Bubblewrap): private per-container tmpfs at /tmp, never bind-mounting host /tmp.
+        var linux = SandboxPolicyBuilder.Browser(profile, folders, host, launch, SandboxPolicyBuilder.SandboxPlatform.Linux);
+        Assert.AreEqual("/tmp", linux.Temp);
+        Assert.AreEqual("/tmp", linux.Environment["TEMP"]);
+        Assert.AreEqual("/tmp", linux.Environment["TMP"]);
+        Assert.AreEqual("/tmp", linux.Environment["TMPDIR"]);
+        Assert.AreEqual(longProfile, linux.Home);
+        Assert.AreEqual(longProfile, linux.Environment["HOME"]);
+        CollectionAssert.AreEquivalent(new[] { longProfile, uploads }, linux.ReadWrite.ToArray());
+        Assert.IsLessThanOrEqualTo(
+            ContainedBrowserTemp.LinuxMaxSocketPathBytes,
+            System.Text.Encoding.UTF8.GetByteCount(linux.Temp + ContainedBrowserTemp.ChromiumSingletonSocketSuffix));
+
+        // macOS (Seatbelt): dedicated short per-launch folder granted read-write, and cleaned up on dispose.
+        await using var macBase = ContainedBrowserTemp.Create(OperatingSystem.IsWindows() ? temp.Folder("t") : null);
+        Assert.IsTrue(Directory.Exists(macBase.DirectoryPath));
+        StringAssert.StartsWith(Path.GetFileName(macBase.DirectoryPath), "ca-");
+        Assert.IsLessThanOrEqualTo(
+            ContainedBrowserTemp.MacOSMaxSocketPathBytes,
+            System.Text.Encoding.UTF8.GetByteCount("/private/tmp/" + Path.GetFileName(macBase.DirectoryPath) + ContainedBrowserTemp.ChromiumSingletonSocketSuffix));
+
+        var mac = SandboxPolicyBuilder.Browser(profile, folders, host, launch with { TempDirectory = macBase.DirectoryPath }, SandboxPolicyBuilder.SandboxPlatform.MacOS);
+        Assert.AreEqual(macBase.DirectoryPath, mac.Temp);
+        Assert.AreEqual(macBase.DirectoryPath, mac.Environment["TEMP"]);
+        Assert.AreEqual(macBase.DirectoryPath, mac.Environment["TMP"]);
+        Assert.AreEqual(macBase.DirectoryPath, mac.Environment["TMPDIR"]);
+        Assert.AreEqual(longProfile, mac.Home);
+        CollectionAssert.Contains(mac.ReadWrite.ToList(), macBase.DirectoryPath);
+
+        // A caller-supplied path must not turn an unrelated folder or link into a write grant.
+        Assert.ThrowsExactly<SandboxUnavailableException>(() => SandboxPolicyBuilder.Browser(profile, folders, host,
+            launch with { TempDirectory = temp.Folder("other") }, SandboxPolicyBuilder.SandboxPlatform.MacOS));
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.AreEqual(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(macBase.DirectoryPath));
+            var link = Directory.CreateSymbolicLink(Path.Combine(temp.Root, "link"), macBase.DirectoryPath);
+            Assert.ThrowsExactly<SandboxUnavailableException>(() => SandboxPolicyBuilder.Browser(profile, folders, host,
+                launch with { TempDirectory = link.FullName }, SandboxPolicyBuilder.SandboxPlatform.MacOS));
+            foreach (var shared in new[] { "/var/tmp", "/private/var/tmp" })
+                Assert.ThrowsExactly<SandboxUnavailableException>(() => SandboxPolicyBuilder.Browser(profile, folders, host,
+                    launch with { TempDirectory = shared }, SandboxPolicyBuilder.SandboxPlatform.MacOS));
+        }
+
+        // macOS rejects relative paths, shared /tmp, or paths overlapping project/secrets.
+        Assert.ThrowsExactly<SandboxUnavailableException>(() => SandboxPolicyBuilder.Browser(profile, folders, host,
+            launch with { TempDirectory = "relative-temp" }, SandboxPolicyBuilder.SandboxPlatform.MacOS));
+        Assert.ThrowsExactly<SandboxUnavailableException>(() => SandboxPolicyBuilder.Browser(profile, folders, host,
+            launch with { TempDirectory = Path.Combine(project, "temp") }, SandboxPolicyBuilder.SandboxPlatform.MacOS));
+        Assert.ThrowsExactly<SandboxUnavailableException>(() => SandboxPolicyBuilder.Browser(profile, folders, host,
+            launch with { TempDirectory = host.HomeDirectory }, SandboxPolicyBuilder.SandboxPlatform.MacOS));
+        Assert.ThrowsExactly<SandboxUnavailableException>(() => SandboxPolicyBuilder.Browser(profile, folders, host,
+            launch with { TempDirectory = Path.Combine(host.HomeDirectory, ".ssh", "temp") }, SandboxPolicyBuilder.SandboxPlatform.MacOS));
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.ThrowsExactly<SandboxUnavailableException>(() => SandboxPolicyBuilder.Browser(profile, folders, host,
+                launch with { TempDirectory = "/tmp" }, SandboxPolicyBuilder.SandboxPlatform.MacOS));
+            Assert.ThrowsExactly<SandboxUnavailableException>(() => SandboxPolicyBuilder.Browser(profile, folders, host,
+                launch with { TempDirectory = "/private/tmp" }, SandboxPolicyBuilder.SandboxPlatform.MacOS));
+        }
+
+        // Windows keeps the profile folder as Temp.
+        var windows = SandboxPolicyBuilder.Browser(profile, folders, host, launch, SandboxPolicyBuilder.SandboxPlatform.Windows);
+        Assert.AreEqual(longProfile, windows.Temp);
+        Assert.AreEqual(longProfile, windows.Environment["TMPDIR"]);
+        CollectionAssert.AreEquivalent(new[] { longProfile, uploads }, windows.ReadWrite.ToArray());
+
+        await macBase.DisposeAsync();
+        Assert.IsFalse(Directory.Exists(macBase.DirectoryPath), "per-launch macOS temp folder must be deleted on dispose");
+    }
+
+    [TestMethod]
     public void TwoProfilesOfCodeAlta_NeverShareTheHomeOrTheCachesOfASandboxProfile()
     {
         using var temp = new TempTree();

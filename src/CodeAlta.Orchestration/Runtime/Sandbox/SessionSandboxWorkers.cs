@@ -63,12 +63,33 @@ internal sealed class SessionSandboxWorkers : IAsyncDisposable
     public IReadOnlySet<int> ReservedPorts => _reservedPorts();
 
     /// <summary>A browser never borrows a worker's mounts, environment or process.</summary>
-    internal Task<CodeAlta.Core.Processes.BrowserRelayProcess> StartBrowserAsync(SessionSandboxStart start,
+    internal async Task<CodeAlta.Core.Processes.BrowserRelayProcess> StartBrowserAsync(SessionSandboxStart start,
         CodeAlta.Core.Processes.BrowserContainerLaunch launch, CancellationToken cancellationToken)
     {
         if (start.VariableProblem is { } problem) throw new SandboxUnavailableException(problem);
-        var policy = SandboxPolicyBuilder.Browser(start.Profile, start.Folders, Host(start), launch);
-        return BrowserRelay.StartAsync(_backend, policy, _commandLine(), launch, cancellationToken);
+        // Only the host chooses a writable Seatbelt grant and owns its lifetime.
+        var temp = OperatingSystem.IsMacOS() ? ContainedBrowserTemp.Create() : null;
+        try
+        {
+            var effective = temp is null ? launch : launch with { TempDirectory = temp.DirectoryPath };
+            var policy = SandboxPolicyBuilder.Browser(start.Profile, start.Folders, Host(start), effective);
+            var relay = await BrowserRelay.StartAsync(_backend, policy, _commandLine(), effective, cancellationToken).ConfigureAwait(false);
+            return temp is null ? relay : relay with { Owner = new OwnedBrowserTemp(relay.Owner, temp) };
+        }
+        catch
+        {
+            if (temp is not null) await temp.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private sealed class OwnedBrowserTemp(IAsyncDisposable container, ContainedBrowserTemp temp) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync()
+        {
+            try { await container.DisposeAsync().ConfigureAwait(false); }
+            finally { await temp.DisposeAsync().ConfigureAwait(false); }
+        }
     }
 
     /// <summary>Gets the policy a session would run with, without starting anything.</summary>

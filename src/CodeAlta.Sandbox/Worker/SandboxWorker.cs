@@ -31,8 +31,15 @@ public static class SandboxWorker
     public static async Task<int> RunAsync()
     {
         // The commands of the session inherit the null device, never the streams of the protocol.
-        var (input, output) = SandboxWorkerStandardStreams.Take();
-        await RunAsync(input, output, CancellationToken.None).ConfigureAwait(false);
+        var (input, output, error) = SandboxWorkerStandardStreams.Take();
+        // Release stderr before stdout: the host may end the container on protocol EOF.
+        await using (input.ConfigureAwait(false))
+        await using (output.ConfigureAwait(false))
+        await using (error.ConfigureAwait(false))
+        {
+            await RunAsync(input, output, error, CancellationToken.None).ConfigureAwait(false);
+        }
+
         return 0;
     }
 
@@ -41,17 +48,30 @@ public static class SandboxWorker
     /// <param name="output">What the worker writes to CodeAlta.</param>
     /// <param name="cancellationToken">Stops the worker.</param>
     /// <returns>A task that completes when the worker ends.</returns>
-    public static async Task RunAsync(Stream input, Stream output, CancellationToken cancellationToken)
+    public static Task RunAsync(Stream input, Stream output, CancellationToken cancellationToken)
+        => RunAsync(input, output, Stream.Null, cancellationToken);
+
+    internal static async Task RunAsync(Stream input, Stream output, Stream error, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(output);
+        ArgumentNullException.ThrowIfNull(error);
         var channel = new SandboxWorkerChannel(input, output);
         var first = await channel.ReadAsync().ConfigureAwait(false);
         if (first is null) return;
         // A relay owns both streams until exit. A session worker can never switch into this mode.
         if (first.Type == SandboxWorkerMessageTypes.BrowserRelay)
         {
-            await BrowserRelay.RunAsync(first, input, output, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await BrowserRelay.RunAsync(first, input, output, error, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException and not OutOfMemoryException)
+            {
+                await BrowserRelay.TryWriteErrorAsync(error, $"Browser relay failed: {exception.Message}").ConfigureAwait(false);
+                throw;
+            }
+
             return;
         }
 
