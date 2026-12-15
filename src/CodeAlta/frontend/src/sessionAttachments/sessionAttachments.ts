@@ -121,8 +121,45 @@ export function fileTypeLabel(mediaType: string | null): string | null {
   return label && label.length <= 6 ? label.toUpperCase() : null;
 }
 
-/** Widest thumbnail kept, in pixels: the window shows them at about half of it, twice as sharp on a dense screen. */
-export const thumbnailWidth = 320;
+/** The sizes a tile of the window can have, in CSS pixels: the width it takes at least in the grid, by steps. */
+export const tileSizes = Object.freeze({ minimum: 100, maximum: 360, step: 20, initial: 160 });
+
+/** Where the window keeps the size its tiles were given last. */
+export const tileSizeKey = "codealta.desktop.session-attachments.tile-size.v1";
+
+/** A size of the tiles within the bounds and on a step; the initial size for anything that is not a number. */
+export function clampTileSize(value: unknown): number {
+  const number = typeof value === "string" ? Number(value) : value;
+  if (typeof number !== "number" || !Number.isFinite(number)) return tileSizes.initial;
+  const stepped = tileSizes.minimum + Math.round((number - tileSizes.minimum) / tileSizes.step) * tileSizes.step;
+  return Math.min(tileSizes.maximum, Math.max(tileSizes.minimum, stepped));
+}
+
+/** The size of the tiles the window was given last; the initial size when none was kept or storage is not available. */
+export function readTileSize(storage: Pick<Storage, "getItem"> | null = globalThis.localStorage ?? null): number {
+  try { return clampTileSize(storage?.getItem(tileSizeKey) ?? undefined); } catch { return tileSizes.initial; }
+}
+
+/** Keeps the size of the tiles for the next window; storage that refuses keeps nothing. */
+export function writeTileSize(size: number, storage: Pick<Storage, "setItem"> | null = globalThis.localStorage ?? null): void {
+  try { storage?.setItem(tileSizeKey, String(clampTileSize(size))); } catch { /* The size is only not kept. */ }
+}
+
+/** The size of the tiles one step larger or smaller. */
+export function steppedTileSize(size: number, step: 1 | -1): number {
+  return clampTileSize(clampTileSize(size) + step * tileSizes.step);
+}
+
+/**
+ * How wide the small copy of an image is for tiles of a size, in pixels: twice the size, for a dense screen, by steps of
+ * 80 and between 240 and 720. A tile the grid stretches past its size draws it a little larger.
+ */
+export function thumbnailWidthFor(tileSize: number): number {
+  return Math.min(720, Math.max(240, Math.ceil(clampTileSize(tileSize) * 2 / 80) * 80));
+}
+
+/** Widest thumbnail kept for the initial size of the tiles, in pixels. */
+export const thumbnailWidth = thumbnailWidthFor(tileSizes.initial);
 
 /**
  * A small copy of a loaded image, as a `data:` URL: the window keeps only these, never the images themselves, so

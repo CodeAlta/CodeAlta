@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fileTypeLabel, filterSessionAttachments, groupSessionAttachmentsByDay, listSessionAttachments, localDay, projectSessionAttachments, sessionImageSource,
-  type SessionAttachment } from "./sessionAttachments";
+import { clampTileSize, fileTypeLabel, filterSessionAttachments, groupSessionAttachmentsByDay, listSessionAttachments, localDay, projectSessionAttachments, readTileSize,
+  sessionImageSource, steppedTileSize, thumbnailWidthFor, tileSizeKey, tileSizes, writeTileSize, type SessionAttachment } from "./sessionAttachments";
 import type { TimelineImageState } from "../timelineImages";
 
 const image = (offset: string, index: number, title: string, fromUser: boolean, timestamp: string, tool: string | null = fromUser ? null : "take_screenshot"): SessionAttachment =>
@@ -80,4 +80,38 @@ test("a file shows the short name of its type", () => {
   assert.equal(fileTypeLabel("application/octet-stream"), null);
   assert.equal(fileTypeLabel(null), null);
   assert.equal(fileTypeLabel("application/averyveryverylongtype"), null);
+});
+
+test("the size of the tiles stays within its bounds, on its steps, and is kept for the next window", () => {
+  assert.equal(clampTileSize(160), 160);
+  assert.equal(clampTileSize(171), 180, "the nearest step");
+  assert.equal(clampTileSize(40), tileSizes.minimum);
+  assert.equal(clampTileSize(9000), tileSizes.maximum);
+  assert.equal(clampTileSize("240"), 240);
+  for (const bad of [undefined, null, "big", Number.NaN, Number.POSITIVE_INFINITY]) assert.equal(clampTileSize(bad), tileSizes.initial, String(bad));
+  assert.equal(steppedTileSize(160, 1), 180);
+  assert.equal(steppedTileSize(160, -1), 140);
+  assert.equal(steppedTileSize(tileSizes.maximum, 1), tileSizes.maximum);
+  assert.equal(steppedTileSize(tileSizes.minimum, -1), tileSizes.minimum);
+
+  const kept = new Map<string, string>();
+  const storage = { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => { kept.set(key, value); } };
+  assert.equal(readTileSize(storage), tileSizes.initial, "nothing kept yet");
+  writeTileSize(255, storage);
+  assert.equal(kept.get(tileSizeKey), "260");
+  assert.equal(readTileSize(storage), 260);
+  kept.set(tileSizeKey, "garbage");
+  assert.equal(readTileSize(storage), tileSizes.initial);
+  const refusing = { getItem: () => { throw new Error("denied"); }, setItem: () => { throw new Error("denied"); } };
+  assert.equal(readTileSize(refusing), tileSizes.initial);
+  assert.doesNotThrow(() => writeTileSize(200, refusing));
+  assert.equal(readTileSize(null), tileSizes.initial);
+});
+
+test("the small copy of an image is twice as wide as its tile, between 240 and 720 pixels", () => {
+  assert.equal(thumbnailWidthFor(100), 240);
+  assert.equal(thumbnailWidthFor(160), 320);
+  assert.equal(thumbnailWidthFor(200), 400);
+  assert.equal(thumbnailWidthFor(220), 480, "by steps of 80");
+  assert.equal(thumbnailWidthFor(360), 720);
 });

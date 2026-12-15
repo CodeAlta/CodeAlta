@@ -44,6 +44,22 @@ test("the attachments of a session are shown newest first by day, narrowed, open
     assert.deepEqual(await page.evaluate(`sessionAttachmentsFixture.state.files`), ["100/0"]);
     assert.equal(await page.evaluate(`!!document.querySelector('dialog.session-attachments-dialog[open]')`), true, "the window stays open");
 
+    // Ctrl with + makes the tiles larger, and their small copies sharper; the size is kept for the next window.
+    const tileWidth = `Math.round(document.querySelector('.session-attachment-tile').getBoundingClientRect().width)`;
+    const before = await page.evaluate<number>(tileWidth);
+    const ctrl = async (key: string, code: string, keyCode: number) => {
+      await page.command("Input.dispatchKeyEvent", { type: "keyDown", key, code, windowsVirtualKeyCode: keyCode, modifiers: 2 });
+      await page.command("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: keyCode, modifiers: 2 });
+    };
+    await ctrl("=", "Equal", 187);
+    await ctrl("=", "Equal", 187);
+    await page.until(`localStorage.getItem('codealta.desktop.session-attachments.tile-size.v1') === '200'`, "the larger size kept");
+    assert.ok(await page.evaluate<number>(tileWidth) > before, "the tiles are wider");
+    await page.until(`Math.max(...[...document.querySelectorAll('.session-attachment-tile img')].map(image => image.naturalWidth)) === 400`, "sharper small copies");
+    assert.equal(await page.evaluate(`document.querySelector('.session-attachments-size [role="slider"]').getAttribute('aria-valuenow')`), "200");
+    await ctrl("0", "Digit0", 48);
+    await page.until(`localStorage.getItem('codealta.desktop.session-attachments.tile-size.v1') === '160'`, "the first size again");
+
     // An image opens the viewer, which goes on to the images of other messages and passes the file.
     await page.click('.session-attachment-tile[data-kind="image"]', 1);
     await page.until(`document.querySelector('dialog.timeline-image-dialog[open] .timeline-image-view img')`, "the viewer");

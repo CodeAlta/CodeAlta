@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { Button, InputGroup, NonIdealState, SegmentedControl, Spinner } from "@blueprintjs/core";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
+import { Button, InputGroup, NonIdealState, SegmentedControl, Slider, Spinner } from "@blueprintjs/core";
 import { AppIcon } from "../AppIcon";
 import { AppWindowSurface } from "../AppWindow";
 import { isDialogBackdrop } from "../dialogBackdrop";
@@ -10,8 +10,8 @@ import { useShellLanguage } from "../shellLanguage";
 import { TimelineImageViewer } from "../TimelineImageStrip";
 import type { TimelineImageReader, TimelineImageSource } from "../timelineImages";
 import type { WindowSize } from "../windowGeometry";
-import { attachmentMatches, fileTypeLabel, filterSessionAttachments, groupSessionAttachmentsByDay, sessionImageSource, thumbnailUrl,
-  type SessionAttachment, type SessionAttachmentFilter, type SessionAttachmentList } from "./sessionAttachments";
+import { attachmentMatches, fileTypeLabel, filterSessionAttachments, groupSessionAttachmentsByDay, readTileSize, sessionImageSource, steppedTileSize,
+  thumbnailUrl, thumbnailWidthFor, tileSizes, writeTileSize, type SessionAttachment, type SessionAttachmentFilter, type SessionAttachmentList } from "./sessionAttachments";
 
 const filters: readonly SessionAttachmentFilter[] = ["all", "pasted", "tools", "files"];
 const filterLabels = { all: "All", pasted: "Pasted", tools: "From tools", files: "Files" } as const;
@@ -22,7 +22,8 @@ const minimumSize: WindowSize = { width: 420, height: 320 };
  * files attached to its prompts, newest first and by day, narrowed by a filter and a search. An image opens the image
  * viewer, which goes from one image to the next across the messages and goes to the message of an image; a file offers
  * its message and its place in the file manager. The window keeps small copies of the images it shows, never the images
- * themselves.
+ * themselves. The size of its tiles is set with a slider, Ctrl or Cmd with + and −, or with the wheel, and kept for the
+ * next window.
  */
 export function SessionAttachmentsWindow({ title, list, read, platform, onRevealFile, onReveal, onClose }: {
   /** The title of the session. */
@@ -50,8 +51,28 @@ export function SessionAttachmentsWindow({ title, list, read, platform, onReveal
   const [viewing, setViewing] = useState<number | null>(null);
   const [menu, setMenu] = useState<{ attachment: SessionAttachment; anchor: HTMLElement } | null>(null);
   const [notice, setNotice] = useState("");
-  // The small copies of the images shown, by record and index: they stay while the window is open.
-  const thumbnails = useRef(new Map<string, string>());
+  // The small copies of the images shown, by record and index, with their width: they stay while the window is open.
+  const thumbnails = useRef(new Map<string, Thumbnail>());
+  const [tileSize, setTileSize] = useState(() => readTileSize());
+  useEffect(() => { writeTileSize(tileSize); }, [tileSize]);
+  // Ctrl or Cmd with the wheel over the grid changes the size of the tiles, as a zoom: one step for a notch of the wheel.
+  useEffect(() => {
+    const element = grid.current;
+    if (!element) return;
+    let travel = 0;
+    const wheel = (event: WheelEvent) => {
+      if (!event.ctrlKey && !event.metaKey) return;
+      event.preventDefault();
+      travel += event.deltaY;
+      if (Math.abs(travel) < 40) return;
+      const step = travel < 0 ? 1 : -1;
+      travel = 0;
+      setTileSize(size => steppedTileSize(size, step));
+    };
+    element.addEventListener("wheel", wheel, { passive: false });
+    return () => element.removeEventListener("wheel", wheel);
+  }, [state !== null]);
+  const imageWidth = thumbnailWidthFor(tileSize);
   useLayoutEffect(() => {
     const element = dialog.current!;
     element.showModal(); close.current?.focus();
@@ -87,7 +108,15 @@ export function SessionAttachmentsWindow({ title, list, read, platform, onReveal
     onClick={event => { event.stopPropagation(); if (isDialogBackdrop(event)) onClose(); }}
     // Effect replay can reopen the element before cleanup's queued close event arrives.
     onClose={event => { if (!event.currentTarget.open) onClose(); }} onCancel={event => { event.preventDefault(); if (menu) setMenu(null); else onClose(); }}
-    onKeyDown={event => event.stopPropagation()}>
+    onKeyDown={event => {
+      event.stopPropagation();
+      // Ctrl or Cmd with + or − changes the size of the tiles; 0 gives them their first size.
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.nativeEvent.isComposing) return;
+      const step = event.key === "+" || event.key === "=" ? 1 : event.key === "-" ? -1 : event.key === "0" ? 0 : null;
+      if (step === null) return;
+      event.preventDefault();
+      setTileSize(size => step === 0 ? tileSizes.initial : steppedTileSize(size, step));
+    }}>
     <AppWindowSurface storageKey="codealta.desktop.window.session-attachments.v1" title={windowTitle} minimumSize={minimumSize}
       preferredSize={viewport => ({ width: Math.min(1100, Math.floor(viewport.width * 0.8)), height: Math.floor(viewport.height * 0.8) })}
       onClose={onClose} closeLabel={t("Close")} closeRef={close}>
@@ -98,10 +127,15 @@ export function SessionAttachmentsWindow({ title, list, read, platform, onReveal
             onChange={event => setQuery(event.target.value)} />
           <SegmentedControl size="small" aria-label={t("Kind of attachment")} value={filter} onValueChange={value => setFilter(value as SessionAttachmentFilter)}
             options={filters.map(value => ({ value, label: `${t(filterLabels[value])} ${counts[value]}` }))} />
+          <div className="session-attachments-size" title={t("Size of the tiles (Ctrl or Cmd with + and −, or the wheel)")}>
+            <AppIcon name="grid" size={14} />
+            <Slider min={tileSizes.minimum} max={tileSizes.maximum} stepSize={tileSizes.step} labelRenderer={false} value={tileSize}
+              onChange={setTileSize} handleHtmlProps={{ "aria-label": t("Size of the tiles") }} />
+          </div>
         </div>
         {state?.status === "ok" && state.truncated && <p className="session-attachments-note">{t("Only the newest 2,000 attachments are shown.")}</p>}
         {notice && <p className="session-attachments-note" role="alert">{notice}</p>}
-        <div className="session-attachments-grid" ref={grid}>
+        <div className="session-attachments-grid" ref={grid} style={{ "--session-attachment-size": `${tileSize}px` } as CSSProperties}>
           {!state ? <div className="session-attachments-loading"><Spinner size={24} /></div>
             : state.status === "failed" ? <NonIdealState icon={<AppIcon name="imageOff" size={40} />} title={t("The attachments of this session could not be read.")}
               action={<Button size="small" text={t("Retry")} onClick={() => setAttempt(value => value + 1)} />} />
@@ -116,7 +150,7 @@ export function SessionAttachmentsWindow({ title, list, read, platform, onReveal
                   const time = timeFormat.format(new Date(attachment.timestamp));
                   const key = `${attachment.kind}:${attachment.offset}:${attachment.index}`;
                   return attachment.kind === "image"
-                    ? <SessionImageTile key={key} attachment={attachment} source={viewer.source} at={viewer.positions[at]} root={grid}
+                    ? <SessionImageTile key={key} attachment={attachment} source={viewer.source} at={viewer.positions[at]} root={grid} width={imageWidth}
                       thumbnails={thumbnails.current} time={time} onOpen={() => setViewing(viewer.positions[at])} />
                     : <SessionFileTile key={key} attachment={attachment} time={time} open={menu?.attachment === attachment}
                       onOpen={anchor => setMenu({ attachment, anchor })} />;
@@ -139,13 +173,17 @@ export function SessionAttachmentsWindow({ title, list, read, platform, onReveal
   </dialog>;
 }
 
-// One image of the grid: its small copy, made when the tile scrolls into view, with its time, and where it comes from.
-function SessionImageTile({ attachment, source, at, root, thumbnails, time, onOpen }: { attachment: SessionAttachment; source: TimelineImageSource; at: number;
-  root: RefObject<HTMLDivElement | null>; thumbnails: Map<string, string>; time: string; onOpen: () => void }) {
+/** A small copy of an image and the width it was made for. */
+type Thumbnail = Readonly<{ url: string; width: number }>;
+
+// One image of the grid: its small copy, made when the tile scrolls into view and again, sharper, when the tiles grow past
+// it, with its time, and where it comes from.
+function SessionImageTile({ attachment, source, at, root, width, thumbnails, time, onOpen }: { attachment: SessionAttachment; source: TimelineImageSource; at: number;
+  root: RefObject<HTMLDivElement | null>; width: number; thumbnails: Map<string, Thumbnail>; time: string; onOpen: () => void }) {
   const { t } = useShellLanguage();
   const tile = useRef<HTMLButtonElement>(null);
   const key = `${attachment.offset}:${attachment.index}`;
-  const [url, setUrl] = useState<string | null | undefined>(() => thumbnails.get(key));
+  const [url, setUrl] = useState<string | null | undefined>(() => thumbnails.get(key)?.url);
   const [visible, setVisible] = useState(() => typeof IntersectionObserver === "undefined");
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -156,17 +194,20 @@ function SessionImageTile({ attachment, source, at, root, thumbnails, time, onOp
     return () => observer.disconnect();
   }, [visible]);
   useEffect(() => {
-    if (!visible || url) return;
+    if (!visible || url === null) return;
+    const known = thumbnails.get(key);
+    if (known && known.width >= width) { if (url !== known.url) setUrl(known.url); return; }
     let active = true;
+    // A copy too small for the tile stays shown until the sharper one is made.
     void source.load(at).then(async state => {
       if (!active) return;
-      if (state.status !== "ready") { setUrl(null); return; }
-      const small = await thumbnailUrl(state.url);
-      thumbnails.set(key, small);
+      if (state.status !== "ready") { if (!url) setUrl(null); return; }
+      const small = await thumbnailUrl(state.url, width);
+      thumbnails.set(key, { url: small, width });
       if (active) setUrl(small);
-    }, () => { if (active) setUrl(null); });
+    }, () => { if (active && !url) setUrl(null); });
     return () => { active = false; };
-  }, [visible, key, attempt]);
+  }, [visible, key, attempt, width, url === null]);
   const origin = attachment.fromUser ? t("Pasted") : attachment.tool ?? t("Tool");
   return <button ref={tile} type="button" className="session-attachment-tile" data-kind="image" data-image-at={at} data-state={url ? "ready" : url === null ? "failed" : "loading"}
     title={`${attachment.title}\n${origin} · ${time}`} aria-label={`${attachment.title}, ${origin}, ${time}`} aria-haspopup="dialog"

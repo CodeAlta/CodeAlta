@@ -30,4 +30,7 @@ export const sessionAttachmentMessages = {
   "No attachment matches.": ["Ningún adjunto coincide.", "Aucune pièce jointe ne correspond.", "Kein Anhang passt.", "一致する添付ファイルはありません。", "没有匹配的附件。"],
   "The file could not be shown.": ["No se pudo mostrar el archivo.", "Le fichier n’a pas pu être affiché.", "Die Datei konnte nicht gezeigt werden.", "ファイルを表示できませんでした。", "无法显示该文件。"],
   "Go to message": ["Ir al mensaje", "Aller au message", "Zur Nachricht", "メッセージに移動", "转到消息"],
+  "Size of the tiles": ["Tamaño de las miniaturas", "Taille des vignettes", "Größe der Kacheln", "タイルのサイズ", "图块大小"],
+  "Size of the tiles (Ctrl or Cmd with + and −, or the wheel)": ["Tamaño de las miniaturas (Ctrl o Cmd con + y −, o la rueda)", "Taille des vignettes (Ctrl ou Cmd avec + et −, ou la molette)",
+    "Größe der Kacheln (Ctrl oder Cmd mit + und −, oder das Mausrad)", "タイルのサイズ（Ctrl または Cmd と + / −、またはホイール）", "图块大小（Ctrl 或 Cmd 加 + 和 −，或滚轮）"],
 } satisfies Record<string, Row>;
