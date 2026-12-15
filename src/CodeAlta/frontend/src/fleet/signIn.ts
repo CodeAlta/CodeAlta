@@ -40,13 +40,13 @@ export type ApprovalLine = Readonly<{ key: MessageKey; value?: string }>;
  */
 export function approvalLines(approval: FleetSignInApprovalView, held: FleetSignInSettingsView | null): ApprovalLine[] {
   const lines: ApprovalLine[] = [];
-  if (!approval.issuer) lines.push({ key: "Company sign-in removed" });
+  if (!approval.issuer) lines.push({ key: "SSO removed" });
   else {
     lines.push({ key: "Issuer", value: `${approval.issuer} · ${approval.clientId ?? ""}` });
     if (approval.displayName) lines.push({ key: "Name shown", value: approval.displayName });
     lines.push({ key: "Groups claim", value: approval.groupsClaim ?? "groups" });
   }
-  if (approval.companyOff && approval.issuer) lines.push({ key: "Company sign-in turned off" });
+  if (approval.companyOff && approval.issuer) lines.push({ key: "SSO turned off" });
   if (approval.allowedDomains.length > 0) lines.push({ key: "Email domains let in", value: approval.allowedDomains.join(", ") });
   if (approval.allowedTenants.length > 0) lines.push({ key: "Tenant ids let in", value: approval.allowedTenants.join(", ") });
   // No domain and no tenant lets in every account of the provider (Entra ID with one tenant lets in that tenant, read from its address).
@@ -57,9 +57,9 @@ export function approvalLines(approval: FleetSignInApprovalView, held: FleetSign
   else if (approval.newPersonRole) lines.push({ key: "Role of new people", value: approval.newPersonRole });
   lines.push({ key: "Sign in with", value: approval.enabled.join(", ") });
   if (approval.requireSso) {
-    lines.push({ key: "Require company sign-in" });
+    lines.push({ key: "Require SSO" });
     lines.push(approval.breakGlassPersonId ? { key: "Break-glass owner", value: approval.breakGlassPersonId } : { key: "Break-glass owner: you" });
-  } else if (held?.requireSso) lines.push({ key: "Company sign-in no longer required" });
+  } else if (held?.requireSso) lines.push({ key: "SSO no longer required" });
   if (approval.secretRemoved) lines.push({ key: "Client secret removed" });
   else if (approval.secretChanges) lines.push({ key: "A new client secret" });
   return lines;
@@ -74,7 +74,7 @@ export function signInProblem(status: string): MessageKey | null {
     case "sign_in.browser": return "The browser of this computer did not open the sign-in.";
     case "sign_in.timeout": case "sign_in.invalid_attempt": return "The sign-in took too long: start it again.";
     case "sign_in.method_disabled": return "This server does not offer this sign-in.";
-    case "sign_in.sso_required": return "Your organization requires its company sign-in.";
+    case "sign_in.sso_required": return "Your organization requires SSO.";
     case "sign_in.not_linked": return "No one at this server linked this account: sign in on one of your computers and link it first.";
     case "sign_in.linked_elsewhere": return "This account is linked to another person of the organization: remove that person in People and access, then link it again.";
     case "sign_in.provider_unavailable": return "The sign-in provider does not answer.";
@@ -220,14 +220,14 @@ export function signInDraftProblem(draft: SignInDraft, kind: string | null = pro
     try { url = new URL(draft.issuer.trim()); } catch { url = null; }
     if (!url || url.protocol !== "https:" && !(url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)) || url.search || url.hash)
       return "The issuer is an https:// address.";
-    if (!draft.clientId.trim()) return "Company sign-in needs its client id.";
+    if (!draft.clientId.trim()) return "SSO needs its client id.";
     // Anyone has a Google account, and Entra ID with several tenants lets in any company's: they need whom they let in named.
     if (kind === "google" && allowedValues(draft.allowedDomains).length === 0) return "Google needs the email domains it lets in: anyone has a Google account.";
     if (kind === "entra-multi" && allowedValues(draft.allowedTenants).length === 0) return "Entra ID for several companies needs the tenant ids it lets in.";
   } else if (draft.enabled.includes("company")) {
-    return "Company sign-in needs its issuer and client id.";
+    return "SSO needs its issuer and client id.";
   }
-  if (draft.requireSso && (!hasCompany(draft) || !draft.enabled.includes("company"))) return "Requiring company sign-in needs company sign-in on.";
+  if (draft.requireSso && (!hasCompany(draft) || !draft.enabled.includes("company"))) return "Requiring SSO needs SSO on.";
   const groups = draft.groupRoles.map(role => role.group.trim());
   if (groups.some(group => !group)) return "Each group needs its id.";
   if (new Set(groups).size !== groups.length) return "A group gives one role.";
@@ -238,5 +238,5 @@ export function signInDraftProblem(draft: SignInDraft, kind: string | null = pro
 /** What the row of sign-in says: the methods on, and whether company sign-in is required. */
 export function signInSummary(view: FleetSignInSettingsView): { key: MessageKey; methods: string } {
   const names = view.methods.filter(method => method.enabled && method.available).map(method => method.name);
-  return { key: view.requireSso ? "Company sign-in required" : names.length === 0 ? "No sign-in: enrollment codes only" : "Sign in with {methods}", methods: names.join(", ") };
+  return { key: view.requireSso ? "SSO required" : names.length === 0 ? "No sign-in: enrollment codes only" : "Sign in with {methods}", methods: names.join(", ") };
 }

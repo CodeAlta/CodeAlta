@@ -46,10 +46,10 @@ test("company sign-in needs an https issuer and a client id, and requiring it ne
   assert.equal(signInDraftProblem(draft), null);
   assert.equal(signInDraftProblem({ ...draft, issuer: "http://idp.example" }), "The issuer is an https:// address.");
   assert.equal(signInDraftProblem({ ...draft, issuer: "http://127.0.0.1:5000" }), null, "a provider on this computer, for tests");
-  assert.equal(signInDraftProblem({ ...draft, clientId: " " }), "Company sign-in needs its client id.");
-  assert.equal(signInDraftProblem({ ...draft, issuer: "", clientId: "" }), "Company sign-in needs its issuer and client id.");
-  assert.equal(signInDraftProblem({ ...draft, issuer: "", clientId: "", enabled: ["passkey"], requireSso: true }), "Requiring company sign-in needs company sign-in on.");
-  assert.equal(signInDraftProblem({ ...draft, enabled: ["passkey"], requireSso: true }), "Requiring company sign-in needs company sign-in on.");
+  assert.equal(signInDraftProblem({ ...draft, clientId: " " }), "SSO needs its client id.");
+  assert.equal(signInDraftProblem({ ...draft, issuer: "", clientId: "" }), "SSO needs its issuer and client id.");
+  assert.equal(signInDraftProblem({ ...draft, issuer: "", clientId: "", enabled: ["passkey"], requireSso: true }), "Requiring SSO needs SSO on.");
+  assert.equal(signInDraftProblem({ ...draft, enabled: ["passkey"], requireSso: true }), "Requiring SSO needs SSO on.");
 });
 
 test("a provider of the company's own may let in every account, with a warning; Google and Entra ID for several companies name whom they let in", () => {
@@ -115,12 +115,12 @@ test("a confirmation with an account that is not theirs names the ways that are:
 
 test("the row says the methods people may use now, or that company sign-in is required", () => {
   assert.deepEqual(signInSummary(settings()), { key: "Sign in with {methods}", methods: "Contoso, Passkey, GitHub" }, "Microsoft is not registered, Google is off");
-  assert.equal(signInSummary(settings({ requireSso: true })).key, "Company sign-in required");
+  assert.equal(signInSummary(settings({ requireSso: true })).key, "SSO required");
   assert.equal(signInSummary(settings({ methods: [] })).key, "No sign-in: enrollment codes only");
 });
 
 test("the refusals of sign-in say what to do, and the other statuses are left to the server's", () => {
-  assert.equal(signInProblem("sign_in.sso_required"), "Your organization requires its company sign-in.");
+  assert.equal(signInProblem("sign_in.sso_required"), "Your organization requires SSO.");
   assert.equal(signInProblem("sign_in.wrong_nonce"), "The sign-in did not verify: start it again.");
   assert.equal(signInProblem("sign_in.cancelled"), "The sign-in was cancelled.");
   assert.equal(signInProblem("sign_in.denied"), "The sign-in was refused at the provider.");
@@ -159,13 +159,13 @@ test("a change to approve shows every field that decides who signs in, and what 
   const text = (lines: ReturnType<typeof approvalLines>) => lines.map(line => line.value === undefined ? line.key : `${line.key}: ${line.value}`);
   assert.deepEqual(text(approvalLines(approval({ groupRoles: [{ group: "g-admins", role: "admin" }], groupsClaim: "roles", requireSso: true, breakGlassPersonId: "p-2",
     secretChanges: true }), null)), ["Issuer: https://login.contoso.example · client", "Groups claim: roles", "Email domains let in: contoso.example",
-    "Roles from groups: g-admins → admin", "Sign in with: company, passkey", "Require company sign-in", "Break-glass owner: p-2", "A new client secret"]);
+    "Roles from groups: g-admins → admin", "Sign in with: company, passkey", "Require SSO", "Break-glass owner: p-2", "A new client secret"]);
   // Required company sign-in turned off, the roles of the groups removed, the secret removed: each is said.
   assert.deepEqual(text(approvalLines(approval({ groupRoles: [], secretChanges: true, secretRemoved: true }), settings({ requireSso: true }))).slice(-4),
-    ["Roles from groups removed", "Sign in with: company, passkey", "Company sign-in no longer required", "Client secret removed"]);
+    ["Roles from groups removed", "Sign in with: company, passkey", "SSO no longer required", "Client secret removed"]);
   assert.deepEqual(text(approvalLines(approval({ companyOff: true, enabled: ["passkey"] }), null)).slice(0, 3),
-    ["Issuer: https://login.contoso.example · client", "Groups claim: groups", "Company sign-in turned off"]);
-  assert.equal(text(approvalLines(approval({ issuer: null, clientId: null, allowedDomains: [], companyOff: true, enabled: ["passkey"] }), null))[0], "Company sign-in removed");
+    ["Issuer: https://login.contoso.example · client", "Groups claim: groups", "SSO turned off"]);
+  assert.equal(text(approvalLines(approval({ issuer: null, clientId: null, allowedDomains: [], companyOff: true, enabled: ["passkey"] }), null))[0], "SSO removed");
   // Every account of the provider, the role of new people, and the people in no group refused: each is said.
   assert.deepEqual(text(approvalLines(approval({ allowedDomains: [], everyAccount: true, newPersonRole: "guest" }), null)).slice(2, 4),
     ["Anyone with an account at this provider can ask to join.", "Role of new people: guest"]);

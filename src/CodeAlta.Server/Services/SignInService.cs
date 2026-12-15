@@ -223,8 +223,8 @@ public sealed class SignInService : IDisposable
             // Anyone can make a Google account: Google lets in the domains named only. Entra ID gives emails it did not
             // verify: with several tenants, only the tenant ids named prove the company. Both are known from the address.
             if (IsGoogle(issuer) && domains.Length == 0)
-                throw Invalid("Company sign-in with Google needs the email domains it lets in: anyone can make a Google account.");
-            if (IsEntraId(issuer) && IsSeveralTenants(issuer) && tenants.Length == 0) throw Invalid("Company sign-in with Entra ID needs the tenant ids it lets in.");
+                throw Invalid("SSO with Google needs the email domains it lets in: anyone can make a Google account.");
+            if (IsEntraId(issuer) && IsSeveralTenants(issuer) && tenants.Length == 0) throw Invalid("SSO with Entra ID needs the tenant ids it lets in.");
             // A provider that does not answer is refused now rather than at the first sign-in of a person.
             var discovered = await DiscoverAsync(issuer, company.ClientId, cancellationToken).ConfigureAwait(false);
             // Entra ID with one tenant lets in that tenant only, which its discovery document names by its id: the server
@@ -235,17 +235,17 @@ public sealed class SignInService : IDisposable
                 tenants = [tenant];
             }
 
-            if (IsEntraId(issuer) && tenants.Length == 0) throw Invalid("Company sign-in with Entra ID needs the tenant ids it lets in.");
+            if (IsEntraId(issuer) && tenants.Length == 0) throw Invalid("SSO with Entra ID needs the tenant ids it lets in.");
             if (domains.Length == 0 && tenants.Length == 0)
             {
                 // Settings kept before domains were named let nobody in: a client that does not name them (an older one)
                 // does not turn every account on, only a change that names none does, which the window warns of.
                 if (keepAllowed && held.Document.Company!.EveryAccount != true)
-                    throw Invalid("Company sign-in needs the email domains or the tenant ids it lets in.");
+                    throw Invalid("SSO needs the email domains or the tenant ids it lets in.");
                 // Every account is let in only by a change that says so where its approval shows it (FleetSignInApprovals.Describe):
                 // empty lists, not lists left out with no provider held, nor lists of blanks, which read as naming some.
                 if (!keepAllowed && !FleetSignInApprovals.LetsInEveryAccount(given))
-                    throw Invalid("Name the email domains or the tenant ids company sign-in lets in, or give both empty to let in every account.");
+                    throw Invalid("Name the email domains or the tenant ids SSO lets in, or give both empty to let in every account.");
                 // The provider is the company's own (its accounts are its people): the owner chose to let in all of them.
                 company = company with { EveryAccount = true };
             }
@@ -255,17 +255,17 @@ public sealed class SignInService : IDisposable
             secret = null;
         }
 
-        if (enabled.Contains(FleetSignInMethods.Company) && company is null) throw Invalid("Company sign-in needs its provider.");
+        if (enabled.Contains(FleetSignInMethods.Company) && company is null) throw Invalid("SSO needs its provider.");
         var breakGlass = request.BreakGlassPersonId ?? (request.RequireSso ? owner.Id : null);
         if (request.RequireSso)
         {
-            if (company is null || !enabled.Contains(FleetSignInMethods.Company)) throw Invalid("Requiring company sign-in needs company sign-in configured and enabled.");
+            if (company is null || !enabled.Contains(FleetSignInMethods.Company)) throw Invalid("Requiring SSO needs SSO configured and enabled.");
             var keeper = breakGlass is null ? null : await _store.GetPersonAsync(breakGlass, cancellationToken).ConfigureAwait(false);
             if (keeper is null || keeper.OrganizationId != actor.OrganizationId || keeper.Role != PersonRoles.Owner)
                 throw Invalid("The break-glass person must be an owner of the organization.");
             // Their way in is a passkey: without one, company sign-in required would leave the organization to its provider.
             if ((await _signIn.ListPasskeysAsync(keeper.Id, cancellationToken).ConfigureAwait(false)).Count == 0)
-                throw Invalid("The break-glass owner needs a passkey before company sign-in is required: add one in Link….");
+                throw Invalid("The break-glass owner needs a passkey before SSO is required: add one in Link….");
             // The break-glass owner keeps the way in that company sign-in replaces: a passkey.
             if (!enabled.Contains(FleetSignInMethods.Passkey)) enabled = [.. enabled, FleetSignInMethods.Passkey];
         }
@@ -278,7 +278,7 @@ public sealed class SignInService : IDisposable
         if (ChangesCompanySignIn(held.Document, document, secretChanged) && !IsConfirmed(request, actor, owner))
         {
             throw CoordinatorException.Forbidden(SignInErrorCodes.ConfirmationRequired,
-                "Changing the company sign-in needs you to sign in again, or to approve it on another of your devices.", "confirm");
+                "Changing SSO needs you to sign in again, or to approve it on another of your devices.", "confirm");
         }
         var record = new SignInSettingsRecord(actor.OrganizationId, JsonSerializer.Serialize(document, SignInSettingsJsonContext.Default.SignInSettingsDocument), secret,
             held.Version + 1, _time.GetUtcNow());
@@ -291,7 +291,7 @@ public sealed class SignInService : IDisposable
             case SignInSettingsWriteOutcome.VersionMoved:
                 throw CoordinatorException.Conflict(SignInErrorCodes.SettingsInvalid, "The sign-in settings changed meanwhile: read them again.");
             case SignInSettingsWriteOutcome.BreakGlassWithoutPasskey:
-                throw Invalid("The break-glass owner needs a passkey before company sign-in is required: add one in Link….");
+                throw Invalid("The break-glass owner needs a passkey before SSO is required: add one in Link….");
         }
         return ToDto(new HeldSettings(document, secret, record.Version, record.UpdatedAt));
     }
@@ -658,7 +658,7 @@ public sealed class SignInService : IDisposable
             && person.Id != settings.Document.BreakGlassPersonId)
         {
             throw await RefuseAsync(origin, deviceId, attempt.Method, SignInErrorCodes.SsoRequired,
-                "Your organization requires its company sign-in.", cancellationToken, person.Id).ConfigureAwait(false);
+                "Your organization requires SSO.", cancellationToken, person.Id).ConfigureAwait(false);
         }
 
         // The groups of a company sign-in are kept with its login, and give the role the organization maps them to.
@@ -833,7 +833,7 @@ public sealed class SignInService : IDisposable
             LoginRemovalOutcome.LastWayIn => throw CoordinatorException.Conflict(SignInErrorCodes.LastWayIn,
                 "This is the last way this owner signs in now, and they have no recovery key: make the recovery key first, or link another way to sign in."),
             LoginRemovalOutcome.BreakGlassPasskey => throw CoordinatorException.Conflict(SignInErrorCodes.LastWayIn,
-                "This is the break-glass owner's last passkey while company sign-in is required: add another passkey first."),
+                "This is the break-glass owner's last passkey while SSO is required: add another passkey first."),
             LoginRemovalOutcome.SettingsChanged => throw CoordinatorException.Conflict(SignInErrorCodes.SettingsInvalid, "The sign-in settings keep changing: try again."),
             _ => throw CoordinatorException.NotFound(SignInErrorCodes.LoginNotFound, "No way to sign in of this person has this id."),
         };
@@ -968,7 +968,7 @@ public sealed class SignInService : IDisposable
             throw CoordinatorException.Forbidden(SignInErrorCodes.MethodDisabled, $"'{method}' is not a sign-in method of this server.");
         // While company sign-in is required, a new device signs in with it, or with the break-glass owner's passkey.
         if (purpose == FleetSignInPurposes.Enroll && settings.Document.RequireSso && method is not (FleetSignInMethods.Company or FleetSignInMethods.Passkey))
-            throw CoordinatorException.Forbidden(SignInErrorCodes.SsoRequired, "Your organization requires its company sign-in.");
+            throw CoordinatorException.Forbidden(SignInErrorCodes.SsoRequired, "Your organization requires SSO.");
     }
 
     private IReadOnlyList<SignInMethodDto> Describe(SignInSettingsDocument document)
@@ -990,7 +990,7 @@ public sealed class SignInService : IDisposable
         FleetSignInMethods.Microsoft => "Microsoft",
         FleetSignInMethods.Google => "Google",
         FleetSignInMethods.GitHub => "GitHub",
-        _ => document.Company?.DisplayName ?? "Company sign-in",
+        _ => document.Company?.DisplayName ?? "SSO",
     };
 
     private ExternalProvider? Provider(string method, CompanyDocument? company, string? secret) => method switch

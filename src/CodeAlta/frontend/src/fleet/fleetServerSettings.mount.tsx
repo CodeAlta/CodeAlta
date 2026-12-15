@@ -39,7 +39,7 @@ const campaign = (request: FleetUpdateStartRequest): FleetUpdateCampaignView => 
     state: machine.online ? "switching" : "pending", running: machine.version, message: null, online: machine.online })) });
 // Passkeys, Microsoft and GitHub on, Google not registered by the project yet, no company sign-in; the owner linked nothing.
 let signIn: FleetSignInSettingsView = { methods: [
-  { id: "company", name: "Company sign-in", enabled: false, available: false }, { id: "passkey", name: "Passkey", enabled: true, available: true },
+  { id: "company", name: "SSO", enabled: false, available: false }, { id: "passkey", name: "Passkey", enabled: true, available: true },
   { id: "microsoft", name: "Microsoft", enabled: true, available: true }, { id: "google", name: "Google", enabled: true, available: false },
   { id: "github", name: "GitHub", enabled: true, available: true }], issuer: null, clientId: null, hasClientSecret: false, displayName: null, groupsClaim: "groups", groupRoles: [],
   requireSso: false, version: 0, updatedAt: null, allowedDomains: [], allowedTenants: [], everyAccount: false, newPersonRole: null };

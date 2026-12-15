@@ -191,7 +191,7 @@ export function ServerSignIn({ server, epoch, api = fleetServer, revision }: { s
 
   if (!logins) return null;
   const offered = linkOffers(offeredMethods, settings);
-  const companyName = offeredMethods?.find(method => method.id === "company")?.name ?? settings?.methods.find(method => method.id === "company")?.name ?? t("Company sign-in");
+  const companyName = offeredMethods?.find(method => method.id === "company")?.name ?? settings?.methods.find(method => method.id === "company")?.name ?? t("SSO");
   const nameOf = (method: string) => method === "passkey" ? t("Passkey") : method === "company" ? companyName : methodNames[method] ?? method;
   const summary = settings ? signInSummary(settings) : null;
   return <div className="fleet-server-sign-in" data-setting="fleet_server.sign_in">
@@ -244,7 +244,7 @@ export function ServerSignIn({ server, epoch, api = fleetServer, revision }: { s
           text={t("Approve")} onClick={() => void approveLink(approval)} />
       </Callout>)}
       {approvals.map(approval => <Callout key={approval.id} compact intent="primary" className="fleet-sign-in-approval">
-        <div>{t("{device} asks to change the company sign-in.", { device: approval.requestedBy })}</div>
+        <div>{t("{device} asks to change SSO.", { device: approval.requestedBy })}</div>
         <ul className="muted-text">
           {approvalLines(approval, settings).map(line => <li key={line.key + (line.value ?? "")}>{t(line.key)}{line.value !== undefined && <>: {line.value}</>}</li>)}
         </ul>
@@ -329,8 +329,8 @@ function GroupRoles({ draft, working, update }: { draft: SignInDraft; working: b
     <Button size="small" variant="minimal" icon={<AppIcon name="plus" size={14} />} disabled={working} text={t("Add a group")}
       onClick={() => update({ groupRoles: [...draft.groupRoles, { group: "", role: "member" }] })} />
     {draft.groupRoles.length > 0 && <small className="muted-text">{t(draft.newPersonRole === refuseNewPerson
-      ? "At each company sign-in, a person gets the widest role of their groups, and one in none cannot sign in. Owners keep their role and always sign in."
-      : "At each company sign-in, a person gets the widest role of their groups, or the role of people in no group. Owners keep their role.")}</small>}
+      ? "At each SSO sign-in, a person gets the widest role of their groups, and one in none cannot sign in. Owners keep their role and always sign in."
+      : "At each SSO sign-in, a person gets the widest role of their groups, or the role of people in no group. Owners keep their role.")}</small>}
   </div>;
 }
 
@@ -436,7 +436,7 @@ function SignInDialog({ server, epoch, api, view, logins, onClose }: {
             checked={draft.enabled.includes(method.id)} onChange={event => toggle(method.id, event.currentTarget.checked)}
             labelElement={<span className="fleet-sign-in-method-label"><SignInMethodIcon method={method.id} />{method.id === "passkey" ? t("Passkey") : method.name}{!method.available && <span className="muted-text"> · {t("Not registered yet")}</span>}</span>} />)}
         </div>
-        <Switch checked={draft.enabled.includes("company")} disabled={working} labelElement={<span className="fleet-sign-in-method-label"><SignInMethodIcon method="company" />{t("Company sign-in")}</span>} onChange={event => toggle("company", event.currentTarget.checked)} />
+        <Switch checked={draft.enabled.includes("company")} disabled={working} labelElement={<span className="fleet-sign-in-method-label"><SignInMethodIcon method="company" />{t("SSO")}</span>} onChange={event => toggle("company", event.currentTarget.checked)} />
         {(draft.enabled.includes("company") || hasCompany(draft)) && <div className="fleet-sign-in-company">
           <label><span>{t("Provider address")}</span>
             <InputGroup value={draft.issuer} disabled={working} placeholder="https://auth.example.com/application/o/codealta/" spellCheck={false}
@@ -465,12 +465,12 @@ function SignInDialog({ server, epoch, api, view, logins, onClose }: {
               options={[...newPersonChoices, ...(draft.groupRoles.length > 0 || draft.newPersonRole === refuseNewPerson ? [refuseNewPerson] : [])]
                 .map(choice => ({ value: choice, label: t(roleNames[choice]) }))} /></label>
           {noGroupRole ? <Callout compact intent="warning" className="fleet-sign-in-no-group-role">
-            {t("People in none of these groups get this role at their next company sign-in, people already here included.")}</Callout>
+            {t("People in none of these groups get this role at their next SSO sign-in, people already here included.")}</Callout>
             : draft.newPersonRole === "admin" && <Callout compact intent="warning" className="fleet-sign-in-admin">
               {t(everyAccount ? "Anyone with an account at this provider becomes an admin once you approve their computer."
                 : "Each new person becomes an admin once you approve their computer.")}</Callout>}
           <Button className="fleet-sign-in-more" size="small" variant="minimal" icon={<AppIcon name={more ? "chevronDown" : "chevronRight"} size={14} />}
-            text={t("More: name shown, groups and roles, require company sign-in")} aria-expanded={more} onClick={() => setMore(value => !value)} />
+            text={t("More: name shown, groups and roles, require SSO")} aria-expanded={more} onClick={() => setMore(value => !value)} />
           {more && <div className="fleet-sign-in-more-fields">
             <div className="fleet-telemetry-choices">
               <label><span>{t("Name shown")}</span>
@@ -479,16 +479,16 @@ function SignInDialog({ server, epoch, api, view, logins, onClose }: {
                 <InputGroup value={draft.groupsClaim} disabled={working} spellCheck={false} onChange={event => update({ groupsClaim: event.target.value })} /></label>
             </div>
             <GroupRoles draft={draft} working={working} update={update} />
-            <Switch checked={draft.requireSso} disabled={working} label={t("Require company sign-in")} onChange={event => update({ requireSso: event.currentTarget.checked })} />
-            {draft.requireSso && <small className="muted-text">{t("Only company sign-in lets a new computer in; your passkey stays as the owner's way in.")}</small>}
+            <Switch checked={draft.requireSso} disabled={working} label={t("Require SSO")} onChange={event => update({ requireSso: event.currentTarget.checked })} />
+            {draft.requireSso && <small className="muted-text">{t("Only SSO lets a new computer in; your passkey stays as the owner's way in.")}</small>}
           </div>}
         </div>}
         <button type="submit" hidden />
       </form>
       {confirming && <Callout compact intent="primary" role="status" className="fleet-sign-in-confirm">
-        {t("Changing the company sign-in needs you to sign in again, or to approve it on another of your computers.")}
+        {t("Changing SSO needs you to sign in again, or to approve it on another of your computers.")}
         {everyAccount && <div className="fleet-sign-in-confirm-every-account"><strong>{t("Anyone with an account at this provider can ask to join.")}</strong></div>}
-        {noGroupRole && <div className="fleet-sign-in-confirm-no-group-role"><strong>{t("People in none of these groups get this role at their next company sign-in, people already here included.")}</strong></div>}
+        {noGroupRole && <div className="fleet-sign-in-confirm-no-group-role"><strong>{t("People in none of these groups get this role at their next SSO sign-in, people already here included.")}</strong></div>}
         <div className="fleet-sign-in-confirm-methods">{confirmWith.map(method => <Button key={method} size="small" disabled={working}
           text={t("Continue with {method}", { method: method === "passkey" ? t("Passkey") : methodNames[method] ?? method })} onClick={() => void save(method)} />)}
           <Button size="small" disabled={working} text={t("Approve on another of my computers")} onClick={() => void save("device")} /></div>

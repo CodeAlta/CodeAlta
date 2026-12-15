@@ -61,8 +61,8 @@ test("another computer of the owner asks to change the company sign-in: this one
     await page.until(`document.querySelector('.fleet-sign-in-approval')`, "the change to approve");
     assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-approval li')].map(item => item.textContent)`),
       ["Issuer: https://login.contoso.example · contoso-client", "Name shown: Contoso", "Groups claim: roles", "Email domains let in: contoso.example",
-        "Roles from groups: g-admins → admin", "Sign in with: company, passkey", "Require company sign-in", "Break-glass owner: you", "A new client secret"]);
-    assert.match(await page.evaluate(`document.querySelector('.fleet-sign-in-approval').textContent`) as string, /^Office desktop asks to change the company sign-in\./u);
+        "Roles from groups: g-admins → admin", "Sign in with: company, passkey", "Require SSO", "Break-glass owner: you", "A new client secret"]);
+    assert.match(await page.evaluate(`document.querySelector('.fleet-sign-in-approval').textContent`) as string, /^Office desktop asks to change SSO\./u);
     await page.clickText(".fleet-sign-in-approval .bp6-button", "Approve");
     await page.until(`!document.querySelector('.fleet-sign-in-approval')`, "approved");
     // The approval names the digest of the change shown: the host signs that change or nothing.
@@ -320,7 +320,7 @@ test("each linked account has its mark and a remove button asking beside the row
     await page.until(`document.querySelectorAll('.fleet-sign-in-logins .bp6-tag').length === 3`, "the ways in of the person");
     assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-login')].map(row => [row.textContent, !!row.querySelector('svg'),
       row.querySelector('.fleet-sign-in-login-remove')?.getAttribute('aria-label') ?? null])`), [
-      ["Company sign-in · alex@contoso.example", true, null],
+      ["SSO · alex@contoso.example", true, null],
       ["Microsoft · alex@outlook.com", true, "Remove Microsoft · alex@outlook.com"],
       ["Passkey · Passkey on Windows", true, "Remove Passkey · Passkey on Windows"]], "each with its mark; the company's account without a remove button");
     assert.equal(await page.evaluate(`document.querySelector('.fleet-sign-in-login .bp6-tag').title`),
@@ -389,8 +389,8 @@ test("the owner links a passkey, turns company sign-in on and requires it, and t
       [["Passkey", true], ["Microsoft", true], ["Google · Not registered yet", true], ["GitHub", true]]);
     // The fields of the company's provider show once it is turned on.
     assert.equal(await page.evaluate(`document.querySelector('.fleet-sign-in-company')`), null);
-    await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-dialog .bp6-switch')].find(label => label.textContent === 'Company sign-in').querySelector('input').click()`);
-    await page.until(`document.querySelector('.fleet-sign-in-dialog [role=alert]')?.textContent === 'Company sign-in needs its issuer and client id.'`, "the provider is needed");
+    await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-dialog .bp6-switch')].find(label => label.textContent === 'SSO').querySelector('input').click()`);
+    await page.until(`document.querySelector('.fleet-sign-in-dialog [role=alert]')?.textContent === 'SSO needs its issuer and client id.'`, "the provider is needed");
     // The redirect to register is the one company sign-in comes back to: localhost, since Entra ID's Web platform takes no 127.0.0.1.
     assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-redirect code, .fleet-sign-in-redirect small')].map(item => item.textContent)`),
       ["http://localhost/callback", "Any port: CodeAlta chooses one at each sign-in."]);
@@ -427,18 +427,18 @@ test("the owner links a passkey, turns company sign-in on and requires it, and t
     await role("guest");
     // The name shown, the groups and requiring company sign-in are under More, closed until used.
     assert.equal(await page.evaluate(`document.querySelector('.fleet-sign-in-more-fields')`), null);
-    await page.clickText(".fleet-sign-in-dialog .bp6-button", "More: name shown, groups and roles, require company sign-in");
+    await page.clickText(".fleet-sign-in-dialog .bp6-button", "More: name shown, groups and roles, require SSO");
     await page.until(`document.querySelector('.fleet-sign-in-more-fields')`, "More open");
     await set({ 4: "Contoso" });
     // With groups, the role is also the one of the people in none of them, those already here too: the window says so.
     assert.equal(await page.evaluate(`document.querySelector('.fleet-sign-in-no-group-role')`), null);
     await page.clickText(".fleet-sign-in-dialog .bp6-button", "Add a group");
     await set({ 6: "g-engineering" });
-    await page.until(`document.querySelector('.fleet-sign-in-no-group-role')?.textContent === 'People in none of these groups get this role at their next company sign-in, people already here included.'`,
+    await page.until(`document.querySelector('.fleet-sign-in-no-group-role')?.textContent === 'People in none of these groups get this role at their next SSO sign-in, people already here included.'`,
       "the warning of the role of people in no group");
     assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-new-role option')].map(option => option.textContent)`),
       ["Member", "Auditor", "Guest", "Admin", "Cannot sign in"]);
-    await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-dialog .bp6-switch')].find(label => label.textContent === 'Require company sign-in').querySelector('input').click()`);
+    await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-dialog .bp6-switch')].find(label => label.textContent === 'Require SSO').querySelector('input').click()`);
     await page.until(`!document.querySelector('.fleet-sign-in-dialog [role=alert]')`, "the form holds");
     await page.shot("fleet-sign-in-dialog");
     // Changing the company sign-in asks the owner to sign in again, with a method linked to them.
@@ -450,7 +450,7 @@ test("the owner links a passkey, turns company sign-in on and requires it, and t
     const change = { version: 0, enabled: ["passkey", "microsoft", "google", "github", "company"], issuer: "https://login.contoso.example/v2.0", clientId: "contoso-client",
       secret: "the-secret", name: "Contoso", requireSso: true, domains: ["contoso.example", "fabrikam.example"], newPersonRole: "guest" };
     assert.deepEqual(saved, [{ linkSignIn: "passkey" }, { linkSignIn: "github" }, { signIn: { ...change, confirmWith: null } }, { signIn: { ...change, confirmWith: "passkey" } }]);
-    await page.until(`document.querySelector('.fleet-sign-in-summary')?.textContent === 'Company sign-in required'`, "the row read again");
+    await page.until(`document.querySelector('.fleet-sign-in-summary')?.textContent === 'SSO required'`, "the row read again");
     await page.clickText(".fleet-server-sign-in .bp6-button", "Change…");
     await page.until(`document.querySelector('.fleet-sign-in-dialog input[type=password]')`, "the form again");
     assert.deepEqual(await page.evaluate(`[document.querySelector('.fleet-sign-in-dialog input[type=password]').value, document.querySelector('.fleet-sign-in-dialog input[type=password]').placeholder]`),
@@ -477,7 +477,7 @@ test("confirming a change with an account that is not theirs names the ways in t
     await page.until(`document.querySelectorAll('.fleet-sign-in-logins .bp6-tag').length === 2`, "the two ways in listed");
     await page.clickText(".fleet-server-sign-in .bp6-button", "Change…");
     await page.until(`document.querySelector('.fleet-sign-in-dialog .fleet-sign-in-methods')`, "the form");
-    await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-dialog .bp6-switch')].find(label => label.textContent === 'Company sign-in').querySelector('input').click()`);
+    await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-dialog .bp6-switch')].find(label => label.textContent === 'SSO').querySelector('input').click()`);
     await page.evaluate(`(() => { const inputs = [...document.querySelectorAll('.fleet-sign-in-dialog .fleet-server-form .bp6-input')];
       const set = (input, value) => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })); };
       set(inputs[0], 'https://login.contoso.example/v2.0'); set(inputs[1], 'contoso-client'); return true; })()`);
