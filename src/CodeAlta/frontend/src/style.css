@@ -1045,7 +1045,7 @@ button.mcp-app-heading:focus-visible { outline: 2px solid var(--accent); outline
   .ide-shell .owned-session .prompt-options { flex-wrap: wrap; }
 }
 .prompt-editor { position: relative; min-width: 0; height: 56px; flex-shrink: 0; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: var(--panel); font-family: var(--prompt-font); }
-.prompt-editor .monaco-editor, .prompt-editor .monaco-editor-background, .prompt-editor .monaco-editor .margin { background-color: var(--panel); }
+.prompt-editor .monaco-editor, .prompt-editor .monaco-editor-background, .prompt-editor .monaco-editor .margin, .prompt-editor .monaco-editor .inputarea.ime-input { background-color: var(--panel); }
 .prompt-editor-surface { width: 100%; height: 100%; }
 .prompt-editor.expanded { height: 100%; min-height: 0; }
 .prompt-editor[data-placeholder]::after { content: attr(data-placeholder); white-space: pre-line; position: absolute; top: 8px; left: 8px; right: 8px; color: var(--muted); pointer-events: none; font-family: inherit; font-size: var(--code-font-size); line-height: var(--code-line-height); }
@@ -2560,6 +2560,9 @@ button.project-context-pull:hover, button.project-context-pull:focus-visible, bu
 .skill-mention { color: var(--green); font-weight: 550; }
 /* In the editor, over the color its tokens give the text. */
 .monaco-editor .prompt-skill-mention { color: var(--green); font-weight: 550; }
+/* A dead key waits for its letter: the line and the caret of the editor stay, without the text area over them (deadKeys.ts). */
+[data-dead-key] > .monaco-editor .inputarea.ime-input { opacity: 0; }
+[data-dead-key] > .monaco-editor .cursors-layer > .cursor { visibility: inherit !important; }
 .plugin-settings .settings-editor-name .plugin-canvas { color: var(--muted); }
 .plugin-settings .settings-editor-name .plugin-failure, .plugin-problems .plugin-failure { color: var(--red); white-space: normal; overflow-wrap: anywhere; }
 .plugin-problems { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; font-size: 12px; }
@@ -3609,7 +3612,8 @@ dialog.mcp-session-dialog[open] > .app-window > .app-window-body { padding: 0; }
 
 /* The editor, with room inside. */
 .prompt-surface .prompt-editor { padding: 0 12px; border-color: var(--line); border-radius: 8px; background: var(--prompt-editor-background); }
-.prompt-surface .prompt-editor .monaco-editor, .prompt-surface .prompt-editor .monaco-editor-background, .prompt-surface .prompt-editor .monaco-editor .margin { background-color: var(--prompt-editor-background); }
+.prompt-surface .prompt-editor .monaco-editor, .prompt-surface .prompt-editor .monaco-editor-background, .prompt-surface .prompt-editor .monaco-editor .margin,
+.prompt-surface .prompt-editor .monaco-editor .inputarea.ime-input { background-color: var(--prompt-editor-background); }
 .prompt-surface .prompt-editor[data-placeholder]::after { top: 12px; left: 12px; right: 12px; }
 .prompt-surface .prompt-editor:focus-within { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
 

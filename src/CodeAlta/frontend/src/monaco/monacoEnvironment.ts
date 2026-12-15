@@ -27,12 +27,14 @@ import EditorWorker from "monaco-editor/editor/editor.worker.js?worker";
 import { builtinCodeFont, codeLineHeight, defaultFontPreferences, validCodeFontSize } from "../fonts/codeFonts";
 import { fontPreferencesEvent } from "../fonts/fontPreferences";
 import { shellColor } from "../shellColors";
+import { installDeadKeys } from "./deadKeys";
 import { installEditorFocus } from "./editorFocus";
 
 // Vite emits a same-origin worker: no CDN, inline script, eval or blob CSP exception.
 globalThis.MonacoEnvironment = Object.freeze({ getWorker: () => new EditorWorker() });
 // One editor of the page has the text focus, also when the browser announced no change of focus.
 installEditorFocus(monaco);
+installDeadKeys(monaco);
 // An editor with its widgets fixed to the window (the prompt, a file) puts them in the element it was created in, beside
 // `.monaco-editor`, and the theme gives its colors to `.monaco-editor` and `.monaco-component`: that element is a Monaco
 // component too. The editors have no menu of their own: a right-click opens the menu of every text of the page (EditMenu).
