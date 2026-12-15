@@ -292,9 +292,15 @@ public sealed record SetSignInSettingsRequest(long Version, IReadOnlyList<string
 /// <param name="AllowedTenants">The tenant ids it lets in, or null.</param>
 /// <param name="RequireSso">Whether company sign-in is required.</param>
 /// <param name="BreakGlassPersonId">The break-glass owner, or null.</param>
+/// <param name="NewPersonRole">
+/// The role of new people and of people in no group, or null to keep it. Left out of the JSON when null, as every field
+/// added after the first version: the digest is made from that JSON, so a change that does not use a field keeps the
+/// digest computers of the version before compute, and one that uses it is refused by them (they do not see it, so the
+/// digest they compute is not the server's).
+/// </param>
 public sealed record SignInChangeDto(long Version, IReadOnlyList<string> EnabledMethods, string? Issuer, string? ClientId, string? ClientSecretSha256, string? DisplayName,
     string? GroupsClaim, IReadOnlyList<GroupRoleDto>? GroupRoles, IReadOnlyList<string>? AllowedDomains, IReadOnlyList<string>? AllowedTenants, bool RequireSso,
-    string? BreakGlassPersonId);
+    string? BreakGlassPersonId, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? NewPersonRole = null);
 
 /// <summary>A change of the company sign-in that waits for another device of its owner to approve it.</summary>
 /// <param name="Id">The approval.</param>
@@ -387,7 +393,7 @@ public static class FleetSignInApprovals
         var secret = company?.ClientSecret is { } given ? given.Length == 0 ? string.Empty : Base64Url.EncodeToString(SHA256.HashData(Encoding.UTF8.GetBytes(given))) : null;
         return new SignInChangeDto(request.Version, [.. request.EnabledMethods], company?.Issuer, company?.ClientId, secret, company?.DisplayName, company?.GroupsClaim,
             company?.GroupRoles is { } roles ? [.. roles] : null, company?.AllowedDomains is { } domains ? [.. domains] : null,
-            company?.AllowedTenants is { } tenants ? [.. tenants] : null, request.RequireSso, request.BreakGlassPersonId);
+            company?.AllowedTenants is { } tenants ? [.. tenants] : null, request.RequireSso, request.BreakGlassPersonId, company?.NewPersonRole);
     }
 
     /// <summary>Gets the digest of a change: what an approval binds to, whatever device computes it.</summary>

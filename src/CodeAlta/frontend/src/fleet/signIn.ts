@@ -49,8 +49,13 @@ export function approvalLines(approval: FleetSignInApprovalView, held: FleetSign
   if (approval.companyOff && approval.issuer) lines.push({ key: "Company sign-in turned off" });
   if (approval.allowedDomains.length > 0) lines.push({ key: "Email domains let in", value: approval.allowedDomains.join(", ") });
   if (approval.allowedTenants.length > 0) lines.push({ key: "Tenant ids let in", value: approval.allowedTenants.join(", ") });
+  // No domain and no tenant lets in every account of the provider; Entra ID with one tenant lets in that tenant, which the server reads from the address.
+  if (approval.issuer && approval.allowedDomains.length === 0 && approval.allowedTenants.length === 0 && !isEntraIssuer(approval.issuer))
+    lines.push({ key: "Anyone with an account at this provider can ask to join." });
   if (approval.groupRoles) lines.push(approval.groupRoles.length === 0 ? { key: "Roles from groups removed" }
     : { key: "Roles from groups", value: approval.groupRoles.map(role => `${role.group} → ${role.role}`).join(", ") });
+  if (approval.newPersonRole === "refuse") lines.push({ key: "People in no group cannot sign in" });
+  else if (approval.newPersonRole) lines.push({ key: "Role of new people", value: approval.newPersonRole });
   lines.push({ key: "Sign in with", value: approval.enabled.join(", ") });
   if (approval.requireSso) {
     lines.push({ key: "Require company sign-in" });

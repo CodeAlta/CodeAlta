@@ -16,7 +16,8 @@ namespace CodeAlta.Desktop.Tests;
 /// Approving a change of the company sign-in on another computer of the owner (<c>doc/fleet/identity.md</c>, confirming
 /// dangerous actions): the computer signs only the change its page showed. A server that shows one change and answers
 /// another one when Approve is clicked gets nothing signed; and the page is shown every field of the change that matters
-/// to who may sign in.
+/// to who may sign in. A field added later is left out of the digest when unused, and a computer of the version before
+/// refuses a change that uses it.
 /// </summary>
 [TestClass]
 public sealed class FleetSignInApprovalBindingTests
@@ -59,7 +60,7 @@ public sealed class FleetSignInApprovalBindingTests
             var held = await laptop.GetSignInSettingsAsync(token);
             var shown = new SetSignInSettingsRequest(held.Version, [FleetSignInMethods.Company, FleetSignInMethods.Passkey],
                 new CompanySignInSettings(provider.Issuer.AbsoluteUri, provider.ClientId, "contoso-secret", "Contoso", "roles", [new GroupRoleDto("g-admins", "admin")],
-                    ["contoso.example"]), false);
+                    ["contoso.example"], NewPersonRole: FleetNewPersonRoles.Refuse), false);
             var asked = await laptop.RequestSignInApprovalAsync(shown, token);
 
             // The page shows the change with every field that decides who signs in, and the digest of what it shows.
@@ -71,6 +72,13 @@ public sealed class FleetSignInApprovalBindingTests
             CollectionAssert.AreEqual(new[] { FleetSignInMethods.Company, FleetSignInMethods.Passkey }, view.Enabled);
             Assert.IsFalse(view.CompanyOff);
             Assert.AreEqual(FleetSignInApprovals.Digest(asked.Change), view.Digest);
+            Assert.AreEqual(FleetNewPersonRoles.Refuse, view.NewPersonRole);
+            // A computer of the version before reads the change without the role of new people: the digest it computes is
+            // not the server's, so it signs nothing; without the role, the digest is the one it computes.
+            Assert.AreNotEqual(asked.Digest, FleetSignInApprovals.Digest(asked.Change with { NewPersonRole = null }));
+            var unused = FleetSignInApprovals.Describe(shown with { Company = shown.Company! with { NewPersonRole = null } });
+            StringAssert.DoesNotMatch(System.Text.Json.JsonSerializer.Serialize(unused, FleetSignInApprovalJsonContext.Default.SignInChangeDto),
+                new System.Text.RegularExpressions.Regex("newPersonRole"));
 
             // The server now answers another change, self-consistent with its own digest: the computer signs nothing.
             transport.Swap = change => change with { AllowedDomains = ["gmail.com"] };

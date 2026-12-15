@@ -118,7 +118,7 @@ test("a change to approve shows every field that decides who signs in, and what 
   const approval = (look: Partial<FleetSignInApprovalView> = {}): FleetSignInApprovalView => ({ id: "a", requestedBy: "Office", issuer: "https://login.contoso.example",
     clientId: "client", secretChanges: false, allowedDomains: ["contoso.example"], allowedTenants: [], requireSso: false, enabled: ["company", "passkey"],
     expiresAt: "2026-11-04T12:10:00Z", digest: "d", displayName: null, groupsClaim: null, groupRoles: null, secretRemoved: false, breakGlassPersonId: null, companyOff: false,
-    ...look });
+    newPersonRole: null, ...look });
   const text = (lines: ReturnType<typeof approvalLines>) => lines.map(line => line.value === undefined ? line.key : `${line.key}: ${line.value}`);
   assert.deepEqual(text(approvalLines(approval({ groupRoles: [{ group: "g-admins", role: "admin" }], groupsClaim: "roles", requireSso: true, breakGlassPersonId: "p-2",
     secretChanges: true }), null)), ["Issuer: https://login.contoso.example · client", "Groups claim: roles", "Email domains let in: contoso.example",
@@ -129,4 +129,10 @@ test("a change to approve shows every field that decides who signs in, and what 
   assert.deepEqual(text(approvalLines(approval({ companyOff: true, enabled: ["passkey"] }), null)).slice(0, 3),
     ["Issuer: https://login.contoso.example · client", "Groups claim: groups", "Company sign-in turned off"]);
   assert.equal(text(approvalLines(approval({ issuer: null, clientId: null, allowedDomains: [], companyOff: true, enabled: ["passkey"] }), null))[0], "Company sign-in removed");
+  // Every account of the provider, the role of new people, and the people in no group refused: each is said.
+  assert.deepEqual(text(approvalLines(approval({ allowedDomains: [], newPersonRole: "guest" }), null)).slice(2, 4),
+    ["Anyone with an account at this provider can ask to join.", "Role of new people: guest"]);
+  assert.ok(!text(approvalLines(approval({ issuer: "https://login.microsoftonline.com/contoso.onmicrosoft.com/v2.0", allowedDomains: [] }), null))
+    .includes("Anyone with an account at this provider can ask to join."), "Entra ID with one tenant lets in that tenant");
+  assert.ok(text(approvalLines(approval({ groupRoles: [{ group: "g-admins", role: "admin" }], newPersonRole: "refuse" }), null)).includes("People in no group cannot sign in"));
 });
