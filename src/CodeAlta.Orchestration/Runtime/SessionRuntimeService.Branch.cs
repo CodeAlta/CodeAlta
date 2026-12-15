@@ -84,6 +84,9 @@ public sealed record SessionTurnsSnapshot(AgentSessionTurns Turns, string? Activ
 
 public sealed partial class SessionRuntimeService
 {
+    /// <summary>Raised after a successful rewind, before another run can start with the shortened journal.</summary>
+    public event Action<string>? SessionRewound;
+
     /// <summary>Reads the turns of a session: the points it can be forked at or rewound to.</summary>
     /// <param name="sessionId">The session.</param>
     /// <param name="cancellationToken">Cancels the read.</param>
@@ -270,6 +273,8 @@ public sealed partial class SessionRuntimeService
             try
             {
                 var result = await _sessionViewCatalog.JournalStore.RewindAsync(session, request.BeforeRunId, removed, token).ConfigureAwait(false);
+                try { SessionRewound?.Invoke(sessionId); }
+                catch (Exception) { /* A listener cannot undo the committed rewind. */ }
                 return new SessionBranchOutcome("ok") { RemovedTurns = removed, Turns = result.Turns, KeptTurnCount = result.KeptTurnCount };
             }
             catch (Exception error) when (BranchFailure(error) is { } status)

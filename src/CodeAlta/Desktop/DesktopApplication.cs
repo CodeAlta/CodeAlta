@@ -1148,6 +1148,11 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         if (DesktopPlugins.DescribeStartupFailures(host.PluginRuntime.Diagnostics) is { } pluginFailures) state.PluginUi.NotifyProblem(pluginFailures);
         // A session whose background job runs is at work too: exiting ends the command.
         shell.RunningSessions = host.RuntimeService.CountSessionsAtWork;
+        void ForgetMcpActivity(string sessionId)
+            => host.PluginRuntime.ActivePlugins.Select(static item => item.Instance).OfType<CodeAlta.Plugin.Mcp.McpPlugin>()
+                .FirstOrDefault()?.ForgetSessionActivity(sessionId);
+        host.RuntimeService.SessionRewound += ForgetMcpActivity;
+        host.RuntimeService.SessionDeleted += ForgetMcpActivity;
         // A session that is deleted takes its browser tabs with it.
         host.RuntimeService.SessionDeleted += sessionId =>
         {
@@ -1954,6 +1959,12 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             // A new session is created in the space the window shows, as the page asks for it.
             NewSessionSpaceFilter = async (projectId, token) => await host.RuntimeService.GetSpaceFilterAsync(spaceView.ShownSpaceId,
                 projectId is null ? null : await host.ProjectCatalog.GetByIdAsync(projectId, token).ConfigureAwait(false), token).ConfigureAwait(false),
+            SessionSandboxServers = host.RuntimeService.GetSandboxMcpServersAsync,
+            SessionMcpActivity = async (sessionId, token) =>
+            {
+                var activity = await host.RuntimeService.GetSessionToolActivityAsync(sessionId, token).ConfigureAwait(false);
+                return new CodeAlta.Plugin.Mcp.McpSessionObservedActivity(activity.LoadedTools, activity.DeferredLoadedToolNames, activity.CalledToolNames);
+            },
         });
         state.PluginCommands = state.PluginAlta is null ? new PluginUiService() : new PluginUiService(host.ProjectCatalog, host.PluginRuntime, state.PluginUi, epoch, state.Canvases)
         {

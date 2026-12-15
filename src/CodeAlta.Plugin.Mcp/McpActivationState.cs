@@ -43,13 +43,101 @@ internal sealed class McpActivationState
         }
     }
 
-    // Whether a session has this tool: its server is active, or the tool is.
+    // Whether a session has explicitly activated this tool: its server is active, or the tool is.
     public bool IsActive(string scopeKey, string server, string tool)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(scopeKey);
         lock (_syncRoot)
         {
             return _scopes.TryGetValue(scopeKey, out var state) && (state.ActiveServers.Contains(server) || state.ActiveTools.Contains((server, tool)));
+        }
+    }
+
+    // Tools actually called by the session (direct, deferred, exec, or alta mcp tool call).
+    public IReadOnlyList<(string Server, string Tool)> GetUsedTools(string scopeKey)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(scopeKey);
+        lock (_syncRoot)
+        {
+            return _scopes.TryGetValue(scopeKey, out var state)
+                ? state.UsedTools.OrderBy(static tool => tool.Server, StringComparer.Ordinal).ThenBy(static tool => tool.Tool, StringComparer.Ordinal).ToArray()
+                : [];
+        }
+    }
+
+    // Policy-configured eager tools loaded on the session's last run.
+    public IReadOnlyList<(string Server, string Tool)> GetEagerTools(string scopeKey)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(scopeKey);
+        lock (_syncRoot)
+        {
+            return _scopes.TryGetValue(scopeKey, out var state)
+                ? state.EagerTools.OrderBy(static tool => tool.Server, StringComparer.Ordinal).ThenBy(static tool => tool.Tool, StringComparer.Ordinal).ToArray()
+                : [];
+        }
+    }
+
+    public void RecordUsedTool(string scopeKey, string server, string tool)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(scopeKey);
+        if (string.IsNullOrWhiteSpace(server) || string.IsNullOrWhiteSpace(tool))
+        {
+            return;
+        }
+
+        var changed = false;
+        lock (_syncRoot)
+        {
+            changed = GetOrCreateScope(scopeKey).UsedTools.Add((server.Trim(), tool.Trim()));
+        }
+
+        if (changed)
+        {
+            Changed?.Invoke(scopeKey);
+        }
+    }
+
+    public void SetEagerTools(string scopeKey, IEnumerable<(string Server, string Tool)> tools)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(scopeKey);
+        ArgumentNullException.ThrowIfNull(tools);
+        var next = new HashSet<(string Server, string Tool)>();
+        foreach (var (server, tool) in tools)
+        {
+            if (!string.IsNullOrWhiteSpace(server) && !string.IsNullOrWhiteSpace(tool))
+            {
+                next.Add((server.Trim(), tool.Trim()));
+            }
+        }
+
+        var changed = false;
+        lock (_syncRoot)
+        {
+            if (!_scopes.TryGetValue(scopeKey, out var state))
+            {
+                if (next.Count == 0)
+                {
+                    return;
+                }
+
+                state = GetOrCreateScope(scopeKey);
+            }
+
+            if (!state.EagerTools.SetEquals(next))
+            {
+                state.EagerTools.Clear();
+                foreach (var entry in next)
+                {
+                    state.EagerTools.Add(entry);
+                }
+
+                changed = true;
+            }
+        }
+
+        if (changed)
+        {
+            Changed?.Invoke(scopeKey);
         }
     }
 
@@ -117,6 +205,16 @@ internal sealed class McpActivationState
         return activeServers;
     }
 
+    public void ForgetScope(string scopeKey)
+    {
+        lock (_syncRoot)
+        {
+            if (!_scopes.Remove(scopeKey)) return;
+        }
+
+        Changed?.Invoke(scopeKey);
+    }
+
     // Forgets the servers, and the tools of the servers, a session may no longer use (removed, or out of its space).
     public void RetainServers(string scopeKey, Func<string, bool> keep)
     {
@@ -132,6 +230,8 @@ internal sealed class McpActivationState
 
             changed |= state.ActiveServers.RemoveWhere(server => !keep(server)) > 0;
             changed |= state.ActiveTools.RemoveWhere(tool => !keep(tool.Server)) > 0;
+            changed |= state.UsedTools.RemoveWhere(tool => !keep(tool.Server)) > 0;
+            changed |= state.EagerTools.RemoveWhere(tool => !keep(tool.Server)) > 0;
             foreach (var serverKey in state.ToolCounts.Keys.Where(server => !keep(server)).ToArray())
             {
                 changed |= state.ToolCounts.Remove(serverKey);
@@ -253,6 +353,10 @@ internal sealed class McpActivationState
         public HashSet<string> ActiveServers { get; } = new(StringComparer.Ordinal);
 
         public HashSet<(string Server, string Tool)> ActiveTools { get; } = [];
+
+        public HashSet<(string Server, string Tool)> UsedTools { get; } = [];
+
+        public HashSet<(string Server, string Tool)> EagerTools { get; } = [];
 
         public Dictionary<string, int> ToolCounts { get; } = new(StringComparer.Ordinal);
 

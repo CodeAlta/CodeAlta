@@ -72,6 +72,12 @@ internal sealed class ComposerStatusService
     /// </summary>
     internal Func<string?, CancellationToken, Task<SpaceFilter>>? NewSessionSpaceFilter { get; init; }
 
+    /// <summary>Gets the servers allowed by a session's sandbox, or null outside a sandbox.</summary>
+    internal Func<string, CancellationToken, ValueTask<IReadOnlyList<string>?>>? SessionSandboxServers { get; init; }
+
+    /// <summary>Gets the persisted MCP tool activity recorded in a session's state and journal.</summary>
+    internal Func<string, CancellationToken, ValueTask<McpSessionObservedActivity>>? SessionMcpActivity { get; init; }
+
     /// <summary>Creates an unavailable service for launches without an owned host.</summary>
     internal ComposerStatusService()
     {
@@ -106,6 +112,7 @@ internal sealed class ComposerStatusService
         // An archived project still shows its sessions, and their composers show the same status.
         var project = await SettingsProjectScope.ResolveAsync(_projects, request.ProjectId, allowArchived: true, cancellationToken).ConfigureAwait(false);
         if (project.Status != "ok") return Failed(project.Status);
+        var observed = await ReadObservedActivityAsync(request.SessionId, cancellationToken).ConfigureAwait(false);
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -114,7 +121,7 @@ internal sealed class ComposerStatusService
             var (snapshot, inSpace) = await SnapshotAsync(project.Root, request, cancellationToken).ConfigureAwait(false);
             var active = _plugins?.ActivePlugins ?? [];
             var plugin = active.Select(static plugin => plugin.Instance).OfType<McpPlugin>().FirstOrDefault();
-            var status = plugin is null ? McpPlugin.CreateStatus(snapshot) : plugin.CreateStatus(snapshot, request.SessionId);
+            var status = plugin is null ? McpPlugin.CreateStatus(snapshot, _home, observed) : plugin.CreateStatus(snapshot, request.SessionId, observed);
             if (snapshot.Policy.Enabled && status is { } mcp) items.Add(Item(McpPluginId, "mcp-status", mcp, "mcp") with { BuiltIn = true });
             if (_plugins is not null && active.Count > 0)
             {
@@ -202,14 +209,16 @@ internal sealed class ComposerStatusService
         if (request.SessionId is { } session && (session.Length is 0 or > MaximumSessionIdUnits || session.Any(char.IsControl))) return Failed("invalid_request");
         var project = await SettingsProjectScope.ResolveAsync(_projects, request.ProjectId, allowArchived: true, cancellationToken).ConfigureAwait(false);
         if (project.Status != "ok") return Failed(project.Status);
+        var observed = await ReadObservedActivityAsync(request.SessionId, cancellationToken).ConfigureAwait(false);
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             var (snapshot, _) = await SnapshotAsync(project.Root, request, cancellationToken).ConfigureAwait(false);
             if (!snapshot.Policy.Enabled) return new("ok", request.ProjectId, false, 0, []);
             var plugin = (_plugins?.ActivePlugins ?? []).Select(static plugin => plugin.Instance).OfType<McpPlugin>().FirstOrDefault();
-            var described = plugin is null ? McpPlugin.DescribeServers(snapshot, _home) : plugin.DescribeSession(snapshot, request.SessionId);
-            var servers = described.Take(MaximumMcpServers).Select(McpServer).ToArray();
+            var described = plugin is null ? McpPlugin.DescribeServers(snapshot, _home, observed) : plugin.DescribeSession(snapshot, request.SessionId, observed);
+            var clipped = described.Count > MaximumMcpServers ? described.OrderByDescending(static server => server.InUse).Take(MaximumMcpServers) : described;
+            var servers = clipped.Select(McpServer).ToArray();
             return new("ok", request.ProjectId, true, described.Count - servers.Length, servers);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
@@ -230,17 +239,41 @@ internal sealed class ComposerStatusService
         var inSpace = request.SessionId is { } owner
             ? SessionSpaceFilter is { } filter ? await filter(owner, cancellationToken).ConfigureAwait(false) : null
             : NewSessionSpaceFilter is { } created ? await created(request.ProjectId, cancellationToken).ConfigureAwait(false) : null;
-        return (inSpace is null ? snapshot : InSpace(snapshot, inSpace), inSpace);
+        var sandbox = request.SessionId is { } id && SessionSandboxServers is { } allowed
+            ? await allowed(id, cancellationToken).ConfigureAwait(false) : null;
+        return (inSpace is null && sandbox is null ? snapshot : VisibleServers(snapshot, inSpace, sandbox), inSpace);
+    }
+
+    private async ValueTask<McpSessionObservedActivity?> ReadObservedActivityAsync(string? sessionId, CancellationToken cancellationToken)
+    {
+        if (sessionId is null || SessionMcpActivity is not { } readActivity) return null;
+        try
+        {
+            return await readActivity(sessionId, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            // A journal that cannot be read must not break the status chip or the MCP dialog.
+            return null;
+        }
     }
 
     private static ComposerMcpServer McpServer(McpSessionServerView view)
     {
         var server = view.Server;
-        var tools = view.Tools.Take(MaximumMcpTools).Select(static tool => new ComposerMcpTool(Cut(tool.Name), Cut(tool.Alias), tool.Title is null ? null : Cut(tool.Title),
+        // On a large server, keep the tools the dialog was opened to identify.
+        var clipped = view.Tools.Count > MaximumMcpTools
+            ? view.Tools.OrderByDescending(static tool => tool.Used).ThenByDescending(static tool => tool.Active).Take(MaximumMcpTools)
+            : view.Tools;
+        var tools = clipped.Select(static tool => new ComposerMcpTool(Cut(tool.Name), Cut(tool.Alias), tool.Title is null ? null : Cut(tool.Title),
             tool.Description is null ? null : Clip(tool.Description, MaximumDescriptionUnits),
             [.. tool.Arguments.Take(MaximumMcpArguments).Select(static argument => new ComposerMcpArgument(Cut(argument.Name),
                 argument.Description is null ? null : Clip(argument.Description, MaximumTextUnits)))],
-            tool.Enabled, tool.Active)).ToArray();
+            tool.Enabled, tool.Active, tool.Used)).ToArray();
         return new ComposerMcpServer(Cut(server.Key), server.Transport == McpManagementTransport.Http ? "http" : "stdio", Cut(server.SourceName ?? string.Empty),
             server.SourceScope == McpManagementScope.Project ? "project" : "global", server.PolicyEnabled != false, server.PolicyRequired == true,
             view.Activated, view.InUse, view.ActiveToolCount, view.ListedAt, view.Tools.Count - tools.Length, tools);
@@ -256,11 +289,11 @@ internal sealed class ComposerStatusService
         return value[..length] + "…";
     }
 
-    // The servers a session's space has: one of another space is neither offered to it nor counted for it.
-    private static McpManagementSnapshot InSpace(McpManagementSnapshot snapshot, SpaceFilter space)
+    // Filter the view, not the activations: a sandbox grant can be temporary.
+    private static McpManagementSnapshot VisibleServers(McpManagementSnapshot snapshot, SpaceFilter? space, IReadOnlyList<string>? sandbox)
     {
         var outside = snapshot.Servers.Where(server => server.State is McpManagementServerState.Configured or McpManagementServerState.Disabled
-            && !space.Allows(SpaceResourceKind.McpServer, server.Key)).ToArray();
+            && (space?.Allows(SpaceResourceKind.McpServer, server.Key) == false || sandbox is not null && !sandbox.Contains(server.Key, StringComparer.Ordinal))).ToArray();
         if (outside.Length == 0) return snapshot;
         var summary = snapshot.Summary;
         return snapshot with
@@ -381,7 +414,7 @@ internal sealed record ComposerMcpResponse(string Status, string? ProjectId, boo
 /// <param name="Required">Whether the policy has every session of its space activate it.</param>
 /// <param name="Activated">Whether the session activated it as a whole.</param>
 /// <param name="InUse">Whether the session uses it: activated as a whole, or with a tool activated.</param>
-/// <param name="ActiveToolCount">The number of its tools the last run of the session was given, or null.</param>
+/// <param name="ActiveToolCount">The number of active tools before clipping, or null if unknown.</param>
 /// <param name="ListedAt">When CodeAlta last listed its tools, or null when it never did.</param>
 /// <param name="OmittedTools">The number of tools left out of a long list.</param>
 /// <param name="Tools">Its tools, by name.</param>
@@ -395,8 +428,9 @@ internal sealed record ComposerMcpServer(string Key, string Transport, string So
 /// <param name="Description">What it does, or null.</param>
 /// <param name="Arguments">Its arguments.</param>
 /// <param name="Enabled">Whether the policy lets a session call it.</param>
-/// <param name="Active">Whether the session has it.</param>
-internal sealed record ComposerMcpTool(string Name, string Alias, string? Title, string? Description, ComposerMcpArgument[] Arguments, bool Enabled, bool Active);
+/// <param name="Active">Whether the session has loaded or used it.</param>
+/// <param name="Used">Whether the session has called it.</param>
+internal sealed record ComposerMcpTool(string Name, string Alias, string? Title, string? Description, ComposerMcpArgument[] Arguments, bool Enabled, bool Active, bool Used = false);
 
 /// <summary>An argument of an MCP tool.</summary>
 /// <param name="Name">Its name.</param>

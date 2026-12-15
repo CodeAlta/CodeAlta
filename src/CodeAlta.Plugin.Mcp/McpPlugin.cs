@@ -218,10 +218,78 @@ public sealed partial class McpPlugin : PluginBase
     /// <returns>The status item, or <see langword="null"/> when no MCP configuration exists.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="snapshot"/> is <see langword="null"/>.</exception>
     public PluginStatusItem? CreateStatus(McpManagementSnapshot snapshot, string? sessionId)
+        => CreateStatus(snapshot, sessionId, observed: null);
+
+    /// <summary>
+    /// Describes the servers of a configuration snapshot as a status item for one session of the host that
+    /// runs this plugin, merging persisted session activity with live in-memory activations and tool calls.
+    /// </summary>
+    /// <param name="snapshot">The configuration snapshot of the session's project.</param>
+    /// <param name="sessionId">The session, or <see langword="null"/> for the project as a whole.</param>
+    /// <param name="observed">Optional persisted tool activity observed in the session's state and journal.</param>
+    /// <returns>The status item, or <see langword="null"/> when no MCP configuration exists.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="snapshot"/> is <see langword="null"/>.</exception>
+    public PluginStatusItem? CreateStatus(McpManagementSnapshot snapshot, string? sessionId, McpSessionObservedActivity? observed)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         var scope = McpActivationState.ResolveScopeKey(sessionId, snapshot.ProjectDirectory);
-        return CreateStatus(snapshot, _activationState.GetToolCounts(scope), _activationState.GetUsedServers(scope));
+        var views = DescribeServers(snapshot, _configCache, _home, _activationState, scope, observed);
+        return CreateStatusFromViews(snapshot, views);
+    }
+
+    /// <summary>
+    /// Describes the servers of a configuration snapshot as a status item without a running plugin,
+    /// using persisted session activity when available.
+    /// </summary>
+    /// <param name="snapshot">The configuration snapshot.</param>
+    /// <param name="home">The home and CodeAlta root whose cached tool lists are read.</param>
+    /// <param name="observed">Optional persisted tool activity observed in the session's state and journal.</param>
+    /// <returns>The status item, or <see langword="null"/> when no MCP configuration exists.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="snapshot"/> is <see langword="null"/>.</exception>
+    public static PluginStatusItem? CreateStatus(McpManagementSnapshot snapshot, McpHome home, McpSessionObservedActivity? observed)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        if (observed is null || !observed.HasAny)
+        {
+            return CreateStatus(snapshot);
+        }
+
+        var views = DescribeServers(snapshot, new McpConfigCache(), home, activation: null, scope: null, observed);
+        return CreateStatusFromViews(snapshot, views);
+    }
+
+    /// <summary>Discards live state after deletion or rewind. A subsequent run restores only the retained journal's loads.</summary>
+    /// <param name="sessionId">The session whose history changed.</param>
+    /// <exception cref="ArgumentException">The session id is blank.</exception>
+    public void ForgetSessionActivity(string sessionId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        _activationState.ForgetScope(McpActivationState.ResolveScopeKey(sessionId, null));
+    }
+
+    private static PluginStatusItem? CreateStatusFromViews(McpManagementSnapshot snapshot, IReadOnlyList<McpSessionServerView> views)
+    {
+        var activeServers = new List<string>();
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var view in views)
+        {
+            if (!view.InUse || view.Server.PolicyEnabled == false)
+            {
+                continue;
+            }
+
+            activeServers.Add(view.Server.Key);
+            if (view.ActiveToolCount is { } count)
+            {
+                counts[view.Server.Key] = count;
+            }
+            else if (view.Tools.Count > 0)
+            {
+                counts[view.Server.Key] = view.Tools.Count(static tool => tool.Active);
+            }
+        }
+
+        return CreateStatus(snapshot, counts, activeServers);
     }
 
     private static PluginStatusItem? CreateStatus(
@@ -279,7 +347,7 @@ public sealed partial class McpPlugin : PluginBase
         IReadOnlyCollection<string> activeServers)
     {
         var summary = snapshot.Summary;
-        if (summary.TotalToolCount > 0 || HasCompletedManagementToolDiscovery(snapshot))
+        if (activeServers.Count == 0 && (summary.TotalToolCount > 0 || HasCompletedManagementToolDiscovery(snapshot)))
         {
             return $"tools {summary.ExposedToolCount}/{summary.TotalToolCount}";
         }
@@ -349,7 +417,9 @@ public sealed partial class McpPlugin : PluginBase
             : _activationState.GetUsedServers(activationScope);
         if (usedServers.Count == 0)
         {
-            return CachedToolsResult(await CreateCachedToolsAsync(context, projectPath, [], cancellationToken).ConfigureAwait(false));
+            var cachedOnly = await CreateCachedToolsAsync(context, projectPath, [], cancellationToken).ConfigureAwait(false);
+            _activationState.SetEagerTools(activationScope, cachedOnly.EagerTools);
+            return CachedToolsResult(cachedOnly);
         }
 
         // A server activated before it left the space of the session is dropped, and forgotten by the session.
@@ -362,7 +432,9 @@ public sealed partial class McpPlugin : PluginBase
                 usedServers = [.. usedServers.Where(server => policy.IsServerInSpace(server, spaceId))];
                 if (usedServers.Count == 0)
                 {
-                    return CachedToolsResult(await CreateCachedToolsAsync(context, projectPath, [], cancellationToken).ConfigureAwait(false));
+                    var cachedOnly = await CreateCachedToolsAsync(context, projectPath, [], cancellationToken).ConfigureAwait(false);
+                    _activationState.SetEagerTools(activationScope, cachedOnly.EagerTools);
+                    return CachedToolsResult(cachedOnly);
                 }
             }
         }
@@ -381,8 +453,9 @@ public sealed partial class McpPlugin : PluginBase
             direct.Tools
                 .GroupBy(static tool => tool.Server, StringComparer.Ordinal)
                 .ToDictionary(static group => group.Key, static group => group.Count(), StringComparer.Ordinal));
-        var activeTools = direct.Tools.Select(tool => CreateAgentTool(tool, projectPath, _home, _connections, context.SpaceId, SessionEnvironmentAsync)).ToArray();
+        var activeTools = direct.Tools.Select(tool => CreateAgentTool(tool, projectPath, _home, _connections, context.SpaceId, SessionEnvironmentAsync, groupDescription: null, RecordUsedTool)).ToArray();
         var cached = await CreateCachedToolsAsync(context, projectPath, activeTools, cancellationToken).ConfigureAwait(false);
+        _activationState.SetEagerTools(activationScope, cached.EagerTools);
         if (direct.Tools.Count == 0 && direct.Diagnostics.Count == 0)
         {
             return CachedToolsResult(cached);
@@ -447,6 +520,7 @@ public sealed partial class McpPlugin : PluginBase
 
         var active = activeTools.Select(static tool => tool.Spec.Name).ToHashSet(StringComparer.Ordinal);
         var loaded = new List<AgentToolDefinition>();
+        var eagerTools = new List<(string Server, string Tool)>();
         var onDemand = new List<AgentToolDefinition>();
         var instructions = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var server in catalog.VisibleServers)
@@ -457,14 +531,15 @@ public sealed partial class McpPlugin : PluginBase
             foreach (var tool in server.Loaded)
             {
                 if (active.Contains(tool.Alias)) continue;
-                loaded.Add(CreateAgentTool(tool, projectPath, _home, _connections, context.SpaceId, SessionEnvironmentAsync, groupDescription));
+                loaded.Add(CreateAgentTool(tool, projectPath, _home, _connections, context.SpaceId, SessionEnvironmentAsync, groupDescription, RecordUsedTool));
+                eagerTools.Add((tool.Server, tool.Name));
                 offered = true;
             }
 
             foreach (var tool in server.Deferred)
             {
                 if (active.Contains(tool.Alias)) continue;
-                var definition = CreateAgentTool(tool, projectPath, _home, _connections, context.SpaceId, SessionEnvironmentAsync, groupDescription);
+                var definition = CreateAgentTool(tool, projectPath, _home, _connections, context.SpaceId, SessionEnvironmentAsync, groupDescription, RecordUsedTool);
                 onDemand.Add(definition with
                 {
                     Spec = definition.Spec with
@@ -480,7 +555,7 @@ public sealed partial class McpPlugin : PluginBase
             if (offered && catalog.DiscoverInPrompt && server.Instructions is { } text) instructions.Add(server.ServerKey, text);
         }
 
-        return new CachedRunTools([.. loaded, .. onDemand], instructions);
+        return new CachedRunTools([.. loaded, .. onDemand], instructions, eagerTools);
     }
 
     private static PluginBeforeAgentRunResult? CachedToolsResult(CachedRunTools cached)
@@ -492,9 +567,12 @@ public sealed partial class McpPlugin : PluginBase
         };
 
     // The listed tools a run is offered without an activation, and the instructions of their servers, by server.
-    private sealed record CachedRunTools(IReadOnlyList<AgentToolDefinition> Tools, IReadOnlyDictionary<string, string> Instructions)
+    private sealed record CachedRunTools(
+        IReadOnlyList<AgentToolDefinition> Tools,
+        IReadOnlyDictionary<string, string> Instructions,
+        IReadOnlyList<(string Server, string Tool)> EagerTools)
     {
-        public static CachedRunTools None { get; } = new([], McpServerInstructions.None);
+        public static CachedRunTools None { get; } = new([], McpServerInstructions.None, []);
     }
 
     private void RestoreLoadedTools(string activationScope, IReadOnlyList<string> loadedTools)
@@ -593,6 +671,11 @@ public sealed partial class McpPlugin : PluginBase
 
     internal static AgentToolDefinition CreateAgentTool(McpRuntimeTool tool, string? projectPath, McpHome home, McpSessionConnections? connections,
         string? spaceId = null, Func<string?, CancellationToken, ValueTask<AgentProcessEnvironment>>? environment = null, string? groupDescription = null)
+        => CreateAgentTool(tool, projectPath, home, connections, spaceId, environment, groupDescription, onToolUsed: null);
+
+    internal static AgentToolDefinition CreateAgentTool(McpRuntimeTool tool, string? projectPath, McpHome home, McpSessionConnections? connections,
+        string? spaceId, Func<string?, CancellationToken, ValueTask<AgentProcessEnvironment>>? environment, string? groupDescription,
+        Action<string, string, string>? onToolUsed)
     {
         var description = CreateToolDescription(tool);
         // The schema of the server is sent as it is: a provider that cannot take part of it rewrites it in its request.
@@ -619,7 +702,18 @@ public sealed partial class McpPlugin : PluginBase
                 invocation,
                 spaceId,
                 environment,
+                onToolUsed,
                 cancellationToken).ConfigureAwait(false));
+    }
+
+    private void RecordUsedTool(string sessionId, string server, string tool)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId))
+        {
+            return;
+        }
+
+        _activationState.RecordUsedTool(McpActivationState.ResolveScopeKey(sessionId, null), server, tool);
     }
 
     // The variables of the identity of a session; none for no session, or outside a host.
@@ -658,6 +752,7 @@ public sealed partial class McpPlugin : PluginBase
         AgentToolInvocation invocation,
         string? spaceId,
         Func<string?, CancellationToken, ValueTask<AgentProcessEnvironment>>? environment,
+        Action<string, string, string>? onToolUsed,
         CancellationToken cancellationToken)
     {
         if (!TryReadObjectArguments(invocation.Arguments, out var arguments, out var error))
@@ -698,6 +793,11 @@ public sealed partial class McpPlugin : PluginBase
                 ? $"MCP tool '{tool}' on server '{server}' is unavailable."
                 : string.Join(Environment.NewLine, diagnostics.Select(static diagnostic => diagnostic.Message));
             return new AgentToolResult(false, [new AgentToolResultItem.Text(message)], message);
+        }
+
+        if (!string.IsNullOrWhiteSpace(invocation.SessionId))
+        {
+            onToolUsed?.Invoke(invocation.SessionId, result.Server, result.Name);
         }
 
         var text = FormatDirectToolResult(result);

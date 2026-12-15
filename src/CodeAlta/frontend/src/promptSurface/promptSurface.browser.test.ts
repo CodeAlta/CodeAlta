@@ -169,13 +169,17 @@ test("the prompt surface keeps one row above and one below the editor at every w
     assert.equal(await wait("!!document.querySelector('dialog.mcp-session-dialog[open] .mcp-session-tool')"), true, "the MCP window opens");
     const mcpWindow = () => evaluate(`(()=>{const dialog=document.querySelector('dialog.mcp-session-dialog[open]');return dialog?{
       servers:[...dialog.querySelectorAll('.mcp-session-server')].map(server=>server.getAttribute('aria-label')+':'+server.dataset.state),
-      tools:[...dialog.querySelectorAll('.mcp-session-tool-name code')].map(code=>code.textContent),
+      tools:[...dialog.querySelectorAll('.mcp-session-tool')].map(row=>row.querySelector('.mcp-session-tool-name code')?.textContent+':'+row.dataset.state+':'+(row.querySelector('.mcp-session-badge')?.textContent??'')),
       stats:[...dialog.querySelectorAll('.mcp-session-stat strong')].map(stat=>stat.textContent)}:null})()`);
-    assert.deepEqual(await mcpWindow(), { servers: ["docs:active"], tools: ["fetch", "search"], stats: ["1/2", "2/3", "1"] });
+    assert.deepEqual(await mcpWindow(), { servers: ["docs:active"], tools: ["fetch:active:Used", "search:active:Loaded"], stats: ["1/2", "2/3", "1"] });
     await picture("mcp-window");
     await evaluate("[...document.querySelectorAll('dialog.mcp-session-dialog .bp6-segmented-control button')].find(button=>button.textContent==='All servers').click()");
     assert.equal(await wait("document.querySelectorAll('dialog.mcp-session-dialog .mcp-session-server').length===2"), true, "every server is shown");
     assert.deepEqual((await mcpWindow())?.servers, ["docs:active", "web:available"]);
+    await evaluate("document.querySelector('.mcp-session-tool-header').click(); fixture.useSearch()");
+    assert.equal(await wait("document.querySelectorAll('.mcp-session-tool[data-used]').length===2"), true, "focus refreshes usage");
+    assert.deepEqual((await mcpWindow())?.servers, ["docs:active", "web:available"], "refresh keeps All servers");
+    assert.equal(await evaluate("document.querySelector('.mcp-session-tool-header').getAttribute('aria-expanded')"), "true", "refresh keeps the tool open");
     await evaluate("document.querySelector('dialog.mcp-session-dialog').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");
     assert.equal(await wait("!document.querySelector('dialog.mcp-session-dialog')"), true, "Escape closes the MCP window");
 

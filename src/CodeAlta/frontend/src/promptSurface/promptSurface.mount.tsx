@@ -93,11 +93,12 @@ const readStatus = async ({ projectId }: { projectId: string | null }) => ({ sta
   items: [{ pluginId: "mcp", name: "mcp-status", label: "MCP", text: "1/1 · tools not loaded", tone: "warning", settingsPage: "mcp" }],
   browser: browserState });
 // The servers and tools the MCP chip shows: the session uses docs, and could activate web.
-const mcpTool = (name: string, description: string, active: boolean) => ({ name, alias: `mcp__docs__${name}`, title: null, description,
-  arguments: [{ name: "query", description: "What to look for" }], enabled: true, active });
+const mcpTool = (name: string, description: string, active: boolean, used = false) => ({ name, alias: `mcp__docs__${name}`, title: null, description,
+  arguments: [{ name: "query", description: "What to look for" }], enabled: true, active, used });
+let searchUsed = false;
 const readMcp = async ({ projectId }: { projectId: string | null }) => ({ status: "ok", projectId, enabled: true, omitted: 0, servers: [
   { key: "docs", transport: "stdio", source: ".alta/mcp.json", scope: "project", enabled: true, required: false, activated: true, inUse: true, activeToolCount: 2,
-    listedAt: "2026-10-30T09:00:00Z", omittedTools: 0, tools: [mcpTool("fetch", "Fetches a page", true), mcpTool("search", "Searches the documentation", true)] },
+    listedAt: "2026-10-30T09:00:00Z", omittedTools: 0, tools: [mcpTool("fetch", "Fetches a page", true, true), mcpTool("search", "Searches the documentation", true, searchUsed)] },
   { key: "web", transport: "http", source: "mcp.json", scope: "global", enabled: true, required: false, activated: false, inUse: false, activeToolCount: null,
     listedAt: null, omittedTools: 0, tools: [mcpTool("get", "Downloads a page", false)] }] });
 
@@ -201,6 +202,7 @@ function Fixture() {
 }
 
 const fixture = {
+  useSearch() { searchUsed = true; window.dispatchEvent(new Event("focus")); },
   startRun() { run = "run-1"; },
   finishRun() { run = null; },
   /** Ends the run and draws the panes again: what depends on whether the session works shows it idle. */

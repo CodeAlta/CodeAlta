@@ -100,6 +100,25 @@ public sealed class ComposerStatusRpcTests
     }
 
     [TestMethod]
+    public async Task Sandbox_HidesServerActivityWithoutForgettingIt()
+    {
+        using var fixture = await Fixture.CreateAsync();
+        File.WriteAllText(fixture.GlobalJson, """{"mcpServers":{"docs":{"command":"docs"},"web":{"command":"web"}}}""");
+        IReadOnlyList<string>? allowed = ["web"];
+        var service = new ComposerStatusService(fixture.Projects, Epoch, fixture.Home)
+        {
+            SessionSandboxServers = (_, _) => ValueTask.FromResult<IReadOnlyList<string>?>(allowed),
+            SessionMcpActivity = (_, _) => ValueTask.FromResult(new CodeAlta.Plugin.Mcp.McpSessionObservedActivity([], [], ["mcp:docs/get"])),
+        };
+        var request = new ComposerStatusRequest(Epoch, fixture.Project.Id, "session");
+        Assert.AreEqual("1/1 · tools not loaded", (await service.ReadAsync(request, default)).Items.Single().Text);
+        Assert.AreEqual("web", (await service.ReadMcpAsync(request, default)).Servers.Single().Key);
+        allowed = null;
+        Assert.AreEqual("2/2 · active tools 1", (await service.ReadAsync(request, default)).Items.Single().Text);
+        Assert.AreEqual("docs", (await service.ReadMcpAsync(request, default)).Servers.Single(static server => server.InUse).Key);
+    }
+
+    [TestMethod]
     public async Task ReadMcp_ListsTheServersOfTheSpaceWithTheirListedTools()
     {
         Assert.AreEqual("unavailable", (await new ComposerStatusService().ReadMcpAsync(new(Epoch, null), default)).Status);
@@ -177,6 +196,87 @@ public sealed class ComposerStatusRpcTests
         var active = await service.ReadAsync(new(Epoch, null, sessionId), default);
         Assert.AreEqual(BrowserPluginHost.EmbeddedId, active.Browser?.ActiveBrowserId);
         Assert.IsFalse(active.Items.Any(static item => item.Label == "Browser"), "the merged browser control replaces the active Browser status item");
+    }
+
+    [TestMethod]
+    public async Task ReadAndReadMcp_ReflectPersistedSessionMcpActivity_AndTolerateReadFailures()
+    {
+        using var fixture = await Fixture.CreateAsync();
+        File.WriteAllText(fixture.GlobalJson, """{"mcpServers":{"roslynk":{"command":"roslynk"}}}""");
+        var definition = new CodeAlta.Plugin.Mcp.McpConfigCache().Discover(fixture.Project.ProjectPath, new CodeAlta.Plugin.Mcp.McpHome(fixture.Home, null))
+            .EffectiveServers.Single(static server => server.Definition.Key == "roslynk").Definition;
+        new CodeAlta.Plugin.Mcp.McpToolListCache(CodeAlta.Plugin.Mcp.McpToolListCache.FolderOf(fixture.Home)).Write(definition,
+        [
+            new CodeAlta.Plugin.Mcp.McpRuntimeTool
+            {
+                Server = "roslynk", Name = "apply_patch", Alias = "mcp__roslynk__apply_patch", Description = "Applies a patch",
+                InputSchema = System.Text.Json.JsonDocument.Parse("""{"type":"object"}""").RootElement.Clone(),
+            },
+            new CodeAlta.Plugin.Mcp.McpRuntimeTool
+            {
+                Server = "roslynk", Name = "find_dead_code", Alias = "mcp__roslynk__find_dead_code", Description = "Finds dead code",
+                InputSchema = System.Text.Json.JsonDocument.Parse("""{"type":"object"}""").RootElement.Clone(),
+            },
+            new CodeAlta.Plugin.Mcp.McpRuntimeTool
+            {
+                Server = "roslynk", Name = "extract_method", Alias = "mcp__roslynk__extract_method", Description = "Extracts a method",
+                InputSchema = System.Text.Json.JsonDocument.Parse("""{"type":"object"}""").RootElement.Clone(),
+            },
+        ]);
+
+        var service = new ComposerStatusService(fixture.Projects, Epoch, fixture.Home)
+        {
+            SessionMcpActivity = (sessionId, _) => ValueTask.FromResult(
+                sessionId == "session-used"
+                    ? new CodeAlta.Plugin.Mcp.McpSessionObservedActivity([], ["mcp__roslynk__find_dead_code"], ["mcp__roslynk__apply_patch"])
+                    : CodeAlta.Plugin.Mcp.McpSessionObservedActivity.Empty),
+        };
+
+        var chip = (await service.ReadAsync(new(Epoch, fixture.Project.Id, "session-used"), default)).Items.Single();
+        Assert.AreEqual("success", chip.Tone);
+        Assert.AreEqual("1/1 · active tools 2", chip.Text);
+
+        var dialog = await service.ReadMcpAsync(new(Epoch, fixture.Project.Id, "session-used"), default);
+        Assert.AreEqual("ok", dialog.Status);
+        var roslynk = dialog.Servers.Single();
+        Assert.IsTrue(roslynk.InUse);
+        Assert.IsFalse(roslynk.Activated);
+        Assert.AreEqual(2, roslynk.ActiveToolCount);
+        CollectionAssert.AreEqual(
+            new[] { "apply_patch:True:True", "extract_method:False:False", "find_dead_code:True:False" },
+            roslynk.Tools.Select(static tool => $"{tool.Name}:{tool.Active}:{tool.Used}").ToArray());
+
+        // An unreadable journal must not break composer status or the MCP dialog.
+        var failing = new ComposerStatusService(fixture.Projects, Epoch, fixture.Home)
+        {
+            SessionMcpActivity = (_, _) => throw new IOException("corrupt journal"),
+        };
+        Assert.AreEqual("ok", (await failing.ReadAsync(new(Epoch, fixture.Project.Id, "session-used"), default)).Status);
+        Assert.AreEqual("ok", (await failing.ReadMcpAsync(new(Epoch, fixture.Project.Id, "session-used"), default)).Status);
+    }
+
+    [TestMethod]
+    public async Task ReadMcp_CountsTheWholeListAndKeepsUsedToolsWhenClipping()
+    {
+        using var fixture = await Fixture.CreateAsync();
+        File.WriteAllText(fixture.GlobalJson, """{"mcpServers":{"docs":{"command":"docs"}}}""");
+        var definition = new CodeAlta.Plugin.Mcp.McpConfigCache().Discover(fixture.Project.ProjectPath, new CodeAlta.Plugin.Mcp.McpHome(fixture.Home, null))
+            .EffectiveServers.Single().Definition;
+        const int count = ComposerStatusService.MaximumMcpTools + 1;
+        var tools = Enumerable.Range(1, count).Select(i => new CodeAlta.Plugin.Mcp.McpRuntimeTool
+        {
+            Server = "docs", Name = $"get{i:D3}", Alias = $"mcp__docs__get{i:D3}",
+            InputSchema = System.Text.Json.JsonDocument.Parse("""{"type":"object"}""").RootElement.Clone(),
+        }).ToArray();
+        new CodeAlta.Plugin.Mcp.McpToolListCache(CodeAlta.Plugin.Mcp.McpToolListCache.FolderOf(fixture.Home)).Write(definition, tools);
+        var service = new ComposerStatusService(fixture.Projects, Epoch, fixture.Home)
+        {
+            SessionMcpActivity = (_, _) => ValueTask.FromResult(new CodeAlta.Plugin.Mcp.McpSessionObservedActivity(["mcp:docs"], [], [tools[^1].Alias])),
+        };
+        var server = (await service.ReadMcpAsync(new(Epoch, fixture.Project.Id, "session"), default)).Servers.Single();
+        Assert.AreEqual(count, server.ActiveToolCount);
+        Assert.AreEqual(1, server.OmittedTools);
+        Assert.AreEqual(tools[^1].Name, server.Tools.Single(static tool => tool.Used).Name);
     }
 
     private sealed class Fixture : IDisposable

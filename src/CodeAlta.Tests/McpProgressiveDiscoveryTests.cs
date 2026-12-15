@@ -334,6 +334,43 @@ public sealed partial class McpRuntimeServiceTests
         StringAssert.Contains(text, "[UI view:");
         StringAssert.Contains(text, "same turn");
         Assert.IsEmpty(await host.RuntimeService.GetLoadedToolsAsync(session.SessionId));
+
+        // The tool called through exec is shown as active & used in DescribeSession without promoting explicit activation.
+        var mcpSnapshot = new McpManagementService(_home.Path).RefreshSnapshot(new McpManagementRequest { ProjectDirectory = project.Path, ProbeWritability = false });
+        var sessionServers = plugin.DescribeSession(mcpSnapshot, session.SessionId);
+        var tinyView = sessionServers.Single(static server => server.Server.Key == "tiny");
+        Assert.IsFalse(tinyView.Activated);
+        Assert.IsTrue(tinyView.InUse);
+        Assert.AreEqual(1, tinyView.ActiveToolCount);
+        Assert.IsTrue(tinyView.Tools.Single(static tool => tool.Name == "echo").Active);
+        Assert.IsTrue(tinyView.Tools.Single(static tool => tool.Name == "echo").Used);
+        Assert.IsFalse(tinyView.Tools.Single(static tool => tool.Name == "model_only").Active);
+
+        // Reloading the session in a fresh plugin instance still sees the used tool from the session journal.
+        var persistedActivity = await host.RuntimeService.GetSessionToolActivityAsync(session.SessionId);
+        CollectionAssert.Contains(persistedActivity.CalledToolNames.ToArray(), "mcp__tiny__echo");
+        await using var freshPlugin = new McpPlugin(null, _home.Path, new McpPluginOptions { ShowsApps = true });
+        var reloadedView = freshPlugin.DescribeSession(
+            mcpSnapshot,
+            session.SessionId,
+            new McpSessionObservedActivity(persistedActivity.LoadedTools, persistedActivity.DeferredLoadedToolNames, persistedActivity.CalledToolNames))
+            .Single(static server => server.Server.Key == "tiny");
+        Assert.IsTrue(reloadedView.InUse);
+        Assert.AreEqual(1, reloadedView.ActiveToolCount);
+        Assert.IsTrue(reloadedView.Tools.Single(static tool => tool.Name == "echo").Used);
+
+        // A rewind replaces the journal but keeps its id. Only the copy should still show the call.
+        host.RuntimeService.SessionRewound += plugin.ForgetSessionActivity;
+        var turns = await host.RuntimeService.ReadSessionTurnsAsync(session.SessionId);
+        var rewind = await host.RuntimeService.RewindSessionAsync(new SessionRewindRequest
+        {
+            SessionId = session.SessionId, BeforeRunId = turns!.Turns.Turns.Single().RunId,
+        });
+        Assert.AreEqual("ok", rewind.Status);
+        Assert.IsEmpty((await host.RuntimeService.GetSessionToolActivityAsync(session.SessionId)).CalledToolNames);
+        Assert.IsFalse(plugin.DescribeSession(mcpSnapshot, session.SessionId).Any(static server => server.InUse));
+        var copy = await host.RuntimeService.GetSessionToolActivityAsync(rewind.RemovedTurns!.SessionId);
+        CollectionAssert.Contains(copy.CalledToolNames.ToArray(), "mcp__tiny__echo");
     }
 
     private static AgentRunTools OwnedRun(Guid owner, IReadOnlyList<AgentToolDefinition> tools)

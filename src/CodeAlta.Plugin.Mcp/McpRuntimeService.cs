@@ -2446,7 +2446,7 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
         return tokens.ToArray();
     }
 
-    private static IReadOnlyDictionary<string, string> CreateServerAliasPartMap(IReadOnlyList<McpEffectiveServer> servers)
+    internal static IReadOnlyDictionary<string, string> CreateServerAliasPartMap(IReadOnlyList<McpEffectiveServer> servers)
     {
         var result = new Dictionary<string, string>(servers.Count, StringComparer.Ordinal);
         foreach (var group in servers.GroupBy(static server => SanitizeAliasPart(server.Definition.Key), StringComparer.Ordinal))
@@ -2492,7 +2492,7 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
         return Convert.ToHexString(hash, 0, 4).ToLowerInvariant();
     }
 
-    private static string SanitizeAliasPart(string value)
+    internal static string SanitizeAliasPart(string value)
     {
         var builder = new StringBuilder(value.Length + 1);
         foreach (var c in value)

@@ -658,6 +658,12 @@ internal sealed partial class ClaudeCodeSession
                                           ClaudeCodeJson.GetString(source, "data") is { Length: > 0 } data:
                             items.Add(new AgentToolResultItem.Image(data, ClaudeCodeJson.GetString(source, "media_type") ?? "image/png"));
                             break;
+                        case "tool_reference" when ClaudeCodeJson.GetString(item, "tool_name") is { Length: > 0 } toolName:
+                            items.Add(new AgentToolResultItem.ToolReference(
+                                toolName.StartsWith(ClaudeCodeLauncher.McpToolPrefix, StringComparison.Ordinal)
+                                    ? toolName[ClaudeCodeLauncher.McpToolPrefix.Length..]
+                                    : toolName));
+                            break;
                     }
                 }
             }

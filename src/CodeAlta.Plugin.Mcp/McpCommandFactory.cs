@@ -68,7 +68,7 @@ internal static class McpCommandFactory
         command.Add(CreateAuthCommand(context, options));
         command.Add(CreateConfigCommand(context, options));
         command.Add(CreateServerCommand(context, options));
-        command.Add(CreateToolCommand(context, options));
+        command.Add(CreateToolCommand(context, options, activationState));
         if (options.Skills is { } skills && activationState is not null)
         {
             command.Add(McpSkillCommands.Create(context, options, skills, activationState));
@@ -177,8 +177,10 @@ internal static class McpCommandFactory
             // in its journal: a resumed session has them again.
             var requested = direct.Tools.Where(tool => serverKeys.Contains(tool.Server, StringComparer.Ordinal) || toolKeys.Contains((tool.Server, tool.Name))).ToArray();
             // They are called as the tools of the session's runs are: on its server, with its identity.
+            Action<string, string, string> recordUsed = (sessionId, server, tool) =>
+                activationState.RecordUsedTool(McpActivationState.ResolveScopeKey(sessionId, null), server, tool);
             var registered = context.RunTools?.Promote(
-                requested.Select(tool => McpPlugin.CreateAgentTool(tool, projectDirectory, options.Home, options.Connections, request.SpaceId, options.SessionEnvironment)).ToArray()) ?? [];
+                requested.Select(tool => McpPlugin.CreateAgentTool(tool, projectDirectory, options.Home, options.Connections, request.SpaceId, options.SessionEnvironment, groupDescription: null, recordUsed)).ToArray()) ?? [];
             context.RunTools?.KeepLoaded([.. serverKeys.Select(McpToolReference.OfServer), .. toolKeys.Select(static key => McpToolReference.OfTool(key.Server, key.Tool))]);
             var availableNow = context.RunTools is { } runTools && requested.Length > 0 && requested.All(tool => runTools.IsDirect(tool.Alias));
             // What the servers of these tools say of them to the model: the run that activates them reads it here, the next
@@ -233,12 +235,12 @@ internal static class McpCommandFactory
         return command;
     }
 
-    private static Command CreateToolCommand(PluginAltaCommandContext context, McpCommandFactoryOptions options)
+    private static Command CreateToolCommand(PluginAltaCommandContext context, McpCommandFactoryOptions options, McpActivationState? activationState)
     {
         var command = Group("tool", "Search, describe, and call tools from configured MCP servers.");
-        command.Add(CreateToolSearchCommand(context, options));
+        command.Add(CreateToolSearchCommand(context, options, activationState));
         command.Add(CreateToolDescribeCommand(context, options));
-        command.Add(CreateToolCallCommand(context, options));
+        command.Add(CreateToolCallCommand(context, options, activationState));
         AddHelpText(
             command,
             "Tool commands lazily connect to stdio and HTTP/SSE MCP servers, list tools with a bounded startup timeout, and apply MCP policy filters.",
@@ -382,7 +384,7 @@ internal static class McpCommandFactory
         return command;
     }
 
-    private static Command CreateToolSearchCommand(PluginAltaCommandContext context, McpCommandFactoryOptions options)
+    private static Command CreateToolSearchCommand(PluginAltaCommandContext context, McpCommandFactoryOptions options, McpActivationState? activationState)
     {
         string? server = null;
         string? query = null;
@@ -422,8 +424,11 @@ internal static class McpCommandFactory
 
             // SearchToolsAsync returns only enabled, model-visible tools from successful listings. The query limits
             // the answer, not the next script. Unlike activation, discovery never journals a load or replaces a tool.
+            Action<string, string, string>? recordUsed = activationState is null
+                ? null
+                : (sessionId, serverKey, toolName) => activationState.RecordUsedTool(McpActivationState.ResolveScopeKey(sessionId, null), serverKey, toolName);
             var indexed = context.RunTools?.AddScriptTools([.. tools.Select(tool => McpPlugin.CreateAgentTool(
-                tool, request.ProjectDirectory, options.Home, options.Connections, request.SpaceId, options.SessionEnvironment))]);
+                tool, request.ProjectDirectory, options.Home, options.Connections, request.SpaceId, options.SessionEnvironment, groupDescription: null, recordUsed))]);
             var matched = McpRuntimeService.FilterByQuery(tools, query);
             foreach (var tool in matched)
             {
@@ -492,7 +497,7 @@ internal static class McpCommandFactory
         return command;
     }
 
-    private static Command CreateToolCallCommand(PluginAltaCommandContext context, McpCommandFactoryOptions options)
+    private static Command CreateToolCallCommand(PluginAltaCommandContext context, McpCommandFactoryOptions options, McpActivationState? activationState)
     {
         string? server = null;
         string? tool = null;
@@ -530,6 +535,11 @@ internal static class McpCommandFactory
             if (result is null)
             {
                 return 1;
+            }
+
+            if (activationState is not null && !string.IsNullOrWhiteSpace(context.SourceSessionId))
+            {
+                activationState.RecordUsedTool(McpActivationState.ResolveScopeKey(context.SourceSessionId, null), result.Server, result.Name);
             }
 
             // A host that shows views shows the one of the tool with the call of the command, as with the tool of the server.

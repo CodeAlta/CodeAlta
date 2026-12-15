@@ -4,9 +4,12 @@ import type { ComposerStatusRequest } from "#neoastra";
 import { ActivitySpinner } from "../ActivitySpinner";
 import { AppIcon } from "../AppIcon";
 import { AppWindowSurface } from "../AppWindow";
+import { pluginsChangedEvent } from "../pluginUi";
 import { useShellLanguage } from "../shellLanguage";
 import { CopyButton } from "../ToolCallChrome";
-import { activeToolCount, filterMcpServers, mcpSessionSummary, mcpSessionView, type McpServerView, type McpSessionView, type McpToolScope, type McpToolView } from "./mcpSession";
+import { activeToolCount, filterMcpServers, mcpSessionSummary, mcpSessionView, sameMcpSessionView, type McpServerView, type McpSessionView, type McpToolScope, type McpToolView } from "./mcpSession";
+
+const refreshMilliseconds = 5_000;
 
 /** Reads the MCP servers of a composer's project and session (`composerStatus.readMcp`). */
 export type ReadMcp = (request: ComposerStatusRequest, options: { signal: AbortSignal; timeoutMilliseconds: number }) => Promise<unknown>;
@@ -37,14 +40,35 @@ export function McpSessionDialog({ epoch, projectId, sessionId, read, onClose, o
   }, []);
   useEffect(() => {
     const abort = new AbortController();
-    setLoaded(previous => previous.state === "ok" ? previous : { state: "loading" });
-    void read({ expectedEpoch: epoch, projectId, sessionId }, { signal: abort.signal, timeoutMilliseconds: 10_000 })
-      .then(reply => {
-        if (abort.signal.aborted) return;
-        const view = mcpSessionView(reply, projectId);
-        setLoaded(view ? { state: "ok", view } : { state: "failed" });
-      }, () => { if (!abort.signal.aborted) setLoaded({ state: "failed" }); });
-    return () => abort.abort();
+    let reading = false;
+    const load = (manual: boolean) => {
+      if (reading || (!manual && document.visibilityState === "hidden")) return;
+      reading = true;
+      if (manual) setLoaded(previous => previous.state === "ok" ? previous : { state: "loading" });
+      void read({ expectedEpoch: epoch, projectId, sessionId }, { signal: abort.signal, timeoutMilliseconds: 10_000 })
+        .then(reply => {
+          if (abort.signal.aborted) return;
+          const next = mcpSessionView(reply, projectId);
+          if (!next) {
+            setLoaded(previous => manual || previous.state !== "ok" ? { state: "failed" } : previous);
+            return;
+          }
+          setScope(current => current ?? (mcpSessionSummary(next).activeServers > 0 ? "active" : "all"));
+          setLoaded(previous => previous.state === "ok" && sameMcpSessionView(previous.view, next) ? previous : { state: "ok", view: next });
+        }, () => { if (!abort.signal.aborted) setLoaded(previous => manual || previous.state !== "ok" ? { state: "failed" } : previous); })
+        .finally(() => { reading = false; });
+    };
+    load(true);
+    const refresh = () => load(false);
+    const timer = window.setInterval(refresh, refreshMilliseconds);
+    window.addEventListener("focus", refresh);
+    window.addEventListener(pluginsChangedEvent, refresh);
+    return () => {
+      abort.abort();
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener(pluginsChangedEvent, refresh);
+    };
   }, [epoch, projectId, sessionId, read, revision]);
   const view = loaded.state === "ok" ? loaded.view : null;
   const summary = useMemo(() => view && mcpSessionSummary(view), [view]);
@@ -86,14 +110,14 @@ export function McpSessionDialog({ epoch, projectId, sessionId, read, onClose, o
           {view && !view.enabled && <div className="mcp-session-empty"><AppIcon name="server" size={22} /><span>{t("MCP is turned off.")}</span></div>}
           {view?.enabled && view.servers.length === 0 && <div className="mcp-session-empty"><AppIcon name="server" size={22} /><span>{t("No MCP servers are defined yet.")}</span></div>}
           {view?.enabled && view.servers.length > 0 && servers.length === 0 && <div className="mcp-session-empty"><AppIcon name="server" size={22} />
-            <span>{t(searching ? "Nothing matches the search." : "This session has not activated any MCP server yet.")}</span>
+            <span>{t(searching ? "Nothing matches the search." : "This session has not used or loaded any MCP server yet.")}</span>
             {!searching && <Button size="small" text={t("Show all servers")} onClick={() => setScope("all")} />}</div>}
           {servers.map(server => <ServerCard key={`${server.key}:${searching}`} server={server} scope={shownScope}
             initiallyOpen={searching || servers.length === 1 || server.state === "active"} />)}
           {view && view.omitted > 0 && <p className="mcp-session-note">{t("{count} more servers are not shown.", { count: view.omitted })}</p>}
         </div>
         <footer className="mcp-session-footer">
-          <span>{t("Agents activate servers and tools with alta mcp; the tools shown are the ones CodeAlta last listed.")}</span>
+          <span>{t("Tools shown are the ones CodeAlta last listed; active tools are those loaded or used in this session.")}</span>
           <Button icon={<AppIcon name="settings" size={15} />} text={t("MCP settings")} onClick={onOpenSettings} />
         </footer>
       </div>
@@ -111,7 +135,7 @@ function ServerCard({ server, scope, initiallyOpen }: { server: McpServerView; s
   const { t } = useShellLanguage();
   const [shown, setShown] = useState(initiallyOpen);
   const active = activeToolCount(server);
-  const total = server.tools.length + server.omittedTools;
+  const total = server.totalTools;
   const state = server.state === "active" ? t("In use") : server.state === "disabled" ? t("Turned off") : t("Available");
   return <section className="mcp-session-server" data-state={server.state} aria-label={server.key}>
     <button type="button" className="mcp-session-server-header" aria-expanded={shown} onClick={() => setShown(value => !value)}>
@@ -146,15 +170,22 @@ function ToolRow({ tool }: { tool: McpToolView }) {
   const { t } = useShellLanguage();
   const [open, setOpen] = useState(false);
   const state = tool.active ? "active" : tool.enabled ? "available" : "disabled";
-  return <div className="mcp-session-tool" data-state={state}>
-    <button type="button" className="mcp-session-tool-header" aria-expanded={open} onClick={() => setOpen(value => !value)}
-      title={t(state === "active" ? "The session has this tool" : state === "available" ? "The session can activate this tool" : "Turned off by the policy")}>
+  const statusLabel = tool.used ? t("Used") : tool.active ? t("Loaded") : state === "disabled" ? t("Turned off") : null;
+  const tooltip = tool.used
+    ? t("Used in this session")
+    : tool.active
+      ? t("Loaded in this session")
+      : state === "available"
+        ? t("Available to load or call")
+        : t("Turned off by the policy");
+  return <div className="mcp-session-tool" data-state={state} data-used={tool.used || undefined}>
+    <button type="button" className="mcp-session-tool-header" aria-expanded={open} onClick={() => setOpen(value => !value)} title={tooltip}>
       <span className="mcp-session-tool-dot" aria-hidden="true" />
       <span className="mcp-session-tool-text">
         <span className="mcp-session-tool-name"><code>{tool.name}</code>{tool.title && tool.title !== tool.name && <span>{tool.title}</span>}</span>
         {tool.description && <span className="mcp-session-tool-description" data-open={open || undefined}>{tool.description}</span>}
       </span>
-      {state === "disabled" && <span className="mcp-session-badge" data-tone={state}>{t("Turned off")}</span>}
+      {statusLabel && <span className="mcp-session-badge" data-tone={state}>{statusLabel}</span>}
     </button>
     {open && <div className="mcp-session-tool-details">
       <div className="mcp-session-alias"><span>{t("Called as")}</span><code>{tool.alias}</code><CopyButton text={tool.alias} label={t("Copy the tool name")} /></div>

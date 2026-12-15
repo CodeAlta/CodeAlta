@@ -946,6 +946,27 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     }
 
     /// <summary>
+    /// Reads the MCP and deferred tool activity recorded in a session's persisted state and journal:
+    /// explicitly loaded references, tools loaded via tool search, and MCP tools invoked by the session.
+    /// </summary>
+    /// <param name="sessionId">The session.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The observed tool activity, or <see cref="AgentSessionToolActivity.Empty"/> when none is recorded or the session is unknown.</returns>
+    /// <exception cref="ArgumentException"><paramref name="sessionId"/> is blank.</exception>
+    public async ValueTask<AgentSessionToolActivity> GetSessionToolActivityAsync(string sessionId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        try
+        {
+            return await _sessionViewCatalog.JournalStore.CreateSessionStore().ReadSessionToolActivityAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        }
+        catch (AgentSessionHistoryException)
+        {
+            return AgentSessionToolActivity.Empty;
+        }
+    }
+
+    /// <summary>
     /// Reads what a session records of where it belongs: the space its journal names, its project and the session
     /// that created it. The space a session is in follows from the first two (<see cref="SpaceCatalog.ResolveSessionSpace"/>).
     /// </summary>

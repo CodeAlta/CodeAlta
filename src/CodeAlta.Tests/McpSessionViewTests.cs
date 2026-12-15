@@ -63,6 +63,136 @@ public sealed class McpSessionViewTests
     }
 
     [TestMethod]
+    public async Task DescribeSession_TracksUsedAndEagerTools_WithoutPromotingExplicitActivations()
+    {
+        using var home = TempDirectory.Create();
+        using var project = TempDirectory.Create();
+        Directory.CreateDirectory(Path.Combine(project.Path, ".alta"));
+        File.WriteAllText(Path.Combine(project.Path, ".alta", "mcp.json"), """
+            { "mcpServers": { "roslynk": { "command": "roslynk-server" } } }
+            """);
+        File.WriteAllText(Path.Combine(project.Path, ".alta", "config.toml"), """
+            [plugins.mcp.servers.roslynk]
+            disabled_tools = ["blocked"]
+            """);
+        var definitions = new McpConfigCache().Discover(project.Path, new McpHome(home.Path, null)).EffectiveServers
+            .ToDictionary(static server => server.Definition.Key, static server => server.Definition);
+        var cache = new McpToolListCache(McpToolListCache.FolderOf(home.Path));
+        cache.Write(definitions["roslynk"], [
+            Tool("roslynk", "apply_patch", "Applies a patch"),
+            Tool("roslynk", "find_dead_code", "Finds unused code"),
+            Tool("roslynk", "extract_method", "Extracts a method"),
+            Tool("roslynk", "blocked", "Turned off by policy"),
+        ]);
+
+        await using var plugin = new McpPlugin(createPresentation: null, home.Path);
+        var scope = McpActivationState.ResolveScopeKey("session-a", project.Path);
+        plugin.ActivationState.RecordUsedTool(scope, "roslynk", "apply_patch");
+        plugin.ActivationState.RecordUsedTool(scope, "roslynk", "blocked");
+        plugin.ActivationState.SetEagerTools(scope, [("roslynk", "find_dead_code")]);
+
+        // Recording usage or eager tools must NOT mutate explicit activations used by OnBeforeAgentRunAsync.
+        Assert.IsEmpty(plugin.ActivationState.GetUsedServers(scope));
+        Assert.IsEmpty(plugin.ActivationState.GetActiveServers(scope));
+        Assert.IsEmpty(plugin.ActivationState.GetActiveTools(scope));
+
+        var snapshot = new McpManagementService(home.Path).RefreshSnapshot(new McpManagementRequest { ProjectDirectory = project.Path });
+        var server = plugin.DescribeSession(snapshot, "session-a").Single();
+        Assert.IsFalse(server.Activated);
+        Assert.IsTrue(server.InUse);
+        Assert.AreEqual(2, server.ActiveToolCount);
+        CollectionAssert.AreEqual(
+            new[] { "apply_patch:True:True:True", "blocked:False:False:False", "extract_method:True:False:False", "find_dead_code:True:True:False" },
+            server.Tools.Select(static tool => $"{tool.Name}:{tool.Enabled}:{tool.Active}:{tool.Used}").ToArray());
+
+        // Composer status reflects the active/used tools for session-a, while session-b stays untouched.
+        var statusA = plugin.CreateStatus(snapshot, "session-a");
+        Assert.IsNotNull(statusA);
+        Assert.AreEqual(CodeAlta.Plugins.Abstractions.PluginStatusTone.Success, statusA.Tone);
+        StringAssert.Contains(statusA.Text, "active tools 2");
+        var tested = snapshot with { Summary = snapshot.Summary with { TotalToolCount = 4, ExposedToolCount = 3 } };
+        StringAssert.Contains(plugin.CreateStatus(tested, "session-a")!.Text, "active tools 2");
+        var statusB = plugin.CreateStatus(snapshot, "session-b");
+        Assert.IsNotNull(statusB);
+        Assert.AreEqual(CodeAlta.Plugins.Abstractions.PluginStatusTone.Info, statusB.Tone);
+        StringAssert.Contains(statusB.Text, "tools not loaded");
+
+        // Clearing eager tools keeps used tools active and drops the no-longer-eager tool.
+        plugin.ActivationState.SetEagerTools(scope, []);
+        var afterClear = plugin.DescribeSession(snapshot, "session-a").Single();
+        Assert.AreEqual(1, afterClear.ActiveToolCount);
+        Assert.IsFalse(afterClear.Tools.Single(static t => t.Name == "find_dead_code").Active);
+        Assert.IsTrue(afterClear.Tools.Single(static t => t.Name == "apply_patch").Used);
+    }
+
+    [TestMethod]
+    public async Task DescribeSession_MergesPersistedObservedActivity_ForReloadedSessions()
+    {
+        using var home = TempDirectory.Create();
+        using var project = TempDirectory.Create();
+        Directory.CreateDirectory(Path.Combine(project.Path, ".alta"));
+        File.WriteAllText(Path.Combine(project.Path, ".alta", "mcp.json"), """
+            { "mcpServers": { "docs": { "command": "docs-server" }, "roslynk": { "command": "roslynk-server" }, "uncached": { "command": "uncached-server" } } }
+            """);
+        var definitions = new McpConfigCache().Discover(project.Path, new McpHome(home.Path, null)).EffectiveServers
+            .ToDictionary(static server => server.Definition.Key, static server => server.Definition);
+        var cache = new McpToolListCache(McpToolListCache.FolderOf(home.Path));
+        cache.Write(definitions["docs"], [Tool("docs", "search", null), Tool("docs", "fetch", null)]);
+        cache.Write(definitions["roslynk"], [Tool("roslynk", "apply_patch", null), Tool("roslynk", "find_dead_code", null), Tool("roslynk", "extract_method", null)]);
+
+        var observed = new McpSessionObservedActivity(
+            LoadedTools: ["mcp:docs"],
+            DeferredLoadedToolNames: ["mcp__roslynk__find_dead_code"],
+            CalledToolNames: ["mcp__roslynk__apply_patch", "mcp:uncached/ping"]);
+
+        await using var plugin = new McpPlugin(createPresentation: null, home.Path);
+        var snapshot = new McpManagementService(home.Path).RefreshSnapshot(new McpManagementRequest { ProjectDirectory = project.Path });
+        var servers = plugin.DescribeSession(snapshot, "reloaded-session", observed).ToDictionary(static server => server.Server.Key);
+
+        Assert.IsTrue(servers["docs"].Activated);
+        Assert.IsTrue(servers["docs"].InUse);
+        Assert.AreEqual(2, servers["docs"].ActiveToolCount);
+        Assert.IsTrue(servers["docs"].Tools.All(static tool => tool.Active && !tool.Used));
+
+        Assert.IsFalse(servers["roslynk"].Activated);
+        Assert.IsTrue(servers["roslynk"].InUse);
+        Assert.AreEqual(2, servers["roslynk"].ActiveToolCount);
+        CollectionAssert.AreEqual(
+            new[] { "apply_patch:True:True", "extract_method:False:False", "find_dead_code:True:False" },
+            servers["roslynk"].Tools.Select(static tool => $"{tool.Name}:{tool.Active}:{tool.Used}").ToArray());
+
+        Assert.IsFalse(servers["uncached"].Activated);
+        Assert.IsTrue(servers["uncached"].InUse);
+        Assert.AreEqual(1, servers["uncached"].ActiveToolCount);
+
+        var status = plugin.CreateStatus(snapshot, "reloaded-session", observed);
+        Assert.IsNotNull(status);
+        Assert.AreEqual(CodeAlta.Plugins.Abstractions.PluginStatusTone.Success, status.Tone);
+        StringAssert.Contains(status.Text, "active tools 5");
+    }
+
+    [TestMethod]
+    public async Task UncachedAliases_UseRuntimeServerSuffixesAndDoNotDoubleCountRawNames()
+    {
+        using var home = TempDirectory.Create();
+        using var project = TempDirectory.Create();
+        Directory.CreateDirectory(Path.Combine(project.Path, ".alta"));
+        File.WriteAllText(Path.Combine(project.Path, ".alta", "mcp.json"), """
+            { "mcpServers": { "foo-bar": { "command": "a" }, "foo_bar": { "command": "b" }, "docs": { "command": "c" } } }
+            """);
+        await using var plugin = new McpPlugin(null, home.Path);
+        var scope = McpActivationState.ResolveScopeKey("session", project.Path);
+        plugin.ActivationState.RecordUsedTool(scope, "docs", "get-page");
+        var snapshot = new McpManagementService(home.Path).RefreshSnapshot(new McpManagementRequest { ProjectDirectory = project.Path });
+        var suffix = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData("foo-bar"u8).AsSpan(0, 4));
+        var observed = new McpSessionObservedActivity([], [], [$"mcp__foo_bar_h{suffix}__ping", "mcp__docs__get_page"]);
+        var servers = plugin.DescribeSession(snapshot, "session", observed).ToDictionary(static server => server.Server.Key);
+        Assert.AreEqual(1, servers["foo-bar"].ActiveToolCount);
+        Assert.IsFalse(servers["foo_bar"].InUse);
+        Assert.AreEqual(1, servers["docs"].ActiveToolCount);
+    }
+
+    [TestMethod]
     public void AToolOfAServer_CarriesTheVersionTheServerGivesOfItself_ForAPinOfAnAutomation()
     {
         var home = new McpHome(Path.GetTempPath(), null);

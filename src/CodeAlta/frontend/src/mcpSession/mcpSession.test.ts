@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activeToolCount, filterMcpServers, mcpSessionSummary, mcpSessionView } from "./mcpSession";
+import { activeToolCount, filterMcpServers, mcpSessionSummary, mcpSessionView, sameMcpSessionView } from "./mcpSession";
 
-const tool = (name: string, active: boolean, enabled = true, description: string | null = null) =>
-  ({ name, alias: `mcp__docs__${name}`, title: null, description, arguments: [{ name: "query", description: "What to look for" }], enabled, active });
+const tool = (name: string, active: boolean, enabled = true, description: string | null = null, used = false) =>
+  ({ name, alias: `mcp__docs__${name}`, title: null, description, arguments: [{ name: "query", description: "What to look for" }], enabled, active, used });
 const server = (key: string, extra: Record<string, unknown> = {}) => ({ key, transport: "stdio", source: "mcp.json", scope: "global", enabled: true, required: false,
   activated: false, inUse: false, activeToolCount: null, listedAt: null, omittedTools: 0, tools: [], ...extra });
 
@@ -38,6 +38,10 @@ test("the summary counts the servers in use and the tools the session has", () =
   assert.equal(activeToolCount(view.servers[1]), 1);
   assert.equal(activeToolCount(view.servers[2]), 0);
   assert.deepEqual(mcpSessionSummary(view), { servers: 4, activeServers: 2, disabledServers: 1, activeTools: 6, tools: 6 });
+  const unlisted = mcpSessionView({ status: "ok", projectId: null, enabled: true, servers: [
+    server("docs", { inUse: true, activeToolCount: 2 }), server("git", { tools: [tool("log", false)] }),
+  ] }, null)!;
+  assert.equal(mcpSessionSummary(unlisted).tools, 0, "don't display 2/1 when a list is missing");
 });
 
 test("the filter keeps what the session has, or what a search matches, servers in use first", () => {
@@ -52,7 +56,29 @@ test("the filter keeps what the session has, or what a search matches, servers i
   // A word of a description, of any case; every word must match.
   assert.deepEqual(filterMcpServers(servers, "PAGE", "all").map(item => [item.key, item.tools.map(entry => entry.name)]), [["web", ["get"]]]);
   assert.deepEqual(filterMcpServers(servers, "searches page", "all"), []);
+  // Filtering rows must not change either number on the server card.
+  const filtered = filterMcpServers(servers, "fetch", "all")[0];
+  assert.equal(activeToolCount(filtered), 1);
+  assert.equal(filterMcpServers(servers, "", "active")[0].totalTools, 2);
   // The key of a server keeps all its tools in scope.
   assert.deepEqual(filterMcpServers(servers, "docs", "all").map(item => [item.key, item.tools.length]), [["docs", 2]]);
   assert.deepEqual(filterMcpServers(servers, "page", "active"), []);
+});
+
+test("used tools imply active when enabled, are cleared when disabled, and are detected by sameMcpSessionView", () => {
+  const first = mcpSessionView({ status: "ok", projectId: "p1", enabled: true, omitted: 0, servers: [
+    server("roslynk", { inUse: true, activeToolCount: 1, tools: [tool("apply_patch", false, true, null, true), tool("extract", false, true, null, false)] }),
+    server("off", { enabled: false, inUse: true, tools: [tool("run", true, true, null, true)] }),
+  ] }, "p1")!;
+  assert.equal(first.servers[0].tools[0].active, true);
+  assert.equal(first.servers[0].tools[0].used, true);
+  assert.equal(first.servers[1].tools[0].active, false);
+  assert.equal(first.servers[1].tools[0].used, false);
+  assert.equal(sameMcpSessionView(first, structuredClone(first)), true);
+
+  const changed = mcpSessionView({ status: "ok", projectId: "p1", enabled: true, omitted: 0, servers: [
+    server("roslynk", { inUse: true, activeToolCount: 2, tools: [tool("apply_patch", true, true, null, true), tool("extract", true, true, null, false)] }),
+    server("off", { enabled: false, inUse: true, tools: [tool("run", true, true, null, true)] }),
+  ] }, "p1")!;
+  assert.equal(sameMcpSessionView(first, changed), false);
 });

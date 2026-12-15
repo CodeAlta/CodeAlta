@@ -3594,12 +3594,14 @@ dialog.mcp-session-dialog[open] > .app-window > .app-window-body { padding: 0; }
 .mcp-session-server-meta { color: var(--muted); font-size: 11.5px; }
 .mcp-session-badges { flex: none; display: flex; align-items: center; gap: 6px; }
 .mcp-session-badge { --badge-color: var(--accent); flex: none; display: inline-flex; align-items: center; padding: 0 8px; border: 1px solid color-mix(in srgb, var(--badge-color) 30%, transparent); border-radius: 999px; color: color-mix(in srgb, var(--badge-color) 85%, var(--text)); background: color-mix(in srgb, var(--badge-color) 14%, transparent); font-size: 11px; line-height: 18px; white-space: nowrap; }
-.mcp-session-badge[data-tone="active"] { --badge-color: var(--green); }
+.mcp-session-badge[data-tone="active"] { --badge-color: var(--green); color: color-mix(in srgb, var(--green) 60%, var(--text)); }
 .mcp-session-badge[data-tone="disabled"] { --badge-color: var(--muted); }
 .mcp-session-count { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; min-width: 52px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .mcp-session-tools { padding: 4px 0; border-top: 1px solid var(--line); background: color-mix(in srgb, var(--panel-2) 45%, var(--panel)); }
 .mcp-session-tool + .mcp-session-tool { border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+.mcp-session-tool[data-state="active"] { background: color-mix(in srgb, var(--green) 5%, transparent); }
 .mcp-session-tool-header { align-items: flex-start; padding: 8px 14px 8px 20px; }
+.mcp-session-tool-header .mcp-session-badge { margin-top: 1px; }
 .mcp-session-tool-dot { flex: none; width: 8px; height: 8px; margin-top: 5px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 20%, transparent); }
 .mcp-session-tool[data-state="available"] .mcp-session-tool-dot { border: 1.5px solid var(--muted); background: transparent; box-shadow: none; }
 .mcp-session-tool[data-state="disabled"] .mcp-session-tool-dot { background: var(--muted); box-shadow: none; opacity: .5; }

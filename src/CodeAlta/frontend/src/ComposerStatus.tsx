@@ -69,7 +69,7 @@ export function ComposerStatus({ epoch, projectId, sessionId, read, readMcp, all
   const browser = loaded && allowBrowser ? shown!.browser : null;
   const showBrowser = allowBrowser && (browser !== null || (loaded && !!onOpenBuiltInBrowser));
   // On the body: the status line's text styles are not the window's.
-  const mcpWindow = mcpShown && epoch && readMcp ? createPortal(<McpSessionDialog epoch={epoch} projectId={projectId} sessionId={sessionId} read={readMcp}
+  const mcpWindow = mcpShown && epoch && readMcp ? createPortal(<McpSessionDialog key={JSON.stringify([epoch, projectId, sessionId])} epoch={epoch} projectId={projectId} sessionId={sessionId} read={readMcp}
     onClose={() => setMcpShown(false)} onOpenSettings={() => { setMcpShown(false); settingsNavigation.open("mcp"); }} />, document.body) : null;
   if (items.length === 0 && !showBrowser) return mcpWindow;
   return <span className="composer-plugin-status">
