@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -433,17 +434,45 @@ internal static partial class CopilotDirectBaseUriResolver
 internal static class CopilotDirectAuthUtilities
 {
     public const string PublicHost = "github.com";
+    private static readonly IdnMapping StrictIdn = new() { UseStd3AsciiRules = true };
 
     // Both providers route GitHub credentials to HTTPS origins on the default port. Never discard a scheme,
     // non-default port or user information and silently turn an invalid origin into a different one.
     public static string? TryNormalizeGitHubHost(string? enterpriseDomain)
+        => string.IsNullOrWhiteSpace(enterpriseDomain) ? PublicHost : TryNormalizeExplicitGitHubHost(enterpriseDomain.Trim());
+
+    public static string? TryNormalizeExplicitGitHubHost(string? host)
     {
-        if (string.IsNullOrWhiteSpace(enterpriseDomain)) return PublicHost;
-        var value = enterpriseDomain.Trim();
-        if (!value.Contains("://", StringComparison.Ordinal)) value = "https://" + value;
-        return Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps
-            && uri.HostNameType == UriHostNameType.Dns && uri.IsDefaultPort && uri.UserInfo.Length == 0
-            && uri.PathAndQuery == "/" && uri.Fragment.Length == 0 ? uri.IdnHost.ToLowerInvariant() : null;
+        // Parse only the optional HTTPS prefix, default port and root slash. Uri would silently
+        // discard empty userinfo, an empty port, dot segments and some invisible characters.
+        const string prefix = "https://";
+        var name = host.AsSpan();
+        if (name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) name = name[prefix.Length..];
+        if (name.EndsWith('/')) name = name[..^1];
+        var colon = name.IndexOf(':');
+        if (colon >= 0)
+        {
+            if (!name[(colon + 1)..].TrimStart('0').SequenceEqual("443")) return null;
+            name = name[..colon];
+        }
+        if (name.IsEmpty) return null;
+        foreach (var c in name)
+        {
+            if (char.IsAsciiLetterOrDigit(c) || c is '.' or '-') continue;
+            if (char.IsAscii(c) || char.IsWhiteSpace(c) || char.IsControl(c) || char.GetUnicodeCategory(c) == UnicodeCategory.Format) return null;
+        }
+
+        try
+        {
+            // IDN mapping can turn a Unicode name into an IP literal. Ignore a final dot only
+            // for the IP check, not when comparing origins.
+            var dns = StrictIdn.GetAscii(name.ToString());
+            return Uri.CheckHostName(dns.TrimEnd('.')) == UriHostNameType.Dns ? dns.ToLowerInvariant() : null;
+        }
+        catch (ArgumentException)
+        {
+            return null;
+        }
     }
 
     public static string NormalizeGitHubHost(string? enterpriseDomain)

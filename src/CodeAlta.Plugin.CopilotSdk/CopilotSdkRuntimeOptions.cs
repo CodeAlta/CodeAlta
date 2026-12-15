@@ -30,7 +30,8 @@ internal sealed class CopilotSdkRuntimeOptions(PluginProviderSettings provider, 
     {
         TelemetryEnabled = false,
         TokenProvider = Settings.AuthSource == CopilotSdkSettings.LocalCli ? null : async args =>
-            string.Equals(args.Host, Settings.GitHubHost, StringComparison.OrdinalIgnoreCase) && await TokenAsync(ct).ConfigureAwait(false) is { Length: > 0 } token
+            string.Equals(CopilotDirectAuthUtilities.TryNormalizeExplicitGitHubHost(args?.Host), Settings.GitHubHost, StringComparison.Ordinal)
+                && await TokenAsync(ct).ConfigureAwait(false) is { Length: > 0 } token
                 ? GitHubTokenProviderResult.FromToken(new() { AccessToken = token, ExpiresIn = 8 * 60 * 60 }) : GitHubTokenProviderResult.Cancel(),
     };
 
