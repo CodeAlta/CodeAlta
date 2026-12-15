@@ -390,6 +390,8 @@ function SignInDialog({ server, epoch, api, view, logins, onClose }: {
   const confirmWith = [...new Set(logins.map(login => login.method))];
   // Saving SSO is confirmed with a way in linked to the owner: with none, they are told before they fill the fields.
   const noWayIn = confirmWith.length === 0;
+  // Said once, under the switch while SSO is on; the confirmation says it only when SSO is being turned off.
+  const noWayInShown = noWayIn && draft.enabled.includes("company");
   const wayName = (way: string) => way === "passkey" ? t("Passkey") : methodNames[way] ?? way;
   // The kind of provider, as the server found it at the address when it read it, else as the address tells it.
   const kind = probe?.issuer === issuer && probe.state === "found" && probe.kind ? probe.kind : providerKind(draft.issuer);
@@ -459,7 +461,7 @@ function SignInDialog({ server, epoch, api, view, logins, onClose }: {
           <Switch checked={draft.enabled.includes("company")} disabled={working} labelElement={<span className="fleet-sign-in-method-label"><SignInMethodIcon method="company" />{t("Single sign-on (SSO)")}</span>} onChange={event => toggle("company", event.currentTarget.checked)} />
           <small className="muted-text">{t("OpenID Connect: Authentik, Keycloak, Entra ID, Okta…")}</small>
         </div>
-        {noWayIn && draft.enabled.includes("company") && <Callout compact intent="warning" className="fleet-sign-in-no-way-in">{t(noWayInMessage)}</Callout>}
+        {noWayInShown && <Callout compact intent="warning" className="fleet-sign-in-no-way-in">{t(noWayInMessage)}</Callout>}
         {(draft.enabled.includes("company") || hasCompany(draft)) && <div className="fleet-sign-in-company">
           <label><span>{t("Provider address")}</span>
             <InputGroup value={draft.issuer} disabled={working} placeholder="https://auth.example.com/application/o/codealta/" spellCheck={false}
@@ -509,7 +511,7 @@ function SignInDialog({ server, epoch, api, view, logins, onClose }: {
         <button type="submit" hidden />
       </form>
       {confirming && <Callout compact intent="primary" role="status" className="fleet-sign-in-confirm">
-        {t(noWayIn ? noWayInMessage : "Changing SSO needs you to sign in again, or to approve it on another of your computers.")}
+        {!noWayInShown && t(noWayIn ? noWayInMessage : "Changing SSO needs you to sign in again, or to approve it on another of your computers.")}
         {everyAccount && <div className="fleet-sign-in-confirm-every-account"><strong>{t("Anyone with an account at this provider can ask to join.")}</strong></div>}
         {noGroupRole && <div className="fleet-sign-in-confirm-no-group-role"><strong>{t("People in none of these groups get this role at their next SSO sign-in, people already here included.")}</strong></div>}
         <div className="fleet-sign-in-confirm-methods">{confirmWith.map(method => <Button key={method} size="small" disabled={working}
