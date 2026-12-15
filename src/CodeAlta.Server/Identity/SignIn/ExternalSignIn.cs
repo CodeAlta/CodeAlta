@@ -372,8 +372,10 @@ public sealed class ExternalSignInClient : IDisposable
             throw new ExternalSignInException(SignInErrorCodes.ProviderUnavailable, $"The discovery document of {provider.Authority} cannot be read.", exception);
         }
 
-        // A provider fixed since its document was kept: its sign-ins read it again.
-        if (_configurations.TryGetValue(address, out var kept)) kept.RequestRefresh();
+        // A provider fixed since its document was kept: its next sign-in reads it again, at the address read and at the one of
+        // the issuer it names (Entra ID with one tenant is kept by its id).
+        _configurations.TryRemove(address, out _);
+        if (Uri.TryCreate(configuration.Issuer, UriKind.Absolute, out var named)) _configurations.TryRemove(MetadataAddress(named), out _);
         // The issuer is the authority's; for the multi-tenant authorities of Entra ID, the template its tokens fill with
         // their tenant; for one tenant named by its domain, the same tenant by its id.
         if (!string.Equals(configuration.Issuer?.TrimEnd('/'), provider.Authority.AbsoluteUri.TrimEnd('/'), StringComparison.Ordinal)

@@ -709,6 +709,12 @@ public sealed class SignInTests
         var kept = await server.SendAsync(owner, HttpMethod.Put, "/api/v1/sign-in/settings", new SetSignInSettingsRequest(held.Version + 1, [FleetSignInMethods.Company],
             new CompanySignInSettings(provider.Issuer.AbsoluteUri, provider.ClientId, DisplayName: "Contoso"), false, Confirmation: confirmation));
         Assert.AreEqual(SignInErrorCodes.SettingsInvalid, kept.Code, kept.Body.ToString());
+        // Every account comes only from a change whose approval says so: a list of blanks reads as naming some, and is refused.
+        var blanks = await server.SendAsync(owner, HttpMethod.Put, "/api/v1/sign-in/settings", new SetSignInSettingsRequest(held.Version + 1, [FleetSignInMethods.Company],
+            new CompanySignInSettings(provider.Issuer.AbsoluteUri, provider.ClientId, DisplayName: "Contoso", AllowedDomains: [" "], AllowedTenants: []), false, Confirmation: confirmation));
+        Assert.AreEqual(SignInErrorCodes.SettingsInvalid, blanks.Code, blanks.Body.ToString());
+        Assert.IsNull(FleetSignInApprovals.Describe(new SetSignInSettingsRequest(0, [], new CompanySignInSettings(provider.Issuer.AbsoluteUri, provider.ClientId,
+            AllowedDomains: [" "], AllowedTenants: []), false)).EveryAccount, "its approval did not say every account");
     }
 
     [TestMethod]
@@ -851,6 +857,10 @@ public sealed class SignInTests
 
         var confirmation = await ConfirmAsync(server, owner);
         var held = (await server.SendAsync(owner, HttpMethod.Get, "/api/v1/sign-in/settings")).Read<SignInSettingsDto>();
+        // With no provider held, lists left out keep nothing: they are not the empty lists that let in every account, which its approval would say.
+        var unsaid = await server.SendAsync(owner, HttpMethod.Put, "/api/v1/sign-in/settings", new SetSignInSettingsRequest(held.Version, [FleetSignInMethods.Company],
+            new CompanySignInSettings(issuer, provider.ClientId, provider.ClientSecret), false, Confirmation: confirmation));
+        Assert.AreEqual(SignInErrorCodes.SettingsInvalid, unsaid.Code, unsaid.Body.ToString());
         var set = await server.SendAsync(owner, HttpMethod.Put, "/api/v1/sign-in/settings", new SetSignInSettingsRequest(held.Version, [FleetSignInMethods.Company],
             new CompanySignInSettings(issuer + "/.well-known/openid-configuration", provider.ClientId, provider.ClientSecret, AllowedDomains: ["contoso.example"]), false,
             Confirmation: confirmation));

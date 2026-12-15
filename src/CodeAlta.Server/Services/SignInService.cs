@@ -242,6 +242,10 @@ public sealed class SignInService : IDisposable
                 // does not turn every account on, only a change that names none does, which the window warns of.
                 if (keepAllowed && held.Document.Company!.EveryAccount != true)
                     throw Invalid("Company sign-in needs the email domains or the tenant ids it lets in.");
+                // Every account is let in only by a change that says so where its approval shows it (FleetSignInApprovals.Describe):
+                // empty lists, not lists left out with no provider held, nor lists of blanks, which read as naming some.
+                if (!keepAllowed && !FleetSignInApprovals.LetsInEveryAccount(given))
+                    throw Invalid("Name the email domains or the tenant ids company sign-in lets in, or give both empty to let in every account.");
                 // The provider is the company's own (its accounts are its people): the owner chose to let in all of them.
                 company = company with { EveryAccount = true };
             }
