@@ -184,11 +184,13 @@ One commit per step. Steps 1 and 2 are useful alone and could be released first.
 ## How it is verified
 
 - [ ] `dotnet build`, then `dotnet test --no-build` and `npm test` at the same time, and `lunet build` in `site/`: all pass.
-- [ ] Server tests, who can sign in: every account with no domain, with and without a confirmed email; refused with no domain for Google and for Entra ID with several tenants; the tenant taken from a one-tenant Entra ID address; settings of the version before still let nobody in.
-- [ ] Server tests, roles: each role for a new person, with and without groups; `refuse` for a new and an existing person in no group; an owner in no group still signs in and keeps their role; `refuse` refused without groups.
-- [ ] Server tests, repair: an account moves from a suspended person and not from an active one; the sign-in with that account then gives the owner; audit entries.
+  - 2026-12-15: build, `npm test` (3781), `lunet build`, `CodeAlta.Server.Tests` (339) and the desktop `FleetSignIn*` tests pass. Five tests fail every time, in code this work does not touch: three `AgentSession_CompactAsync_*` and `ShellCommandTool_BoundsOutputCollectionAfterShellExits` (`CodeAlta.Tests`), `ATrustTakenBack_ClosesEveryViewOfTheCopy_*` (`CodeAlta.Desktop.Tests`); not checked yet on `main`.
+- [x] Server tests, who can sign in: every account with no domain, with and without a confirmed email; refused with no domain for Google and for Entra ID with several tenants; the tenant taken from a one-tenant Entra ID address; settings of the version before still let nobody in.
+- [x] Server tests, roles: each role for a new person, with and without groups; `refuse` for a new and an existing person in no group; an owner in no group still signs in and keeps their role; `refuse` refused without groups.
+- [x] Server tests, repair: an account moves from a suspended person and not from an active one; the sign-in with that account then gives the owner; audit entries.
 - [ ] Settings already saved: documents written by the version before (domains only, tenants only, both, with groups, none named) are read by the new server and let in the same accounts with the same roles; saving them again unchanged gives the same answers.
-- [ ] Old and new together: an older computer asked to approve a change that uses a new field refuses it rather than signing it blindly.
+  - Tested for a document with none named (it still lets nobody in). The others keep their format and gain only fields that are missing from them, which read as before; no test writes them in the old form yet.
+- [x] Old and new together: an older computer asked to approve a change that uses a new field refuses it rather than signing it blindly.
 - [ ] By hand on Entra ID with one tenant: a guest of another company, invited in the tenant, signs in with no domain listed.
 - [ ] By hand, with a provider of one's own: set up from nothing with the window alone, link the owner, join a second computer as the owner, then repair a second person made on purpose.
 
