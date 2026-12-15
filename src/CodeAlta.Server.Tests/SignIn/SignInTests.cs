@@ -1612,6 +1612,54 @@ public sealed class SignInTests
 
     private static (HttpStatusCode, string?) Answer(ApiAnswer answer) => (answer.Status, answer.Code);
 
+    [TestMethod]
+    public async Task TheOwnerFixesThePortOfTheRedirect_WhichTheServerOffersAndChecks_ForAProviderThatComparesIt()
+    {
+        await using var provider = await FakeOidcProvider.StartAsync(clientSecret: "company-secret");
+        await using var server = await ServerFixture.StartAsync(signIn: Options(provider));
+        using var owner = new TestDevice("Desktop");
+        using var laptop = new TestDevice("Laptop");
+        await server.SetUpAsync(owner);
+        await ConfigureCompanyAsync(server, owner, provider, requireSso: false);
+        Task<ApiAnswer> SetPortAsync(int? port) => SetAsync(server, owner, held => new SetSignInSettingsRequest(held.Version,
+            [FleetSignInMethods.Company, FleetSignInMethods.Passkey, FleetSignInMethods.Microsoft, FleetSignInMethods.GitHub],
+            new CompanySignInSettings(provider.Issuer.AbsoluteUri, provider.ClientId, DisplayName: "Contoso", RedirectPort: port), false));
+        Assert.IsNull(RedirectPortOf(await server.SendAsync(null, HttpMethod.Get, "/api/v1/sign-in/methods")), "any port until the owner fixes one");
+
+        // A port of the system is refused, and changing only the port needs no confirmation: it does not change who signs in.
+        Assert.AreEqual(SignInErrorCodes.SettingsInvalid, (await SetPortAsync(80)).Code);
+        var fixedPort = new Uri(Redirect).Port;
+        var set = await SetPortAsync(fixedPort);
+        Assert.AreEqual(HttpStatusCode.OK, set.Status, set.Body.ToString());
+        Assert.AreEqual(fixedPort, set.Read<SignInSettingsDto>().Company!.RedirectPort);
+        Assert.AreEqual(fixedPort, RedirectPortOf(await server.SendAsync(null, HttpMethod.Get, "/api/v1/sign-in/methods")), "every computer learns it with the method");
+
+        // A device that comes back to another port (of a version before) is refused before the provider; the port fixed signs in.
+        var other = await server.SendAsync(laptop, HttpMethod.Post, "/api/v1/sign-in/start",
+            new StartSignInRequest(FleetSignInMethods.Company, laptop.PublicKey, $"http://localhost:{fixedPort + 1}/callback"));
+        Assert.AreEqual((HttpStatusCode.BadRequest, SignInErrorCodes.RedirectInvalid), (other.Status, other.Code));
+        var (start, back) = await StartAsync(server, laptop, FleetSignInMethods.Company);
+        Assert.AreEqual(HttpStatusCode.OK, (await CompleteAsync(server, laptop, start, back)).Status);
+
+        // Left out, the port is kept (a client that does not know it); 0 lets each device choose one again.
+        Assert.AreEqual(fixedPort, (await SetPortAsync(null)).Read<SignInSettingsDto>().Company!.RedirectPort);
+        Assert.IsNull((await SetPortAsync(0)).Read<SignInSettingsDto>().Company!.RedirectPort);
+        Assert.IsNull(RedirectPortOf(await server.SendAsync(null, HttpMethod.Get, "/api/v1/sign-in/methods")));
+    }
+
+    private static int? RedirectPortOf(ApiAnswer methods)
+    {
+        var offered = methods.Read<SignInMethodsResponse>().Methods;
+        Assert.IsTrue(offered.Where(static method => method.Id != FleetSignInMethods.Company).All(static method => method.RedirectPort is null));
+        return offered.Single(static method => method.Id == FleetSignInMethods.Company).RedirectPort;
+    }
+
+    private static async Task<ApiAnswer> SetAsync(ServerFixture server, TestDevice owner, Func<SignInSettingsDto, SetSignInSettingsRequest> change)
+    {
+        var held = (await server.SendAsync(owner, HttpMethod.Get, "/api/v1/sign-in/settings")).Read<SignInSettingsDto>();
+        return await server.SendAsync(owner, HttpMethod.Put, "/api/v1/sign-in/settings", change(held));
+    }
+
     private static async Task<SignInSettingsDto> ConfigureCompanyAsync(ServerFixture server, TestDevice owner, FakeOidcProvider provider, bool requireSso,
         string[]? domains = null, string[]? tenants = null)
     {

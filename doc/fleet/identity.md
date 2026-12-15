@@ -146,7 +146,12 @@ to it.
   domain name), the server keeps the issuer the discovery document names, always the tenant's GUID, and lets in that
   tenant. The redirect registered at the provider is the loopback of the desktop under the name
   `localhost` (`http://localhost/callback`, any port; the desktop listens on IPv4 and IPv6), since Entra ID's Web platform
-  registers only `https://` or `http://localhost` addresses; CodeAlta's own clients come back to `127.0.0.1`.
+  registers only `https://` or `http://localhost` addresses; CodeAlta's own clients come back to `127.0.0.1`. A provider
+  that compares the port of a loopback redirect (Zitadel) gets a fixed port from the owner, kept with the settings and
+  offered in the list of methods: the desktop reads it there and listens on it (`sign_in.port_taken` when the port is in
+  use), and the server refuses a start whose redirect uses another port. The port is not in the approval digest: it
+  changes where the code comes back on the device, not who signs in. A program of the computer can take a fixed port
+  before the desktop as it could a random one, only more easily: the desktop then refuses to start the sign-in.
 - **Who is let in.** The owner may name the **email domains** and the **tenant ids** a provider lets in. The server
   checks every company sign-in, a person's first and the next ones: a tenant named must be the token's
   `tid`; a domain named must be the one of its `email` claim with `email_verified` true (never `preferred_username`).

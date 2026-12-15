@@ -212,12 +212,20 @@ public sealed class SignInService : IDisposable
             var newPersonRole = given.NewPersonRole is null ? held.Document.Company?.NewPersonRole : ReadNewPersonRole(given.NewPersonRole);
             if (newPersonRole == FleetNewPersonRoles.Refuse && groupRoles is not { Length: > 0 })
                 throw Invalid("Refusing the people in no group needs the groups that give a role.");
+            // Null keeps the port held, as for the role: a client that does not know it changes nothing of it; 0 lets each device choose one.
+            var redirectPort = given.RedirectPort switch
+            {
+                null => held.Document.Company?.RedirectPort,
+                0 => null,
+                >= 1024 and <= 65535 => given.RedirectPort,
+                _ => throw Invalid("The port of the redirect is a number from 1024 to 65535."),
+            };
             // Neither named keeps the ones held, as for the group roles: a client that does not know them changes nothing of them.
             var keepAllowed = given.AllowedDomains is null && given.AllowedTenants is null && held.Document.Company is not null;
             var domains = keepAllowed ? held.Document.Company!.AllowedDomains ?? [] : ReadAllowed(given.AllowedDomains, IsDomain, "An allowed domain is not a domain name (contoso.com).");
             var tenants = keepAllowed ? held.Document.Company!.AllowedTenants ?? [] : ReadAllowed(given.AllowedTenants, IsTenant, "An allowed tenant is not a tenant id.");
             company = new CompanyDocument(issuer.AbsoluteUri.TrimEnd('/'), given.ClientId.Trim(), name, claim, groupRoles is { Length: > 0 } ? groupRoles : null, domains, tenants,
-                NewPersonRole: newPersonRole);
+                NewPersonRole: newPersonRole, RedirectPort: redirectPort);
             if (given.ClientSecret is not null) secret = given.ClientSecret.Length == 0 ? null : given.ClientSecret;
             if (secret is { Length: > 2048 }) throw Invalid("The client secret is too long.");
             // Anyone can make a Google account: Google lets in the domains named only. Entra ID gives emails it did not
@@ -385,6 +393,9 @@ public sealed class SignInService : IDisposable
 
         var settings = await ReadSettingsAsync(organization.Id, cancellationToken).ConfigureAwait(false);
         RequireMethod(settings, request.Method, purpose);
+        // The owner fixed the port for a provider that compares it: a device that chose another one (of a version before) would fail there.
+        if (request.Method == FleetSignInMethods.Company && settings.Document.Company?.RedirectPort is { } port && new Uri(redirect).Port != port)
+            throw CoordinatorException.BadRequest(SignInErrorCodes.RedirectInvalid, $"This organization's SSO comes back to port {port} of the device: update CodeAlta.");
 
         var id = SignInAttempts.NewSecret();
         var state = SignInAttempts.NewSecret();
@@ -972,7 +983,8 @@ public sealed class SignInService : IDisposable
     }
 
     private IReadOnlyList<SignInMethodDto> Describe(SignInSettingsDocument document)
-        => [.. FleetSignInMethods.All.Select(method => new SignInMethodDto(method, DisplayName(method, document), document.Enabled.Contains(method), IsAvailable(method, document)))];
+        => [.. FleetSignInMethods.All.Select(method => new SignInMethodDto(method, DisplayName(method, document), document.Enabled.Contains(method), IsAvailable(method, document),
+            RedirectPort: method == FleetSignInMethods.Company ? document.Company?.RedirectPort : null))];
 
     private bool IsAvailable(string method, SignInSettingsDocument document) => method switch
     {
@@ -1018,7 +1030,7 @@ public sealed class SignInService : IDisposable
         => new(Describe(settings.Document), settings.Document.Company is { } company
                 ? new CompanySignInDto(company.Issuer, company.ClientId, settings.Secret is not null, company.DisplayName, company.GroupsClaim, company.GroupRoles ?? [],
                     company.AllowedDomains ?? [], company.AllowedTenants ?? [], company.EveryAccount == true,
-                    company.NewPersonRole)
+                    company.NewPersonRole, company.RedirectPort)
                 : null,
             settings.Document.RequireSso, settings.Document.BreakGlassPersonId, settings.Version, settings.UpdatedAt);
 
@@ -1452,8 +1464,9 @@ internal sealed record SignInSettingsDocument(string[] Enabled, CompanyDocument?
 /// The role of a new person and, when groups give roles, of a person in none (<see cref="FleetNewPersonRoles.Refuse"/>
 /// refuses them); null (missing in settings kept before) for member.
 /// </param>
+/// <param name="RedirectPort">The port of the loopback address a sign-in comes back to, for a provider that compares it; null for any port.</param>
 internal sealed record CompanyDocument(string Issuer, string ClientId, string? DisplayName, string GroupsClaim, GroupRoleDto[]? GroupRoles = null, string[]? AllowedDomains = null,
-    string[]? AllowedTenants = null, bool? EveryAccount = null, string? NewPersonRole = null);
+    string[]? AllowedTenants = null, bool? EveryAccount = null, string? NewPersonRole = null, int? RedirectPort = null);
 
 /// <summary>What the audit log records of a change of the settings, never a secret.</summary>
 internal sealed record SignInSettingsAudit(string[] Enabled, string? Issuer, bool RequireSso, string[]? AllowedDomains = null, string[]? AllowedTenants = null,

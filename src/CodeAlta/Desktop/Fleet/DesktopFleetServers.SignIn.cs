@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
+using System.Text.Json;
 using CodeAlta.Fleet.Protocol;
 using CodeAlta.Fleet.Protocol.Api;
 using CodeAlta.Fleet.Server;
@@ -11,7 +13,7 @@ namespace CodeAlta.Desktop.Fleet;
 internal sealed class DesktopSignInException : Exception
 {
     /// <summary>Initializes a new instance of the <see cref="DesktopSignInException"/> class.</summary>
-    /// <param name="code">The stable code: <c>sign_in.cancelled</c>, <c>sign_in.browser</c>, <c>sign_in.timeout</c> or <c>sign_in.invalid_attempt</c>.</param>
+    /// <param name="code">The stable code: <c>sign_in.cancelled</c>, <c>sign_in.browser</c>, <c>sign_in.timeout</c>, <c>sign_in.invalid_attempt</c> or <c>sign_in.port_taken</c>.</param>
     /// <param name="message">What happened.</param>
     public DesktopSignInException(string code, string message) : base(message) => Code = code;
 
@@ -624,8 +626,9 @@ internal sealed partial class DesktopFleetServers
     {
         // A company registers its own client, and Entra ID's Web platform takes only https:// or http://localhost there; the clients
         // CodeAlta registers come back to 127.0.0.1.
-        using var redirect = FleetLoopbackRedirect.Start(method == FleetSignInMethods.Company ? FleetLoopbackHost.Localhost : FleetLoopbackHost.IPAddress);
-        var start = await client.StartSignInAsync(method, redirect.RedirectUri, purpose, confirmation, approvalId, cancellationToken).ConfigureAwait(false);
+        using var redirect = method == FleetSignInMethods.Company ? await StartCompanyRedirectAsync(client, cancellationToken).ConfigureAwait(false)
+            : FleetLoopbackRedirect.Start(FleetLoopbackHost.IPAddress);
+        var start =await client.StartSignInAsync(method, redirect.RedirectUri, purpose, confirmation, approvalId, cancellationToken).ConfigureAwait(false);
         if (start.State is not { Length: > 0 } state)
             throw new FleetServerException(HttpStatusCode.OK, FleetServerException.HttpErrorCode, null, "The server gave no state for the sign-in.");
         if (!Uri.TryCreate(start.AuthorizationUrl, UriKind.Absolute, out var authorization) || authorization.Scheme is not ("https" or "http") || !OpenBrowser(authorization))
@@ -646,6 +649,32 @@ internal sealed partial class DesktopFleetServers
         if (answer.Error is not null || answer.Code is null)
             throw new DesktopSignInException("sign_in.cancelled", answer.Error == "access_denied" ? "The sign-in was cancelled." : $"The sign-in did not complete: {answer.Error}.");
         return await client.CompleteSignInAsync(start.AttemptId, answer.Code, answer.State!, cancellationToken).ConfigureAwait(false);
+    }
+
+    // The redirect of a company sign-in: on the port the owner fixed for a provider that compares it, which the server offers
+    // with the method, else on a port of the system. A server that does not say (unreachable here, or of a version before)
+    // gets a port of the system, and refuses it if it fixed another.
+    private async Task<FleetLoopbackRedirect> StartCompanyRedirectAsync(FleetServerClient client, CancellationToken cancellationToken)
+    {
+        int? port = null;
+        try
+        {
+            var methods = await FleetServerClient.GetSignInMethodsAsync(client.ServerAddress, Handler, client.CertificatePin, cancellationToken).ConfigureAwait(false);
+            port = methods.Methods.FirstOrDefault(static offered => offered.Id == FleetSignInMethods.Company)?.RedirectPort;
+        }
+        catch (Exception exception) when (exception is HttpRequestException or FleetServerException or JsonException)
+        {
+        }
+
+        if (port is not { } fixedPort) return FleetLoopbackRedirect.Start(FleetLoopbackHost.Localhost);
+        try
+        {
+            return FleetLoopbackRedirect.StartAt(new Uri($"http://localhost:{fixedPort}/callback"));
+        }
+        catch (SocketException)
+        {
+            throw new DesktopSignInException("sign_in.port_taken", $"Port {fixedPort} of this computer, where SSO comes back, is in use: close what uses it, then sign in again.");
+        }
     }
 
     // The first call of a device flow: the server asks the provider for a code, which waits here, with the client of its

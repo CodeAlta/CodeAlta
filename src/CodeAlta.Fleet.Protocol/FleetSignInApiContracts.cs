@@ -67,7 +67,12 @@ public static class FleetSignInPurposes
 /// <param name="Enabled">Whether the owner enabled it.</param>
 /// <param name="Available">Whether the server can use it: a public client id is registered, or the company's provider is configured.</param>
 /// <param name="BreakGlass">Whether it stays only for the break-glass owner, while the organization requires company sign-in.</param>
-public sealed record SignInMethodDto(string Id, string DisplayName, bool Enabled, bool Available, bool BreakGlass = false);
+/// <param name="RedirectPort">
+/// For company sign-in, the port of the loopback address the browser comes back to, which the owner fixed for a provider
+/// that compares it; null lets the device choose one. Left out of the JSON when null.
+/// </param>
+public sealed record SignInMethodDto(string Id, string DisplayName, bool Enabled, bool Available, bool BreakGlass = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? RedirectPort = null);
 
 /// <summary>The answer of <c>GET /api/v1/sign-in/methods</c>, which needs no device.</summary>
 /// <param name="Organization">The name of the organization, or null while the server has no owner.</param>
@@ -183,9 +188,10 @@ public sealed record PasskeyFinishResponse(string RedirectUrl);
 /// one: <c>member</c>, <c>auditor</c>, <c>guest</c>, <c>admin</c>, or <see cref="FleetNewPersonRoles.Refuse"/> when groups
 /// give roles; null for <c>member</c>.
 /// </param>
+/// <param name="RedirectPort">The port of the loopback address a company sign-in comes back to, for a provider that compares it; null for any port.</param>
 public sealed record CompanySignInDto(string Issuer, string ClientId, bool HasClientSecret, string? DisplayName, string GroupsClaim,
     IReadOnlyList<GroupRoleDto>? GroupRoles = null, IReadOnlyList<string>? AllowedDomains = null, IReadOnlyList<string>? AllowedTenants = null, bool EveryAccount = false,
-    string? NewPersonRole = null);
+    string? NewPersonRole = null, int? RedirectPort = null);
 
 /// <summary>
 /// A group of the company's provider and the organization role its members get at each company sign-in (<c>doc/fleet/identity.md</c>,
@@ -255,8 +261,13 @@ public sealed record ProbeSignInProviderResponse(string Issuer, string Kind, str
 /// </param>
 /// <param name="AllowedTenants">The tenant ids it lets in (the <c>tid</c> claim; Entra ID needs them, its emails are not verified).</param>
 /// <param name="NewPersonRole">The role of new people and of people in no group (<see cref="CompanySignInDto.NewPersonRole"/>); null keeps the one set.</param>
+/// <param name="RedirectPort">
+/// The port of the loopback address the browser comes back to, from 1024 to 65535, for a provider that compares it; null
+/// keeps the one set, 0 lets each device choose one again.
+/// </param>
 public sealed record CompanySignInSettings(string Issuer, string ClientId, string? ClientSecret = null, string? DisplayName = null, string? GroupsClaim = null,
-    IReadOnlyList<GroupRoleDto>? GroupRoles = null, IReadOnlyList<string>? AllowedDomains = null, IReadOnlyList<string>? AllowedTenants = null, string? NewPersonRole = null);
+    IReadOnlyList<GroupRoleDto>? GroupRoles = null, IReadOnlyList<string>? AllowedDomains = null, IReadOnlyList<string>? AllowedTenants = null, string? NewPersonRole = null,
+    int? RedirectPort = null);
 
 /// <summary>The body of <c>PUT /api/v1/sign-in/settings</c>, sent by an owner's controller device.</summary>
 /// <param name="Version">The version it changes (<see cref="SignInSettingsDto.Version"/>).</param>
