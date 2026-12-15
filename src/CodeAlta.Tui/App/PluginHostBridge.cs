@@ -232,9 +232,11 @@ internal sealed class PluginHostBridge
         }
 
         var projectPath = ResolveProjectPath(session) ?? _getCurrentProject()?.ProjectPath ?? Environment.CurrentDirectory;
+        var unrestricted = SandboxMcpServersOf is { } lookup && !string.IsNullOrWhiteSpace(session.SessionId)
+            && await lookup(session.SessionId, cancellationToken).ConfigureAwait(false) is null;
         var projector = new SessionPluginDerivedEventProjector(
             options => _runtime.Adapter.GetContributions<PluginSessionEventProjectionContribution>(PluginPoint.SessionEventProjection, options));
-        return await projector.ProjectAsync(
+        return await projector.ProjectInteractiveAsync(
             new SessionCommandContext
             {
                 ProjectId = session.ProjectRef ?? _getCurrentProject()?.Id ?? "current",
@@ -246,6 +248,8 @@ internal sealed class PluginHostBridge
             },
             events,
             isReplay,
+            unrestricted,
+            session.SpaceId,
             cancellationToken);
     }
 

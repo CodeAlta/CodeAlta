@@ -707,9 +707,9 @@ public sealed partial class PluginOrchestrationBridge
         PluginAdapterOperationOptions scope, CancellationToken token)
     {
         if (SandboxMcpServersOf is not { } lookup || string.IsNullOrWhiteSpace(scope.SessionId))
-            return (scope with { UnrestrictedSession = false }, null);
+            return (scope with { UnrestrictedSession = false, UnrestrictedHostUi = false }, null);
         var servers = await lookup(scope.SessionId, token).ConfigureAwait(false);
-        return (scope with { UnrestrictedSession = servers is null }, servers);
+        return (scope with { UnrestrictedSession = servers is null, UnrestrictedHostUi = false }, servers);
     }
 
     private async ValueTask<PluginAdapterOperationOptions> ResolveSessionAsync(PluginAdapterOperationOptions scope, CancellationToken token)
@@ -797,8 +797,8 @@ public sealed partial class PluginOrchestrationBridge
 
     private static PluginAdapterOperationOptions MarkHeadless(PluginAdapterOperationOptions? options)
         => options is null
-            ? new PluginAdapterOperationOptions { IsHeadless = true, HasInteractiveUi = false }
-            : options with { IsHeadless = true, HasInteractiveUi = false };
+            ? new PluginAdapterOperationOptions { IsHeadless = true, HasInteractiveUi = false, UnrestrictedHostUi = false }
+            : options with { IsHeadless = true, HasInteractiveUi = false, UnrestrictedHostUi = false };
 
     private async ValueTask<SessionInstructionProcessingResult> ProcessFinalInstructionsAsync(
         SessionInstructionProcessingRequest request,

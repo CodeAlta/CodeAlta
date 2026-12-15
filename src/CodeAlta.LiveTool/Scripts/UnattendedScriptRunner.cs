@@ -182,7 +182,8 @@ public sealed class UnattendedScriptRunner
                 && tool.Spec.Name != "request_user_input")], request.RunId);
             var identity = new AltaCallerIdentity { Kind = CallerKind, SourceProjectId = request.ProjectId, SubSessions = false, ScriptRunId = request.RunId };
             var plugins = _pluginCommands();
-            var alta = new AltaScriptBinding([.. _dispatcher.Describe(identity, cwd).Where(command => Allows(command, plugins))]);
+            var described = await _dispatcher.DescribeAsync(identity, cwd, cancellationToken).ConfigureAwait(false);
+            var alta = new AltaScriptBinding([.. described.Where(command => Allows(command, command.IsPluginCommand ? plugins : []))]);
             var bound = new ToolScriptBinding(invoker, ["alta", "exec"]);
             CodeModeApi? api = null;
             api = new CodeModeApi([.. alta.Functions, .. bound.Functions, .. CodeModeDiscovery.Functions, CodeModeNotifyBinding.Function]);

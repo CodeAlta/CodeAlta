@@ -1849,7 +1849,11 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             var identity = await host.Identities.ResolveAsync(spaceView.ShownSpaceId ?? CodeAlta.Catalog.SpaceDescriptor.DefaultId, project.Id, token).ConfigureAwait(false);
             return new ShellCommandPlace(project.ProjectPath, identity.Environment);
         }, epoch));
-        builder.AddSessionPluginEventsService(new SessionPluginEventsService(host.WorkspaceReads, host.ProjectCatalog, epoch, host.PluginRuntime, state.Canvases?.Modules));
+        builder.AddSessionPluginEventsService(new SessionPluginEventsService(host.WorkspaceReads, host.ProjectCatalog, epoch, host.PluginRuntime, state.Canvases?.Modules)
+        {
+            IsUnrestrictedSession = async (id, token) => await host.RuntimeService.TryGetSessionSandboxAsync(id, token).ConfigureAwait(false) is { IsSandboxed: false },
+            SessionSpace = async (id, token) => (await host.RuntimeService.GetSessionSpaceAsync(id, token).ConfigureAwait(false))?.SpaceId,
+        });
         // The code editor also opens on the folder of a skill that the Skills page names, and on the
         // folder of a file that a link names when no project has it.
         var diskFolders = new DiskFolders();

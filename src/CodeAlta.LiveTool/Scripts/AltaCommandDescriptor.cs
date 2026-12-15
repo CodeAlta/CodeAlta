@@ -13,6 +13,9 @@ public sealed record AltaCommandDescriptor(
 {
     /// <summary>Gets the policy the command declares, or null when it declares none.</summary>
     public AltaCommandPolicy? Policy { get; init; }
+
+    /// <summary>Gets whether this command node was contributed by <see cref="PluginAltaCommandContributor"/>.</summary>
+    internal bool IsPluginCommand { get; init; }
 }
 
 /// <summary>A positional argument of a command.</summary>

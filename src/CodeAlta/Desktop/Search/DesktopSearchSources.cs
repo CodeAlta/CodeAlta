@@ -31,7 +31,7 @@ namespace CodeAlta.Desktop.Search;
 /// </remarks>
 internal sealed class DesktopSearchSources
 {
-    private static readonly AltaCallerIdentity Caller = new() { Kind = "mcp" };
+    private static readonly AltaCallerIdentity Caller = AltaCallerIdentity.Host;
 
     private readonly CodeAltaHost _host;
     private readonly CodeAltaConfigStore _config;
@@ -556,15 +556,35 @@ internal sealed class DesktopSearchSources
                 paths.Add(value);
         }
 
+        var pluginRoots = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in _host.PluginRuntime.ActivePlugins
+                     .SelectMany(static plugin => plugin.Contributions
+                         .Where(static registration => registration.Contribution is PluginAltaCommandContribution)
+                         .Select(registration => (Plugin: plugin, Command: (PluginAltaCommandContribution)registration.Contribution)))
+                     .Where(static item => !string.IsNullOrWhiteSpace(item.Command.Path))
+                     .OrderBy(static item => item.Command.Order)
+                     .ThenBy(static item => item.Command.Path, StringComparer.OrdinalIgnoreCase)
+                     .ThenBy(static item => item.Plugin.Descriptor.RuntimeKey, StringComparer.OrdinalIgnoreCase))
+        {
+            var root = entry.Command.Path.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)[0];
+            if (PluginAltaCommandContributor.IsReservedRoot(root) || PluginAltaCommandContributor.IsSandboxOwnedRoot(root)) continue;
+            var id = PluginContributionRegistry.PluginIdOf(entry.Plugin.Descriptor.RuntimeKey, entry.Plugin.SourcePackage?.PackageId);
+            pluginRoots.TryAdd(root, id);
+        }
+
         foreach (var path in paths)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var help = await dispatcher.InvokeAsync([.. path.Split(' ', StringSplitOptions.RemoveEmptyEntries), "--help"], caller: Caller, cancellationToken: cancellationToken).ConfigureAwait(false);
+            var segments = path.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            var help = await dispatcher.InvokeAsync([.. segments, "--help"], caller: Caller, cancellationToken: cancellationToken).ConfigureAwait(false);
             var text = help.Stdout.Trim();
             if (text.Length == 0) continue;
+            var extra = segments.Length > 0 && pluginRoots.TryGetValue(segments[0], out var pluginId)
+                ? Extra(("path", path), ("plugin", pluginId))
+                : Extra(("path", path));
             documents.Add(new SearchDocument("alta:" + path, SearchKind.Tool, "alta " + path, text, DateTimeOffset.UnixEpoch)
             {
-                Extra = Extra(("path", path)),
+                Extra = extra,
                 EmbeddingTitle = "alta " + path,
             });
         }

@@ -340,7 +340,7 @@ public static class CodeModeToolFactory
         // The scripts of a session have the `alta` its model has: none when its tools leave `alta` out (a tool turned off
         // for the session), every command line of its tree otherwise.
         var hasAlta = invocation.Tools is not { } offered || offered.ListTools().Any(static spec => spec.Name == AltaSessionToolFactory.ToolName);
-        var alta = new AltaScriptBinding(hasAlta ? dispatcher.Describe(identity, cwd) : [], runsCommandLines: true);
+        var alta = new AltaScriptBinding(hasAlta ? await dispatcher.DescribeAsync(identity, cwd, cancellationToken).ConfigureAwait(false) : [], runsCommandLines: true);
         var tools = invocation.Tools is { } invoker ? new ToolScriptBinding(invoker, ["alta", ExecToolName]) : null;
         var api = new CodeModeApi([.. alta.Functions, .. tools?.Functions ?? [], .. CodeModeDiscovery.Functions,
             .. agentHost is null ? [] : CodeModeAgentBinding.Functions, CodeModeAskBinding.Function, CodeModeNotifyBinding.Function, .. CodeModeValueBinding.Functions]);

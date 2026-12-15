@@ -59,7 +59,12 @@ public sealed class PluginAltaCommandContributor : IAltaCommandContributor
     private static readonly FrozenDictionary<string, (string Assembly, string Type)> SandboxRootOwners = new Dictionary<string, (string Assembly, string Type)>(StringComparer.OrdinalIgnoreCase)
     {
         ["mcp"] = ("CodeAlta.Plugin.Mcp", "CodeAlta.Plugin.Mcp.McpPlugin"),
+        ["browser"] = ("CodeAlta.Plugin.Browser", "CodeAlta.Plugin.Browser.BrowserPlugin"),
     }.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
+
+    internal static bool IsReservedRoot(string root) => ReservedRootCommands.Contains(root);
+
+    internal static bool IsSandboxOwnedRoot(string root) => SandboxRootOwners.ContainsKey(root);
 
     /// <inheritdoc />
     public IEnumerable<CommandNode> CreateCommandLineNodes(AltaCommandContributionContext context)
@@ -119,7 +124,7 @@ public sealed class PluginAltaCommandContributor : IAltaCommandContributor
         HashSet<string> usedRoots)
     {
         foreach (var contribution in contributions
-                     .Where(contribution => contribution.Origin.Allows(invocation.UnrestrictedSession) && !string.IsNullOrWhiteSpace(contribution.Command.Path))
+                     .Where(contribution => contribution.Origin.Allows(invocation.AllowsExternalPlugins) && !string.IsNullOrWhiteSpace(contribution.Command.Path))
                      .OrderBy(static contribution => contribution.Command.Order)
                      .ThenBy(static contribution => contribution.Command.Path, StringComparer.OrdinalIgnoreCase)
                      .ThenBy(static contribution => contribution.Plugin.RuntimeKey, StringComparer.OrdinalIgnoreCase))

@@ -202,7 +202,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         var (project, exitCode) = await ResolveWorkItemProjectAsync(context, projectRef).ConfigureAwait(false);
         if (project is null) return (null, [], exitCode);
         var trackers = new List<IIssueTracker>();
-        foreach (var source in (context.Services.Get<PluginRuntimeManager>()?.ActivePlugins ?? []).Where(plugin => plugin.Origin.Allows(context.UnrestrictedSession)).Select(static plugin => plugin.Instance).OfType<IIssueTrackerSource>())
+        foreach (var source in (context.Services.Get<PluginRuntimeManager>()?.ActivePlugins ?? []).Where(plugin => plugin.Origin.Allows(context.AllowsExternalPlugins)).Select(static plugin => plugin.Instance).OfType<IIssueTrackerSource>())
         {
             try
             {

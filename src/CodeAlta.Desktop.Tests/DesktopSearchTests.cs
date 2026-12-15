@@ -6,7 +6,10 @@ using CodeAlta.Desktop.Search;
 using CodeAlta.LiveTool;
 using CodeAlta.Orchestration.Hosting;
 using CodeAlta.Plugin.Mcp;
+using CodeAlta.Plugins;
+using CodeAlta.Plugins.Abstractions;
 using CodeAlta.Search;
+using XenoAtom.CommandLine;
 
 namespace CodeAlta.Desktop.Tests;
 
@@ -384,6 +387,71 @@ public sealed class DesktopSearchTests
         await UntilAsync(async () => (await QueryPlansAsync("albatross")).Hits.Count == 0);
         var customHit = (await QueryPlansAsync("flamingo")).Hits.Single();
         StringAssert.Contains(customHit.Extra!, "\"file\":\"docs/plans/2026-12-10-custom.md\"");
+    }
+
+    [TestMethod]
+    public async Task PluginAltaCommands_AreIndexedWithPluginTag_VisibleToUnsandboxedSearch_AndHiddenFromSandboxedSearch()
+    {
+        using var temp = new TempFolder();
+        var global = Directory.CreateDirectory(Path.Combine(temp.Path, "global")).FullName;
+        var project = Directory.CreateDirectory(Path.Combine(temp.Path, "project")).FullName;
+        var relay = new DesktopSearchRelay();
+        var quasarPlugin = new BuiltInPluginDefinition
+        {
+            Id = "quasar",
+            DisplayName = "Quasar",
+            Description = "Quasar telemetry plugin.",
+            Factory = static () => new QuasarCommandPlugin(),
+        };
+        await using var host = await CodeAltaHost.CreateAsync(new CodeAltaHostOptions
+        {
+            GlobalRoot = global, CurrentProjectPath = project, IsHeadless = true, AutoApproveOwnedPermissions = true, OwnedCommandReceiptCapacity = 32,
+            PluginBuiltIns = [DesktopSearchPlugin.Definition(relay), quasarPlugin],
+        }, CancellationToken.None);
+        await using var search = DesktopSearch.Start(host, relay, DesktopPlugins.CreateJournalCatalog(host.CatalogOptions), null, temp.Path, [], null, null,
+            new SearchIndexerOptions { StartDelay = TimeSpan.Zero, QuietStart = TimeSpan.Zero, FileQuiet = TimeSpan.FromMilliseconds(10) });
+        var commands = DesktopAltaTools.Attach(host, new AltaReminderService(new AltaServiceCollection()), search: search);
+        search.AttachCommands(commands);
+
+        var toolsRead = await search.Sources.List().Single(static source => source.Key == "tools").ReadAsync(null, CancellationToken.None);
+        var quasarDoc = toolsRead!.Documents.SingleOrDefault(static doc => doc.Ref == "alta:quasar");
+        Assert.IsNotNull(quasarDoc, "Plugin-contributed alta commands must be indexed by DesktopSearchSources.");
+        StringAssert.Contains(quasarDoc.Extra!, "\"plugin\":\"quasar\"");
+
+        // Unsandboxed callers (including Desktop MCP clients) can find the indexed plugin alta command.
+        var hit = await FirstHitAsync(commands, ["search", "quasar telemetry", "--kind", "tool"],
+            static record => record.GetProperty("ref").GetString() == "alta:quasar");
+        Assert.AreEqual("alta:quasar", hit.GetProperty("ref").GetString());
+
+        // Sandboxed callers do not see plugin-tagged alta commands in search results.
+        var sandboxedServices = new AltaServiceCollection()
+            .Add(host.CatalogOptions)
+            .Add(host.ProjectCatalog)
+            .Add(search.Service)
+            .Add(new AltaSandboxedSessions((_, _) => Task.FromResult<AltaSessionSandbox?>(new("strict", []))));
+        var sandboxedDispatcher = new AltaCommandDispatcher(new AltaCommandRegistry(), sandboxedServices);
+        var sandboxedResult = await sandboxedDispatcher.InvokeAsync(["search", "quasar telemetry", "--kind", "tool"],
+            caller: new AltaCallerIdentity { Kind = "agent", SourceSessionId = "boxed" });
+        Assert.AreEqual(AltaExitCodes.Success, sandboxedResult.ExitCode, sandboxedResult.Stdout + sandboxedResult.Stderr);
+        Assert.DoesNotContain("alta:quasar", sandboxedResult.Stdout);
+    }
+
+    private sealed class QuasarCommandPlugin : PluginBase
+    {
+        public override IEnumerable<PluginAltaCommandContribution> GetAltaCommands()
+        {
+            yield return new PluginAltaCommandContribution
+            {
+                Path = "quasar",
+                Description = "Inspect quasar telemetry readings.",
+                CreateCommandNode = _ =>
+                {
+                    var command = new XenoAtom.CommandLine.Command("quasar", "Inspect quasar telemetry readings.") { new CommandUsage(), new HelpOption() };
+                    command.Add((_, _) => ValueTask.FromResult(AltaExitCodes.Success));
+                    return command;
+                },
+            };
+        }
     }
 
     private static async Task UntilAsync(Func<Task<bool>> condition)

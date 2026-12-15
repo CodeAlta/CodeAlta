@@ -47,25 +47,60 @@ public sealed class SessionPluginDerivedEventProjector
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>Projection output and diagnostics.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="context"/> or <paramref name="events"/> is <see langword="null"/>.</exception>
-    public async ValueTask<SessionViewPluginDerivedEventProjectionResult> ProjectAsync(
+    public ValueTask<SessionViewPluginDerivedEventProjectionResult> ProjectAsync(
         SessionCommandContext context,
         IReadOnlyList<AgentEvent> events,
         bool isReplay,
         CancellationToken cancellationToken = default)
+        => ProjectCoreAsync(context, events, isReplay, hasInteractiveUi: false, unrestrictedSession: false, spaceId: null, cancellationToken);
+
+    /// <summary>
+    /// Projects replayed or live canonical events for an interactive frontend after the host has verified whether
+    /// the session is unrestricted. Sandboxed or unidentified sessions still exclude external plugins.
+    /// </summary>
+    /// <param name="context">The session-view command context.</param>
+    /// <param name="events">Canonical agent events to project.</param>
+    /// <param name="isReplay">Whether the events came from history replay.</param>
+    /// <param name="unrestrictedSession">True only when the host verified that this session is not sandboxed.</param>
+    /// <param name="spaceId">The space id of the session, when known.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>Projection output and diagnostics.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="context"/> or <paramref name="events"/> is <see langword="null"/>.</exception>
+    public ValueTask<SessionViewPluginDerivedEventProjectionResult> ProjectInteractiveAsync(
+        SessionCommandContext context,
+        IReadOnlyList<AgentEvent> events,
+        bool isReplay,
+        bool unrestrictedSession,
+        string? spaceId = null,
+        CancellationToken cancellationToken = default)
+        => ProjectCoreAsync(context, events, isReplay, hasInteractiveUi: true, unrestrictedSession, spaceId, cancellationToken);
+
+    private async ValueTask<SessionViewPluginDerivedEventProjectionResult> ProjectCoreAsync(
+        SessionCommandContext context,
+        IReadOnlyList<AgentEvent> events,
+        bool isReplay,
+        bool hasInteractiveUi,
+        bool unrestrictedSession,
+        string? spaceId,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(events);
 
+        var sessionId = context.SessionId ?? context.SessionDraftId;
+        var allowExternal = hasInteractiveUi && unrestrictedSession && !string.IsNullOrWhiteSpace(sessionId);
         var options = new PluginAdapterOperationOptions
         {
             ProjectId = context.ProjectId,
             ProjectPath = context.ProjectPath,
-            SessionId = context.SessionId ?? context.SessionDraftId,
+            SessionId = sessionId,
+            SpaceId = spaceId,
             RunId = events.LastOrDefault(static @event => @event.RunId is not null)?.RunId?.Value,
             ProviderId = context.ModelProviderId,
             Model = context.ModelId,
-            HasInteractiveUi = false,
-            IsHeadless = true,
+            HasInteractiveUi = hasInteractiveUi,
+            IsHeadless = !hasInteractiveUi,
+            UnrestrictedSession = allowExternal,
         };
         var registrations = _getSessionEventProjectors(options);
         if (registrations.Count == 0 || events.Count == 0)
@@ -77,7 +112,7 @@ public sealed class SessionPluginDerivedEventProjector
         var diagnostics = new List<PluginRuntimeDiagnostic>();
         foreach (var registration in registrations)
         {
-            if (!registration.Origin.Allows(false) || registration.Contribution is not PluginSessionEventProjectionContribution contribution)
+            if (!registration.Origin.Allows(allowExternal) || registration.Contribution is not PluginSessionEventProjectionContribution contribution)
             {
                 continue;
             }

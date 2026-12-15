@@ -114,6 +114,49 @@ public sealed class PluginContributionAdapterServiceTests
     }
 
     [TestMethod]
+    public async Task ExternalHostUi_AllowsInteractiveHostContributions_WhileBlockingAgentHooksToolsAndHeadless()
+    {
+        var registry = new PluginContributionRegistry();
+        var package = new SourcePluginPackage
+        {
+            PackageId = "external-ui", EntryFilePath = "plugin.cs", PackageDirectory = AppContext.BaseDirectory,
+            Root = new PluginRoot { RootPath = "root", Scope = PluginScope.Global, Origin = new(PluginOriginKind.External, "owner", "revision") },
+        };
+        var activation = await new PluginRuntimeActivator(registry).ActivateAsync(CreateDiscovered<ExternalUiPlugin>(), package, null,
+            new PluginActivationOptions { HostInfo = CreateHostInfo() with { IsHeadless = false, HasInteractiveUi = true, Frontend = PluginFrontends.Desktop } });
+        await using var active = activation.ActivePlugin!;
+        var plugin = (ExternalUiPlugin)active.Instance!;
+        var adapter = new PluginContributionAdapterService(registry);
+
+        var hostUi = new PluginAdapterOperationOptions { HasInteractiveUi = true, UnrestrictedHostUi = true };
+        Assert.AreEqual(1, adapter.GetStatusEntries([active], PluginUiRegion.SessionStatus, hostUi).Count);
+        Assert.AreEqual(1, adapter.GetButtonEntries([active], PluginButtonPlace.TitleBar, null, hostUi).Count);
+        Assert.AreEqual(1, adapter.CreateContentEntries([active], PluginUiRegion.SessionFooter, hostUi).Count);
+        var command = (PluginCommandContribution)adapter.GetContributions<PluginCommandContribution>(PluginPoint.Command, hostUi).Single().Contribution;
+        await adapter.ExecuteCommandAsync([active], command, hostUi with { ProjectId = "p1" });
+        Assert.AreEqual("p1", plugin.LastCommandProjectId);
+
+        Assert.AreEqual(0, (await adapter.GetLandingCardEntriesAsync([active], null, null, TimeSpan.FromSeconds(5))).Count, "default landing card read fails closed");
+        Assert.AreEqual(1, (await adapter.GetLandingCardEntriesAsync([active], null, null, TimeSpan.FromSeconds(5), allowExternal: true)).Count);
+
+        // Non-interactive, headless, resources, agent tools, and session hooks stay blocked even if UnrestrictedHostUi is set.
+        Assert.AreEqual(0, adapter.GetContributions<PluginCommandContribution>(PluginPoint.Command, hostUi with { HasInteractiveUi = false }).Count);
+        Assert.AreEqual(0, adapter.GetContributions<PluginCommandContribution>(PluginPoint.Command, hostUi with { IsHeadless = true }).Count);
+        Assert.IsEmpty(adapter.GetResources([active], hostUi));
+        Assert.IsEmpty(adapter.GetAgentTools(hostUi));
+        var beforeUnsandboxedTemplate = CreateBeforeRunTemplate(active, "hello");
+        var beforeWithHostUi = await adapter.BeforeAgentRunAsync([active], beforeUnsandboxedTemplate, hostUi);
+        Assert.IsEmpty(beforeWithHostUi.Result.AdditionalMessages);
+        var sandboxedTemplate = new PluginBeforeAgentRunContext
+        {
+            Plugin = active.Descriptor, Services = active.RuntimeContext.Services, ActiveToolNames = [], SandboxMcpServers = [],
+        };
+        var sandboxed = await adapter.BeforeAgentRunAsync([active], sandboxedTemplate, hostUi with { SessionId = "boxed", UnrestrictedSession = true });
+        Assert.IsEmpty(sandboxed.Result.AdditionalMessages);
+        Assert.AreEqual(0, plugin.BeforeCalls);
+    }
+
+    [TestMethod]
     public async Task RuntimeCallbackAdapters_InvokeBeforeRunToolsResultsAndEvents()
     {
         var (registry, active) = await ActivateAsync<ComprehensivePlugin>();
@@ -597,6 +640,64 @@ public sealed class PluginContributionAdapterServiceTests
             => new(
                 new AgentToolSpec(name, "sample", JsonSerializer.SerializeToElement(new Dictionary<string, object?>())),
                 static (_, _) => Task.FromResult(new AgentToolResult(true, [new AgentToolResultItem.Text("tool")])));
+    }
+
+    public sealed class ExternalUiPlugin : PluginBase
+    {
+        public string? LastCommandProjectId { get; private set; }
+        public int BeforeCalls { get; private set; }
+
+        public override IEnumerable<PluginCommandContribution> GetCommands()
+        {
+            yield return Command.Shell("open", "Opens view.", (context, _) =>
+            {
+                LastCommandProjectId = context.ProjectId;
+                return ValueTask.FromResult(PluginCommandResult.Handled);
+            });
+        }
+
+        public override IEnumerable<PluginUiContribution> GetUiContributions()
+        {
+            yield return new PluginStatusContribution
+            {
+                Region = PluginUiRegion.SessionStatus,
+                Name = "ext-status",
+                GetStatus = static _ => new PluginStatusItem { Label = "Cost", Text = "$0.42", Command = "open" },
+            };
+            yield return PluginUi.Button(PluginButtonPlace.TitleBar, "ext-btn", icon: "dollar-sign", label: "Costs") with { Command = "open" };
+            yield return PluginUi.Content(PluginUiRegion.SessionFooter, static _ => new PluginRenderResult { Text = "footer" }, "ext-footer");
+        }
+
+        public override IEnumerable<PluginLandingCardContribution> GetLandingCards()
+        {
+            yield return new PluginLandingCardContribution
+            {
+                Id = "ext-card",
+                Title = "External",
+                GetCard = static (_, _) => ValueTask.FromResult<PluginLandingCard?>(PluginLandingCard.Of("<p>ok</p>")),
+            };
+        }
+
+        public override IEnumerable<PluginAgentToolContribution> GetAgentTools()
+        {
+            yield return AgentTool.Create(new AgentToolDefinition(
+                new AgentToolSpec("ext_ui_tool", "sample", JsonSerializer.SerializeToElement(new Dictionary<string, object?>())),
+                static (_, _) => Task.FromResult(new AgentToolResult(true, [new AgentToolResultItem.Text("tool")]))));
+        }
+
+        public override IEnumerable<PluginResourceContribution> GetResources()
+        {
+            yield return new PluginResourceContribution { Kind = PluginResourceKind.SkillRoot, Path = "skills" };
+        }
+
+        public override ValueTask<PluginBeforeAgentRunResult?> OnBeforeAgentRunAsync(PluginBeforeAgentRunContext context, CancellationToken cancellationToken = default)
+        {
+            BeforeCalls++;
+            return ValueTask.FromResult<PluginBeforeAgentRunResult?>(new PluginBeforeAgentRunResult
+            {
+                AdditionalMessages = [new PluginPromptMessage { Role = PluginPromptMessageRole.Developer, Content = "blocked" }],
+            });
+        }
     }
 
     public sealed class FailingCommandPlugin : PluginBase

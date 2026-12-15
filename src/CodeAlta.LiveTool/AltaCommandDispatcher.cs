@@ -152,7 +152,28 @@ public sealed class AltaCommandDispatcher
     public IReadOnlyList<Scripts.AltaCommandDescriptor> Describe(AltaCallerIdentity caller, string? cwd)
     {
         ArgumentNullException.ThrowIfNull(caller);
-        return _registry.Describe(new AltaCommandContext
+        return _registry.Describe(CreateDescribeContext(caller, cwd, CancellationToken.None));
+    }
+
+    /// <summary>
+    /// Describes the commands a caller gets after resolving session sub-session, sandbox, and plugin gates.
+    /// </summary>
+    /// <param name="caller">The caller.</param>
+    /// <param name="cwd">The folder of the caller.</param>
+    /// <param name="cancellationToken">Cancels the gate resolution.</param>
+    /// <returns>The commands.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="caller"/> is null.</exception>
+    public ValueTask<IReadOnlyList<Scripts.AltaCommandDescriptor>> DescribeAsync(
+        AltaCallerIdentity caller,
+        string? cwd,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(caller);
+        return _registry.DescribeAsync(CreateDescribeContext(caller, cwd, cancellationToken));
+    }
+
+    private AltaCommandContext CreateDescribeContext(AltaCallerIdentity caller, string? cwd, CancellationToken cancellationToken)
+        => new()
         {
             Caller = caller,
             Services = _services,
@@ -161,8 +182,8 @@ public sealed class AltaCommandDispatcher
             Stderr = TextWriter.Null,
             Cwd = cwd,
             CorrelationId = CreateCorrelationId(),
-        });
-    }
+            CancellationToken = cancellationToken,
+        };
 
     /// <summary>Creates a compact correlation id.</summary>
     public static string CreateCorrelationId()

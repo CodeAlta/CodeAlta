@@ -99,6 +99,12 @@ internal sealed class SessionPluginEventsService
     {
     }
 
+    /// <summary>Checks whether a session is positively verified as unrestricted; when null, external projections stay excluded.</summary>
+    internal Func<string, CancellationToken, ValueTask<bool>>? IsUnrestrictedSession { get; init; }
+
+    /// <summary>Resolves the space id of a session, when known.</summary>
+    internal Func<string, CancellationToken, ValueTask<string?>>? SessionSpace { get; init; }
+
     /// <summary>Returns the cards of the turns that have an event at or after <c>NotBefore</c>, oldest first.</summary>
     [NeoRpcMethod("read")]
     public async Task<SessionPluginEventsResponse> ReadAsync(SessionPluginEventsRequest request, CancellationToken cancellationToken)
@@ -112,7 +118,7 @@ internal sealed class SessionPluginEventsService
         try
         {
             var statistics = await _statisticsEnabled(request.ProjectId, cancellationToken).ConfigureAwait(false);
-            var others = await OtherProjectionsAsync(request.ProjectId, cancellationToken).ConfigureAwait(false);
+            var others = await OtherProjectionsAsync(sessionId, request.ProjectId, cancellationToken).ConfigureAwait(false);
             if (!statistics && others.Count == 0) return new("ok", sessionId, []);
             var events = await ReadTurnsAsync(_read, sessionId, request.NotBefore, cancellationToken).ConfigureAwait(false);
             if (events.Count == 0) return new("ok", sessionId, []);
@@ -225,12 +231,22 @@ internal sealed class SessionPluginEventsService
     /// cards come from this service's own instance, with its switch read from the configuration at each call.
     /// </summary>
     private async ValueTask<IReadOnlyList<(CodeAlta.Plugins.PluginContributionRegistration Registration, string? ProjectPath)>> OtherProjectionsAsync(
-        string? projectId, CancellationToken cancellationToken)
+        string sessionId, string? projectId, CancellationToken cancellationToken)
     {
         if (_plugins is null || _projects is null) return [];
         var project = await SettingsProjectScope.ResolveAsync(_projects, projectId, allowArchived: true, cancellationToken).ConfigureAwait(false);
         if (project.Status != "ok") return [];
-        var options = new CodeAlta.Plugins.PluginAdapterOperationOptions { ProjectId = projectId, ProjectPath = project.Root, HasInteractiveUi = true };
+        var unrestricted = IsUnrestrictedSession is { } check && await check(sessionId, cancellationToken).ConfigureAwait(false);
+        var spaceId = SessionSpace is { } space ? await space(sessionId, cancellationToken).ConfigureAwait(false) : null;
+        var options = new CodeAlta.Plugins.PluginAdapterOperationOptions
+        {
+            ProjectId = projectId,
+            ProjectPath = project.Root,
+            SessionId = sessionId,
+            SpaceId = spaceId,
+            HasInteractiveUi = true,
+            UnrestrictedSession = unrestricted,
+        };
         return [.. _plugins.Adapter.GetContributions<PluginSessionEventProjectionContribution>(PluginPoint.SessionEventProjection, options)
             .Where(static registration => !string.Equals(registration.Handle.PluginRuntimeKey, StatisticsHandle.PluginRuntimeKey, StringComparison.Ordinal))
             .Select(registration => (registration, project.Root))];
