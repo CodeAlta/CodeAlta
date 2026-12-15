@@ -506,7 +506,7 @@ public sealed class DesktopShellTests
         StringAssert.Contains(DesktopIntegration.LinuxDesktopEntry("/home/me/.dotnet/tools/alta", null, "/home/me/.dotnet"),
             "Exec=env \"DOTNET_ROOT=/home/me/.dotnet\" \"/home/me/.dotnet/tools/alta\"\n");
         // Characters the entry's syntax reserves are escaped.
-        Assert.AreEqual("\"/home/a b/50%%/\\$x/alta\"", DesktopIntegration.DesktopEntryArgument("/home/a b/50%/$x/alta"));
+        Assert.AreEqual("\"/home/a b/50%%/\\\\$x/alta\"", DesktopIntegration.DesktopEntryArgument("/home/a b/50%/$x/alta"));
     }
 
     [TestMethod]

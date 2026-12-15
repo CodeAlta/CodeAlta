@@ -8,13 +8,15 @@ import type { ExternalEditorsResponse } from "#neoastra";
 import { ExternalEditorSettings, type ExternalEditorSettingsApi } from "./externalEditors/ExternalEditorSettings";
 
 /** Window behavior preferences; their existing stores and shell callbacks remain owned by the window. */
-export function GeneralSettings({ remoteControl, closing, keepAwake, turnAlerts, externalEditor }: {
+export function GeneralSettings({ remoteControl, closing, keepAwake, deepLinks, turnAlerts, externalEditor }: {
   /** Whether the sessions that had Remote Control on have it turned on again when CodeAlta starts. */
   remoteControl?: { reconnect: boolean; set: (value: boolean) => void } | null;
   /** What closing the window does; absent where the application cannot stay anywhere without it. */
   closing?: { behavior: CloseBehavior; platform: string; trayIcon?: boolean; set: (value: CloseBehavior) => void } | null;
   /** Whether the computer is kept from going to idle sleep while CodeAlta runs; absent where the window has no host to ask. */
   keepAwake?: { on: boolean; set: (value: boolean) => void } | null;
+  /** Whether external codealta:// deep links are enabled; absent where the window has no host to ask. */
+  deepLinks?: { on: boolean; blockedByPolicy?: boolean; policyServer?: string | null; set: (value: boolean) => void } | null;
   /** What tells the user that a session is done or waits for them while CodeAlta is in the background; absent where the window has no host to ask. */
   turnAlerts?: { mode: TurnAlertMode; platform: string; set: (value: TurnAlertMode) => void } | null;
   /** The editor folders are opened in beside the code editor; absent where the window has no host to ask. */
@@ -37,7 +39,7 @@ export function GeneralSettings({ remoteControl, closing, keepAwake, turnAlerts,
         <h2 id="settings-welcome-title">{t("Welcome page")}</h2>
         <LandingSettings />
       </Card>
-      {(remoteControl || closing || keepAwake) && <Card className="appearance-settings" aria-labelledby="settings-startup-title">
+      {(remoteControl || closing || keepAwake || deepLinks) && <Card className="appearance-settings" aria-labelledby="settings-startup-title">
         <h2 id="settings-startup-title">{t("Startup and closing")}</h2>
         {remoteControl && <Field setting="general.reconnect_remote_control" label={t("Turn Remote Control back on when CodeAlta starts")} htmlFor="settings-reconnect-remote-control"
           notice={<p className="settings-field-help">{t(remoteControl.reconnect
@@ -58,6 +60,18 @@ export function GeneralSettings({ remoteControl, closing, keepAwake, turnAlerts,
             : "The computer sleeps as its power settings say; sessions, automations and reminders wait until it wakes.")}</p>}>
           <Switch id="settings-keep-awake" className="settings-checkbox" checked={keepAwake.on}
             onChange={event => keepAwake.set(event.currentTarget.checked)} />
+        </Field>}
+        {deepLinks && <Field setting="general.deep_links" label={t("Open codealta:// links")} htmlFor="settings-deep-links"
+          notice={<p className="settings-field-help">{deepLinks.blockedByPolicy
+            ? deepLinks.policyServer
+              ? t("Disabled by your organization’s policy ({server}).", { server: deepLinks.policyServer })
+              : t("External codealta:// links are disabled by your organization’s policy.")
+            : t(deepLinks.on
+              ? "Allow external codealta:// links to open a new session with a prefilled prompt. Prompts are never sent automatically."
+              : "External codealta:// links are ignored and unregistered from this computer.")}</p>}>
+          <Switch id="settings-deep-links" className="settings-checkbox" checked={!deepLinks.blockedByPolicy && deepLinks.on}
+            disabled={!!deepLinks.blockedByPolicy}
+            onChange={event => deepLinks.set(event.currentTarget.checked)} />
         </Field>}
       </Card>}
       {turnAlerts && <Card className="appearance-settings" aria-labelledby="settings-notifications-title">

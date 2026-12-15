@@ -46,14 +46,20 @@ public sealed class FleetPolicyRpcTests
             var home = await service.PolicyAsync(new FleetServerLinkRequest(epoch, linkId), token);
             Assert.AreEqual(("ok", true, 0, null), (home.Status, home.CanSign, home.Number, home.Stop), home.Message);
 
-            var rules = new FleetPolicyRulesView(["anthropic"], null, null, null, null, null, false, 120, null, null, null);
+            var rules = new FleetPolicyRulesView(["anthropic"], null, null, null, null, null, false, 120, null, null, null, DeepLinks: false);
             var preview = await service.PreparePolicyAsync(new FleetPolicyChangeRequest(epoch, linkId, rules, null), token);
             Assert.AreEqual("ok", preview.Status, preview.Message);
-            CollectionAssert.AreEqual(new[] { "Only these kinds of providers: anthropic", "Agents start no work on other machines", "A session of the fleet stops after 120 minutes" },
+            CollectionAssert.AreEqual(new[] { "Only these kinds of providers: anthropic", "Agents start no work on other machines", "A session of the fleet stops after 120 minutes",
+                "External codealta:// links are not allowed" },
                 preview.Changes.ToArray());
             Assert.AreEqual("changed", (await service.SignPolicyAsync(new FleetPolicySignRequest(epoch, linkId, rules, null, ["Only these kinds of providers: anthropic"]), token)).Status,
                 "nothing is signed but what was read");
             Assert.AreEqual("ok", (await service.SignPolicyAsync(new FleetPolicySignRequest(epoch, linkId, rules, null, preview.Changes), token)).Status);
+
+            Assert.IsFalse((await service.PolicyAsync(new FleetServerLinkRequest(epoch, linkId), token)).Rules!.DeepLinks);
+            Assert.IsNotNull(servers.DeepLinksBlockedBy());
+            await using (var cold = new DesktopFleetServers(host, "Desktop", "4.0.0"))
+                Assert.AreEqual(servers.DeepLinksBlockedBy(), cold.DeepLinksBlockedBy(), "The pin applies before the connectors start.");
 
             var stop = new FleetPolicyStopView("fleet", [], [], "A leaked key", []);
             var stopping = await service.PreparePolicyAsync(new FleetPolicyChangeRequest(epoch, linkId, rules, stop), token);
@@ -67,10 +73,12 @@ public sealed class FleetPolicyRpcTests
             Assert.AreEqual(("fleet", "A leaked key"), (banner?.Scope, banner?.Reason), "the state of the link carries the stop for the banner");
             Assert.IsNotNull(servers.Policy.Halt, "a stop of every machine reaches this computer too");
 
+            rules = rules with { DeepLinks = null };
             var lifting = await service.PreparePolicyAsync(new FleetPolicyChangeRequest(epoch, linkId, rules, null), token);
             Assert.AreEqual("ok", (await service.SignPolicyAsync(new FleetPolicySignRequest(epoch, linkId, rules, null, lifting.Changes), token)).Status);
             Assert.IsNull((await service.PolicyAsync(new FleetServerLinkRequest(epoch, linkId), token)).Stop);
             Assert.IsNull((await service.StatusAsync(new FleetServerRequest(epoch), token)).Servers.Single().Stop);
+            Assert.IsNull(servers.DeepLinksBlockedBy());
         }
         finally
         {

@@ -66,7 +66,40 @@ internal sealed record DesktopShellEvent(string Kind, int RunningSessions, int B
     /// <summary>The key chord of a <c>browser-shortcut</c> notice, as NeoAstra writes it (<c>Ctrl+Shift+P</c>).</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? Chord { get; init; }
+
+    /// <summary>The new session and optional prefilled prompt of an <c>open-new-session</c> notice.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public DesktopShellNewSession? NewSession { get; init; }
+
+    /// <summary>The unknown folder confirmation of a <c>deep-link-confirm-folder</c> notice.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public DesktopShellDeepLinkConfirm? DeepLinkConfirm { get; init; }
+
+    /// <summary>The rejection details of a <c>deep-link-rejected</c> notice.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public DesktopShellDeepLinkRejected? DeepLinkRejected { get; init; }
 }
+
+/// <summary>Opens a new session (never auto-sent) in a project or global chat with an optional prefilled prompt.</summary>
+internal sealed record DesktopShellNewSession(
+    string? ProjectId,
+    string? SpaceId,
+    string? Prompt,
+    bool ExternalLink,
+    bool PromptTruncated = false,
+    int OriginalPromptLength = 0);
+
+/// <summary>Asks the user to confirm adding an unknown folder requested by an external <c>codealta://</c> link.</summary>
+internal sealed record DesktopShellDeepLinkConfirm(
+    string RequestId,
+    string Folder,
+    string? SpaceName,
+    string? Prompt,
+    bool PromptTruncated = false,
+    int OriginalPromptLength = 0);
+
+/// <summary>Reports why an external <c>codealta://</c> link was refused or could not be opened.</summary>
+internal sealed record DesktopShellDeepLinkRejected(string Reason, string Message);
 
 /// <summary>What was dropped on a window from the file manager, for the page of that window.</summary>
 /// <param name="X">Where, in CSS pixels from the left of the page.</param>
@@ -99,6 +132,8 @@ internal sealed class DesktopShell
     private readonly Action _exit;
     private readonly Lock _gate = new();
     private readonly Lock _keepAwakeApply = new();
+    private readonly Lock _deepLinksApply = new();
+    private (bool Enabled, string? Server)? _appliedLinks;
     private readonly Lock _widthNotices = new();
     // The pages that watch, each with the label of the view of its window: the questions of an exit go to the main one.
     private readonly List<(string Label, Action<DesktopShellEvent> Watcher)> _watchers = [];
@@ -110,8 +145,9 @@ internal sealed class DesktopShell
     private bool _exiting;
     private bool _exitPending;
     private bool _entryAdded;
-    // The project or the session to show that came before any page watched (see ShowProject and ShowSession).
-    private DesktopShellEvent? _pendingShow;
+    // Notices for the main page that arrived before any page watched (cold start: show-project, show-session, deep links).
+    private readonly Queue<DesktopShellEvent> _pendingShows = new();
+    private const int MaxPendingShows = 8;
     private int _pickingFolder;
 
     /// <param name="window">The main window.</param>
@@ -297,6 +333,36 @@ internal sealed class DesktopShell
     }
 
     /// <summary>
+    /// Shows the window and tells the page to open a new session with an optional prefilled prompt (<c>open-new-session</c>).
+    /// Never sends automatically.
+    /// </summary>
+    internal void OpenNewSession(DesktopShellNewSession request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ShowInMainPage(new DesktopShellEvent("open-new-session", 0, ProjectId: request.ProjectId, SpaceId: request.SpaceId) { NewSession = request });
+    }
+
+    /// <summary>
+    /// Shows the window and asks the user to confirm adding an unknown folder from an external <c>codealta://</c> link.
+    /// </summary>
+    internal void ConfirmDeepLinkFolder(DesktopShellDeepLinkConfirm confirm)
+    {
+        ArgumentNullException.ThrowIfNull(confirm);
+        ShowInMainPage(new DesktopShellEvent("deep-link-confirm-folder", 0) { DeepLinkConfirm = confirm });
+    }
+
+    /// <summary>
+    /// Shows the window and informs the user that an external <c>codealta://</c> link was refused or invalid.
+    /// </summary>
+    internal void RejectDeepLink(DesktopShellDeepLinkRejected rejected)
+    {
+        ArgumentNullException.ThrowIfNull(rejected);
+        ShowInMainPage(new DesktopShellEvent("deep-link-rejected", 0) { DeepLinkRejected = rejected });
+    }
+
+    internal Action? DeepLinksDisabled { get; set; }
+
+    /// <summary>
     /// Tells the session's window to show the built-in browser beside the session (<c>show-browser</c>):
     /// the user opened it, or an agent began to browse in it. The window is not brought to the front: the user may be
     /// elsewhere while an agent works.
@@ -331,14 +397,18 @@ internal sealed class DesktopShell
 
     private void ShowInMainPage(DesktopShellEvent notice)
     {
-        bool watched;
+        Action<DesktopShellEvent>[] watchers;
         lock (_gate)
         {
-            watched = _watchers.Any(static entry => entry.Label == Windows.DesktopWindows.MainLabel);
-            _pendingShow = watched ? null : notice;
+            watchers = [.. _watchers.Where(static entry => entry.Label == Windows.DesktopWindows.MainLabel).Select(static entry => entry.Watcher)];
+            if (watchers.Length == 0)
+            {
+                while (_pendingShows.Count >= MaxPendingShows) _pendingShows.Dequeue();
+                _pendingShows.Enqueue(notice);
+            }
         }
 
-        if (watched) PublishTo(Windows.DesktopWindows.MainLabel, notice);
+        foreach (var watcher in watchers) watcher(notice);
         Show();
     }
 
@@ -617,6 +687,62 @@ internal sealed class DesktopShell
         _writer.Write();
     }
 
+    /// <summary>The user's setting: whether external <c>codealta://</c> deep links are enabled.</summary>
+    internal bool DeepLinks { get { lock (_gate) return _preferences.DeepLinks; } }
+
+    /// <summary>Returns the server whose verified organization policy disables deep links, or null.</summary>
+    internal Func<string?>? DeepLinksPolicyBlockedBy { get; set; }
+
+    /// <summary>Whether external <c>codealta://</c> deep links are disabled by an organization policy.</summary>
+    internal bool DeepLinksBlockedByPolicy => DeepLinksPolicyBlockedBy?.Invoke() is not null;
+
+    /// <summary>Whether external <c>codealta://</c> deep links are effectively enabled (user setting on and not blocked by policy).</summary>
+    internal bool DeepLinksEffective => DeepLinks && !DeepLinksBlockedByPolicy;
+
+    /// <summary>Applies the effective deep-link registration state to the OS; null when registration is not managed.</summary>
+    internal Action<bool>? ApplyDeepLinks { get; set; }
+
+    /// <summary>Changes the user's deep-link setting, persists it, and syncs OS registration.</summary>
+    internal void SetDeepLinks(bool value)
+    {
+        DesktopPreferences? preferences = null;
+        lock (_gate)
+        {
+            if (_preferences.DeepLinks != value) preferences = _preferences = _preferences with { DeepLinks = value };
+        }
+
+        if (preferences is null) return;
+        _writer.Write();
+        SyncDeepLinksRegistration();
+    }
+
+    /// <summary>Synchronizes the OS URL handler registration with the current effective state (setting and policy).</summary>
+    internal void SyncDeepLinksRegistration()
+    {
+        lock (_deepLinksApply)
+        {
+            var server = DeepLinksPolicyBlockedBy?.Invoke();
+            var enabled = DeepLinks;
+            if (_appliedLinks == (enabled, server)) return;
+            _appliedLinks = (enabled, server);
+            var effective = enabled && server is null;
+            if (!effective)
+            {
+                DeepLinksDisabled?.Invoke();
+                lock (_gate)
+                {
+                    for (var left = _pendingShows.Count; left > 0; left--)
+                    {
+                        var item = _pendingShows.Dequeue();
+                        if (item.NewSession?.ExternalLink != true && item.DeepLinkConfirm is null) _pendingShows.Enqueue(item);
+                    }
+                }
+            }
+            Publish(new("deep-links-policy", 0));
+            ApplyDeepLinks?.Invoke(effective);
+        }
+    }
+
     /// <summary>
     /// The user's setting: what tells the user that a session is done or waits for them while CodeAlta is in the
     /// background. A notification and the mark of the application unless the user chose otherwise; it applies at once.
@@ -837,15 +963,16 @@ internal sealed class DesktopShell
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(label);
         ArgumentNullException.ThrowIfNull(watcher);
-        DesktopShellEvent? pending = null;
         var entry = (label, watcher);
         lock (_gate)
         {
             _watchers.Add(entry);
-            if (label == Windows.DesktopWindows.MainLabel) (pending, _pendingShow) = (_pendingShow, null);
+            // Watchers only enqueue to their nonblocking channel. A warm launch must not
+            // overtake a cold one between registration and replay.
+            if (label == Windows.DesktopWindows.MainLabel)
+                while (_pendingShows.TryDequeue(out var pending)) watcher(pending);
         }
 
-        if (pending is not null) watcher(pending);
         return new Registration(this, entry);
     }
 

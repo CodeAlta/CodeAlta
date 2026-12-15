@@ -159,6 +159,18 @@ internal static class DesktopTerminalStart
             arguments.Add(port.ToString(System.Globalization.CultureInfo.InvariantCulture));
         }
 
+        if (options.DeepLinkUrl is { } deepLinkUrl)
+        {
+            arguments.Add(DesktopCommandLine.OpenUrlOption);
+            arguments.Add(deepLinkUrl);
+        }
+
+        if (options.Prompt is { } prompt)
+        {
+            arguments.Add(DesktopCommandLine.PromptOption);
+            arguments.Add(prompt);
+        }
+
         // The folders to add as projects, as full paths: the application may run from another folder.
         foreach (var space in options.Spaces)
         {

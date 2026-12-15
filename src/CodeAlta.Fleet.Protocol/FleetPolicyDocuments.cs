@@ -23,6 +23,7 @@ namespace CodeAlta.Fleet.Protocol;
 /// <param name="PermissionMode">The widest permission mode of the work: <c>default</c> (ask), <c>acceptEdits</c> or <c>bypassPermissions</c>; null for no limit.</param>
 /// <param name="PublishFacts">Whether the sessions of the organization's spaces publish their facts (never their content) and cannot be Private towards it.</param>
 /// <param name="AccountCredentials">Whether every automation runs with account credentials only, personal ones included.</param>
+/// <param name="DeepLinks">Whether machines may open external <c>codealta://</c> links; null or true for what each machine allows, false to disable them.</param>
 public sealed record FleetPolicyRules(
     [property: JsonPropertyName("providers"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? Providers = null,
     [property: JsonPropertyName("models"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? Models = null,
@@ -34,7 +35,8 @@ public sealed record FleetPolicyRules(
     [property: JsonPropertyName("maxSessionMinutes"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? MaxSessionMinutes = null,
     [property: JsonPropertyName("permissionMode"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PermissionMode = null,
     [property: JsonPropertyName("publishFacts"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? PublishFacts = null,
-    [property: JsonPropertyName("accountCredentials"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? AccountCredentials = null)
+    [property: JsonPropertyName("accountCredentials"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? AccountCredentials = null,
+    [property: JsonPropertyName("deepLinks"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? DeepLinks = null)
 {
     /// <summary>Gets the rules that say nothing.</summary>
     public static FleetPolicyRules None { get; } = new();
@@ -460,6 +462,8 @@ public static class FleetPolicyDocuments
             "Sessions may be Private towards the organization");
         Flag(old.AccountCredentials, rules.AccountCredentials, value => value ? "Every automation runs with account credentials" : "Personal automations may use a subscription",
             "Personal automations may use a subscription");
+        Flag(old.DeepLinks, rules.DeepLinks, value => value ? "External codealta:// links are allowed as each machine allows" : "External codealta:// links are not allowed",
+            "External codealta:// links are allowed as each machine allows");
 
         var (was, stop) = (before.Stop, after.Stop);
         if (stop is not null && (was is null || !SameStop(was, stop)))

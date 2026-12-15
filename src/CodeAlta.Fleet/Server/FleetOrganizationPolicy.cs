@@ -1,6 +1,7 @@
 using System.Buffers.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using CodeAlta.Core.IO;
 using CodeAlta.Fleet.Identity;
 using CodeAlta.Fleet.Protocol;
 
@@ -261,6 +262,36 @@ public sealed class FleetOrganizationPolicy
     /// </summary>
     public bool KeptPolicyUnreadable => Volatile.Read(ref _unreadable);
 
+    /// <summary>
+    /// Reads a persisted <c>policy.json</c> file on disk without constructing a device identity or touching the network,
+    /// returning <see langword="true"/> when the kept verified policy disables external <c>codealta://</c> deep links or
+    /// when an existing policy file is unreadable (fail-closed).
+    /// </summary>
+    /// <param name="path">Path to the link's <see cref="PinFileName"/> file.</param>
+    /// <returns><see langword="true"/> if deep links are blocked by the kept policy; <see langword="false"/> otherwise.</returns>
+    public static bool IsKeptDeepLinksBlocked(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        try
+        {
+            return ReadKept(path)?.Rules.DeepLinks == false;
+        }
+        catch (Exception exception) when (exception is JsonException or IOException or UnauthorizedAccessException)
+        {
+            // Existing policy file cannot be read: fail closed.
+            return true;
+        }
+    }
+
+    private static PolicyKept? ReadKept(string path)
+    {
+        using var stream = StagedFileReplacement.OpenReplacedFile(path);
+        if (stream is null) return null;
+        return JsonSerializer.Deserialize(stream, FleetPolicyKeptJson.Default.PolicyKept)
+            is { Root.Length: > 0, Number: > 0, Tip.Length: > 0, Rules: not null } kept
+                ? kept : throw new JsonException("Invalid kept policy.");
+    }
+
     // The policy this device verified, read back as it wrote it: the device trusts its own folder as it trusts its pins. A
     // file that exists but does not read fails closed: established restrictions never silently become "no policy".
     private FleetPolicyState? Read(out bool unreadable)
@@ -271,8 +302,7 @@ public sealed class FleetOrganizationPolicy
         {
             try
             {
-                if (JsonSerializer.Deserialize(File.ReadAllBytes(_path), FleetPolicyKeptJson.Default.PolicyKept) is not { Root.Length: > 0 } kept || kept.Rules is null)
-                    return Unreadable(out unreadable);
+                if (ReadKept(_path) is not { } kept) return null;
                 return new FleetPolicyState(kept.Organization, kept.Number, kept.Tip, kept.List, kept.Access, kept.Rules, kept.Stop, kept.Signer, kept.Time) { FirstHash = kept.Root };
             }
             catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
@@ -323,6 +353,6 @@ public sealed class FleetOrganizationPolicy
 internal sealed record PolicyKept(string Root, long Number, string Tip, string? Organization, long List, long Access, FleetPolicyRules Rules, FleetPolicyStop? Stop, string? Signer,
     DateTimeOffset? Time);
 
-[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = true)]
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = true, AllowDuplicateProperties = false)]
 [JsonSerializable(typeof(PolicyKept))]
 internal sealed partial class FleetPolicyKeptJson : JsonSerializerContext;

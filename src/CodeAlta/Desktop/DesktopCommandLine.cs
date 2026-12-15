@@ -62,6 +62,12 @@ internal sealed record DesktopLaunchOptions(string DataRoot, string CatalogRoot,
     /// <summary>The spaces the folders of <see cref="Projects"/> join (<c>--space</c>): ids, starts of ids or names. Empty for none.</summary>
     internal IReadOnlyList<string> Spaces { get; init; } = [];
 
+    /// <summary>An incoming <c>codealta://</c> deep link passed via the OS URL handler or CLI; null for none.</summary>
+    internal string? DeepLinkUrl { get; init; }
+
+    /// <summary>A prompt passed via <c>--prompt</c> to prefill in a new session composer (never auto-sent); null for none.</summary>
+    internal string? Prompt { get; init; }
+
     /// <summary>
     /// The folder of a separate profile (<c>--profile</c>, <c>CODEALTA_HOME</c>), as a full path: its own configuration,
     /// sessions and window data, in place of <c>~/.alta</c>. Null for the profile of the user.
@@ -121,6 +127,15 @@ internal static class DesktopCommandLine
     /// <summary>Names a space the folders given join.</summary>
     internal const string SpaceOption = "--space";
 
+    /// <summary>Opens a <c>codealta://</c> deep link (used by OS URL scheme registration and CLI).</summary>
+    internal const string OpenUrlOption = "--open-url";
+
+    /// <summary>Prefills a prompt in a new session composer without sending it.</summary>
+    internal const string PromptOption = "--prompt";
+
+    /// <summary>The longest text <see cref="PromptOption"/> takes: what the start passes on to a running CodeAlta in one piece.</summary>
+    internal const int MaximumPromptLength = DesktopDeepLink.MaxUrlLength;
+
     /// <summary>Names the folder of a separate profile, in place of <c>~/.alta</c>.</summary>
     internal const string ProfileOption = "--profile";
 
@@ -148,6 +163,10 @@ internal static class DesktopCommandLine
           alta                Start CodeAlta Desktop for the current folder.
           alta <folder>...    Add the folders as projects and show the first one.
           alta . --space <s>  Add the current folder as a project and put it in a space.
+          alta <folder> --prompt <text>
+                              Open a new session in the folder with <text> prefilled (not sent).
+          alta "codealta://session/new?..."
+                              Open a new session from a codealta:// deep link.
           alta --dev          Start the developer instance beside the normal one.
           alta --profile <f>  Use the profile in the folder <f> instead of ~/.alta.
           alta --wait         Start it and keep the terminal until it exits.
@@ -270,12 +289,15 @@ internal static class DesktopCommandLine
         error = InvalidOptions;
         // An automated start goes with any start, alta --exit included, where it changes nothing: the running
         // application decides how it exits.
-        var end = Array.IndexOf(args, "--");
-        var automated = args.Take(end < 0 ? args.Length : end).Count(static arg => arg == AutomatedOption);
-        if (automated > 1) return false;
-        if (automated == 1) args = [.. args.Where((arg, index) => arg != AutomatedOption || (end >= 0 && index > end))];
+        if (!TryTakeStartOptions(ref args, out var automated, out var mcpHost, out var mcpPort)) return false;
         if (!TryParseStart(args, directoryExists, fileExists, home, out options, out error)) return false;
-        if (automated == 1) options = options! with { Automated = true };
+        if (options!.ExitRunning && (mcpHost is not null || mcpPort is not null))
+        {
+            options = null;
+            error = InvalidOptions;
+            return false;
+        }
+        options = options with { Automated = automated, McpHost = mcpHost, McpPort = mcpPort };
         return true;
     }
 
@@ -284,22 +306,6 @@ internal static class DesktopCommandLine
     {
         options = null;
         error = InvalidOptions;
-        // Where the MCP server listens goes with any start that runs the application.
-        if (!TryTakeMcpEndpoint(ref args, out var mcpHost, out var mcpPort)) return false;
-        if (mcpHost is not null || mcpPort is not null)
-        {
-            if (!TryParseStart(args, directoryExists, fileExists, profileVariable, out options, out error)) return false;
-            if (options!.ExitRunning)
-            {
-                options = null;
-                error = InvalidOptions;
-                return false;
-            }
-
-            options = options with { McpHost = mcpHost, McpPort = mcpPort };
-            return true;
-        }
-
         if (TryParseNormalStart(args, directoryExists, fileExists, profileVariable, out options, out error) is { } normal) return normal;
         error = InvalidOptions;
         string? data = null;
@@ -370,12 +376,22 @@ internal static class DesktopCommandLine
     {
         options = null;
         error = InvalidOptions;
-        var end = Array.IndexOf(args, "--");
-        if (args.Take(end < 0 ? args.Length : end).Any(static arg => arg.StartsWith('-')
-            && arg is not (CodeAltaInstanceProfile.DeveloperOption or ExitOption or WaitOption or SpaceOption or ProfileOption)))
-            return null;
+        for (var check = 0; check < args.Length; check++)
+        {
+            var token = args[check];
+            if (token == "--") break;
+            if (token is SpaceOption or ProfileOption or OpenUrlOption or PromptOption)
+            {
+                check++; // Skip option value (which may start with '-' for --prompt).
+                continue;
+            }
+            if (token.StartsWith('-') && token is not (CodeAltaInstanceProfile.DeveloperOption or ExitOption or WaitOption))
+                return null;
+        }
         bool developer = false, exit = false, wait = false, folders = false;
         string? profile = null;
+        string? deepLinkUrl = null;
+        string? prompt = null;
         var projects = new List<string>();
         var spaces = new List<string>();
         var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
@@ -396,9 +412,47 @@ internal static class DesktopCommandLine
                     case ProfileOption when profile is null && i + 1 < args.Length && !string.IsNullOrWhiteSpace(args[i + 1]) && !args[i + 1].StartsWith('-'):
                         profile = args[++i];
                         continue;
-                    case CodeAltaInstanceProfile.DeveloperOption or ExitOption or WaitOption or SpaceOption or ProfileOption:
+                    case OpenUrlOption when deepLinkUrl is null && i + 1 < args.Length:
+                        var candidateUrl = args[++i];
+                        if (!DesktopDeepLink.IsDeepLinkUrl(candidateUrl))
+                        {
+                            error = "--open-url requires a codealta:// URL.";
+                            return false;
+                        }
+                        if (candidateUrl.Length > DesktopDeepLink.MaxUrlLength)
+                        {
+                            error = $"The codealta:// URL exceeds the maximum length of {DesktopDeepLink.MaxUrlLength} characters.";
+                            return false;
+                        }
+                        deepLinkUrl = candidateUrl;
+                        continue;
+                    case PromptOption when prompt is null && i + 1 < args.Length:
+                        if (args[i + 1].Length > MaximumPromptLength)
+                        {
+                            error = $"--prompt takes at most {MaximumPromptLength} characters.";
+                            return false;
+                        }
+                        prompt = args[++i];
+                        continue;
+                    case CodeAltaInstanceProfile.DeveloperOption or ExitOption or WaitOption or SpaceOption or ProfileOption or OpenUrlOption or PromptOption:
                         return false;
                 }
+            }
+
+            if (!folders && DesktopDeepLink.IsDeepLinkUrl(arg))
+            {
+                if (deepLinkUrl is not null)
+                {
+                    error = "Only one codealta:// URL can be opened at a time.";
+                    return false;
+                }
+                if (arg.Length > DesktopDeepLink.MaxUrlLength)
+                {
+                    error = $"The codealta:// URL exceeds the maximum length of {DesktopDeepLink.MaxUrlLength} characters.";
+                    return false;
+                }
+                deepLinkUrl = arg;
+                continue;
             }
 
             // A folder, read from the folder this start runs in.
@@ -422,7 +476,12 @@ internal static class DesktopCommandLine
             if (!projects.Contains(path, comparer)) projects.Add(path);
         }
 
-        if (exit && (wait || projects.Count > 0 || spaces.Count > 0)) return false;
+        if (exit && (wait || projects.Count > 0 || spaces.Count > 0 || deepLinkUrl is not null || prompt is not null)) return false;
+        if (deepLinkUrl is not null && (projects.Count > 0 || spaces.Count > 0 || prompt is not null))
+        {
+            error = "A codealta:// URL cannot be combined with folders, --space, or --prompt.";
+            return false;
+        }
         var named = profile is not null;
         profile ??= string.IsNullOrWhiteSpace(home) ? null : home;
         if (profile is not null)
@@ -457,14 +516,14 @@ internal static class DesktopCommandLine
             return false;
         }
 
-        if (projects.Count > MaximumProjects)
+        if (projects.Count > MaximumProjects || spaces.Count > MaximumProjects)
         {
-            error = $"alta adds at most {MaximumProjects} folders at once.";
+            error = $"alta adds at most {MaximumProjects} folders or spaces at once.";
             return false;
         }
 
         options = (profile is null ? CreateDefaultOptions(developer, projects.FirstOrDefault()) : CreateProfileOptions(profile, projects.FirstOrDefault()))
-            with { ExitRunning = exit, Wait = wait, Projects = projects, Spaces = spaces };
+            with { ExitRunning = exit, Wait = wait, Projects = projects, Spaces = spaces, DeepLinkUrl = deepLinkUrl, Prompt = prompt };
         error = null;
         return true;
     }
@@ -529,18 +588,40 @@ internal static class DesktopCommandLine
         return Path.Combine(localData, "CodeAlta", developer ? "desktop-dev" : "desktop");
     }
 
-    // Takes the two MCP options out of the arguments. False when one is given twice, without a value or with
-    // a value that names no address or no port.
-    private static bool TryTakeMcpEndpoint(ref string[] args, out string? host, out int? port)
+    // Scan once, respecting option values and the end-of-options marker. In particular, a prompt can
+    // literally be "--automated". Reject extra arguments after a handler URL before probing any paths.
+    private static bool TryTakeStartOptions(ref string[] args, out bool automated, out string? host, out int? port)
     {
+        automated = false;
         host = null;
         port = null;
-        if (Array.IndexOf(args, McpHostOption) < 0 && Array.IndexOf(args, McpPortOption) < 0) return true;
         var rest = new List<string>(args.Length);
         for (var i = 0; i < args.Length; i++)
         {
             switch (args[i])
             {
+                case "--":
+                    rest.AddRange(args[i..]);
+                    args = [.. rest];
+                    return true;
+                case OpenUrlOption:
+                    if (i != args.Length - 2 || !DesktopDeepLink.IsDeepLinkUrl(args[i + 1])) return false;
+                    rest.Add(args[i]);
+                    rest.Add(args[++i]);
+                    break;
+                case PromptOption or ProfileOption or SpaceOption:
+                    if (i + 1 == args.Length) return false;
+                    rest.Add(args[i]);
+                    rest.Add(args[++i]);
+                    break;
+                case var url when url.StartsWith(DesktopDeepLink.SchemePrefix, StringComparison.OrdinalIgnoreCase):
+                    if (i != args.Length - 1 || !DesktopDeepLink.IsDeepLinkUrl(url)) return false;
+                    rest.Add(url);
+                    break;
+                case AutomatedOption:
+                    if (automated) return false;
+                    automated = true;
+                    break;
                 case McpHostOption when host is null && i + 1 < args.Length && IsMcpHost(args[i + 1]):
                     host = args[++i];
                     break;

@@ -227,6 +227,16 @@ internal static class DesktopIntegration
               <key>LSMinimumSystemVersion</key><string>11.0</string>{environment}
               <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
               <key>NSHighResolutionCapable</key><true/>
+              <key>CFBundleURLTypes</key>
+              <array>
+                <dict>
+                  <key>CFBundleURLName</key><string>{MacBundleIdentifier}</string>
+                  <key>CFBundleURLSchemes</key>
+                  <array>
+                    <string>{DesktopDeepLink.Scheme}</string>
+                  </array>
+                </dict>
+              </array>
               <key>NSMicrophoneUsageDescription</key><string>CodeAlta listens to the microphone to write what you say in the prompt. The audio stays on this computer.</string>
               <key>NSLocalNetworkUsageDescription</key><string>CodeAlta connects to your Fleet servers and machines on the local network, to run and follow their sessions.</string>
             </dict>
@@ -273,6 +283,10 @@ internal static class DesktopIntegration
     /// Null to give none.
     /// </param>
     internal static string LinuxDesktopEntry(string launcher, string? icon, string? dotnetRoot)
+        => LinuxDesktopEntry(launcher, icon, dotnetRoot, registerUrlScheme: false);
+
+    /// <summary>The Linux desktop entry, optionally registering the <c>codealta://</c> URL scheme handler.</summary>
+    internal static string LinuxDesktopEntry(string launcher, string? icon, string? dotnetRoot, bool registerUrlScheme)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(launcher);
         var entry = new StringBuilder();
@@ -283,10 +297,14 @@ internal static class DesktopIntegration
         entry.Append("Comment=Work with coding agents across your projects\n");
         entry.Append("Exec=");
         if (!string.IsNullOrWhiteSpace(dotnetRoot)) entry.Append("env ").Append(DesktopEntryArgument("DOTNET_ROOT=" + dotnetRoot)).Append(' ');
-        entry.Append(DesktopEntryArgument(launcher)).Append('\n');
-        if (!string.IsNullOrWhiteSpace(icon)) entry.Append("Icon=").Append(icon).Append('\n');
+        entry.Append(DesktopEntryArgument(launcher));
+        if (registerUrlScheme) entry.Append(" --open-url %u");
+        entry.Append('\n');
+        if (icon?.Any(char.IsControl) == true) throw new ArgumentException("Invalid icon path.", nameof(icon));
+        if (!string.IsNullOrWhiteSpace(icon)) entry.Append("Icon=").Append(icon.Replace("\\", "\\\\", StringComparison.Ordinal)).Append('\n');
         entry.Append("Terminal=false\n");
         entry.Append("Categories=Development;IDE;\n");
+        if (registerUrlScheme) entry.Append("NoDisplay=true\nMimeType=").Append(DesktopProtocolRegistration.LinuxMimeType).Append(";\n");
         entry.Append("StartupNotify=true\n");
         entry.Append("StartupWMClass=").Append(LinuxApplicationId).Append('\n');
         return entry.ToString();
@@ -298,11 +316,13 @@ internal static class DesktopIntegration
     // An Exec argument of a desktop entry: quoted, with the characters the specification reserves escaped.
     internal static string DesktopEntryArgument(string value)
     {
+        if (value.Any(char.IsControl)) throw new ArgumentException("Invalid desktop entry argument.", nameof(value));
         var escaped = new StringBuilder("\"");
         foreach (var character in value)
         {
-            if (character is '"' or '`' or '$' or '\\') escaped.Append('\\');
-            escaped.Append(character == '%' ? "%%" : character.ToString());
+            // The desktop entry reader unescapes backslashes once before parsing Exec quoting.
+            if (character is '"' or '`' or '$' or '\\') escaped.Append(@"\\");
+            escaped.Append(character switch { '%' => "%%", '\\' => @"\\", _ => character.ToString() });
         }
         return escaped.Append('"').ToString();
     }
@@ -382,7 +402,7 @@ internal static class DesktopIntegration
     private static void WriteLinuxEntry(string path, string launcher, string? icon)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path, LinuxDesktopEntry(launcher, icon, DotnetRoot()), new UTF8Encoding(false));
+        CodeAlta.Core.IO.SafeFile.WriteAllText(path, LinuxDesktopEntry(launcher, icon, DotnetRoot()));
     }
 
     /// <summary>

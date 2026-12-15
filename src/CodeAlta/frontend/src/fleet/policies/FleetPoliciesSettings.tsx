@@ -211,6 +211,7 @@ function Rules({ context }: { context: Context }) {
     toolsOff: "fleet_policies.tools_off", permissionMode: "fleet_policies.permission_mode", remoteStarts: "fleet_policies.remote_starts",
     agentStarts: "fleet_policies.agent_starts", maxSessionMinutes: "fleet_policies.max_session_minutes",
     publishFacts: "fleet_policies.publish_facts", accountCredentials: "fleet_policies.account_credentials",
+    deepLinks: "fleet_policies.deep_links",
   };
   // A field says whether it sets a rule (a mark before its name) and whether it changed since the version in force.
   const field = (rule: keyof RulesDraft, label: MessageKey, hint: MessageKey, control: ReactNode) => <label className="fleet-policy-field" data-rule={rule}
@@ -260,6 +261,9 @@ function Rules({ context }: { context: Context }) {
             options={[{ value: "any", label: t("Allowed") }, { value: "no", label: t("Not allowed") }]} />)}
         {field("agentStarts", "Agents start work elsewhere", "Whether agents start sessions or send prompts on other machines, where a machine allows it.",
           <HTMLSelect value={draft.agentStarts} onChange={event => set({ agentStarts: event.currentTarget.value as RulesDraft["agentStarts"] })}
+            options={[{ value: "any", label: t("As each machine allows") }, { value: "no", label: t("Not allowed") }]} />)}
+        {field("deepLinks", "External codealta:// links", "Whether machines may open external codealta:// deep links.",
+          <HTMLSelect value={draft.deepLinks} onChange={event => set({ deepLinks: event.currentTarget.value as RulesDraft["deepLinks"] })}
             options={[{ value: "any", label: t("As each machine allows") }, { value: "no", label: t("Not allowed") }]} />)}
       </>)}
       {group("timer", "Sessions and automations", <>

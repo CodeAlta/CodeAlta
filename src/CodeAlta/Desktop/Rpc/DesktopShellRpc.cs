@@ -97,6 +97,33 @@ internal sealed class DesktopShellService
     }
 
     /// <summary>
+    /// Changes the user's setting for external <c>codealta://</c> deep links: whether CodeAlta accepts and registers
+    /// as the OS handler for <c>codealta://</c> links. Ignored while disabled by an organization policy.
+    /// </summary>
+    [NeoRpcMethod("setDeepLinks")]
+    public DesktopShellPreferences SetDeepLinks(DesktopShellDeepLinksRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (_shell is not null && !_shell.DeepLinksBlockedByPolicy) _shell.SetDeepLinks(request.Enabled);
+        return Current();
+    }
+
+    /// <summary>
+    /// Answers a pending unknown-folder confirmation asked by a <c>deep-link-confirm-folder</c> notice.
+    /// </summary>
+    [NeoRpcMethod("resolveDeepLinkFolder")]
+    public async Task<DesktopShellResolveDeepLinkFolderResponse> ResolveDeepLinkFolderAsync(DesktopShellResolveDeepLinkFolderRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (ResolveDeepLinkFolder is null) return new("unavailable", null);
+        var (status, message) = await ResolveDeepLinkFolder(request.RequestId, request.Approve, cancellationToken).ConfigureAwait(false);
+        return new(status, message);
+    }
+
+    /// <summary>Resolves a pending unknown-folder confirmation from a <c>codealta://</c> link.</summary>
+    internal Func<string?, bool, CancellationToken, Task<(string Status, string? Message)>>? ResolveDeepLinkFolder { get; init; }
+
+    /// <summary>
     /// Changes the user's setting for the alerts: what tells the user that a session is done or waits for them while
     /// CodeAlta is in the background (<c>all</c>, <c>mark</c> or <c>off</c>). It applies at once; a name that is not one
     /// changes nothing.
@@ -286,12 +313,23 @@ internal sealed class DesktopShellService
         await foreach (var notice in notices.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false)) yield return notice;
     }
 
-    private DesktopShellPreferences Current() => _shell is null
-        ? new("unavailable", DesktopPreferences.Name(DesktopCloseBehavior.Ask), false, Platform, false)
-        : new("ok", DesktopPreferences.Name(_shell.OnClose), _shell.CanHide, Platform, _shell.EntryAdded, _shell.SessionWidth,
+    private DesktopShellPreferences Current()
+    {
+        if (_shell is null)
+            return new("unavailable", DesktopPreferences.Name(DesktopCloseBehavior.Ask), false, Platform, false);
+        var policyServer = _shell.DeepLinksPolicyBlockedBy?.Invoke();
+        return new("ok", DesktopPreferences.Name(_shell.OnClose), _shell.CanHide, Platform, _shell.EntryAdded, _shell.SessionWidth,
             [.. _shell.SessionWidths().Select(static pair => new DesktopShellSessionWidth(pair.Key, pair.Value))], _shell.TrayAvailable, _shell.Zoom,
             _shell.ReviewPermissions, _shell.InheritPermissions)
-        { ReconnectRemoteControl = _shell.ReconnectRemoteControl ? true : null, KeepAwake = _shell.KeepAwake, TurnAlerts = DesktopPreferences.Name(_shell.TurnAlerts) };
+        {
+            ReconnectRemoteControl = _shell.ReconnectRemoteControl ? true : null,
+            KeepAwake = _shell.KeepAwake,
+            TurnAlerts = DesktopPreferences.Name(_shell.TurnAlerts),
+            DeepLinks = _shell.DeepLinks,
+            DeepLinksBlockedByPolicy = policyServer is not null ? true : null,
+            DeepLinksPolicyServer = policyServer,
+        };
+    }
 
     private static string Platform => OperatingSystem.IsWindows() ? "windows" : OperatingSystem.IsMacOS() ? "macos" : "linux";
 }
@@ -383,6 +421,18 @@ internal sealed record DesktopShellPreferences(string Status, string OnClose, bo
     /// </summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? TurnAlerts { get; init; }
+
+    /// <summary>The user's setting: whether external <c>codealta://</c> deep links are enabled; absent without a shell.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? DeepLinks { get; init; }
+
+    /// <summary>True when a Fleet organization policy disables <c>codealta://</c> deep links; absent otherwise.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? DeepLinksBlockedByPolicy { get; init; }
+
+    /// <summary>The server whose verified policy disables <c>codealta://</c> deep links; absent otherwise.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? DeepLinksPolicyServer { get; init; }
 }
 
 /// <summary>Asks to review the commands and the file changes of the sessions, or to approve them automatically.</summary>
@@ -414,3 +464,17 @@ internal sealed record DesktopShellSessionWidthRequest(int Percent, string? Sess
 
 /// <param name="Direction"><c>1</c> zooms in a step, <c>-1</c> out a step, and <c>0</c> back to 100 percent.</param>
 internal sealed record DesktopShellZoomRequest(int Direction);
+
+/// <summary>Enables or disables external <c>codealta://</c> deep links.</summary>
+/// <param name="Enabled">Whether <c>codealta://</c> deep links are enabled.</param>
+internal sealed record DesktopShellDeepLinksRequest(bool Enabled);
+
+/// <summary>Answers a pending confirmation for adding an unknown folder from a <c>codealta://</c> link.</summary>
+/// <param name="RequestId">The id from the <c>deep-link-confirm-folder</c> notice.</param>
+/// <param name="Approve">True to add the folder as a project and open a new session; false to cancel.</param>
+internal sealed record DesktopShellResolveDeepLinkFolderRequest(string? RequestId, bool Approve);
+
+/// <summary>The result of resolving a pending unknown-folder confirmation.</summary>
+/// <param name="Status"><c>ok</c>, <c>canceled</c>, <c>not_found</c>, <c>disabled</c>, <c>blocked_by_policy</c>, <c>invalid_folder</c>, <c>failed</c> or <c>unavailable</c>.</param>
+/// <param name="Message">Optional detail on failure.</param>
+internal sealed record DesktopShellResolveDeepLinkFolderResponse(string Status, string? Message);

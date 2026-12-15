@@ -99,6 +99,21 @@ public sealed class FleetPolicyGuard
         return null;
     }
 
+    /// <summary>
+    /// Gets the server whose verified organization policy disables external <c>codealta://</c> deep links on this machine;
+    /// <see langword="null"/> when no linked server disallows them.
+    /// </summary>
+    /// <returns>The server address that disallows deep links, or <see langword="null"/>.</returns>
+    public string? DeepLinksBlockedBy()
+    {
+        foreach (var source in _sources())
+        {
+            if (source.Policy is { Number: > 0, Rules.DeepLinks: false }) return source.Server;
+        }
+
+        return null;
+    }
+
     private static Func<IEnumerable<FleetPolicySource>> Sources(Func<IEnumerable<FleetConnector>> connectors)
     {
         ArgumentNullException.ThrowIfNull(connectors);

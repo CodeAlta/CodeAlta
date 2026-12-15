@@ -6,7 +6,11 @@ import { bannerOf, draftOf, minutesOf, ruleCount, ruleIsSet, rulesOf, sameDraft,
 test("a form of rules says what it holds, and nothing for what it leaves empty", () => {
   const empty = draftOf(null);
   assert.deepEqual(rulesOf(empty), { providers: null, models: null, sandbox: null, toolsOff: null, network: null, remoteStarts: null, agentStarts: null, maxSessionMinutes: null,
-    permissionMode: null, publishFacts: null, accountCredentials: null });
+    permissionMode: null, publishFacts: null, accountCredentials: null, deepLinks: null });
+  const blocked = rulesOf({ ...empty, deepLinks: "no" });
+  assert.equal(blocked?.deepLinks, false);
+  assert.equal(draftOf(blocked).deepLinks, "no");
+  assert.equal(ruleCount(blocked), 1);
   const rules = rulesOf({ ...empty, providers: "anthropic, openai,, anthropic", models: "claude-*\ngpt-6.1", agentStarts: "no", maxSessionMinutes: " 90 ", publishFacts: true });
   assert.deepEqual(rules?.providers, ["anthropic", "openai"]);
   assert.deepEqual(rules?.models, ["claude-*", "gpt-6.1"]);

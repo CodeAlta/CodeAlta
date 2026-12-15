@@ -15,15 +15,23 @@ const imports: WorkspaceOpenProjectRequest[] = [];
 const deletions: { request: WorkspaceDeleteProjectRequest; resolve: (reply: WorkspaceDeleteProjectResponse) => void }[] = [];
 const moves: { request: WorkspaceMoveSessionRequest; resolve: (reply: WorkspaceMoveSessionResponse) => void }[] = [];
 // The folder dialog of the test: it answers with `pick` and records what it was asked.
-type ShellNotice = { kind: string; runningSessions: number; busyTerminals: number };
+type ShellNotice = {
+  kind: string; runningSessions: number; busyTerminals: number;
+  projectId?: string | null; spaceId?: string | null;
+  newSession?: { projectId: string | null; spaceId: string | null; prompt: string | null; externalLink: boolean; promptTruncated?: boolean; originalPromptLength?: number } | null;
+  deepLinkConfirm?: { requestId: string; folder: string; spaceName: string | null; prompt: string | null; promptTruncated?: boolean; originalPromptLength?: number } | null;
+  deepLinkRejected?: { reason: string; message: string } | null;
+};
 const fixture: { imports: WorkspaceOpenProjectRequest[]; deletions: typeof deletions; moves: typeof moves; pick: { status: string; path: string | null };
   picks: { title: string | null; initialDirectory: string | null }[];
+  deepLinkResolutions: { requestId: string | null; approve: boolean }[];
+  resolveDeepLinkFolder?: (request: { requestId: string | null; approve: boolean }) => Promise<{ status: string; message: string | null }>;
   /** What the page asked of the shell, in order, and the notice the test sends as the host does. */
-  shell: string[]; notify: (notice: ShellNotice) => void } = { imports, deletions, moves, pick: { status: "unavailable", path: null }, picks: [], shell: [], notify: () => { } };
+  shell: string[]; notify: (notice: ShellNotice) => void } = { imports, deletions, moves, pick: { status: "unavailable", path: null }, picks: [], deepLinkResolutions: [], shell: [], notify: () => { } };
 Object.assign(window, { projectFocusFixture: fixture });
 // A shell where the application can keep running without its window, and nothing is remembered yet.
-const closing = { onClose: "ask" };
-const preferences = () => ({ status: "ok", onClose: closing.onClose, canKeepRunning: true, platform: "windows", entryAdded: false });
+const closing = { onClose: "ask", deepLinks: true };
+const preferences = () => ({ status: "ok", deepLinksBlockedByPolicy: localStorage.getItem("testBlockLinks") === "true", onClose: closing.onClose, canKeepRunning: true, platform: "windows", entryAdded: false, deepLinks: closing.deepLinks });
 export const desktopShell = {
   ...demoShell,
   preferences: async () => preferences(),
@@ -32,10 +40,25 @@ export const desktopShell = {
     closing.onClose = request.onClose ?? closing.onClose;
     return preferences();
   },
+  setDeepLinks: async (request: { enabled: boolean }) => {
+    fixture.shell.push("setDeepLinks:" + request.enabled);
+    closing.deepLinks = request.enabled;
+    return preferences();
+  },
+  resolveDeepLinkFolder: async (request: { requestId: string | null; approve: boolean }) => {
+    fixture.deepLinkResolutions.push(request);
+    if (fixture.resolveDeepLinkFolder) return await fixture.resolveDeepLinkFolder(request);
+    return { status: request.approve ? "ok" : "canceled", message: null };
+  },
   hide: async () => { fixture.shell.push("hide"); return { status: "ok" }; },
   exit: async () => { fixture.shell.push("exit"); return { status: "ok" }; },
   watch: async (_request: object, options?: { signal?: AbortSignal }) => {
     const waiting: ShellNotice[] = [];
+    const coldStart = localStorage.getItem("testColdStart");
+    if (coldStart) {
+      localStorage.removeItem("testColdStart");
+      waiting.push(JSON.parse(coldStart));
+    }
     let wake = () => { };
     fixture.notify = notice => { waiting.push(notice); wake(); };
     options?.signal?.addEventListener("abort", () => wake(), { once: true });

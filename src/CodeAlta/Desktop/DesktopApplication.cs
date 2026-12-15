@@ -226,33 +226,91 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         }
     }
 
-    /// <summary>
-    /// The profile is in use by a running CodeAlta, possibly with its window closed: this start asks that one
-    /// to show its window, then ends.
-    /// </summary>
+    internal static NeoApplicationOptions ApplicationOptions(DesktopLaunchOptions options) => new()
+    {
+        ApplicationName = "CodeAlta",
+        ShutdownMode = NeoApplicationShutdownMode.Explicit,
+        // The CLI has already consumed these arguments. NeoAstra's default Initial event re-parses them
+        // as bounded single-line strings and its automation scan would treat prompt text as a switch.
+        QueueInitialLaunchEvent = false,
+        Automated = options.Automated || DesktopCommandLine.IsAutomated(Environment.GetEnvironmentVariable("NEOASTRA_AUTOMATED")),
+    };
+
+    // How long a bare start on macOS waits for the URL the system may deliver to it once it is ready.
+    private static readonly TimeSpan OpenedUrlPatience = TimeSpan.FromSeconds(1);
+
+    /// <summary>Asks the running CodeAlta to show its window and handle this start.</summary>
     private static int ActivateRunningInstance(DesktopLaunchOptions options)
     {
         var routed = false;
-        var result = NeoApplication.Run(new NeoApplicationOptions { ApplicationName = "CodeAlta", ShutdownMode = NeoApplicationShutdownMode.Explicit }, async application =>
+        var result = NeoApplication.Run(ApplicationOptions(options), async application =>
         {
+            NeoSingleInstance? instance = null;
+            var forwarding = false;
             try
             {
                 // Routing happens inside the acquisition: this process is not the first one.
-                // The running one exits, or adds the folders of this start as projects.
-                var arguments = options.ExitRunning ? [DesktopCommandLine.ExitOption]
+                // The running one exits, handles a deep link / CLI prompt, or adds the folders of this start as projects.
+                string[]? arguments = options.ExitRunning ? [DesktopCommandLine.ExitOption]
+                    : options.DeepLinkUrl is { } deepUrl ? DesktopDeepLinkIpc.FormatArguments(new DesktopDeepLinkLaunchPayload(DesktopDeepLinkLaunchPayload.KindDeepLink, Url: deepUrl))
+                    : options.Prompt is { } promptText ? DesktopDeepLinkIpc.FormatArguments(new DesktopDeepLinkLaunchPayload(DesktopDeepLinkLaunchPayload.KindCliPrompt, Folders: [.. options.Projects], Spaces: [.. options.Spaces], Prompt: promptText))
                     : options.Projects.Count > 0 ? DesktopProjectOpening.Arguments(options.Projects, options.Spaces) : null;
-                await using var instance = await NeoSingleInstance.AcquireAsync(application, new NeoSingleInstanceOptions { ApplicationId = InstanceId(options) },
+                instance = await NeoSingleInstance.AcquireAsync(application, new NeoSingleInstanceOptions { ApplicationId = InstanceId(options) },
                     new NeoLaunchEvent(NeoLaunchReason.SecondInstance, arguments));
                 routed = !instance.IsPrimary;
+                // On macOS a codealta:// link opened while the running CodeAlta was started outside its bundle (from a
+                // terminal) starts the bundle, that is this process, and gives it the URL as an OpenUrls event once this
+                // application is ready, after this start-up: such a bare start stays a moment to pass the URL on.
+                forwarding = routed && arguments is null && OperatingSystem.IsMacOS();
+                if (forwarding) ForwardOpenedUrls(application, instance);
             }
-            catch (Exception exception) when (exception is InvalidOperationException or TimeoutException or IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+            catch (Exception exception) when (exception is InvalidOperationException or TimeoutException or IOException or UnauthorizedAccessException or PlatformNotSupportedException or ArgumentException)
             {
                 Console.Error.WriteLine($"The running CodeAlta could not be reached: {exception.Message}");
             }
-            finally { application.ForceShutdown(); }
+            finally
+            {
+                if (!forwarding)
+                {
+                    if (instance is not null) await instance.DisposeAsync();
+                    application.ForceShutdown();
+                }
+            }
         });
         if (!routed) Console.Error.WriteLine("CodeAlta is already running with this profile.");
         return result == 0 && routed ? 0 : 1;
+    }
+
+    // Passes the URLs the system delivers to this start on to the running CodeAlta, then ends this start: once
+    // they came, or after OpenedUrlPatience when none does. NeoAstra delivers launch events only to a ready
+    // application, so the wait begins once the start-up callback has returned.
+    private static void ForwardOpenedUrls(NeoApplication application, NeoSingleInstance instance)
+    {
+        var forwarded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        application.LaunchReceived += async launch =>
+        {
+            if (launch.Reason != NeoLaunchReason.OpenUrls) return;
+            foreach (var uri in launch.Urls.Take(4))
+            {
+                try
+                {
+                    var payload = new DesktopDeepLinkLaunchPayload(DesktopDeepLinkLaunchPayload.KindDeepLink, Url: uri.OriginalString);
+                    await instance.RouteAsync(new NeoLaunchEvent(NeoLaunchReason.SecondInstance, DesktopDeepLinkIpc.FormatArguments(payload))).ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is InvalidOperationException or TimeoutException or IOException or UnauthorizedAccessException or ArgumentException or ObjectDisposedException)
+                {
+                    Console.Error.WriteLine($"The codealta:// link could not be passed to the running CodeAlta: {exception.Message}");
+                }
+            }
+            forwarded.TrySetResult();
+        };
+        _ = Task.Run(async () =>
+        {
+            await Task.WhenAny(forwarded.Task, Task.Delay(OpenedUrlPatience)).ConfigureAwait(false);
+            try { await instance.DisposeAsync().ConfigureAwait(false); }
+            catch (Exception exception) when (exception is IOException or ObjectDisposedException) { /* The pipe to the running one is closed either way. */ }
+            application.ForceShutdown();
+        });
     }
 
     private static int RunOwned(DesktopLaunchOptions options, DesktopLogCapture? capture)
@@ -276,10 +334,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                 if (network.Error is { } networkError) logger.Warn(networkError);
                 logger.Info($"Network proxy: {CodeAlta.Catalog.Network.ProxySettings.NameOf(network.Proxy.Settings.Mode)}{(network.Sandboxed ? " (sandboxed)" : "")}");
             }
-            var result = NeoApplication.Run(new NeoApplicationOptions
-            {
-                ApplicationName = "CodeAlta", ShutdownMode = NeoApplicationShutdownMode.Explicit,
-            }, desktop.RunOwnedAsync);
+            var result = NeoApplication.Run(ApplicationOptions(options), desktop.RunOwnedAsync);
             // A native loop ending externally is NOT evidence that host work terminated.
             if (CanReleaseOwnedLease(desktop._hostCreation, desktop._hostDisposal, desktop._nativeConfirmed)) desktop._lease.Dispose();
             else Console.Error.WriteLine("Owned shutdown unconfirmed; the application did not release its lease.");
@@ -407,6 +462,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         public IReadOnlyList<Mcp.DesktopMcpTool> WindowTools = [];
         public Mcp.DesktopMcpServer? Mcp;
         public DesktopProjectOpening ProjectOpening = null!;
+        public DesktopDeepLinkCoordinator DeepLinks = null!;
         public Task RpcWarmup = Task.CompletedTask;
         public Speech.SherpaRuntime SherpaRuntime = null!;
         public ScratchpadStartupCleanup StartupScratchpadCleanup = null!;
@@ -675,7 +731,13 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         // loopback address, so it would build and start its web host on this thread, before the window is shown.
         _ = Task.Run(mcp.StartAsync);
         // The installed tool becomes an application of this desktop; the page says so the first time.
-        var entry = options.Developer || roots.Home is not null ? Task.FromResult(default(DesktopIntegration.DesktopEntryChange))
+        var managesOsIntegration = !options.Developer && roots.Home is null;
+        if (managesOsIntegration && options.Profile is null)
+        {
+            var integrationRoot = options.IntegrationRoot ?? options.DataRoot;
+            shell.ApplyDeepLinks = enabled => DesktopProtocolRegistration.SyncForInstalledTool(enabled, integrationRoot);
+        }
+        var entry = !managesOsIntegration ? Task.FromResult(default(DesktopIntegration.DesktopEntryChange))
             : Task.Run(() =>
             {
                 var change = DesktopIntegration.Ensure(options.IntegrationRoot ?? options.DataRoot, DesktopCommandLine.Version);
@@ -686,11 +748,27 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         // The folders an alta names become projects (`alta .`), at this start or a later one, once the commands run.
         var projectOpening = state.ProjectOpening = new DesktopProjectOpening(shell.ShowProject,
             static message => LogManager.GetLogger("CodeAlta.Desktop").Warn(message));
-        projectOpening.Request(options.Projects, options.Spaces);
-        // Starting CodeAlta again, or selecting it in the Dock, brings back the window of the running one.
+        // Incoming codealta:// deep links and CLI --prompt starts wait for the host and run serially.
+        var deepLinks = state.DeepLinks = new DesktopDeepLinkCoordinator(
+            shell.OpenNewSession, shell.ConfirmDeepLinkFolder, shell.RejectDeepLink,
+            static message => LogManager.GetLogger("CodeAlta.Desktop").Warn(message));
+        if (options.DeepLinkUrl is { } initialDeepLink) deepLinks.RequestUrl(initialDeepLink);
+        else if (options.Prompt is { } initialPrompt) deepLinks.RequestCliPrompt(options.Projects, options.Spaces, initialPrompt);
+        else projectOpening.Request(options.Projects, options.Spaces);
+        // Starting CodeAlta again, selecting it in the Dock, or opening a codealta:// link reaches the running instance.
         application.LaunchReceived += launch =>
         {
-            if (launch.Reason == NeoLaunchReason.SecondInstance && launch.Arguments.Contains(DesktopCommandLine.ExitOption)) shell.RequestUserExit();
+            if (launch.Reason == NeoLaunchReason.SecondInstance && launch.Arguments is [DesktopCommandLine.ExitOption]) shell.RequestUserExit();
+            else if (launch.Reason == NeoLaunchReason.SecondInstance && DesktopDeepLinkIpc.TryRead(launch.Arguments, out var deepPayload) && deepPayload is not null)
+            {
+                shell.Show();
+                deepLinks.Request(deepPayload);
+            }
+            else if (launch.Reason == NeoLaunchReason.OpenUrls)
+            {
+                shell.Show();
+                foreach (var uri in launch.Urls.Take(4)) deepLinks.RequestUrl(uri.OriginalString);
+            }
             else if (launch.Reason == NeoLaunchReason.SecondInstance && DesktopProjectOpening.TryRead(launch.Arguments, out var folders, out var spaces))
             {
                 shell.Show();
@@ -1500,6 +1578,33 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         search.AttachCommands(altaCommands);
         search.AttachSettings(desktopSettings);
         state.ProjectOpening.Attach(async arguments => await altaCommands.InvokeAsync(arguments).ConfigureAwait(false));
+        shell.DeepLinksPolicyBlockedBy = () => fleetServers?.DeepLinksBlockedBy();
+        // Do not register before the policy reader is ready. Joining/leaving a server or revocation
+        // also changes the effective policy, even without receiving a new signed document.
+        shell.DeepLinksDisabled = state.DeepLinks.InvalidateExternalRequests;
+        if (fleetServers is not null) fleetServers.Changed += () => _ = Task.Run(shell.SyncDeepLinksRegistration);
+        _ = Task.Run(shell.SyncDeepLinksRegistration);
+        state.DeepLinks.Attach(new DesktopDeepLinkHost
+        {
+            IsEnabled = () => shell.DeepLinks,
+            PolicyBlockedBy = () => fleetServers?.DeepLinksBlockedBy(),
+            LoadProjects = host.ProjectCatalog.LoadAsync,
+            LoadSpaces = host.SpaceCatalog.LoadAsync,
+            ProjectLastUsedUtc = async token =>
+            {
+                var snapshot = await host.WorkspaceReads.ReadSnapshotAsync(token).ConfigureAwait(false);
+                var latest = new Dictionary<string, DateTimeOffset>(StringComparer.OrdinalIgnoreCase);
+                foreach (var session in snapshot.Sessions)
+                {
+                    var recordedProjectId = snapshot.SessionHeaders.TryGetValue(session.SessionId, out var header) ? header.ProjectRef : null;
+                    if (ProjectCatalog.ResolveSessionProject(recordedProjectId, session.WorkspacePath, snapshot.Projects) is not { } owner) continue;
+                    if (!latest.TryGetValue(owner.Id, out var current) || session.UpdatedAt > current) latest[owner.Id] = session.UpdatedAt;
+                }
+                return latest;
+            },
+            ReadRepositoryKey = CodeAlta.Catalog.SessionMoves.RepositoryKey.ReadAsync,
+            InvokeAlta = async arguments => await altaCommands.InvokeAsync(arguments).ConfigureAwait(false),
+        });
         // The clients of the MCP server run the same commands, as callers that belong to no session.
         Volatile.Write(ref state.AltaTool, Mcp.DesktopMcpTools.Alta(altaCommands, roots.Project, shell.NotifySessionsChanged));
         uiSessions.WorkFolder = (sessionId, token) => SessionFolderAsync(host, sessionId, token);
@@ -1602,6 +1707,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         {
             ForceExitHost = () => ForceExit(state.Closing, DescribeCurrentHost),
             Drops = state.FileDrops,
+            ResolveDeepLinkFolder = state.DeepLinks.ResolveFolderConfirmationAsync,
         });
         // The windows: which one a page is, the tabs it holds, the tabs it moves or drags to another one.
         builder.AddWindowsService(new WindowsService(windows, () => application.GetWindowCapability(NeoWindowCapability.Placement).IsSupported));

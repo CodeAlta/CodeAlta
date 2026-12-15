@@ -39,8 +39,23 @@ Two processes must never write the same session files, so a profile has one runn
   is released only once the host is confirmed closed (`DesktopApplication.CanReleaseOwnedLease`): a native loop
   that ended is no proof that the host work did.
 - **A second start** finds the profile in use and hands its request to the running one through
-  `NeoSingleInstance` (`NeoLaunchEvent`): show the window, open folders as projects (`alta <folder>`), or exit
-  (`alta --exit`). The instance id is a hash of the profile root, so instances of different profiles never meet.
+  `NeoSingleInstance` (`NeoLaunchEvent`): show the window, open folders as projects (`alta <folder>`), open a new
+  session from a `codealta://` deep link or `alta --prompt`, or exit (`alta --exit`). Deep-link and `--prompt`
+  payloads are encoded as base64url ASCII chunks (`DesktopDeepLinkIpc`) so multiline prompts satisfy NeoAstra's
+  per-argument control-character and length bounds. The instance id is a hash of the profile root, so instances of
+  different profiles never meet.
+- **Deep links (`codealta://session/new`).** Parsed and sanitized by `DesktopDeepLink`, coordinated serially by
+  `DesktopDeepLinkCoordinator`, and registered per user without elevation by `DesktopProtocolRegistration`
+  (`HKCU\Software\Classes\codealta` with explicit `--open-url "%1"` on Windows, `MimeType=x-scheme-handler/codealta;`
+  and `Exec=... --open-url %u` in a separate hidden `codealta-url.desktop` handler plus `xdg-mime default` on Linux,
+  and `CFBundleURLTypes` in `Info.plist` plus
+  `NeoLaunchReason.OpenUrls` on macOS, where AppleEvent URLs are capped at 4,096 bytes by NeoAstra; a bundle the
+  system starts for a link while CodeAlta runs outside it, started from a terminal, passes the URL on to the running
+  one from `ActivateRunningInstance`). External links
+  never auto-send prompts, always display an external-link warning banner in the new-session composer, reject
+  UNC/device/traversal/bidi/control paths, require explicit UI confirmation before adding an unknown folder, and obey
+  both **Settings > General** (`general.deep_links`) and signed Fleet organization policy (`FleetPolicyRules.DeepLinks`,
+  checked against persisted policy pins on cold start as well as live connectors).
 - **The developer instance** (`--dev`) shares the configuration, providers, plugins and project catalog of
   `~/.alta`, and keeps its own sessions, database and lock under `~/.alta/dev/`, its own web view data and its
   own MCP port. It is how CodeAlta is developed with CodeAlta: the instance the user works in builds and drives

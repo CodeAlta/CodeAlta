@@ -16,7 +16,7 @@ document.body.classList.toggle("bp6-dark", dark);
 const calls: string[] = [];
 const machines = [{ id: "box", name: "Build box", team: "Infra" }, { id: "mini", name: "Mac mini", team: null }, { id: "gpu", name: "GPU tower", team: "Infra" }];
 let rules: FleetPolicyRulesView = { providers: ["anthropic", "openai"], models: null, sandbox: "workspace", toolsOff: null, network: null, remoteStarts: null, agentStarts: false,
-  maxSessionMinutes: null, permissionMode: null, publishFacts: null, accountCredentials: null };
+  maxSessionMinutes: null, permissionMode: null, publishFacts: null, accountCredentials: null, deepLinks: null };
 let stop: FleetPolicyStopView | null = null;
 let number = 2;
 let canSign = true;

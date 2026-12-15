@@ -3854,3 +3854,16 @@ dialog.mcp-session-dialog[open] > .app-window > .app-window-body { padding: 0; }
 .tab-switcher-row[data-preview="true"] .tab-switcher-label { font-style: italic; }
 .tab-switcher-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tab-switcher-detail { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }
+/* External codealta:// deep-link notice inside the new-session composer and folder confirmation dialog. */
+.external-link-prompt-notice { margin-bottom: 6px; }
+.external-link-prompt-body { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.external-link-prompt-text { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; font-size: 12px; }
+.external-link-prompt-meta { color: var(--muted); font-variant-numeric: tabular-nums; }
+.external-link-prompt-actions { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.deep-link-folder-dialog { width: min(560px, calc(100vw - 32px)); }
+.deep-link-folder-callout { margin-bottom: 12px; }
+.deep-link-folder-field { margin-bottom: 12px; }
+.deep-link-folder-label { font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 4px; }
+.deep-link-folder-path { display: block; white-space: pre-wrap; unicode-bidi: isolate; direction: ltr; padding: 6px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel-2); word-break: break-all; font-size: 12px; }
+.deep-link-folder-prompt { margin: 0; padding: 8px; max-height: 180px; overflow: auto; white-space: pre-wrap; word-break: break-word; border: 1px solid var(--line); border-radius: 4px; background: var(--panel-2); font-size: 12px; }
+.deep-link-folder-hint { margin: 6px 0 0; font-size: 12px; }

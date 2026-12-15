@@ -84,6 +84,12 @@ internal sealed record DesktopPreferences(DesktopCloseBehavior OnClose, bool Mcp
     internal DesktopTurnAlertMode TurnAlerts { get; init; } = DesktopTurnAlertMode.All;
 
     /// <summary>
+    /// Whether external <c>codealta://</c> deep links are accepted and registered with the operating system.
+    /// On unless the user turned it off (or an organization policy disables it).
+    /// </summary>
+    internal bool DeepLinks { get; init; } = true;
+
+    /// <summary>
     /// The preferences CodeAlta starts with: without the reconnect setting, the sessions that had Remote Control on
     /// are off now, and are forgotten, so that the setting turned on later turns on again only those that are on
     /// when CodeAlta exits next.
@@ -129,18 +135,19 @@ internal sealed record DesktopPreferences(DesktopCloseBehavior OnClose, bool Mcp
     /// <summary>The preferences of a new profile: closing the window asks what to do.</summary>
     internal static DesktopPreferences Default { get; } = new(DesktopCloseBehavior.Ask);
 
-    /// <summary>Reads the preferences; a missing, oversized or malformed file gives the defaults.</summary>
+    /// <summary>Reads the preferences; an unreadable file gives the defaults with external links off.</summary>
     internal static DesktopPreferences Load(string dataRoot)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(dataRoot);
         try
         {
             var path = Path.Combine(dataRoot, FileName);
-            var file = new FileInfo(path);
-            if (!file.Exists || file.Length is 0 or > MaximumFileBytes) return Default;
-            using var document = JsonDocument.Parse(File.ReadAllBytes(path));
+            using var file = StagedFileReplacement.OpenReplacedFile(path);
+            if (file is null) return Default;
+            if (file.Length is 0 or > MaximumFileBytes) return Default with { DeepLinks = false };
+            using var document = JsonDocument.Parse(file);
             var root = document.RootElement;
-            if (root.ValueKind != JsonValueKind.Object) return Default;
+            if (root.ValueKind != JsonValueKind.Object) return Default with { DeepLinks = false };
             // The server runs unless it was turned off: a file written before it existed says nothing about it.
             var server = !(root.TryGetProperty("mcpServer", out var running) && running.ValueKind == JsonValueKind.False);
             // The default width unless the file says otherwise, with a width that is one.
@@ -169,18 +176,20 @@ internal sealed record DesktopPreferences(DesktopCloseBehavior OnClose, bool Mcp
             // A notification and the mark unless the file names another choice.
             var alerts = root.TryGetProperty("turnAlerts", out var alerted) && alerted.ValueKind == JsonValueKind.String && TryParseTurnAlerts(alerted.GetString(), out var mode)
                 ? mode : DesktopTurnAlertMode.All;
+            // Older versions have no key. A malformed setting cannot turn the handler back on.
+            var deepLinks = !root.TryGetProperty("deepLinks", out var links) || links.ValueKind == JsonValueKind.True;
             if (root.TryGetProperty("onClose", out var value) && value.ValueKind == JsonValueKind.String && TryParse(value.GetString(), out var behavior))
-                return new(behavior, server, width, zoom, review, inherit, reconnect, awake) { RemoteControlSessions = remote, ExternalEditor = editor, McpTailnet = tailnet, TurnAlerts = alerts };
+                return new(behavior, server, width, zoom, review, inherit, reconnect, awake) { RemoteControlSessions = remote, ExternalEditor = editor, McpTailnet = tailnet, TurnAlerts = alerts, DeepLinks = deepLinks };
             // Written before the question existed, by the switch of the settings: the user had chosen.
             return root.TryGetProperty("closeToTray", out var tray) && tray.ValueKind is JsonValueKind.True or JsonValueKind.False
                 ? new(tray.GetBoolean() ? DesktopCloseBehavior.KeepRunning : DesktopCloseBehavior.Exit, server, width, zoom, review, inherit, reconnect, awake)
-                    { RemoteControlSessions = remote, ExternalEditor = editor, McpTailnet = tailnet, TurnAlerts = alerts }
+                    { RemoteControlSessions = remote, ExternalEditor = editor, McpTailnet = tailnet, TurnAlerts = alerts, DeepLinks = deepLinks }
                 : Default with { McpServer = server, SessionWidth = width, Zoom = zoom, ReviewPermissions = review, InheritPermissions = inherit,
-                    ReconnectRemoteControl = reconnect, KeepAwake = awake, RemoteControlSessions = remote, ExternalEditor = editor, McpTailnet = tailnet, TurnAlerts = alerts };
+                    ReconnectRemoteControl = reconnect, KeepAwake = awake, RemoteControlSessions = remote, ExternalEditor = editor, McpTailnet = tailnet, TurnAlerts = alerts, DeepLinks = deepLinks };
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or ArgumentException or NotSupportedException)
         {
-            return Default;
+            return Default with { DeepLinks = false };
         }
     }
 
@@ -200,6 +209,7 @@ internal sealed record DesktopPreferences(DesktopCloseBehavior OnClose, bool Mcp
                 + (ReviewPermissions ? ",\"reviewPermissions\":true" : "") + (InheritPermissions ? ",\"inheritPermissions\":true" : "")
                 + (ReconnectRemoteControl ? ",\"reconnectRemoteControl\":true" : "")
                 + (KeepAwake ? "" : ",\"keepAwake\":false")
+                + (DeepLinks ? "" : ",\"deepLinks\":false")
                 + (TurnAlerts == DesktopTurnAlertMode.All ? "" : ",\"turnAlerts\":\"" + Name(TurnAlerts) + "\"")
                 + (RemoteControlSessions.IsDefaultOrEmpty ? "" : ",\"remoteControlSessions\":" + JsonSerializer.Serialize(RemoteControlSessions.ToArray(), DesktopPreferencesJson.Default.StringArray))
                 + (ExternalEditor.Id is not { } editor ? "" : ",\"externalEditor\":{\"id\":" + Quoted(editor)

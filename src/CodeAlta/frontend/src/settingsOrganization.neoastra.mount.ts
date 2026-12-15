@@ -25,7 +25,7 @@ export const settings = {
 };
 
 const initial = { status: "ok", platform: "windows", canKeepRunning: true, onClose: "keep", sessionWidth: 80,
-  reconnectRemoteControl: true, keepAwake: true, reviewPermissions: true, inheritPermissions: false, sessionWidths: [], zoom: 100 };
+  reconnectRemoteControl: true, keepAwake: true, deepLinks: true, reviewPermissions: true, inheritPermissions: false, sessionWidths: [], zoom: 100 };
 const preferences = { ...initial, ...JSON.parse(localStorage.getItem("organizationShell") ?? "{}") };
 const calls: { kind: string; request: unknown }[] = [];
 function save(kind: string, request: unknown, change: object) {
@@ -49,6 +49,7 @@ export const desktopShell = {
   setSessionWidth: (request: { percent: number }) => save("width", request, { sessionWidth: request.percent }),
   setReconnectRemoteControl: (request: { reconnect: boolean }) => save("remote", request, { reconnectRemoteControl: request.reconnect }),
   setKeepAwake: (request: { keepAwake: boolean }) => save("awake", request, { keepAwake: request.keepAwake }),
+  setDeepLinks: (request: { enabled: boolean }) => save("deepLinks", request, { deepLinks: request.enabled }),
   setOnClose: (request: { onClose: string }) => save("close", request, { onClose: request.onClose }),
   setReviewPermissions: (request: { review: boolean }) => save("review", request, { reviewPermissions: request.review }),
   setInheritPermissions: (request: { inherit: boolean }) => save("inherit", request, { inheritPermissions: request.inherit }),

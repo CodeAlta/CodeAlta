@@ -1338,4 +1338,10 @@ internal sealed record BootClosing(string? Step, int Seconds, bool CanForceExit)
 [JsonSerializable(typeof(WindowsDragRequest))]
 [JsonSerializable(typeof(WindowsDropRequest))]
 [JsonSerializable(typeof(Windows.WindowsEvent))]
+[JsonSerializable(typeof(DesktopShellDeepLinksRequest))]
+[JsonSerializable(typeof(DesktopShellResolveDeepLinkFolderRequest))]
+[JsonSerializable(typeof(DesktopShellResolveDeepLinkFolderResponse))]
+[JsonSerializable(typeof(DesktopShellNewSession))]
+[JsonSerializable(typeof(DesktopShellDeepLinkConfirm))]
+[JsonSerializable(typeof(DesktopShellDeepLinkRejected))]
 internal sealed partial class DesktopJsonContext : JsonSerializerContext;

@@ -425,6 +425,7 @@ public sealed class DesktopSettingsTests
         Assert.AreEqual(AltaSettingStatus.Complex, (await fixture.Settings.SetAsync("spaces.attribution", Value("""{"externalWriting":false}"""), null, Agent, CancellationToken.None)).Status);
         Assert.AreEqual(AltaSettingStatus.Complex, (await fixture.Settings.SetAsync("spaces.attribution", null, null, Agent, CancellationToken.None)).Status);
 
+        Assert.AreEqual(AltaSettingStatus.ReadOnly, (await fixture.Settings.SetAsync("general.deep_links", Value("true"), null, Agent, CancellationToken.None)).Status);
         // What readers are told about a text written for the user is the user's own choice.
         Assert.AreEqual(AltaSettingStatus.ReadOnly, (await fixture.Settings.SetAsync("external_writing.attribution", Value("false"), null, Agent, CancellationToken.None)).Status);
         Assert.AreEqual(AltaSettingStatus.ReadOnly, (await fixture.Settings.SetAsync("external_writing.instruction", Value("\"Sign nothing.\""), null, Agent, CancellationToken.None)).Status);

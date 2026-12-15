@@ -32,6 +32,9 @@ import { CloseWindowDialog } from "./CloseWindowDialog";
 import { closeBehavior, entryAddedGuide, entryAddedNotice, turnAlertMode, type CloseBehavior, type TurnAlertMode } from "./desktopShell";
 import { deliverHostDrop, readHostDrop } from "./hostDrops";
 import { EntryAddedDialog } from "./EntryAddedDialog";
+import { clearExternalPrompt, deepLinkRejectionKey, dequeueDeepLinkConfirm, enqueueDeepLinkConfirm, externalPromptNoticeOf, readExternalNotice, saveExternalNotice, setExternalPrompt, type ExternalPromptNotice } from "./deepLinks/deepLinks";
+import { ExternalLinkPromptBanner } from "./deepLinks/ExternalLinkPromptBanner";
+import { DeepLinkFolderDialog } from "./deepLinks/DeepLinkFolderDialog";
 import { showToast } from "./appToaster";
 import { findWithPatience } from "./sessionLookup";
 import { ReleaseNotesDialog } from "./releaseNotes/ReleaseNotesDialog";
@@ -44,7 +47,7 @@ import {
   type ReminderListResponse,
   type ReminderDetailRequest,
   type ConfigurationSnapshot, type WorkspaceClaudeCodeConversation, type WorkspaceMovedSession, type WorkspaceProject, type WorkspaceSession, type WorkspaceSnapshot, type WorkspaceWantedSearch,
-  desktopShell, type DesktopShellPreferences, appUpdate, type AppRuntimeResponse, type AppUpdateResponse, terminals, type TerminalItem, automations, workflows as workflowsApi, workItems as workItemsApi, reviews as reviewsApi, issues as issuesApi, pullRequestPrompts, markdownLinks, settingsFiles,
+  desktopShell, type DesktopShellDeepLinkConfirm, type DesktopShellNewSession, type DesktopShellPreferences, appUpdate, type AppRuntimeResponse, type AppUpdateResponse, terminals, type TerminalItem, automations, workflows as workflowsApi, workItems as workItemsApi, reviews as reviewsApi, issues as issuesApi, pullRequestPrompts, markdownLinks, settingsFiles,
   skills as skillsApi,
 } from "#neoastra";
 import type { SkillChoice } from "./search/skillResults";
@@ -852,6 +855,18 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const localDraft = localDrafts.get(draftScope, () => restoreDraft(() => localStorage.getItem(localDraftStorageKey), draftScope));
   useSyncExternalStore(localDrafts.subscribe, () => draftSendFacts(localDrafts.peek(draftScope)?.text ?? "", imageLimits.text));
   const [draftHandoffNotice, setDraftHandoffNotice] = useState("");
+  // Active "Prompt from an external link" notices keyed by draftScope, kept until sent, cleared, or dismissed.
+  const [externalPrompts, setExternalPrompts] = useState<ReadonlyMap<string, ExternalPromptNotice>>(() => new Map());
+  const externalNotice = useMemo(() => externalPrompts.get(draftScope) ?? readExternalNotice(draftScope), [externalPrompts, draftScope]);
+  function dismissExternal(scope: string) {
+    saveExternalNotice(scope, null);
+    // A restored notice lives only in storage; invalidate its memo too.
+    setExternalPrompts(current => current.has(scope) ? clearExternalPrompt(current, scope) : new Map(current));
+  }
+  // Pending unknown-folder confirmations from external codealta:// links.
+  const [deepLinkConfirms, setDeepLinkConfirms] = useState<readonly DesktopShellDeepLinkConfirm[]>([]);
+  const [deepLinkConfirmBusy, setDeepLinkConfirmBusy] = useState(false);
+  const [deepLinkConfirmError, setDeepLinkConfirmError] = useState<string | null>(null);
   // A prompt typed in the New session tab is sent as soon as its session exists and holds the text.
   // A first message typed under the preview of a Claude Code conversation is sent the same way once its session holds it,
   // with the images pasted with it.
@@ -859,7 +874,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
 
   function editLocalDraft(text: string) {
     localDrafts.edit(draftScope, text);
-    persistDraft((_key, value) => localStorage.setItem(localDraftStorageKey, value), () => localStorage.removeItem(localDraftStorageKey), draftScope, text);
+    if (!text || !externalNotice || saveExternalNotice(draftScope, externalNotice))
+      persistDraft((_key, value) => localStorage.setItem(localDraftStorageKey, value), () => localStorage.removeItem(localDraftStorageKey), draftScope, text);
+    if (!text.trim() && externalNotice) dismissExternal(draftScope);
   }
   const tabFocusPending = useRef(false);
   // At a start the host wins: a tab that another window holds is that window's, and this one does not restore it too.
@@ -2574,6 +2591,12 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const requestImmediateExit = useRef(() => quitApplication(true));
   // A project that a start of alta added (`alta .`): the window reads the catalog again and selects it.
   const showHostProject = useRef(async (_projectId: string, _spaceId: string | null) => {});
+  // A new session (never auto-sent) opened by a codealta:// deep link or CLI --prompt.
+  const [hostStarts, setHostStarts] = useState<readonly DesktopShellNewSession[]>([]);
+  const linkGeneration = useRef(0);
+  const hostStartReceived = useRef(false);
+  const pendingLinkAnswer = useRef(false);
+  const linkPreferencesRevision = useRef(0);
   // The session whose notification the user opened (a session that is done or waits for them).
   const showHostSession = useRef((_sessionId: string) => {});
   const showBrowser = useRef((_sessionId: string) => {});
@@ -2729,10 +2752,11 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   useEffect(() => {
     if (!status?.hostEpoch) return;
     const abort = new AbortController();
+    const preferencesRevision = linkPreferencesRevision.current;
     void desktopShell.preferences({}, { signal: abort.signal, timeoutMilliseconds: 8_000 })
       .then(value => {
         if (abort.signal.aborted || value.status !== "ok") return;
-        setShellPreferences(value);
+        if (preferencesRevision === linkPreferencesRevision.current) setShellPreferences(value);
         if (validSessionWidth(value.sessionWidth)) setSessionWidthValue(value.sessionWidth);
         setSessionWidths(sessionWidthsOf(value.sessionWidths));
         currentPlatform.current = value.platform;
@@ -2740,6 +2764,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       }, () => { /* No shell: the window is the application. */ });
     void (async () => {
       try {
+        // A StrictMode probe must not consume the main window's cold-start notices.
+        await Promise.resolve();
+        if (abort.signal.aborted) return;
         for await (const notice of await desktopShell.watch({}, { signal: abort.signal })) {
           if (abort.signal.aborted) return;
           if (notice.kind === "entry-added") { if (currentPlatform.current) announceEntry(currentPlatform.current); else entryPending.current = true; }
@@ -2754,6 +2781,22 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
           // An application that drives CodeAlta through its MCP server creates sessions without the window asking.
           else if (notice.kind === "sessions-changed") readSessionList.current();
           else if (notice.kind === "show-project" && notice.projectId) void showHostProject.current(notice.projectId, notice.spaceId ?? null);
+          else if (notice.kind === "open-new-session" && notice.newSession) {
+            hostStartReceived.current = true;
+            setHostStarts(current => current.length < 16 ? [...current, notice.newSession!] : current);
+          }
+          else if (notice.kind === "deep-link-confirm-folder" && notice.deepLinkConfirm) {
+            setDeepLinkConfirms(current => enqueueDeepLinkConfirm(current, notice.deepLinkConfirm!));
+          }
+          else if (notice.kind === "deep-link-rejected" && notice.deepLinkRejected) {
+            showToast({ intent: "warning", icon: "warning-sign", timeout: 8000,
+              message: translate(shownLocale.current, deepLinkRejectionKey(notice.deepLinkRejected)) }, "deep-link-rejected");
+          }
+          else if (notice.kind === "deep-links-policy") {
+            const revision = ++linkPreferencesRevision.current;
+            void desktopShell.preferences({}, { signal: abort.signal })
+              .then(value => { if (!abort.signal.aborted && revision === linkPreferencesRevision.current && value.status === "ok") setShellPreferences(value); }, () => { });
+          }
           else if (notice.kind === "show-session" && notice.sessionId) showHostSession.current(notice.sessionId);
           // The built-in browser of a session opened: its tab beside the session, or the window that holds it.
           else if (notice.kind === "show-browser" && notice.sessionId) showBrowser.current(notice.sessionId);
@@ -2818,6 +2861,39 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     setShellPreferences(current => current && { ...current, keepAwake });
     void desktopShell.setKeepAwake({ keepAwake }, { timeoutMilliseconds: 8_000 })
       .then(value => { if (value.status === "ok") setShellPreferences(value); }, () => { /* The setting shows what was asked. */ });
+  }
+  const linksBlocked = shellPreferences?.deepLinks === false || shellPreferences?.deepLinksBlockedByPolicy === true;
+  useEffect(() => {
+    if (!linksBlocked) return;
+    linkGeneration.current++;
+    setHostStarts(current => current.filter(request => !request.externalLink));
+    setDeepLinkConfirms([]);
+    setDeepLinkConfirmError(null);
+  }, [linksBlocked]);
+  function setDeepLinks(enabled: boolean) {
+    const revision = ++linkPreferencesRevision.current;
+    void desktopShell.setDeepLinks({ enabled })
+      .then(value => { if (revision === linkPreferencesRevision.current && value.status === "ok") setShellPreferences(value); }, () => { });
+  }
+  async function resolveDeepLinkFolder(approve: boolean) {
+    const active = deepLinkConfirms[0];
+    if (!active || pendingLinkAnswer.current) return;
+    pendingLinkAnswer.current = true;
+    setDeepLinkConfirmBusy(true);
+    setDeepLinkConfirmError(null);
+    try {
+      const reply = await desktopShell.resolveDeepLinkFolder({ requestId: active.requestId, approve });
+      if (reply.status === "ok" || reply.status === "canceled" || reply.status === "not_found" || reply.status === "disabled" || reply.status === "blocked_by_policy") {
+        setDeepLinkConfirms(current => dequeueDeepLinkConfirm(current, active.requestId));
+      } else {
+        setDeepLinkConfirmError(reply.message ?? translate(shownLocale.current, "Could not open the codealta:// link."));
+      }
+    } catch {
+      setDeepLinkConfirmError(translate(shownLocale.current, "Could not open the codealta:// link."));
+    } finally {
+      pendingLinkAnswer.current = false;
+      setDeepLinkConfirmBusy(false);
+    }
   }
   function setReviewPermissions(review: boolean) {
     // The requests the sessions show do not follow it: a send started with review on still asks until it ends.
@@ -3077,6 +3153,69 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     showSpace(spaceShowingProject(id, currentSnapshot.current?.projects ?? [], shownSpace.current, joined, defaultSpaceId),
       { projectId: id, sessionId: null, then: focusPromptSoon });
   };
+
+  // Wait for tab restoration, not just the first host event. Only an admitted navigation may
+  // prefill a prompt: canceling a space switch must leave both spaces and their drafts untouched.
+  const hostStart = hostStarts[0];
+  const readyForStart = tabsReady && !!snapshot && !leavingSpace && !secondary && (!hostStart?.externalLink || !!shellPreferences);
+  useEffect(() => {
+    if (!hostStart || !readyForStart) return;
+    let active = true;
+    const generation = linkGeneration.current;
+    const id = hostStart.projectId ?? null;
+    const scope = `local-draft:${JSON.stringify(id)}`;
+    const storageKey = `codealta.desktop.localPrompt.${JSON.stringify(id)}`;
+    const warn = (message: MessageKey) => showToast({ intent: "warning", icon: "warning-sign", timeout: 8000,
+      message: translate(shownLocale.current, message) }, "deep-link-rejected");
+    const allowed = () => creationAlive.current && (!hostStart.externalLink || linkGeneration.current === generation);
+    const apply = () => {
+      if (!allowed()) return;
+      if (id) setProjectTree(current => expandScope(current, id));
+      if (hostStart.prompt) {
+        const draft = localDrafts.get(scope, () => restoreDraft(() => localStorage.getItem(storageKey), scope));
+        const imagePrefix = JSON.stringify(["local-draft", currentHostEpoch.current ?? null, id]).slice(0, -1) + ",";
+        if (draft.text || submissions.imageDrafts.retentionKeys().some(key => key.startsWith(imagePrefix))) {
+          warn("Kept your existing draft. Clear it before opening another prompt.");
+          return;
+        }
+        // Never feed an existing shell-mode input or a deferred dictation send.
+        draftSendWaits.current = false;
+        speech.abandon(`draft:${scope}`);
+        shellCommands.setMode(`draft:${scope}`, false);
+        const notice = externalPromptNoticeOf(hostStart);
+        setExternalPrompts(current => setExternalPrompt(current, scope, notice));
+        if (saveExternalNotice(scope, notice))
+          persistDraft((_key, value) => localStorage.setItem(storageKey, value), () => localStorage.removeItem(storageKey), scope, hostStart.prompt);
+        localDrafts.edit(scope, hostStart.prompt);
+      }
+      focusPromptSoon();
+    };
+    void (async () => {
+      if (id) readSessionList.current();
+      if (hostStart.spaceId || id && !currentSnapshot.current?.projects.some(project => project.id === id)) await spacesHub.refresh();
+      if (id && !await whenProjectKnown(id, () => catalog.current?.projects)) {
+        if (active) warn("The project in the codealta:// link was not found.");
+        return;
+      }
+      if (!active || !allowed() || linksBlocked && hostStart.externalLink) return;
+      const spaces = spacesHub.getSnapshot().spaces;
+      const place = id ? placeProject(currentSnapshot.current?.projects ?? [], catalog.current?.projects ?? [], spaces, shownSpace.current, id) : null;
+      if (id && !place) { warn("The project in the codealta:// link was not found."); return; }
+      const space = hostStart.spaceId ?? place?.space?.id ?? shownSpace.current;
+      if (hostStart.spaceId && !spaces.some(candidate => candidate.id === space)
+        || id && spaceView(spaces, space, showingOthers.current).projects?.has(id) === false) {
+        warn("The space in the codealta:// link was not found.");
+        return;
+      }
+      // Consume before asking about unsaved editors. Cancel must not redeliver the request.
+      active = false;
+      setHostStarts(current => current[0] === hostStart ? current.slice(1) : current);
+      showSpaceLatest.current(space, { projectId: id, sessionId: null, then: apply });
+    })().catch(() => { if (active) warn("Could not open the codealta:// link."); }).finally(() => {
+      if (active) setHostStarts(current => current[0] === hostStart ? current.slice(1) : current);
+    });
+    return () => { active = false; };
+  }, [hostStart, readyForStart, linksBlocked]);
 
   function focusPromptSoon() {
     requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -4871,6 +5010,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   // Look at the tabs after reconciliation, including the Default space's tabs if the saved space is gone.
   const fallbackSessionId = tabStartup?.spaceId === spaceId ? tabStartup.fallbackSessionId : null;
   useLandingAtStartup(owned && tabsReady && !secondary && !shownSpaceMissing, hasStartupTabs(tabs, fileTabs, fallbackSessionId), canvasCatalog, item => {
+    if (hostStartReceived.current) return;
     const target = defaultCanvasTarget(item, canvasSelection);
     // A Welcome page that another window holds stays there: a start does not bring that window to the front.
     if (target && windowsHub.heldElsewhere(fileTabRef(canvasTabOf(item, target)))) return;
@@ -6268,6 +6408,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       localDrafts.edit(scope, "");
       persistDraft((_key, value) => localStorage.setItem(`codealta.desktop.localPrompt.${JSON.stringify(id)}`, value),
         () => localStorage.removeItem(`codealta.desktop.localPrompt.${JSON.stringify(id)}`), scope, "");
+      dismissExternal(scope);
     }
     if (!sent) {
       showToast({ message: result.message ?? say("The session was started on {name}, but its prompt was not sent. The prompt keeps its text.", { name: machineName }), intent: "warning", icon: "warning-sign", timeout: 8000 });
@@ -6331,6 +6472,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
         localDrafts.edit(scope, "");
         persistDraft((_key, value) => localStorage.setItem(`codealta.desktop.localPrompt.${JSON.stringify(id)}`, value),
           () => localStorage.removeItem(`codealta.desktop.localPrompt.${JSON.stringify(id)}`), scope, "");
+        dismissExternal(scope);
       }
       const fresh = await refreshProjects(creationRefresh.current.signal);
       const row = fresh?.sessions.find(session => session.id === outcome.sessionId);
@@ -6395,7 +6537,12 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       if (written) {
         if (!draftSendWaits.current) {
           draftSendWaits.current = true;
-          void written.then(() => { draftSendWaits.current = false; void createLatest.current(true); });
+          const generation = creationGeneration.current;
+          void written.then(() => {
+            if (!draftSendWaits.current) return;
+            draftSendWaits.current = false;
+            if (generation === creationGeneration.current) void createLatest.current(true);
+          });
         }
         return;
       }
@@ -7842,6 +7989,12 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                   placeholder={draftCloud ? t("Describe the task for the cloud session…") : undefined}
                   reason={t("Draft kept locally. Start a session to send it.")}
                   localDraft={{ read: () => localDrafts.peek(draftScope)?.text ?? "", subscribe: localDrafts.subscribe, edit: editLocalDraft,
+                    notice: externalNotice && localDraft.text
+                      ? <ExternalLinkPromptBanner notice={externalNotice}
+                        currentLength={(localDrafts.peek(draftScope)?.text ?? "").length}
+                        onClear={() => editLocalDraft("")}
+                        onDismiss={() => dismissExternal(draftScope)} />
+                      : undefined,
                     options: draftMachine ? <><RunOnChip targets={runOnShown} value={draftMachine} locked={!!scopeMachine} disabled={!!remoteStart} onChange={chooseRunOn} />
                       <RemoteSessionChoice choices={remoteChoices.choices} selection={remoteSelected} disabled={!!remoteStart} onRetry={remoteChoices.reload}
                         onChange={selection => { invalidateCreation(); setRemoteChosen({ key: remoteKey, selection }); }} />
@@ -7894,6 +8047,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
         remoteControl={owned && shellPreferences ? { reconnect: shellPreferences.reconnectRemoteControl === true, set: setReconnectRemoteControl } : null}
         closing={shellPreferences?.canKeepRunning ? { behavior: closeBehavior(shellPreferences.onClose), platform: shellPreferences.platform, trayIcon: shellPreferences.trayIcon, set: setOnClose } : null}
         keepAwake={owned && typeof shellPreferences?.keepAwake === "boolean" ? { on: shellPreferences.keepAwake, set: setKeepAwake } : null}
+        deepLinks={owned && typeof shellPreferences?.deepLinks === "boolean"
+          ? { on: shellPreferences.deepLinks, blockedByPolicy: shellPreferences.deepLinksBlockedByPolicy === true, policyServer: shellPreferences.deepLinksPolicyServer ?? null, set: setDeepLinks }
+          : null}
         turnAlerts={owned && typeof shellPreferences?.turnAlerts === "string" ? { mode: turnAlertMode(shellPreferences.turnAlerts), platform: shellPreferences.platform, set: setTurnAlerts } : null}
         externalEditor={owned ? { api: externalEditorSettings, onChanged: externalOpener.accept } : null} />
       : settingsSection === "permissions" ? <PermissionSettings confirms={{ ...confirms, set: setConfirm }} tools={owned && status?.hostEpoch ? { epoch: status.hostEpoch, api: globalConfig } : null}
@@ -8142,6 +8298,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     {owned && status?.hostEpoch && <SecretUsePrompt epoch={status.hostEpoch} sessionTitle={sessionTitleOf} />}
     {closeQuestion && <CloseWindowDialog platform={shellPreferences?.platform ?? "windows"} trayIcon={shellPreferences?.trayIcon} onKeepRunning={keepRunning} onExit={exitOnClose}
       onCancel={() => setCloseQuestion(false)} />}
+    <DeepLinkFolderDialog request={shellPreferences && !linksBlocked ? deepLinkConfirms[0] ?? null : null} busy={deepLinkConfirmBusy} error={deepLinkConfirmError}
+      onApprove={() => void resolveDeepLinkFolder(true)} onCancel={() => void resolveDeepLinkFolder(false)} />
     {exiting && <UnsavedExitDialog names={exiting.tabs.flatMap(tab => fileEditors.unsaved(fileTabKey(tab)))} busy={exiting.busy}
       onSave={() => void saveAllAndExit(exiting.tabs)} onDiscard={() => { setExiting(null); quitApplication(); }}
       onCancel={() => { cancelSaveFollowUp(); setExiting(null); exitCanceled(); }} />}

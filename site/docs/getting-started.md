@@ -64,10 +64,28 @@ curl -fsSL https://codealta.io/install.sh | sh -s -- --desktop --tui
 alta .                                   # the current folder
 alta ~/src/my-repo                       # another folder
 alta . --space work                      # and put it in the space "work"
+alta ~/src/my-repo --prompt "/review"    # open a new session with a prefilled prompt
 alta ~/src/repo-a ~/src/repo-b ~/src/repo-c
 ```
 
-The window shows the first folder. `--space` takes the id, the start of the id or the name of a [space](spaces.md), and can be repeated; every project is in the default space too. Plain `alta` only shows the window of a running CodeAlta.
+The window shows the first folder. `--space` takes the id, the start of the id or the name of a [space](spaces.md), and can be repeated; every project is in the default space too. `--prompt <text>` opens a new session with `<text>` prefilled in the prompt without sending it. Plain `alta` only shows the window of a running CodeAlta.
+
+### Open a new session from a link (`codealta://`)
+
+CodeAlta Desktop registers the `codealta://` URL scheme when installed, so links in notes, issue trackers, scripts or browsers can open a new session with a prefilled prompt:
+
+```text
+codealta://session/new?folder=C%3A%5CCode%5Cmy-repo&q=%2Freconcile-budget
+codealta://session/new?project=my-repo&space=work&q=Review+the+latest+changes
+codealta://session/new?repo=owner%2Fmy-repo&prompt=Summarize+open+issues
+```
+
+- `folder` names an absolute local folder. If it is not already a project in CodeAlta, the app shows the resolved path and prompt preview and asks for confirmation before adding it. Network (UNC) paths, relative paths and `..` segments are refused.
+- `project` names an existing project by id, slug or name; `repo` matches an existing project by its git remote (`owner/name`, preferring the most recently used clone). Specify at most one of `folder`, `project` or `repo`.
+- `space` selects an existing [space](spaces.md) by id or name.
+- `q` (or `prompt`) prefills the composer (up to 5,000 characters) and shows a **Prompt from an external link** banner until you send, clear or dismiss it. Prompts from links are never sent automatically. If the composer already has a draft, CodeAlta keeps it instead of replacing it.
+
+Turn off `codealta://` links at any time in **Settings** > **General** (**Open `codealta://` links**), or disable them across an organization in [Fleet Policies](fleet/policies-and-audit.md). On macOS, a link longer than 4,096 bytes is ignored.
 
 ### Desktop requirements
 

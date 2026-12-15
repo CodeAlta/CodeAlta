@@ -6,7 +6,7 @@ import type { MessageKey } from "../../localization";
 /** The rules as the form holds them: texts and choices, an empty one saying nothing. */
 export type RulesDraft = {
   providers: string; models: string; sandbox: string; toolsOff: string; network: string; remoteStarts: "any" | "no"; agentStarts: "any" | "no";
-  maxSessionMinutes: string; permissionMode: string; publishFacts: boolean; accountCredentials: boolean;
+  maxSessionMinutes: string; permissionMode: string; publishFacts: boolean; accountCredentials: boolean; deepLinks: "any" | "no";
 };
 
 /** The form of rules. */
@@ -16,6 +16,7 @@ export function draftOf(rules: FleetPolicyRulesView | null | undefined): RulesDr
     network: rules?.network ?? "", remoteStarts: rules?.remoteStarts === false ? "no" : "any", agentStarts: rules?.agentStarts === false ? "no" : "any",
     maxSessionMinutes: rules?.maxSessionMinutes ? String(rules.maxSessionMinutes) : "", permissionMode: rules?.permissionMode ?? "",
     publishFacts: rules?.publishFacts === true, accountCredentials: rules?.accountCredentials === true,
+    deepLinks: rules?.deepLinks === false ? "no" : "any",
   };
 }
 
@@ -42,14 +43,14 @@ export function rulesOf(draft: RulesDraft): FleetPolicyRulesView | null {
     providers: splitList(draft.providers), models: splitList(draft.models), sandbox: draft.sandbox.trim() || null, toolsOff: splitList(draft.toolsOff),
     network: draft.network || null, remoteStarts: draft.remoteStarts === "no" ? false : null, agentStarts: draft.agentStarts === "no" ? false : null,
     maxSessionMinutes: minutes, permissionMode: draft.permissionMode || null, publishFacts: draft.publishFacts ? true : null,
-    accountCredentials: draft.accountCredentials ? true : null,
+    accountCredentials: draft.accountCredentials ? true : null, deepLinks: draft.deepLinks === "no" ? false : null,
   };
 }
 
 /** Whether a field of the form sets a rule: a text or a limit, or a choice narrower than what a machine allows. */
 export function ruleIsSet(draft: RulesDraft, rule: keyof RulesDraft): boolean {
   const value = draft[rule];
-  return typeof value === "boolean" ? value : rule === "remoteStarts" || rule === "agentStarts" ? value === "no" : value.trim() !== "";
+  return typeof value === "boolean" ? value : rule === "remoteStarts" || rule === "agentStarts" || rule === "deepLinks" ? value === "no" : value.trim() !== "";
 }
 
 /** Whether two forms say the same. */

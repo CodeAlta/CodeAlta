@@ -144,7 +144,7 @@ internal sealed partial class FleetServerService
 
     private static FleetPolicyRulesView ToView(FleetPolicyRules rules)
         => new(rules.Providers, rules.Models, rules.Sandbox, rules.ToolsOff, rules.Network, rules.RemoteStarts, rules.AgentStarts, rules.MaxSessionMinutes, rules.PermissionMode,
-            rules.PublishFacts, rules.AccountCredentials);
+            rules.PublishFacts, rules.AccountCredentials, rules.DeepLinks);
 
     private static FleetPolicyRules FromView(FleetPolicyRulesView? view)
     {
@@ -153,7 +153,7 @@ internal sealed partial class FleetServerService
             => values?.Select(static value => value.Trim()).Where(static value => value.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() is { Length: > 0 } list ? list : null;
         static string? Text(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
         return new FleetPolicyRules(List(view.Providers), List(view.Models), Text(view.Sandbox), List(view.ToolsOff), Text(view.Network), view.RemoteStarts, view.AgentStarts,
-            view.MaxSessionMinutes, Text(view.PermissionMode), view.PublishFacts, view.AccountCredentials);
+            view.MaxSessionMinutes, Text(view.PermissionMode), view.PublishFacts, view.AccountCredentials, view.DeepLinks);
     }
 
     private static FleetPolicyStopView ToView(FleetPolicyStop stop, IReadOnlyDictionary<string, string> names)
@@ -184,8 +184,9 @@ internal sealed partial class FleetServerService
 /// <param name="PermissionMode">The widest permission mode.</param>
 /// <param name="PublishFacts">Whether the sessions of the organization's spaces publish their facts.</param>
 /// <param name="AccountCredentials">Whether every automation runs with account credentials.</param>
+/// <param name="DeepLinks">Whether machines may open external <c>codealta://</c> links.</param>
 internal sealed record FleetPolicyRulesView(IReadOnlyList<string>? Providers, IReadOnlyList<string>? Models, string? Sandbox, IReadOnlyList<string>? ToolsOff, string? Network,
-    bool? RemoteStarts, bool? AgentStarts, int? MaxSessionMinutes, string? PermissionMode, bool? PublishFacts, bool? AccountCredentials);
+    bool? RemoteStarts, bool? AgentStarts, int? MaxSessionMinutes, string? PermissionMode, bool? PublishFacts, bool? AccountCredentials, bool? DeepLinks = null);
 
 /// <summary>The kill switch as the page shows and sets it.</summary>
 /// <param name="Scope"><c>fleet</c>, <c>machines</c> or <c>teams</c>.</param>
