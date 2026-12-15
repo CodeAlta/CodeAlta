@@ -118,9 +118,11 @@ public sealed class RemoteSessionHostTests
         var service = new PromptImagesService(registry, epoch);
         var list = await service.ListAsync(new PromptAttachmentListRequest(epoch, created.SessionId), token);
         Assert.AreEqual("ok", list.Status);
+        Assert.IsFalse(list.CanReveal, "A remote session never offers local file reveal.");
         Assert.AreEqual(offset.ToString(System.Globalization.CultureInfo.InvariantCulture), list.Attachments!.Single().Offset);
         // A file of a session of another machine is not on this computer.
         Assert.AreEqual(PromptImageReadStatus.Remote, (await host.LocateAttachedFileAsync(created.SessionId, offset, 0, token)).Status);
+        Assert.AreEqual("remote", (await service.RevealFileAsync(new PromptFileRevealRequest(epoch, created.SessionId, list.Attachments!.Single().Offset, 0), token)).Status);
 
         File.Delete(Path.Combine(folder!, "shot.png"));
         Assert.AreEqual(PromptImageReadStatus.MissingFile, (await host.ReadPromptImageAsync(created.SessionId, offset, 0, token)).Status);

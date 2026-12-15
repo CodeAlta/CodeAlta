@@ -24,6 +24,7 @@ internal sealed class PromptImagesService
     private readonly Func<string, long, int, CancellationToken, Task<PromptImageReadResult>>? _read;
     private readonly Func<string, CancellationToken, Task<SessionAttachmentList>>? _list;
     private readonly Func<string, long, int, CancellationToken, Task<AttachedFileLocation>>? _locate;
+    private readonly Func<string, bool>? _canReveal;
     private readonly string? _epoch;
 
     /// <summary>Shows a file in the file manager, its folder open and the file selected; the one of the system by default.</summary>
@@ -45,6 +46,7 @@ internal sealed class PromptImagesService
             (sessionId, offset, index, token) => hosts.Resolve(sessionId).LocateAttachedFileAsync(sessionId, offset, index, token), epoch)
     {
         ArgumentNullException.ThrowIfNull(hosts);
+        _canReveal = sessionId => hosts.Resolve(sessionId).MachineId is null;
     }
 
     /// <summary>Creates the service over a literal image read.</summary>
@@ -109,7 +111,7 @@ internal sealed class PromptImagesService
                 attachment.ToolName is { } tool ? HistoryImageProjection.Title(tool, "tool") : null, attachment.Timestamp);
         }
 
-        return new("ok", attachments, list.Truncated, DesktopFileReveal.Available);
+        return new("ok", attachments, list.Truncated, DesktopFileReveal.Available && (_canReveal?.Invoke(request.SessionId) ?? true));
     }
 
     private static PromptAttachmentListResponse Unlisted(string status) => new(status, null, false, false);

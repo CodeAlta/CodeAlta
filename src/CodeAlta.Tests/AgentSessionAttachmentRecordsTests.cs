@@ -71,6 +71,44 @@ public sealed class AgentSessionAttachmentRecordsTests
         Assert.AreEqual(legacy.ContentId, ((AgentContentCompletedEvent)records.Single().Event).ContentId);
     }
 
+    [TestMethod]
+    public async Task ReadAttachmentRecords_HandlesUtf8BomCrlfMalformedLinesAndIncompleteTail()
+    {
+        using var temp = TestTempDirectory.Create();
+        var layout = new AgentRuntimePathLayout(temp.Path);
+        var store = new FileSystemAgentSessionStore(layout);
+        await CreateSessionAsync(store).ConfigureAwait(false);
+        var journalPath = layout.GetSessionFilePath(Source, Start);
+
+        var first = Content(AgentContentKind.User, "First", Details("items", "/sessions/first.png"));
+        var second = Content(AgentContentKind.ToolOutput, "Second", Tool("/sessions/second.png"));
+        var trailing = Content(AgentContentKind.User, "Incomplete", Details("items", "/sessions/trailing.png"));
+        var firstJson = JsonSerializer.Serialize<AgentEvent>(first, AgentJsonSerializerContext.Default.AgentEvent);
+        var malformedJson = "{\"$type\":\"contentCompleted\",\"kind\":\"User\",\"broken\":\"localImage\"";
+        var secondJson = JsonSerializer.Serialize<AgentEvent>(second, AgentJsonSerializerContext.Default.AgentEvent);
+        var trailingJson = JsonSerializer.Serialize<AgentEvent>(trailing, AgentJsonSerializerContext.Default.AgentEvent);
+
+        // UTF-8 BOM + first record on line 1, malformed line, CRLF line, and an unterminated trailing line.
+        var payload = string.Concat(firstJson, "\r\n", malformedJson, "\n", secondJson, "\r\n", trailingJson);
+        await File.WriteAllBytesAsync(journalPath, [0xef, 0xbb, 0xbf, .. System.Text.Encoding.UTF8.GetBytes(payload)]).ConfigureAwait(false);
+
+        var records = await store.ReadAttachmentRecordsAsync(Source).ConfigureAwait(false);
+
+        CollectionAssert.AreEqual(new[] { first.ContentId, second.ContentId },
+            records.Select(record => ((AgentContentCompletedEvent)record.Event).ContentId).ToArray());
+        Assert.AreEqual(3L, records[0].Offset, "The first record starts immediately after the UTF-8 BOM.");
+        foreach (var record in records)
+        {
+            var read = await store.ReadHistoryRecordAsync(Source, record.Offset, CancellationToken.None).ConfigureAwait(false);
+            Assert.AreEqual(((AgentContentCompletedEvent)record.Event).ContentId, ((AgentContentCompletedEvent)read!).ContentId);
+        }
+
+        // UTF-16 BOM is rejected as unsupported_format.
+        await File.WriteAllBytesAsync(journalPath, [0xff, 0xfe, (byte)'{', 0]).ConfigureAwait(false);
+        var unsupported = await Assert.ThrowsExactlyAsync<AgentSessionHistoryException>(() => store.ReadAttachmentRecordsAsync(Source)).ConfigureAwait(false);
+        Assert.AreEqual("unsupported_format", unsupported.Code);
+    }
+
     private static AgentContentCompletedEvent Content(AgentContentKind kind, string text, JsonElement? details)
         => new(Provider, Source, Start, new AgentRunId("run"), kind, $"content:{Guid.CreateVersion7()}", null, text, details);
 

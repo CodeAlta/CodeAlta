@@ -481,6 +481,10 @@ public sealed class DesktopPromptImagesTests
         var remote = new PromptImagesService(fixture.Reads.ReadPromptImageAsync, fixture.Reads.ReadSessionAttachmentsAsync,
             (_, _, _, _) => Task.FromResult(new AttachedFileLocation(PromptImageReadStatus.Remote, null)), Epoch);
         Assert.AreEqual("remote", (await remote.RevealFileAsync(new(Epoch, Fixture.SessionId, offset, 0), default)).Status);
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.AreEqual(PromptImageReadStatus.OutsideStore, PromptImageHistory.LocateFile(Path.GetDirectoryName(report)!, report + ":stream", out _));
+        }
     }
 
     [TestMethod]

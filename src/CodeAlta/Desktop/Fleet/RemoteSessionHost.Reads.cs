@@ -167,8 +167,16 @@ internal sealed partial class RemoteSessionHost
                 if (type.GetString() != "alta.session.attachments.entry") continue;
                 // A machine of an older version lists images only, without their kind.
                 var kind = entry.TryGetProperty("kind", out var named) && named.GetString() == "file" ? SessionAttachmentKind.File : SessionAttachmentKind.Image;
-                attachments.Add(new(long.Parse(entry.GetProperty("offset").GetString()!, NumberStyles.None, CultureInfo.InvariantCulture), entry.GetProperty("index").GetInt32(), kind,
-                    entry.GetProperty("title").GetString() ?? "", entry.GetProperty("mediaType").GetString() ?? "image/*", entry.GetProperty("fromUser").GetBoolean(),
+                if (entry.GetProperty("offset").GetString() is not { } offsetText
+                    || !long.TryParse(offsetText, NumberStyles.None, CultureInfo.InvariantCulture, out var offset))
+                    throw new AgentSessionHistoryException("read_failed");
+                var index = entry.GetProperty("index").GetInt32();
+                if (index < 0 || attachments.Count >= PromptImageHistory.MaximumListedAttachments)
+                    throw new AgentSessionHistoryException("read_failed");
+                attachments.Add(new(offset, index, kind,
+                    entry.GetProperty("title").GetString() ?? "",
+                    entry.GetProperty("mediaType").GetString() ?? (kind == SessionAttachmentKind.File ? "application/octet-stream" : "image/*"),
+                    entry.GetProperty("fromUser").GetBoolean(),
                     entry.TryGetProperty("tool", out var tool) && tool.ValueKind == JsonValueKind.String ? tool.GetString() : null,
                     entry.GetProperty("timestamp").GetDateTimeOffset(), entry.GetProperty("id").GetString() ?? ""));
             }

@@ -8089,7 +8089,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       onSave={() => void saveAndLeaveSpace(leavingSpace)} onDiscard={() => showSpace(leavingSpace.spaceId, leavingSpace.target, true)}
       onCancel={() => { cancelSaveFollowUp(); setLeavingSpace(null); }} />}
     {dialog === "help" && <CommandHelp onClose={closeHelp} pluginCommands={pluginContributed.commands} />}
-    {attachmentsWindow && attachmentsReader && pluginEpoch !== null && <SessionAttachmentsWindow key={attachmentsWindow.sessionId} title={plainTitle(attachmentsWindow.title)} read={attachmentsReader}
+    {attachmentsWindow && attachmentsReader && pluginEpoch !== null && <SessionAttachmentsWindow key={`${attachmentsWindow.sessionId}:${pluginEpoch}`} title={plainTitle(attachmentsWindow.title)} read={attachmentsReader}
       list={() => listSessionAttachments(promptImages.list, pluginEpoch, attachmentsWindow.sessionId)} onClose={() => setAttachmentsWindow(null)}
       platform={demoMode ? null : shellPreferences?.platform ?? null}
       onRevealFile={async file => {

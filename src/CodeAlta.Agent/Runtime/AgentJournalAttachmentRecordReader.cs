@@ -44,7 +44,31 @@ internal static class AgentJournalAttachmentRecordReader
         try
         {
             stream.Position = 0;
-            var position = 0L;
+            var prefixLength = 0;
+            var prefixLimit = (int)Math.Min(4, end);
+            while (prefixLength < prefixLimit)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var read = await stream.ReadAsync(buffer.AsMemory(prefixLength, prefixLimit - prefixLength), cancellationToken).ConfigureAwait(false);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                prefixLength += read;
+            }
+
+            // A byte order mark of UTF-16 or UTF-32: only the tolerant text reader decodes such a journal.
+            if ((prefixLength >= 2 && ((buffer[0] == 0xfe && buffer[1] == 0xff) || (buffer[0] == 0xff && buffer[1] == 0xfe)))
+                || (prefixLength >= 4 && buffer[0] == 0 && buffer[1] == 0 && buffer[2] == 0xfe && buffer[3] == 0xff))
+            {
+                throw new AgentSessionHistoryException("unsupported_format");
+            }
+
+            // A UTF-8 byte order mark precedes the first record; offsets start after it, as AgentJournalHistoryReader expects.
+            var bom = prefixLength >= 3 && buffer[0] == 0xef && buffer[1] == 0xbb && buffer[2] == 0xbf ? 3 : 0;
+            var position = (long)bom;
+            stream.Position = position;
             while (position < end)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -53,13 +77,6 @@ internal static class AgentJournalAttachmentRecordReader
                 {
                     // The journal became shorter after its length was captured; what was read is all there is.
                     break;
-                }
-
-                // A byte order mark of UTF-16 or UTF-32: only the tolerant text reader decodes such a journal.
-                if (position == 0 && ((read >= 2 && ((buffer[0] == 0xfe && buffer[1] == 0xff) || (buffer[0] == 0xff && buffer[1] == 0xfe)))
-                    || (read >= 4 && buffer[0] == 0 && buffer[1] == 0 && buffer[2] == 0xfe && buffer[3] == 0xff)))
-                {
-                    throw new AgentSessionHistoryException("unsupported_format");
                 }
 
                 scan.Consume(buffer.AsSpan(0, read), position);

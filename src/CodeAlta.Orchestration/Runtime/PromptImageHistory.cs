@@ -329,6 +329,8 @@ public static class PromptImageHistory
             if (full.Length <= root.Length + 1 || !full.StartsWith(root, comparison) || full[root.Length] != Path.DirectorySeparatorChar)
                 return PromptImageReadStatus.OutsideStore;
             var segments = full[(root.Length + 1)..].Split(Path.DirectorySeparatorChar);
+            if (OperatingSystem.IsWindows() && segments.Any(static segment => segment.Contains(':')))
+                return PromptImageReadStatus.OutsideStore;
             var current = root;
             for (var index = 0; index <= segments.Length; index++)
             {

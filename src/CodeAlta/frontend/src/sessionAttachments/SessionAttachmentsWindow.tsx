@@ -125,8 +125,8 @@ export function SessionAttachmentsWindow({ title, list, read, platform, onReveal
         <div className="session-attachments-toolbar">
           <InputGroup className="session-attachments-search" type="search" size="small" leftIcon={<AppIcon name="search" size={14} className="bp6-icon" />}
             value={query} placeholder={t("Search attachments")} aria-label={t("Search attachments")} disabled={state?.status !== "ok"}
-            onChange={event => setQuery(event.target.value)} />
-          <SegmentedControl size="small" aria-label={t("Kind of attachment")} value={filter} onValueChange={value => setFilter(value as SessionAttachmentFilter)}
+            onChange={event => { setMenu(null); setQuery(event.target.value); }} />
+          <SegmentedControl size="small" aria-label={t("Kind of attachment")} value={filter} onValueChange={value => { setMenu(null); setFilter(value as SessionAttachmentFilter); }}
             options={filters.map(value => ({ value, label: `${t(filterLabels[value])} ${counts[value]}` }))} />
           <div className="session-attachments-size" title={t("Size of the tiles (Ctrl or Cmd with + and −, or the wheel)")}>
             <AppIcon name="grid" size={14} />
@@ -139,7 +139,7 @@ export function SessionAttachmentsWindow({ title, list, read, platform, onReveal
         <div className="session-attachments-grid" ref={grid} style={{ "--session-attachment-size": `${tileSize}px` } as CSSProperties}>
           {!state ? <div className="session-attachments-loading"><Spinner size={24} /></div>
             : state.status === "failed" ? <NonIdealState icon={<AppIcon name="imageOff" size={40} />} title={t("The attachments of this session could not be read.")}
-              action={<Button size="small" text={t("Retry")} onClick={() => setAttempt(value => value + 1)} />} />
+              action={<Button size="small" text={t("Retry")} onClick={() => { setNotice(""); setAttempt(value => value + 1); }} />} />
             : attachments.length === 0 ? <NonIdealState icon={<AppIcon name="attach" size={40} />} title={t("This session has no attachments.")}
               description={t("Images and files you attach to a prompt, and images tools show the model, appear here.")} />
             : shown.length === 0 ? <NonIdealState icon={<AppIcon name="search" size={40} />} title={t("No attachment matches.")} />
@@ -204,8 +204,8 @@ function SessionImageTile({ attachment, source, at, root, width, thumbnails, tim
       if (!active) return;
       if (state.status !== "ready") { if (!url) setUrl(null); return; }
       const small = await thumbnailUrl(state.url, width);
-      thumbnails.set(key, { url: small, width });
-      if (active) setUrl(small);
+      if ((thumbnails.get(key)?.width ?? 0) < width) thumbnails.set(key, { url: small, width });
+      if (active) setUrl(thumbnails.get(key)?.url ?? small);
     }, () => { if (active && !url) setUrl(null); });
     return () => { active = false; };
   }, [visible, key, attempt, width, url === null]);
@@ -228,7 +228,7 @@ function SessionImageTile({ attachment, source, at, root, width, thumbnails, tim
 function SessionFileTile({ attachment, time, open, onOpen }: { attachment: SessionAttachment; time: string; open: boolean; onOpen: (anchor: HTMLElement) => void }) {
   const { t } = useShellLanguage();
   const type = fileTypeLabel(attachment.mediaType);
-  return <button type="button" className="session-attachment-tile" data-kind="file" title={`${attachment.title}\n${attachment.mediaType ?? ""} · ${time}`}
+  return <button type="button" className="session-attachment-tile" data-kind="file" title={`${attachment.title}\n${[attachment.mediaType, time].filter(Boolean).join(" · ")}`}
     aria-label={`${attachment.title}, ${t("File")}, ${time}`} aria-haspopup="menu" aria-expanded={open} onClick={event => onOpen(event.currentTarget)}>
     <span className="session-attachment-picture session-attachment-file">
       <AppIcon name={fileIcon(attachment.mediaType)} size={36} />
