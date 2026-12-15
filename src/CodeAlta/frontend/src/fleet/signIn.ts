@@ -210,6 +210,10 @@ export function newPersonRoleChange(draft: SignInDraft, view: Pick<FleetSignInSe
   return draft.newPersonRole === (view.newPersonRole || "member") ? null : draft.newPersonRole;
 }
 
+/** The problems of a draft that only say a field is not filled yet: shown once the owner tries to save, not while they type. */
+export const unfilledDraftProblems: ReadonlySet<MessageKey> = new Set<MessageKey>(["The issuer is an https:// address.", "SSO needs its client id.",
+  "SSO needs its issuer and client id.", "Each group needs its id."]);
+
 /**
  * Why a draft cannot be saved; null when it can. The kind of provider is told by its address, or by what the server read
  * there when it read it (`kind`). Requiring SSO needs a passkey of the owner who saves it (`hasPasskey`): the server keeps

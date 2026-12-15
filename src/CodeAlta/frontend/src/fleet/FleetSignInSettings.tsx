@@ -6,7 +6,7 @@ import { ActivitySpinner } from "../ActivitySpinner";
 import { useShellLanguage } from "../shellLanguage";
 import type { MessageKey } from "../localization";
 import { serverProblem } from "./fleetServer";
-import { allowedValues, approvalLines, companyLinkMissing, confirmWays, groupRoleChoices, hasCompany, isEntraIssuer, letsInEveryAccount, linkOffers, newPersonRoleChange, providerKind, refuseNewPerson, removableLogin, signInCode, signInDraft, signInDraftProblem, signInProblem, signInSummary, type SignInCode as Code, type SignInDraft } from "./signIn";
+import { allowedValues, approvalLines, companyLinkMissing, confirmWays, groupRoleChoices, hasCompany, isEntraIssuer, letsInEveryAccount, linkOffers, newPersonRoleChange, providerKind, refuseNewPerson, removableLogin, signInCode, signInDraft, signInDraftProblem, signInProblem, signInSummary, unfilledDraftProblems, type SignInCode as Code, type SignInDraft } from "./signIn";
 import { ConfirmPopover } from "../ConfirmPopover";
 import { SignInCode } from "./SignInCode";
 import { SignInMethodIcon } from "./SignInMethodIcon";
@@ -354,6 +354,8 @@ function SignInDialog({ server, epoch, api, view, logins, onClose }: {
   const [waitingOn, setWaitingOn] = useState<string | null>(null);
   // What the dialog says went wrong: a message, with the server's words under it; or, when the dialog composed the words itself, those.
   const [problem, setProblem] = useState<{ key: MessageKey; detail?: string | null; text?: string } | null>(null);
+  // Whether the owner tried to save: a field not filled yet is said from then on, not while they fill the others.
+  const [tried, setTried] = useState(false);
   // Under More options: the name shown, the groups and their roles, and whether company sign-in is required; open when one is set.
   const [more, setMore] = useState(() => view.requireSso || (view.groupRoles ?? []).length > 0 || !!view.groupsClaim && view.groupsClaim !== "groups");
   // What the server read at the provider address typed, for that address.
@@ -387,10 +389,11 @@ function SignInDialog({ server, epoch, api, view, logins, onClose }: {
   // A role other than member, with groups named, is given at each sign-in to the people in none, those already here too.
   const noGroupRole = draft.groupRoles.length > 0 && draft.newPersonRole !== "member" && draft.newPersonRole !== refuseNewPerson;
   const invalid = signInDraftProblem(draft, kind, confirmWith.includes("passkey"));
+  const shownInvalid = invalid && (tried || !unfilledDraftProblems.has(invalid)) ? invalid : null;
   const update = (change: Partial<SignInDraft>) => setDraft(value => ({ ...value, ...change }));
   const toggle = (method: string, on: boolean) => update({ enabled: on ? [...draft.enabled.filter(item => item !== method), method] : draft.enabled.filter(item => item !== method) });
   async function save(method: string | null = null) {
-    if (invalid) return;
+    if (invalid) { setTried(true); return; }
     setWorking(true);
     setWaitingOn(method);
     setProblem(null);
@@ -505,12 +508,12 @@ function SignInDialog({ server, epoch, api, view, logins, onClose }: {
         {working && waitingOn === "device" && <div className="muted-text">{t("On another of your computers, approve the change in Settings > Fleet > Server.")}</div>}
         {working && !confirmCode && waitingOn && waitingOn !== "device" && <div className="muted-text">{t("Finish signing in in your browser…")}</div>}
       </Callout>}
-      {(problem ?? (invalid ? { key: invalid } : null)) && <Callout compact intent="warning" role="alert">{problem?.text ?? t((problem ?? { key: invalid! }).key)}
+      {(problem ?? (shownInvalid ? { key: shownInvalid } : null)) && <Callout compact intent="warning" role="alert">{problem?.text ?? t((problem ?? { key: shownInvalid! }).key)}
         {problem?.detail && <div className="muted-text">{problem.detail}</div>}</Callout>}
     </DialogBody>
     <DialogFooter actions={<>
       <Button disabled={working} text={t("Cancel")} onClick={() => onClose(false)} />
-      <Button intent="primary" disabled={!!invalid || working} icon={working ? <ActivitySpinner size={14} /> : undefined} text={t("Save")} onClick={() => void save()} />
+      <Button intent="primary" disabled={!!shownInvalid || working} icon={working ? <ActivitySpinner size={14} /> : undefined} text={t("Save")} onClick={() => void save()} />
     </>} />
   </Dialog>;
 }

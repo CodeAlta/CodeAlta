@@ -399,6 +399,9 @@ test("the owner links a passkey, turns company sign-in on and requires it, and t
     // The fields of the company's provider show once it is turned on.
     assert.equal(await page.evaluate(`document.querySelector('.fleet-sign-in-company')`), null);
     await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-dialog .bp6-switch')].find(label => label.textContent === 'Single sign-on (SSO)').querySelector('input').click()`);
+    // The fields not filled yet are said once the owner tries to save, not while they fill them.
+    assert.equal(await page.evaluate(`document.querySelector('.fleet-sign-in-dialog [role=alert]')`), null);
+    await page.clickText(".fleet-sign-in-dialog .bp6-button", "Save");
     await page.until(`document.querySelector('.fleet-sign-in-dialog [role=alert]')?.textContent === 'SSO needs its issuer and client id.'`, "the provider is needed");
     // The redirect to register is the one company sign-in comes back to: localhost, since Entra ID's Web platform takes no 127.0.0.1.
     assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-redirect code, .fleet-sign-in-redirect small')].map(item => item.textContent)`),
