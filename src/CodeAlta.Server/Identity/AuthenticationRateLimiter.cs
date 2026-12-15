@@ -33,6 +33,9 @@ public static class RateLimitedActions
     /// <summary>A step of the passkey ceremony of the server's page.</summary>
     public const string Passkey = "sign_in.passkey";
 
+    /// <summary>A read of the address of a company provider, which the server fetches.</summary>
+    public const string SignInProbe = "sign_in.probe";
+
     /// <summary>An enrollment with an enrollment token or the grant of a sign-in.</summary>
     public const string Enroll = "enroll";
 
@@ -67,6 +70,9 @@ public sealed class AuthenticationRateLimits
     /// <summary>Gets the limit of the steps of passkey ceremonies (options and assertions) per address.</summary>
     public RateLimit Passkey { get; init; } = new(30, TimeSpan.FromMinutes(1));
 
+    /// <summary>Gets the limit of the reads of a company provider's address per address (the window reads it as the owner types).</summary>
+    public RateLimit SignInProbe { get; init; } = new(30, TimeSpan.FromMinutes(1));
+
     /// <summary>Gets the limit of enrollments (enrollment tokens, grants of sign-ins) per address.</summary>
     public RateLimit Enroll { get; init; } = new(20, TimeSpan.FromMinutes(1));
 
@@ -100,6 +106,7 @@ public sealed class AuthenticationRateLimits
         RateLimitedActions.SignInComplete => SignInComplete,
         RateLimitedActions.SignInPoll => SignInPoll,
         RateLimitedActions.Passkey => Passkey,
+        RateLimitedActions.SignInProbe => SignInProbe,
         RateLimitedActions.Enroll => Enroll,
         RateLimitedActions.Recover => Recover,
         RateLimitedActions.HookIngress => HookIngress,
@@ -268,7 +275,7 @@ public sealed class AuthenticationRateLimiter
     // Drops the windows that ended; when every window is still running, the oldest half goes.
     private void Sweep(DateTimeOffset now)
     {
-        var longest = new[] { Limits.Setup, Limits.SignInMethods, Limits.SignInStart, Limits.SignInComplete, Limits.SignInPoll, Limits.Passkey, Limits.Enroll, Limits.Recover,
+        var longest = new[] { Limits.Setup, Limits.SignInMethods, Limits.SignInStart, Limits.SignInComplete, Limits.SignInPoll, Limits.Passkey, Limits.SignInProbe, Limits.Enroll, Limits.Recover,
             Limits.RecoverPerPerson, Limits.HookIngress }.Max(static limit => limit.Window);
         foreach (var pair in _buckets.Where(pair => now >= pair.Value.Start + longest).ToArray()) _buckets.Remove(pair.Key);
         if (_buckets.Count < Limits.MaxKeys) return;

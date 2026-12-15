@@ -352,16 +352,35 @@ public sealed class ExternalSignInClient : IDisposable
     /// <summary>Checks that the discovery document of an issuer reads, for an owner who configures it.</summary>
     /// <param name="provider">The provider.</param>
     /// <param name="cancellationToken">Cancels the read.</param>
-    /// <returns>A task that completes once it was read.</returns>
+    /// <returns>The issuer the document names.</returns>
     /// <exception cref="ExternalSignInException">It does not read, or names another issuer.</exception>
-    public async Task ProbeAsync(ExternalProvider provider, CancellationToken cancellationToken)
+    public async Task<string> ProbeAsync(ExternalProvider provider, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(provider);
         var configuration = await GetConfigurationAsync(provider, cancellationToken).ConfigureAwait(false);
-        // The issuer is the authority's, or, for the multi-tenant authorities of Entra ID, the template its tokens fill with their tenant.
+        // The issuer is the authority's; for the multi-tenant authorities of Entra ID, the template its tokens fill with
+        // their tenant; for one tenant named by its domain, the same tenant by its id.
         if (!string.Equals(configuration.Issuer?.TrimEnd('/'), provider.Authority.AbsoluteUri.TrimEnd('/'), StringComparison.Ordinal)
-            && !IsTenantTemplate(provider.Authority, configuration.Issuer))
+            && !IsTenantTemplate(provider.Authority, configuration.Issuer) && EntraTenantOf(provider.Authority, configuration.Issuer) is null)
             throw new ExternalSignInException(SignInErrorCodes.ProviderUnavailable, $"The discovery document of {provider.Authority} names the issuer '{configuration.Issuer}'.");
+        return configuration.Issuer!.TrimEnd('/');
+    }
+
+    /// <summary>
+    /// Gets the tenant of an Entra ID authority of one tenant (<c>https://login.microsoftonline.com/{tenant}/v2.0</c>, the
+    /// tenant by its id or its domain) from the issuer its discovery document names, which is always of its id.
+    /// </summary>
+    /// <param name="authority">The authority configured.</param>
+    /// <param name="issuer">The issuer its discovery document names.</param>
+    /// <returns>The tenant id, in lower case; null for any other authority or issuer.</returns>
+    internal static string? EntraTenantOf(Uri authority, string? issuer)
+    {
+        if (issuer is null || !IsMicrosoftHost(authority) || authority.Scheme != Uri.UriSchemeHttps) return null;
+        if (authority.AbsolutePath.Trim('/').Split('/') is not [var tenant, "v2.0"] || tenant.ToLowerInvariant() is "organizations" or "common" or "consumers") return null;
+        if (!Uri.TryCreate(issuer, UriKind.Absolute, out var named) || named.Scheme != Uri.UriSchemeHttps || !IsMicrosoftHost(named)
+            || named.AbsolutePath.Trim('/').Split('/') is not [var id, "v2.0"] || !Guid.TryParseExact(id, "D", out var guid)) return null;
+        // A tenant named by its id is the issuer's own; one named by its domain can only be told by Microsoft's answer.
+        return Guid.TryParseExact(tenant, "D", out var given) && given != guid ? null : guid.ToString("D");
     }
 
     /// <inheritdoc />

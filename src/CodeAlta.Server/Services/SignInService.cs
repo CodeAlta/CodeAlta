@@ -186,9 +186,7 @@ public sealed class SignInService : IDisposable
         var secret = held.Secret;
         if (request.Company is { } given)
         {
-            if (!Uri.TryCreate(given.Issuer?.Trim(), UriKind.Absolute, out var issuer) || issuer.Scheme != Uri.UriSchemeHttps && !(_options.AllowLoopbackHttpProviders && issuer.IsLoopback)
-                || !string.IsNullOrEmpty(issuer.Query) || !string.IsNullOrEmpty(issuer.Fragment))
-                throw Invalid("The issuer of the company's provider must be an https:// address.");
+            var issuer = ReadIssuer(given.Issuer);
             if (string.IsNullOrWhiteSpace(given.ClientId) || given.ClientId.Length > 512) throw Invalid("The company's provider needs a client id.");
             var claim = string.IsNullOrWhiteSpace(given.GroupsClaim) ? "groups" : given.GroupsClaim.Trim();
             if (claim.Length > 64 || claim.Any(static c => !char.IsAsciiLetterOrDigit(c) && c is not ('_' or '-' or '.' or ':' or '/')))
@@ -199,22 +197,23 @@ public sealed class SignInService : IDisposable
             var keepAllowed = given.AllowedDomains is null && given.AllowedTenants is null && held.Document.Company is not null;
             var domains = keepAllowed ? held.Document.Company!.AllowedDomains ?? [] : ReadAllowed(given.AllowedDomains, IsDomain, "An allowed domain is not a domain name (contoso.com).");
             var tenants = keepAllowed ? held.Document.Company!.AllowedTenants ?? [] : ReadAllowed(given.AllowedTenants, IsTenant, "An allowed tenant is not a tenant id.");
-            // An identity provider serves more than one company: the server lets in only the domains and tenants named.
-            if (domains.Length == 0 && tenants.Length == 0) throw Invalid("Company sign-in needs the email domains or the tenant ids it lets in.");
-            // Entra ID gives emails it did not verify: only its tenant id proves the company.
-            if (IsEntraId(issuer) && tenants.Length == 0) throw Invalid("Company sign-in with Entra ID needs the tenant ids it lets in.");
             company = new CompanyDocument(issuer.AbsoluteUri.TrimEnd('/'), given.ClientId.Trim(), name, claim, groupRoles is { Length: > 0 } ? groupRoles : null, domains, tenants);
             if (given.ClientSecret is not null) secret = given.ClientSecret.Length == 0 ? null : given.ClientSecret;
             if (secret is { Length: > 2048 }) throw Invalid("The client secret is too long.");
             // A provider that does not answer is refused now rather than at the first sign-in of a person.
-            try
+            var discovered = await DiscoverAsync(issuer, company.ClientId, cancellationToken).ConfigureAwait(false);
+            // Entra ID with one tenant lets in that tenant only, which its discovery document names by its id: the server
+            // keeps that issuer and lets in that tenant, so the owner types neither.
+            if (ExternalSignInClient.EntraTenantOf(issuer, discovered) is { } tenant)
             {
-                await _external.ProbeAsync(Provider(FleetSignInMethods.Company, company, secret)!, cancellationToken).ConfigureAwait(false);
+                company = company with { Issuer = discovered, AllowedTenants = [tenant] };
+                tenants = [tenant];
             }
-            catch (ExternalSignInException exception)
-            {
-                throw CoordinatorException.BadRequest(exception.Code, exception.Message);
-            }
+
+            // An identity provider serves more than one company: the server lets in only the domains and tenants named.
+            if (domains.Length == 0 && tenants.Length == 0) throw Invalid("Company sign-in needs the email domains or the tenant ids it lets in.");
+            // Entra ID gives emails it did not verify: only its tenant id proves the company.
+            if (IsEntraId(issuer) && tenants.Length == 0) throw Invalid("Company sign-in with Entra ID needs the tenant ids it lets in.");
         }
         else
         {
@@ -259,6 +258,51 @@ public sealed class SignInService : IDisposable
                 throw Invalid("The break-glass owner needs a passkey before company sign-in is required: add one in Link….");
         }
         return ToDto(new HeldSettings(document, secret, record.Version, record.UpdatedAt));
+    }
+
+    /// <summary>Reads the address of a company provider without saving it, for an owner who types it; an owner's controller device only.</summary>
+    /// <param name="actor">The calling device.</param>
+    /// <param name="request">The address.</param>
+    /// <param name="cancellationToken">Cancels the read.</param>
+    /// <returns>The issuer the server would save, the kind of provider and, for Entra ID with one tenant, its tenant.</returns>
+    /// <exception cref="CoordinatorException">The caller is not an owner's controller device, or the address does not read as an OpenID Connect provider.</exception>
+    public async Task<ProbeSignInProviderResponse> ProbeProviderAsync(DeviceRecord actor, ProbeSignInProviderRequest? request, CancellationToken cancellationToken)
+    {
+        await RequireOwnerAsync(actor, cancellationToken).ConfigureAwait(false);
+        var issuer = ReadIssuer(request?.Issuer);
+        var discovered = await DiscoverAsync(issuer, "probe", cancellationToken).ConfigureAwait(false);
+        var tenant = ExternalSignInClient.EntraTenantOf(issuer, discovered);
+        var kind = tenant is not null ? FleetCompanyProviderKinds.EntraOneTenant
+            : IsEntraId(issuer) ? FleetCompanyProviderKinds.EntraSeveralTenants
+            : issuer.Host.Equals("accounts.google.com", StringComparison.OrdinalIgnoreCase) ? FleetCompanyProviderKinds.Google
+            : FleetCompanyProviderKinds.Own;
+        return new ProbeSignInProviderResponse(tenant is null ? issuer.AbsoluteUri.TrimEnd('/') : discovered, kind, tenant);
+    }
+
+    // The address of a company provider as the owner gives it: its issuer, or its discovery URL as the provider shows it.
+    private Uri ReadIssuer(string? text)
+    {
+        const string Discovery = "/.well-known/openid-configuration";
+        var trimmed = text?.Trim() ?? string.Empty;
+        if (trimmed.EndsWith(Discovery, StringComparison.OrdinalIgnoreCase)) trimmed = trimmed[..^Discovery.Length];
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var issuer) || issuer.Scheme != Uri.UriSchemeHttps && !(_options.AllowLoopbackHttpProviders && issuer.IsLoopback)
+            || !string.IsNullOrEmpty(issuer.Query) || !string.IsNullOrEmpty(issuer.Fragment))
+            throw Invalid("The issuer of the company's provider must be an https:// address.");
+        return issuer;
+    }
+
+    // Reads the discovery document of a company provider: the issuer it names, or the refusal the owner sees.
+    private async Task<string> DiscoverAsync(Uri issuer, string clientId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _external.ProbeAsync(new ExternalProvider(FleetSignInMethods.Company, ExternalProviderKind.OpenIdConnect, issuer, new SignInClient(clientId, null),
+                "openid profile email"), cancellationToken).ConfigureAwait(false);
+        }
+        catch (ExternalSignInException exception)
+        {
+            throw CoordinatorException.BadRequest(exception.Code, exception.Message);
+        }
     }
 
     /// <summary>Starts a sign-in: the request is signed by the key it names (a new device), or by an approved controller device for a link.</summary>

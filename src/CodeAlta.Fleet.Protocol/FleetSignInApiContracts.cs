@@ -195,8 +195,37 @@ public sealed record GroupRoleDto(string Group, string Role);
 public sealed record SignInSettingsDto(IReadOnlyList<SignInMethodDto> Methods, CompanySignInDto? Company, bool RequireSso, string? BreakGlassPersonId, long Version,
     DateTimeOffset? UpdatedAt);
 
+/// <summary>The kinds of company providers, which decide who the server can let in with no domain named.</summary>
+public static class FleetCompanyProviderKinds
+{
+    /// <summary>A provider of the company's own (Authentik, Keycloak, Authelia...): domains are optional.</summary>
+    public const string Own = "own";
+
+    /// <summary>Entra ID with one tenant: the server takes the tenant from the address.</summary>
+    public const string EntraOneTenant = "entra";
+
+    /// <summary>Entra ID with several tenants (<c>organizations</c>, <c>common</c>): the tenant ids are needed.</summary>
+    public const string EntraSeveralTenants = "entra-multi";
+
+    /// <summary>Google: the email domains are needed, since anyone has a Google account.</summary>
+    public const string Google = "google";
+}
+
+/// <summary>The body of <c>POST /api/v1/sign-in/settings/probe</c>, sent by an owner's controller device.</summary>
+/// <param name="Issuer">The address of the provider: its issuer, or its discovery URL.</param>
+public sealed record ProbeSignInProviderRequest(string Issuer);
+
+/// <summary>What the server read at the address of a company provider, without saving it.</summary>
+/// <param name="Issuer">The issuer it would save.</param>
+/// <param name="Kind">The kind of provider (<see cref="FleetCompanyProviderKinds"/>).</param>
+/// <param name="TenantId">The tenant of Entra ID with one tenant, as the server would let it in; null otherwise.</param>
+public sealed record ProbeSignInProviderResponse(string Issuer, string Kind, string? TenantId);
+
 /// <summary>The company's provider in a change of the settings.</summary>
-/// <param name="Issuer">The issuer: an <c>https://</c> address.</param>
+/// <param name="Issuer">
+/// The issuer: an <c>https://</c> address, or its discovery URL (<c>/.well-known/openid-configuration</c> is removed). For
+/// Entra ID with one tenant, the server saves the issuer its discovery document names, and lets in that tenant.
+/// </param>
 /// <param name="ClientId">The client id.</param>
 /// <param name="ClientSecret">The client secret; null keeps the one set, empty removes it (a public client with PKCE).</param>
 /// <param name="DisplayName">The name for people, or null.</param>
@@ -430,6 +459,8 @@ public sealed record SignInLoginDto(string Method, string Name, DateTimeOffset C
 [JsonSerializable(typeof(PasskeyFinishResponse))]
 [JsonSerializable(typeof(SignInSettingsDto))]
 [JsonSerializable(typeof(SetSignInSettingsRequest))]
+[JsonSerializable(typeof(ProbeSignInProviderRequest))]
+[JsonSerializable(typeof(ProbeSignInProviderResponse))]
 [JsonSerializable(typeof(ListResponse<SignInLoginDto>))]
 [JsonSerializable(typeof(SignInApprovalDto))]
 [JsonSerializable(typeof(ListResponse<SignInApprovalDto>))]

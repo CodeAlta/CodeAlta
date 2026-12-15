@@ -774,6 +774,31 @@ public sealed class SignInTests
     }
 
     [TestMethod]
+    public async Task TheOwnerGivesTheProviderByItsDiscoveryUrl_WhichTheServerReadsBeforeSaving()
+    {
+        await using var provider = await FakeOidcProvider.StartAsync(clientSecret: "company-secret");
+        await using var server = await ServerFixture.StartAsync(signIn: Options(provider));
+        using var owner = new TestDevice("Desktop");
+        await server.SetUpAsync(owner);
+        var issuer = provider.Issuer.AbsoluteUri.TrimEnd('/');
+
+        var probed = await server.SendAsync(owner, HttpMethod.Post, "/api/v1/sign-in/settings/probe", new ProbeSignInProviderRequest(issuer + "/.well-known/openid-configuration"));
+        Assert.AreEqual(HttpStatusCode.OK, probed.Status, probed.Body.ToString());
+        Assert.AreEqual(new ProbeSignInProviderResponse(issuer, FleetCompanyProviderKinds.Own, null), probed.Read<ProbeSignInProviderResponse>());
+        var nothing = await server.SendAsync(owner, HttpMethod.Post, "/api/v1/sign-in/settings/probe", new ProbeSignInProviderRequest("http://127.0.0.1:1/nothing"));
+        Assert.AreEqual((HttpStatusCode.BadRequest, SignInErrorCodes.ProviderUnavailable), Answer(nothing));
+        Assert.AreEqual(SignInErrorCodes.SettingsInvalid, (await server.SendAsync(owner, HttpMethod.Post, "/api/v1/sign-in/settings/probe", new ProbeSignInProviderRequest("idp"))).Code);
+
+        var confirmation = await ConfirmAsync(server, owner);
+        var held = (await server.SendAsync(owner, HttpMethod.Get, "/api/v1/sign-in/settings")).Read<SignInSettingsDto>();
+        var set = await server.SendAsync(owner, HttpMethod.Put, "/api/v1/sign-in/settings", new SetSignInSettingsRequest(held.Version, [FleetSignInMethods.Company],
+            new CompanySignInSettings(issuer + "/.well-known/openid-configuration", provider.ClientId, provider.ClientSecret, AllowedDomains: ["contoso.example"]), false,
+            Confirmation: confirmation));
+        Assert.AreEqual(HttpStatusCode.OK, set.Status, set.Body.ToString());
+        Assert.AreEqual(issuer, set.Read<SignInSettingsDto>().Company!.Issuer, "the discovery URL is saved as its issuer");
+    }
+
+    [TestMethod]
     public async Task TheGroupsOfACompanySignInGiveTheRole_AtEachSignIn_ButNeverMakeOrUnmakeAnOwner()
     {
         await using var provider = await FakeOidcProvider.StartAsync(clientSecret: "company-secret");
