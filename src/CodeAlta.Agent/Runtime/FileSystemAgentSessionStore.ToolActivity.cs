@@ -3,9 +3,9 @@ namespace CodeAlta.Agent.Runtime;
 public sealed partial class FileSystemAgentSessionStore
 {
     private const int MaximumToolActivityCacheEntries = 128;
-    private static readonly Lock ToolActivityCacheGate = new();
-    private static readonly Dictionary<string, CachedToolActivity> ToolActivityCache = new(StringComparer.Ordinal);
-    private static readonly LinkedList<string> ToolActivityCacheOrder = new();
+    private readonly Lock _toolActivityCacheGate = new();
+    private readonly Dictionary<string, CachedToolActivity> _toolActivityCache = new(StringComparer.Ordinal);
+    private readonly LinkedList<string> _toolActivityCacheOrder = new();
 
     /// <summary>
     /// Reads the MCP and deferred tool activity recorded in a session's persisted state and journal:
@@ -47,14 +47,14 @@ public sealed partial class FileSystemAgentSessionStore
         }, cancellationToken).ConfigureAwait(false);
     }
 
-    private static bool TryGetCachedToolActivity(string path, FileStamp stamp, out AgentSessionToolActivity activity)
+    private bool TryGetCachedToolActivity(string path, FileStamp stamp, out AgentSessionToolActivity activity)
     {
-        lock (ToolActivityCacheGate)
+        lock (_toolActivityCacheGate)
         {
-            if (ToolActivityCache.TryGetValue(path, out var entry) && entry.Stamp == stamp)
+            if (_toolActivityCache.TryGetValue(path, out var entry) && entry.Stamp == stamp)
             {
-                ToolActivityCacheOrder.Remove(entry.Node);
-                ToolActivityCacheOrder.AddLast(entry.Node);
+                _toolActivityCacheOrder.Remove(entry.Node);
+                _toolActivityCacheOrder.AddLast(entry.Node);
                 activity = entry.Activity;
                 return true;
             }
@@ -64,26 +64,26 @@ public sealed partial class FileSystemAgentSessionStore
         return false;
     }
 
-    private static void StoreCachedToolActivity(string path, FileStamp stamp, AgentSessionToolActivity activity)
+    private void StoreCachedToolActivity(string path, FileStamp stamp, AgentSessionToolActivity activity)
     {
-        lock (ToolActivityCacheGate)
+        lock (_toolActivityCacheGate)
         {
-            if (ToolActivityCache.TryGetValue(path, out var existing))
+            if (_toolActivityCache.TryGetValue(path, out var existing))
             {
-                ToolActivityCacheOrder.Remove(existing.Node);
-                ToolActivityCacheOrder.AddLast(existing.Node);
-                ToolActivityCache[path] = new CachedToolActivity(stamp, activity, existing.Node);
+                _toolActivityCacheOrder.Remove(existing.Node);
+                _toolActivityCacheOrder.AddLast(existing.Node);
+                _toolActivityCache[path] = new CachedToolActivity(stamp, activity, existing.Node);
                 return;
             }
 
-            while (ToolActivityCache.Count >= MaximumToolActivityCacheEntries && ToolActivityCacheOrder.First is { } oldest)
+            while (_toolActivityCache.Count >= MaximumToolActivityCacheEntries && _toolActivityCacheOrder.First is { } oldest)
             {
-                ToolActivityCache.Remove(oldest.Value);
-                ToolActivityCacheOrder.RemoveFirst();
+                _toolActivityCache.Remove(oldest.Value);
+                _toolActivityCacheOrder.RemoveFirst();
             }
 
-            var node = ToolActivityCacheOrder.AddLast(path);
-            ToolActivityCache[path] = new CachedToolActivity(stamp, activity, node);
+            var node = _toolActivityCacheOrder.AddLast(path);
+            _toolActivityCache[path] = new CachedToolActivity(stamp, activity, node);
         }
     }
 
