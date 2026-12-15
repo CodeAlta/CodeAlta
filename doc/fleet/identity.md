@@ -135,24 +135,42 @@ to it.
 
 - An organization configures its OpenID Connect provider (Entra ID, Okta, Google Workspace, Keycloak...); SAML is not
   planned.
-- The owner sets its issuer, client id and secret; the server reads its discovery document before keeping them, and
-  never gives the secret back. Entra ID's multi-tenant `organizations` and `common` endpoints name their issuer
+- The owner sets its address, client id and secret; the server reads its discovery document before keeping them, and
+  never gives the secret back. The address is the issuer or the discovery URL as the provider shows it
+  (`/.well-known/openid-configuration` at its end is removed). While the owner types it, the desktop has the server read
+  it without saving (`POST /api/v1/sign-in/settings/probe`, owner only, at most 30 reads a minute from one IP address,
+  `sign_in.probe`): the issuer it would keep and the kind of provider, so a wrong address shows before saving.
+  Entra ID's multi-tenant `organizations` and `common` endpoints name their issuer
   with a placeholder for each tenant: accepted for Microsoft's own sign-in only, as when a token is checked, and with
-  the tenants named below. The redirect registered at the provider is the loopback of the desktop under the name
+  the tenants named below. For Entra ID with one tenant (`login.microsoftonline.com/<tenant>/v2.0`, by its id or a
+  domain name), the server keeps the issuer the discovery document names, always the tenant's GUID, and lets in that
+  tenant. The redirect registered at the provider is the loopback of the desktop under the name
   `localhost` (`http://localhost/callback`, any port; the desktop listens on IPv4 and IPv6), since Entra ID's Web platform
   registers only `https://` or `http://localhost` addresses; CodeAlta's own clients come back to `127.0.0.1`.
-- **Only the company's own accounts.** A provider serves more than one company (Google, the multi-tenant endpoints of
-  Entra ID, a shared Okta), so the owner names the **email domains** and the **tenant ids** it lets in, at least one.
-  The server checks every company sign-in, a person's first and the next ones: a tenant named must be the token's
+- **Who is let in.** The owner may name the **email domains** and the **tenant ids** a provider lets in. The server
+  checks every company sign-in, a person's first and the next ones: a tenant named must be the token's
   `tid`; a domain named must be the one of its `email` claim with `email_verified` true (never `preferred_username`).
-  Entra ID needs its tenant ids, since its emails are not verified. An identity outside is refused and audited, and no
-  person is made for it.
+  An identity outside is refused and audited, and no person is made for it. Some providers serve more than one company,
+  so the server needs whom they let in: Google its domains (anyone has a Google account), Entra ID with several tenants
+  its tenant ids (its emails are not verified); Entra ID with one tenant lets in its own. Any other provider saved with
+  none named lets in **every account** it signs in (`EveryAccount` in the stored settings): the owner's choice, for a
+  provider whose accounts they decide, such as their own Authentik or Keycloak; the window warns of it, and each new
+  computer still waits for an approval. Settings saved before this choice existed, with none named, still let nobody
+  in, until the owner saves them again.
 - **Enforcement**: the organization requires its company sign-in, and no other way signs a new device in, except
   the passkey of one **break-glass Owner**, who must have one before the organization requires company sign-in.
-- People are created at their first sign-in, as members; the groups of each sign-in are kept with its login, and map
+- People are created at their first sign-in, with the **role of new people** the owner chose (member unless changed;
+  auditor, guest or admin). The groups of each sign-in are kept with its login, and map
   to roles by **group id** (Entra app roles rather than group claims, which overflow past 200 groups): at each company
-  sign-in the widest mapped role applies, member for none. No group makes or unmakes an owner, so the break-glass owner
+  sign-in the widest mapped role applies, and the role of new people for someone in none. With groups named, the owner
+  may instead **refuse** the people in none (`refuse`): no person is made, and one already made is refused at their
+  next company sign-in. No group makes, unmakes or refuses an owner, so the break-glass owner
   never depends on the provider; machines follow the new role once a signer signs the access document.
+- **One person per account.** An owner links their own company account from **Link…**, as any other way in. A company
+  account that signed in before being linked made a second person; removing that person in People and access suspends
+  it, and linking the account then moves it to the person who links it, in the same write that checks the holder is
+  suspended, audited (`sign_in.link`, with the person it came from). An account held by an active person is refused
+  (`sign_in.linked_elsewhere`).
 - **SCIM 2.0** (users, groups) deprovisions without waiting for a sign-in: the person is suspended, their devices and
   delegations revoked, their sessions on team machines stopped, the audit trail kept (milestone 5).
 
@@ -202,8 +220,8 @@ or an approval on another of the person's devices), valid 10 to 15 minutes. A ho
 account: no separate administrator account, and a stolen browser session or a hijacked agent cannot reconfigure the
 fleet.
 
-Changing the company sign-in (its provider, secret, domains and tenants, the roles its groups give, whether it is on
-or required, the break-glass owner) needs it today, one way or the other, each working once:
+Changing the company sign-in (its provider, secret, domains and tenants or every account, the roles its groups give,
+the role of new people, whether it is on or required, the break-glass owner) needs it today, one way or the other, each working once:
 
 - **Sign in again**: the owner's controller device signs in with a method linked to its person (purpose `confirm`, a
   passkey, a linked account or the company's own sign-in), which gives a single-use confirmation bound to that device

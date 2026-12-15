@@ -177,7 +177,7 @@ confirm, and a company account counts again as someone's last way in only once i
 - [x] 6. **The approval from another computer**: `NewPersonRole` and "every account" in `SignInChangeDto` and as lines of `approvalLines`. The new fields are left out of the JSON when null (`JsonIgnore`, `WhenWritingNull`): the digest is made from that JSON, where null fields are written today, so computers of two versions would otherwise disagree on every change.
 - [x] 7. **The window**: the layout above, **More** closed by default, the redirect box, the warning of an empty domain field (in the window and in the confirmation of the change) and of an admin role, `signInDraftProblem`, the RPC (`FleetServerRpc.SignIn.cs`), the texts in the six languages (`signInMessages.ts`). Try the redirect with Authentik, Keycloak, Authelia, Entra ID and Google, and write only what was seen to work.
   - Not tried by hand yet: the redirect box says only what is known to work (`http://localhost/callback` on any port; on Entra ID a **Web** redirect and the claim `auth_time`). The line for Google and the pattern for providers that check the port wait for those trials.
-- [ ] 8. **Documentation**: `site/docs/fleet/server.md` (Sign-in methods: a complete example with a provider of one's own, one for a company, and the repair of a second person) and `doc/fleet/identity.md` (Company SSO).
+- [x] 8. **Documentation**: `site/docs/fleet/server.md` (Sign-in methods: a complete example with a provider of one's own, one for a company, and the repair of a second person) and `doc/fleet/identity.md` (Company SSO).
 
 One commit per step. Steps 1 and 2 are useful alone and could be released first.
 
