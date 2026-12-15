@@ -155,6 +155,13 @@ internal sealed record SearchRanking(double FusionK, int CandidatesPerList, int 
     /// </summary>
     public double RecencyFloor { get; init; } = 0.8;
 
+    /// <summary>
+    /// Gets the chunks taken from words for <see cref="SearchOrder.Newest"/>, instead of <see cref="CandidatesPerList"/>: the newest
+    /// match of a word that many old chunks match better is far beyond the first hundred by relevance. Only words widen: every
+    /// chunk has some meaning in common with a query, so more of those would be noise that the order puts first.
+    /// </summary>
+    public int NewestCandidates { get; init; } = 2000;
+
     /// <summary>Gets the days in which half of what is above <see cref="RecencyFloor"/> is lost.</summary>
     public double RecencyHalfLifeDays { get; init; } = 60;
 }
@@ -227,18 +234,19 @@ public sealed class SearchService
         var limit = Math.Clamp(request.Limit, 1, 200);
         var ranking = Ranking;
         var started = Stopwatch.GetTimestamp();
+        var wordCandidates = request.Order == SearchOrder.Newest ? Math.Max(ranking.CandidatesPerList, ranking.NewestCandidates) : ranking.CandidatesPerList;
         var words = new List<WordsCandidate>();
         var strictCount = 0;
         if (request.Mode != SearchMode.Meaning || meaningState is not (SearchMeaningState.Ready or SearchMeaningState.Indexing))
         {
             if (SearchText.BuildMatch(request.Query, any: false, request.PrefixLastTerm) is { } strict)
-                words.AddRange(await _store.SearchWordsAsync(strict, scope, ranking.CandidatesPerList, cancellationToken).ConfigureAwait(false));
+                words.AddRange(await _store.SearchWordsAsync(strict, scope, wordCandidates, cancellationToken).ConfigureAwait(false));
             strictCount = words.Count;
             if (words.Count < limit && SearchText.Terms(request.Query).Count > 1
                 && SearchText.BuildMatch(request.Query, any: true, request.PrefixLastTerm, await CommonTermsAsync(request, cancellationToken).ConfigureAwait(false)) is { } relaxed)
             {
                 var seen = words.Select(static candidate => candidate.ChunkId).ToHashSet();
-                foreach (var candidate in await _store.SearchWordsAsync(relaxed, scope, ranking.CandidatesPerList, cancellationToken).ConfigureAwait(false))
+                foreach (var candidate in await _store.SearchWordsAsync(relaxed, scope, wordCandidates, cancellationToken).ConfigureAwait(false))
                 {
                     if (seen.Add(candidate.ChunkId)) words.Add(candidate);
                 }

@@ -40,6 +40,24 @@ public sealed class SearchOrderTests
     }
 
     [TestMethod]
+    public async Task Newest_FindsTheNewestMatch_EvenWhenMoreOldChunksMatchBetterThanTheCandidatesOfARelevanceSearch()
+    {
+        // Far more old plans than the candidates of a search by relevance (100), all matching better than the newest, which has the word once.
+        var now = DateTimeOffset.UtcNow;
+        await using var fixture = new SearchFixture();
+        var documents = Enumerable.Range(0, 300)
+            .Select(index => new SearchDocument($"plan:p/old{index}", SearchKind.Plan, $"Old {index}", "scroll scroll scroll jump", now.AddDays(-100 - index)))
+            .Append(new SearchDocument("plan:p/new", SearchKind.Plan, "New", "scroll jump jump jump jump jump", now.AddMinutes(-1)))
+            .ToArray();
+        await fixture.Store.ApplyAsync(new SearchSourceUpdate(new SearchSourceState("plans", "1", null, null, 0, null, now), documents) { Complete = true });
+
+        Assert.IsFalse((await RefsAsync(fixture, SearchOrder.Relevance)).Contains("plan:p/new"), "by relevance, the newest is not among the best matches");
+        var newest = await RefsAsync(fixture, SearchOrder.Newest);
+        Assert.AreEqual("plan:p/new", newest[0]);
+        Assert.AreEqual("plan:p/old0", newest[1]);
+    }
+
+    [TestMethod]
     public async Task Recent_MovesTheNewConversationUp_AsFarAsItsAgeCounts_AndNeverMovesOtherKinds()
     {
         await using var fixture = await FixtureAsync();
