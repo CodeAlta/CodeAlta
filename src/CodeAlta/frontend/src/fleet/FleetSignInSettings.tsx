@@ -6,7 +6,7 @@ import { ActivitySpinner } from "../ActivitySpinner";
 import { useShellLanguage } from "../shellLanguage";
 import type { MessageKey } from "../localization";
 import { serverProblem } from "./fleetServer";
-import { allowedValues, approvalLines, companyLinkMissing, confirmWays, groupRoleChoices, hasCompany, isEntraIssuer, letsInEveryAccount, linkOffers, newPersonRoleChange, providerKind, refuseNewPerson, removableLogin, signInCode, signInDraft, signInDraftProblem, signInProblem, signInSummary, unfilledDraftProblems, type SignInCode as Code, type SignInDraft } from "./signIn";
+import { allowedValues, approvalLines, companyLinkMissing, confirmWays, groupRoleChoices, hasCompany, isEntraIssuer, letsInEveryAccount, linkOffers, newPersonRoleChange, providerKind, refuseNewPerson, removableLogin, signInCode, signInDraft, signInDraftProblem, signInProblem, signInSummary, unfilledDraftProblems, companyRedirect, redirectPortOf, redirectPortChange, type SignInCode as Code, type SignInDraft } from "./signIn";
 import { ConfirmPopover } from "../ConfirmPopover";
 import { SignInCode } from "./SignInCode";
 import { SignInMethodIcon } from "./SignInMethodIcon";
@@ -19,7 +19,7 @@ export type FleetSignInApi = Pick<typeof fleetServer, "signInSettings" | "setSig
 const probeDelayMilliseconds = 600;
 
 // The redirect company sign-in comes back to, to register at the provider: CodeAlta chooses its port at each sign-in.
-const companyRedirect = "http://localhost/callback";
+
 
 // How often an owner's computer reads again whether another computer of theirs asks it to approve a change.
 const approvalsPollMilliseconds = 15_000;
@@ -293,16 +293,24 @@ function ProbeLine({ probe }: { probe: ProviderProbe }) {
     {probe.detail && <div className="muted-text">{probe.detail}</div>}</Callout>;
 }
 
-/** The redirect to register at the provider, to copy, with what Entra ID needs besides. */
-function RedirectBox({ entra }: { entra: boolean }) {
+/**
+ * The redirect to register at the provider, to copy, with what Entra ID needs besides; and the port, fixed for a provider
+ * that compares it (Zitadel, Authelia...), which every computer then listens on.
+ */
+function RedirectBox({ entra, port, working, update }: { entra: boolean; port: string; working: boolean; update: (change: Partial<SignInDraft>) => void }) {
   const { t } = useShellLanguage();
   const [copied, setCopied] = useState(false);
+  const fixed = redirectPortOf({ redirectPort: port });
+  const redirect = companyRedirect(fixed);
+  useEffect(() => setCopied(false), [redirect]);
   return <div className="fleet-sign-in-redirect" role="group" aria-label={t("Register this redirect at your provider")}>
     <span>{t("Register this redirect at your provider")}</span>
-    <div className="fleet-sign-in-redirect-row"><code>{companyRedirect}</code>
+    <div className="fleet-sign-in-redirect-row"><code>{redirect}</code>
       <Button size="small" variant="minimal" icon={<AppIcon name={copied ? "check" : "copy"} size={14} />} text={t(copied ? "Copied" : "Copy")}
-        onClick={() => void navigator.clipboard?.writeText(companyRedirect).then(() => setCopied(true), () => { /* No clipboard: the address stays to read. */ })} /></div>
-    <small className="muted-text">{t("Any port: CodeAlta chooses one at each sign-in.")}</small>
+        onClick={() => void navigator.clipboard?.writeText(redirect).then(() => setCopied(true), () => { /* No clipboard: the address stays to read. */ })} /></div>
+    <small className="muted-text">{t(fixed && Number.isFinite(fixed) ? "This port must stay free on each computer that signs in." : "Any port: CodeAlta chooses one at each sign-in.")}</small>
+    <label className="fleet-sign-in-redirect-port"><span>{t("Fixed port (if your provider requires it)")}</span>
+      <InputGroup value={port} disabled={working} inputMode="numeric" placeholder="8765" spellCheck={false} onChange={event => update({ redirectPort: event.target.value })} /></label>
     {entra && <small className="muted-text fleet-sign-in-redirect-entra">{t("On Entra ID: a Web platform redirect, and the optional claim auth_time in Token configuration.")}</small>}
   </div>;
 }
@@ -409,17 +417,20 @@ function SignInDialog({ server, epoch, api, view, logins, onClose }: {
       }
       const company = hasCompany(draft);
       const sentRole = company ? newPersonRoleChange(draft, view) : null;
+      const sentPort = company ? redirectPortChange(draft, view) : null;
       const result = await api.setSignInSettings({ expectedEpoch: epoch, linkId: server.id, version: view.version, enabled: draft.enabled,
         issuer: company ? draft.issuer.trim() : null, clientId: company ? draft.clientId.trim() : null, clientSecret: company && draft.clientSecret ? draft.clientSecret : null,
         displayName: company ? draft.displayName.trim() || null : null, groupsClaim: company ? draft.groupsClaim.trim() || null : null, requireSso: draft.requireSso,
         groupRoles: company ? draft.groupRoles.map(role => ({ group: role.group.trim(), role: role.role })) : null,
         allowedDomains: company ? allowedValues(draft.allowedDomains) : null, allowedTenants: company ? allowedValues(draft.allowedTenants) : null,
-        newPersonRole: sentRole, confirmWith: method, handle },
+        newPersonRole: sentRole, redirectPort: sentPort, confirmWith: method, handle },
         { timeoutMilliseconds: method ? 11 * 60_000 : 60_000 });
       if (result.status === "ok") {
         // A server before the role of new people saves the rest without it: say so rather than show it chosen.
         const ignored = sentRole !== null && (result.settings?.newPersonRole || "member") !== sentRole;
-        onClose(true, ignored ? "This server keeps no role of new people: update it to choose one. The other settings were saved." : null);
+        const portIgnored = sentPort !== null && (result.settings?.redirectPort ?? 0) !== sentPort;
+        onClose(true, ignored ? "This server keeps no role of new people: update it to choose one. The other settings were saved."
+          : portIgnored ? "This server keeps no fixed port: update it to fix one. The other settings were saved." : null);
         return;
       }
       if (result.status === "sign_in.confirmation_required") { setConfirming(true); return; }
@@ -461,7 +472,7 @@ function SignInDialog({ server, epoch, api, view, logins, onClose }: {
               <InputGroup type="password" autoComplete="off" value={draft.clientSecret} disabled={working} placeholder={view.hasClientSecret ? "••••" : undefined}
                 title={view.hasClientSecret ? t("A secret is set: leave empty to keep it.") : undefined} onChange={event => update({ clientSecret: event.target.value })} /></label>
           </div>
-          <RedirectBox entra={isEntraIssuer(draft.issuer)} />
+          <RedirectBox entra={isEntraIssuer(draft.issuer)} port={draft.redirectPort} working={working} update={update} />
           <label><span>{t("Email domains (optional)")}</span>
             <InputGroup value={draft.allowedDomains} disabled={working} placeholder="contoso.com, partner.com" spellCheck={false}
               onChange={event => update({ allowedDomains: event.target.value })} /></label>

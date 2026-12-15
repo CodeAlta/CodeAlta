@@ -160,6 +160,8 @@
 .fleet-sign-in-new-role { justify-self: start; }
 .fleet-sign-in-redirect { display: grid; gap: 2px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 4px; }
 .fleet-sign-in-redirect-row { display: flex; align-items: center; gap: 8px; }
+.fleet-sign-in-redirect-port { margin-top: 4px; }
+.fleet-sign-in-redirect-port .bp6-input-group { max-width: 120px; }
 small.fleet-sign-in-probe { display: inline-flex; align-items: center; gap: 4px; }
 .fleet-sign-in-more { justify-self: start; }
 .fleet-sign-in-groups { display: grid; gap: 6px; justify-items: start; }

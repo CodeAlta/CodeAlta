@@ -428,8 +428,15 @@ test("the owner links a passkey, turns company sign-in on and requires it, and t
     assert.equal(await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-dialog label > span')].some(span => span.textContent === 'Tenant ids let in')`), false);
     await page.until(`!document.querySelector('.fleet-sign-in-dialog [role=alert]') && document.querySelector('.fleet-sign-in-every-account')`, "no domain, with its warning");
     assert.ok((await page.evaluate(`document.querySelector('.fleet-sign-in-every-account').textContent`) as string).startsWith("Anyone with an account at this provider can ask to join."));
-    await set({ 3: "Contoso.example, fabrikam.example" });
+    await set({ 4: "Contoso.example, fabrikam.example" });
     await page.until(`!document.querySelector('.fleet-sign-in-every-account')`, "the domains named");
+    // A provider that compares the port of the redirect gets one fixed, which the redirect to register then names.
+    await set({ 3: "80" });
+    await page.until(`document.querySelector('.fleet-sign-in-redirect code')?.textContent === 'http://localhost/callback'`, "no port of the system");
+    await page.until(`document.querySelector('.fleet-sign-in-dialog [role=alert]')?.textContent === 'The port is a number from 1024 to 65535.'`, "a port of the system refused");
+    await set({ 3: "8765" });
+    await page.until(`document.querySelector('.fleet-sign-in-redirect code')?.textContent === 'http://localhost:8765/callback'`, "the port in the redirect");
+    assert.equal(await page.evaluate(`document.querySelector('.fleet-sign-in-redirect small').textContent`), "This port must stay free on each computer that signs in.");
     // The role of new people: admin warns.
     const role = (value: string) => page.evaluate(`(() => { const select = document.querySelector('.fleet-sign-in-new-role select');
       Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(select, ${JSON.stringify(value)}); select.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
@@ -441,11 +448,11 @@ test("the owner links a passkey, turns company sign-in on and requires it, and t
     assert.equal(await page.evaluate(`document.querySelector('.fleet-sign-in-more-fields')`), null);
     await page.clickText(".fleet-sign-in-dialog .bp6-button", "More options: name shown, groups and roles, require SSO");
     await page.until(`document.querySelector('.fleet-sign-in-more-fields')`, "More open");
-    await set({ 4: "Contoso" });
+    await set({ 5: "Contoso" });
     // With groups, the role is also the one of the people in none of them, those already here too: the window says so.
     assert.equal(await page.evaluate(`document.querySelector('.fleet-sign-in-no-group-role')`), null);
     await page.clickText(".fleet-sign-in-dialog .bp6-button", "Add a group");
-    await set({ 6: "g-engineering" });
+    await set({ 7: "g-engineering" });
     await page.until(`document.querySelector('.fleet-sign-in-no-group-role')?.textContent === 'People in none of these groups get this role at their next SSO sign-in, people already here included.'`,
       "the warning of the role of people in no group");
     assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-new-role option')].map(option => option.textContent)`),
@@ -460,7 +467,7 @@ test("the owner links a passkey, turns company sign-in on and requires it, and t
     await page.until(`!document.querySelector('.fleet-sign-in-dialog')`, "the form closes");
     const saved = (await page.evaluate(`[...window.fleetFixture.calls]`) as string[]).map(call => JSON.parse(call)).filter(call => call.signIn || call.linkSignIn);
     const change = { version: 0, enabled: ["passkey", "microsoft", "google", "github", "company"], issuer: "https://login.contoso.example/v2.0", clientId: "contoso-client",
-      secret: "the-secret", name: "Contoso", requireSso: true, domains: ["contoso.example", "fabrikam.example"], newPersonRole: "guest" };
+      secret: "the-secret", name: "Contoso", requireSso: true, domains: ["contoso.example", "fabrikam.example"], newPersonRole: "guest", redirectPort: 8765 };
     assert.deepEqual(saved, [{ linkSignIn: "passkey" }, { linkSignIn: "github" }, { signIn: { ...change, confirmWith: null } }, { signIn: { ...change, confirmWith: "passkey" } }]);
     await page.until(`document.querySelector('.fleet-sign-in-summary')?.textContent === 'SSO required'`, "the row read again");
     await page.clickText(".fleet-server-sign-in .bp6-button", "Change…");

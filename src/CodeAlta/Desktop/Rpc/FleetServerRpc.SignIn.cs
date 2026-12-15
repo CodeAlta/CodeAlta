@@ -214,14 +214,14 @@ internal sealed partial class FleetServerService
             || request.AllowedTenants is { Length: > 50 } || request.AllowedDomains?.Any(static value => value is null or { Length: > 253 }) == true
             || request.AllowedTenants?.Any(static value => value is null or { Length: > 64 }) == true
             || request.ConfirmWith is not null && !FleetSignInMethods.IsKnown(request.ConfirmWith) && request.ConfirmWith != ConfirmOnDevice
-            || request.NewPersonRole is { Length: > 16 } || request.GroupRoles is { Length: > 200 } || request.GroupRoles?.Any(static role => role is null || role.Group is not { Length: > 0 and <= 256 } || role.Role is not { Length: <= 16 }) == true)
+            || request.NewPersonRole is { Length: > 16 } || request.RedirectPort is < 0 or > 65535 || request.GroupRoles is { Length: > 200 } || request.GroupRoles?.Any(static role => role is null || role.Group is not { Length: > 0 and <= 256 } || role.Role is not { Length: <= 16 }) == true)
             return new("invalid_request", null, [], null);
         var company = string.IsNullOrWhiteSpace(request.Issuer) && string.IsNullOrWhiteSpace(request.ClientId)
             ? null
             : new CompanySignInSettings(request.Issuer?.Trim() ?? string.Empty, request.ClientId?.Trim() ?? string.Empty, request.ClientSecret,
                 string.IsNullOrWhiteSpace(request.DisplayName) ? null : request.DisplayName.Trim(), string.IsNullOrWhiteSpace(request.GroupsClaim) ? null : request.GroupsClaim.Trim(),
                 request.GroupRoles is null ? null : [.. request.GroupRoles.Select(static role => new GroupRoleDto(role.Group.Trim(), role.Role))],
-                request.AllowedDomains ?? [], request.AllowedTenants ?? [], request.NewPersonRole);
+                request.AllowedDomains ?? [], request.AllowedTenants ?? [], request.NewPersonRole, request.RedirectPort);
         try
         {
             // A change of the company sign-in asks the person to sign in again first, or another of their computers to approve
@@ -348,7 +348,8 @@ internal sealed partial class FleetServerService
         => new([.. settings.Methods.Select(static method => new FleetSignInMethodSettingView(method.Id, method.DisplayName, method.Enabled, method.Available))],
             settings.Company?.Issuer, settings.Company?.ClientId, settings.Company?.HasClientSecret ?? false, settings.Company?.DisplayName, settings.Company?.GroupsClaim ?? "groups",
             [.. (settings.Company?.GroupRoles ?? []).Select(static role => new FleetSignInGroupRoleView(role.Group, role.Role))], settings.RequireSso, (int)Math.Min(settings.Version, int.MaxValue), settings.UpdatedAt is { } updated ? Time(updated) : null,
-            [.. settings.Company?.AllowedDomains ?? []], [.. settings.Company?.AllowedTenants ?? []], settings.Company?.EveryAccount ?? false, settings.Company?.NewPersonRole);
+            [.. settings.Company?.AllowedDomains ?? []], [.. settings.Company?.AllowedTenants ?? []], settings.Company?.EveryAccount ?? false, settings.Company?.NewPersonRole,
+            settings.Company?.RedirectPort);
 }
 
 /// <summary>The address of a company provider for the server to read, without saving it.</summary>
@@ -465,8 +466,10 @@ internal sealed record FleetSignInMethodSettingView(string Id, string Name, bool
 /// <param name="AllowedTenants">The tenant ids company sign-in lets in.</param>
 /// <param name="EveryAccount">Whether company sign-in lets in every account of its provider (none named); false with none named lets nobody in.</param>
 /// <param name="NewPersonRole">The role of new people and of people in no group (<c>refuse</c> refuses them); null for <c>member</c>.</param>
+/// <param name="RedirectPort">The port a company sign-in comes back to, fixed for a provider that compares it; null for any port.</param>
 internal sealed record FleetSignInSettingsView(FleetSignInMethodSettingView[] Methods, string? Issuer, string? ClientId, bool HasClientSecret, string? DisplayName, string GroupsClaim,
-    FleetSignInGroupRoleView[] GroupRoles, bool RequireSso, int Version, string? UpdatedAt, string[] AllowedDomains, string[] AllowedTenants, bool EveryAccount, string? NewPersonRole);
+    FleetSignInGroupRoleView[] GroupRoles, bool RequireSso, int Version, string? UpdatedAt, string[] AllowedDomains, string[] AllowedTenants, bool EveryAccount, string? NewPersonRole,
+    int? RedirectPort = null);
 
 /// <summary>A group of the company's provider and the role its members get at each company sign-in.</summary>
 /// <param name="Group">The id of the group in the groups claim.</param>
@@ -564,6 +567,7 @@ internal sealed record FleetSignInApprovalRequest(string ExpectedEpoch, string L
 /// </param>
 /// <param name="Handle">The handle of <c>startSignInCode</c> with the purpose <c>confirm</c>, for GitHub; null otherwise.</param>
 /// <param name="NewPersonRole">The role of new people and of people in no group (<c>refuse</c> refuses them); null keeps the one set.</param>
+/// <param name="RedirectPort">The port a company sign-in comes back to, from 1024 to 65535; null keeps the one set, 0 lets each computer choose one.</param>
 internal sealed record FleetSignInSettingsRequest(string ExpectedEpoch, string LinkId, int Version, string[] Enabled, string? Issuer, string? ClientId, string? ClientSecret,
     string? DisplayName, string? GroupsClaim, bool RequireSso, FleetSignInGroupRoleView[]? GroupRoles = null, string[]? AllowedDomains = null, string[]? AllowedTenants = null,
-    string? ConfirmWith = null, string? Handle = null, string? NewPersonRole = null);
+    string? ConfirmWith = null, string? Handle = null, string? NewPersonRole = null, int? RedirectPort = null);

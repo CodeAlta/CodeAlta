@@ -42,7 +42,7 @@ let signIn: FleetSignInSettingsView = { methods: [
   { id: "company", name: "SSO", enabled: false, available: false }, { id: "passkey", name: "Passkey", enabled: true, available: true },
   { id: "microsoft", name: "Microsoft", enabled: true, available: true }, { id: "google", name: "Google", enabled: true, available: false },
   { id: "github", name: "GitHub", enabled: true, available: true }], issuer: null, clientId: null, hasClientSecret: false, displayName: null, groupsClaim: "groups", groupRoles: [],
-  requireSso: false, version: 0, updatedAt: null, allowedDomains: [], allowedTenants: [], everyAccount: false, newPersonRole: null };
+  requireSso: false, version: 0, updatedAt: null, allowedDomains: [], allowedTenants: [], everyAccount: false, newPersonRole: null, redirectPort: null };
 let logins: FleetSignInLoginView[] = [];
 const unavailable = async () => { throw new Error("not in this fixture"); };
 // Left, the page is empty; the recovery key of the person links it again.
@@ -117,13 +117,15 @@ const api: FleetServerApi = {
   },
   setSignInSettings: async (request: FleetSignInSettingsRequest) => {
     calls.push(JSON.stringify({ signIn: { version: request.version, enabled: request.enabled, issuer: request.issuer, clientId: request.clientId, secret: request.clientSecret,
-      name: request.displayName, requireSso: request.requireSso, domains: request.allowedDomains, newPersonRole: request.newPersonRole, confirmWith: request.confirmWith } }));
+      name: request.displayName, requireSso: request.requireSso, domains: request.allowedDomains, newPersonRole: request.newPersonRole, redirectPort: request.redirectPort,
+      confirmWith: request.confirmWith } }));
     // As the server: a change of the company sign-in waits for the owner to sign in again.
     if (request.issuer !== signIn.issuer && !request.confirmWith) return { status: "sign_in.confirmation_required", settings: null, logins: [], message: null, approvals: null, linkApprovals: null, offered: null };
     // As the server: the Microsoft account the person picks to confirm is not one linked to them.
     if (request.confirmWith === "microsoft") return { status: "sign_in.not_linked", settings: null, logins: [], message: "This account is not linked to you: confirm with a method linked to you.", approvals: null, linkApprovals: null, offered: null };
     signIn = { ...signIn, version: signIn.version + 1, issuer: request.issuer, clientId: request.clientId, hasClientSecret: !!request.clientSecret, displayName: request.displayName,
-      requireSso: request.requireSso, allowedDomains: request.allowedDomains ?? [], newPersonRole: request.newPersonRole, methods: signIn.methods.map(method => ({ ...method, enabled: request.enabled.includes(method.id),
+      requireSso: request.requireSso, allowedDomains: request.allowedDomains ?? [], newPersonRole: request.newPersonRole,
+      redirectPort: request.redirectPort === null ? signIn.redirectPort ?? null : request.redirectPort || null, methods: signIn.methods.map(method => ({ ...method, enabled: request.enabled.includes(method.id),
         name: method.id === "company" ? request.displayName ?? method.name : method.name, available: method.id === "company" ? !!request.issuer : method.available })) };
     return { status: "ok", settings: signIn, logins: [], message: null, approvals: null, linkApprovals: null, offered: null };
   },

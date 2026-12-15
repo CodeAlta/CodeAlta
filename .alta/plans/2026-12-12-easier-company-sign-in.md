@@ -178,6 +178,7 @@ confirm, and a company account counts again as someone's last way in only once i
 - [x] 7. **The window**: the layout above, **More** closed by default, the redirect box, the warning of an empty domain field (in the window and in the confirmation of the change) and of an admin role, `signInDraftProblem`, the RPC (`FleetServerRpc.SignIn.cs`), the texts in the six languages (`signInMessages.ts`). Try the redirect with Authentik, Keycloak, Authelia, Entra ID and Google, and write only what was seen to work.
   - Not tried by hand yet: the redirect box says only what is known to work (`http://localhost/callback` on any port; on Entra ID a **Web** redirect and the claim `auth_time`). The line for Google and the pattern for providers that check the port wait for those trials.
 - [x] 8. **Documentation**: `site/docs/fleet/server.md` (Sign-in methods: a complete example with a provider of one's own, one for a company, and the repair of a second person) and `doc/fleet/identity.md` (Company SSO).
+- [x] 9. **A fixed port for the redirect** (added 2026-12-16, after a trial with Zitadel, which compares the port of a loopback redirect). The owner may fix a port (1024–65535) in the window, under the redirect, empty by default: the server keeps it with the settings (`RedirectPort`: null keeps it, 0 clears it), offers it in the list of methods and refuses a start whose redirect uses another port (`sign_in.invalid_redirect`). The desktop reads it there at each SSO sign-in and listens on it, or says the port is in use (`sign_in.port_taken`). The window shows `http://localhost:<port>/callback`, and says when an older server kept no port. Not in the approval digest: it does not change who signs in.
 
 One commit per step. Steps 1 and 2 are useful alone and could be released first.
 
@@ -205,7 +206,7 @@ One commit per step. Steps 1 and 2 are useful alone and could be released first.
 | People in no group | May be refused | What a company asks; decided in review |
 | Owners and the group rule | Never refused, never made | The owner must not depend on the provider |
 | Repairing a second person | Remove it, then link | Reuses what removing a person already does with its computers and what it owned; no merge to write |
-| Port of the redirect | Still chosen at each sign-in | A fixed port may be taken; a pattern covers the providers that check it. Confirmed by step 7 |
+| Port of the redirect | Chosen at each sign-in, unless the owner fixes one | A fixed port may be taken, so it is optional; Zitadel compares the port and accepts no pattern (step 9) |
 
 ## Risks
 
@@ -216,7 +217,7 @@ One commit per step. Steps 1 and 2 are useful alone and could be released first.
 - **A newer desktop and an older server**: the server saves the rest and ignores the role of new people; the window says so ("This server keeps no role of new people").
 - **A provider anyone can join** (a public Auth0 or GitLab) with no domain named lets anyone ask to join. It cannot be recognized by its address: the warning of part 2 says why it is dangerous, the owner decides, and each new computer waits for an approval.
 - **Cannot sign in** with a provider that sends no groups would refuse everyone but owners. The window says it when the groups claim of the owner's own sign-in was empty.
-- **A provider that takes neither any port nor a pattern** could not be used, as today. Step 7 finds out; a port chosen by the owner would be its own change.
+- **A fixed port** (step 9): an older desktop does not read it and comes back on another port, which the server refuses: it must be updated. An older server does not keep it; the window says so. Another program may hold the port on a computer: the desktop says which port to free. A server reached through a private tunnel that the desktop cannot ask for its methods falls back to a port chosen at the sign-in, which the server then refuses with a message that asks for the update.
 - **An owner who links the wrong account** cannot remove it: a company account has no **Remove**. The provider asks which account to use, and the card names the one linked.
 
 ## Out of scope

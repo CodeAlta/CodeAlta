@@ -72,6 +72,7 @@ export function signInProblem(status: string): MessageKey | null {
     case "sign_in.denied": return "The sign-in was refused at the provider.";
     case "sign_in.expired": return "The code expired before it was entered: start the sign-in again.";
     case "sign_in.browser": return "The browser of this computer did not open the sign-in.";
+    case "sign_in.port_taken": return "The port of this computer where SSO comes back is in use: close what uses it, then sign in again.";
     case "sign_in.timeout": case "sign_in.invalid_attempt": return "The sign-in took too long: start it again.";
     case "sign_in.method_disabled": return "This server does not offer this sign-in.";
     case "sign_in.sso_required": return "Your organization requires SSO.";
@@ -143,6 +144,8 @@ export interface SignInDraft {
   requireSso: boolean;
   /** The role of new people and, when groups give roles, of people in none of them: a role of `groupRoleChoices`, or `refuse`. */
   newPersonRole: string;
+  /** The port SSO comes back to, fixed for a provider that compares it, as typed; empty for any port. */
+  redirectPort: string;
 }
 
 /** The roles a group may give: every role but owner, from the widest. */
@@ -159,8 +162,27 @@ export function signInDraft(view: FleetSignInSettingsView): SignInDraft {
     enabled: view.methods.filter(method => method.enabled).map(method => method.id), issuer: view.issuer ?? "", clientId: view.clientId ?? "", clientSecret: "",
     displayName: view.displayName ?? "", groupsClaim: view.groupsClaim || "groups", groupRoles: (view.groupRoles ?? []).map(role => ({ ...role })),
     allowedDomains: (view.allowedDomains ?? []).join(", "), allowedTenants: (view.allowedTenants ?? []).join(", "), requireSso: view.requireSso,
-    newPersonRole: view.newPersonRole || "member",
+    newPersonRole: view.newPersonRole || "member", redirectPort: view.redirectPort ? String(view.redirectPort) : "",
   };
+}
+
+/** The port typed, from 1024 to 65535; null when none is typed, NaN when what is typed is not one. */
+export function redirectPortOf(draft: Pick<SignInDraft, "redirectPort">): number | null {
+  const text = draft.redirectPort.trim();
+  if (!text) return null;
+  const port = /^\d{1,5}$/u.test(text) ? Number(text) : Number.NaN;
+  return port >= 1024 && port <= 65535 ? port : Number.NaN;
+}
+
+/** The address SSO comes back to, to register at the provider: on the port fixed, or on any. */
+export function companyRedirect(port: number | null): string {
+  return port && Number.isFinite(port) ? `http://localhost:${port}/callback` : "http://localhost/callback";
+}
+
+/** The port a change sends: null when the draft keeps the one held, 0 when it lets each computer choose one again. */
+export function redirectPortChange(draft: Pick<SignInDraft, "redirectPort">, view: Pick<FleetSignInSettingsView, "redirectPort">): number | null {
+  const port = redirectPortOf(draft) ?? 0;
+  return port === (view.redirectPort ?? 0) ? null : port;
 }
 
 /** The value of the role of new people that refuses the company sign-in of people in no group. */
@@ -212,7 +234,7 @@ export function newPersonRoleChange(draft: SignInDraft, view: Pick<FleetSignInSe
 
 /** The problems of a draft that only say a field is not filled yet: shown once the owner tries to save, not while they type. */
 export const unfilledDraftProblems: ReadonlySet<MessageKey> = new Set<MessageKey>(["The issuer is an https:// address.", "SSO needs its client id.",
-  "SSO needs its issuer and client id.", "Each group needs its id."]);
+  "SSO needs its issuer and client id.", "Each group needs its id.", "The port is a number from 1024 to 65535."]);
 
 /**
  * Why a draft cannot be saved; null when it can. The kind of provider is told by its address, or by what the server read
@@ -226,6 +248,7 @@ export function signInDraftProblem(draft: SignInDraft, kind: string | null = pro
     if (!url || url.protocol !== "https:" && !(url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)) || url.search || url.hash)
       return "The issuer is an https:// address.";
     if (!draft.clientId.trim()) return "SSO needs its client id.";
+    if (Number.isNaN(redirectPortOf(draft))) return "The port is a number from 1024 to 65535.";
     // Anyone has a Google account, and Entra ID with several tenants lets in any company's: they need whom they let in named.
     if (kind === "google" && allowedValues(draft.allowedDomains).length === 0) return "Google needs the email domains it lets in: anyone has a Google account.";
     if (kind === "entra-multi" && allowedValues(draft.allowedTenants).length === 0) return "Entra ID for several companies needs the tenant ids it lets in.";

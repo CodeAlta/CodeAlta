@@ -1,13 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { FleetSignInApprovalView, FleetSignInSettingsView } from "#neoastra";
-import { allowedValues, approvalLines, companyLinkMissing, confirmWays, isEntraIssuer, letsInEveryAccount, linkOffers, newPersonRoleChange, orderedSignInMethods, providerKind, removableLogin, signInCode, signInDraft, signInDraftProblem, signInProblem, signInSummary } from "./signIn";
+import { allowedValues, approvalLines, companyLinkMissing, confirmWays, isEntraIssuer, letsInEveryAccount, linkOffers, newPersonRoleChange, orderedSignInMethods, companyRedirect, redirectPortChange, redirectPortOf, providerKind, removableLogin, signInCode, signInDraft, signInDraftProblem, signInProblem, signInSummary } from "./signIn";
 const settings = (look: Partial<FleetSignInSettingsView> = {}): FleetSignInSettingsView => ({ methods: [
   { id: "company", name: "Contoso", enabled: true, available: true }, { id: "passkey", name: "Passkey", enabled: true, available: true },
   { id: "microsoft", name: "Microsoft", enabled: true, available: false }, { id: "google", name: "Google", enabled: false, available: true },
   { id: "github", name: "GitHub", enabled: true, available: true }], issuer: "https://login.contoso.example", clientId: "client", hasClientSecret: true, displayName: "Contoso",
   groupsClaim: "groups", groupRoles: [{ group: "g-admins", role: "admin" }], requireSso: false, version: 3, updatedAt: null, allowedDomains: ["contoso.example"], allowedTenants: [],
-  everyAccount: false, newPersonRole: null, ...look });
+  everyAccount: false, newPersonRole: null, redirectPort: null, ...look });
 
 test("the groups that give roles name each group once, by its id", () => {
   const draft = signInDraft(settings());
@@ -93,6 +93,25 @@ test("the role of new people is member unless set, and refusing people in no gro
   assert.equal(newPersonRoleChange({ ...draft, newPersonRole: "guest" }, settings()), "guest");
   assert.equal(newPersonRoleChange({ ...draft, newPersonRole: "member" }, settings({ newPersonRole: "admin" })), "member", "back to member");
   assert.equal(newPersonRoleChange({ ...draft, newPersonRole: "admin" }, settings({ newPersonRole: "admin" })), null);
+});
+
+test("a port fixed for a provider that compares it is in the redirect, from 1024, and a change sends it only when it changes it", () => {
+  const draft = signInDraft(settings());
+  assert.equal(draft.redirectPort, "");
+  assert.equal(signInDraft(settings({ redirectPort: 8765 })).redirectPort, "8765");
+  assert.equal(redirectPortOf({ redirectPort: " 8765 " }), 8765);
+  assert.equal(redirectPortOf({ redirectPort: "" }), null);
+  for (const typed of ["80", "65536", "87a5", "-1"]) assert.ok(Number.isNaN(redirectPortOf({ redirectPort: typed })), typed);
+  assert.equal(companyRedirect(8765), "http://localhost:8765/callback");
+  assert.equal(companyRedirect(null), "http://localhost/callback");
+  assert.equal(companyRedirect(Number.NaN), "http://localhost/callback", "a port being typed is not shown");
+  assert.equal(signInDraftProblem({ ...draft, redirectPort: "80" }), "The port is a number from 1024 to 65535.");
+  assert.equal(signInDraftProblem({ ...draft, redirectPort: "8765" }), null);
+  // Null keeps the port held, for a client that does not know it; 0 lets each computer choose one again.
+  assert.equal(redirectPortChange(draft, settings()), null);
+  assert.equal(redirectPortChange({ redirectPort: "8765" }, settings()), 8765);
+  assert.equal(redirectPortChange({ redirectPort: "8765" }, settings({ redirectPort: 8765 })), null);
+  assert.equal(redirectPortChange({ redirectPort: "" }, settings({ redirectPort: 8765 })), 0);
 });
 
 test("what the server read at the address decides the kind of provider: an Entra ID address of no tenant it can read needs the tenant ids", () => {
