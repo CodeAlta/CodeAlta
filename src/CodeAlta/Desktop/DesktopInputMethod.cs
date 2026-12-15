@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using XenoAtom.Logging;
@@ -50,8 +51,15 @@ internal static class DesktopInputMethod
         // GNOME always types through IBus, which it may start after the application.
         if (facts.Desktop?.Split(':').Contains("GNOME", StringComparer.OrdinalIgnoreCase) == true) return false;
         const string method = "@im=";
-        if (facts.Modifiers is { } modifiers && modifiers.IndexOf(method, StringComparison.Ordinal) is >= 0 and var at
-            && modifiers[(at + method.Length)..] is { Length: > 0 } named && named != "none") return false;
+        if (facts.Modifiers is { } modifiers && modifiers.IndexOf(method, StringComparison.Ordinal) is >= 0 and var at)
+        {
+            var value = modifiers.AsSpan(at + method.Length);
+            if (value.IndexOfAny(" \t\r\n@") is >= 0 and var end) value = value[..end];
+            if (!value.IsEmpty
+                && !value.Equals("none", StringComparison.OrdinalIgnoreCase)
+                && !value.Equals("local", StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
         return !programs().Any(Programs.Contains);
     }
 
@@ -85,14 +93,44 @@ internal static class DesktopInputMethod
     [SupportedOSPlatform("linux")]
     private static IEnumerable<string> RunningPrograms()
     {
-        foreach (var folder in Directory.EnumerateDirectories("/proc"))
+        string[] folders;
+        try { folders = Directory.GetDirectories("/proc"); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { yield break; }
+        var currentUid = TryReadEffectiveUid("/proc/self/status");
+        foreach (var folder in folders)
         {
-            if (!char.IsAsciiDigit(Path.GetFileName(folder)[0])) continue;
+            if (Path.GetFileName(folder) is not [var first, ..] || !char.IsAsciiDigit(first)) continue;
             string name;
             try { name = File.ReadAllText(Path.Combine(folder, "comm")).TrimEnd('\n'); }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { continue; } // It ended meanwhile.
+            // Ignore input methods running in another user's session (such as a display manager greeter like gdm).
+            if (currentUid is { } uid && Programs.Contains(name) && TryReadEffectiveUid(Path.Combine(folder, "status")) != uid) continue;
             yield return name;
         }
+    }
+
+    private static uint? TryReadEffectiveUid(string path)
+    {
+        try { return ParseEffectiveUid(File.ReadAllText(path)); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    /// <summary>Reads the effective UID from the text of a Linux <c>/proc/&lt;pid&gt;/status</c> file.</summary>
+    internal static uint? ParseEffectiveUid(string status)
+    {
+        ArgumentNullException.ThrowIfNull(status);
+        foreach (var line in status.AsSpan().EnumerateLines())
+        {
+            if (!line.StartsWith("Uid:", StringComparison.Ordinal)) continue;
+            var rest = line["Uid:".Length..].TrimStart(" \t");
+            var split = rest.IndexOfAny(" \t");
+            if (split < 0) return null;
+            rest = rest[(split + 1)..].TrimStart(" \t");
+            var end = rest.IndexOfAny(" \t");
+            if (end >= 0) rest = rest[..end];
+            return uint.TryParse(rest, NumberStyles.None, CultureInfo.InvariantCulture, out var uid) ? uid : null;
+        }
+        return null;
     }
 
     private static string? ReadSetting(nint settings)

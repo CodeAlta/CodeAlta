@@ -39,13 +39,27 @@ const color = (element: Element) => getComputedStyle(element).backgroundColor;
 Object.assign(window, { deadKeysFixture: {
   ready: () => !!document.querySelector("#session-prompt textarea.inputarea"),
   caretAtEnd: () => { input!.focus(); input!.setSelectionRange(input!.value.length, input!.value.length); },
+  blur: () => area().dispatchEvent(new FocusEvent("blur")),
+  nestedInputComposes: () => {
+    const surface = document.querySelector("#session-prompt .prompt-editor-surface")!;
+    const box = surface.appendChild(document.createElement("textarea"));
+    let ended = false;
+    box.addEventListener("compositionend", () => { ended = true; });
+    box.dispatchEvent(new CompositionEvent("compositionstart", { data: "", bubbles: true }));
+    box.dispatchEvent(new CompositionEvent("compositionupdate", { data: "'", bubbles: true }));
+    const flagged = surface.hasAttribute("data-dead-key");
+    box.dispatchEvent(new CompositionEvent("compositionend", { data: "", bubbles: true }));
+    box.remove();
+    return { flagged, ended };
+  },
   shell: (on: boolean) => shell(on),
   webKitDeadKey,
   state: () => {
     const editor = document.querySelector("#session-prompt .monaco-editor")!, area = editor.querySelector("textarea.inputarea")!;
     return { value: input!.value, line: editor.querySelector(".view-line")!.textContent,
       area: area.classList.contains("ime-input") && getComputedStyle(area).opacity !== "0",
-      caret: getComputedStyle(editor.querySelector(".cursors-layer > .cursor")!).visibility === "visible" };
+      caret: getComputedStyle(editor.querySelector(".cursors-layer > .cursor")!).visibility === "visible",
+      deadKey: editor.parentElement!.hasAttribute("data-dead-key") };
   },
   backgrounds: () => ({ area: color(document.querySelector("#session-prompt textarea.inputarea")!), prompt: color(document.querySelector("#session-prompt")!) }),
 } });

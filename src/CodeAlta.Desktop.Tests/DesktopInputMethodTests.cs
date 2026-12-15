@@ -18,6 +18,9 @@ public sealed class DesktopInputMethodTests
         Assert.IsTrue(Composes(Bare with { Desktop = "KDE" }, "kwin_wayland", "plasmashell"));
         Assert.IsTrue(Composes(Bare with { Desktop = null, Variable = "", Setting = "", Modifiers = "" }), "a variable that is empty names nothing");
         Assert.IsTrue(Composes(Bare with { Modifiers = "@im=none" }));
+        Assert.IsTrue(Composes(Bare with { Modifiers = "@im=none @other=value" }));
+        Assert.IsTrue(Composes(Bare with { Modifiers = "@im=local" }));
+        Assert.IsTrue(Composes(Bare with { Modifiers = "@im= @other=value" }));
         Assert.IsTrue(Composes(Bare with { Gtk = new Version(4, 20) }), "the first version that stopped composing");
     }
 
@@ -35,7 +38,16 @@ public sealed class DesktopInputMethodTests
             Assert.IsFalse(Composes(Bare, "Hyprland", program), program);
         // Named by the session, or started by GNOME, it may run only later.
         Assert.IsFalse(Composes(Bare with { Modifiers = "@im=fcitx" }));
+        Assert.IsFalse(Composes(Bare with { Modifiers = "@other=value @im=ibus @extra=1" }));
         Assert.IsFalse(Composes(Bare with { Desktop = "ubuntu:GNOME" }));
+    }
+
+    [TestMethod]
+    public void EffectiveUid_IsReadFromProcStatus()
+    {
+        Assert.AreEqual(1000u, DesktopInputMethod.ParseEffectiveUid("Name:\tibus-daemon\nUid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\n"));
+        Assert.AreEqual(120u, DesktopInputMethod.ParseEffectiveUid("Name:\tibus-daemon\nUid:\t0\t120\t120\t120\n"));
+        Assert.IsNull(DesktopInputMethod.ParseEffectiveUid("Name:\tibus-daemon\n"));
     }
 
     [TestMethod]

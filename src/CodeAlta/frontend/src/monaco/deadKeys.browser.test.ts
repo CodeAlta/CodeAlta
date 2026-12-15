@@ -26,7 +26,7 @@ test("a dead key leaves the line and the caret of the prompt in place, and an in
     await page.command("Page.reload");
     await page.until("window.deadKeysFixture?.ready()", "the prompt that types through a text area");
     await page.evaluate("deadKeysFixture.caretAtEnd()");
-    type State = Readonly<{ value: string; line: string; area: boolean; caret: boolean }>;
+    type State = Readonly<{ value: string; line: string; area: boolean; caret: boolean; deadKey: boolean }>;
     const compose = (text: string) => page.command("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
     const shows = async (expected: Partial<State>, what: string) => {
       await page.until(`Object.entries(${JSON.stringify(expected)}).every(([key, value]) => deadKeysFixture.state()[key] === value)`, what)
@@ -51,6 +51,18 @@ test("a dead key leaves the line and the caret of the prompt in place, and an in
       await shows({ value: "café", area: false }, "the prompt once the input method gave up");
     }
 
+    // CJK IME punctuation, prolonged sound mark, and digits keep the IME text area instead of entering dead-key mode.
+    await page.evaluate("deadKeysFixture.shell(false)");
+    for (const text of ["「", "ー", "1"]) {
+      await compose(text);
+      await shows({ area: true, caret: false, deadKey: false }, `IME text area for ${text}`);
+      await compose("");
+      await shows({ value: "café", area: false, deadKey: false }, `IME cleared after ${text}`);
+    }
+
+    // A nested input inside the editor host (such as the Find widget) is left untouched.
+    assert.deepEqual(await page.evaluate("deadKeysFixture.nestedInputComposes()"), { flagged: false, ended: true });
+
     // WebKitGTK: the dead key ends with no text, and its letter comes after. No frame shows the line without both.
     const step = (call: string) => page.evaluate(`deadKeysFixture.webKitDeadKey.${call}`);
     const frames = () => page.evaluate("new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))");
@@ -70,5 +82,11 @@ test("a dead key leaves the line and the caret of the prompt in place, and an in
     await shows({ value: "caféà", line: "caféà", area: false, caret: true }, "the line once the dead key was given up");
     await page.command("Input.insertText", { text: "x" });
     await shows({ value: "caféàx", line: "caféàx" }, "the next key");
+
+    // Losing focus while a dead key waits without compositionend clears dead-key mode and hides the caret.
+    await step(`press("'")`);
+    await shows({ deadKey: true, caret: true }, "the accent before blur");
+    await page.evaluate("deadKeysFixture.blur()");
+    await shows({ deadKey: false, caret: false }, "dead-key state cleared on blur");
   }, options);
 });
