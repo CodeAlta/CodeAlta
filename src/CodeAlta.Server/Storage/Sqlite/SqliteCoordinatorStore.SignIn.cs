@@ -97,13 +97,23 @@ public sealed partial class SqliteCoordinatorStore : ISignInStore
         {
             var existing = QuerySingle(connection, transaction, LoginColumns + " WHERE organization_id = $org AND issuer = $issuer AND subject = $subject", ReadLogin,
                 ("$org", login.OrganizationId), ("$issuer", login.Issuer), ("$subject", login.Subject));
-            if (existing is not null)
-                return existing.PersonId == login.PersonId ? LoginLinkOutcome.AlreadyLinked : LoginLinkOutcome.LinkedElsewhere;
+            if (existing?.PersonId == login.PersonId) return LoginLinkOutcome.AlreadyLinked;
+            // An account held by a suspended person (a second person that the owner removed) moves to the person who links it:
+            // linking already signs in with that account, so only its holder takes it. An active person keeps it.
+            if (existing is not null && QuerySingle(connection, transaction, PersonColumns + " FROM people WHERE id = $id", ReadPerson, ("$id", existing.PersonId)) is not { IsActive: false })
+                return LoginLinkOutcome.LinkedElsewhere;
             if (!MayAddWayIn(connection, transaction, login.PersonId, addition.DeviceId)) return LoginLinkOutcome.DeviceNotApproved;
             if (addition.FirstWayIn && WaysIn(connection, transaction, login.PersonId) > 0) return LoginLinkOutcome.NotFirst;
+            if (existing is not null)
+            {
+                Execute(connection, transaction, "DELETE FROM logins WHERE organization_id = $org AND issuer = $issuer AND subject = $subject AND person_id = $person",
+                    ("$org", existing.OrganizationId), ("$issuer", existing.Issuer), ("$subject", existing.Subject), ("$person", existing.PersonId));
+                audit = audit with { Details = $"{{\"from\":\"{System.Text.Json.JsonEncodedText.Encode(existing.PersonId)}\"}}" };
+            }
+
             InsertLogin(connection, transaction, login);
             AppendAudit(connection, transaction, audit);
-            return LoginLinkOutcome.Linked;
+            return existing is null ? LoginLinkOutcome.Linked : LoginLinkOutcome.Moved;
         }, cancellationToken);
     }
 

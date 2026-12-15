@@ -827,7 +827,8 @@ public sealed class SignInService : IDisposable
             if (outcome is LoginLinkOutcome.DeviceNotApproved or LoginLinkOutcome.NotFirst)
                 throw await AdditionRefusedAsync(outcome == LoginLinkOutcome.NotFirst, origin, attempt.DeviceId, attempt.Method, person.Id, cancellationToken).ConfigureAwait(false);
             if (outcome == LoginLinkOutcome.LinkedElsewhere)
-                throw await RefuseAsync(origin, deviceId, attempt.Method, SignInErrorCodes.LinkedElsewhere, "This account is linked to another person of the organization.",
+                throw await RefuseAsync(origin, deviceId, attempt.Method, SignInErrorCodes.LinkedElsewhere,
+                    "This account is linked to another person of the organization: remove that person in People and access, then link it again.",
                     cancellationToken, person.Id).ConfigureAwait(false);
             if (outcome == LoginLinkOutcome.AlreadyLinked) await _signIn.UpdateLoginAsync(login, cancellationToken).ConfigureAwait(false);
             return (person, login);

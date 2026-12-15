@@ -45,8 +45,11 @@ public enum LoginLinkOutcome
     /// <summary>It was linked to the person already.</summary>
     AlreadyLinked,
 
-    /// <summary>It is linked to another person.</summary>
+    /// <summary>It is linked to another person, who is active.</summary>
     LinkedElsewhere,
+
+    /// <summary>It was linked to a suspended person, and moved to the person who links it.</summary>
+    Moved,
 
     /// <summary>The device that adds it is no longer an approved controller device of the person, or the person no longer acts.</summary>
     DeviceNotApproved,
@@ -178,7 +181,10 @@ public interface ISignInStore
     /// <returns>What happened.</returns>
     ValueTask<LoginLinkOutcome> LinkLoginAsync(LoginRecord login, AuditEntry audit, CancellationToken cancellationToken = default);
 
-    /// <summary>Links an account to a person from one of their devices, checked in the same write (<see cref="WayInAddition"/>).</summary>
+    /// <summary>
+    /// Links an account to a person from one of their devices, checked in the same write (<see cref="WayInAddition"/>); an
+    /// account held by a suspended person moves, and the audit event names that person.
+    /// </summary>
     /// <param name="login">The login.</param>
     /// <param name="addition">The device that links it, and whether it is the person's first way in.</param>
     /// <param name="audit">The audit event.</param>

@@ -1012,6 +1012,52 @@ public sealed class SignInTests
     }
 
     [TestMethod]
+    public async Task ASecondPersonMadeByTheOwnersCompanyAccount_IsRepairedByRemovingItThenLinkingTheAccount()
+    {
+        await using var provider = await FakeOidcProvider.StartAsync(clientSecret: "company-secret");
+        await using var server = await ServerFixture.StartAsync(signIn: Options(provider));
+        using var owner = new TestDevice("Desktop");
+        using var laptop = new TestDevice("Laptop");
+        using var other = new TestDevice("Other laptop");
+        using var key = new SoftwareAuthenticator();
+        var setup = await server.SetUpAsync(owner);
+        await RegisterPasskeyAsync(server, owner, key, server.BaseAddress.GetLeftPart(UriPartial.Authority));
+        await ConfigureCompanyAsync(server, owner, provider, false);
+
+        // The owner signs in with their company account on a laptop before linking it: a second person.
+        var (start, back) = await StartAsync(server, laptop, FleetSignInMethods.Company);
+        var second = (await CompleteAsync(server, laptop, start, back)).Read<CompleteSignInResponse>().Person;
+        Assert.AreNotEqual(setup.Owner.Id, second.Id);
+
+        // While that person is active, the account stays theirs, and the refusal says how to repair it.
+        var (link, linkBack) = await StartAsync(server, owner, FleetSignInMethods.Company, FleetSignInPurposes.Link, await ConfirmAsync(server, owner, key));
+        var refused = await CompleteAsync(server, owner, link, linkBack);
+        Assert.AreEqual(SignInErrorCodes.LinkedElsewhere, refused.Code, refused.Body.ToString());
+        StringAssert.Contains(refused.Body.ToString(), "remove that person in People and access");
+
+        // Removed, the second person is suspended; linking the account from the owner's computer moves it to the owner.
+        var removed = await server.SendAsync(owner, HttpMethod.Post, $"/api/v1/people/{second.Id}/deprovision", new DeprovisionRequest(FleetPrincipalKinds.Person, setup.Owner.Id));
+        Assert.AreEqual(HttpStatusCode.OK, removed.Status, removed.Body.ToString());
+        server.Clock.Advance(TimeSpan.FromSeconds(30));
+        (link, linkBack) = await StartAsync(server, owner, FleetSignInMethods.Company, FleetSignInPurposes.Link, await ConfirmAsync(server, owner, key));
+        var moved = await CompleteAsync(server, owner, link, linkBack);
+        Assert.AreEqual(HttpStatusCode.OK, moved.Status, moved.Body.ToString());
+        Assert.IsTrue(moved.Read<CompleteSignInResponse>().Linked);
+        var logins = (await server.SendAsync(owner, HttpMethod.Get, "/api/v1/sign-in/logins")).Read<ListResponse<SignInLoginDto>>().Items;
+        Assert.IsTrue(logins.Any(static login => login.Method == FleetSignInMethods.Company), "the account is the owner's");
+        var audit = (await server.SendAsync(owner, HttpMethod.Get, "/api/v1/audit?limit=500")).Read<ListResponse<AuditRecordDto>>().Items;
+        var entry = audit.Last(static record => record.Action == "sign_in.link");
+        Assert.AreEqual((AuditEntry.Success, setup.Owner.Id), (entry.Result, entry.ActorPersonId));
+        StringAssert.Contains(entry.Details, second.Id, "the audit names the person it came from");
+
+        // The account now signs the owner in on another computer.
+        var (next, nextBack) = await StartAsync(server, other, FleetSignInMethods.Company);
+        var signedIn = await CompleteAsync(server, other, next, nextBack);
+        Assert.AreEqual(HttpStatusCode.OK, signedIn.Status, signedIn.Body.ToString());
+        Assert.AreEqual(setup.Owner.Id, signedIn.Read<CompleteSignInResponse>().Person.Id);
+    }
+
+    [TestMethod]
     public async Task ACompanySignInThatTheSettingsChangedDuring_DoesNotCountUnderTheNewSettings()
     {
         await using var provider = await FakeOidcProvider.StartAsync(clientSecret: "company-secret");

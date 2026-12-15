@@ -72,7 +72,7 @@ export function signInProblem(status: string): MessageKey | null {
     case "sign_in.method_disabled": return "This server does not offer this sign-in.";
     case "sign_in.sso_required": return "Your organization requires its company sign-in.";
     case "sign_in.not_linked": return "No one at this server linked this account: sign in on one of your computers and link it first.";
-    case "sign_in.linked_elsewhere": return "This account is linked to another person of the organization.";
+    case "sign_in.linked_elsewhere": return "This account is linked to another person of the organization: remove that person in People and access, then link it again.";
     case "sign_in.provider_unavailable": return "The sign-in provider does not answer.";
     case "sign_in.invalid_settings": return "These sign-in settings do not hold.";
     case "sign_in.approval_mismatch": return "The change shown is not the one the server would apply: nothing was approved.";
