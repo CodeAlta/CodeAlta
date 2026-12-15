@@ -624,11 +624,11 @@ public sealed class SignInTests
         using var laptop = new TestDevice("Laptop");
         var setup = await server.SetUpAsync(owner);
 
-        // The owner names who the company's provider lets in: nothing named is refused, as Entra ID without a tenant.
+        // The owner names who the company's provider lets in: Google with no domain is refused, as Entra ID with several tenants and none named.
         var held = (await server.SendAsync(owner, HttpMethod.Get, "/api/v1/sign-in/settings")).Read<SignInSettingsDto>();
         var open = await server.SendAsync(owner, HttpMethod.Put, "/api/v1/sign-in/settings", new SetSignInSettingsRequest(held.Version, [FleetSignInMethods.Company],
-            new CompanySignInSettings(provider.Issuer.AbsoluteUri, provider.ClientId, provider.ClientSecret), false));
-        Assert.AreEqual((HttpStatusCode.BadRequest, SignInErrorCodes.SettingsInvalid), (open.Status, open.Code), "a company sign-in that lets every account in");
+            new CompanySignInSettings("https://accounts.google.com", "client", "secret"), false));
+        Assert.AreEqual((HttpStatusCode.BadRequest, SignInErrorCodes.SettingsInvalid), (open.Status, open.Code), "anyone can make a Google account");
         var entra = await server.SendAsync(owner, HttpMethod.Put, "/api/v1/sign-in/settings", new SetSignInSettingsRequest(held.Version, [FleetSignInMethods.Company],
             new CompanySignInSettings("https://login.microsoftonline.com/organizations/v2.0", "client", "secret", AllowedDomains: ["contoso.example"]), false));
         Assert.AreEqual(SignInErrorCodes.SettingsInvalid, entra.Code, "Entra ID's emails are not verified: its tenant is named");
@@ -661,6 +661,54 @@ public sealed class SignInTests
 
         var audit = (await server.SendAsync(owner, HttpMethod.Get, "/api/v1/audit?limit=500")).Read<ListResponse<AuditRecordDto>>().Items;
         Assert.AreEqual(4, audit.Count(static record => record.Result == SignInErrorCodes.IdentityNotAllowed), "every refusal is audited");
+    }
+
+    [TestMethod]
+    public async Task AProviderOfTheCompanysOwnLetsInEveryAccountWhenNoDomainIsNamed_ButSettingsSavedBeforeStillLetInNobody()
+    {
+        await using var provider = await FakeOidcProvider.StartAsync(clientSecret: "company-secret");
+        await using var server = await ServerFixture.StartAsync(signIn: Options(provider));
+        using var owner = new TestDevice("Desktop");
+        using var laptop = new TestDevice("Laptop");
+        var setup = await server.SetUpAsync(owner);
+
+        // No domain and no tenant: the owner's choice, kept and audited; every account of the provider signs in, its email confirmed or not.
+        var settings = await ConfigureCompanyAsync(server, owner, provider, requireSso: false, domains: []);
+        Assert.IsTrue(settings.Company!.EveryAccount);
+        Assert.AreEqual(0, settings.Company.AllowedDomains!.Count);
+        var audit = (await server.SendAsync(owner, HttpMethod.Get, "/api/v1/audit?limit=500")).Read<ListResponse<AuditRecordDto>>().Items;
+        StringAssert.Contains(audit.Last(static record => record.Action == "sign_in.settings.set").Details, "\"everyAccount\":true");
+        foreach (var account in new[] { new FakeAccount("pat-1", "pat@partner.example", "Pat", []), new FakeAccount("kim-1", "kim@anything.example", "Kim", [], EmailVerified: false) })
+        {
+            provider.Account = account;
+            var (start, back) = await StartAsync(server, laptop, FleetSignInMethods.Company);
+            var signedIn = await CompleteAsync(server, laptop, start, back);
+            Assert.AreEqual(HttpStatusCode.OK, signedIn.Status, signedIn.Body.ToString());
+        }
+
+        // Naming a domain again is a change of who is let in: the other domains are refused.
+        server.Clock.Advance(TimeSpan.FromSeconds(30));
+        settings = await ConfigureCompanyAsync(server, owner, provider, requireSso: false, domains: ["contoso.example"]);
+        Assert.IsFalse(settings.Company!.EveryAccount);
+        provider.Account = new FakeAccount("pat-1", "pat@partner.example", "Pat", []);
+        var (refusedStart, refusedBack) = await StartAsync(server, laptop, FleetSignInMethods.Company);
+        Assert.AreEqual(SignInErrorCodes.IdentityNotAllowed, (await CompleteAsync(server, laptop, refusedStart, refusedBack)).Code);
+
+        // Settings saved by a version before, from before domains were named: nobody is let in, as before, and a client that
+        // names no domain (an older one, which keeps the ones held) does not turn every account on.
+        var held = (await server.SendAsync(owner, HttpMethod.Get, "/api/v1/sign-in/settings")).Read<SignInSettingsDto>();
+        var legacy = $$"""{"enabled":["company","passkey"],"company":{"issuer":"{{provider.Issuer.AbsoluteUri.TrimEnd('/')}}","clientId":"{{provider.ClientId}}","groupsClaim":"groups"},"requireSso":false,"companyGeneration":9}""";
+        Assert.IsTrue(await ((ISignInStore)server.Server.Store).SetSignInSettingsAsync(new SignInSettingsRecord(setup.Organization.Id, legacy, provider.ClientSecret, held.Version + 1,
+            server.Clock.Now), new AuditEntry("test.legacy", AuditEntry.Success, null, null, null, null, null)));
+        Assert.IsFalse((await server.SendAsync(owner, HttpMethod.Get, "/api/v1/sign-in/settings")).Read<SignInSettingsDto>().Company!.EveryAccount);
+        provider.Account = new FakeAccount("sam-1", "sam@contoso.example", "Sam", []);
+        var (legacyStart, legacyBack) = await StartAsync(server, laptop, FleetSignInMethods.Company);
+        Assert.AreEqual(SignInErrorCodes.IdentityNotAllowed, (await CompleteAsync(server, laptop, legacyStart, legacyBack)).Code, "settings of before let nobody in");
+        server.Clock.Advance(TimeSpan.FromSeconds(30));
+        var confirmation = await ConfirmAsync(server, owner);
+        var kept = await server.SendAsync(owner, HttpMethod.Put, "/api/v1/sign-in/settings", new SetSignInSettingsRequest(held.Version + 1, [FleetSignInMethods.Company],
+            new CompanySignInSettings(provider.Issuer.AbsoluteUri, provider.ClientId, DisplayName: "Contoso"), false, Confirmation: confirmation));
+        Assert.AreEqual(SignInErrorCodes.SettingsInvalid, kept.Code, kept.Body.ToString());
     }
 
     [TestMethod]

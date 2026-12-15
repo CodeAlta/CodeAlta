@@ -174,8 +174,12 @@ public sealed record PasskeyFinishResponse(string RedirectUrl);
 /// <param name="GroupRoles">The groups that give a role at each company sign-in; empty when roles are set by hand only.</param>
 /// <param name="AllowedDomains">The email domains it lets in (a verified email of one of them); empty or null for none named.</param>
 /// <param name="AllowedTenants">The tenant ids it lets in (the <c>tid</c> of Entra ID); empty or null for none named.</param>
+/// <param name="EveryAccount">
+/// Whether every account of the provider is let in: the owner named no domain and no tenant. False with none named, in
+/// settings kept before they had to be named, lets nobody in.
+/// </param>
 public sealed record CompanySignInDto(string Issuer, string ClientId, bool HasClientSecret, string? DisplayName, string GroupsClaim,
-    IReadOnlyList<GroupRoleDto>? GroupRoles = null, IReadOnlyList<string>? AllowedDomains = null, IReadOnlyList<string>? AllowedTenants = null);
+    IReadOnlyList<GroupRoleDto>? GroupRoles = null, IReadOnlyList<string>? AllowedDomains = null, IReadOnlyList<string>? AllowedTenants = null, bool EveryAccount = false);
 
 /// <summary>
 /// A group of the company's provider and the organization role its members get at each company sign-in (<c>doc/fleet/identity.md</c>,
@@ -233,7 +237,8 @@ public sealed record ProbeSignInProviderResponse(string Issuer, string Kind, str
 /// <param name="GroupRoles">The groups that give a role at each company sign-in; null keeps the ones set, empty removes them.</param>
 /// <param name="AllowedDomains">
 /// The email domains it lets in: an identity is let in only with a verified email (<c>email_verified</c>) of one of them.
-/// At least one domain or one tenant is named; null for both keeps the ones set.
+/// Null for both keeps the ones set. None named (empty) lets in every account of the provider, except for Google and
+/// Entra ID with several tenants, which need them (Entra ID needs its tenants).
 /// </param>
 /// <param name="AllowedTenants">The tenant ids it lets in (the <c>tid</c> claim; Entra ID needs them, its emails are not verified).</param>
 public sealed record CompanySignInSettings(string Issuer, string ClientId, string? ClientSecret = null, string? DisplayName = null, string? GroupsClaim = null,

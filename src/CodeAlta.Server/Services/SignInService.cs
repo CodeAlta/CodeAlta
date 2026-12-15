@@ -200,6 +200,11 @@ public sealed class SignInService : IDisposable
             company = new CompanyDocument(issuer.AbsoluteUri.TrimEnd('/'), given.ClientId.Trim(), name, claim, groupRoles is { Length: > 0 } ? groupRoles : null, domains, tenants);
             if (given.ClientSecret is not null) secret = given.ClientSecret.Length == 0 ? null : given.ClientSecret;
             if (secret is { Length: > 2048 }) throw Invalid("The client secret is too long.");
+            // Anyone can make a Google account: Google lets in the domains named only. Entra ID gives emails it did not
+            // verify: with several tenants, only the tenant ids named prove the company. Both are known from the address.
+            if (IsGoogle(issuer) && domains.Length == 0)
+                throw Invalid("Company sign-in with Google needs the email domains it lets in: anyone can make a Google account.");
+            if (IsEntraId(issuer) && IsSeveralTenants(issuer) && tenants.Length == 0) throw Invalid("Company sign-in with Entra ID needs the tenant ids it lets in.");
             // A provider that does not answer is refused now rather than at the first sign-in of a person.
             var discovered = await DiscoverAsync(issuer, company.ClientId, cancellationToken).ConfigureAwait(false);
             // Entra ID with one tenant lets in that tenant only, which its discovery document names by its id: the server
@@ -210,10 +215,16 @@ public sealed class SignInService : IDisposable
                 tenants = [tenant];
             }
 
-            // An identity provider serves more than one company: the server lets in only the domains and tenants named.
-            if (domains.Length == 0 && tenants.Length == 0) throw Invalid("Company sign-in needs the email domains or the tenant ids it lets in.");
-            // Entra ID gives emails it did not verify: only its tenant id proves the company.
             if (IsEntraId(issuer) && tenants.Length == 0) throw Invalid("Company sign-in with Entra ID needs the tenant ids it lets in.");
+            if (domains.Length == 0 && tenants.Length == 0)
+            {
+                // Settings kept before domains were named let nobody in: a client that does not name them (an older one)
+                // does not turn every account on, only a change that names none does, which the window warns of.
+                if (keepAllowed && held.Document.Company!.EveryAccount != true)
+                    throw Invalid("Company sign-in needs the email domains or the tenant ids it lets in.");
+                // The provider is the company's own (its accounts are its people): the owner chose to let in all of them.
+                company = company with { EveryAccount = true };
+            }
         }
         else
         {
@@ -247,7 +258,7 @@ public sealed class SignInService : IDisposable
         }
         var record = new SignInSettingsRecord(actor.OrganizationId, JsonSerializer.Serialize(document, SignInSettingsJsonContext.Default.SignInSettingsDocument), secret,
             held.Version + 1, _time.GetUtcNow());
-        var details = JsonSerializer.Serialize(new SignInSettingsAudit(enabled, company?.Issuer, request.RequireSso, company?.AllowedDomains, company?.AllowedTenants),
+        var details = JsonSerializer.Serialize(new SignInSettingsAudit(enabled, company?.Issuer, request.RequireSso, company?.AllowedDomains, company?.AllowedTenants, company?.EveryAccount),
             SignInSettingsJsonContext.Default.SignInSettingsAudit);
         switch (await _signIn.SetSignInSettingsAsync(record, document.BreakGlassPersonId, origin.Audit("sign_in.settings.set", actor, actor.OrganizationId, details: details),
                     cancellationToken).ConfigureAwait(false))
@@ -274,7 +285,7 @@ public sealed class SignInService : IDisposable
         var tenant = ExternalSignInClient.EntraTenantOf(issuer, discovered);
         var kind = tenant is not null ? FleetCompanyProviderKinds.EntraOneTenant
             : IsEntraId(issuer) ? FleetCompanyProviderKinds.EntraSeveralTenants
-            : issuer.Host.Equals("accounts.google.com", StringComparison.OrdinalIgnoreCase) ? FleetCompanyProviderKinds.Google
+            : IsGoogle(issuer) ? FleetCompanyProviderKinds.Google
             : FleetCompanyProviderKinds.Own;
         return new ProbeSignInProviderResponse(tenant is null ? issuer.AbsoluteUri.TrimEnd('/') : discovered, kind, tenant);
     }
@@ -968,7 +979,7 @@ public sealed class SignInService : IDisposable
     private SignInSettingsDto ToDto(HeldSettings settings)
         => new(Describe(settings.Document), settings.Document.Company is { } company
                 ? new CompanySignInDto(company.Issuer, company.ClientId, settings.Secret is not null, company.DisplayName, company.GroupsClaim, company.GroupRoles ?? [],
-                    company.AllowedDomains ?? [], company.AllowedTenants ?? [])
+                    company.AllowedDomains ?? [], company.AllowedTenants ?? [], company.EveryAccount == true)
                 : null,
             settings.Document.RequireSso, settings.Document.BreakGlassPersonId, settings.Version, settings.UpdatedAt);
 
@@ -1269,7 +1280,7 @@ public sealed class SignInService : IDisposable
     private static bool ChangesCompanyAdmission(CompanyDocument? before, CompanyDocument? after, bool secretChanged)
         => after is not null && (before is null || secretChanged || before.Issuer != after.Issuer || before.ClientId != after.ClientId
             || !(before.AllowedDomains ?? []).SequenceEqual(after.AllowedDomains ?? [], StringComparer.Ordinal)
-            || !(before.AllowedTenants ?? []).SequenceEqual(after.AllowedTenants ?? [], StringComparer.Ordinal));
+            || !(before.AllowedTenants ?? []).SequenceEqual(after.AllowedTenants ?? [], StringComparer.Ordinal) || before.EveryAccount != after.EveryAccount);
 
     // What makes a change one of the company sign-in: its provider, its secret, who it lets in, the roles its groups
     // give, whether it is on or required, and the break-glass owner. The other methods are turned on and off without a confirmation.
@@ -1280,12 +1291,13 @@ public sealed class SignInService : IDisposable
         if (before.Company is not { } was || after.Company is not { } now) return before.Company is not null || after.Company is not null;
         return was.Issuer != now.Issuer || was.ClientId != now.ClientId || was.GroupsClaim != now.GroupsClaim || was.DisplayName != now.DisplayName
             || !(was.AllowedDomains ?? []).SequenceEqual(now.AllowedDomains ?? [], StringComparer.Ordinal)
-            || !(was.AllowedTenants ?? []).SequenceEqual(now.AllowedTenants ?? [], StringComparer.Ordinal)
+            || !(was.AllowedTenants ?? []).SequenceEqual(now.AllowedTenants ?? [], StringComparer.Ordinal) || was.EveryAccount != now.EveryAccount
             || !(was.GroupRoles ?? []).SequenceEqual(now.GroupRoles ?? []);
     }
 
     // A tenant named must be the account's; a domain named must be the one of its verified email. Both, when both are named.
-    // Settings kept before the owner had to name them let nobody in.
+    // None named lets in every account of the provider when the owner chose it (EveryAccount), and nobody in settings kept
+    // before the owner had to name them.
     internal static bool IsAllowed(CompanyDocument? company, ExternalIdentity identity) => Admit(company, identity) == Admission.Allowed;
 
     // Why an identity is let in or not: a domain counts only from a verified email, so an account of the right tenant whose
@@ -1295,7 +1307,7 @@ public sealed class SignInService : IDisposable
         if (company is null) return Admission.NotAllowed;
         var domains = company.AllowedDomains ?? [];
         var tenants = company.AllowedTenants ?? [];
-        if (domains.Length == 0 && tenants.Length == 0) return Admission.NotAllowed;
+        if (domains.Length == 0 && tenants.Length == 0) return company.EveryAccount == true ? Admission.Allowed : Admission.NotAllowed;
         if (tenants.Length > 0 && (identity.TenantId is not { Length: > 0 } tenant || !tenants.Contains(tenant, StringComparer.OrdinalIgnoreCase))) return Admission.NotAllowed;
         if (domains.Length == 0) return Admission.Allowed;
         if (!identity.EmailVerified || identity.Email is not { } email) return Admission.EmailNotConfirmed;
@@ -1320,6 +1332,12 @@ public sealed class SignInService : IDisposable
     private static bool IsTenant(string value) => value.Length <= 64 && value.All(static c => char.IsAsciiLetterOrDigit(c) || c is '-' or '.' or '_');
 
     private static bool IsEntraId(Uri issuer) => ExternalSignInClient.IsMicrosoftHost(issuer);
+
+    // An Entra ID authority of several tenants (organizations, common, consumers), not of one.
+    private static bool IsSeveralTenants(Uri issuer)
+        => issuer.AbsolutePath.Trim('/').Split('/')[0].ToLowerInvariant() is "organizations" or "common" or "consumers";
+
+    private static bool IsGoogle(Uri issuer) =>issuer.Host.Equals("accounts.google.com", StringComparison.OrdinalIgnoreCase);
 
     private static bool CryptographicEquals(string left, string right)
         => System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(System.Text.Encoding.UTF8.GetBytes(left), System.Text.Encoding.UTF8.GetBytes(right));
@@ -1369,11 +1387,16 @@ internal sealed record SignInSettingsDocument(string[] Enabled, CompanyDocument?
 /// <param name="GroupRoles">The groups that give a role, or null.</param>
 /// <param name="AllowedDomains">The email domains it lets in; null in settings kept before they were named.</param>
 /// <param name="AllowedTenants">The tenant ids it lets in; null in settings kept before they were named.</param>
+/// <param name="EveryAccount">
+/// True when the owner named no domain and no tenant, for a provider that allows it: every account of the provider is
+/// let in. Null (missing in settings kept before) with none named lets nobody in.
+/// </param>
 internal sealed record CompanyDocument(string Issuer, string ClientId, string? DisplayName, string GroupsClaim, GroupRoleDto[]? GroupRoles = null, string[]? AllowedDomains = null,
-    string[]? AllowedTenants = null);
+    string[]? AllowedTenants = null, bool? EveryAccount = null);
 
 /// <summary>What the audit log records of a change of the settings, never a secret.</summary>
-internal sealed record SignInSettingsAudit(string[] Enabled, string? Issuer, bool RequireSso, string[]? AllowedDomains = null, string[]? AllowedTenants = null);
+internal sealed record SignInSettingsAudit(string[] Enabled, string? Issuer, bool RequireSso, string[]? AllowedDomains = null, string[]? AllowedTenants = null,
+    bool? EveryAccount = null);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(SignInSettingsDocument))]
