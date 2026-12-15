@@ -2731,12 +2731,13 @@ button.project-context-pull:hover, button.project-context-pull:focus-visible, bu
 /* The size of the tiles: a short slider at the end of the bar. */
 .session-attachments-size { display: flex; align-items: center; gap: 8px; margin-left: auto; color: var(--muted); }
 .session-attachments-slider { width: 140px; min-width: 140px; }
+.session-attachments-slider > .bp6-slider { min-width: 0; }
 .session-attachments-note { margin: 0; color: var(--muted); font-size: 12px; }
 .session-attachments-grid { flex: 1 1 auto; min-height: 0; overflow: auto; padding-right: 4px; }
 .session-attachments-loading { display: flex; justify-content: center; padding: 32px; }
 .session-attachments-day + .session-attachments-day { margin-top: 14px; }
 .session-attachments-day > h3 { position: sticky; top: 0; z-index: 1; margin: 0 0 6px; padding: 4px 0; background: var(--panel); color: var(--muted); font-size: 12px; font-weight: 600; }
-.session-attachments-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--session-attachment-size, 160px), 1fr)); gap: 8px; }
+.session-attachments-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--session-attachment-size, 160px)), 1fr)); gap: 8px; }
 .session-attachment-tile { display: flex; flex-direction: column; min-width: 0; padding: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); color: var(--text); text-align: left; cursor: pointer; transition: border-color 120ms, box-shadow 120ms; }
 .session-attachment-tile:hover, .session-attachment-tile:focus-visible, .session-attachment-tile[aria-expanded="true"] { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); outline: none; }
 .session-attachment-picture { display: flex; align-items: center; justify-content: center; height: calc(var(--session-attachment-size, 160px) * 0.75); background: color-mix(in srgb, var(--muted) 8%, transparent); color: var(--muted); }

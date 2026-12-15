@@ -433,6 +433,23 @@ public sealed class DesktopPromptImagesTests
     }
 
     [TestMethod]
+    public async Task List_KeepsTheNewestAttachmentsWithTheirOriginalIndexesAndNoPathTitles()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        const string docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+        var items = Enumerable.Range(0, PromptImageHistory.MaximumListedAttachments + 1)
+            .Select(i => ("localFile", $"/store/{i}.docx", (string?)$@"C:\private\{i}.docx", (string?)docx)).ToArray();
+        var offset = await fixture.AddAsync(User("Files", Items(items)));
+        await fixture.AddUserAsync("Image", new PromptImageAttachmentReference("/private/photo.png", "/store/photo.png", "image/png"));
+
+        var listed = await fixture.Service.ListAsync(new(Epoch, Fixture.SessionId), default);
+        Assert.IsTrue(listed.Truncated);
+        Assert.AreEqual(PromptImageHistory.MaximumListedAttachments, listed.Attachments!.Count);
+        Assert.AreEqual(new PromptAttachmentListEntry("file", offset, 2, "2.docx", docx, true, null, DateTimeOffset.UnixEpoch), listed.Attachments[0]);
+        Assert.AreEqual("photo.png", listed.Attachments[^1].Title);
+    }
+
+    [TestMethod]
     public async Task List_NamesAnImageOfAToolThatReadOneFile_ByThatFile()
     {
         await using var fixture = await Fixture.CreateAsync();
@@ -483,7 +500,11 @@ public sealed class DesktopPromptImagesTests
         Assert.AreEqual("remote", (await remote.RevealFileAsync(new(Epoch, Fixture.SessionId, offset, 0), default)).Status);
         if (OperatingSystem.IsWindows())
         {
-            Assert.AreEqual(PromptImageReadStatus.OutsideStore, PromptImageHistory.LocateFile(Path.GetDirectoryName(report)!, report + ":stream", out _));
+            foreach (var invalid in new[] { report + ":stream", @"C:relative.pdf", @"\\server\share\report.pdf", @"\\?\" + report })
+            {
+                Assert.AreEqual(PromptImageReadStatus.OutsideStore, PromptImageHistory.LocateFile(Path.GetDirectoryName(report)!, invalid, out var path));
+                Assert.IsNull(path);
+            }
         }
     }
 

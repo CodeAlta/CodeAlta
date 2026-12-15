@@ -18,15 +18,15 @@ export type SessionAttachmentFilter = "all" | "pasted" | "tools" | "files";
 export type SessionAttachmentDay = Readonly<{ day: string; attachments: readonly SessionAttachment[] }>;
 
 type ListRequest = { expectedEpoch: string; sessionId: string };
-type Invoke = (request: ListRequest, options: { timeoutMilliseconds: number }) => Promise<unknown>;
+type Invoke = (request: ListRequest, options: { signal?: AbortSignal }) => Promise<unknown>;
 
 const maximumAttachments = 2000;
 const maximumTitleLength = 256;
 
 /** Reads the list of the attachments of a session through `promptImages.list`; a failed transport is a failed list. */
-export async function listSessionAttachments(invoke: Invoke, expectedEpoch: string, sessionId: string): Promise<SessionAttachmentList> {
+export async function listSessionAttachments(invoke: Invoke, expectedEpoch: string, sessionId: string, signal?: AbortSignal): Promise<SessionAttachmentList> {
   try {
-    return projectSessionAttachments(await invoke({ expectedEpoch, sessionId }, { timeoutMilliseconds: 60_000 }));
+    return projectSessionAttachments(await invoke({ expectedEpoch, sessionId }, { signal }));
   } catch {
     return { status: "failed", reason: "read_failed" };
   }
@@ -39,13 +39,18 @@ export function projectSessionAttachments(reply: unknown): SessionAttachmentList
   if (status !== "ok") return { status: "failed", reason: typeof status === "string" ? status : "read_failed" };
   if (!Array.isArray(attachments) || attachments.length > maximumAttachments) return { status: "failed", reason: "read_failed" };
   const result: SessionAttachment[] = [];
+  const seen = new Set<string>();
   for (const value of attachments) {
     if (!value || typeof value !== "object") return { status: "failed", reason: "read_failed" };
     const { kind, offset, index, title, mediaType, fromUser, tool, timestamp } = value as Record<string, unknown>;
-    if (kind !== "image" && kind !== "file" || typeof offset !== "string" || !/^\d{1,19}$/.test(offset) || typeof index !== "number" || !Number.isInteger(index) || index < 0
+    if (kind !== "image" && kind !== "file" || typeof offset !== "string" || !/^(0|[1-9]\d{0,18})$/.test(offset)
+      || offset.length === 19 && offset > "9223372036854775807" || typeof index !== "number" || !Number.isInteger(index) || index < 0 || index > 2147483647
       || typeof title !== "string" || !title || title.length > maximumTitleLength || mediaType !== null && typeof mediaType !== "string"
       || typeof fromUser !== "boolean" || tool !== null && typeof tool !== "string" || typeof timestamp !== "string" || Number.isNaN(Date.parse(timestamp)))
       return { status: "failed", reason: "read_failed" };
+    const key = `${kind}:${offset}:${index}`;
+    if (seen.has(key)) return { status: "failed", reason: "read_failed" };
+    seen.add(key);
     result.push({ kind, offset, index, title, mediaType: mediaType ?? null, fromUser, tool: tool ?? null, timestamp });
   }
   return { status: "ok", attachments: result, truncated: truncated === true, canReveal: canReveal === true };
@@ -103,8 +108,9 @@ export function sessionImageSource(attachments: readonly SessionAttachment[], re
     positions.push(count++);
     const last = parts[parts.length - 1];
     const shown: TimelineImage = { index: attachment.index, title: attachment.title, mediaType: attachment.mediaType };
-    if (last && last.source.key === read(attachment.offset).key) last.images.push(shown);
-    else parts.push({ source: read(attachment.offset), images: [shown] });
+    const source = read(attachment.offset);
+    if (last && last.source.key === source.key) last.images.push(shown);
+    else parts.push({ source, images: [shown] });
   }
   return { ...combinedImageSource(parts), positions };
 }
@@ -117,7 +123,7 @@ export function fileTypeLabel(mediaType: string | null): string | null {
   const known: Record<string, string> = { "vnd.openxmlformats-officedocument.wordprocessingml.document": "DOCX", "msword": "DOC",
     "vnd.openxmlformats-officedocument.spreadsheetml.sheet": "XLSX", "vnd.ms-excel": "XLS", "vnd.openxmlformats-officedocument.presentationml.presentation": "PPTX",
     "vnd.ms-powerpoint": "PPT", "epub+zip": "EPUB", "plain": "TXT", "markdown": "MD", "mpeg": "MP3", "x-wav": "WAV", "javascript": "JS", "x-python": "PY" };
-  const label = known[subtype] ?? subtype.replace(/^(x-|vnd\.)/u, "").split(/[.+-]/u)[0];
+  const label = Object.hasOwn(known, subtype) ? known[subtype] : subtype.replace(/^(x-|vnd\.)/u, "").split(/[.+-]/u)[0];
   return label && label.length <= 6 ? label.toUpperCase() : null;
 }
 
@@ -136,13 +142,13 @@ export function clampTileSize(value: unknown): number {
 }
 
 /** The size of the tiles the window was given last; the initial size when none was kept or storage is not available. */
-export function readTileSize(storage: Pick<Storage, "getItem"> | null = globalThis.localStorage ?? null): number {
-  try { return clampTileSize(storage?.getItem(tileSizeKey) ?? undefined); } catch { return tileSizes.initial; }
+export function readTileSize(storage?: Pick<Storage, "getItem"> | null): number {
+  try { return clampTileSize((storage === undefined ? globalThis.localStorage : storage)?.getItem(tileSizeKey) ?? undefined); } catch { return tileSizes.initial; }
 }
 
 /** Keeps the size of the tiles for the next window; storage that refuses keeps nothing. */
-export function writeTileSize(size: number, storage: Pick<Storage, "setItem"> | null = globalThis.localStorage ?? null): void {
-  try { storage?.setItem(tileSizeKey, String(clampTileSize(size))); } catch { /* The size is only not kept. */ }
+export function writeTileSize(size: number, storage?: Pick<Storage, "setItem"> | null): void {
+  try { (storage === undefined ? globalThis.localStorage : storage)?.setItem(tileSizeKey, String(clampTileSize(size))); } catch { /* The size is only not kept. */ }
 }
 
 /** The size of the tiles one step larger or smaller. */
@@ -164,25 +170,25 @@ export const thumbnailWidth = thumbnailWidthFor(tileSizes.initial);
 /**
  * A small copy of a loaded image, as a `data:` URL: the window keeps only these, never the images themselves, so
  * that a session with hundreds of images does not hold them all. WebP where the page can write it, PNG otherwise,
- * which keeps transparency. An image that cannot be drawn keeps its own URL.
+ * which keeps transparency. A failed decode never puts a full-size image in the thumbnail cache.
  */
-export async function thumbnailUrl(url: string, width = thumbnailWidth): Promise<string> {
+export async function thumbnailUrl(url: string, width = thumbnailWidth): Promise<string | null> {
   try {
     const image = new Image();
     image.src = url;
     await image.decode();
-    if (!(image.naturalWidth > 0) || !(image.naturalHeight > 0)) return url;
-    const scale = Math.min(1, width / image.naturalWidth);
+    if (!(image.naturalWidth > 0) || !(image.naturalHeight > 0)) return null;
+    const scale = Math.min(1, width / Math.max(image.naturalWidth, image.naturalHeight));
     if (scale === 1 && url.length < 64 * 1024) return url;
     const canvas = document.createElement("canvas");
     canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
     canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
     const context = canvas.getContext("2d");
-    if (!context) return url;
+    if (!context) return null;
     context.drawImage(image, 0, 0, canvas.width, canvas.height);
     const webp = canvas.toDataURL("image/webp", 0.82);
-    return webp.startsWith("data:image/webp") ? webp : canvas.toDataURL("image/png");
+    return webp.startsWith("data:image/") ? webp : null;
   } catch {
-    return url;
+    return null;
   }
 }

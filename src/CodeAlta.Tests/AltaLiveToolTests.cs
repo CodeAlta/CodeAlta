@@ -3505,6 +3505,20 @@ public sealed partial class AltaLiveToolTests
             .Add(new SessionViewCatalog(options))
             .Add(runtime));
 
+        var details = JsonDocument.Parse("""
+            {"items":[{"$type":"localImage","path":"/private/shot.png"},{"$type":"localFile","path":"/private/notes.txt","displayName":"/private/notes.txt"}]}
+            """).RootElement.Clone();
+        await store.AppendEventsAsync(providerId.Value, providerId.Value, "session-a",
+            [new AgentContentCompletedEvent(providerId, "session-a", timestamp, new AgentRunId("run"), AgentContentKind.User, "user-2", null, "Look", details)]).ConfigureAwait(false);
+        var listed = await dispatcher.InvokeAsync(["session", "attachments", "session-a"], caller: AltaCallerIdentity.Cli, maxOutputRecords: 2).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Success, listed.ExitCode, listed.Stderr);
+        var lines = ReadJsonLines(listed.Stdout);
+        var newest = lines.Single(line => line.GetProperty("type").GetString() == "alta.session.attachments.entry");
+        Assert.AreEqual("file", newest.GetProperty("kind").GetString());
+        Assert.AreEqual("notes.txt", newest.GetProperty("id").GetString());
+        Assert.IsFalse(listed.Stdout.Contains("private", StringComparison.Ordinal));
+        Assert.IsTrue(lines.Single(line => line.GetProperty("type").GetString() == "alta.session.attachments.summary").GetProperty("truncated").GetBoolean());
+
         var read = await dispatcher.InvokeAsync(["session", "image", "session-a", "shot.png"], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
         Assert.AreEqual(AltaExitCodes.Success, read.ExitCode, read.Stderr);
         var record = ReadJsonLines(read.Stdout).Single(static line => line.GetProperty("type").GetString() == "alta.session.image");

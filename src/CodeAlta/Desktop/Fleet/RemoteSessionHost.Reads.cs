@@ -147,31 +147,47 @@ internal sealed partial class RemoteSessionHost
     {
         var client = RequireClient();
         var answer = await new FleetMachineAlta(Machine.Name, _ => ValueTask.FromResult<FleetNodeClient?>(client))
-            .InvokeAsync(["session", "attachments", sessionId], options: new PluginAltaInvocationOptions { MaxOutputBytes = 4 * 1024 * 1024, MaxOutputRecords = PromptImageHistory.MaximumListedAttachments + 1 },
+            .InvokeAsync(["session", "attachments", sessionId], options: new PluginAltaInvocationOptions { MaxOutputBytes = FleetSessionReads.MaxBytes },
                 cancellationToken: cancellationToken).ConfigureAwait(false);
         if (answer.ExitCode == AltaExitCodes.NotFound) throw new AgentSessionHistoryException("missing_session");
         if (answer.ExitCode != 0 || answer.Truncated) throw new AgentSessionHistoryException("read_failed");
+        return ParseAttachments(answer.TranscriptJsonl, sessionId, cancellationToken);
+    }
+
+    internal static SessionAttachmentList ParseAttachments(string transcript, string sessionId, CancellationToken cancellationToken)
+    {
         var attachments = new List<SessionAttachmentEntry>();
+        var seen = new HashSet<(long Offset, int Index, SessionAttachmentKind Kind)>();
         try
         {
-            using var lines = new StringReader(answer.TranscriptJsonl);
+            using var lines = new StringReader(transcript);
             while (lines.ReadLine() is { } line)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (line.Length == 0) continue;
                 using var json = JsonDocument.Parse(line);
                 var entry = json.RootElement;
                 if (!entry.TryGetProperty("type", out var type)) continue;
                 // The summary ends the list: it says whether older attachments were left out.
                 if (type.GetString() == "alta.session.attachments.summary")
-                    return new(attachments, entry.TryGetProperty("truncated", out var truncated) && truncated.ValueKind == JsonValueKind.True);
+                {
+                    if (entry.GetProperty("count").GetInt32() != attachments.Count) throw new AgentSessionHistoryException("read_failed");
+                    return new(attachments, entry.GetProperty("truncated").GetBoolean());
+                }
                 if (type.GetString() != "alta.session.attachments.entry") continue;
                 // A machine of an older version lists images only, without their kind.
-                var kind = entry.TryGetProperty("kind", out var named) && named.GetString() == "file" ? SessionAttachmentKind.File : SessionAttachmentKind.Image;
-                if (entry.GetProperty("offset").GetString() is not { } offsetText
+                var kind = !entry.TryGetProperty("kind", out var named) ? SessionAttachmentKind.Image : named.GetString() switch
+                {
+                    "file" => SessionAttachmentKind.File,
+                    "image" => SessionAttachmentKind.Image,
+                    _ => throw new AgentSessionHistoryException("read_failed"),
+                };
+                if (entry.GetProperty("sessionId").GetString() != sessionId || entry.GetProperty("offset").GetString() is not { Length: > 0 and <= 19 } offsetText
+                    || offsetText.Any(static character => !char.IsAsciiDigit(character))
                     || !long.TryParse(offsetText, NumberStyles.None, CultureInfo.InvariantCulture, out var offset))
                     throw new AgentSessionHistoryException("read_failed");
                 var index = entry.GetProperty("index").GetInt32();
-                if (index < 0 || attachments.Count >= PromptImageHistory.MaximumListedAttachments)
+                if (index < 0 || attachments.Count >= PromptImageHistory.MaximumListedAttachments || !seen.Add((offset, index, kind)))
                     throw new AgentSessionHistoryException("read_failed");
                 attachments.Add(new(offset, index, kind,
                     entry.GetProperty("title").GetString() ?? "",

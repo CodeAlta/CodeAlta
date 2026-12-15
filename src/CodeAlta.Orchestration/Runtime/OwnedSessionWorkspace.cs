@@ -23,6 +23,7 @@ public sealed class OwnedSessionWorkspace : IAsyncDisposable
     private readonly Func<AgentHistoryRevision, long, long, long, CancellationToken, Task<AgentHistorySourceChunk>>? _historySource;
     private readonly Func<string, long, int, Task<PromptImageReadResult>>? _promptImage;
     private readonly Func<string, long, int, Task<AttachedFileLocation>>? _attachedFile;
+    private readonly Func<string, CancellationToken, Task<SessionAttachmentList>>? _attachments;
     private readonly Func<string, long, CancellationToken, Task<AgentEvent?>>? _historyRecord;
     private readonly Func<string, CancellationToken, Task<string>> _notes = static (_, _) => Task.FromException<string>(new InvalidOperationException("Notes reader not configured."));
     private readonly HashSet<ReadOperation> _active = [];
@@ -77,7 +78,7 @@ public sealed class OwnedSessionWorkspace : IAsyncDisposable
         JournalPaths = async (sessionId, token) => await store.GetAttachmentDirectoryAsync(sessionId, token).ConfigureAwait(false) is { } folder
             && folder.EndsWith(AttachmentsSuffix, StringComparison.Ordinal) ? folder[..^AttachmentsSuffix.Length] + ".jsonl" : null;
         UsageUpdates = store.ReadUsageUpdatesAsync;
-        AttachmentRecords = store.ReadAttachmentRecordsAsync;
+        _attachments = (sessionId, token) => PromptImageHistory.ListAttachmentsAsync(store, sessionId, token);
         SystemPrompts = store.ReadSystemPromptAsync;
         var images = new PromptImageAttachmentStore(projects.Options);
         _promptImage = (sessionId, offset, index) => ReadPromptImageCoreAsync(store, images, sessionId, offset, index);
@@ -132,9 +133,6 @@ public sealed class OwnedSessionWorkspace : IAsyncDisposable
 
     // Literal usage test seam; production always sets the shared cached store's reader in its constructor.
     internal Func<string, CancellationToken, Task<IReadOnlyList<AgentSessionUsageUpdate>>>? UsageUpdates { get; init; }
-
-    // Literal image-list test seam; production always sets the shared cached store's reader in its constructor.
-    internal Func<string, CancellationToken, Task<IReadOnlyList<AgentSessionHistoryEntry>>>? AttachmentRecords { get; init; }
 
     /// <summary>Reads complete notes through the same eight-actual-read admission (bounded wait) and drain.</summary>
     /// <param name="sessionId">An explicit backend session identity.</param>
@@ -337,8 +335,8 @@ public sealed class OwnedSessionWorkspace : IAsyncDisposable
     public Task<SessionAttachmentList> ReadSessionAttachmentsAsync(string sessionId, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
-        return Admit(async () => PromptImageHistory.ListAttachments(await (AttachmentRecords ?? throw new InvalidOperationException("Attachment reader not configured."))
-            (sessionId, cancellationToken).ConfigureAwait(false)), cancellationToken, cancellationToken);
+        return Admit(() => (_attachments ?? throw new InvalidOperationException("Attachment reader not configured."))
+            (sessionId, cancellationToken), cancellationToken, cancellationToken);
     }
 
     // Literal prompt test seam; production always sets the shared cached store's reader in its constructor.

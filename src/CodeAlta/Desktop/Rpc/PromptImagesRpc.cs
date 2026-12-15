@@ -24,7 +24,7 @@ internal sealed class PromptImagesService
     private readonly Func<string, long, int, CancellationToken, Task<PromptImageReadResult>>? _read;
     private readonly Func<string, CancellationToken, Task<SessionAttachmentList>>? _list;
     private readonly Func<string, long, int, CancellationToken, Task<AttachedFileLocation>>? _locate;
-    private readonly Func<string, bool>? _canReveal;
+    private readonly SessionHostRegistry? _hosts;
     private readonly string? _epoch;
 
     /// <summary>Shows a file in the file manager, its folder open and the file selected; the one of the system by default.</summary>
@@ -41,12 +41,10 @@ internal sealed class PromptImagesService
     /// <exception cref="ArgumentNullException"><paramref name="hosts"/> is null.</exception>
     /// <exception cref="ArgumentException"><paramref name="epoch"/> is blank.</exception>
     internal PromptImagesService(SessionHostRegistry hosts, string epoch)
-        : this((sessionId, offset, index, token) => hosts.Resolve(sessionId).ReadPromptImageAsync(sessionId, offset, index, token),
-            (sessionId, token) => hosts.Resolve(sessionId).ReadSessionAttachmentsAsync(sessionId, token),
-            (sessionId, offset, index, token) => hosts.Resolve(sessionId).LocateAttachedFileAsync(sessionId, offset, index, token), epoch)
+        : this((sessionId, offset, index, token) => hosts.Resolve(sessionId).ReadPromptImageAsync(sessionId, offset, index, token), epoch)
     {
         ArgumentNullException.ThrowIfNull(hosts);
-        _canReveal = sessionId => hosts.Resolve(sessionId).MachineId is null;
+        _hosts = hosts;
     }
 
     /// <summary>Creates the service over a literal image read.</summary>
@@ -84,13 +82,15 @@ internal sealed class PromptImagesService
     public async Task<PromptAttachmentListResponse> ListAsync(PromptAttachmentListRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (_list is null) return Unlisted("unavailable");
+        if (_hosts is null && _list is null) return Unlisted("unavailable");
         if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return Unlisted("stale_epoch");
         if (!Identity(request.SessionId)) return Unlisted("invalid");
         cancellationToken.ThrowIfCancellationRequested();
         Task<SessionAttachmentList> listing;
         // Only the synchronous shared gate refusal is capacity; an admitted read reports its failure when awaited.
-        try { listing = _list(request.SessionId, cancellationToken); }
+        // Use the host that actually supplied the list, even if fleet membership changes during the read.
+        var host = _hosts?.Resolve(request.SessionId);
+        try { listing = host is null ? _list!(request.SessionId, cancellationToken) : host.ReadSessionAttachmentsAsync(request.SessionId, cancellationToken); }
         catch (ObjectDisposedException) { return Unlisted("closed"); }
         catch (InvalidOperationException) { return Unlisted("capacity"); }
         SessionAttachmentList list;
@@ -100,6 +100,8 @@ internal sealed class PromptImagesService
         catch (ObjectDisposedException) { return Unlisted("closed"); }
         catch (AgentSessionHistoryException exception) when (exception.Code == "missing_session") { return Unlisted("missing_session"); }
         catch (Exception) { return Unlisted("read_failed"); } // Never serialize exception details: they name absolute paths.
+        cancellationToken.ThrowIfCancellationRequested();
+        if (list.Attachments.Count > PromptImageHistory.MaximumListedAttachments) return Unlisted("read_failed");
         var attachments = new PromptAttachmentListEntry[list.Attachments.Count];
         for (var index = 0; index < attachments.Length; index++)
         {
@@ -111,7 +113,7 @@ internal sealed class PromptImagesService
                 attachment.ToolName is { } tool ? HistoryImageProjection.Title(tool, "tool") : null, attachment.Timestamp);
         }
 
-        return new("ok", attachments, list.Truncated, DesktopFileReveal.Available && (_canReveal?.Invoke(request.SessionId) ?? true));
+        return new("ok", attachments, list.Truncated, DesktopFileReveal.Available && host?.MachineId is null);
     }
 
     private static PromptAttachmentListResponse Unlisted(string status) => new(status, null, false, false);
@@ -122,12 +124,15 @@ internal sealed class PromptImagesService
     public async Task<PromptFileRevealResponse> RevealFileAsync(PromptFileRevealRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (_locate is null || !DesktopFileReveal.Available) return new("unavailable");
+        if ((_hosts is null && _locate is null) || !DesktopFileReveal.Available) return new("unavailable");
         if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return new("stale_epoch");
         if (!Identity(request.SessionId) || request.Index < 0 || !Offset(request.Offset, out var offset)) return new("invalid");
         cancellationToken.ThrowIfCancellationRequested();
         Task<AttachedFileLocation> locating;
-        try { locating = _locate(request.SessionId, offset, request.Index, cancellationToken); }
+        var host = _hosts?.Resolve(request.SessionId);
+        if (host?.MachineId is not null) return new("remote");
+        try { locating = host is null ? _locate!(request.SessionId, offset, request.Index, cancellationToken)
+            : host.LocateAttachedFileAsync(request.SessionId, offset, request.Index, cancellationToken); }
         catch (ObjectDisposedException) { return new("closed"); }
         catch (InvalidOperationException) { return new("capacity"); }
         AttachedFileLocation located;
@@ -136,6 +141,7 @@ internal sealed class PromptImagesService
         catch (OwnedWorkspaceBusyException) { return new("capacity"); }
         catch (ObjectDisposedException) { return new("closed"); }
         catch (Exception) { return new("read_failed"); } // Never serialize exception details: they name absolute paths.
+        cancellationToken.ThrowIfCancellationRequested();
         return located.Status switch
         {
             PromptImageReadStatus.Ok when located.Path is { } path => new(RevealFile(path) ? "ok" : "failed"),

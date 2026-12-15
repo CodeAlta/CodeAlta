@@ -61,6 +61,24 @@ public sealed class RemoteSessionHostTests
     }
 
     [TestMethod]
+    public void RemoteAttachments_RejectMalformedOrCutLists()
+    {
+        const string file = """
+            {"type":"alta.session.attachments.entry","sessionId":"s","kind":"file","offset":"1","index":0,"title":"file","mediaType":null,"fromUser":true,"timestamp":"2026-12-14T00:00:00Z","id":"file"}
+            """;
+        const string summary = """{"type":"alta.session.attachments.summary","count":1,"truncated":false}""";
+        static SessionAttachmentList Parse(string text) => RemoteSessionHost.ParseAttachments(text, "s", default);
+        var transcript = file + "\n" + summary;
+        Assert.AreEqual("application/octet-stream", Parse(transcript).Attachments.Single().MediaType);
+        foreach (var bad in new[] { file, summary, file + "\n" + transcript, transcript.Replace("\"file\"", "\"other\"", StringComparison.Ordinal),
+            transcript.Replace("\"s\"", "\"another\"", StringComparison.Ordinal), transcript.Replace("\"1\"", "null", StringComparison.Ordinal),
+            transcript.Replace("\"index\":0", "\"index\":-1", StringComparison.Ordinal) })
+        {
+            Assert.AreEqual("read_failed", Assert.ThrowsExactly<AgentSessionHistoryException>(() => Parse(bad)).Code);
+        }
+    }
+
+    [TestMethod]
     public async Task RemoteHost_ReadsTheImagesOfAToolResult_FromTheFilesOfTheMachine()
     {
         var token = TestContext.CancellationToken;

@@ -1161,7 +1161,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         SessionAttachmentList list;
         try
         {
-            list = PromptImageHistory.ListAttachments(await catalog.JournalStore.CreateSessionStore().ReadAttachmentRecordsAsync(session.SessionId, context.CancellationToken).ConfigureAwait(false));
+            list = await PromptImageHistory.ListAttachmentsAsync(catalog.JournalStore.CreateSessionStore(), session.SessionId, context.CancellationToken).ConfigureAwait(false);
         }
         catch (AgentSessionHistoryException exception) when (exception.Code == "missing_session")
         {
@@ -1174,8 +1174,10 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         }
 
         // One record for each attachment: a session can have thousands, and a reader keeps only the records it can take.
-        foreach (var attachment in list.Attachments)
+        var count = Math.Min(list.Attachments.Count, context.MaxOutputRecords is > 0 and var maximum ? maximum - 1 : list.Attachments.Count);
+        foreach (var attachment in list.Attachments.TakeLast(count))
         {
+            context.CancellationToken.ThrowIfCancellationRequested();
             AltaJsonlWriter.WriteRecord(context.Stdout, new
             {
                 type = "alta.session.attachments.entry",
@@ -1194,7 +1196,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             });
         }
 
-        WriteSummary(context, "alta.session.attachments.summary", list.Attachments.Count, list.Truncated);
+        WriteSummary(context, "alta.session.attachments.summary", count, list.Truncated || count < list.Attachments.Count);
         return AltaExitCodes.Success;
     }
 

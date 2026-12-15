@@ -18,7 +18,7 @@ public sealed class AgentSessionAttachmentRecordsTests
         using var temp = TestTempDirectory.Create();
         var store = new FileSystemAgentSessionStore(new AgentRuntimePathLayout(temp.Path));
         await CreateSessionAsync(store).ConfigureAwait(false);
-        Assert.AreEqual(0, (await store.ReadAttachmentRecordsAsync(Source).ConfigureAwait(false)).Count, "A journal without attachments has none.");
+        Assert.AreEqual(0, (await CollectAsync(store, Source).ConfigureAwait(false)).Count, "A journal without attachments has none.");
 
         var prompt = Content(AgentContentKind.User, "Look", Details("items", "/sessions/a.png"));
         var tool = Content(AgentContentKind.ToolOutput, "Viewed image b.png.", Tool("/sessions/b.png"));
@@ -40,7 +40,7 @@ public sealed class AgentSessionAttachmentRecordsTests
             tool,
             file).ConfigureAwait(false);
 
-        var records = await store.ReadAttachmentRecordsAsync(Source).ConfigureAwait(false);
+        var records = await CollectAsync(store, Source).ConfigureAwait(false);
 
         CollectionAssert.AreEqual(new[] { prompt.ContentId, ((AgentContentCompletedEvent)records[1].Event).ContentId, tool.ContentId, file.ContentId },
             records.Select(record => ((AgentContentCompletedEvent)record.Event).ContentId).ToArray());
@@ -52,8 +52,8 @@ public sealed class AgentSessionAttachmentRecordsTests
             Assert.AreEqual(((AgentContentCompletedEvent)record.Event).ContentId, ((AgentContentCompletedEvent)read!).ContentId);
         }
 
-        await Assert.ThrowsExactlyAsync<ArgumentException>(() => store.ReadAttachmentRecordsAsync(" ")).ConfigureAwait(false);
-        var missing = await Assert.ThrowsExactlyAsync<AgentSessionHistoryException>(() => store.ReadAttachmentRecordsAsync("0199a000-0000-7000-8000-0000000000ff")).ConfigureAwait(false);
+        await Assert.ThrowsExactlyAsync<ArgumentException>(() => CollectAsync(store, " ")).ConfigureAwait(false);
+        var missing = await Assert.ThrowsExactlyAsync<AgentSessionHistoryException>(() => CollectAsync(store, "0199a000-0000-7000-8000-0000000000ff")).ConfigureAwait(false);
         Assert.AreEqual("missing_session", missing.Code);
     }
 
@@ -66,7 +66,7 @@ public sealed class AgentSessionAttachmentRecordsTests
         var legacy = Content(AgentContentKind.User, "Old", JsonSerializer.SerializeToElement(new { attachments = new[] { new { path = "/sessions/old.png", title = "Old", mediaType = "image/png" } } }));
         await AppendAsync(store, legacy).ConfigureAwait(false);
 
-        var records = await store.ReadAttachmentRecordsAsync(Source).ConfigureAwait(false);
+        var records = await CollectAsync(store, Source).ConfigureAwait(false);
 
         Assert.AreEqual(legacy.ContentId, ((AgentContentCompletedEvent)records.Single().Event).ContentId);
     }
@@ -92,7 +92,7 @@ public sealed class AgentSessionAttachmentRecordsTests
         var payload = string.Concat(firstJson, "\r\n", malformedJson, "\n", secondJson, "\r\n", trailingJson);
         await File.WriteAllBytesAsync(journalPath, [0xef, 0xbb, 0xbf, .. System.Text.Encoding.UTF8.GetBytes(payload)]).ConfigureAwait(false);
 
-        var records = await store.ReadAttachmentRecordsAsync(Source).ConfigureAwait(false);
+        var records = await CollectAsync(store, Source).ConfigureAwait(false);
 
         CollectionAssert.AreEqual(new[] { first.ContentId, second.ContentId },
             records.Select(record => ((AgentContentCompletedEvent)record.Event).ContentId).ToArray());
@@ -103,10 +103,90 @@ public sealed class AgentSessionAttachmentRecordsTests
             Assert.AreEqual(((AgentContentCompletedEvent)record.Event).ContentId, ((AgentContentCompletedEvent)read!).ContentId);
         }
 
-        // UTF-16 BOM is rejected as unsupported_format.
-        await File.WriteAllBytesAsync(journalPath, [0xff, 0xfe, (byte)'{', 0]).ConfigureAwait(false);
-        var unsupported = await Assert.ThrowsExactlyAsync<AgentSessionHistoryException>(() => store.ReadAttachmentRecordsAsync(Source)).ConfigureAwait(false);
-        Assert.AreEqual("unsupported_format", unsupported.Code);
+        foreach (var bom in new byte[][] { [0xff, 0xfe], [0xfe, 0xff], [0xff, 0xfe, 0, 0], [0, 0, 0xfe, 0xff] })
+        {
+            await File.WriteAllBytesAsync(journalPath, bom).ConfigureAwait(false);
+            var unsupported = await Assert.ThrowsExactlyAsync<AgentSessionHistoryException>(() => CollectAsync(store, Source)).ConfigureAwait(false);
+            Assert.AreEqual("unsupported_format", unsupported.Code);
+        }
+    }
+
+    [TestMethod]
+    public async Task ReadAttachmentRecords_AcceptsTheSameJsonSpellingsAsARecordRead()
+    {
+        using var temp = TestTempDirectory.Create();
+        var layout = new AgentRuntimePathLayout(temp.Path);
+        var store = new FileSystemAgentSessionStore(layout);
+        await CreateSessionAsync(store).ConfigureAwait(false);
+        var message = Content(AgentContentKind.User, "Hello", Details("items", "/sessions/a.png"));
+        var json = JsonSerializer.Serialize<AgentEvent>(message, AgentJsonSerializerContext.Default.AgentEvent);
+        var reordered = json.Replace("\"kind\":\"User\",", "\"extra\":0, \"kind\" : \"User\",", StringComparison.Ordinal);
+        var escaped = json.Replace("localImage", @"local\u0049mage", StringComparison.Ordinal);
+        // The second line starts just before a buffer boundary.
+        var first = reordered.PadRight(128 * 1024 - 8);
+        await File.WriteAllTextAsync(layout.GetSessionFilePath(Source, Start), $"{first}\n{escaped}\r\n  {json}\n").ConfigureAwait(false);
+        long[] offsets = [0, first.Length + 1, first.Length + 1 + escaped.Length + 2];
+        foreach (var offset in offsets)
+        {
+            Assert.IsInstanceOfType<AgentContentCompletedEvent>(await store.ReadHistoryRecordAsync(Source, offset, default).ConfigureAwait(false));
+        }
+
+        var records = await CollectAsync(store, Source).ConfigureAwait(false);
+        CollectionAssert.AreEqual(offsets, records.Select(record => record.Offset).ToArray());
+        using var canceled = new CancellationTokenSource();
+        canceled.Cancel();
+        await Assert.ThrowsExactlyAsync<OperationCanceledException>(() => CollectAsync(store, Source, canceled.Token)).ConfigureAwait(false);
+    }
+
+    [TestMethod]
+    public async Task ReadAttachmentRecords_StopsAtTheCapturedLengthAndHonorsCancellationBetweenRecords()
+    {
+        using var temp = TestTempDirectory.Create();
+        var layout = new AgentRuntimePathLayout(temp.Path);
+        var store = new FileSystemAgentSessionStore(layout);
+        await CreateSessionAsync(store).ConfigureAwait(false);
+        var message = Content(AgentContentKind.User, "Hello", Details("items", "/sessions/a.png"));
+        await AppendAsync(store, message).ConfigureAwait(false);
+        var path = layout.GetSessionFilePath(Source, Start);
+        var another = JsonSerializer.Serialize<AgentEvent>(message, AgentJsonSerializerContext.Default.AgentEvent) + "\n";
+        var visited = 0;
+        await store.ReadAttachmentRecordsAsync(Source, _ =>
+        {
+            if (++visited == 1) File.AppendAllText(path, another);
+        }, default).ConfigureAwait(false);
+        Assert.AreEqual(1, visited);
+        Assert.AreEqual(2, (await CollectAsync(store, Source).ConfigureAwait(false)).Count);
+
+        using var cancellation = new CancellationTokenSource();
+        await Assert.ThrowsExactlyAsync<OperationCanceledException>(() => store.ReadAttachmentRecordsAsync(Source,
+            _ => cancellation.Cancel(), cancellation.Token)).ConfigureAwait(false);
+    }
+
+    [TestMethod]
+    public async Task ReadAttachmentRecords_RejectsALinkToAnotherJournal()
+    {
+        using var temp = TestTempDirectory.Create();
+        var layout = new AgentRuntimePathLayout(temp.Path);
+        var store = new FileSystemAgentSessionStore(layout);
+        await CreateSessionAsync(store).ConfigureAwait(false);
+        var path = layout.GetSessionFilePath(Source, Start);
+        var outside = Path.Combine(temp.Path, "other.jsonl");
+        File.Move(path, outside);
+        try { File.CreateSymbolicLink(path, outside); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        {
+            Assert.Inconclusive("Creating symbolic links requires platform permission.");
+        }
+
+        var failure = await Assert.ThrowsExactlyAsync<AgentSessionHistoryException>(() => CollectAsync(store, Source)).ConfigureAwait(false);
+        Assert.AreEqual("outside_root", failure.Code);
+    }
+
+    private static async Task<List<AgentSessionHistoryEntry>> CollectAsync(FileSystemAgentSessionStore store, string sessionId, CancellationToken token = default)
+    {
+        var records = new List<AgentSessionHistoryEntry>();
+        await store.ReadAttachmentRecordsAsync(sessionId, records.Add, token).ConfigureAwait(false);
+        return records;
     }
 
     private static AgentContentCompletedEvent Content(AgentContentKind kind, string text, JsonElement? details)

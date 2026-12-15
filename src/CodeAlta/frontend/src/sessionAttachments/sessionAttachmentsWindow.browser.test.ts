@@ -11,11 +11,13 @@ const filter = ".session-attachments-toolbar .bp6-segmented-control button";
 
 test("the attachments of a session are shown newest first by day, narrowed, opened and followed to their message", { skip: !edge, timeout: testLimit(120_000) }, async () => {
   await withCanvas(async page => {
-    await page.until(`document.querySelectorAll('.session-attachment-tile[data-kind="image"] img').length === 4`, "the four thumbnails");
+    await page.until(`[...document.querySelectorAll('.session-attachment-tile[data-kind="image"] img')].filter(image => image.naturalWidth > 0).length === 4`, "the four thumbnails");
+    assert.equal(await page.evaluate("sessionAttachmentsFixture.state.lists"), 1, "StrictMode replay does not scan the journal twice");
     assert.deepEqual(await page.evaluate(titles), ["Blender study", "Boss wave", "report.pdf", "Error dialog", "Login page"]);
     assert.equal(await page.evaluate(`document.querySelectorAll('.session-attachments-day').length`), 2, "two days");
     // The thumbnails are small copies, not the images: the largest one is drawn at most 320 pixels wide.
     assert.equal(await page.evaluate(`Math.max(...[...document.querySelectorAll('.session-attachment-tile img')].map(image => image.naturalWidth))`), 320);
+    await page.until(`document.querySelector('.session-attachment-tile img').naturalHeight === 320`, "portrait thumbnails are bounded in height");
     assert.equal(await page.evaluate(`document.querySelector('.session-attachment-tile[data-kind="file"] .session-attachment-type').textContent`), "PDF");
 
     await page.clickText(filter, "Pasted 2");
@@ -59,6 +61,8 @@ test("the attachments of a session are shown newest first by day, narrowed, open
     assert.equal(await page.evaluate(`document.querySelector('.session-attachments-size [role="slider"]').getAttribute('aria-valuenow')`), "200");
     await ctrl("0", "Digit0", 48);
     await page.until(`localStorage.getItem('codealta.desktop.session-attachments.tile-size.v1') === '160'`, "the first size again");
+    assert.equal(await page.evaluate(`(() => { const room = document.querySelector('.session-attachments-slider');
+      return room.querySelector('.bp6-slider').offsetWidth <= room.clientWidth; })()`), true, "the track fits the measured slider");
     // A press on the track sets the size where it is, not at one end of the track.
     const { x, y } = await page.evaluate<{ x: number; y: number }>(`(() => { const track = document.querySelector('.session-attachments-slider .bp6-slider').getBoundingClientRect();
       return { x: track.left + track.width * 0.75, y: track.top + track.height / 2 }; })()`);
@@ -77,6 +81,11 @@ test("the attachments of a session are shown newest first by day, narrowed, open
     await page.until(`document.querySelector('.timeline-image-position').textContent === '3 / 4'`, "the next image");
     assert.equal(await page.evaluate(`document.querySelector('dialog.timeline-image-dialog').getAttribute('aria-label')`), "Error dialog");
     assert.equal(await page.evaluate(`document.querySelector('.timeline-image-view img').naturalWidth`), 300, "the viewer shows the image itself");
+
+    await page.key("Escape", 27);
+    await page.until(`!document.querySelector('.timeline-image-dialog') && document.activeElement?.dataset.imageAt === "2"`, "focus on the image just viewed");
+    await page.key("Enter", 13, "\r");
+    assert.equal(await page.evaluate(`!!document.querySelector('.timeline-image-dialog[open] .timeline-image-reveal')`), true, "the viewer stays open after Enter is released");
 
     // Go to message closes both windows and names the record of the image.
     await page.click(".timeline-image-reveal");

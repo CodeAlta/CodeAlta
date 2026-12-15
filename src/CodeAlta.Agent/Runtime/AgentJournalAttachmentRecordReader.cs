@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Text.Json;
+using System.Text.Unicode;
 
 namespace CodeAlta.Agent.Runtime;
 
@@ -10,11 +11,6 @@ internal static class AgentJournalAttachmentRecordReader
 {
     private const int ReadBytes = 128 * 1024;
 
-    // The serializer writes the discriminators first: these are the starts of the two kinds of records that hold attachments.
-    private static ReadOnlySpan<byte> UserStart => "{\"$type\":\"contentCompleted\",\"kind\":\"User\""u8;
-
-    private static ReadOnlySpan<byte> ToolOutputStart => "{\"$type\":\"contentCompleted\",\"kind\":\"ToolOutput\""u8;
-
     /// <summary>
     /// Reads the completed user messages and tool results of the journal in <c>[0, length)</c> that mention an attachment
     /// (a <c>localImage</c> or <c>localFile</c> item, or a legacy <c>attachments</c> list).
@@ -22,10 +18,7 @@ internal static class AgentJournalAttachmentRecordReader
     /// <param name="stream">The opened journal.</param>
     /// <param name="length">The journal length to read up to.</param>
     /// <param name="cancellationToken">Cancels the scan.</param>
-    /// <returns>
-    /// The records with the offset of their line, in journal order. A final record without a line end is one that is
-    /// being written: it is not listed.
-    /// </returns>
+    /// <param name="visit">Receives each candidate with its offset, in journal order. An unterminated tail is not listed.</param>
     /// <remarks>
     /// The scan costs the reading of the file and holds one read buffer, whatever the size of the other records: of
     /// them only the first <see cref="AgentJournalRecordText.HeadBytes"/> bytes are looked at. The list serves to find
@@ -34,12 +27,12 @@ internal static class AgentJournalAttachmentRecordReader
     /// </remarks>
     /// <exception cref="AgentSessionHistoryException">The journal is not UTF-8 (<c>unsupported_format</c>).</exception>
     /// <exception cref="OperationCanceledException">The scan is canceled.</exception>
-    internal static async Task<List<AgentSessionHistoryEntry>> ReadAsync(Stream stream, long length, CancellationToken cancellationToken)
+    internal static async Task ReadAsync(Stream stream, long length, CancellationToken cancellationToken, Action<AgentSessionHistoryEntry> visit)
     {
         ArgumentNullException.ThrowIfNull(stream);
         cancellationToken.ThrowIfCancellationRequested();
         var end = Math.Min(length, stream.Length);
-        var scan = new Scan();
+        var scan = new Scan(visit, cancellationToken);
         var buffer = ArrayPool<byte>.Shared.Rent(ReadBytes);
         try
         {
@@ -87,14 +80,21 @@ internal static class AgentJournalAttachmentRecordReader
         {
             ArrayPool<byte>.Shared.Return(buffer);
         }
-
-        return scan.Found;
     }
 
     /// <summary>Tells whether the start of a line is that of a completed user message or tool result.</summary>
     /// <param name="head">The first bytes of the line.</param>
     /// <returns>True when the record can hold attachments.</returns>
-    internal static bool CanHoldAttachments(ReadOnlySpan<byte> head) => head.StartsWith(UserStart) || head.StartsWith(ToolOutputStart);
+    private static bool CanHoldAttachments(ReadOnlySpan<byte> head)
+    {
+        // Only discard a known different discriminator. Whitespace, escaped strings and the position
+        // of "kind" can differ from what the current writer emits.
+        ReadOnlySpan<byte> prefix = "{\"$type\":\""u8;
+        if (!head.StartsWith(prefix)) return true;
+        var type = head[prefix.Length..];
+        var end = type.IndexOfAny((byte)'"', (byte)'\\');
+        return end < 0 || type[end] == (byte)'\\' || type[..end].SequenceEqual("contentCompleted"u8);
+    }
 
     private enum LineState
     {
@@ -111,15 +111,13 @@ internal static class AgentJournalAttachmentRecordReader
         Skipped,
     }
 
-    private sealed class Scan
+    private sealed class Scan(Action<AgentSessionHistoryEntry> visit, CancellationToken cancellationToken)
     {
         // The line that a read cuts: its start until its kind is known, then all of it for a record that can hold attachments.
         private byte[] _line = new byte[AgentJournalRecordText.HeadBytes];
         private int _lineLength;
         private long _lineOffset;
         private LineState _state;
-
-        internal List<AgentSessionHistoryEntry> Found { get; } = [];
 
         internal void Consume(ReadOnlySpan<byte> buffer, long position)
         {
@@ -197,6 +195,22 @@ internal static class AgentJournalAttachmentRecordReader
             }
         }
 
+        private static bool MentionsAttachment(ReadOnlySpan<byte> line)
+        {
+            if (line.IndexOf("\"localImage\""u8) >= 0 || line.IndexOf("\"localFile\""u8) >= 0 || line.IndexOf("\"attachments\""u8) >= 0) return true;
+            if (line.IndexOf("\\u"u8) < 0) return false;
+            // Do not materialize every non-ASCII message merely because it has a Unicode escape.
+            var reader = new Utf8JsonReader(line);
+            while (reader.Read())
+            {
+                if (!reader.ValueIsEscaped) continue;
+                if (reader.TokenType == JsonTokenType.PropertyName && reader.ValueTextEquals("attachments"u8)
+                    || reader.TokenType == JsonTokenType.String && (reader.ValueTextEquals("localImage"u8) || reader.ValueTextEquals("localFile"u8))) return true;
+            }
+
+            return false;
+        }
+
         private void Record(ReadOnlySpan<byte> line, long offset)
         {
             // Journals written on Windows end their lines with CR LF.
@@ -205,25 +219,21 @@ internal static class AgentJournalAttachmentRecordReader
                 line = line[..^1];
             }
 
-            // Nearly every message and tool result has no attachment: it is not parsed.
-            if (line.IndexOf("\"localImage\""u8) < 0 && line.IndexOf("\"localFile\""u8) < 0 && line.IndexOf("\"attachments\""u8) < 0)
-            {
-                return;
-            }
-
+            cancellationToken.ThrowIfCancellationRequested();
             AgentEvent? value;
             try
             {
+                if (!MentionsAttachment(line) || line.IndexOfAny((byte)'\r', (byte)0) >= 0 || !Utf8.IsValid(line)) return;
                 value = JsonSerializer.Deserialize(line, AgentJsonSerializerContext.Default.AgentEvent);
             }
-            catch (Exception error) when (error is JsonException or NotSupportedException)
+            catch (Exception error) when (error is JsonException or NotSupportedException or ArgumentException or InvalidOperationException)
             {
                 return;
             }
 
             if (value is AgentContentCompletedEvent { Kind: AgentContentKind.User or AgentContentKind.ToolOutput })
             {
-                Found.Add(new(offset, value));
+                visit(new(offset, value));
             }
         }
     }

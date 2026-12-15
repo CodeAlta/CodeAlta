@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
 import { Button, InputGroup, NonIdealState, SegmentedControl, Spinner } from "@blueprintjs/core";
 import { AppIcon } from "../AppIcon";
 import { AppWindowSurface } from "../AppWindow";
@@ -30,7 +30,7 @@ export function SessionAttachmentsWindow({ title, list, read, platform, onReveal
   /** The title of the session. */
   title: string;
   /** Lists the attachments of the session; called when the window opens and by Retry. */
-  list: () => Promise<SessionAttachmentList>;
+  list: (signal: AbortSignal) => Promise<SessionAttachmentList>;
   /** Reads the images of the records of the session. */
   read: TimelineImageReader;
   /** The system of the host, which names its file manager; null when the window opens none. */
@@ -52,7 +52,8 @@ export function SessionAttachmentsWindow({ title, list, read, platform, onReveal
   const [viewing, setViewing] = useState<number | null>(null);
   const [menu, setMenu] = useState<{ attachment: SessionAttachment; anchor: HTMLElement } | null>(null);
   const [notice, setNotice] = useState("");
-  // The small copies of the images shown, by record and index, with their width: they stay while the window is open.
+  const revealAttempt = useRef(0);
+  // Keep the most recent small copies across filter changes. Off-screen tiles release their own URLs.
   const thumbnails = useRef(new Map<string, Thumbnail>());
   const [tileSize, setTileSize] = useState(() => readTileSize());
   useEffect(() => { writeTileSize(tileSize); }, [tileSize]);
@@ -72,7 +73,7 @@ export function SessionAttachmentsWindow({ title, list, read, platform, onReveal
     };
     element.addEventListener("wheel", wheel, { passive: false });
     return () => element.removeEventListener("wheel", wheel);
-  }, [state !== null]);
+  }, []);
   const imageWidth = thumbnailWidthFor(tileSize);
   useLayoutEffect(() => {
     const element = dialog.current!;
@@ -80,10 +81,20 @@ export function SessionAttachmentsWindow({ title, list, read, platform, onReveal
     return () => { if (element.open) element.close(); };
   }, []);
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
+    const { signal } = controller;
     setState(null);
-    void list().then(value => { if (active) setState(value); });
-    return () => { active = false; };
+    // Start after StrictMode's setup/cleanup replay, not once for each setup.
+    queueMicrotask(async () => {
+      if (signal.aborted) return;
+      try {
+        const value = await list(signal);
+        if (!signal.aborted) setState(value);
+      } catch {
+        if (!signal.aborted) setState({ status: "failed", reason: "read_failed" });
+      }
+    });
+    return () => controller.abort();
   }, [attempt]);
   const attachments = state?.status === "ok" ? state.attachments : [];
   const shown = useMemo(() => filterSessionAttachments(attachments, filter, query), [attachments, filter, query]);
@@ -101,8 +112,10 @@ export function SessionAttachmentsWindow({ title, list, read, platform, onReveal
     onReveal(offset);
   }
   async function revealFile(attachment: SessionAttachment) {
+    const request = ++revealAttempt.current;
     setNotice("");
-    if (!(await onRevealFile(attachment))) setNotice(t("The file could not be shown."));
+    const revealed = await onRevealFile(attachment).catch(() => false);
+    if (!revealed && request === revealAttempt.current) setNotice(t("The file could not be shown."));
   }
   let position = 0;
   return <dialog ref={dialog} className="app-dialog session-attachments-dialog" aria-label={windowTitle}
@@ -143,7 +156,7 @@ export function SessionAttachmentsWindow({ title, list, read, platform, onReveal
             : attachments.length === 0 ? <NonIdealState icon={<AppIcon name="attach" size={40} />} title={t("This session has no attachments.")}
               description={t("Images and files you attach to a prompt, and images tools show the model, appear here.")} />
             : shown.length === 0 ? <NonIdealState icon={<AppIcon name="search" size={40} />} title={t("No attachment matches.")} />
-            : days.map(day => <section key={day.day} className="session-attachments-day" aria-label={dayFormat.format(new Date(day.attachments[0].timestamp))}>
+            : days.map(day => <section key={`${day.day}:${day.attachments[0].offset}`} className="session-attachments-day" aria-label={dayFormat.format(new Date(day.attachments[0].timestamp))}>
               <h3>{dayFormat.format(new Date(day.attachments[0].timestamp))}</h3>
               <div className="session-attachments-tiles">
                 {day.attachments.map(attachment => {
@@ -174,6 +187,18 @@ export function SessionAttachmentsWindow({ title, list, read, platform, onReveal
   </dialog>;
 }
 
+// Activate on release like the timeline cards. Otherwise the newly focused Blueprint Close button
+// receives the tile's Enter keyup and immediately closes the viewer.
+const tileKeys = {
+  onKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
+    if (event.key === "Enter") event.preventDefault();
+  },
+  onKeyUp(event: KeyboardEvent<HTMLButtonElement>) {
+    if (event.key === "Enter" && !event.defaultPrevented && !event.repeat && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229)
+      event.currentTarget.click();
+  },
+};
+
 /** A small copy of an image and the width it was made for. */
 type Thumbnail = Readonly<{ url: string; width: number }>;
 
@@ -184,18 +209,19 @@ function SessionImageTile({ attachment, source, at, root, width, thumbnails, tim
   const { t } = useShellLanguage();
   const tile = useRef<HTMLButtonElement>(null);
   const key = `${attachment.offset}:${attachment.index}`;
-  const [url, setUrl] = useState<string | null | undefined>(() => thumbnails.get(key)?.url);
+  const [url, setUrl] = useState<string | null>();
   const [visible, setVisible] = useState(() => typeof IntersectionObserver === "undefined");
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    if (visible || !tile.current) return;
-    const observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) setVisible(true); },
+    if (!tile.current || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(entries => setVisible(entries[entries.length - 1].isIntersecting),
       { root: root.current, rootMargin: "200px" });
     observer.observe(tile.current);
     return () => observer.disconnect();
-  }, [visible]);
+  }, [root]);
   useEffect(() => {
-    if (!visible || url === null) return;
+    if (!visible) { setUrl(undefined); return; }
+    if (url === null) return;
     const known = thumbnails.get(key);
     if (known && known.width >= width) { if (url !== known.url) setUrl(known.url); return; }
     let active = true;
@@ -204,14 +230,20 @@ function SessionImageTile({ attachment, source, at, root, width, thumbnails, tim
       if (!active) return;
       if (state.status !== "ready") { if (!url) setUrl(null); return; }
       const small = await thumbnailUrl(state.url, width);
-      if ((thumbnails.get(key)?.width ?? 0) < width) thumbnails.set(key, { url: small, width });
-      if (active) setUrl(thumbnails.get(key)?.url ?? small);
+      if (!active) return;
+      if (!small) { if (!url) setUrl(null); return; }
+      if ((thumbnails.get(key)?.width ?? 0) < width) {
+        thumbnails.set(key, { url: small, width });
+        if (thumbnails.size > 64) thumbnails.delete(thumbnails.keys().next().value!);
+      }
+      setUrl(thumbnails.get(key)?.url ?? small);
     }, () => { if (active && !url) setUrl(null); });
     return () => { active = false; };
-  }, [visible, key, attempt, width, url === null]);
+  }, [visible, key, source, at, attempt, width, url === null]);
   const origin = attachment.fromUser ? t("Pasted") : attachment.tool ?? t("Tool");
-  return <button ref={tile} type="button" className="session-attachment-tile" data-kind="image" data-image-at={at} data-state={url ? "ready" : url === null ? "failed" : "loading"}
-    title={`${attachment.title}\n${origin} · ${time}`} aria-label={`${attachment.title}, ${origin}, ${time}`} aria-haspopup="dialog"
+  const label = `${attachment.title}, ${origin}, ${time}`;
+  return <button ref={tile} type="button" {...tileKeys} className="session-attachment-tile" data-kind="image" data-image-at={at} data-state={url ? "ready" : url === null ? "failed" : "loading"}
+    title={`${attachment.title}\n${origin} · ${time}`} aria-label={url === null ? `${t("Retry")}: ${label}` : label} aria-haspopup={url === null ? undefined : "dialog"}
     onClick={() => { if (url === null) { setUrl(undefined); setAttempt(value => value + 1); } else onOpen(); }}>
     <span className="session-attachment-picture">
       {url ? <img src={url} alt="" draggable={false} /> : url === null ? <AppIcon name="imageOff" size={20} /> : <span className="session-attachment-placeholder" aria-hidden="true" />}
@@ -228,7 +260,7 @@ function SessionImageTile({ attachment, source, at, root, width, thumbnails, tim
 function SessionFileTile({ attachment, time, open, onOpen }: { attachment: SessionAttachment; time: string; open: boolean; onOpen: (anchor: HTMLElement) => void }) {
   const { t } = useShellLanguage();
   const type = fileTypeLabel(attachment.mediaType);
-  return <button type="button" className="session-attachment-tile" data-kind="file" title={`${attachment.title}\n${[attachment.mediaType, time].filter(Boolean).join(" · ")}`}
+  return <button type="button" {...tileKeys} className="session-attachment-tile" data-kind="file" title={`${attachment.title}\n${[attachment.mediaType, time].filter(Boolean).join(" · ")}`}
     aria-label={`${attachment.title}, ${t("File")}, ${time}`} aria-haspopup="menu" aria-expanded={open} onClick={event => onOpen(event.currentTarget)}>
     <span className="session-attachment-picture session-attachment-file">
       <AppIcon name={fileIcon(attachment.mediaType)} size={36} />

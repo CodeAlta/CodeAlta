@@ -19,9 +19,10 @@ test("a list of attachments is accepted only when every attachment is well forme
   assert.deepEqual(projectSessionAttachments({ status: "missing_session" }), { status: "failed", reason: "missing_session" });
   for (const bad of [null, "ok", { status: "ok" }, { status: "ok", attachments: [null] }, { status: 7 }])
     assert.equal(projectSessionAttachments(bad).status, "failed");
-  for (const change of [{ kind: "video" }, { kind: undefined }, { offset: "-1" }, { offset: 12 }, { offset: "1".repeat(20) }, { index: -1 }, { index: 0.5 }, { title: "" },
+  for (const change of [{ kind: "video" }, { kind: undefined }, { offset: "-1" }, { offset: "9223372036854775808" }, { offset: "01" }, { index: 2147483648 }, { offset: 12 }, { offset: "1".repeat(20) }, { index: -1 }, { index: 0.5 }, { title: "" },
     { title: "x".repeat(257) }, { mediaType: 7 }, { fromUser: "yes" }, { tool: 3 }, { timestamp: "yesterday" }])
     assert.equal(projectSessionAttachments({ status: "ok", attachments: [{ ...good, ...change }] }).status, "failed", JSON.stringify(change));
+  assert.equal(projectSessionAttachments({ status: "ok", attachments: [good, good] }).status, "failed");
   assert.equal(projectSessionAttachments({ status: "ok", attachments: Array.from({ length: 2001 }, () => good) }).status, "failed");
 });
 
@@ -79,6 +80,8 @@ test("a file shows the short name of its type", () => {
   assert.equal(fileTypeLabel("application/x-yaml"), "YAML");
   assert.equal(fileTypeLabel("application/octet-stream"), null);
   assert.equal(fileTypeLabel(null), null);
+  assert.equal(fileTypeLabel("application/constructor"), null);
+  assert.equal(fileTypeLabel("text/__proto__"), null);
   assert.equal(fileTypeLabel("application/averyveryverylongtype"), null);
 });
 

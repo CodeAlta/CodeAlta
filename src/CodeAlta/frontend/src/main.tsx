@@ -4461,8 +4461,12 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   // The window of the attachments of a session, opened from the menu of its row, the menu of its prompt or by a command; it reads
   // its images as its timeline does.
   const [attachmentsWindow, setAttachmentsWindow] = useState<Readonly<{ sessionId: string; title: string; rewinds: number }> | null>(null);
-  const attachmentsReader = useMemo(() => attachmentsWindow && pluginEpoch !== null ? timelineImages.reader(pluginEpoch, attachmentsWindow.sessionId, attachmentsWindow.rewinds) : null,
-    [timelineImages, pluginEpoch, attachmentsWindow]);
+  // A rewind made here is known before the list of sessions says it; one made elsewhere (the alta tool) comes with the list.
+  const paneRewinds = (id: string, rewindCount: number) => Math.max(rewindCount, rewoundHere.get(id) ?? 0);
+  const attachmentRewinds = attachmentsWindow ? paneRewinds(attachmentsWindow.sessionId,
+    snapshot?.sessions.find(session => session.id === attachmentsWindow.sessionId)?.rewindCount ?? attachmentsWindow.rewinds) : 0;
+  const attachmentsReader = useMemo(() => attachmentsWindow && pluginEpoch !== null ? timelineImages.reader(pluginEpoch, attachmentsWindow.sessionId, attachmentRewinds) : null,
+    [timelineImages, pluginEpoch, attachmentsWindow, attachmentRewinds]);
   function openSessionAttachments(session: WorkspaceSession) {
     setAttachmentsWindow({ sessionId: session.id, title: session.title, rewinds: paneRewinds(session.id, session.rewindCount) });
   }
@@ -7058,8 +7062,6 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const backgroundTabs = snapshot && status?.hostEpoch ? backgroundSessionTabs(snapshot, queuedSessions, tabView.open, wholeCatalog) : undefined;
   const paneCatalog = (shown: WorkspaceSnapshot, tab: SessionTab) => wholeCatalog && !shown.sessions.some(row => row.id === tab.sessionId)
     && backgroundTabs?.some(value => value.sessionId === tab.sessionId) ? wholeCatalog : shown;
-  // A rewind made here is known before the list of sessions says it; one made elsewhere (the alta tool) comes with the list.
-  const paneRewinds = (id: string, rewindCount: number) => Math.max(rewindCount, rewoundHere.get(id) ?? 0);
   const frontTab = activeDockNodeId(tabView, fileTabs);
   const dockReady = tabsReady && !!snapshot && view === "workspace";
   // The strip has reconciled its model by then, and the next key must see the tab just shown.
@@ -8089,11 +8091,11 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       onSave={() => void saveAndLeaveSpace(leavingSpace)} onDiscard={() => showSpace(leavingSpace.spaceId, leavingSpace.target, true)}
       onCancel={() => { cancelSaveFollowUp(); setLeavingSpace(null); }} />}
     {dialog === "help" && <CommandHelp onClose={closeHelp} pluginCommands={pluginContributed.commands} />}
-    {attachmentsWindow && attachmentsReader && pluginEpoch !== null && <SessionAttachmentsWindow key={`${attachmentsWindow.sessionId}:${pluginEpoch}`} title={plainTitle(attachmentsWindow.title)} read={attachmentsReader}
-      list={() => listSessionAttachments(promptImages.list, pluginEpoch, attachmentsWindow.sessionId)} onClose={() => setAttachmentsWindow(null)}
+    {attachmentsWindow && attachmentsReader && pluginEpoch !== null && <SessionAttachmentsWindow key={`${attachmentsWindow.sessionId}:${pluginEpoch}:${attachmentRewinds}`} title={plainTitle(attachmentsWindow.title)} read={attachmentsReader}
+      list={signal => listSessionAttachments(promptImages.list, pluginEpoch, attachmentsWindow.sessionId, signal)} onClose={() => setAttachmentsWindow(null)}
       platform={demoMode ? null : shellPreferences?.platform ?? null}
       onRevealFile={async file => {
-        try { return (await promptImages.revealFile({ expectedEpoch: pluginEpoch, sessionId: attachmentsWindow.sessionId, offset: file.offset, index: file.index }, { timeoutMilliseconds: 15_000 })).status === "ok"; }
+        try { return (await promptImages.revealFile({ expectedEpoch: pluginEpoch, sessionId: attachmentsWindow.sessionId, offset: file.offset, index: file.index })).status === "ok"; }
         catch { return false; }
       }}
       onReveal={offset => { bookmarkHost.reveals.open(attachmentsWindow.sessionId, offset); void openAutomationSession(attachmentsWindow.sessionId); }} />}

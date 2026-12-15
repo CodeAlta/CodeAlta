@@ -25,7 +25,7 @@ const attachments: SessionAttachment[] = [
 const pictures: Record<string, string[]> = {
   "100": [picture("#4f8cff", 640, 400), picture("#e05050", 300, 200)],
   "200": [picture("#50c050", 1200, 800)],
-  "300": [picture("#c050e0", 200, 300)],
+  "300": [picture("#c050e0", 200, 1600)],
 };
 const state = { revealed: [] as string[], files: [] as string[], closed: 0, lists: 0 };
 const read = (offset: string) => inlineImageSource(`record:${offset}`, (pictures[offset] ?? []).map(url => ({ url })));
