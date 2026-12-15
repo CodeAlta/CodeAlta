@@ -1,0 +1,51 @@
+// Test-owned page: the production prompt editor, as the composer shows it. Driven by deadKeys.browser.test.ts through
+// `window.deadKeysFixture`.
+import { useState } from "react";
+import { createRoot } from "react-dom/client";
+import { PromptEditor, type PromptInput } from "../PromptEditor";
+
+let input: PromptInput | null = null;
+let shell: (on: boolean) => void;
+function Fixture() {
+  const [value, setValue] = useState("caf");
+  const [inShell, setInShell] = useState(false);
+  shell = setInShell;
+  return <div className="prompt-surface"><PromptEditor ref={instance => { input = instance; }} value={value} onChange={setValue} label="Message" id="session-prompt" shell={inShell} /></div>;
+}
+createRoot(document.getElementById("root")!).render(<Fixture />);
+
+// The events WebKitGTK sends for a dead key, in its order, each call in a task of its own as there.
+const area = () => document.querySelector<HTMLTextAreaElement>("#session-prompt textarea.inputarea")!;
+const composition = (type: string, data: string) => area().dispatchEvent(new CompositionEvent(type, { data, bubbles: true }));
+let waiting = "";
+const write = (inputType: string, data: string) => {
+  const init = { inputType, data, bubbles: true };
+  area().dispatchEvent(new InputEvent("beforeinput", init));
+  area().setRangeText(data, area().selectionStart - waiting.length, area().selectionEnd, "end");
+  waiting = inputType === "insertCompositionText" ? data : "";
+  area().dispatchEvent(new InputEvent("input", init));
+};
+const webKitDeadKey = {
+  press: (sign: string) => { composition("compositionstart", ""); composition("compositionupdate", sign); write("insertCompositionText", sign); },
+  end: () => { write("insertCompositionText", ""); composition("compositionend", ""); },
+  letter: (letter: string) => {
+    area().dispatchEvent(new KeyboardEvent("keydown", { key: "Unidentified", bubbles: true }));
+    write("insertFromComposition", letter);
+    composition("compositionend", letter);
+  },
+};
+
+const color = (element: Element) => getComputedStyle(element).backgroundColor;
+Object.assign(window, { deadKeysFixture: {
+  ready: () => !!document.querySelector("#session-prompt textarea.inputarea"),
+  caretAtEnd: () => { input!.focus(); input!.setSelectionRange(input!.value.length, input!.value.length); },
+  shell: (on: boolean) => shell(on),
+  webKitDeadKey,
+  state: () => {
+    const editor = document.querySelector("#session-prompt .monaco-editor")!, area = editor.querySelector("textarea.inputarea")!;
+    return { value: input!.value, line: editor.querySelector(".view-line")!.textContent,
+      area: area.classList.contains("ime-input") && getComputedStyle(area).opacity !== "0",
+      caret: getComputedStyle(editor.querySelector(".cursors-layer > .cursor")!).visibility === "visible" };
+  },
+  backgrounds: () => ({ area: color(document.querySelector("#session-prompt textarea.inputarea")!), prompt: color(document.querySelector("#session-prompt")!) }),
+} });

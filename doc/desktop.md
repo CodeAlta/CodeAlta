@@ -90,6 +90,9 @@ sequenceDiagram
 - **The keys of Linux.** Before the first window, `DesktopInputMethod` gives GTK its own input method on Wayland when
   the session runs none: from GTK 4.20 on, the one GTK takes there composes no dead key. An input method of the
   session (IBus, Fcitx, a keyboard on the screen) or a `GTK_IM_MODULE` of the user is kept.
+  While a dead key waits for its letter, `monaco/deadKeys.ts` keeps the line and the caret of the editor in view:
+  without EditContext, Monaco shows its text area over them for every composition, which only an input method needs.
+  It also holds the empty end that WebKitGTK gives a dead key before its letter, or the caret goes back and forth.
 - **The host starts beside the view**, not before it, and the work the first page does not need (model
   providers, three at a time; search; deferred plugin work) waits for `DesktopStartupGate`: the first workspace
   snapshot served plus a moment for the page to draw it, with a bound. The window is never shown empty and the

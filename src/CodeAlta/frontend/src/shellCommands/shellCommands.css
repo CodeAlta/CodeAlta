@@ -9,6 +9,7 @@
 .prompt-surface .prompt-editor[data-shell]:focus-within { border-color: var(--shell-accent); }
 .prompt-surface .prompt-editor[data-shell] .monaco-editor, .prompt-surface .prompt-editor[data-shell] .monaco-editor-background,
 .prompt-surface .prompt-editor[data-shell] .monaco-editor .margin { background-color: transparent; }
+.prompt-surface .prompt-editor[data-shell] .monaco-editor .inputarea.ime-input { background-color: color-mix(in srgb, var(--shell-accent) 7%, var(--prompt-editor-background)); }
 .prompt-editor[data-shell]::before { content: "!"; position: absolute; z-index: 1; top: 12px; left: 13px; color: var(--shell-accent); font-family: var(--code-font);
   font-size: var(--code-font-size); font-weight: 800; line-height: var(--code-line-height); pointer-events: none; }
 .prompt-surface .prompt-editor[data-shell][data-placeholder]::after { left: 30px; }

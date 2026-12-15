@@ -1,0 +1,74 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { build, type Plugin } from "esbuild";
+import { edge, withCanvas } from "../statistics/browserHarness";
+import { testLimit } from "../testTime";
+
+const editorWorker: Plugin = { name: "editor-worker", setup(bundle) {
+  bundle.onResolve({ filter: /^monaco-editor\/.*\?worker$/ }, args => ({ path: args.path, namespace: "fixture-worker" }));
+  bundle.onLoad({ filter: /.*/, namespace: "fixture-worker" }, async () => {
+    const worker = await build({ entryPoints: [fileURLToPath(new URL("../../node_modules/monaco-editor/esm/vs/editor/editor.worker.js", import.meta.url))],
+      bundle: true, platform: "browser", format: "iife", write: false });
+    return { loader: "js", contents: `export default class extends Worker { constructor() {
+      const url=URL.createObjectURL(new Blob([${JSON.stringify(worker.outputFiles[0].text)}],{type:"text/javascript"}));
+      super(url); URL.revokeObjectURL(url);
+    } }` };
+  });
+} };
+const options = { entry: "../monaco/deadKeys.mount.tsx", fixture: "deadKeysFixture", styles: ["../shellCommands/shellCommands.css"], width: 900, height: 400, plugins: [editorWorker] } as const;
+
+// The production prompt without EditContext, as in the web view of Linux and macOS, and the compositions of the browser.
+test("a dead key leaves the line and the caret of the prompt in place, and an input method gets its text area", { skip: !edge, timeout: testLimit(90_000) }, async () => {
+  await withCanvas(async page => {
+    await page.command("Emulation.setFocusEmulationEnabled", { enabled: true });
+    await page.command("Page.addScriptToEvaluateOnNewDocument", { source: "delete window.EditContext" });
+    await page.command("Page.reload");
+    await page.until("window.deadKeysFixture?.ready()", "the prompt that types through a text area");
+    await page.evaluate("deadKeysFixture.caretAtEnd()");
+    type State = Readonly<{ value: string; line: string; area: boolean; caret: boolean }>;
+    const compose = (text: string) => page.command("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
+    const shows = async (expected: Partial<State>, what: string) => {
+      await page.until(`Object.entries(${JSON.stringify(expected)}).every(([key, value]) => deadKeysFixture.state()[key] === value)`, what)
+        .catch(async (error: Error) => { throw new Error(`${error.message}\n${JSON.stringify(await page.evaluate("deadKeysFixture.state()"))}`); });
+    };
+
+    // The dead key, then its letter.
+    await compose("´");
+    await shows({ value: "caf´", line: "caf´", area: false, caret: true }, "the accent that waits, in the line and before its caret");
+    await page.command("Input.insertText", { text: "é" });
+    await shows({ value: "café", line: "café", area: false }, "the letter with its accent");
+
+    // An input method: what it converts is shown in its text area, on the background of the prompt.
+    for (const inShell of [false, true]) {
+      await page.evaluate(`deadKeysFixture.shell(${inShell})`);
+      await page.until(`document.querySelector("#session-prompt").hasAttribute("data-shell") === ${inShell}`, "the prompt of a shell");
+      await compose("k");
+      await shows({ area: true, caret: false }, "the text area of an input method");
+      const { area, prompt } = await page.evaluate<{ area: string; prompt: string }>("deadKeysFixture.backgrounds()");
+      assert.equal(area, prompt, inShell ? "in a shell" : "in a prompt");
+      await compose("");
+      await shows({ value: "café", area: false }, "the prompt once the input method gave up");
+    }
+
+    // WebKitGTK: the dead key ends with no text, and its letter comes after. No frame shows the line without both.
+    const step = (call: string) => page.evaluate(`deadKeysFixture.webKitDeadKey.${call}`);
+    const frames = () => page.evaluate("new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))");
+    await page.evaluate("deadKeysFixture.shell(false)");
+    await page.evaluate("deadKeysFixture.caretAtEnd()");
+    await step(`press("'")`);
+    await shows({ line: "café'", area: false, caret: true }, "the accent that waits");
+    await step("end()");
+    await frames();
+    assert.equal((await page.evaluate<State>("deadKeysFixture.state()")).line, "café'", "the accent stays until its letter comes");
+    await step(`letter("à")`);
+    await shows({ value: "caféà", line: "caféà", area: false, caret: true }, "the letter in the place of the accent");
+
+    // Given up (Escape, Backspace): no letter comes, the accent goes away, and the next key types as usual.
+    await step(`press("'")`);
+    await step("end()");
+    await shows({ value: "caféà", line: "caféà", area: false, caret: true }, "the line once the dead key was given up");
+    await page.command("Input.insertText", { text: "x" });
+    await shows({ value: "caféàx", line: "caféàx" }, "the next key");
+  }, options);
+});
