@@ -59,6 +59,15 @@ test("the attachments of a session are shown newest first by day, narrowed, open
     assert.equal(await page.evaluate(`document.querySelector('.session-attachments-size [role="slider"]').getAttribute('aria-valuenow')`), "200");
     await ctrl("0", "Digit0", 48);
     await page.until(`localStorage.getItem('codealta.desktop.session-attachments.tile-size.v1') === '160'`, "the first size again");
+    // A press on the track sets the size where it is, not at one end of the track.
+    const { x, y } = await page.evaluate<{ x: number; y: number }>(`(() => { const track = document.querySelector('.session-attachments-slider .bp6-slider').getBoundingClientRect();
+      return { x: track.left + track.width * 0.75, y: track.top + track.height / 2 }; })()`);
+    await page.command("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    await page.command("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
+    await page.command("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 });
+    await page.until(`['280', '300'].includes(localStorage.getItem('codealta.desktop.session-attachments.tile-size.v1'))`, "the size under the pointer");
+    await ctrl("0", "Digit0", 48);
+    await page.until(`localStorage.getItem('codealta.desktop.session-attachments.tile-size.v1') === '160'`, "the first size once more");
 
     // An image opens the viewer, which goes on to the images of other messages and passes the file.
     await page.click('.session-attachment-tile[data-kind="image"]', 1);

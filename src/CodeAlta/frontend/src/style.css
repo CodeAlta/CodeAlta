@@ -2730,7 +2730,7 @@ button.project-context-pull:hover, button.project-context-pull:focus-visible, bu
 .session-attachments-search { flex: 1 1 200px; max-width: 360px; }
 /* The size of the tiles: a short slider at the end of the bar. */
 .session-attachments-size { display: flex; align-items: center; gap: 8px; margin-left: auto; color: var(--muted); }
-.session-attachments-size .bp6-slider { width: 140px; min-width: 140px; }
+.session-attachments-slider { width: 140px; min-width: 140px; }
 .session-attachments-note { margin: 0; color: var(--muted); font-size: 12px; }
 .session-attachments-grid { flex: 1 1 auto; min-height: 0; overflow: auto; padding-right: 4px; }
 .session-attachments-loading { display: flex; justify-content: center; padding: 32px; }

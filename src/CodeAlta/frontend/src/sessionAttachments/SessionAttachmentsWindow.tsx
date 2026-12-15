@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
-import { Button, InputGroup, NonIdealState, SegmentedControl, Slider, Spinner } from "@blueprintjs/core";
+import { Button, InputGroup, NonIdealState, SegmentedControl, Spinner } from "@blueprintjs/core";
 import { AppIcon } from "../AppIcon";
 import { AppWindowSurface } from "../AppWindow";
 import { isDialogBackdrop } from "../dialogBackdrop";
+import { MeasuredSlider } from "../MeasuredSlider";
 import { fileIcon } from "../PromptImageAttachments";
 import { SessionTabMenu } from "../SessionTabMenu";
 import { revealLabel } from "../SettingsFileLocation";
@@ -129,8 +130,8 @@ export function SessionAttachmentsWindow({ title, list, read, platform, onReveal
             options={filters.map(value => ({ value, label: `${t(filterLabels[value])} ${counts[value]}` }))} />
           <div className="session-attachments-size" title={t("Size of the tiles (Ctrl or Cmd with + and −, or the wheel)")}>
             <AppIcon name="grid" size={14} />
-            <Slider min={tileSizes.minimum} max={tileSizes.maximum} stepSize={tileSizes.step} labelRenderer={false} value={tileSize}
-              onChange={setTileSize} handleHtmlProps={{ "aria-label": t("Size of the tiles") }} />
+            <MeasuredSlider className="session-attachments-slider" min={tileSizes.minimum} max={tileSizes.maximum} stepSize={tileSizes.step} labelRenderer={false}
+              value={tileSize} onChange={setTileSize} handleHtmlProps={{ "aria-label": t("Size of the tiles") }} />
           </div>
         </div>
         {state?.status === "ok" && state.truncated && <p className="session-attachments-note">{t("Only the newest 2,000 attachments are shown.")}</p>}
