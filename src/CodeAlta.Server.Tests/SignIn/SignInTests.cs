@@ -899,6 +899,61 @@ public sealed class SignInTests
     }
 
     [TestMethod]
+    public async Task TheOwnerChoosesTheRoleOfNewPeople_AndMayRefuseThoseInNoGroup_ButNeverAnOwner()
+    {
+        await using var provider = await FakeOidcProvider.StartAsync(clientSecret: "company-secret");
+        await using var server = await ServerFixture.StartAsync(signIn: Options(provider));
+        using var owner = new TestDevice("Desktop");
+        using var laptop = new TestDevice("Laptop");
+        var setup = await server.SetUpAsync(owner);
+        await ConfigureCompanyAsync(server, owner, provider, requireSso: false);
+        async Task<ApiAnswer> SetAsync(string? role, params GroupRoleDto[] roles)
+        {
+            server.Clock.Advance(TimeSpan.FromSeconds(30));
+            var held = (await server.SendAsync(owner, HttpMethod.Get, "/api/v1/sign-in/settings")).Read<SignInSettingsDto>();
+            return await server.SendAsync(owner, HttpMethod.Put, "/api/v1/sign-in/settings", new SetSignInSettingsRequest(held.Version, [FleetSignInMethods.Company, FleetSignInMethods.Passkey],
+                new CompanySignInSettings(provider.Issuer.AbsoluteUri, provider.ClientId, null, "Contoso", null, roles, ["contoso.example"], null, role), false,
+                Confirmation: await ConfirmAsync(server, owner)));
+        }
+
+        async Task<ApiAnswer> SignInAsync(FakeAccount account)
+        {
+            provider.Account = account;
+            var (start, back) = await StartAsync(server, laptop, FleetSignInMethods.Company);
+            return await CompleteAsync(server, laptop, start, back);
+        }
+
+        // No group named: a role for new people, never owner, and refusing needs groups.
+        Assert.AreEqual(SignInErrorCodes.SettingsInvalid, (await SetAsync(FleetOrganizationRoles.Owner)).Code);
+        Assert.AreEqual(SignInErrorCodes.SettingsInvalid, (await SetAsync(FleetNewPersonRoles.Refuse)).Code, "refusing the people in no group needs groups");
+        var guestSet = await SetAsync(FleetOrganizationRoles.Guest);
+        Assert.AreEqual(HttpStatusCode.OK, guestSet.Status, guestSet.Body.ToString());
+        Assert.AreEqual(FleetOrganizationRoles.Guest, guestSet.Read<SignInSettingsDto>().Company!.NewPersonRole);
+        var guest = (await SignInAsync(new FakeAccount("gus-1", "gus@contoso.example", "Gus", []))).Read<CompleteSignInResponse>().Person;
+        Assert.AreEqual(FleetOrganizationRoles.Guest, (await server.Server.Store.GetPersonAsync(guest.Id))!.Role);
+
+        // Groups named: the role applies to people in none of them, at each sign-in.
+        Assert.AreEqual(HttpStatusCode.OK, (await SetAsync(FleetOrganizationRoles.Auditor, new GroupRoleDto("g-admins", FleetOrganizationRoles.Admin))).Status);
+        var ann = (await SignInAsync(new FakeAccount("ann-1", "ann@contoso.example", "Ann", ["g-other"]))).Read<CompleteSignInResponse>().Person;
+        Assert.AreEqual(FleetOrganizationRoles.Auditor, (await server.Server.Store.GetPersonAsync(ann.Id))!.Role);
+
+        // Refused when in no group: no person is made, and a person made before is refused; an owner in no group is not.
+        var refuseSet = await SetAsync(FleetNewPersonRoles.Refuse, new GroupRoleDto("g-admins", FleetOrganizationRoles.Admin));
+        Assert.AreEqual(HttpStatusCode.OK, refuseSet.Status, refuseSet.Body.ToString());
+        var people = (await server.Server.Store.ListPeopleAsync(setup.Organization.Id)).Count;
+        Assert.AreEqual((HttpStatusCode.Forbidden, SignInErrorCodes.IdentityNotAllowed), Answer(await SignInAsync(new FakeAccount("new-1", "new@contoso.example", "New", []))));
+        Assert.AreEqual(people, (await server.Server.Store.ListPeopleAsync(setup.Organization.Id)).Count, "no person for someone in no group");
+        Assert.AreEqual(SignInErrorCodes.IdentityNotAllowed, (await SignInAsync(new FakeAccount("ann-1", "ann@contoso.example", "Ann", ["g-other"]))).Code);
+        Assert.AreEqual(HttpStatusCode.OK, (await SignInAsync(new FakeAccount("ann-1", "ann@contoso.example", "Ann", ["g-admins"]))).Status, "in a group named");
+        Assert.AreEqual(HttpStatusCode.OK, (await server.SendAsync(owner, HttpMethod.Put, $"/api/v1/people/{guest.Id}/role", new SetRoleRequest(FleetOrganizationRoles.Owner))).Status);
+        Assert.AreEqual(HttpStatusCode.OK, (await SignInAsync(new FakeAccount("gus-1", "gus@contoso.example", "Gus", []))).Status, "an owner is never refused");
+        Assert.AreEqual(FleetOrganizationRoles.Owner, (await server.Server.Store.GetPersonAsync(guest.Id))!.Role);
+
+        // Groups removed while people in none are refused: refused too, as refusing needs groups.
+        Assert.AreEqual(SignInErrorCodes.SettingsInvalid, (await SetAsync(null)).Code);
+    }
+
+    [TestMethod]
     public async Task APersonRemovesALinkedAccount_WhichThenSignsNobodyIn_ButNeverTheLastWayInOfAnOwnerWithoutARecoveryKey()
     {
         await using var provider = await FakeOidcProvider.StartAsync(clientSecret: "company-secret");

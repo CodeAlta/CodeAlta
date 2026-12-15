@@ -178,8 +178,14 @@ public sealed record PasskeyFinishResponse(string RedirectUrl);
 /// Whether every account of the provider is let in: the owner named no domain and no tenant. False with none named, in
 /// settings kept before they had to be named, lets nobody in.
 /// </param>
+/// <param name="NewPersonRole">
+/// The role of a person at their first company sign-in, and, when groups give roles, of a person in none of them at each
+/// one: <c>member</c>, <c>auditor</c>, <c>guest</c>, <c>admin</c>, or <see cref="FleetNewPersonRoles.Refuse"/> when groups
+/// give roles; null for <c>member</c>.
+/// </param>
 public sealed record CompanySignInDto(string Issuer, string ClientId, bool HasClientSecret, string? DisplayName, string GroupsClaim,
-    IReadOnlyList<GroupRoleDto>? GroupRoles = null, IReadOnlyList<string>? AllowedDomains = null, IReadOnlyList<string>? AllowedTenants = null, bool EveryAccount = false);
+    IReadOnlyList<GroupRoleDto>? GroupRoles = null, IReadOnlyList<string>? AllowedDomains = null, IReadOnlyList<string>? AllowedTenants = null, bool EveryAccount = false,
+    string? NewPersonRole = null);
 
 /// <summary>
 /// A group of the company's provider and the organization role its members get at each company sign-in (<c>doc/fleet/identity.md</c>,
@@ -215,6 +221,13 @@ public static class FleetCompanyProviderKinds
     public const string Google = "google";
 }
 
+/// <summary>What a company sign-in gives a person in none of the groups that give a role.</summary>
+public static class FleetNewPersonRoles
+{
+    /// <summary>Their company sign-in is refused: no person is made, and a person already made is refused at their next one (never an owner).</summary>
+    public const string Refuse = "refuse";
+}
+
 /// <summary>The body of <c>POST /api/v1/sign-in/settings/probe</c>, sent by an owner's controller device.</summary>
 /// <param name="Issuer">The address of the provider: its issuer, or its discovery URL.</param>
 public sealed record ProbeSignInProviderRequest(string Issuer);
@@ -241,8 +254,9 @@ public sealed record ProbeSignInProviderResponse(string Issuer, string Kind, str
 /// Entra ID with several tenants, which need them (Entra ID needs its tenants).
 /// </param>
 /// <param name="AllowedTenants">The tenant ids it lets in (the <c>tid</c> claim; Entra ID needs them, its emails are not verified).</param>
+/// <param name="NewPersonRole">The role of new people and of people in no group (<see cref="CompanySignInDto.NewPersonRole"/>); null keeps the one set.</param>
 public sealed record CompanySignInSettings(string Issuer, string ClientId, string? ClientSecret = null, string? DisplayName = null, string? GroupsClaim = null,
-    IReadOnlyList<GroupRoleDto>? GroupRoles = null, IReadOnlyList<string>? AllowedDomains = null, IReadOnlyList<string>? AllowedTenants = null);
+    IReadOnlyList<GroupRoleDto>? GroupRoles = null, IReadOnlyList<string>? AllowedDomains = null, IReadOnlyList<string>? AllowedTenants = null, string? NewPersonRole = null);
 
 /// <summary>The body of <c>PUT /api/v1/sign-in/settings</c>, sent by an owner's controller device.</summary>
 /// <param name="Version">The version it changes (<see cref="SignInSettingsDto.Version"/>).</param>

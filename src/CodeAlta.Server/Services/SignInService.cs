@@ -34,19 +34,34 @@ public sealed class KeepRolesMapper : ISignInRoleMapper
 
 /// <summary>
 /// The role the groups of a company sign-in give (<c>doc/fleet/identity.md</c>, company SSO): the widest role among the
-/// groups the person is in, a member when they are in none; an owner keeps their role, which no group gives or takes.
+/// groups the person is in, the role the owner chose (a member by default) when they are in none; an owner keeps their
+/// role, which no group gives or takes.
 /// </summary>
 public sealed class GroupRoleMapper : ISignInRoleMapper
 {
     private readonly IReadOnlyDictionary<string, string> _roles;
+    private readonly string _noGroupRole;
 
-    /// <summary>Initializes a new instance of the <see cref="GroupRoleMapper"/> class.</summary>
+    /// <summary>Initializes a new instance of the <see cref="GroupRoleMapper"/> class, which makes a member of a person in no group.</summary>
     /// <param name="roles">The groups and their roles.</param>
     /// <exception cref="ArgumentNullException"><paramref name="roles"/> is null.</exception>
     public GroupRoleMapper(IEnumerable<GroupRoleDto> roles)
+        : this(roles, PersonRoles.Member)
+    {
+    }
+
+    /// <summary>Initializes a new instance of the <see cref="GroupRoleMapper"/> class.</summary>
+    /// <param name="roles">The groups and their roles.</param>
+    /// <param name="noGroupRole">The role of a person in none of the groups (never owner).</param>
+    /// <exception cref="ArgumentNullException">An argument is null.</exception>
+    /// <exception cref="ArgumentException"><paramref name="noGroupRole"/> is owner.</exception>
+    public GroupRoleMapper(IEnumerable<GroupRoleDto> roles, string noGroupRole)
     {
         ArgumentNullException.ThrowIfNull(roles);
+        ArgumentException.ThrowIfNullOrEmpty(noGroupRole);
+        if (noGroupRole == PersonRoles.Owner) throw new ArgumentException("No group makes an owner.", nameof(noGroupRole));
         _roles = roles.Where(static role => role.Role != PersonRoles.Owner).ToDictionary(static role => role.Group, static role => role.Role, StringComparer.Ordinal);
+        _noGroupRole = noGroupRole;
     }
 
     /// <inheritdoc />
@@ -57,7 +72,7 @@ public sealed class GroupRoleMapper : ISignInRoleMapper
         if (person.Role == PersonRoles.Owner) return null;
         var widest = groups.Select(group => _roles.GetValueOrDefault(group)).OfType<string>()
             .OrderBy(static role => IndexOf(role)).FirstOrDefault();
-        return widest ?? PersonRoles.Member;
+        return widest ?? _noGroupRole;
     }
 
     private static int IndexOf(string role)
@@ -193,11 +208,16 @@ public sealed class SignInService : IDisposable
                 throw Invalid("The groups claim is not the name of a claim.");
             var name = string.IsNullOrWhiteSpace(given.DisplayName) ? null : SetupService.RequireName(given.DisplayName, "displayName");
             var groupRoles = given.GroupRoles is null ? held.Document.Company?.GroupRoles : GroupRoles(given.GroupRoles);
+            // Null keeps the role held, as for the group roles; member is stored as none, the role settings kept before give.
+            var newPersonRole = given.NewPersonRole is null ? held.Document.Company?.NewPersonRole : ReadNewPersonRole(given.NewPersonRole);
+            if (newPersonRole == FleetNewPersonRoles.Refuse && groupRoles is not { Length: > 0 })
+                throw Invalid("Refusing the people in no group needs the groups that give a role.");
             // Neither named keeps the ones held, as for the group roles: a client that does not know them changes nothing of them.
             var keepAllowed = given.AllowedDomains is null && given.AllowedTenants is null && held.Document.Company is not null;
             var domains = keepAllowed ? held.Document.Company!.AllowedDomains ?? [] : ReadAllowed(given.AllowedDomains, IsDomain, "An allowed domain is not a domain name (contoso.com).");
             var tenants = keepAllowed ? held.Document.Company!.AllowedTenants ?? [] : ReadAllowed(given.AllowedTenants, IsTenant, "An allowed tenant is not a tenant id.");
-            company = new CompanyDocument(issuer.AbsoluteUri.TrimEnd('/'), given.ClientId.Trim(), name, claim, groupRoles is { Length: > 0 } ? groupRoles : null, domains, tenants);
+            company = new CompanyDocument(issuer.AbsoluteUri.TrimEnd('/'), given.ClientId.Trim(), name, claim, groupRoles is { Length: > 0 } ? groupRoles : null, domains, tenants,
+                NewPersonRole: newPersonRole);
             if (given.ClientSecret is not null) secret = given.ClientSecret.Length == 0 ? null : given.ClientSecret;
             if (secret is { Length: > 2048 }) throw Invalid("The client secret is too long.");
             // Anyone can make a Google account: Google lets in the domains named only. Entra ID gives emails it did not
@@ -258,7 +278,8 @@ public sealed class SignInService : IDisposable
         }
         var record = new SignInSettingsRecord(actor.OrganizationId, JsonSerializer.Serialize(document, SignInSettingsJsonContext.Default.SignInSettingsDocument), secret,
             held.Version + 1, _time.GetUtcNow());
-        var details = JsonSerializer.Serialize(new SignInSettingsAudit(enabled, company?.Issuer, request.RequireSso, company?.AllowedDomains, company?.AllowedTenants, company?.EveryAccount),
+        var details = JsonSerializer.Serialize(new SignInSettingsAudit(enabled, company?.Issuer, request.RequireSso, company?.AllowedDomains, company?.AllowedTenants, company?.EveryAccount,
+            company?.NewPersonRole),
             SignInSettingsJsonContext.Default.SignInSettingsAudit);
         switch (await _signIn.SetSignInSettingsAsync(record, document.BreakGlassPersonId, origin.Audit("sign_in.settings.set", actor, actor.OrganizationId, details: details),
                     cancellationToken).ConfigureAwait(false))
@@ -638,7 +659,7 @@ public sealed class SignInService : IDisposable
         // The groups of a company sign-in are kept with its login, and give the role the organization maps them to.
         if (login is not null && attempt.Method == FleetSignInMethods.Company && person.IsActive)
         {
-            var mapper = settings.Document.Company?.GroupRoles is { Length: > 0 } map ? new GroupRoleMapper(map) : Roles;
+            var mapper = settings.Document.Company?.GroupRoles is { Length: > 0 } map ? new GroupRoleMapper(map, NoGroupRole(settings.Document.Company)) : Roles;
             if (mapper.MapRole(person, ReadGroups(login.Groups)) is { } role && role != person.Role && FleetOrganizationRoles.IsKnown(role) && Access is { } access)
             {
                 await access.ApplyGroupRoleAsync(person, role, new AuditEntry("person.role", AuditEntry.Success, person.Id, deviceId, person.Id, origin.SourceAddress,
@@ -872,6 +893,17 @@ public sealed class SignInService : IDisposable
         // provider: settings changed meanwhile do not make it one they let in.
         long? generation = attempt.Method == FleetSignInMethods.Company ? settings.Document.CompanyGeneration : null;
         var existing = await _signIn.FindLoginAsync(attempt.OrganizationId, identity.Issuer, identity.Subject, cancellationToken).ConfigureAwait(false);
+        // The owner may refuse the company sign-in of the people in none of the groups that give a role: no person is made
+        // for them, and a person made before is refused. An owner is never refused: no group makes or unmakes one.
+        if (attempt.Method == FleetSignInMethods.Company && RefusesNoGroup(settings.Document.Company, identity.Groups))
+        {
+            var holderId = attempt.Purpose == FleetSignInPurposes.Link ? attempt.LinkingPersonId : existing?.PersonId;
+            var known = holderId is null ? null : await _store.GetPersonAsync(holderId, cancellationToken).ConfigureAwait(false);
+            if (known?.Role != PersonRoles.Owner)
+                throw await RefuseAsync(origin, deviceId, attempt.Method, SignInErrorCodes.IdentityNotAllowed, "This account is in none of the groups your organization lets in.",
+                    cancellationToken, known?.Id).ConfigureAwait(false);
+        }
+
         if (attempt.Purpose == FleetSignInPurposes.Link)
         {
             var person = await _store.GetPersonAsync(attempt.LinkingPersonId!, cancellationToken).ConfigureAwait(false) ?? throw new InvalidOperationException("A link without its person.");
@@ -907,10 +939,11 @@ public sealed class SignInService : IDisposable
         if (attempt.Method != FleetSignInMethods.Company)
             throw await RefuseAsync(origin, deviceId, attempt.Method, SignInErrorCodes.NotLinked,
                 "No person of this organization linked this account: sign in on one of your devices and link it first.", cancellationToken).ConfigureAwait(false);
-        var created = new PersonRecord(SetupService.NewId(), attempt.OrganizationId, Truncate(identity.Name ?? identity.Email ?? "Member"), PersonRoles.Member, now);
+        var created = new PersonRecord(SetupService.NewId(), attempt.OrganizationId, Truncate(identity.Name ?? identity.Email ?? "Member"),
+            NoGroupRole(settings.Document.Company), now);
         var first = new LoginRecord(attempt.OrganizationId, created.Id, attempt.Method, identity.Issuer, identity.Subject, identity.Email, name, groups, now, now, generation);
         var held = await _signIn.CreatePersonWithLoginAsync(created, first, new AuditEntry("person.create", AuditEntry.Success, created.Id, deviceId, created.Id,
-            origin.SourceAddress, origin.RequestId, "{\"by\":\"company\"}"), cancellationToken).ConfigureAwait(false);
+            origin.SourceAddress, origin.RequestId, $"{{\"by\":\"company\",\"role\":\"{created.Role}\"}}"), cancellationToken).ConfigureAwait(false);
         var holder = await _store.GetPersonAsync(held.PersonId, cancellationToken).ConfigureAwait(false) ?? throw new InvalidOperationException("A login without its person.");
         return (holder, held);
     }
@@ -979,7 +1012,8 @@ public sealed class SignInService : IDisposable
     private SignInSettingsDto ToDto(HeldSettings settings)
         => new(Describe(settings.Document), settings.Document.Company is { } company
                 ? new CompanySignInDto(company.Issuer, company.ClientId, settings.Secret is not null, company.DisplayName, company.GroupsClaim, company.GroupRoles ?? [],
-                    company.AllowedDomains ?? [], company.AllowedTenants ?? [], company.EveryAccount == true)
+                    company.AllowedDomains ?? [], company.AllowedTenants ?? [], company.EveryAccount == true,
+                    company.NewPersonRole)
                 : null,
             settings.Document.RequireSso, settings.Document.BreakGlassPersonId, settings.Version, settings.UpdatedAt);
 
@@ -1280,7 +1314,9 @@ public sealed class SignInService : IDisposable
     private static bool ChangesCompanyAdmission(CompanyDocument? before, CompanyDocument? after, bool secretChanged)
         => after is not null && (before is null || secretChanged || before.Issuer != after.Issuer || before.ClientId != after.ClientId
             || !(before.AllowedDomains ?? []).SequenceEqual(after.AllowedDomains ?? [], StringComparer.Ordinal)
-            || !(before.AllowedTenants ?? []).SequenceEqual(after.AllowedTenants ?? [], StringComparer.Ordinal) || before.EveryAccount != after.EveryAccount);
+            || !(before.AllowedTenants ?? []).SequenceEqual(after.AllowedTenants ?? [], StringComparer.Ordinal) || before.EveryAccount != after.EveryAccount
+            || (before.NewPersonRole == FleetNewPersonRoles.Refuse) != (after.NewPersonRole == FleetNewPersonRoles.Refuse)
+            || after.NewPersonRole == FleetNewPersonRoles.Refuse && !(before.GroupRoles ?? []).SequenceEqual(after.GroupRoles ?? []));
 
     // What makes a change one of the company sign-in: its provider, its secret, who it lets in, the roles its groups
     // give, whether it is on or required, and the break-glass owner. The other methods are turned on and off without a confirmation.
@@ -1292,7 +1328,7 @@ public sealed class SignInService : IDisposable
         return was.Issuer != now.Issuer || was.ClientId != now.ClientId || was.GroupsClaim != now.GroupsClaim || was.DisplayName != now.DisplayName
             || !(was.AllowedDomains ?? []).SequenceEqual(now.AllowedDomains ?? [], StringComparer.Ordinal)
             || !(was.AllowedTenants ?? []).SequenceEqual(now.AllowedTenants ?? [], StringComparer.Ordinal) || was.EveryAccount != now.EveryAccount
-            || !(was.GroupRoles ?? []).SequenceEqual(now.GroupRoles ?? []);
+            || was.NewPersonRole != now.NewPersonRole || !(was.GroupRoles ?? []).SequenceEqual(now.GroupRoles ?? []);
     }
 
     // A tenant named must be the account's; a domain named must be the one of its verified email. Both, when both are named.
@@ -1345,6 +1381,22 @@ public sealed class SignInService : IDisposable
     private static string Truncate(string text) => text.Length <= 128 ? text : text[..128];
 
     // The groups an owner maps: each once, to a role other than owner, by an id of the claim.
+    private static string? ReadNewPersonRole(string given)
+    {
+        var role = given.Trim().ToLowerInvariant();
+        if (role is not (PersonRoles.Admin or PersonRoles.Member or FleetOrganizationRoles.Auditor or FleetOrganizationRoles.Guest or FleetNewPersonRoles.Refuse))
+            throw Invalid("A new person is an admin, a member, an auditor or a guest, or is refused when in no group; never an owner.");
+        return role == PersonRoles.Member ? null : role;
+    }
+
+    // The role of a new person, and of a person in no group when groups give roles: member unless the owner chose another.
+    private static string NoGroupRole(CompanyDocument? company)
+        => company?.NewPersonRole is { } role && role != FleetNewPersonRoles.Refuse ? role : PersonRoles.Member;
+
+    // Whether the settings refuse an account in none of the groups that give a role.
+    private static bool RefusesNoGroup(CompanyDocument? company, IReadOnlyCollection<string> groups)
+        => company is { NewPersonRole: FleetNewPersonRoles.Refuse, GroupRoles: { Length: > 0 } map } && !map.Any(role => groups.Contains(role.Group, StringComparer.Ordinal));
+
     private static GroupRoleDto[] GroupRoles(IReadOnlyList<GroupRoleDto> given)
     {
         if (given.Count > MaxGroupRoles) throw Invalid($"At most {MaxGroupRoles} groups give roles.");
@@ -1391,12 +1443,16 @@ internal sealed record SignInSettingsDocument(string[] Enabled, CompanyDocument?
 /// True when the owner named no domain and no tenant, for a provider that allows it: every account of the provider is
 /// let in. Null (missing in settings kept before) with none named lets nobody in.
 /// </param>
+/// <param name="NewPersonRole">
+/// The role of a new person and, when groups give roles, of a person in none (<see cref="FleetNewPersonRoles.Refuse"/>
+/// refuses them); null (missing in settings kept before) for member.
+/// </param>
 internal sealed record CompanyDocument(string Issuer, string ClientId, string? DisplayName, string GroupsClaim, GroupRoleDto[]? GroupRoles = null, string[]? AllowedDomains = null,
-    string[]? AllowedTenants = null, bool? EveryAccount = null);
+    string[]? AllowedTenants = null, bool? EveryAccount = null, string? NewPersonRole = null);
 
 /// <summary>What the audit log records of a change of the settings, never a secret.</summary>
 internal sealed record SignInSettingsAudit(string[] Enabled, string? Issuer, bool RequireSso, string[]? AllowedDomains = null, string[]? AllowedTenants = null,
-    bool? EveryAccount = null);
+    bool? EveryAccount = null, string? NewPersonRole = null);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(SignInSettingsDocument))]
