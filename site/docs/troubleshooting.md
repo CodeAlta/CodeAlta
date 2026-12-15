@@ -214,6 +214,13 @@ Then turn off the failing plugin in plugin management, or read the [logs](#open-
 
 **Plugin build says `plugin.cs` was treated as a project file**: source plugins need a .NET SDK that builds single C# files. Install a supported SDK, restore the files CodeAlta generated in the plugin folder if they were deleted, or start without plugins and fix the plugin.
 
+## Accents cannot be typed (Linux)
+
+On Wayland, GTK 4.20 and later leave the dead keys (`'` then `e` for `é`) and the Compose key to the input method of the desktop. When none runs, as on Hyprland, Sway or KDE Plasma without IBus or Fcitx, CodeAlta Desktop has GTK compose them. When it finds an input method as it starts, it types through it.
+
+- **Accents are still missing**: start CodeAlta with `GTK_IM_MODULE=gtk-im-context-simple alta`.
+- **Your input method types nothing**: CodeAlta started before it, or does not know it. Start the input method first, or start CodeAlta with `GTK_IM_MODULE=wayland alta`.
+
 ## The microphone
 
 [Speech to prompt](speech.md) is a feature of CodeAlta Desktop.

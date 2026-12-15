@@ -87,6 +87,9 @@ sequenceDiagram
 - **The window comes first.** It is created hidden, given its placement and its theme color (from
   `appearance.json`) before it is shown, so it never appears in the wrong place or flashes white. It shows
   `splash.html`, which names the step of the start (`DesktopStartupStatus`, read from `/startup-status.json`).
+- **The keys of Linux.** Before the first window, `DesktopInputMethod` gives GTK its own input method on Wayland when
+  the session runs none: from GTK 4.20 on, the one GTK takes there composes no dead key. An input method of the
+  session (IBus, Fcitx, a keyboard on the screen) or a `GTK_IM_MODULE` of the user is kept.
 - **The host starts beside the view**, not before it, and the work the first page does not need (model
   providers, three at a time; search; deferred plugin work) waits for `DesktopStartupGate`: the first workspace
   snapshot served plus a moment for the page to draw it, with a bound. The window is never shown empty and the

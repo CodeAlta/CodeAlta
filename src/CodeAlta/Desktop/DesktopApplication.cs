@@ -576,6 +576,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         };
         // The Search plugin exists before the host; the index it signals is created once the host runs.
         state.SearchRelay = new Search.DesktopSearchRelay();
+        if (OperatingSystem.IsLinux()) DesktopInputMethod.Apply();
         var window = state.Window = application.CreateWindow(DesktopWindowChrome.WindowOptions(options.Developer, appearance));
         application.MainWindow = window;
         var windows = state.DesktopWindows = new Windows.DesktopWindows(application, options.DataRoot, options.Developer);
