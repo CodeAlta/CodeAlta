@@ -209,12 +209,12 @@ internal sealed class CdpConnection : IAsyncDisposable
                 Dispatch(buffer.WrittenMemory);
             }
         }
-        catch (OperationCanceledException) when (_closing.IsCancellationRequested)
+        catch (OperationCanceledException) when (_closing.IsCancellationRequested || _closedHere)
         {
         }
-        catch (OperationCanceledException exception) when (exception.InnerException is WebSocketException)
+        catch (OperationCanceledException exception) when (exception.InnerException is WebSocketException or IOException or ObjectDisposedException)
         {
-            // ReceiveAsync can report a broken close handshake as an aborted read before our token is canceled.
+            // ReceiveAsync can report a broken close handshake or aborted transport read before our token is canceled.
             failure = exception.InnerException;
         }
         catch (Exception exception) when (exception is WebSocketException or InvalidDataException or JsonException or ObjectDisposedException or IOException or InvalidOperationException)
