@@ -304,6 +304,11 @@ In CodeAlta Desktop, the work between two messages (reasoning, tool calls, jobs)
 
 In CodeAlta Desktop, **Attachments…** in the menu of a session, or in **…** under the prompt (or the command **Session Attachments**), opens a window with every attachment of the session: the images and files you attached to its prompts and the images tools showed the model, such as screenshots. They are grouped by day, newest first; **Pasted**, **From tools** and **Files** narrow them, and the search finds a title or the name of a tool. The slider in the bar, `Ctrl`+`+` and `Ctrl`+`−` (`Cmd` on macOS) or `Ctrl` with the wheel change the size of the tiles, which the window keeps. Click an image to see it larger: the arrow keys go to the other images of the session, and **Go to message** closes the window and scrolls the timeline to the message that holds it. Click a file for **Go to message** and, for a session of this computer, **Reveal in Finder** (**Reveal in File Explorer** on Windows), which shows the copy CodeAlta keeps. Agents list the same attachments with `alta session attachments <session-id>`.
 
+<figure class="alta-figure my-4">
+  <img src="{{site.basepath}}/img/alta-desktop-session-attachments.webp" alt="The Attachments window of a session in CodeAlta Desktop: a search field, the filters All 248, Pasted 5, From tools 243 and Files 0, the slider of the size of the tiles, and under the day Tuesday, December 15, 2026 a grid of images of a game character and its renders, each with its title and time" loading="lazy">
+  <figcaption class="small text-secondary mt-2">The attachments of a session, newest first by day, with the slider of the size of the tiles.</figcaption>
+</figure>
+
 ### Entry appearance
 
 **Settings > Appearance > Entry appearance** (off by default) dims the entries you read less: its preset shows intermediate answers and tool calls at 70%, and reasoning, system prompts, status and plugin cards at 50%, at full strength under the pointer. Errors and requests that need you are never dimmed. **Customize** sets the opacity, tint, border and shadow of each entry type; **Reset all** restores the preset.
