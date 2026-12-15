@@ -389,7 +389,7 @@ test("the owner links a passkey, turns company sign-in on and requires it, and t
       [["Passkey", true], ["Microsoft", true], ["Google · Not registered yet", true], ["GitHub", true]]);
     // The fields of the company's provider show once it is turned on.
     assert.equal(await page.evaluate(`document.querySelector('.fleet-sign-in-company')`), null);
-    await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-dialog .bp6-switch')].find(label => label.textContent === 'SSO').querySelector('input').click()`);
+    await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-dialog .bp6-switch')].find(label => label.textContent === 'Single sign-on (SSO)').querySelector('input').click()`);
     await page.until(`document.querySelector('.fleet-sign-in-dialog [role=alert]')?.textContent === 'SSO needs its issuer and client id.'`, "the provider is needed");
     // The redirect to register is the one company sign-in comes back to: localhost, since Entra ID's Web platform takes no 127.0.0.1.
     assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-redirect code, .fleet-sign-in-redirect small')].map(item => item.textContent)`),
@@ -477,7 +477,7 @@ test("confirming a change with an account that is not theirs names the ways in t
     await page.until(`document.querySelectorAll('.fleet-sign-in-logins .bp6-tag').length === 2`, "the two ways in listed");
     await page.clickText(".fleet-server-sign-in .bp6-button", "Change…");
     await page.until(`document.querySelector('.fleet-sign-in-dialog .fleet-sign-in-methods')`, "the form");
-    await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-dialog .bp6-switch')].find(label => label.textContent === 'SSO').querySelector('input').click()`);
+    await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-dialog .bp6-switch')].find(label => label.textContent === 'Single sign-on (SSO)').querySelector('input').click()`);
     await page.evaluate(`(() => { const inputs = [...document.querySelectorAll('.fleet-sign-in-dialog .fleet-server-form .bp6-input')];
       const set = (input, value) => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })); };
       set(inputs[0], 'https://login.contoso.example/v2.0'); set(inputs[1], 'contoso-client'); return true; })()`);

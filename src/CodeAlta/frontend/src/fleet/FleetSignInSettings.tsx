@@ -436,7 +436,10 @@ function SignInDialog({ server, epoch, api, view, logins, onClose }: {
             checked={draft.enabled.includes(method.id)} onChange={event => toggle(method.id, event.currentTarget.checked)}
             labelElement={<span className="fleet-sign-in-method-label"><SignInMethodIcon method={method.id} />{method.id === "passkey" ? t("Passkey") : method.name}{!method.available && <span className="muted-text"> · {t("Not registered yet")}</span>}</span>} />)}
         </div>
-        <Switch checked={draft.enabled.includes("company")} disabled={working} labelElement={<span className="fleet-sign-in-method-label"><SignInMethodIcon method="company" />{t("SSO")}</span>} onChange={event => toggle("company", event.currentTarget.checked)} />
+        <div className="fleet-sign-in-sso">
+          <Switch checked={draft.enabled.includes("company")} disabled={working} labelElement={<span className="fleet-sign-in-method-label"><SignInMethodIcon method="company" />{t("Single sign-on (SSO)")}</span>} onChange={event => toggle("company", event.currentTarget.checked)} />
+          <small className="muted-text">{t("OpenID Connect: Authentik, Keycloak, Entra ID, Okta…")}</small>
+        </div>
         {(draft.enabled.includes("company") || hasCompany(draft)) && <div className="fleet-sign-in-company">
           <label><span>{t("Provider address")}</span>
             <InputGroup value={draft.issuer} disabled={working} placeholder="https://auth.example.com/application/o/codealta/" spellCheck={false}
