@@ -7646,7 +7646,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                   && admitted() && currentView.current === "workspace" && !settingsVisible.current && currentHostEpoch.current === status?.hostEpoch }}
                 preferredComposerHeight={composerHeights.get(composerSizeKey(status?.hostEpoch ?? null, tab.projectId, row.id))}
                 onComposerHeight={height => setComposerHeights(sizes => rememberComposerHeight(sizes, composerSizeKey(status?.hostEpoch ?? null, tab.projectId, row.id), height))}
-                onOpenCatalog={navigate} onOpenDocumentation={openDocumentation} onOpenReminders={openSelectedReminders} onOpenHelp={openHelp} onOpenCommands={openCommandSearch}
+                onOpenCatalog={navigate} onOpenDocumentation={openDocumentation} onOpenReminders={openSelectedReminders} onOpenImages={pluginEpoch === null ? undefined : () => openSessionImages(row)} onOpenHelp={openHelp} onOpenCommands={openCommandSearch}
                 readReminders={readReminders} reminderActions={reminderActions} status={status} mutation={mutation}
                 activeReminderCount={activeReminders ? activeReminders.get(row.id) ?? 0 : null}
                 autoSend={autoSend.current?.sessionId === row.id ? { text: autoSend.current.text, images: autoSend.current.images, consume: () => { autoSend.current = null; } } : null}
@@ -8535,7 +8535,7 @@ function promptBackComposer(sessionId: string): PromptBackComposer {
 // The run of a session whose prompt was last given back to its composer: a prompt is given back once, whatever reads the window again.
 const unsentPromptKey = (sessionId: string) => `codealta.desktop.unsentPrompt.${sessionId}`;
 
-function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellCommands, canAdmit, remoteControlRequest = null, cloud = null, session, snapshot, selectedProjectId, preferredComposerHeight, onComposerHeight, infoTrigger: sharedInfoTrigger, infoLifetime, remindersTrigger: sharedRemindersTrigger, compactTrigger: sharedCompactTrigger, onOpenReminders, onOpenHelp, onOpenCommands, onOpenDocumentation, readReminders, reminderActions, status, mutation, submissions, timelineImages, toolRecords, steering, compaction, abortRuns, queue, draftIndicators, askActions, display, scrollMemory, runtimeReader, permissionReviewer, heldReviewer, inputReviewer, configuration: configurationSnapshot, selections, timelineCommand, onOpenCatalog, visible = true, active = true, observing = true, notesHidden = false, notesMemory, onActivate, notesReader, activeReminderCount = null, autoSend = null, onRunActivity, automation, workCards, rewinds = 0, branch = null, bookmarks = null, lineage, waitingSubSessions, subSessions, archive = null, sessionSpaces = null, heldElsewhere = null }: {
+function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellCommands, canAdmit, remoteControlRequest = null, cloud = null, session, snapshot, selectedProjectId, preferredComposerHeight, onComposerHeight, infoTrigger: sharedInfoTrigger, infoLifetime, remindersTrigger: sharedRemindersTrigger, compactTrigger: sharedCompactTrigger, onOpenReminders, onOpenImages, onOpenHelp, onOpenCommands, onOpenDocumentation, readReminders, reminderActions, status, mutation, submissions, timelineImages, toolRecords, steering, compaction, abortRuns, queue, draftIndicators, askActions, display, scrollMemory, runtimeReader, permissionReviewer, heldReviewer, inputReviewer, configuration: configurationSnapshot, selections, timelineCommand, onOpenCatalog, visible = true, active = true, observing = true, notesHidden = false, notesMemory, onActivate, notesReader, activeReminderCount = null, autoSend = null, onRunActivity, automation, workCards, rewinds = 0, branch = null, bookmarks = null, lineage, waitingSubSessions, subSessions, archive = null, sessionSpaces = null, heldElsewhere = null }: {
   sideQuestions: SideQuestions;
   shellCommands: ShellCommands;
   canAdmit: () => boolean;
@@ -8598,6 +8598,8 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
   infoLifetime: SessionInfoLifetime;
   remindersTrigger: RefObject<HTMLButtonElement | null>;
   onOpenReminders: (sessionId: string, epoch: string, projectId: string | null) => void;
+  /** Opens the window of the images of the session; absent where its images cannot be read. */
+  onOpenImages?: () => void;
   onOpenHelp: () => void;
   onOpenCommands: () => void;
   onOpenCatalog: (page: "models" | "prompts" | "providers") => void;
@@ -8947,7 +8949,7 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
               persistedUsage={persistedUsage} usageTarget={ownedSession && verifiedReminderCountTarget(snapshot, session, selectedProjectId) ? {
                 epoch: status.hostEpoch, sessionId: session.id, createdAt: session.createdAt, scope: selectedProjectId === null ? "global" : "project",
                 projectId: selectedProjectId, expectedProjectPath: selectedProjectId === null ? null : session.workspacePath } : null}
-              onOpenCatalog={onOpenCatalog} onOpenDocumentation={onOpenDocumentation} timelineNotices={timelineNotices} liveState={ownedSession ? live : null} inputLifetime={infoLifetime} remindersTrigger={remindersTrigger} compactTrigger={compactTrigger} infoControl={infoControl} projectId={selectedProjectId} onOpenReminders={() => onOpenReminders(session.id, status.hostEpoch!, selectedProjectId)} onOpenHelp={onOpenHelp} onOpenCommands={onOpenCommands}
+              onOpenCatalog={onOpenCatalog} onOpenDocumentation={onOpenDocumentation} timelineNotices={timelineNotices} liveState={ownedSession ? live : null} inputLifetime={infoLifetime} remindersTrigger={remindersTrigger} compactTrigger={compactTrigger} infoControl={infoControl} projectId={selectedProjectId} onOpenReminders={() => onOpenReminders(session.id, status.hostEpoch!, selectedProjectId)} onOpenImages={onOpenImages} onOpenHelp={onOpenHelp} onOpenCommands={onOpenCommands}
               onSideQuestion={ownedSession && !session.machineId ? question => { shellCommands.close(session.id); if (question) sideQuestions.ask(session.id, question); else sideQuestions.list(session.id); } : undefined}
               sideQuestionCount={sideQuestionView.threads.length}
               onSideQuestions={() => { if (sideQuestions.isOpen(session.id)) sideQuestions.close(session.id); else { shellCommands.close(session.id); sideQuestions.list(session.id); } }}
