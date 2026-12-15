@@ -98,8 +98,8 @@ public static class PromptImageHistory
     /// <param name="details">The details of a completed user or tool-output content event.</param>
     /// <returns>
     /// The <c>localImage</c> input items, then the entries of a legacy <c>attachments</c> list, then the
-    /// <c>localImage</c> items of a tool result. A missing title is the file name and a missing media type is
-    /// <c>image/*</c>.
+    /// <c>localImage</c> items of a tool result. A missing title is the name of the file the tool read, when it read one
+    /// alone (<c>readFiles</c>), else the name of the saved file; a missing media type is <c>image/*</c>.
     /// </returns>
     public static IReadOnlyList<PromptImageAttachmentReference> ReadImages(JsonElement? details)
     {
@@ -121,11 +121,25 @@ public static class PromptImageHistory
         if (root.TryGetProperty("result", out var result) && result.ValueKind == JsonValueKind.Object
             && result.TryGetProperty("items", out var resultItems) && resultItems.ValueKind == JsonValueKind.Array)
         {
+            // A tool that read one picture (Claude Code's Read) names it by its file, not by the copy the session saved.
+            var read = ReadFileName(root);
             foreach (var item in resultItems.EnumerateArray())
-                if (IsLocalImage(item)) Add(images, Text(item, "path"), Text(item, "displayName"), Text(item, "mediaType"));
+                if (IsLocalImage(item)) Add(images, Text(item, "path"), Text(item, "displayName") ?? read, Text(item, "mediaType"));
         }
 
         return images;
+    }
+
+    // The name of the one file a tool read, as its details record it; null when it read none or several.
+    private static string? ReadFileName(JsonElement details)
+    {
+        if (!details.TryGetProperty("readFiles", out var files) || files.ValueKind != JsonValueKind.Array || files.GetArrayLength() != 1) return null;
+        var file = files[0];
+        if (file.ValueKind != JsonValueKind.String) return null;
+        string? path;
+        try { path = file.GetString(); }
+        catch (InvalidOperationException) { return null; } // An escaped unpaired surrogate is not text.
+        return string.IsNullOrWhiteSpace(path) || FileName(path) is not { Length: > 0 } name ? null : name;
     }
 
     /// <summary>Lists the files attached to a user message (its <c>localFile</c> input items), in their order.</summary>

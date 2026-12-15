@@ -433,6 +433,24 @@ public sealed class DesktopPromptImagesTests
     }
 
     [TestMethod]
+    public async Task List_NamesAnImageOfAToolThatReadOneFile_ByThatFile()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var shot = await fixture.SaveAsync(("shot", Png));
+        JsonElement Details(string readFiles) => JsonDocument.Parse($$$"""
+            {"toolCallId":"call-1","toolName":"Read","readFiles":{{{readFiles}}},"result":{"success":true,"items":[
+            {"$type":"localImage","path":{{{JsonSerializer.Serialize(shot[0].Path)}}},"mediaType":"image/png"}]}}
+            """).RootElement.Clone();
+        var one = await fixture.AddAsync(ToolOutput("Read it.", Details("""["/repo/site/img/home.webp"]""")));
+        var several = await fixture.AddAsync(ToolOutput("Read them.", Details("""["/repo/a.png", "/repo/b.png"]""")));
+
+        var listed = (await fixture.Service.ListAsync(new(Epoch, Fixture.SessionId), default)).Attachments!;
+
+        Assert.AreEqual("home.webp", listed.Single(attachment => attachment.Offset == one).Title);
+        Assert.AreEqual(Path.GetFileName(shot[0].Path), listed.Single(attachment => attachment.Offset == several).Title, "Several files read: the saved copy names it.");
+    }
+
+    [TestMethod]
     public async Task RevealFile_ShowsOnlyAFileOfTheSessionsFolder_ThatAMessageAttached()
     {
         await using var fixture = await Fixture.CreateAsync();
