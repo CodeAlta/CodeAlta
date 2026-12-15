@@ -221,6 +221,8 @@ export function ArtboardCanvas({
   }, []);
   const selectedBoardIdSet = useMemo(() => new Set(selectedBoardIds), [selectedBoardIds]);
   const selectedBoardId = selectedBoardIds[0] ?? null;
+  const selectedBoardIdRef = useRef(selectedBoardId);
+  selectedBoardIdRef.current = selectedBoardId;
   const selectedPageBoards = useMemo(
     () => pageBoards.filter(b => selectedBoardIdSet.has(b.id)),
     [pageBoards, selectedBoardIdSet],
@@ -412,7 +414,7 @@ export function ArtboardCanvas({
             if (pointingRef.current) bridge.pickMode(true);
             const targetBoardId = id === "__focused__" ? focusedBoardRef.current?.id : id;
             const curNodes = selectedNodeIdsRef.current;
-            if (curNodes.length > 0 && (!selectedBoardId || targetBoardId === selectedBoardId)) {
+            if (curNodes.length > 0 && (!selectedBoardIdRef.current || targetBoardId === selectedBoardIdRef.current)) {
               bridge.select(curNodes);
             }
           },
@@ -423,6 +425,9 @@ export function ArtboardCanvas({
           onPick: pick => commentPickRef.current?.(pick, iframe, resolveArtboard()),
           onThreadClick: hit => threadPinClickRef.current?.(hit, iframe, resolveArtboard()),
           onSelection: ids => {
+            // connect() clears the new document's selection before the bridge is registered.
+            // Only a selection from a connected frame should change the chosen artboard.
+            if (bridgeMapRef.current.get(id) !== bridge) return;
             const ownerBoardId = id === "__focused__" ? (focusedBoardRef.current?.id ?? null) : id;
             if (id !== "__focused__") {
               setLastFocusedBoardId(id);
@@ -613,11 +618,16 @@ export function ArtboardCanvas({
   const marqueeCleanupRef = useRef<(() => void) | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const resizeCleanupRef = useRef<(() => void) | null>(null);
-  useEffect(() => () => {
+  // Changing views keeps the canvas mounted, but ends any gesture started in the old view.
+  useLayoutEffect(() => () => {
     marqueeCleanupRef.current?.();
     dragCleanupRef.current?.();
     resizeCleanupRef.current?.();
-  }, []);
+    suppressClickRef.current = false;
+    panStart.current = null;
+    setPanning(false);
+    setSpacePanning(false);
+  }, [viewMode]);
 
   const startMarquee = (event: React.PointerEvent<HTMLDivElement>) => {
     const stageEl = stageRef.current;
@@ -836,6 +846,50 @@ export function ArtboardCanvas({
     target.addEventListener("lostpointercapture", onCancel);
   };
 
+  const requestApplyBoardOrder = useCallback(async () => {
+    if (!onPreviewApplyBoardOrder) return;
+    // Derive spatial reading order (top-to-bottom row buckets, then left-to-right) from selected boards (if >= 2) or all page boards.
+    const source = selectedPageBoards.length >= 2 ? selectedPageBoards : pageBoards;
+    const rowBucket = 540;
+    const orderedIds = [...source]
+      .sort((a, b) => {
+        const ra = Math.round(a.y / rowBucket);
+        const rb = Math.round(b.y / rowBucket);
+        return ra !== rb ? ra - rb : a.x - b.x;
+      })
+      .map(b => b.id);
+    const preview = await onPreviewApplyBoardOrder(orderedIds);
+    if (preview) setBoardOrderPreview(preview);
+  }, [onPreviewApplyBoardOrder, selectedPageBoards, pageBoards]);
+
+  const confirmApplyBoardOrder = useCallback(async () => {
+    if (!boardOrderPreview || !onConfirmApplyBoardOrder || applyingOrder) return;
+    setApplyingOrder(true);
+    try {
+      await onConfirmApplyBoardOrder(boardOrderPreview.afterOrder, boardOrderPreview.revision);
+      setBoardOrderPreview(null);
+    } finally {
+      setApplyingOrder(false);
+    }
+  }, [boardOrderPreview, onConfirmApplyBoardOrder, applyingOrder]);
+
+  // Two-tier iframe budgeting in Slides Board mode:
+  // - Live scripted iframes (capped at 12) for editing, dragging, selected, and zoomed-in/interactive slides.
+  // - Lightweight script-less static frames (capped at 64) for all other visible slides so zoomed-out boards
+  //   render every real slide instead of leaving cards on generic SVG skeletons, while 300-slide decks stay fast.
+  const slidesBoardTiers = useMemo(() => {
+    if (viewMode !== "board" || board.kind !== "slides") return null;
+    return selectSlidesBoardRenderTiers({
+      boards: pageBoards,
+      camera,
+      viewport,
+      editingBoardId,
+      draggingIds: dragging?.ids ?? null,
+      selectedIds: selectedBoardIdSet,
+      interactiveMode: pointing || tool === "interact",
+    });
+  }, [viewMode, board.kind, editingBoardId, dragging, selectedBoardIdSet, pageBoards, camera, viewport, pointing, tool]);
+
   // Grid View: scannable gallery cards of every artboard across pages (full-width thumbnails, no floating toolbar occlusion).
   if (viewMode === "grid") {
     return (
@@ -958,50 +1012,6 @@ export function ArtboardCanvas({
       )}
     </div>
   );
-
-  const requestApplyBoardOrder = useCallback(async () => {
-    if (!onPreviewApplyBoardOrder) return;
-    // Derive spatial reading order (top-to-bottom row buckets, then left-to-right) from selected boards (if >= 2) or all page boards.
-    const source = selectedPageBoards.length >= 2 ? selectedPageBoards : pageBoards;
-    const rowBucket = 540;
-    const orderedIds = [...source]
-      .sort((a, b) => {
-        const ra = Math.round(a.y / rowBucket);
-        const rb = Math.round(b.y / rowBucket);
-        return ra !== rb ? ra - rb : a.x - b.x;
-      })
-      .map(b => b.id);
-    const preview = await onPreviewApplyBoardOrder(orderedIds);
-    if (preview) setBoardOrderPreview(preview);
-  }, [onPreviewApplyBoardOrder, selectedPageBoards, pageBoards]);
-
-  const confirmApplyBoardOrder = useCallback(async () => {
-    if (!boardOrderPreview || !onConfirmApplyBoardOrder || applyingOrder) return;
-    setApplyingOrder(true);
-    try {
-      await onConfirmApplyBoardOrder(boardOrderPreview.afterOrder, boardOrderPreview.revision);
-      setBoardOrderPreview(null);
-    } finally {
-      setApplyingOrder(false);
-    }
-  }, [boardOrderPreview, onConfirmApplyBoardOrder, applyingOrder]);
-
-  // Two-tier iframe budgeting in Slides Board mode:
-  // - Live scripted iframes (capped at 12) for editing, dragging, selected, and zoomed-in/interactive slides.
-  // - Lightweight script-less static frames (capped at 64) for all other visible slides so zoomed-out boards
-  //   render every real slide instead of leaving cards on generic SVG skeletons, while 300-slide decks stay fast.
-  const slidesBoardTiers = useMemo(() => {
-    if (board.kind !== "slides") return null;
-    return selectSlidesBoardRenderTiers({
-      boards: pageBoards,
-      camera,
-      viewport,
-      editingBoardId,
-      draggingIds: dragging?.ids ?? null,
-      selectedIds: selectedBoardIdSet,
-      interactiveMode: pointing || tool === "interact",
-    });
-  }, [board.kind, editingBoardId, dragging, selectedBoardIdSet, pageBoards, camera, viewport, pointing, tool]);
 
   // Focused View: full-bleed standalone specimen (or active artboard) with zero overlay pill occlusion.
   if (viewMode === "focused") {
