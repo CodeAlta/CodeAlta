@@ -2733,7 +2733,8 @@ button.project-context-pull:hover, button.project-context-pull:focus-visible, bu
 .session-attachments-slider { width: 140px; min-width: 140px; }
 .session-attachments-slider > .bp6-slider { min-width: 0; }
 .session-attachments-note { margin: 0; color: var(--muted); font-size: 12px; }
-.session-attachments-grid { flex: 1 1 auto; min-height: 0; overflow: auto; padding-right: 4px; }
+/* Room at the edges for the ring of a hovered or focused tile, which the scrolling grid would clip. */
+.session-attachments-grid { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0 4px 2px 2px; }
 .session-attachments-loading { display: flex; justify-content: center; padding: 32px; }
 .session-attachments-day + .session-attachments-day { margin-top: 14px; }
 .session-attachments-day > h3 { position: sticky; top: 0; z-index: 1; margin: 0 0 6px; padding: 4px 0; background: var(--panel); color: var(--muted); font-size: 12px; font-weight: 600; }

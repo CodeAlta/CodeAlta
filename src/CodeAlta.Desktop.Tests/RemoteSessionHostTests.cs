@@ -70,6 +70,11 @@ public sealed class RemoteSessionHostTests
         static SessionAttachmentList Parse(string text) => RemoteSessionHost.ParseAttachments(text, "s", default);
         var transcript = file + "\n" + summary;
         Assert.AreEqual("application/octet-stream", Parse(transcript).Attachments.Single().MediaType);
+        Assert.IsTrue(Parse(transcript.Replace("\"truncated\":false", "\"truncated\":true", StringComparison.Ordinal)).Truncated);
+        // A machine of an older version lists images only, without their kind.
+        var unkinded = Parse(transcript.Replace("\"kind\":\"file\",", "", StringComparison.Ordinal)).Attachments.Single();
+        Assert.AreEqual(SessionAttachmentKind.Image, unkinded.Kind);
+        Assert.AreEqual("image/*", unkinded.MediaType);
         foreach (var bad in new[] { file, summary, file + "\n" + transcript, transcript.Replace("\"file\"", "\"other\"", StringComparison.Ordinal),
             transcript.Replace("\"s\"", "\"another\"", StringComparison.Ordinal), transcript.Replace("\"1\"", "null", StringComparison.Ordinal),
             transcript.Replace("\"index\":0", "\"index\":-1", StringComparison.Ordinal) })
