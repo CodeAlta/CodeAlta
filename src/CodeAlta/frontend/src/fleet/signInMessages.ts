@@ -239,4 +239,10 @@ export const signInMessages = {
     "Verknüpfe zuerst einen Anmeldeweg: Einen Computer oder Wiederherstellungsschlüssel hinzuzufügen erfordert eine erneute Anmeldung damit.",
     "先にサインイン方法をリンクしてください。コンピューターや回復キーの追加には、もう一度サインインする方法が必要です。",
     "请先关联一种登录方式：添加计算机或恢复密钥需要用它重新登录。"],
+  "Link your own {method} account: otherwise, signing in with it on another computer makes a second person.": [
+    "Vincula tu propia cuenta de {method}: si no, iniciar sesión con ella en otro equipo crea una segunda persona.",
+    "Liez votre propre compte {method} : sinon, vous connecter avec lui sur un autre ordinateur crée une deuxième personne.",
+    "Verknüpfe dein eigenes {method}-Konto: Sonst entsteht bei der Anmeldung damit auf einem anderen Computer eine zweite Person.",
+    "ご自身の {method} アカウントをリンクしてください。リンクしないと、別のコンピューターでそれを使ってサインインしたときに 2 人目の人物が作成されます。",
+    "关联你自己的 {method} 账户：否则，在另一台计算机上用它登录会创建第二个人员。"],
 } satisfies Record<string, Row>;

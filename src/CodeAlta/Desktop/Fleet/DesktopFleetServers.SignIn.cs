@@ -59,6 +59,19 @@ internal sealed partial class DesktopFleetServers
     public Task<SignInMethodsResponse> GetSignInMethodsAsync(Uri address, string? certificatePin, CancellationToken cancellationToken)
         => FleetServerClient.GetSignInMethodsAsync(address, Handler, certificatePin, cancellationToken);
 
+    /// <summary>Reads the ways a person may sign in to the server of a link now, which are also the ones they may link.</summary>
+    /// <param name="linkId">The link.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>The methods.</returns>
+    /// <exception cref="KeyNotFoundException">No such link.</exception>
+    /// <exception cref="FleetServerException">The server refused.</exception>
+    /// <exception cref="HttpRequestException">The server does not answer.</exception>
+    public Task<SignInMethodsResponse> GetLinkedSignInMethodsAsync(string linkId, CancellationToken cancellationToken)
+    {
+        var link = _store.List().FirstOrDefault(candidate => candidate.Id == linkId) ?? throw new KeyNotFoundException($"No server link has the id '{linkId}'.");
+        return FleetServerClient.GetSignInMethodsAsync(link.Address, Handler, link.CertificatePin, cancellationToken);
+    }
+
     /// <summary>
     /// Starts a sign-in with a code (GitHub) to join a server: the server asks the provider for the code the person enters;
     /// <see cref="JoinWithSignInAsync"/> with its handle then waits for it.

@@ -104,7 +104,7 @@ const api: FleetServerApi = {
     updates = { ...updates, policy: { ...updates.policy, mode: request.mode, pinnedVersion: request.pinnedVersion, window: request.window, timeZone: request.timeZone } };
     return { status: "ok", message: null };
   },
-  signInSettings: async () => ({ status: "ok", settings: signIn, logins, message: null, approvals, linkApprovals }),
+  signInSettings: async () => ({ status: "ok", settings: signIn, logins, message: null, approvals, linkApprovals, offered: null }),
   approveSignInLink: async (request: { approvalId: string; digest: string }) => {
     calls.push(JSON.stringify({ approvedLink: request.approvalId, digest: request.digest }));
     linkApprovals = linkApprovals.filter(approval => approval.id !== request.approvalId);
@@ -119,13 +119,13 @@ const api: FleetServerApi = {
     calls.push(JSON.stringify({ signIn: { version: request.version, enabled: request.enabled, issuer: request.issuer, clientId: request.clientId, secret: request.clientSecret,
       name: request.displayName, requireSso: request.requireSso, domains: request.allowedDomains, confirmWith: request.confirmWith } }));
     // As the server: a change of the company sign-in waits for the owner to sign in again.
-    if (request.issuer !== signIn.issuer && !request.confirmWith) return { status: "sign_in.confirmation_required", settings: null, logins: [], message: null, approvals: null, linkApprovals: null };
+    if (request.issuer !== signIn.issuer && !request.confirmWith) return { status: "sign_in.confirmation_required", settings: null, logins: [], message: null, approvals: null, linkApprovals: null, offered: null };
     // As the server: the Microsoft account the person picks to confirm is not one linked to them.
-    if (request.confirmWith === "microsoft") return { status: "sign_in.not_linked", settings: null, logins: [], message: "This account is not linked to you: confirm with a method linked to you.", approvals: null, linkApprovals: null };
+    if (request.confirmWith === "microsoft") return { status: "sign_in.not_linked", settings: null, logins: [], message: "This account is not linked to you: confirm with a method linked to you.", approvals: null, linkApprovals: null, offered: null };
     signIn = { ...signIn, version: signIn.version + 1, issuer: request.issuer, clientId: request.clientId, hasClientSecret: !!request.clientSecret, displayName: request.displayName,
       requireSso: request.requireSso, allowedDomains: request.allowedDomains ?? [], methods: signIn.methods.map(method => ({ ...method, enabled: request.enabled.includes(method.id),
         name: method.id === "company" ? request.displayName ?? method.name : method.name, available: method.id === "company" ? !!request.issuer : method.available })) };
-    return { status: "ok", settings: signIn, logins: [], message: null, approvals: null, linkApprovals: null };
+    return { status: "ok", settings: signIn, logins: [], message: null, approvals: null, linkApprovals: null, offered: null };
   },
   // GitHub gives a code and waits for the person, until Cancel; the others link at once.
   startSignInCode: async (request: FleetSignInCodeRequest) => {
@@ -169,6 +169,9 @@ Object.assign(window, { fleetFixture: { calls, skip: (count: number) => { skippe
   logins: () => { logins = [
     { method: "company", name: "alex@contoso.example", createdAt: "2026-11-01T08:00:00Z", lastUsedAt: null, id: "a_company" },
     { method: "microsoft", name: "alex@outlook.com", createdAt: "2026-11-02T08:00:00Z", lastUsedAt: null, id: "a_microsoft" }]; },
+  // The owner turned on the company's sign-in, Contoso, without linking their own account.
+  company: () => { signIn = { ...signIn, issuer: "https://login.contoso.example", clientId: "contoso-client", displayName: "Contoso",
+    methods: signIn.methods.map(method => method.id === "company" ? { ...method, name: "Contoso", enabled: true, available: true } : method) }; },
   askLink: () => { linkApprovals = [{ id: "link-1", requestedBy: "Laptop", method: "passkey", digest: "digest-of-the-link-shown", expiresAt: "2026-11-04T12:10:00Z" }]; },
   ask: () => { approvals = [{ id: "approval-1", requestedBy: "Office desktop", issuer: "https://login.contoso.example", clientId: "contoso-client", secretChanges: true,
     allowedDomains: ["contoso.example"], allowedTenants: [], requireSso: true, enabled: ["company", "passkey"], expiresAt: "2026-11-04T12:10:00Z",

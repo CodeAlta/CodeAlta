@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { FleetSignInApprovalView, FleetSignInSettingsView } from "#neoastra";
-import { allowedValues, approvalLines, confirmWays, isEntraIssuer, orderedSignInMethods, removableLogin, signInCode, signInDraft, signInDraftProblem, signInProblem, signInSummary } from "./signIn";
+import { allowedValues, approvalLines, companyLinkMissing, confirmWays, isEntraIssuer, linkOffers, orderedSignInMethods, removableLogin, signInCode, signInDraft, signInDraftProblem, signInProblem, signInSummary } from "./signIn";
 const settings = (look: Partial<FleetSignInSettingsView> = {}): FleetSignInSettingsView => ({ methods: [
   { id: "company", name: "Contoso", enabled: true, available: true }, { id: "passkey", name: "Passkey", enabled: true, available: true },
   { id: "microsoft", name: "Microsoft", enabled: true, available: false }, { id: "google", name: "Google", enabled: false, available: true },
@@ -14,6 +14,20 @@ test("the groups that give roles name each group once, by its id", () => {
   assert.deepEqual(draft.groupRoles, [{ group: "g-admins", role: "admin" }]);
   assert.equal(signInDraftProblem({ ...draft, groupRoles: [...draft.groupRoles, { group: " ", role: "member" }] }), "Each group needs its id.");
   assert.equal(signInDraftProblem({ ...draft, groupRoles: [...draft.groupRoles, { group: "g-admins ", role: "auditor" }] }), "A group gives one role.");
+});
+
+test("Link… offers the company's account where the server offers it, and a passkey always", () => {
+  const offered = [{ id: "company", name: "Contoso", breakGlass: false }, { id: "github", name: "GitHub", breakGlass: false }];
+  assert.deepEqual(linkOffers(offered, null), ["company", "passkey", "github"], "what the server tells every person");
+  assert.deepEqual(linkOffers(null, settings()), ["company", "passkey", "github"], "an owner's settings, from a server that does not say");
+  assert.deepEqual(linkOffers(null, null), ["passkey", "microsoft", "google", "github"], "neither: every account but the company's");
+});
+
+test("an owner who turned company sign-in on is reminded to link their own account until they did", () => {
+  assert.equal(companyLinkMissing(settings(), []), true);
+  assert.equal(companyLinkMissing(settings(), [{ method: "company", name: "alex@contoso.example", createdAt: "2026-11-01T08:00:00Z", lastUsedAt: null, id: "a_company" }]), false);
+  assert.equal(companyLinkMissing(settings({ methods: settings().methods.map(method => method.id === "company" ? { ...method, enabled: false } : method) }), []), false);
+  assert.equal(companyLinkMissing(null, []), false, "a member does not set it up");
 });
 
 test("the company's sign-in comes first, then a passkey, then the linked accounts", () => {

@@ -290,6 +290,27 @@ test("another computer of the person asks to add a way to sign in: this one appr
   }, options);
 });
 
+test("an owner who turned company sign-in on links their own account from the reminder, which then goes", { skip: !edge, timeout: testLimit(90_000) }, async () => {
+  await withCanvas(async page => {
+    await page.until(`document.querySelector('.fleet-sign-in-summary')`, "the sign-in of the server");
+    assert.equal(await page.evaluate(`document.querySelector('.fleet-sign-in-link-company')`), null, "no reminder without company sign-in");
+    await page.evaluate(`window.fleetFixture.company()`);
+    // The host announces the change: the row reads it again.
+    await page.evaluate(`window.fleetFixture.announce()`);
+    await page.until(`document.querySelector('.fleet-sign-in-link-company')`, "the reminder");
+    await page.clickText(".fleet-server-sign-in .bp6-button", "Link…");
+    await page.until(`[...document.querySelectorAll('.bp6-menu-item')].some(item => item.textContent === 'Link Contoso')`, "the company's account offered");
+    await page.clickText(".fleet-server-sign-in .bp6-button", "Link…");
+    await page.until(`!document.querySelector('.bp6-menu-item')`, "the menu closed");
+    assert.equal(await page.evaluate(`document.querySelector('.fleet-sign-in-link-company').textContent`),
+      "Link your own Contoso account: otherwise, signing in with it on another computer makes a second person.Link Contoso");
+    await page.clickText(".fleet-sign-in-link-company .bp6-button", "Link Contoso");
+    await page.until(`!document.querySelector('.fleet-sign-in-link-company') && document.querySelectorAll('.fleet-sign-in-logins .bp6-tag').length === 1`, "linked");
+    assert.deepEqual((await calls(page)).filter(call => call.linkSignIn), [{ linkSignIn: "company" }], "the person's first way in, at once");
+    assert.deepEqual(page.problems, []);
+  }, options);
+});
+
 test("each linked account has its mark and a remove button asking beside the row; a company account has none, and Link… still offers an account already linked", { skip: !edge, timeout: testLimit(90_000) }, async () => {
   await withCanvas(async page => {
     await page.until(`document.querySelector('.fleet-sign-in-summary')`, "the sign-in of the server");

@@ -4,8 +4,25 @@ import type { MessageKey } from "../localization";
 /** The sign-in methods a server may offer, in the order the page shows them. */
 export const signInMethodOrder = ["company", "passkey", "microsoft", "google", "github"] as const;
 
-/** The sign-in methods a person links from one of their computers. */
-export const linkableMethods = ["passkey", "microsoft", "google", "github"] as const;
+/** The sign-in methods a person links from one of their computers, the company's account first. */
+export const linkableMethods = ["company", "passkey", "microsoft", "google", "github"] as const;
+
+/**
+ * What Link… offers: a passkey always, and an account of each method the server offers now (`offered`, as it tells every
+ * person), else of each an owner's settings turn on; from a server that says neither, every account but the company's.
+ */
+export function linkOffers(offered: readonly { id: string }[] | null | undefined, settings: FleetSignInSettingsView | null): string[] {
+  const ids = offered ? offered.map(method => method.id) : settings ? settings.methods.filter(method => method.enabled && method.available).map(method => method.id) : null;
+  return linkableMethods.filter(method => method === "passkey" || (ids ? ids.includes(method) : method !== "company"));
+}
+
+/**
+ * Whether an owner turned company sign-in on without linking their own account to it: signing in with it on another
+ * computer would then make a second person.
+ */
+export function companyLinkMissing(settings: FleetSignInSettingsView | null, logins: readonly FleetSignInLoginView[]): boolean {
+  return !!settings?.methods.some(method => method.id === "company" && method.enabled && method.available) && !logins.some(login => login.method === "company");
+}
 
 /** The methods a server offers, ordered: the company's first. */
 export function orderedSignInMethods(methods: readonly FleetSignInMethodView[]): FleetSignInMethodView[] {

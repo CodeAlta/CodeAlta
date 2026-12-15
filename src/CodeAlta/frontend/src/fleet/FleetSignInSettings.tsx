@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { Button, Callout, Dialog, DialogBody, DialogFooter, HTMLSelect, InputGroup, Menu, MenuItem, PopoverNext, Switch, Tag } from "@blueprintjs/core";
-import { fleetServer, type FleetServerView, type FleetSignInApprovalView, type FleetSignInLinkApprovalView, type FleetSignInLoginView, type FleetSignInSettingsView } from "#neoastra";
+import { fleetServer, type FleetServerView, type FleetSignInApprovalView, type FleetSignInLinkApprovalView, type FleetSignInLoginView, type FleetSignInMethodView, type FleetSignInSettingsView } from "#neoastra";
 import { AppIcon } from "../AppIcon";
 import { ActivitySpinner } from "../ActivitySpinner";
 import { useShellLanguage } from "../shellLanguage";
 import type { MessageKey } from "../localization";
 import { serverProblem } from "./fleetServer";
-import { allowedValues, approvalLines, confirmWays, groupRoleChoices, hasCompany, isEntraIssuer, linkableMethods, removableLogin, signInCode, signInDraft, signInDraftProblem, signInProblem, signInSummary, type SignInCode as Code, type SignInDraft } from "./signIn";
+import { allowedValues, approvalLines, companyLinkMissing, confirmWays, groupRoleChoices, hasCompany, isEntraIssuer, linkOffers, removableLogin, signInCode, signInDraft, signInDraftProblem, signInProblem, signInSummary, type SignInCode as Code, type SignInDraft } from "./signIn";
 import { ConfirmPopover } from "../ConfirmPopover";
 import { SignInCode } from "./SignInCode";
 import { SignInMethodIcon } from "./SignInMethodIcon";
@@ -26,13 +26,15 @@ function listOf(locale: string, names: readonly string[]): string {
 }
 
 /**
- * The sign-in of a server, in its card of Settings > Fleet > Server: the methods linked to the person of this computer (a
- * passkey, Microsoft, Google or GitHub), with Link… to add one through the browser (GitHub shows a code to enter there); and, for an owner, how people sign in
- * to the organization, with Change… for the methods, the company's OpenID Connect provider and whether it is required.
+ * The sign-in of a server, in its card of Settings > Fleet > Server: the methods linked to the person of this computer (the
+ * company's account, a passkey, Microsoft, Google or GitHub), with Link… to add one through the browser (GitHub shows a code to enter there); and, for an
+ * owner, how people sign in to the organization, with Change… for the methods, the company's OpenID Connect provider and whether it is required.
  */
 export function ServerSignIn({ server, epoch, api = fleetServer, revision }: { server: FleetServerView; epoch: string; api?: FleetSignInApi; revision: number }) {
   const { t } = useShellLanguage();
   const [settings, setSettings] = useState<FleetSignInSettingsView | null>(null);
+  // The methods the server offers now, as it tells every person: the ones Link… offers.
+  const [offeredMethods, setOfferedMethods] = useState<readonly FleetSignInMethodView[] | null>(null);
   const [logins, setLogins] = useState<readonly FleetSignInLoginView[] | null>(null);
   // Changes of the company sign-in another computer of this person asks this one to approve.
   const [approvals, setApprovals] = useState<readonly FleetSignInApprovalView[]>([]);
@@ -59,6 +61,7 @@ export function ServerSignIn({ server, epoch, api = fleetServer, revision }: { s
     api.signInSettings({ expectedEpoch: epoch, linkId: server.id }, { signal: abort.signal, timeoutMilliseconds: 20_000 }).then(value => {
       if (abort.signal.aborted) return;
       setSettings(value.status === "ok" ? value.settings : null);
+      setOfferedMethods(value.status === "ok" ? value.offered ?? null : null);
       setLogins(value.status === "ok" ? value.logins : null);
       setApprovals(value.status === "ok" ? value.approvals ?? [] : []);
       setLinkApprovals(value.status === "ok" ? value.linkApprovals ?? [] : []);
@@ -175,9 +178,15 @@ export function ServerSignIn({ server, epoch, api = fleetServer, revision }: { s
     setProblem({ key: "The sign-in was cancelled." });
   }
 
+  // Links a method from Link…: the person's first way in at once, any other once they chose how to confirm it.
+  function startLink(method: string) {
+    if (logins && logins.length > 0) { setProblem(null); setLinkConfirm(method); } else void link(method);
+  }
+
   if (!logins) return null;
-  // What the person may link: a passkey always, an account of a method the server offers.
-  const offered = linkableMethods.filter(method => method === "passkey" || !settings || settings.methods.some(item => item.id === method && item.enabled && item.available));
+  const offered = linkOffers(offeredMethods, settings);
+  const companyName = offeredMethods?.find(method => method.id === "company")?.name ?? settings?.methods.find(method => method.id === "company")?.name ?? t("Company sign-in");
+  const nameOf = (method: string) => method === "passkey" ? t("Passkey") : method === "company" ? companyName : methodNames[method] ?? method;
   const summary = settings ? signInSummary(settings) : null;
   return <div className="fleet-server-sign-in" data-setting="fleet_server.sign_in">
     <AppIcon name="shield" size={15} />
@@ -187,8 +196,7 @@ export function ServerSignIn({ server, epoch, api = fleetServer, revision }: { s
       <span className="fleet-sign-in-logins" aria-label={t("Your sign-in methods")}>
         {logins.length === 0 ? <span className="muted-text">{t("Your sign-in methods")}: {t("None yet.")}</span>
           : logins.map((login, index) => {
-            const label = login.method === "passkey" ? t("Passkey")
-              : login.method === "company" ? settings?.methods.find(method => method.id === "company")?.name ?? t("Company sign-in") : methodNames[login.method] ?? login.method;
+            const label = nameOf(login.method);
             // A company account is the organization's: it has no remove button, and says who removes a person.
             return <span key={`${login.method}:${login.id ?? index}`} className="fleet-sign-in-login">
               <Tag minimal round icon={<SignInMethodIcon method={login.method} size={12} />}
@@ -212,8 +220,7 @@ export function ServerSignIn({ server, epoch, api = fleetServer, revision }: { s
         {logins.length > 0 ? t("Adding a way to sign in needs you to sign in again with one you have, or to approve it on another of your computers.")
           : t("Your first way to sign in is added within an hour of a computer joining: approve this one on another of your computers.")}
         <div className="fleet-sign-in-confirm-methods">{[...new Set(logins.map(login => login.method))].map(method => <Button key={method} size="small"
-          text={t("Continue with {method}", { method: method === "passkey" ? t("Passkey")
-            : method === "company" ? settings?.methods.find(item => item.id === "company")?.name ?? t("Company sign-in") : methodNames[method] ?? method })}
+          text={t("Continue with {method}", { method: nameOf(method) })}
           onClick={() => void link(linkConfirm, method)} />)}
           <Button size="small" text={t("Approve on another of my computers")} onClick={() => void link(linkConfirm, "device")} />
           <Button size="small" text={t("Use my recovery key")} onClick={() => setRecoveryWords(value => value ?? "")} />
@@ -226,8 +233,7 @@ export function ServerSignIn({ server, epoch, api = fleetServer, revision }: { s
         </form>}
       </Callout>}
       {linkApprovals.map(approval => <Callout key={approval.id} compact intent="primary" className="fleet-sign-in-link-approval">
-        <div>{t("{device} asks to add a way to sign in: {method}.", { device: approval.requestedBy,
-          method: approval.method === "passkey" ? t("Passkey") : methodNames[approval.method] ?? approval.method })}</div>
+        <div>{t("{device} asks to add a way to sign in: {method}.", { device: approval.requestedBy, method: nameOf(approval.method) })}</div>
         <Button size="small" intent="primary" disabled={!!approving} icon={approving === approval.id ? <ActivitySpinner size={12} /> : undefined}
           text={t("Approve")} onClick={() => void approveLink(approval)} />
       </Callout>)}
@@ -239,12 +245,15 @@ export function ServerSignIn({ server, epoch, api = fleetServer, revision }: { s
         <Button size="small" intent="primary" disabled={!!approving} icon={approving === approval.id ? <ActivitySpinner size={12} /> : undefined}
           text={t("Approve")} onClick={() => void approve(approval)} />
       </Callout>)}
+      {companyLinkMissing(settings, logins) && !linking && !linkConfirm && <Callout compact intent="primary" className="fleet-sign-in-link-company">
+        {t("Link your own {method} account: otherwise, signing in with it on another computer makes a second person.", { method: companyName })}
+        <div><Button size="small" text={t("Link {method}", { method: companyName })} onClick={() => startLink("company")} /></div>
+      </Callout>}
       {problem && <Callout compact intent="warning" role="alert">{t(problem.key, problem.values)}{problem.detail && <div className="muted-text">{problem.detail}</div>}</Callout>}
     </div>
     <PopoverNext placement="bottom-end" content={<Menu>
       {offered.map(method => <MenuItem key={method} icon={<SignInMethodIcon method={method} />}
-        text={method === "passkey" ? t("Add a passkey") : t("Link {method}", { method: methodNames[method] })}
-        onClick={() => { if (logins.length > 0) { setProblem(null); setLinkConfirm(method); } else void link(method); }} />)}
+        text={method === "passkey" ? t("Add a passkey") : t("Link {method}", { method: nameOf(method) })} onClick={() => startLink(method)} />)}
     </Menu>}>
       <Button size="small" variant="minimal" disabled={!!linking} icon={linking ? <ActivitySpinner size={14} /> : undefined}>{t("Link…")}</Button>
     </PopoverNext>

@@ -150,6 +150,18 @@ internal sealed partial class FleetServerService
                 // A server before link approvals has none; a device list that does not verify shows none to approve.
             }
 
+            // The methods the server offers, which are the ones the person may link: for every person, an owner's settings aside.
+            FleetSignInMethodView[]? offered = null;
+            try
+            {
+                offered = [.. (await _servers.GetLinkedSignInMethodsAsync(request.LinkId, cancellationToken).ConfigureAwait(false)).Methods
+                    .Select(static method => new FleetSignInMethodView(method.Id, method.DisplayName, method.BreakGlass))];
+            }
+            catch (Exception exception) when (exception is FleetServerException or HttpRequestException)
+            {
+                // Without them, the page offers what an owner's settings or the methods of its own say.
+            }
+
             try
             {
                 settings = SettingsView(await _servers.GetSignInSettingsAsync(request.LinkId, cancellationToken).ConfigureAwait(false));
@@ -162,7 +174,7 @@ internal sealed partial class FleetServerService
             }
 
             return new("ok", settings, [.. logins.Select(static login => new FleetSignInLoginView(login.Method, login.Name, Time(login.CreatedAt),
-                login.LastUsedAt is { } used ? Time(used) : null, login.Id))], null, approvals, linkApprovals);
+                login.LastUsedAt is { } used ? Time(used) : null, login.Id))], null, approvals, linkApprovals, offered);
         }
         catch (Exception exception) when (Failure(exception) is { } failure)
         {
@@ -445,13 +457,14 @@ internal sealed record FleetSignInLoginRemoveRequest(string ExpectedEpoch, strin
 /// <param name="Message">What the failure said.</param>
 /// <param name="Approvals">For an owner, the changes of the company sign-in other computers of theirs ask this one to approve.</param>
 /// <param name="LinkApprovals">The links of ways to sign in other computers of this person ask this one to approve.</param>
+/// <param name="Offered">The methods the server offers now, which the person may link; null when the server did not say.</param>
 internal sealed record FleetSignInSettingsResult(string Status, FleetSignInSettingsView? Settings, FleetSignInLoginView[] Logins, string? Message,
-    FleetSignInApprovalView[]? Approvals = null, FleetSignInLinkApprovalView[]? LinkApprovals = null);
+    FleetSignInApprovalView[]? Approvals = null, FleetSignInLinkApprovalView[]? LinkApprovals = null, FleetSignInMethodView[]? Offered = null);
 
 /// <summary>A link of a way to sign in another computer of this person asks this one to approve.</summary>
 /// <param name="Id">The approval.</param>
 /// <param name="RequestedBy">The computer that links.</param>
-/// <param name="Method">The method it links: <c>passkey</c>, <c>microsoft</c>, <c>google</c> or <c>github</c>.</param>
+/// <param name="Method">The method it links: <c>passkey</c>, <c>company</c>, <c>microsoft</c>, <c>google</c> or <c>github</c>.</param>
 /// <param name="Digest">The digest of the link, which <c>approveSignInLink</c> names.</param>
 /// <param name="ExpiresAt">When it stops waiting.</param>
 internal sealed record FleetSignInLinkApprovalView(string Id, string RequestedBy, string Method, string Digest, string ExpiresAt);
