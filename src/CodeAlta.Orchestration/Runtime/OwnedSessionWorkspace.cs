@@ -22,6 +22,7 @@ public sealed class OwnedSessionWorkspace : IAsyncDisposable
     private readonly Func<string, AgentSessionHistoryCursor?, CancellationToken, Task<AgentSessionHistoryPage>>? _timelineHistory;
     private readonly Func<AgentHistoryRevision, long, long, long, CancellationToken, Task<AgentHistorySourceChunk>>? _historySource;
     private readonly Func<string, long, int, Task<PromptImageReadResult>>? _promptImage;
+    private readonly Func<string, long, int, Task<AttachedFileLocation>>? _attachedFile;
     private readonly Func<string, long, CancellationToken, Task<AgentEvent?>>? _historyRecord;
     private readonly Func<string, CancellationToken, Task<string>> _notes = static (_, _) => Task.FromException<string>(new InvalidOperationException("Notes reader not configured."));
     private readonly HashSet<ReadOperation> _active = [];
@@ -76,10 +77,11 @@ public sealed class OwnedSessionWorkspace : IAsyncDisposable
         JournalPaths = async (sessionId, token) => await store.GetAttachmentDirectoryAsync(sessionId, token).ConfigureAwait(false) is { } folder
             && folder.EndsWith(AttachmentsSuffix, StringComparison.Ordinal) ? folder[..^AttachmentsSuffix.Length] + ".jsonl" : null;
         UsageUpdates = store.ReadUsageUpdatesAsync;
-        ImageRecords = store.ReadImageRecordsAsync;
+        AttachmentRecords = store.ReadAttachmentRecordsAsync;
         SystemPrompts = store.ReadSystemPromptAsync;
         var images = new PromptImageAttachmentStore(projects.Options);
         _promptImage = (sessionId, offset, index) => ReadPromptImageCoreAsync(store, images, sessionId, offset, index);
+        _attachedFile = (sessionId, offset, index) => LocateAttachedFileCoreAsync(store, images, sessionId, offset, index);
     }
 
     internal OwnedSessionWorkspace(ProjectCatalog projects, SessionViewJournalStore journals, SessionRuntimeService runtime)
@@ -132,7 +134,7 @@ public sealed class OwnedSessionWorkspace : IAsyncDisposable
     internal Func<string, CancellationToken, Task<IReadOnlyList<AgentSessionUsageUpdate>>>? UsageUpdates { get; init; }
 
     // Literal image-list test seam; production always sets the shared cached store's reader in its constructor.
-    internal Func<string, CancellationToken, Task<IReadOnlyList<AgentSessionHistoryEntry>>>? ImageRecords { get; init; }
+    internal Func<string, CancellationToken, Task<IReadOnlyList<AgentSessionHistoryEntry>>>? AttachmentRecords { get; init; }
 
     /// <summary>Reads complete notes through the same eight-actual-read admission (bounded wait) and drain.</summary>
     /// <param name="sessionId">An explicit backend session identity.</param>
@@ -317,7 +319,7 @@ public sealed class OwnedSessionWorkspace : IAsyncDisposable
     }
 
     /// <summary>
-    /// Lists every image the journal of a session records, in the messages of the user and the results of tools,
+    /// Lists every attachment the journal of a session records: the images of the messages of the user and of the results of tools, and the files of the messages,
     /// through the same admitted/drained store owner.
     /// </summary>
     /// <param name="sessionId">Selected durable session identity.</param>
@@ -325,17 +327,17 @@ public sealed class OwnedSessionWorkspace : IAsyncDisposable
     /// Cancels this wait and the read itself: it reads the whole journal, which nothing has to finish once its caller
     /// is gone.
     /// </param>
-    /// <returns>The images in journal order, at most <see cref="PromptImageHistory.MaximumListedImages"/> of the newest.</returns>
+    /// <returns>The attachments in journal order, at most <see cref="PromptImageHistory.MaximumListedAttachments"/> of the newest.</returns>
     /// <exception cref="ArgumentException">The session identity is blank.</exception>
     /// <exception cref="ObjectDisposedException">Admission is closed.</exception>
     /// <exception cref="OwnedWorkspaceBusyException">No read slot was free within <see cref="ReadAdmissionWait"/>.</exception>
     /// <exception cref="InvalidOperationException">The route is not configured.</exception>
     /// <exception cref="OperationCanceledException">The caller cancels.</exception>
     /// <exception cref="AgentSessionHistoryException">The session is missing, or its journal cannot be read.</exception>
-    public Task<SessionImageList> ReadSessionImagesAsync(string sessionId, CancellationToken cancellationToken)
+    public Task<SessionAttachmentList> ReadSessionAttachmentsAsync(string sessionId, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
-        return Admit(async () => PromptImageHistory.ListImages(await (ImageRecords ?? throw new InvalidOperationException("Image reader not configured."))
+        return Admit(async () => PromptImageHistory.ListAttachments(await (AttachmentRecords ?? throw new InvalidOperationException("Attachment reader not configured."))
             (sessionId, cancellationToken).ConfigureAwait(false)), cancellationToken, cancellationToken);
     }
 
@@ -388,31 +390,74 @@ public sealed class OwnedSessionWorkspace : IAsyncDisposable
             (sessionId, offset, index), cancellationToken);
     }
 
+    /// <summary>
+    /// Finds the saved copy of a file attached to a persisted user message, through the same admitted/drained store owner,
+    /// for the window to show it in the file manager of this computer.
+    /// </summary>
+    /// <param name="sessionId">Selected durable session identity.</param>
+    /// <param name="offset">Journal offset of the user message, as the list of attachments reported it.</param>
+    /// <param name="index">Position of the file among those of the message (<see cref="PromptImageHistory.ReadFiles"/>).</param>
+    /// <param name="cancellationToken">Cancels this wait, not an admitted underlying read.</param>
+    /// <returns>
+    /// The full path when the message records a file of the session's attachment folder (<see cref="PromptImageHistory.LocateFile"/>);
+    /// otherwise the reason, with <see cref="PromptImageReadStatus.MissingImage"/> for an index the message does not have.
+    /// </returns>
+    /// <exception cref="ArgumentException">The session identity is blank.</exception>
+    /// <exception cref="ObjectDisposedException">Admission is closed.</exception>
+    /// <exception cref="OwnedWorkspaceBusyException">No read slot was free within <see cref="ReadAdmissionWait"/>.</exception>
+    /// <exception cref="InvalidOperationException">The route is not configured.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancels its wait.</exception>
+    /// <exception cref="Exception">The session lookup fails.</exception>
+    public Task<AttachedFileLocation> LocateAttachedFileAsync(string sessionId, long offset, int index, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        return Admit(() => (_attachedFile ?? throw new InvalidOperationException("Attached file reader not configured."))
+            (sessionId, offset, index), cancellationToken);
+    }
+
     private static async Task<PromptImageReadResult> ReadPromptImageCoreAsync(FileSystemAgentSessionStore store,
         PromptImageAttachmentStore images, string sessionId, long offset, int index)
     {
+        var (status, message, directory) = await ReadAttachmentRecordAsync(store, images, sessionId, offset).ConfigureAwait(false);
+        if (status != PromptImageReadStatus.Ok) return new(status);
+        var recorded = PromptImageHistory.ReadImages(message!.Details);
+        if (index < 0 || index >= recorded.Count) return new(PromptImageReadStatus.MissingImage);
+        return await PromptImageHistory.ReadFileAsync(directory!, recorded[index].Path, PromptImageHistory.MaximumImageBytes, CancellationToken.None).ConfigureAwait(false);
+    }
+
+    private static async Task<AttachedFileLocation> LocateAttachedFileCoreAsync(FileSystemAgentSessionStore store,
+        PromptImageAttachmentStore images, string sessionId, long offset, int index)
+    {
+        var (status, message, directory) = await ReadAttachmentRecordAsync(store, images, sessionId, offset).ConfigureAwait(false);
+        if (status != PromptImageReadStatus.Ok) return new(status, null);
+        var files = message!.Kind == AgentContentKind.User ? PromptImageHistory.ReadFiles(message.Details) : [];
+        if (index < 0 || index >= files.Count) return new(PromptImageReadStatus.MissingImage, null);
+        var located = PromptImageHistory.LocateFile(directory!, files[index].Path, out var full);
+        return new(located, full);
+    }
+
+    // The record of a user message or tool output at an offset, and the folder its attachments are saved to: the paths
+    // come from the record, the authority from the session.
+    private static async Task<(PromptImageReadStatus Status, AgentContentCompletedEvent? Message, string? Directory)> ReadAttachmentRecordAsync(
+        FileSystemAgentSessionStore store, PromptImageAttachmentStore images, string sessionId, long offset)
+    {
         var session = await store.GetSessionAsync(sessionId, CancellationToken.None).ConfigureAwait(false);
-        if (session is null) return new(PromptImageReadStatus.MissingSession);
+        if (session is null) return (PromptImageReadStatus.MissingSession, null, null);
         AgentEvent? record;
         try { record = await store.ReadHistoryRecordAsync(sessionId, offset, CancellationToken.None).ConfigureAwait(false); }
         catch (AgentSessionHistoryException error)
         {
-            return new(error.Code switch
+            return (error.Code switch
             {
                 "missing_session" => PromptImageReadStatus.MissingSession,
                 "invalid_cursor" => PromptImageReadStatus.MissingRecord,
                 _ => PromptImageReadStatus.ReadFailed,
-            });
+            }, null, null);
         }
 
-        if (record is not AgentContentCompletedEvent { Kind: AgentContentKind.User or AgentContentKind.ToolOutput } message) return new(PromptImageReadStatus.MissingRecord);
-        var recorded = PromptImageHistory.ReadImages(message.Details);
-        if (index < 0 || index >= recorded.Count) return new(PromptImageReadStatus.MissingImage);
-        string directory;
-        // The folder images are saved to: the path comes from the record, the authority from the session.
-        try { directory = images.GetAttachmentDirectory(new SessionViewDescriptor { SessionId = sessionId, CreatedAt = session.CreatedAt }); }
-        catch (ArgumentException) { return new(PromptImageReadStatus.OutsideStore); }
-        return await PromptImageHistory.ReadFileAsync(directory, recorded[index].Path, PromptImageHistory.MaximumImageBytes, CancellationToken.None).ConfigureAwait(false);
+        if (record is not AgentContentCompletedEvent { Kind: AgentContentKind.User or AgentContentKind.ToolOutput } message) return (PromptImageReadStatus.MissingRecord, null, null);
+        try { return (PromptImageReadStatus.Ok, message, images.GetAttachmentDirectory(new SessionViewDescriptor { SessionId = sessionId, CreatedAt = session.CreatedAt })); }
+        catch (ArgumentException) { return (PromptImageReadStatus.OutsideStore, null, null); }
     }
 
     private async Task<OwnedWorkspaceSnapshot> ReadSnapshotCoreAsync()

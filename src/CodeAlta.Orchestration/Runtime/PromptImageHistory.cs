@@ -36,6 +36,9 @@ public enum PromptImageReadStatus
 
     /// <summary>The journal or the file could not be read.</summary>
     ReadFailed,
+
+    /// <summary>The file is on the machine of a session of the fleet: this computer cannot open it.</summary>
+    Remote,
 }
 
 /// <summary>One image of a persisted user message, or the reason it is not served.</summary>
@@ -53,32 +56,39 @@ public static class PromptImageHistory
     /// <summary>Largest image file served, in bytes.</summary>
     public const int MaximumImageBytes = 8 * 1024 * 1024;
 
-    /// <summary>Most images <see cref="ListImages"/> lists for one session: the newest ones.</summary>
-    public const int MaximumListedImages = 2000;
+    /// <summary>Most attachments <see cref="ListAttachments"/> lists for one session: the newest ones.</summary>
+    public const int MaximumListedAttachments = 2000;
 
-    /// <summary>Lists the images of the records of a journal that name images, newest last.</summary>
+    /// <summary>Lists the attachments of the records of a journal that name them, newest last: images, then the files of a record.</summary>
     /// <param name="records">The completed user messages and tool results of a journal with their offsets, in journal order.</param>
     /// <returns>
-    /// Each image with the offset of its record and its index there, as <see cref="ReadImages"/> numbers them, at most
-    /// <see cref="MaximumListedImages"/> of the newest. Its file is named by the name of its file only, never its path.
+    /// Each image and each file attached to a user message, with the offset of its record and its index there, as
+    /// <see cref="ReadImages"/> and <see cref="ReadFiles"/> number them, at most <see cref="MaximumListedAttachments"/> of
+    /// the newest. A file is named by the name of its file only, never its path.
     /// </returns>
     /// <exception cref="ArgumentNullException"><paramref name="records"/> is null.</exception>
-    public static SessionImageList ListImages(IEnumerable<AgentSessionHistoryEntry> records)
+    public static SessionAttachmentList ListAttachments(IEnumerable<AgentSessionHistoryEntry> records)
     {
         ArgumentNullException.ThrowIfNull(records);
-        var images = new List<SessionImageEntry>();
+        var attachments = new List<SessionAttachmentEntry>();
         foreach (var record in records)
         {
             if (record.Event is not AgentContentCompletedEvent { Kind: AgentContentKind.User or AgentContentKind.ToolOutput } message) continue;
-            var recorded = ReadImages(message.Details);
             var fromUser = message.Kind == AgentContentKind.User;
             var tool = fromUser || message.Details is not { ValueKind: JsonValueKind.Object } details ? null : Text(details, "toolName");
-            for (var index = 0; index < recorded.Count; index++)
-                images.Add(new(record.Offset, index, recorded[index].Title, recorded[index].MediaType, fromUser, tool, message.Timestamp, FileName(recorded[index].Path)));
+            var images = ReadImages(message.Details);
+            for (var index = 0; index < images.Count; index++)
+                attachments.Add(new(record.Offset, index, SessionAttachmentKind.Image, images[index].Title, images[index].MediaType, fromUser, tool, message.Timestamp,
+                    FileName(images[index].Path)));
+            if (!fromUser) continue;
+            var files = ReadFiles(message.Details);
+            for (var index = 0; index < files.Count; index++)
+                attachments.Add(new(record.Offset, index, SessionAttachmentKind.File, files[index].Title, files[index].MediaType, true, null, message.Timestamp,
+                    FileName(files[index].Path)));
         }
 
-        var truncated = images.Count > MaximumListedImages;
-        return new(truncated ? images[^MaximumListedImages..] : images, truncated);
+        var truncated = attachments.Count > MaximumListedAttachments;
+        return new(truncated ? attachments[^MaximumListedAttachments..] : attachments, truncated);
     }
 
     /// <summary>
@@ -247,32 +257,10 @@ public static class PromptImageHistory
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(maximumBytes, 0);
         static PromptImageReadResult Refused(PromptImageReadStatus status) => new(status);
-        if (string.IsNullOrWhiteSpace(path) || path.Contains('\0') || !Path.IsPathFullyQualified(path)) return Refused(PromptImageReadStatus.OutsideStore);
+        if (LocateFile(directory, path, out var full) is not PromptImageReadStatus.Ok and var located) return Refused(located);
         try
         {
-            var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
-            var full = Path.GetFullPath(path);
-            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-            if (full.Length <= root.Length + 1 || !full.StartsWith(root, comparison) || full[root.Length] != Path.DirectorySeparatorChar)
-                return Refused(PromptImageReadStatus.OutsideStore);
-            var segments = full[(root.Length + 1)..].Split(Path.DirectorySeparatorChar);
-            var current = root;
-            for (var index = 0; index <= segments.Length; index++)
-            {
-                FileAttributes attributes;
-                try { attributes = File.GetAttributes(current); }
-                catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
-                {
-                    return Refused(PromptImageReadStatus.MissingFile);
-                }
-
-                if ((attributes & FileAttributes.ReparsePoint) != 0) return Refused(PromptImageReadStatus.OutsideStore);
-                // Every segment but the last is a folder, and the last is a file.
-                if (((attributes & FileAttributes.Directory) != 0) == (index == segments.Length)) return Refused(PromptImageReadStatus.MissingFile);
-                if (index < segments.Length) current = Path.Combine(current, segments[index]);
-            }
-
-            await using var stream = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 64 * 1024, useAsync: true);
+            await using var stream = new FileStream(full!, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 64 * 1024, useAsync: true);
             if (stream.Length > maximumBytes) return Refused(PromptImageReadStatus.TooLarge);
             // One byte more than the length shows a file that grew past the maximum while it was read.
             var buffer = new byte[(int)stream.Length + 1];
@@ -299,6 +287,60 @@ public static class PromptImageHistory
         catch (Exception exception) when (exception is ArgumentException or NotSupportedException)
         {
             return Refused(PromptImageReadStatus.OutsideStore); // Not a path this platform can name.
+        }
+    }
+
+    /// <summary>Finds a file a record names when it is a file of a session's attachment folder.</summary>
+    /// <param name="directory">The session's attachment folder.</param>
+    /// <param name="path">The path a record names.</param>
+    /// <param name="fullPath">The full path of the file; null unless <see cref="PromptImageReadStatus.Ok"/>.</param>
+    /// <returns>
+    /// <see cref="PromptImageReadStatus.Ok"/>; <see cref="PromptImageReadStatus.OutsideStore"/> for a path that leaves the
+    /// folder, goes through a symbolic link or a junction, or is not one this platform can name;
+    /// <see cref="PromptImageReadStatus.MissingFile"/> when the file is not there; or
+    /// <see cref="PromptImageReadStatus.ReadFailed"/>.
+    /// </returns>
+    /// <remarks>The folder and every folder below it down to the file must be ordinary directories. The check is not atomic with what the caller does next.</remarks>
+    /// <exception cref="ArgumentException"><paramref name="directory"/> is blank.</exception>
+    public static PromptImageReadStatus LocateFile(string directory, string path, out string? fullPath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
+        fullPath = null;
+        if (string.IsNullOrWhiteSpace(path) || path.Contains('\0') || !Path.IsPathFullyQualified(path)) return PromptImageReadStatus.OutsideStore;
+        try
+        {
+            var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+            var full = Path.GetFullPath(path);
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            if (full.Length <= root.Length + 1 || !full.StartsWith(root, comparison) || full[root.Length] != Path.DirectorySeparatorChar)
+                return PromptImageReadStatus.OutsideStore;
+            var segments = full[(root.Length + 1)..].Split(Path.DirectorySeparatorChar);
+            var current = root;
+            for (var index = 0; index <= segments.Length; index++)
+            {
+                FileAttributes attributes;
+                try { attributes = File.GetAttributes(current); }
+                catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+                {
+                    return PromptImageReadStatus.MissingFile;
+                }
+
+                if ((attributes & FileAttributes.ReparsePoint) != 0) return PromptImageReadStatus.OutsideStore;
+                // Every segment but the last is a folder, and the last is a file.
+                if (((attributes & FileAttributes.Directory) != 0) == (index == segments.Length)) return PromptImageReadStatus.MissingFile;
+                if (index < segments.Length) current = Path.Combine(current, segments[index]);
+            }
+
+            fullPath = full;
+            return PromptImageReadStatus.Ok;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            return PromptImageReadStatus.ReadFailed;
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException)
+        {
+            return PromptImageReadStatus.OutsideStore; // Not a path this platform can name.
         }
     }
 
@@ -333,19 +375,35 @@ public static class PromptImageHistory
     }
 }
 
-/// <summary>One image a session keeps: where its record is in the journal, and what it is.</summary>
-/// <param name="Offset">The journal offset of the user message or tool result that names the image.</param>
-/// <param name="Index">The index of the image among those of the record (<see cref="PromptImageHistory.ReadImages"/>).</param>
-/// <param name="Title">The title the record gives the image, or the name of its file.</param>
-/// <param name="MediaType">The media type the record gives the image, or <c>image/*</c>.</param>
-/// <param name="FromUser">Whether the user gave the image in a message, rather than a tool in its result.</param>
-/// <param name="ToolName">The name of the tool whose result holds the image; null for an image of the user.</param>
+/// <summary>Where the saved copy of a file attached to a user message is, or why it is not found.</summary>
+/// <param name="Status">The outcome, as <see cref="PromptImageHistory.LocateFile"/> says it.</param>
+/// <param name="Path">The full path of the file; null unless <see cref="PromptImageReadStatus.Ok"/>.</param>
+public sealed record AttachedFileLocation(PromptImageReadStatus Status, string? Path);
+
+/// <summary>What an attachment of a session is.</summary>
+public enum SessionAttachmentKind
+{
+    /// <summary>An image of a user message or of a tool result (<see cref="PromptImageHistory.ReadImages"/>).</summary>
+    Image,
+
+    /// <summary>A file attached to a user message (<see cref="PromptImageHistory.ReadFiles"/>).</summary>
+    File,
+}
+
+/// <summary>One attachment a session keeps: where its record is in the journal, and what it is.</summary>
+/// <param name="Offset">The journal offset of the user message or tool result that names the attachment.</param>
+/// <param name="Index">The index of the attachment among those of its kind in the record.</param>
+/// <param name="Kind">Whether it is an image or another file.</param>
+/// <param name="Title">The title the record gives it, or the name of its file.</param>
+/// <param name="MediaType">The media type the record gives it: <c>image/*</c> or <c>application/octet-stream</c> when it gives none.</param>
+/// <param name="FromUser">Whether the user gave it in a message, rather than a tool in its result.</param>
+/// <param name="ToolName">The name of the tool whose result holds it; null for an attachment of the user.</param>
 /// <param name="Timestamp">When the record was written.</param>
-/// <param name="FileName">The name of the saved copy of the image in the folder of the session, never a path.</param>
-public sealed record SessionImageEntry(long Offset, int Index, string Title, string MediaType, bool FromUser, string? ToolName,
+/// <param name="FileName">The name of its saved copy in the folder of the session, never a path.</param>
+public sealed record SessionAttachmentEntry(long Offset, int Index, SessionAttachmentKind Kind, string Title, string MediaType, bool FromUser, string? ToolName,
     DateTimeOffset Timestamp, string FileName);
 
-/// <summary>The images a session keeps, in journal order.</summary>
-/// <param name="Images">The images, at most <see cref="PromptImageHistory.MaximumListedImages"/> of the newest.</param>
-/// <param name="Truncated">Whether the session has older images that are not listed.</param>
-public sealed record SessionImageList(IReadOnlyList<SessionImageEntry> Images, bool Truncated);
+/// <summary>The attachments a session keeps, in journal order.</summary>
+/// <param name="Attachments">The attachments, at most <see cref="PromptImageHistory.MaximumListedAttachments"/> of the newest.</param>
+/// <param name="Truncated">Whether the session has older attachments that are not listed.</param>
+public sealed record SessionAttachmentList(IReadOnlyList<SessionAttachmentEntry> Attachments, bool Truncated);

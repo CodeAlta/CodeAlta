@@ -2723,25 +2723,27 @@ button.project-context-pull:hover, button.project-context-pull:focus-visible, bu
 .timeline-image-thumbnail > .bp6-button-text { display: flex; align-items: center; justify-content: center; height: 100%; }
 .timeline-image-thumbnail img { display: block; width: auto; max-width: 180px; height: 70px; object-fit: cover; }
 .timeline-image-placeholder { display: block; width: 96px; height: 70px; background: color-mix(in srgb, var(--muted) 12%, transparent); }
-/* The images window of a session: a search and a filter above a grid of tiles by day, newest first; a tile shows a
-   small copy of its image, contained in a fixed box, with its kind, title and time under it. */
-.session-images { display: flex; flex-direction: column; height: 100%; min-height: 0; gap: 8px; }
-.session-images-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.session-images-search { flex: 1 1 200px; max-width: 360px; }
-.session-images-note { margin: 0; color: var(--muted); font-size: 12px; }
-.session-images-grid { flex: 1 1 auto; min-height: 0; overflow: auto; padding-right: 4px; }
-.session-images-loading { display: flex; justify-content: center; padding: 32px; }
-.session-images-day + .session-images-day { margin-top: 14px; }
-.session-images-day > h3 { position: sticky; top: 0; z-index: 1; margin: 0 0 6px; padding: 4px 0; background: var(--panel); color: var(--muted); font-size: 12px; font-weight: 600; }
-.session-images-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; }
-.session-image-tile { display: flex; flex-direction: column; min-width: 0; padding: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); color: var(--text); text-align: left; cursor: pointer; transition: border-color 120ms, box-shadow 120ms; }
-.session-image-tile:hover, .session-image-tile:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); outline: none; }
-.session-image-picture { display: flex; align-items: center; justify-content: center; height: 120px; background: color-mix(in srgb, var(--muted) 8%, transparent); color: var(--muted); }
-.session-image-picture img { display: block; max-width: 100%; max-height: 100%; object-fit: contain; }
-.session-image-placeholder { display: block; width: 100%; height: 100%; background: color-mix(in srgb, var(--muted) 12%, transparent); }
-.session-image-caption { display: flex; align-items: center; gap: 4px; padding: 4px 6px; color: var(--muted); font-size: 11px; }
-.session-image-title { flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--text); text-overflow: ellipsis; white-space: nowrap; }
-.session-image-time { flex: none; font-variant-numeric: tabular-nums; }
+/* The attachments window of a session: a search and a filter above a grid of tiles by day, newest first; a tile shows a
+   small copy of its image, or the icon and the type of its file, contained in a fixed box, with its kind, title and time under it. */
+.session-attachments { display: flex; flex-direction: column; height: 100%; min-height: 0; gap: 8px; }
+.session-attachments-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.session-attachments-search { flex: 1 1 200px; max-width: 360px; }
+.session-attachments-note { margin: 0; color: var(--muted); font-size: 12px; }
+.session-attachments-grid { flex: 1 1 auto; min-height: 0; overflow: auto; padding-right: 4px; }
+.session-attachments-loading { display: flex; justify-content: center; padding: 32px; }
+.session-attachments-day + .session-attachments-day { margin-top: 14px; }
+.session-attachments-day > h3 { position: sticky; top: 0; z-index: 1; margin: 0 0 6px; padding: 4px 0; background: var(--panel); color: var(--muted); font-size: 12px; font-weight: 600; }
+.session-attachments-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; }
+.session-attachment-tile { display: flex; flex-direction: column; min-width: 0; padding: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); color: var(--text); text-align: left; cursor: pointer; transition: border-color 120ms, box-shadow 120ms; }
+.session-attachment-tile:hover, .session-attachment-tile:focus-visible, .session-attachment-tile[aria-expanded="true"] { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); outline: none; }
+.session-attachment-picture { display: flex; align-items: center; justify-content: center; height: 120px; background: color-mix(in srgb, var(--muted) 8%, transparent); color: var(--muted); }
+.session-attachment-picture img { display: block; max-width: 100%; max-height: 100%; object-fit: contain; }
+.session-attachment-file { flex-direction: column; gap: 6px; }
+.session-attachment-type { padding: 1px 6px; border-radius: 4px; background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--text); font-size: 11px; font-weight: 600; letter-spacing: 0.02em; }
+.session-attachment-placeholder { display: block; width: 100%; height: 100%; background: color-mix(in srgb, var(--muted) 12%, transparent); }
+.session-attachment-caption { display: flex; align-items: center; gap: 4px; padding: 4px 6px; color: var(--muted); font-size: 11px; }
+.session-attachment-title { flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--text); text-overflow: ellipsis; white-space: nowrap; }
+.session-attachment-time { flex: none; font-variant-numeric: tabular-nums; }
 /* An image the model read is the content of its card: it is shown larger than the attachments of a prompt. */
 .message-image .timeline-images { margin-top: 4px; }
 .message-image .timeline-image-thumbnail.bp6-button { height: 162px; }

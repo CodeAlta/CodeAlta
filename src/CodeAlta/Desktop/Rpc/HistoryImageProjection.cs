@@ -150,7 +150,7 @@ internal static class HistoryImageProjection
     }
 
     // The media type of an attached file as a type and a subtype; anything else is sent as a file of unknown type.
-    private static string FileMediaType(string value)
+    internal static string FileMediaType(string value)
     {
         var slash = value.IndexOf('/');
         return value.Length <= MaximumMediaTypeLength && slash > 0 && slash < value.Length - 1 && value.IndexOf('/', slash + 1) < 0

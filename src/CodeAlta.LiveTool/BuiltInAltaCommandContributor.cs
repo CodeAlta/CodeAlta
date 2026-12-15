@@ -76,7 +76,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         Read("session tail"),
         Read("session events"),
         Read("session turns"),
-        Read("session images"),
+        Read("session attachments"),
         Read("session image"),
         Mutating("session create"),
         Mutating("session send"),
@@ -888,7 +888,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         group.Add(CreateSessionMetricsCommand(context));
         group.Add(CreateSessionTailCommand(context));
         group.Add(CreateSessionEventsCommand(context));
-        group.Add(CreateSessionImagesCommand(context));
+        group.Add(CreateSessionAttachmentsCommand(context));
         group.Add(CreateSessionImageCommand(context));
         group.Add(CreateSessionTurnsCommand(context));
         group.Add(CreateSessionCreateCommand(context));
@@ -1123,27 +1123,27 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         return command;
     }
 
-    private static Command CreateSessionImagesCommand(AltaCommandContext context)
+    private static Command CreateSessionAttachmentsCommand(AltaCommandContext context)
     {
         string? sessionId = null;
-        var command = Leaf("images", "List the images a session keeps: those of its prompts and those its tools gave the model.");
+        var command = Leaf("attachments", "List the attachments a session keeps: the images and files of its prompts and the images its tools gave the model.");
         command.Add("<session-id>", "CodeAlta session id.", value => sessionId = value);
-        command.Add(async (_, _) => await HandleSessionImagesAsync(context, sessionId).ConfigureAwait(false));
+        command.Add(async (_, _) => await HandleSessionAttachmentsAsync(context, sessionId).ConfigureAwait(false));
         AddHelpText(
             command,
-            "One `alta.session.images.entry` record for each image, in the order of the conversation, at most the 2,000 newest",
-            "(the `alta.session.images.summary` record says `truncated` when there are more): the `offset` of the message or tool",
-            "result that holds it and its `index` there, its `title`, `mediaType`, whether it came `fromUser`, the `tool` that gave it,",
-            "its `timestamp` and its `id`.",
-            "Example: `alta session images <session-id>`, then `alta session image <session-id> <id>` reads one.");
+            "One `alta.session.attachments.entry` record for each attachment, in the order of the conversation, at most the 2,000 newest",
+            "(the `alta.session.attachments.summary` record says `truncated` when there are more): its `kind` (`image` or `file`), the",
+            "`offset` of the message or tool result that holds it and its `index` among those of its kind there, its `title`, `mediaType`,",
+            "whether it came `fromUser`, the `tool` that gave it, its `timestamp` and its `id`.",
+            "Example: `alta session attachments <session-id>`, then `alta session image <session-id> <id>` reads an image.");
         return command;
     }
 
-    private static async ValueTask<int> HandleSessionImagesAsync(AltaCommandContext context, string? sessionId)
+    private static async ValueTask<int> HandleSessionAttachmentsAsync(AltaCommandContext context, string? sessionId)
     {
         if (string.IsNullOrWhiteSpace(sessionId))
         {
-            return UsageError(context, "usage.missingSession", "Session id is required.", "alta session images");
+            return UsageError(context, "usage.missingSession", "Session id is required.", "alta session attachments");
         }
 
         if (!context.TryGetRequired<SessionViewCatalog>(nameof(SessionViewCatalog), out var catalog))
@@ -1158,10 +1158,10 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         }
 
         var session = infoResult.Info!.Session;
-        SessionImageList list;
+        SessionAttachmentList list;
         try
         {
-            list = PromptImageHistory.ListImages(await catalog.JournalStore.CreateSessionStore().ReadImageRecordsAsync(session.SessionId, context.CancellationToken).ConfigureAwait(false));
+            list = PromptImageHistory.ListAttachments(await catalog.JournalStore.CreateSessionStore().ReadAttachmentRecordsAsync(session.SessionId, context.CancellationToken).ConfigureAwait(false));
         }
         catch (AgentSessionHistoryException exception) when (exception.Code == "missing_session")
         {
@@ -1169,31 +1169,32 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         }
         catch (Exception exception) when (exception is AgentSessionHistoryException or IOException or UnauthorizedAccessException)
         {
-            AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "session.imagesUnreadable", AltaExitCodes.Failure, "The journal of the session could not be read.");
+            AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "session.attachmentsUnreadable", AltaExitCodes.Failure, "The journal of the session could not be read.");
             return AltaExitCodes.Failure;
         }
 
-        // One record for each image: a session can have thousands, and a reader keeps only the records it can take.
-        foreach (var image in list.Images)
+        // One record for each attachment: a session can have thousands, and a reader keeps only the records it can take.
+        foreach (var attachment in list.Attachments)
         {
             AltaJsonlWriter.WriteRecord(context.Stdout, new
             {
-                type = "alta.session.images.entry",
+                type = "alta.session.attachments.entry",
                 version = 1,
                 correlationId = context.CorrelationId,
                 sessionId = session.SessionId,
-                offset = image.Offset.ToString(CultureInfo.InvariantCulture),
-                index = image.Index,
-                title = image.Title,
-                mediaType = image.MediaType,
-                fromUser = image.FromUser,
-                tool = image.ToolName,
-                timestamp = image.Timestamp,
-                id = image.FileName,
+                kind = attachment.Kind == SessionAttachmentKind.Image ? "image" : "file",
+                offset = attachment.Offset.ToString(CultureInfo.InvariantCulture),
+                index = attachment.Index,
+                title = attachment.Title,
+                mediaType = attachment.MediaType,
+                fromUser = attachment.FromUser,
+                tool = attachment.ToolName,
+                timestamp = attachment.Timestamp,
+                id = attachment.FileName,
             });
         }
 
-        WriteSummary(context, "alta.session.images.summary", list.Images.Count, list.Truncated);
+        WriteSummary(context, "alta.session.attachments.summary", list.Attachments.Count, list.Truncated);
         return AltaExitCodes.Success;
     }
 

@@ -113,11 +113,14 @@ public sealed class RemoteSessionHostTests
         CollectionAssert.AreEqual(png, Convert.FromBase64String(served.Base64!));
 
         // The machine lists the images of the session from its journal, with the name of the file and never its path.
-        var listed = (await host.ReadSessionImagesAsync(created.SessionId, token)).Images.Single();
-        Assert.AreEqual(new SessionImageEntry(offset, 0, "shot.png", "image/png", false, "view_image", DateTimeOffset.UnixEpoch, "shot.png"), listed);
-        var list = await new PromptImagesService(registry, epoch).ListAsync(new PromptImageListRequest(epoch, created.SessionId), token);
+        var listed = (await host.ReadSessionAttachmentsAsync(created.SessionId, token)).Attachments.Single();
+        Assert.AreEqual(new SessionAttachmentEntry(offset, 0, SessionAttachmentKind.Image, "shot.png", "image/png", false, "view_image", DateTimeOffset.UnixEpoch, "shot.png"), listed);
+        var service = new PromptImagesService(registry, epoch);
+        var list = await service.ListAsync(new PromptAttachmentListRequest(epoch, created.SessionId), token);
         Assert.AreEqual("ok", list.Status);
-        Assert.AreEqual(offset.ToString(System.Globalization.CultureInfo.InvariantCulture), list.Images!.Single().Offset);
+        Assert.AreEqual(offset.ToString(System.Globalization.CultureInfo.InvariantCulture), list.Attachments!.Single().Offset);
+        // A file of a session of another machine is not on this computer.
+        Assert.AreEqual(PromptImageReadStatus.Remote, (await host.LocateAttachedFileAsync(created.SessionId, offset, 0, token)).Status);
 
         File.Delete(Path.Combine(folder!, "shot.png"));
         Assert.AreEqual(PromptImageReadStatus.MissingFile, (await host.ReadPromptImageAsync(created.SessionId, offset, 0, token)).Status);

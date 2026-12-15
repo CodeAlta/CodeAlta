@@ -87,7 +87,7 @@ test("the selected-scope Explorer menu reads plugins below App's provider and ac
       await until(`${entries}.some(item=>item.textContent.trim()==='Statistics of this session')`, "the plugin line under the production provider");
       // Each entry with the key of its row shortcut, shown at its end.
       assert.deepEqual(await evaluate(`${entries}.map(item=>[item.querySelector('.bp6-fill').textContent.trim(), item.querySelector('.bp6-menu-item-label')?.textContent ?? ''].filter(Boolean).join(' | '))`),
-        ["Open session", "Rename… | CtrlShiftR", "Fork… | CtrlShiftB", "Images…", ...(move ? ["Review changes", "Move to project…"] : []), "Archive | CtrlShiftA", "Delete… | CtrlShiftD", "Open Board", "Statistics of this session"]);
+        ["Open session", "Rename… | CtrlShiftR", "Fork… | CtrlShiftB", "Attachments…", ...(move ? ["Review changes", "Move to project…"] : []), "Archive | CtrlShiftA", "Delete… | CtrlShiftD", "Open Board", "Statistics of this session"]);
       assert.equal(await evaluate("document.querySelectorAll('.session-tab-popup .bp6-menu-divider').length"), 2, "canvas and plugin groups keep their dividers");
     };
     const assertReads = async (projectId: string | null, sessionId: string) => {

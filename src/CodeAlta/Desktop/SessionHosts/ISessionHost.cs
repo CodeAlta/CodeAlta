@@ -95,8 +95,11 @@ internal interface ISessionHost
     /// <summary>Reads one image of a user message or of a tool result of a journal, from the files of the machine that owns the session.</summary>
     Task<PromptImageReadResult> ReadPromptImageAsync(string sessionId, long offset, int index, CancellationToken cancellationToken);
 
-    /// <summary>Lists the images of the user messages and of the tool results of a journal, from the machine that owns the session.</summary>
-    Task<SessionImageList> ReadSessionImagesAsync(string sessionId, CancellationToken cancellationToken);
+    /// <summary>Lists the attachments of the user messages and of the tool results of a journal, from the machine that owns the session.</summary>
+    Task<SessionAttachmentList> ReadSessionAttachmentsAsync(string sessionId, CancellationToken cancellationToken);
+
+    /// <summary>Finds the saved copy of a file attached to a user message of a journal, on this computer.</summary>
+    Task<AttachedFileLocation> LocateAttachedFileAsync(string sessionId, long offset, int index, CancellationToken cancellationToken);
 
     /// <summary>Reads the system prompt record of a journal at an offset.</summary>
     Task<AgentSystemPromptRecord> ReadSystemPromptAsync(string sessionId, long offset, CancellationToken cancellationToken);

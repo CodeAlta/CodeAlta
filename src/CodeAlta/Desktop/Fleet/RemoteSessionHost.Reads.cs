@@ -142,16 +142,16 @@ internal sealed partial class RemoteSessionHost
     }
 
     /// <inheritdoc />
-    /// <remarks>The machine lists them from its journal (<c>session images</c>); only the names of their files come back, never a path.</remarks>
-    public async Task<SessionImageList> ReadSessionImagesAsync(string sessionId, CancellationToken cancellationToken)
+    /// <remarks>The machine lists them from its journal (<c>session attachments</c>); only the names of their files come back, never a path.</remarks>
+    public async Task<SessionAttachmentList> ReadSessionAttachmentsAsync(string sessionId, CancellationToken cancellationToken)
     {
         var client = RequireClient();
         var answer = await new FleetMachineAlta(Machine.Name, _ => ValueTask.FromResult<FleetNodeClient?>(client))
-            .InvokeAsync(["session", "images", sessionId], options: new PluginAltaInvocationOptions { MaxOutputBytes = 4 * 1024 * 1024, MaxOutputRecords = PromptImageHistory.MaximumListedImages + 1 },
+            .InvokeAsync(["session", "attachments", sessionId], options: new PluginAltaInvocationOptions { MaxOutputBytes = 4 * 1024 * 1024, MaxOutputRecords = PromptImageHistory.MaximumListedAttachments + 1 },
                 cancellationToken: cancellationToken).ConfigureAwait(false);
         if (answer.ExitCode == AltaExitCodes.NotFound) throw new AgentSessionHistoryException("missing_session");
         if (answer.ExitCode != 0 || answer.Truncated) throw new AgentSessionHistoryException("read_failed");
-        var images = new List<SessionImageEntry>();
+        var attachments = new List<SessionAttachmentEntry>();
         try
         {
             using var lines = new StringReader(answer.TranscriptJsonl);
@@ -159,16 +159,18 @@ internal sealed partial class RemoteSessionHost
             {
                 if (line.Length == 0) continue;
                 using var json = JsonDocument.Parse(line);
-                var image = json.RootElement;
-                if (!image.TryGetProperty("type", out var type)) continue;
-                // The summary ends the list: it says whether older images were left out.
-                if (type.GetString() == "alta.session.images.summary")
-                    return new(images, image.TryGetProperty("truncated", out var truncated) && truncated.ValueKind == JsonValueKind.True);
-                if (type.GetString() != "alta.session.images.entry") continue;
-                images.Add(new(long.Parse(image.GetProperty("offset").GetString()!, NumberStyles.None, CultureInfo.InvariantCulture), image.GetProperty("index").GetInt32(),
-                    image.GetProperty("title").GetString() ?? "", image.GetProperty("mediaType").GetString() ?? "image/*", image.GetProperty("fromUser").GetBoolean(),
-                    image.TryGetProperty("tool", out var tool) && tool.ValueKind == JsonValueKind.String ? tool.GetString() : null,
-                    image.GetProperty("timestamp").GetDateTimeOffset(), image.GetProperty("id").GetString() ?? ""));
+                var entry = json.RootElement;
+                if (!entry.TryGetProperty("type", out var type)) continue;
+                // The summary ends the list: it says whether older attachments were left out.
+                if (type.GetString() == "alta.session.attachments.summary")
+                    return new(attachments, entry.TryGetProperty("truncated", out var truncated) && truncated.ValueKind == JsonValueKind.True);
+                if (type.GetString() != "alta.session.attachments.entry") continue;
+                // A machine of an older version lists images only, without their kind.
+                var kind = entry.TryGetProperty("kind", out var named) && named.GetString() == "file" ? SessionAttachmentKind.File : SessionAttachmentKind.Image;
+                attachments.Add(new(long.Parse(entry.GetProperty("offset").GetString()!, NumberStyles.None, CultureInfo.InvariantCulture), entry.GetProperty("index").GetInt32(), kind,
+                    entry.GetProperty("title").GetString() ?? "", entry.GetProperty("mediaType").GetString() ?? "image/*", entry.GetProperty("fromUser").GetBoolean(),
+                    entry.TryGetProperty("tool", out var tool) && tool.ValueKind == JsonValueKind.String ? tool.GetString() : null,
+                    entry.GetProperty("timestamp").GetDateTimeOffset(), entry.GetProperty("id").GetString() ?? ""));
             }
         }
         catch (Exception exception) when (exception is JsonException or FormatException or InvalidOperationException or KeyNotFoundException or OverflowException)
@@ -179,6 +181,11 @@ internal sealed partial class RemoteSessionHost
         // A list without its summary was cut: it is not taken for the whole.
         throw new AgentSessionHistoryException("read_failed");
     }
+
+    /// <inheritdoc />
+    /// <remarks>The file is on the machine of the session: this computer cannot show it.</remarks>
+    public Task<AttachedFileLocation> LocateAttachedFileAsync(string sessionId, long offset, int index, CancellationToken cancellationToken)
+        => Task.FromResult(new AttachedFileLocation(PromptImageReadStatus.Remote, null));
 
     /// <inheritdoc />
     /// <remarks>The system prompt of a remote session stays on its machine.</remarks>

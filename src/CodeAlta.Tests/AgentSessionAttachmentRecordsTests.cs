@@ -4,24 +4,28 @@ using CodeAlta.Agent.Runtime;
 
 namespace CodeAlta.Tests;
 
-/// <summary>The records of a journal that name images, read in one pass with the offsets of their lines.</summary>
+/// <summary>The records of a journal that name attachments, read in one pass with the offsets of their lines.</summary>
 [TestClass]
-public sealed class AgentSessionImageRecordsTests
+public sealed class AgentSessionAttachmentRecordsTests
 {
     private const string Source = "0199a000-0000-7000-8000-000000000021";
     private static readonly DateTimeOffset Start = DateTimeOffset.Parse("2026-12-14T10:00:00+00:00");
     private static readonly ModelProviderId Provider = ModelProviderIds.OpenAIResponses;
 
     [TestMethod]
-    public async Task ReadImageRecords_ListsTheMessagesAndToolResultsWithImages_AtTheirOffsets()
+    public async Task ReadAttachmentRecords_ListsTheMessagesAndToolResultsWithAttachments_AtTheirOffsets()
     {
         using var temp = TestTempDirectory.Create();
         var store = new FileSystemAgentSessionStore(new AgentRuntimePathLayout(temp.Path));
         await CreateSessionAsync(store).ConfigureAwait(false);
-        Assert.AreEqual(0, (await store.ReadImageRecordsAsync(Source).ConfigureAwait(false)).Count, "A journal without images has none.");
+        Assert.AreEqual(0, (await store.ReadAttachmentRecordsAsync(Source).ConfigureAwait(false)).Count, "A journal without attachments has none.");
 
         var prompt = Content(AgentContentKind.User, "Look", Details("items", "/sessions/a.png"));
         var tool = Content(AgentContentKind.ToolOutput, "Viewed image b.png.", Tool("/sessions/b.png"));
+        var file = Content(AgentContentKind.User, "Read it", JsonSerializer.SerializeToElement(new Dictionary<string, object>
+        {
+            ["items"] = new object[] { new Dictionary<string, string> { ["$type"] = "localFile", ["path"] = "/sessions/report.pdf", ["mediaType"] = "application/pdf" } },
+        }));
         await AppendAsync(store,
             Content(AgentContentKind.User, "No image", null),
             prompt,
@@ -33,11 +37,12 @@ public sealed class AgentSessionImageRecordsTests
             Content(AgentContentKind.ToolOutput, new string('y', AgentJournalHistoryReader.TimelineRecordBytes + 1024), Tool("/sessions/too-large.png")),
             // A record cut by several reads of the scan.
             Content(AgentContentKind.ToolOutput, new string('z', 300 * 1024), Tool("/sessions/c.png")),
-            tool).ConfigureAwait(false);
+            tool,
+            file).ConfigureAwait(false);
 
-        var records = await store.ReadImageRecordsAsync(Source).ConfigureAwait(false);
+        var records = await store.ReadAttachmentRecordsAsync(Source).ConfigureAwait(false);
 
-        CollectionAssert.AreEqual(new[] { prompt.ContentId, ((AgentContentCompletedEvent)records[1].Event).ContentId, tool.ContentId },
+        CollectionAssert.AreEqual(new[] { prompt.ContentId, ((AgentContentCompletedEvent)records[1].Event).ContentId, tool.ContentId, file.ContentId },
             records.Select(record => ((AgentContentCompletedEvent)record.Event).ContentId).ToArray());
         StringAssert.StartsWith(((AgentContentCompletedEvent)records[1].Event).Content, "zzz");
         // Each offset is that of the line of its record: the record read there is the one listed.
@@ -47,13 +52,13 @@ public sealed class AgentSessionImageRecordsTests
             Assert.AreEqual(((AgentContentCompletedEvent)record.Event).ContentId, ((AgentContentCompletedEvent)read!).ContentId);
         }
 
-        await Assert.ThrowsExactlyAsync<ArgumentException>(() => store.ReadImageRecordsAsync(" ")).ConfigureAwait(false);
-        var missing = await Assert.ThrowsExactlyAsync<AgentSessionHistoryException>(() => store.ReadImageRecordsAsync("0199a000-0000-7000-8000-0000000000ff")).ConfigureAwait(false);
+        await Assert.ThrowsExactlyAsync<ArgumentException>(() => store.ReadAttachmentRecordsAsync(" ")).ConfigureAwait(false);
+        var missing = await Assert.ThrowsExactlyAsync<AgentSessionHistoryException>(() => store.ReadAttachmentRecordsAsync("0199a000-0000-7000-8000-0000000000ff")).ConfigureAwait(false);
         Assert.AreEqual("missing_session", missing.Code);
     }
 
     [TestMethod]
-    public async Task ReadImageRecords_ReadsTheLegacyAttachmentsOfAPrompt()
+    public async Task ReadAttachmentRecords_ReadsTheLegacyAttachmentsOfAPrompt()
     {
         using var temp = TestTempDirectory.Create();
         var store = new FileSystemAgentSessionStore(new AgentRuntimePathLayout(temp.Path));
@@ -61,7 +66,7 @@ public sealed class AgentSessionImageRecordsTests
         var legacy = Content(AgentContentKind.User, "Old", JsonSerializer.SerializeToElement(new { attachments = new[] { new { path = "/sessions/old.png", title = "Old", mediaType = "image/png" } } }));
         await AppendAsync(store, legacy).ConfigureAwait(false);
 
-        var records = await store.ReadImageRecordsAsync(Source).ConfigureAwait(false);
+        var records = await store.ReadAttachmentRecordsAsync(Source).ConfigureAwait(false);
 
         Assert.AreEqual(legacy.ContentId, ((AgentContentCompletedEvent)records.Single().Event).ContentId);
     }

@@ -7,7 +7,7 @@ import type { MessageKey } from "./localization";
 export type CommandId =
   | "help" | "palette" | "openProject" | "editFile" | "projectEditor" | "externalEditor" | "fileExplorer" | "builtInBrowser" | "newTerminal" | "automations" | "workflows" | "workItems" | "reviews" | "issues" | "canvases" | "worktrees" | "documentation" | "bookmarks" | "about" | "skills" | "memory" | "plugins" | "settings" | "prompts" | "nextPrompt"
   | "providers" | "models" | "logs" | "mcp" | "config" | "focusSidebar" | "toggleNavigator" | "focusPrompt" | "focusAskFile" | "modelSelector"
-  | "usage" | "sessionInfo" | "reminders" | "messagePrevious" | "messageNext" | "messageFirst" | "messageLatest" | "bookmarkPrevious" | "bookmarkNext" | "bookmarkSession" | "sessionImages"
+  | "usage" | "sessionInfo" | "reminders" | "messagePrevious" | "messageNext" | "messageFirst" | "messageLatest" | "bookmarkPrevious" | "bookmarkNext" | "bookmarkSession" | "sessionAttachments"
   | "attachFiles" | "attachFolder" | "attachIssues"
   | "expandPrompt" | "insertEquation" | "dictate" | "sideQuestion" | "shellCommand" | "releaseNotes" | "send" | "steer" | "abort" | "closeTab" | "previousTab" | "nextTab" | "switchTabs" | "reopenTab" | "moveTabToNewWindow" | "clearQueue" | "compact" | "fork" | "rewind" | "archiveSession" | "renameSession" | "deleteSession"
   | "newSession" | "browseSessions" | "searchSessions" | "findInSession" | "toggleNotes" | "previousSession" | "nextSession"
@@ -120,7 +120,7 @@ export const commandDefinitions: readonly CommandDefinition[] = Object.freeze([
     keys: ["Ctrl+Shift+G"], search: "diff git modified files source control status view_changes" },
   { id: "reviewChanges", name: "review_changes", label: "Review Changes", description: "Comment on the changes of the session's checkout, then submit the review.", category: "Session",
     search: "review comment diff changes approve request" },
-  { id: "sessionImages", name: "images", label: "Session Images", description: "Show every image of this session: those you pasted and those tools showed the model.", category: "Session", search: "images pictures screenshots gallery photos attachments media" },
+  { id: "sessionAttachments", name: "attachments", label: "Session Attachments", description: "Show every attachment of this session: the images and files of its prompts and the images tools showed the model.", category: "Session", search: "attachments images pictures screenshots files documents pdf gallery photos media" },
   { id: "bookmarkSession", name: "bookmark", label: "Bookmark Session", description: "Bookmark or remove the bookmark of this session.", category: "Session", search: "bookmark mark save favorite star pin keep" },
   { id: "moveSession", name: "move_to_project", label: "Move to Project", description: "Move the selected session to another project.", category: "Session",
     search: "move session project worktree attach transfer teleport" },

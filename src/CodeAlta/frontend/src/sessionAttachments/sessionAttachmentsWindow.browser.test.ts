@@ -1,0 +1,63 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { edge, withCanvas } from "../statistics/browserHarness";
+import { testLimit } from "../testTime";
+
+// The attachments window of a session in headless Edge, under the production content security policy and React StrictMode.
+
+const options = { entry: "../sessionAttachments/sessionAttachmentsWindow.mount.tsx", fixture: "sessionAttachmentsFixture", width: 1200, height: 800 } as const;
+const titles = `[...document.querySelectorAll('.session-attachment-tile .session-attachment-title')].map(title => title.textContent)`;
+const filter = ".session-attachments-toolbar .bp6-segmented-control button";
+
+test("the attachments of a session are shown newest first by day, narrowed, opened and followed to their message", { skip: !edge, timeout: testLimit(120_000) }, async () => {
+  await withCanvas(async page => {
+    await page.until(`document.querySelectorAll('.session-attachment-tile[data-kind="image"] img').length === 4`, "the four thumbnails");
+    assert.deepEqual(await page.evaluate(titles), ["Blender study", "Boss wave", "report.pdf", "Error dialog", "Login page"]);
+    assert.equal(await page.evaluate(`document.querySelectorAll('.session-attachments-day').length`), 2, "two days");
+    // The thumbnails are small copies, not the images: the largest one is drawn at most 320 pixels wide.
+    assert.equal(await page.evaluate(`Math.max(...[...document.querySelectorAll('.session-attachment-tile img')].map(image => image.naturalWidth))`), 320);
+    assert.equal(await page.evaluate(`document.querySelector('.session-attachment-tile[data-kind="file"] .session-attachment-type').textContent`), "PDF");
+
+    await page.clickText(filter, "Pasted 2");
+    await page.until(`document.querySelectorAll('.session-attachment-tile').length === 2`, "the pasted images");
+    assert.deepEqual(await page.evaluate(titles), ["Error dialog", "Login page"]);
+    await page.clickText(filter, "From tools 2");
+    await page.until(`document.querySelectorAll('.session-attachment-tile').length === 2 && document.querySelector('.session-attachment-title').textContent === 'Blender study'`, "the images of tools");
+    await page.clickText(filter, "Files 1");
+    await page.until(`document.querySelectorAll('.session-attachment-tile').length === 1`, "the files");
+    assert.deepEqual(await page.evaluate(titles), ["report.pdf"]);
+    await page.clickText(filter, "All 5");
+    await page.click(".session-attachments-search input");
+    await page.type("screenshot");
+    await page.until(`document.querySelectorAll('.session-attachment-tile').length === 1`, "the image of the searched tool");
+    assert.deepEqual(await page.evaluate(titles), ["Boss wave"]);
+    await page.evaluate(`(() => { const input = document.querySelector('.session-attachments-search input'); input.select(); })()`);
+    await page.key("Backspace", 8);
+    await page.until(`document.querySelectorAll('.session-attachment-tile').length === 5`, "every attachment again");
+
+    // A file opens its menu: it is shown in the file manager, or its message is gone to.
+    await page.click('.session-attachment-tile[data-kind="file"]');
+    await page.until(`document.querySelectorAll('.session-tab-popup [role="menuitem"]').length === 2`, "the menu of the file");
+    assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('.session-tab-popup [role="menuitem"]')].map(item => item.textContent.trim())`), ["Go to message", "Reveal in Finder"]);
+    await page.clickText('.session-tab-popup [role="menuitem"]', "Reveal in Finder");
+    await page.until(`sessionAttachmentsFixture.state.files.length === 1`, "the file shown");
+    assert.deepEqual(await page.evaluate(`sessionAttachmentsFixture.state.files`), ["100/0"]);
+    assert.equal(await page.evaluate(`!!document.querySelector('dialog.session-attachments-dialog[open]')`), true, "the window stays open");
+
+    // An image opens the viewer, which goes on to the images of other messages and passes the file.
+    await page.click('.session-attachment-tile[data-kind="image"]', 1);
+    await page.until(`document.querySelector('dialog.timeline-image-dialog[open] .timeline-image-view img')`, "the viewer");
+    assert.equal(await page.evaluate(`document.querySelector('.timeline-image-position').textContent`), "2 / 4");
+    await page.key("ArrowRight", 39);
+    await page.until(`document.querySelector('.timeline-image-position').textContent === '3 / 4'`, "the next image");
+    assert.equal(await page.evaluate(`document.querySelector('dialog.timeline-image-dialog').getAttribute('aria-label')`), "Error dialog");
+    assert.equal(await page.evaluate(`document.querySelector('.timeline-image-view img').naturalWidth`), 300, "the viewer shows the image itself");
+
+    // Go to message closes both windows and names the record of the image.
+    await page.click(".timeline-image-reveal");
+    await page.until(`sessionAttachmentsFixture.state.revealed.length === 1`, "the way to the message");
+    assert.deepEqual(await page.evaluate(`sessionAttachmentsFixture.state.revealed`), ["100"]);
+    await page.until(`!document.querySelector('dialog[open]')`, "both windows closed");
+    assert.equal(await page.evaluate(`sessionAttachmentsFixture.state.closed`), 1);
+  }, options);
+});

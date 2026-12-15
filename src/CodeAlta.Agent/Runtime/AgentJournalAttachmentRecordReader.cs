@@ -3,21 +3,21 @@ using System.Text.Json;
 
 namespace CodeAlta.Agent.Runtime;
 
-// Reads the records of an already opened journal that can name images, in one pass. No filesystem acquisition or
-// locking here: a record is known by the start of its line (see AgentJournalRecordText), and only a completed user
-// message or tool result that mentions an image is kept whole and parsed.
-internal static class AgentJournalImageRecordReader
+// Reads the records of an already opened journal that can name attachments (images and files), in one pass. No filesystem
+// acquisition or locking here: a record is known by the start of its line (see AgentJournalRecordText), and only a
+// completed user message or tool result that mentions an attachment is kept whole and parsed.
+internal static class AgentJournalAttachmentRecordReader
 {
     private const int ReadBytes = 128 * 1024;
 
-    // The serializer writes the discriminators first: these are the starts of the two kinds of records that hold images.
+    // The serializer writes the discriminators first: these are the starts of the two kinds of records that hold attachments.
     private static ReadOnlySpan<byte> UserStart => "{\"$type\":\"contentCompleted\",\"kind\":\"User\""u8;
 
     private static ReadOnlySpan<byte> ToolOutputStart => "{\"$type\":\"contentCompleted\",\"kind\":\"ToolOutput\""u8;
 
     /// <summary>
-    /// Reads the completed user messages and tool results of the journal in <c>[0, length)</c> that mention an image
-    /// (a <c>localImage</c> item or a legacy <c>attachments</c> list).
+    /// Reads the completed user messages and tool results of the journal in <c>[0, length)</c> that mention an attachment
+    /// (a <c>localImage</c> or <c>localFile</c> item, or a legacy <c>attachments</c> list).
     /// </summary>
     /// <param name="stream">The opened journal.</param>
     /// <param name="length">The journal length to read up to.</param>
@@ -29,8 +29,8 @@ internal static class AgentJournalImageRecordReader
     /// <remarks>
     /// The scan costs the reading of the file and holds one read buffer, whatever the size of the other records: of
     /// them only the first <see cref="AgentJournalRecordText.HeadBytes"/> bytes are looked at. The list serves to find
-    /// images again, so a record that is larger than <see cref="AgentJournalHistoryReader.TimelineRecordBytes"/> or
-    /// cannot be parsed is left out rather than failing the scan: its images are only not listed.
+    /// attachments again, so a record that is larger than <see cref="AgentJournalHistoryReader.TimelineRecordBytes"/> or
+    /// cannot be parsed is left out rather than failing the scan: its attachments are only not listed.
     /// </remarks>
     /// <exception cref="AgentSessionHistoryException">The journal is not UTF-8 (<c>unsupported_format</c>).</exception>
     /// <exception cref="OperationCanceledException">The scan is canceled.</exception>
@@ -76,8 +76,8 @@ internal static class AgentJournalImageRecordReader
 
     /// <summary>Tells whether the start of a line is that of a completed user message or tool result.</summary>
     /// <param name="head">The first bytes of the line.</param>
-    /// <returns>True when the record can hold images.</returns>
-    internal static bool CanHoldImages(ReadOnlySpan<byte> head) => head.StartsWith(UserStart) || head.StartsWith(ToolOutputStart);
+    /// <returns>True when the record can hold attachments.</returns>
+    internal static bool CanHoldAttachments(ReadOnlySpan<byte> head) => head.StartsWith(UserStart) || head.StartsWith(ToolOutputStart);
 
     private enum LineState
     {
@@ -87,7 +87,7 @@ internal static class AgentJournalImageRecordReader
         // The start of the line is being collected: its kind is not known yet.
         Undecided,
 
-        // A record that can hold images: all of it is collected.
+        // A record that can hold attachments: all of it is collected.
         Kept,
 
         // Another record, or one too large to keep: nothing of it is kept.
@@ -96,7 +96,7 @@ internal static class AgentJournalImageRecordReader
 
     private sealed class Scan
     {
-        // The line that a read cuts: its start until its kind is known, then all of it for a record that can hold images.
+        // The line that a read cuts: its start until its kind is known, then all of it for a record that can hold attachments.
         private byte[] _line = new byte[AgentJournalRecordText.HeadBytes];
         private int _lineLength;
         private long _lineOffset;
@@ -115,7 +115,7 @@ internal static class AgentJournalImageRecordReader
                 if (_state == LineState.Start && newline >= 0)
                 {
                     // The usual case: the whole line is in the buffer, and nothing is copied.
-                    if (CanHoldImages(part[..Math.Min(part.Length, AgentJournalRecordText.HeadBytes)]) && part.Length <= AgentJournalHistoryReader.TimelineRecordBytes)
+                    if (CanHoldAttachments(part[..Math.Min(part.Length, AgentJournalRecordText.HeadBytes)]) && part.Length <= AgentJournalHistoryReader.TimelineRecordBytes)
                     {
                         Record(part, _lineOffset);
                     }
@@ -150,7 +150,7 @@ internal static class AgentJournalImageRecordReader
                     return;
                 }
 
-                if (!CanHoldImages(_line.AsSpan(0, _lineLength)))
+                if (!CanHoldAttachments(_line.AsSpan(0, _lineLength)))
                 {
                     _state = LineState.Skipped;
                     return;
@@ -161,7 +161,7 @@ internal static class AgentJournalImageRecordReader
 
             if (part.Length > AgentJournalHistoryReader.TimelineRecordBytes - _lineLength)
             {
-                // Too large to be read as one record: its images are not listed.
+                // Too large to be read as one record: its attachments are not listed.
                 _state = LineState.Skipped;
                 _line = new byte[AgentJournalRecordText.HeadBytes];
                 return;
@@ -188,8 +188,8 @@ internal static class AgentJournalImageRecordReader
                 line = line[..^1];
             }
 
-            // Nearly every message and tool result has no image: it is not parsed.
-            if (line.IndexOf("\"localImage\""u8) < 0 && line.IndexOf("\"attachments\""u8) < 0)
+            // Nearly every message and tool result has no attachment: it is not parsed.
+            if (line.IndexOf("\"localImage\""u8) < 0 && line.IndexOf("\"localFile\""u8) < 0 && line.IndexOf("\"attachments\""u8) < 0)
             {
                 return;
             }
