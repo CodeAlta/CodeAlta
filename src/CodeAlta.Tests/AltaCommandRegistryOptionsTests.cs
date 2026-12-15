@@ -368,6 +368,70 @@ public sealed class AltaCommandRegistryOptionsTests
         Assert.IsGreaterThan(0, calls);
     }
 
+    [TestMethod]
+    public async Task HostSidePluginCaller_CanInvokeBuiltInAndLocalPluginCommands_WhileKeepingSandboxAndExternalGates()
+    {
+        static AltaPluginCommandContribution CommandOf(string root, PluginOrigin origin) => new()
+        {
+            Origin = origin,
+            Plugin = new PluginDescriptor { RuntimeKey = $"plugin:{root}", TypeName = root, AssemblyName = root },
+            Services = NoopPluginServices.Create(),
+            Command = new PluginAltaCommandContribution
+            {
+                Path = root,
+                Description = $"Runs {root}.",
+                CreateCommandNode = pluginContext =>
+                {
+                    var command = new XenoAtom.CommandLine.Command(root, $"Runs {root}.") { new CommandUsage(), new HelpOption() };
+                    command.Add((_, _) =>
+                    {
+                        AltaJsonlWriter.WriteRecord(pluginContext.Stdout, new { type = $"alta.{root}.ok", version = 1, pluginContext.CorrelationId });
+                        return ValueTask.FromResult(AltaExitCodes.Success);
+                    });
+                    return command;
+                },
+            },
+        };
+
+        var external = new PluginOrigin(PluginOriginKind.External, "owner", "revision");
+        var services = new AltaServiceCollection()
+            .Add<IAltaPluginCatalog>(new ListedPluginCatalog([
+                CommandOf("statistics", PluginOrigin.BuiltIn),
+                CommandOf("local", new(PluginOriginKind.Local)),
+                CommandOf("external", external),
+            ]))
+            .Add(new AltaSandboxedSessions((id, _) => Task.FromResult<AltaSessionSandbox?>(id == "free" ? null : new(id, []))));
+        var dispatcher = new AltaCommandDispatcher(new AltaCommandRegistry(), services);
+        var bridge = new PluginAltaServiceBridge();
+        bridge.SetDispatcher(dispatcher);
+
+        // Host-side plugin calls (no SourceSessionId, e.g. UI status/canvas/background tasks) can reach
+        // built-in and local plugin commands, while external plugin commands and plugin Git verbs stay gated.
+        var statsResult = await bridge.InvokeAsync("plugin:session-cost", ["statistics"]);
+        Assert.AreEqual(AltaExitCodes.Success, statsResult.ExitCode, statsResult.TranscriptJsonl);
+        StringAssert.Contains(statsResult.TranscriptJsonl, "alta.statistics.ok");
+
+        var localResult = await bridge.InvokeAsync("plugin:session-cost", ["local"]);
+        Assert.AreEqual(AltaExitCodes.Success, localResult.ExitCode, localResult.TranscriptJsonl);
+        StringAssert.Contains(localResult.TranscriptJsonl, "alta.local.ok");
+
+        var externalResult = await bridge.InvokeAsync("plugin:session-cost", ["external"]);
+        Assert.AreNotEqual(AltaExitCodes.Success, externalResult.ExitCode);
+
+        var gitVerbResult = await bridge.InvokeAsync("plugin:session-cost", ["plugin", "inspect"]);
+        Assert.AreEqual(AltaExitCodes.PolicyDenied, gitVerbResult.ExitCode);
+        StringAssert.Contains(gitVerbResult.TranscriptJsonl, "sandbox.refused");
+
+        // A plugin call attributed to a sandboxed session remains restricted.
+        var boxedStats = await bridge.InvokeAsync("plugin:session-cost", ["statistics"],
+            options: new PluginAltaInvocationOptions { SourceSessionId = "boxed" });
+        Assert.AreNotEqual(AltaExitCodes.Success, boxedStats.ExitCode);
+
+        var boxedLocal = await bridge.InvokeAsync("plugin:session-cost", ["local"],
+            options: new PluginAltaInvocationOptions { SourceSessionId = "boxed" });
+        Assert.AreNotEqual(AltaExitCodes.Success, boxedLocal.ExitCode);
+    }
+
     private sealed class ListedPluginCatalog(IReadOnlyList<AltaPluginCommandContribution> contributions) : IAltaPluginCatalog
     {
         public IReadOnlyList<AltaPluginSummary> ListPlugins() => [];

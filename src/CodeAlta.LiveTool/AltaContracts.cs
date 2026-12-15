@@ -32,7 +32,7 @@ public sealed record AltaCommandContext
     // Unresolved is not permission. Synchronous descriptor/help callers cannot prove a session unrestricted.
     internal bool UnrestrictedSession { get; init; }
     internal bool PluginGitAllowed { get; init; }
-    internal bool RestrictPlugins => !UnrestrictedSession && (Caller.SourceSessionId is not null || Caller.Kind is not ("cli" or "host"))
+    internal bool RestrictPlugins => !UnrestrictedSession && (Caller.SourceSessionId is not null || Caller.Kind is not ("cli" or "host" or "plugin"))
         && (Services.Get<AltaSandboxedSessions>() is not null || Services.Get<CodeAlta.Orchestration.Runtime.SessionRuntimeService>() is not null
             || (Services.Get<AltaPluginWorkshop>()?.Runtime ?? Services.Get<CodeAlta.Plugins.PluginRuntimeManager>())?.LastInventory?.Entries
                 .Any(static entry => !entry.Origin.Allows(false)) == true);
