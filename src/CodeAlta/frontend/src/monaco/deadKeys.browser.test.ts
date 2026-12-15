@@ -22,6 +22,14 @@ const options = { entry: "../monaco/deadKeys.mount.tsx", fixture: "deadKeysFixtu
 test("a dead key leaves the line and the caret of the prompt in place, and an input method gets its text area", { skip: !edge, timeout: testLimit(90_000) }, async () => {
   await withCanvas(async page => {
     await page.command("Emulation.setFocusEmulationEnabled", { enabled: true });
+    if (await page.evaluate("!!window.EditContext")) {
+      await page.until('document.querySelector("#session-prompt .native-edit-context")', "the native EditContext");
+      await page.evaluate("deadKeysFixture.caretAtEnd()");
+      await page.command("Input.imeSetComposition", { text: "´", selectionStart: 1, selectionEnd: 1 });
+      assert.equal(await page.evaluate('!!document.querySelector("[data-dead-key]")'), false);
+      await page.command("Input.insertText", { text: "é" });
+      await page.until('document.querySelector("#session-prompt .view-line")?.textContent === "café"', "the native EditContext commit");
+    }
     await page.command("Page.addScriptToEvaluateOnNewDocument", { source: "delete window.EditContext" });
     await page.command("Page.reload");
     await page.until("window.deadKeysFixture?.ready()", "the prompt that types through a text area");
@@ -53,12 +61,20 @@ test("a dead key leaves the line and the caret of the prompt in place, and an in
 
     // CJK IME punctuation, prolonged sound mark, and digits keep the IME text area instead of entering dead-key mode.
     await page.evaluate("deadKeysFixture.shell(false)");
-    for (const text of ["「", "ー", "1"]) {
+    for (const text of ["「", "ー", "1", "か", "中", "한", "゛", "＾"]) {
       await compose(text);
-      await shows({ area: true, caret: false, deadKey: false }, `IME text area for ${text}`);
+      assert.equal(await page.evaluate("deadKeysFixture.state().deadKey"), false, `IME text area for ${text}`);
+      await shows({ area: true, caret: false }, `IME text area for ${text}`);
       await compose("");
       await shows({ value: "café", area: false, deadKey: false }, `IME cleared after ${text}`);
     }
+
+    // A letter (as in the macOS accent picker) or an IME conversion is not a dead key, even on a later accent.
+    await compose("e");
+    await compose("´");
+    assert.equal(await page.evaluate("deadKeysFixture.state().deadKey"), false);
+    await compose("");
+    await shows({ value: "café", area: false }, "the letter conversion cancelled");
 
     // A nested input inside the editor host (such as the Find widget) is left untouched.
     assert.deepEqual(await page.evaluate("deadKeysFixture.nestedInputComposes()"), { flagged: false, ended: true });
@@ -82,6 +98,26 @@ test("a dead key leaves the line and the caret of the prompt in place, and an in
     await shows({ value: "caféà", line: "caféà", area: false, caret: true }, "the line once the dead key was given up");
     await page.command("Input.insertText", { text: "x" });
     await shows({ value: "caféàx", line: "caféàx" }, "the next key");
+
+    // GTK commits both characters for an uncomposable pair, just the sign for Space, and a single result for Compose.
+    await page.evaluate(`(() => {
+      const key = deadKeysFixture.webKitDeadKey;
+      key.press("'"); key.end(); key.letter("'t");
+      key.press("'"); key.end(); key.letter("'");
+      key.press("·"); key.update("o"); key.end();
+    })()`);
+    assert.equal(await page.evaluate("deadKeysFixture.state().deadKey"), true, "Compose still waits after a letter");
+    await step('letter("œ")');
+    const committed = "caféàx't'œ";
+    await shows({ value: committed, line: committed, deadKey: false }, "all three commits exactly once");
+    for (const [key, sign] of [["Escape", "\u00a0\u0307"], ["Backspace", "°"]]) {
+      await step(`press("${sign}")`);
+      assert.equal(await page.evaluate("deadKeysFixture.state().deadKey"), true, `GTK's dead key: ${sign}`);
+      await page.evaluate(`deadKeysFixture.webKitDeadKey.end(); deadKeysFixture.webKitDeadKey.cancel("${key}")`);
+      assert.equal(await page.evaluate("deadKeysFixture.state().value"), committed, key);
+    }
+    assert.deepEqual(await page.evaluate("deadKeysFixture.switchModel()"), { original: committed, flagged: false });
+    await page.evaluate("deadKeysFixture.caretAtEnd()");
 
     // Losing focus while a dead key waits without compositionend clears dead-key mode and hides the caret.
     await step(`press("'")`);

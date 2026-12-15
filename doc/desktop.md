@@ -87,12 +87,12 @@ sequenceDiagram
 - **The window comes first.** It is created hidden, given its placement and its theme color (from
   `appearance.json`) before it is shown, so it never appears in the wrong place or flashes white. It shows
   `splash.html`, which names the step of the start (`DesktopStartupStatus`, read from `/startup-status.json`).
-- **The keys of Linux.** Before the first window, `DesktopInputMethod` gives GTK its own input method on Wayland when
-  the session runs none: from GTK 4.20 on, the one GTK takes there composes no dead key. An input method of the
-  session (IBus, Fcitx, a keyboard on the screen) or a `GTK_IM_MODULE` of the user is kept.
-  While a dead key waits for its letter, `monaco/deadKeys.ts` keeps the line and the caret of the editor in view:
-  without EditContext, Monaco shows its text area over them for every composition, which only an input method needs.
-  It also holds the empty end that WebKitGTK gives a dead key before its letter, or the caret goes back and forth.
+- **Keyboard input.** Before the first window, `DesktopInputMethod` selects GTK's built-in compose support on
+  Wayland with GTK 4.20 or later, unless GTK or the session names an input method, GNOME manages it, or a known
+  input method runs under the same user. The setting affects this process only.
+  In Monaco editors without EditContext, `monaco/deadKeys.ts` keeps the editor line and caret visible during
+  dead-key and Compose sequences. It holds WebKitGTK's empty composition end until the commit or cancellation
+  so Monaco replaces the accent in one edit. Other conversions use Monaco's text area.
 - **The host starts beside the view**, not before it, and the work the first page does not need (model
   providers, three at a time; search; deferred plugin work) waits for `DesktopStartupGate`: the first workspace
   snapshot served plus a moment for the page to draw it, with a bound. The window is never shown empty and the

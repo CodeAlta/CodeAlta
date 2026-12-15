@@ -24,6 +24,7 @@ internal static class DesktopInputMethod
     private static readonly FrozenSet<string> Programs = new[]
     {
         "ibus-daemon", "fcitx5", "fcitx", "kime", "maliit-keyboard", "plasma-keyboard", "squeekboard",
+        "phosh-osk-stub", "phosh-osk-stevi", // phosh-osk-stevia
     }.ToFrozenSet(StringComparer.Ordinal);
 
     /// <summary>What the choice of the input method depends on.</summary>
@@ -80,7 +81,7 @@ internal static class DesktopInputMethod
                 new Version((int)gtk_get_major_version(), (int)gtk_get_minor_version()),
                 Environment.GetEnvironmentVariable("GTK_IM_MODULE"), ReadSetting(settings),
                 Environment.GetEnvironmentVariable("XMODIFIERS"), Environment.GetEnvironmentVariable("XDG_CURRENT_DESKTOP"));
-            if (!ComposesInGtk(facts, RunningPrograms)) return;
+            if (!ComposesInGtk(facts, static () => RunningPrograms("/proc"))) return;
             WriteSetting(settings, Composing);
             LogManager.GetLogger("CodeAlta.Desktop").Info($"Input method: GTK {facts.Gtk.ToString()} composes the dead keys itself, no input method runs in this Wayland session.");
         }
@@ -90,21 +91,22 @@ internal static class DesktopInputMethod
         }
     }
 
-    [SupportedOSPlatform("linux")]
-    private static IEnumerable<string> RunningPrograms()
+    /// <summary>Reads the program names in a proc filesystem, excluding other users' input methods.</summary>
+    internal static IEnumerable<string> RunningPrograms(string proc)
     {
         string[] folders;
-        try { folders = Directory.GetDirectories("/proc"); }
+        try { folders = Directory.GetDirectories(proc); }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { yield break; }
-        var currentUid = TryReadEffectiveUid("/proc/self/status");
+        var currentUid = TryReadEffectiveUid(Path.Combine(proc, "self", "status"));
         foreach (var folder in folders)
         {
             if (Path.GetFileName(folder) is not [var first, ..] || !char.IsAsciiDigit(first)) continue;
             string name;
             try { name = File.ReadAllText(Path.Combine(folder, "comm")).TrimEnd('\n'); }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { continue; } // It ended meanwhile.
-            // Ignore input methods running in another user's session (such as a display manager greeter like gdm).
-            if (currentUid is { } uid && Programs.Contains(name) && TryReadEffectiveUid(Path.Combine(folder, "status")) != uid) continue;
+            // Ignore a dead process awaiting collection and another user's input method (e.g. the greeter's).
+            if (Programs.Contains(name) && (TryReadEffectiveUid(Path.Combine(folder, "status")) is not { } uid
+                || currentUid is not null && uid != currentUid)) continue;
             yield return name;
         }
     }
@@ -115,12 +117,13 @@ internal static class DesktopInputMethod
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return null; }
     }
 
-    /// <summary>Reads the effective UID from the text of a Linux <c>/proc/&lt;pid&gt;/status</c> file.</summary>
+    /// <summary>Reads a live process's effective UID from Linux <c>/proc/&lt;pid&gt;/status</c>.</summary>
     internal static uint? ParseEffectiveUid(string status)
     {
         ArgumentNullException.ThrowIfNull(status);
         foreach (var line in status.AsSpan().EnumerateLines())
         {
+            if (line.StartsWith("State:", StringComparison.Ordinal) && line["State:".Length..].TrimStart() is ['Z' or 'X', ..]) return null;
             if (!line.StartsWith("Uid:", StringComparison.Ordinal)) continue;
             var rest = line["Uid:".Length..].TrimStart(" \t");
             var split = rest.IndexOfAny(" \t");

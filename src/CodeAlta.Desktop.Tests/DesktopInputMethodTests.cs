@@ -34,12 +34,39 @@ public sealed class DesktopInputMethodTests
     [TestMethod]
     public void AnInputMethodOfTheSession_IsKept()
     {
-        foreach (var program in new[] { "ibus-daemon", "fcitx5", "fcitx", "kime", "maliit-keyboard", "plasma-keyboard", "squeekboard" })
+        foreach (var program in new[] { "ibus-daemon", "fcitx5", "fcitx", "kime", "maliit-keyboard", "plasma-keyboard", "squeekboard", "phosh-osk-stub", "phosh-osk-stevi" })
             Assert.IsFalse(Composes(Bare, "Hyprland", program), program);
         // Named by the session, or started by GNOME, it may run only later.
         Assert.IsFalse(Composes(Bare with { Modifiers = "@im=fcitx" }));
         Assert.IsFalse(Composes(Bare with { Modifiers = "@other=value @im=ibus @extra=1" }));
         Assert.IsFalse(Composes(Bare with { Desktop = "ubuntu:GNOME" }));
+        Assert.IsFalse(Composes(Bare with { Desktop = "gnome:GNOME-Classic" }));
+        Assert.IsTrue(Composes(Bare with { Desktop = "NotGNOME" }));
+    }
+
+    [TestMethod]
+    public void OnlyLiveInputMethodsOfTheCurrentUserCount()
+    {
+        var proc = Directory.CreateTempSubdirectory("codealta-proc-");
+        try
+        {
+            void Process(string pid, string name, int effectiveUid, string state)
+            {
+                var folder = proc.CreateSubdirectory(pid).FullName;
+                File.WriteAllText(Path.Combine(folder, "comm"), name + "\n");
+                File.WriteAllText(Path.Combine(folder, "status"), $"State:\t{state}\nUid:\t0\t{effectiveUid}\t0\t0\n");
+            }
+
+            bool ComposesHere() => DesktopInputMethod.ComposesInGtk(Bare, () => DesktopInputMethod.RunningPrograms(proc.FullName));
+            Process("self", "alta", 1000, "R (running)");
+            Process("1", "ibus-daemon", 120, "S (sleeping)");
+            Process("2", "fcitx5", 1000, "Z (zombie)");
+            proc.CreateSubdirectory("3"); // Exited before comm could be read.
+            Assert.IsTrue(ComposesHere());
+            Process("4", "fcitx5", 1000, "S (sleeping)");
+            Assert.IsFalse(ComposesHere());
+        }
+        finally { proc.Delete(recursive: true); }
     }
 
     [TestMethod]

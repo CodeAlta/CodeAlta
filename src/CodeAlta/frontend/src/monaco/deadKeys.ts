@@ -15,8 +15,9 @@ import type * as Monaco from "monaco-editor/editor/editor.api.js";
  * given up.
  */
 
-/** What waits during a dead key or a Compose key: nothing yet, or a single dead-key/diacritic sign. Letters, digits and CJK punctuation are of an input method. */
-const waitingSign = /^(?:[\u0021-\u002F\u003A-\u0040\u005B-\u0060\u007B-\u007E\u00A1-\u00BF\u02B0-\u02FF]|\p{Sk}|\p{Mn})?$/u;
+// GTK shows the dead key's Compose mapping for Space, or a spacing accent or combining mark (append_dead_key).
+// Matching every Unicode modifier symbol would also hide Japanese IME text such as ゛ and full-width ＾.
+const waitingSign = /^(?:['"`^~_,/¤¨¯°´µ¸\u02b0-\u02ff\u037a\u0384\u0385\u0621]|[\u00a0\u25cc]?[\u0300-\u036f\u1dea]|\u00a0[\u02bd\u3099\u309a])$/u;
 
 /** How long an end is held when nothing at all follows it (ms): the letter comes with the key that ended the dead key. */
 const heldEnd = 250;
@@ -26,38 +27,41 @@ export function installDeadKeys(monaco: typeof Monaco): void {
   monaco.editor.onDidCreateEditor(editor => {
     const host = editor.getContainerDomNode();
     const stop = new AbortController();
-    let sign = "", held: { input: EventTarget; timer: number } | undefined;
+    let kind: "compose" | "dead" | "ime" | undefined;
+    let held: { input: HTMLTextAreaElement; timer: number } | undefined;
     // Only the editor's own textarea (when EditContext is absent), not widgets inside host such as Find/Replace.
     const isInput = (target: EventTarget | null): target is HTMLTextAreaElement =>
       target instanceof HTMLTextAreaElement && target.classList.contains("inputarea") && target.closest(".monaco-editor") === editor.getDomNode();
     const clear = () => {
       if (held) clearTimeout(held.timer);
-      held = undefined; sign = "";
+      held = undefined;
+      kind = undefined;
       host.removeAttribute("data-dead-key");
     };
-    const release = () => {
-      if (!held) return;
-      const { input, timer } = held;
-      held = undefined; sign = "";
-      clearTimeout(timer);
-      input.dispatchEvent(new CompositionEvent("compositionend", { data: "", bubbles: true }));
+    const finish = () => {
+      const input = held?.input;
+      clear();
+      input?.dispatchEvent(new CompositionEvent("compositionend", { data: "", bubbles: true }));
     };
+    const release = () => { if (held) finish(); };
     // Each one hears the event before the editor does.
     const on = <K extends keyof HTMLElementEventMap>(type: K, listener: (event: HTMLElementEventMap[K]) => void) =>
       host.addEventListener(type, listener, { capture: true, signal: stop.signal });
     const follow = (event: CompositionEvent) => {
       if (!isInput(event.target)) return;
-      const waits = waitingSign.test(event.data);
-      sign = waits ? event.data : "";
-      host.toggleAttribute("data-dead-key", waits);
+      // GTK shows a middle dot for Compose, then the keys of the sequence, which can include letters.
+      // An empty start says nothing yet; a conversion that began as IME text stays one even on punctuation.
+      const sign = waitingSign.test(event.data);
+      if (event.data && !kind) kind = event.data === "·" ? "compose" : sign ? "dead" : "ime";
+      host.toggleAttribute("data-dead-key", !!event.data && (kind === "compose" || (kind === "dead" && sign)));
     };
-    on("compositionstart", event => { if (!isInput(event.target)) return; release(); follow(event); });
+    on("compositionstart", event => { if (!isInput(event.target)) return; finish(); follow(event); });
     on("compositionupdate", follow);
     on("compositionend", event => {
       if (!isInput(event.target)) return;
-      if (sign && !event.data) {
+      if (!event.data && host.hasAttribute("data-dead-key")) {
         event.stopImmediatePropagation();
-        held = { input: event.target, timer: window.setTimeout(release, heldEnd) };
+        held ??= { input: event.target, timer: window.setTimeout(release, heldEnd) };
         return;
       }
       clear();
@@ -66,8 +70,10 @@ export function installDeadKeys(monaco: typeof Monaco): void {
     on("keydown", event => { if (isInput(event.target) && event.key !== "Unidentified") release(); });
     on("beforeinput", event => { if (isInput(event.target) && event.inputType !== "insertFromComposition") release(); });
     on("keyup", event => { if (isInput(event.target)) release(); });
-    on("blur", event => { if (!isInput(event.target)) return; release(); clear(); });
+    on("blur", event => { if (isInput(event.target)) finish(); });
     on("pointerdown", release);
+    // Switching files disposes the view before removing its textarea. Finish a held cancellation on the old model.
+    editor.onWillChangeModel(finish);
     editor.onDidDispose(() => { clear(); stop.abort(); });
   });
 }

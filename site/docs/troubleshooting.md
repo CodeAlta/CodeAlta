@@ -216,10 +216,12 @@ Then turn off the failing plugin in plugin management, or read the [logs](#open-
 
 ## Accents cannot be typed (Linux)
 
-On Wayland, GTK 4.20 and later leave the dead keys (`'` then `e` for `é`) and the Compose key to the input method of the desktop. When none runs, as on Hyprland, Sway or KDE Plasma without IBus or Fcitx, CodeAlta Desktop has GTK compose them. When it finds an input method as it starts, it types through it.
+On Wayland with GTK 4.20 or later, CodeAlta Desktop lets GTK handle dead keys (`'` then `e` for `é`) and Compose when it detects no desktop input method. It keeps an input method you chose in GTK.
 
-- **Accents are still missing**: start CodeAlta with `GTK_IM_MODULE=gtk-im-context-simple alta`.
-- **Your input method types nothing**: CodeAlta started before it, or does not know it. Start the input method first, or start CodeAlta with `GTK_IM_MODULE=wayland alta`.
+Before trying either command, [exit CodeAlta Desktop](#another-instance-is-running) completely, including the icon in the notification area. A command that opens another window of a running app cannot change its input method.
+
+- **Accents are still missing**: run `GTK_IM_MODULE=gtk-im-context-simple alta`.
+- **Your input method types nothing**: start it before CodeAlta, or run `GTK_IM_MODULE=wayland alta` to use the desktop input method.
 
 ## The microphone
 

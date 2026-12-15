@@ -1,8 +1,9 @@
 // Test-owned page: the production prompt editor, as the composer shows it. Driven by deadKeys.browser.test.ts through
 // `window.deadKeysFixture`.
-import { useState } from "react";
+import { StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { PromptEditor, type PromptInput } from "../PromptEditor";
+import { monaco } from "./monacoEnvironment";
 
 let input: PromptInput | null = null;
 let shell: (on: boolean) => void;
@@ -12,7 +13,7 @@ function Fixture() {
   shell = setInShell;
   return <div className="prompt-surface"><PromptEditor ref={instance => { input = instance; }} value={value} onChange={setValue} label="Message" id="session-prompt" shell={inShell} /></div>;
 }
-createRoot(document.getElementById("root")!).render(<Fixture />);
+createRoot(document.getElementById("root")!).render(<StrictMode><Fixture /></StrictMode>);
 
 // The events WebKitGTK sends for a dead key, in its order, each call in a task of its own as there.
 const area = () => document.querySelector<HTMLTextAreaElement>("#session-prompt textarea.inputarea")!;
@@ -27,7 +28,9 @@ const write = (inputType: string, data: string) => {
 };
 const webKitDeadKey = {
   press: (sign: string) => { composition("compositionstart", ""); composition("compositionupdate", sign); write("insertCompositionText", sign); },
+  update: (text: string) => { composition("compositionupdate", text); write("insertCompositionText", text); },
   end: () => { write("insertCompositionText", ""); composition("compositionend", ""); },
+  cancel: (key: string) => area().dispatchEvent(new KeyboardEvent("keyup", { key, bubbles: true })),
   letter: (letter: string) => {
     area().dispatchEvent(new KeyboardEvent("keydown", { key: "Unidentified", bubbles: true }));
     write("insertFromComposition", letter);
@@ -40,6 +43,16 @@ Object.assign(window, { deadKeysFixture: {
   ready: () => !!document.querySelector("#session-prompt textarea.inputarea"),
   caretAtEnd: () => { input!.focus(); input!.setSelectionRange(input!.value.length, input!.value.length); },
   blur: () => area().dispatchEvent(new FocusEvent("blur")),
+  switchModel: () => {
+    const editor = monaco.editor.getEditors().find(editor => editor.getDomNode()?.contains(area()))!;
+    const original = editor.getModel()!;
+    webKitDeadKey.press("´");
+    webKitDeadKey.end();
+    editor.setModel(null);
+    const result = { original: original.getValue(), flagged: editor.getContainerDomNode().hasAttribute("data-dead-key") };
+    editor.setModel(original);
+    return result;
+  },
   nestedInputComposes: () => {
     const surface = document.querySelector("#session-prompt .prompt-editor-surface")!;
     const box = surface.appendChild(document.createElement("textarea"));
