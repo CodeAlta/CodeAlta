@@ -81,7 +81,8 @@ export function signInProblem(status: string): MessageKey | null {
     case "sign_in.provider_unavailable": return "The sign-in provider does not answer.";
     case "sign_in.invalid_settings": return "These sign-in settings do not hold.";
     case "sign_in.approval_mismatch": return "The change shown is not the one the server would apply: nothing was approved.";
-    case "sign_in.identity_not_allowed": return "This account is not of the domains or tenants your organization lets in.";
+    // Refused for its domain, its tenant or its groups: the detail of the server says which.
+    case "sign_in.identity_not_allowed": return "Your organization does not let this account in.";
     case "sign_in.last_way_in": return "This is your last way to sign in, and you have no recovery key: make your recovery key first, or link another way.";
     case "sign_in.managed_by_organization": return "Managed by your organization: an admin removes a person in People and access";
     case "sign_in.login_not_found": return "This way to sign in was removed already.";
@@ -232,10 +233,10 @@ export function newPersonRoleChange(draft: SignInDraft, view: Pick<FleetSignInSe
   return draft.newPersonRole === (view.newPersonRole || "member") ? null : draft.newPersonRole;
 }
 
-/** The problems of a draft that only say a field is not filled yet: shown once the owner tries to save, not while they type. */
 /** Requiring SSO keeps the owner's passkey as their way in when the provider fails. */
 export const requireSsoPasskeyProblem = "Requiring SSO needs a passkey of yours first, to sign in if the provider fails: add one with Link… > Add a passkey.";
 
+/** The problems of a draft that only say a field is not filled yet: shown once the owner tries to save, not while they type. */
 export const unfilledDraftProblems: ReadonlySet<MessageKey> = new Set<MessageKey>(["The issuer is an https:// address.", "SSO needs its client id.",
   "SSO needs its issuer and client id.", "Each group needs its id.", "The port is a number from 1024 to 65535."]);
 

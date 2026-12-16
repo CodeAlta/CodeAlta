@@ -18,9 +18,6 @@ export type FleetSignInApi = Pick<typeof fleetServer, "signInSettings" | "setSig
 // How long the window waits after the provider address was typed before the server reads it.
 const probeDelayMilliseconds = 600;
 
-// The redirect company sign-in comes back to, to register at the provider: CodeAlta chooses its port at each sign-in.
-
-
 // How often an owner's computer reads again whether another computer of theirs asks it to approve a change.
 const approvalsPollMilliseconds = 15_000;
 
@@ -281,7 +278,7 @@ const roleNames: Record<string, MessageKey> = { admin: "Admin", member: "Member"
 const newPersonChoices = ["member", "auditor", "guest", "admin"] as const;
 
 /** What the server read at a provider address: reading it, what it found, or why it could not. */
-type ProviderProbe = { issuer: string; state: "reading" } | { issuer: string; state: "limited" } |{ issuer: string; state: "found"; found: string; kind: string | null; tenantId: string | null }
+type ProviderProbe = { issuer: string; state: "reading" } | { issuer: string; state: "limited" } | { issuer: string; state: "found"; found: string; kind: string | null; tenantId: string | null }
   | { issuer: string; state: "failed"; detail: string | null };
 
 /** The line under the provider address: what the server read there, before anything is saved. */
@@ -394,7 +391,8 @@ function SignInDialog({ server, epoch, api, view, logins, onClose }: {
   const noWayIn = confirmWith.length === 0;
   // Said once, under the switch while SSO is on; the confirmation says it only when SSO is being turned off.
   const noWayInShown = noWayIn && draft.enabled.includes("company");
-  const wayName = (way: string) => way === "passkey" ? t("Passkey") : methodNames[way] ?? way;
+  const wayName = (way: string) => way === "passkey" ? t("Passkey")
+    : way === "company" ? view.methods.find(method => method.id === "company")?.name ?? t("SSO") : methodNames[way] ?? way;
   // The kind of provider, as the server found it at the address when it read it, else as the address tells it.
   const kind = probe?.issuer === issuer && probe.state === "found" && probe.kind ? probe.kind : providerKind(draft.issuer);
   const everyAccount = letsInEveryAccount(draft, kind);
@@ -427,7 +425,8 @@ function SignInDialog({ server, epoch, api, view, logins, onClose }: {
         issuer: company ? draft.issuer.trim() : null, clientId: company ? draft.clientId.trim() : null, clientSecret: company && draft.clientSecret ? draft.clientSecret : null,
         displayName: company ? draft.displayName.trim() || null : null, groupsClaim: company ? draft.groupsClaim.trim() || null : null, requireSso: draft.requireSso,
         groupRoles: company ? draft.groupRoles.map(role => ({ group: role.group.trim(), role: role.role })) : null,
-        allowedDomains: company ? allowedValues(draft.allowedDomains) : null, allowedTenants: company ? allowedValues(draft.allowedTenants) : null,
+        allowedDomains: company ? allowedValues(draft.allowedDomains) : null, // Entra ID with one tenant lets in the tenant of its address, which the server reads: the hidden field sends none.
+        allowedTenants: company ? kind === "entra" ? [] : allowedValues(draft.allowedTenants) : null,
         newPersonRole: sentRole, redirectPort: sentPort, confirmWith: method, handle },
         { timeoutMilliseconds: method ? 11 * 60_000 : 60_000 });
       if (result.status === "ok") {
@@ -518,7 +517,7 @@ function SignInDialog({ server, epoch, api, view, logins, onClose }: {
         {everyAccount && <div className="fleet-sign-in-confirm-every-account"><strong>{t("Anyone with an account at this provider can ask to join.")}</strong></div>}
         {noGroupRole && <div className="fleet-sign-in-confirm-no-group-role"><strong>{t("People in none of these groups get this role at their next SSO sign-in, people already here included.")}</strong></div>}
         <div className="fleet-sign-in-confirm-methods">{confirmWith.map(method => <Button key={method} size="small" disabled={working}
-          text={t("Continue with {method}", { method: method === "passkey" ? t("Passkey") : methodNames[method] ?? method })} onClick={() => void save(method)} />)}
+          text={t("Continue with {method}", { method: wayName(method) })} onClick={() => void save(method)} />)}
           <Button size="small" disabled={working} text={t("Approve on another of my computers")} onClick={() => void save("device")} /></div>
         {working && confirmCode && <SignInCode epoch={epoch} code={confirmCode} api={api} />}
         {working && waitingOn === "device" && <div className="muted-text">{t("On another of your computers, approve the change in Settings > Fleet > Server.")}</div>}

@@ -253,11 +253,11 @@ export const signInMessages = {
   "Refusing the people in no group needs the groups that give a role.": ["Rechazar a las personas sin grupo requiere los grupos que dan un rol.",
     "Refuser les personnes hors de tout groupe demande les groupes qui donnent un rôle.", "Um Personen ohne Gruppe abzuweisen, braucht es die Gruppen, die eine Rolle geben.",
     "どのグループにも属さないユーザーを拒否するには、ロールを与えるグループが必要です。", "拒绝不在任何组中的人员需要设置给予角色的组。"],
-  "This account is not of the domains or tenants your organization lets in.": [
-    "Esta cuenta no es de los dominios o inquilinos que admite tu organización.",
-    "Ce compte n’est pas des domaines ou locataires que votre organisation laisse entrer.",
-    "Dieses Konto gehört nicht zu den Domänen oder Mandanten, die deine Organisation hereinlässt.",
-    "このアカウントは、組織が受け入れるドメインやテナントのものではありません。", "此账户不属于你的组织允许的域名或租户。"],
+  "Your organization does not let this account in.": [
+    "Tu organización no admite esta cuenta.",
+    "Votre organisation ne laisse pas entrer ce compte.",
+    "Deine Organisation lässt dieses Konto nicht herein.",
+    "組織はこのアカウントを受け入れていません。", "你的组织不允许此账户进入。"],
   "Changing SSO needs you to sign in again, or to approve it on another of your computers.": [
     "Cambiar el SSO requiere volver a iniciar sesión, o aprobarlo en otro de tus ordenadores.",
     "Modifier le SSO demande de vous reconnecter, ou de l’approuver sur un autre de vos ordinateurs.",
