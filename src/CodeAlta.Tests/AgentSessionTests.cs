@@ -6331,16 +6331,18 @@ public sealed partial class AgentSessionTests
         Assert.AreEqual("local-heuristic", estimate.Source);
     }
 
+    private static readonly string SampleProtectedReasoningPayload =
+        string.Concat(Enumerable.Repeat("gAAAAABrH5TdXa247adhyU4Bfpdgsrm8DQASIMIHz__H2hc1Wtc3CeDh_", 80));
+
     [TestMethod]
     public void AgentTokenEstimator_EstimateMessage_IgnoresOpaqueProtectedReasoningPayload()
     {
         var withoutProtectedData = new AgentConversationMessage(
             AgentConversationRole.Assistant,
             [new AgentMessagePart.Reasoning("Checking result")]);
-        var protectedPayload = string.Concat(Enumerable.Repeat("gAAAAABrH5TdXa247adhyU4Bfpdgsrm8DQASIMIHz__H2hc1Wtc3CeDh_", 80));
         var withProtectedData = new AgentConversationMessage(
             AgentConversationRole.Assistant,
-            [new AgentMessagePart.Reasoning("Checking result", ProtectedData: protectedPayload)]);
+            [new AgentMessagePart.Reasoning("Checking result", ProtectedData: SampleProtectedReasoningPayload)]);
 
         Assert.AreEqual(
             AgentTokenEstimator.EstimateMessage(withoutProtectedData),
@@ -6362,73 +6364,11 @@ public sealed partial class AgentSessionTests
         await store.UpsertStateAsync(state).ConfigureAwait(false);
 
         var largeAssistantText = "Detailed analysis " + new string('a', 12_000);
-        var protectedPayload = string.Concat(Enumerable.Repeat("gAAAAABrH5TdXa247adhyU4Bfpdgsrm8DQASIMIHz__H2hc1Wtc3CeDh_", 80));
-        var model = new AgentModelInfo("gpt-5.4", "GPT-5.4", Capabilities: new Dictionary<string, object?>(StringComparer.Ordinal) { ["contextWindow"] = 100_000L });
         var executor = new ScriptedTurnExecutor(
-            [model],
-            (_, _, _) => Task.FromResult(
-                new AgentTurnResponse
-                {
-                    AssistantMessage = new AgentConversationMessage(
-                        AgentConversationRole.Assistant,
-                        [new AgentMessagePart.Text(
-                            """
-                            ## Objective
-                            Keep going.
-
-                            ## Active User Request
-                            Continue work.
-
-                            ## Constraints
-                            - None.
-
-                            ## Progress
-                            ### Done
-                            - First step.
-
-                            ### In Progress
-                            - Second step.
-
-                            ### Blocked
-                            - None.
-
-                            ## Decisions
-                            - Keep state compact.
-
-                            ## Next Steps
-                            - Finish verification.
-
-                            ## Critical Context
-                            - Context summary.
-
-                            ## Relevant Files
-                            - None tracked.
-                            """)]),
-                }),
-            (_, _, _) => Task.FromResult(
-                new AgentTurnResponse
-                {
-                    AssistantMessage = new AgentConversationMessage(
-                        AgentConversationRole.Assistant,
-                        [new AgentMessagePart.Text("Initial reply " + new string('b', 400))]),
-                    Usage = new AgentSessionUsage(
-                        LastOperation: new AgentOperationUsageSnapshot(InputTokens: 300, OutputTokens: 50),
-                        Scope: AgentUsageScope.LastOperation,
-                        Source: AgentUsageSource.ProviderUsage,
-                        UpdatedAt: DateTimeOffset.UtcNow),
-                }),
-            (_, _, _) => Task.FromResult(
-                new AgentTurnResponse
-                {
-                    AssistantMessage = new AgentConversationMessage(
-                        AgentConversationRole.Assistant,
-                        [new AgentMessagePart.Text("Second reply " + new string('c', 400))]),
-                    Usage = new AgentSessionUsage(
-                        LastOperation: new AgentOperationUsageSnapshot(InputTokens: 500, OutputTokens: 50),
-                        Scope: AgentUsageScope.LastOperation,
-                        Source: AgentUsageSource.ProviderUsage,
-                        UpdatedAt: DateTimeOffset.UtcNow),
-                }),
+            [CreateModelWithContextWindow(100_000L)],
+            (_, _, _) => Task.FromResult(CreateStructuredSummaryResponse()),
+            (_, _, _) => Task.FromResult(CreateTextResponse("Initial reply " + new string('b', 400)) with { Usage = CreateProviderUsageSnapshot(300, 50) }),
+            (_, _, _) => Task.FromResult(CreateTextResponse("Second reply " + new string('c', 400)) with { Usage = CreateProviderUsageSnapshot(500, 50) }),
             (_, _, _) => Task.FromResult(
                 // Post-compaction provider response: only LastOperation is reported (Window is null),
                 // matching OpenAI Responses / Codex / Anthropic behavior.
@@ -6437,14 +6377,10 @@ public sealed partial class AgentSessionTests
                     AssistantMessage = new AgentConversationMessage(
                         AgentConversationRole.Assistant,
                         [
-                            new AgentMessagePart.Reasoning("Post-compaction reasoning", ProtectedData: protectedPayload),
+                            new AgentMessagePart.Reasoning("Post-compaction reasoning", ProtectedData: SampleProtectedReasoningPayload),
                             new AgentMessagePart.Text(largeAssistantText),
                         ]),
-                    Usage = new AgentSessionUsage(
-                        LastOperation: new AgentOperationUsageSnapshot(InputTokens: 420, OutputTokens: 30),
-                        Scope: AgentUsageScope.LastOperation,
-                        Source: AgentUsageSource.ProviderUsage,
-                        UpdatedAt: DateTimeOffset.UtcNow),
+                    Usage = CreateProviderUsageSnapshot(420, 30),
                 }));
 
         await using var session = new AgentSession(
@@ -6496,56 +6432,15 @@ public sealed partial class AgentSessionTests
         var tool = new AgentToolDefinition(
             new AgentToolSpec("echo_tool", "Echoes a short status.", JsonDocument.Parse("""{"type":"object"}""").RootElement),
             (_, _) => Task.FromResult(new AgentToolResult(true, [new AgentToolResultItem.Text("ok")])));
-        var model = new AgentModelInfo("gpt-5.4", "GPT-5.4", Capabilities: new Dictionary<string, object?>(StringComparer.Ordinal) { ["contextWindow"] = 1_000L });
 
         var executor = new ScriptedTurnExecutor(
-            [model],
+            [CreateModelWithContextWindow(1_000L)],
             (_, _, _) =>
             {
                 compactionCalls++;
-                return Task.FromResult(
-                    new AgentTurnResponse
-                    {
-                        AssistantMessage = new AgentConversationMessage(
-                            AgentConversationRole.Assistant,
-                            [new AgentMessagePart.Text(
-                                """
-                                ## Objective
-                                Summary.
-                                ## Active User Request
-                                Continue.
-                                ## Constraints
-                                - None.
-                                ## Progress
-                                ### Done
-                                - Done.
-                                ### In Progress
-                                - Work.
-                                ### Blocked
-                                - None.
-                                ## Decisions
-                                - None.
-                                ## Next Steps
-                                - Continue.
-                                ## Critical Context
-                                - None.
-                                ## Relevant Files
-                                - None tracked.
-                                """)]),
-                    });
+                return Task.FromResult(CreateStructuredSummaryResponse());
             },
-            (_, _, _) => Task.FromResult(
-                new AgentTurnResponse
-                {
-                    AssistantMessage = new AgentConversationMessage(
-                        AgentConversationRole.Assistant,
-                        [new AgentMessagePart.Text("Noted the screenshot.")]),
-                    Usage = new AgentSessionUsage(
-                        LastOperation: new AgentOperationUsageSnapshot(InputTokens: 350, OutputTokens: 50),
-                        Scope: AgentUsageScope.LastOperation,
-                        Source: AgentUsageSource.ProviderUsage,
-                        UpdatedAt: DateTimeOffset.UtcNow),
-                }),
+            (_, _, _) => Task.FromResult(CreateTextResponse("Noted the screenshot.") with { Usage = CreateProviderUsageSnapshot(350, 50) }),
             (_, _, _) => Task.FromResult(
                 // Turn 2 step 1: provider already ran on the pruned conversation (without Turn 1's image)
                 // and reports 450 + 20 = 470 tokens, while the assistant message itself has a large payload
@@ -6558,24 +6453,9 @@ public sealed partial class AgentSessionTests
                             new AgentMessagePart.Text(string.Join(' ', Enumerable.Repeat("alphaBeta_gamma123", 400))),
                             new AgentMessagePart.ToolCall("call-1", "echo_tool", JsonDocument.Parse("{}").RootElement),
                         ]),
-                    Usage = new AgentSessionUsage(
-                        LastOperation: new AgentOperationUsageSnapshot(InputTokens: 450, OutputTokens: 20),
-                        Scope: AgentUsageScope.LastOperation,
-                        Source: AgentUsageSource.ProviderUsage,
-                        UpdatedAt: DateTimeOffset.UtcNow),
+                    Usage = CreateProviderUsageSnapshot(450, 20),
                 }),
-            (_, _, _) => Task.FromResult(
-                new AgentTurnResponse
-                {
-                    AssistantMessage = new AgentConversationMessage(
-                        AgentConversationRole.Assistant,
-                        [new AgentMessagePart.Text("All done.")]),
-                    Usage = new AgentSessionUsage(
-                        LastOperation: new AgentOperationUsageSnapshot(InputTokens: 490, OutputTokens: 15),
-                        Scope: AgentUsageScope.LastOperation,
-                        Source: AgentUsageSource.ProviderUsage,
-                        UpdatedAt: DateTimeOffset.UtcNow),
-                }));
+            (_, _, _) => Task.FromResult(CreateTextResponse("All done.") with { Usage = CreateProviderUsageSnapshot(490, 15) }));
 
         var options = new AgentSessionCreateOptions
         {
@@ -6627,75 +6507,25 @@ public sealed partial class AgentSessionTests
         await File.WriteAllTextAsync(file1, "class Before {}").ConfigureAwait(false);
         await File.WriteAllTextAsync(file2, "class After {}").ConfigureAwait(false);
 
-        var model = new AgentModelInfo("gpt-5.4", "GPT-5.4", Capabilities: new Dictionary<string, object?>(StringComparer.Ordinal) { ["contextWindow"] = 100_000L });
         var executor = new ScriptedTurnExecutor(
-            [model],
-            (_, _, _) => Task.FromResult(
-                new AgentTurnResponse
-                {
-                    AssistantMessage = new AgentConversationMessage(
-                        AgentConversationRole.Assistant,
-                        [new AgentMessagePart.Text(
-                            """
-                            ## Objective
-                            Track file activity.
-                            ## Active User Request
-                            Inspect files.
-                            ## Constraints
-                            - None.
-                            ## Progress
-                            ### Done
-                            - Inspected.
-                            ### In Progress
-                            - Continue.
-                            ### Blocked
-                            - None.
-                            ## Decisions
-                            - None.
-                            ## Next Steps
-                            - Continue.
-                            ## Critical Context
-                            - None.
-                            ## Relevant Files
-                            - Tracked.
-                            """)]),
-                }),
+            [CreateModelWithContextWindow(100_000L)],
+            (_, _, _) => Task.FromResult(CreateStructuredSummaryResponse()),
             (_, _, _) => Task.FromResult(new AgentTurnResponse
             {
                 AssistantMessage = new AgentConversationMessage(
                     AgentConversationRole.Assistant,
                     [new AgentMessagePart.ToolCall("call-1", "read_file", JsonSerializer.SerializeToElement(new { path = file1 }))]),
             }),
-            (_, _, _) => Task.FromResult(new AgentTurnResponse
-            {
-                AssistantMessage = new AgentConversationMessage(
-                    AgentConversationRole.Assistant,
-                    [new AgentMessagePart.Text("Read first file.")]),
-            }),
-            (_, _, _) => Task.FromResult(new AgentTurnResponse
-            {
-                AssistantMessage = new AgentConversationMessage(
-                    AgentConversationRole.Assistant,
-                    [new AgentMessagePart.Text("Ready to compact first segment.")]),
-            }),
+            (_, _, _) => Task.FromResult(CreateTextResponse("Read first file.")),
+            (_, _, _) => Task.FromResult(CreateTextResponse("Ready to compact first segment.")),
             (_, _, _) => Task.FromResult(new AgentTurnResponse
             {
                 AssistantMessage = new AgentConversationMessage(
                     AgentConversationRole.Assistant,
                     [new AgentMessagePart.ToolCall("call-2", "read_file", JsonSerializer.SerializeToElement(new { path = file2 }))]),
             }),
-            (_, _, _) => Task.FromResult(new AgentTurnResponse
-            {
-                AssistantMessage = new AgentConversationMessage(
-                    AgentConversationRole.Assistant,
-                    [new AgentMessagePart.Text("Read second file.")]),
-            }),
-            (_, _, _) => Task.FromResult(new AgentTurnResponse
-            {
-                AssistantMessage = new AgentConversationMessage(
-                    AgentConversationRole.Assistant,
-                    [new AgentMessagePart.Text("Ready to compact second segment.")]),
-            }));
+            (_, _, _) => Task.FromResult(CreateTextResponse("Read second file.")),
+            (_, _, _) => Task.FromResult(CreateTextResponse("Ready to compact second segment.")));
 
         await using var session = new AgentSession(
             ModelProviderIds.OpenAIResponses,
@@ -6724,7 +6554,7 @@ public sealed partial class AgentSessionTests
         var persistedHistory = await store.ReadEventsAsync(provider.ProtocolFamily, provider.ProviderKey, summary.SessionId).ConfigureAwait(false);
         var checkpoints = persistedHistory
             .OfType<AgentRawEvent>()
-            .Where(static evt => evt.BackendEventType == "local.compactionCheckpoint")
+            .Where(static evt => evt.BackendEventType == AgentSession.CompactionCheckpointEventType)
             .Select(static evt => evt.Raw.Deserialize(AgentJsonSerializerContext.Default.AgentCompactionCheckpoint)!)
             .ToArray();
 
@@ -6993,6 +6823,16 @@ public sealed partial class AgentSessionTests
             Source: AgentUsageSource.RecoveredHistory,
             UpdatedAt: DateTimeOffset.Parse("2026-04-06T10:00:00+00:00"));
     }
+
+    private static AgentSessionUsage CreateProviderUsageSnapshot(long inputTokens, long outputTokens)
+        => CreateUsageSnapshot(inputTokens, outputTokens) with
+        {
+            Source = AgentUsageSource.ProviderUsage,
+            UpdatedAt = DateTimeOffset.UtcNow,
+        };
+
+    private static AgentModelInfo CreateModelWithContextWindow(long contextWindow)
+        => new("gpt-5.4", "GPT-5.4", Capabilities: new Dictionary<string, object?>(StringComparer.Ordinal) { ["contextWindow"] = contextWindow });
 
     private static AgentSessionUsage CreateWindowUsageSnapshot(long currentTokens, long tokenLimit, long inputTokens, long outputTokens)
     {

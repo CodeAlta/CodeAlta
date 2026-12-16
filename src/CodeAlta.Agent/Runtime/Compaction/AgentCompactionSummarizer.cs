@@ -889,7 +889,7 @@ internal sealed class AgentCompactionSummarizer(
         {
             var @event = history[index];
             if (@event is AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.CompactionCompleted }
-                or AgentRawEvent { BackendEventType: "local.compactionCheckpoint" })
+                or AgentRawEvent { BackendEventType: AgentSession.CompactionCheckpointEventType })
             {
                 break;
             }

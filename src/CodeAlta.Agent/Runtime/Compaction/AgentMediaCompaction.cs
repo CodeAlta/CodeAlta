@@ -205,4 +205,7 @@ internal sealed record AgentInlineMediaPruneResult(
     IReadOnlyList<AgentConversationMessage> Messages,
     int PrunedImageCount,
     int PrunedAudioCount,
-    long PrunedBase64Characters);
+    long PrunedBase64Characters)
+{
+    public (int Images, int Audio) PrunedMediaCount => (PrunedImageCount, PrunedAudioCount);
+}

@@ -31,7 +31,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     private const string ToolCallUpdateEventType = "local.toolCallUpdate";
     private const string ReadFileToolName = "read_file";
     private const string CompactionSnapshotEventType = "local.compactionSnapshot";
-    private const string CompactionCheckpointEventType = "local.compactionCheckpoint";
+    internal const string CompactionCheckpointEventType = "local.compactionCheckpoint";
     private const int FallbackModelVisibleToolResultCharacterLimit = 120_000;
     private const int ToolResultTruncationFooterReserve = 512;
     private static readonly Regex SkillContentTagRegex = new(
@@ -2975,7 +2975,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     // Removing media invalidates the last request's token count unless the provider keeps its own context
     // or the current usage snapshot already reflects the same pruned media counts.
     private AgentSessionUsage? SelectUsageForPromptEstimate(AgentInlineMediaPruneResult providerConversation)
-        => (providerConversation.PrunedImageCount, providerConversation.PrunedAudioCount) != _lastUsagePrunedMediaCount
+        => providerConversation.PrunedMediaCount != _lastUsagePrunedMediaCount
            && _turnExecutor is not IAgentProviderCompaction
             ? null
             : _state.Usage;
@@ -3015,12 +3015,14 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         var usageForEstimate = providerKeepsContext || !usageIsIncremental
             ? usage
             : SelectUsageForConversationEstimate(previousUsage, usage, conversation.Count);
+        var estimateUsesCurrentResponseUsage = ReferenceEquals(usageForEstimate, usage);
         if (providerKeepsContext && usage.CurrentTokens is null)
         {
             // Rate limits and totals across multiple model calls say nothing about the window.
             // Keep them for statistics, but estimate from the last window and the new messages.
             usageForEstimate = previousUsage?.CurrentTokens is > 0 ? previousUsage : null;
             usage = usage with { Window = previousUsage?.Window ?? usage.Window };
+            estimateUsesCurrentResponseUsage = false;
         }
 
         var estimate = AgentTokenEstimator.EstimatePromptTokens(
@@ -3028,7 +3030,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             developerInstructions,
             conversation,
             usageForEstimate,
-            allowLastOperationAcrossCheckpoint: ReferenceEquals(usageForEstimate, usage));
+            allowLastOperationAcrossCheckpoint: estimateUsesCurrentResponseUsage);
         var label = estimate.IsEstimated
             ? "Estimated active context"
             : "Active context window";
@@ -3256,7 +3258,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             return;
         }
 
-        _lastUsagePrunedMediaCount = (providerConversation.PrunedImageCount, providerConversation.PrunedAudioCount);
+        _lastUsagePrunedMediaCount = providerConversation.PrunedMediaCount;
         if (Equals(refreshedUsage, _state.Usage))
         {
             return;
@@ -3358,7 +3360,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
 
         if (effectiveUsage is not null)
         {
-            _lastUsagePrunedMediaCount = (providerConversation.PrunedImageCount, providerConversation.PrunedAudioCount);
+            _lastUsagePrunedMediaCount = providerConversation.PrunedMediaCount;
         }
 
         _state = _state with
@@ -4740,7 +4742,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
 
         var completedAt = DateTimeOffset.UtcNow;
         var usage = CreateCompactionUsage(result, budget, _conversation.Count, _state.Usage);
-        _lastUsagePrunedMediaCount = (0, 0);
+        _lastUsagePrunedMediaCount = default;
         _state = _state with
         {
             CompactionEventOffset = CountDurableEvents() + 1,
