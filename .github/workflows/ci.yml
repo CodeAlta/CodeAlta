@@ -1,7 +1,7 @@
 name: ci
 
-# A push to a branch and a pull request run the daily checks, in parallel jobs: the .NET tests on Linux, Windows and
-# macOS, and the frontend tests. A push to main also builds and checks the NuGet packages of each tool.
+# A push to a branch and a pull request run the daily checks, in parallel jobs: the .NET tests on Linux and
+# Windows (macOS is temporarily disabled due to runner availability), and the frontend tests. A push to main also builds and checks the NuGet packages of each tool.
 # A release tag runs the Linux .NET tests and the five pack jobs in parallel, publishes the NuGet packages concurrently
 # per platform in tool order, and finally runs dotnet-releaser to generate the changelog and create the GitHub release.
 on:
@@ -29,9 +29,9 @@ env:
 
 jobs:
   # Linux runs every test of the solution (both on daily checks and as the test gate of a release tag).
-  # Windows and macOS run them several times slower, and macOS runners are scarce: each builds everything and runs
-  # the test classes that do something else on one system or another (their files test `OperatingSystem.IsWindows()`,
-  # `IsMacOS()` or `IsLinux()`). The whole suite runs on Windows before each change.
+  # Windows runs them several times slower (and macOS runners are currently disabled due to availability): the platform
+  # job builds everything and runs the test classes that do something else on one system or another (their files test
+  # `OperatingSystem.IsWindows()`, `IsMacOS()` or `IsLinux()`). The whole suite runs on Windows before each change.
   test-ubuntu:
     name: "Tests (ubuntu-latest)"
     runs-on: ubuntu-latest
@@ -73,7 +73,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os:
+          - windows-latest
+          # Disabled temporarily due to macOS runner availability failures.
+          # - macos-latest
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
