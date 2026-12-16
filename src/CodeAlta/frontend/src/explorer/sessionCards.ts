@@ -1,7 +1,7 @@
 import type { WorkspaceProject, WorkspaceSession } from "#neoastra";
 import { modelBrand, type Brand } from "../brands";
 import type { Label } from "../labels/labels";
-import { keepOrder } from "../mobile/sessionTree";
+import { keepOrder } from "../calmOrder";
 import { plainTitle } from "../sessionTitle";
 
 /** Live visual state of a session card, ordered from highest to lowest attention priority. */
@@ -125,6 +125,10 @@ export type FlattenedCardFeed = Readonly<{
   shownRootIds: readonly string[];
   /** Root session ids in the latest pure recency order (before applying `held` ranks), for calm-order settling. */
   latestRootIds: readonly string[];
+  /** All displayed session card ids (roots and expanded sub-sessions) in emitted order, for calm-order tracking. */
+  shownIds: readonly string[];
+  /** All displayed session card ids in pure recency order (before applying `held` ranks), for calm-order settling. */
+  latestIds: readonly string[];
 }>;
 
 /** Options for `buildFlattenedCardFeed`. */
@@ -567,8 +571,35 @@ export function buildFlattenedCardFeed(
       hiddenRoots++;
     }
   }
-  const shownRootSet = new Set(shownRootIds);
-  const latestRootIds = latestOrderedRoots.filter(r => shownRootSet.has(r.session.id)).map(r => r.session.id);
+  const shownIds = rawEntries.flatMap(entry => entry.kind === "card" ? [entry.session.id] : []);
+
+  // Compute the pure recency order of roots (and expanded sub-sessions) so calmOrder detects both reorders
+  // among visible cards and older sessions that newly enter the top `limit`.
+  const latestRootIds: string[] = [];
+  const latestIds: string[] = [];
+  const collectLatest = (node: Node) => {
+    latestIds.push(node.session.id);
+    const children = visibleChildren(node);
+    if (children.length === 0 || options.collapsed(node.session.id)) return;
+    const latestChildren = children.length > 1 ? [...children].sort(compareByRecency) : children;
+    const extra = Math.max(0, options.extraSub(node.session.id));
+    const maxSubs = filtering ? Number.MAX_SAFE_INTEGER : options.subLimit + extra;
+    let shown = 0;
+    for (const child of latestChildren) {
+      if (shown < maxSubs || activeLineage.has(child.session.id) || isBranchActive(child)) {
+        shown++;
+        collectLatest(child);
+      }
+    }
+  };
+  let latestShownRoots = 0;
+  for (const root of latestOrderedRoots) {
+    if (filtering || isBranchActive(root) || activeLineage.has(root.session.id) || latestShownRoots < options.limit) {
+      latestShownRoots++;
+      latestRootIds.push(root.session.id);
+      collectLatest(root);
+    }
+  }
 
   // Compute exact tree connector rails for every indented entry (both cards and "Show more…" disclosures).
   const depths = rawEntries.map(e => e.depth);
@@ -599,6 +630,8 @@ export function buildFlattenedCardFeed(
     activeRoots,
     shownRootIds,
     latestRootIds,
+    shownIds,
+    latestIds,
   };
 }
 

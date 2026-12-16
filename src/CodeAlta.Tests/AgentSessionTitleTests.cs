@@ -274,6 +274,59 @@ public sealed class AgentSessionTitleTests
     }
 
     [TestMethod]
+    public async Task FollowUpPrompt_AdvancesSummaryUpdatedAtImmediately_EvenBeforeReplyOrOnFailure()
+    {
+        await using var fixture = await Fixture.CreateAsync(
+            "follow-up-updated-at",
+            AgentSessionTitleMode.Model,
+            AgentSessionTitleSource.User,
+            Answer("First reply."));
+
+        await fixture.Session.SendAsync(new() { Input = AgentInput.Text("Initial prompt.") });
+        var afterFirst = (await fixture.SummaryAsync()).UpdatedAt;
+
+        // Backdate the recorded summary in the store to emulate an older session.
+        var staleTime = afterFirst.AddDays(-2);
+        var backdated = (await fixture.SummaryAsync()) with { UpdatedAt = staleTime };
+        await fixture.Store.UpsertSessionAsync(backdated);
+
+        // Resume a fresh AgentSession instance from the stale summary so _firstPromptTitle is already populated.
+        var history = await fixture.Store.ReadEventsAsync(backdated.SessionId);
+        var state = (await fixture.Store.GetStateAsync(backdated.SessionId))!;
+        var provider = CreateProvider();
+        DateTimeOffset? observedDuringTurn = null;
+        var executor = new Executor([
+            async (_, _, _) =>
+            {
+                // Observed before the provider finishes responding or fails: summary.UpdatedAt must already have advanced.
+                observedDuringTurn = (await fixture.Store.GetSessionSummaryAsync(backdated.SessionId))!.UpdatedAt;
+                throw new InvalidOperationException("Simulated failure.");
+            },
+        ]);
+        await using var resumed = new AgentSession(
+            ModelProviderIds.OpenAIResponses,
+            provider,
+            backdated,
+            state,
+            history,
+            fixture.Store,
+            executor,
+            Options(provider, Path.GetDirectoryName(backdated.WorkingDirectory) ?? "C:\\repo", AgentSessionTitleMode.Model));
+
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+            () => resumed.SendAsync(new() { Input = AgentInput.Text("Follow-up prompt on old session.") }));
+
+        Assert.IsNotNull(observedDuringTurn, "The turn executor should have observed the persisted summary.");
+        Assert.IsTrue(observedDuringTurn.Value > staleTime,
+            $"Summary.UpdatedAt must advance when the prompt starts (before reply): stale={staleTime:O}, observed={observedDuringTurn.Value:O}");
+
+        var persistedAfterFailure = (await fixture.Store.GetSessionSummaryAsync(backdated.SessionId))!;
+        Assert.AreEqual(observedDuringTurn.Value, persistedAfterFailure.UpdatedAt,
+            "Summary.UpdatedAt must remain updated even when the turn fails before an assistant response completes.");
+        Assert.AreEqual("CodeAlta", persistedAfterFailure.Title, "User-chosen title must remain untouched.");
+    }
+
+    [TestMethod]
     public async Task Model_KeepsTheFirstPromptTitleUntilTheModelGivesOne()
     {
         await using var fixture = await Fixture.CreateAsync("title-model-waits", AgentSessionTitleMode.Model, AgentSessionTitleSource.Auto,

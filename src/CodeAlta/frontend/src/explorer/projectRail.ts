@@ -1,4 +1,5 @@
 import type { WorkspaceProject, WorkspaceSnapshot } from "#neoastra";
+import { keepOrder } from "../calmOrder";
 import { labelAncestors, type Label } from "../labels/labels";
 
 export type ProjectSort = "name" | "recent";
@@ -62,16 +63,29 @@ function activityTime(value: string): number | null {
 
 /**
  * The projects the Explorer lists, in the chosen order, the favorite ones first. `favorites` in the result is
- * how many of them, from the first, are favorites. A project is looked for in the search of the window.
+ * how many of them, from the first, are favorites. When `sort === "recent"` and `held` ranks are given (from
+ * `calmOrder`), favorite and non-favorite groups hold their displayed order until quiet while `latestIds`
+ * reports the latest recency order. A project is looked for in the search of the window.
  */
-export function projectRailProjection(snapshot: WorkspaceSnapshot, sort: ProjectSort, favorites: readonly string[] = []): {
-  projects: WorkspaceProject[]; favorites: number; evidenceNotice: string | null;
+export function projectRailProjection(snapshot: WorkspaceSnapshot, sort: ProjectSort, favorites: readonly string[] = [],
+  held: ReadonlyMap<string, number> | null = null): {
+  projects: WorkspaceProject[]; favorites: number; evidenceNotice: string | null; latestIds: string[];
 } {
   const ordered = orderedProjects(snapshot, sort);
-  if (!favorites.length) return { ...ordered, favorites: 0 };
+  const applyHeld = (list: WorkspaceProject[]) => {
+    if (sort !== "recent" || !held || list.length <= 1) return list;
+    const byId = new Map(list.map(project => [project.id, project]));
+    return keepOrder(list.map(project => project.id), held).map(id => byId.get(id)!);
+  };
+  if (!favorites.length) {
+    const latestIds = ordered.projects.map(project => project.id);
+    return { projects: applyHeld(ordered.projects), favorites: 0, evidenceNotice: ordered.evidenceNotice, latestIds };
+  }
   const chosen = new Set(favorites);
   const first = ordered.projects.filter(project => chosen.has(project.id));
-  return { projects: [...first, ...ordered.projects.filter(project => !chosen.has(project.id))], favorites: first.length, evidenceNotice: ordered.evidenceNotice };
+  const rest = ordered.projects.filter(project => !chosen.has(project.id));
+  const latestIds = [...first, ...rest].map(project => project.id);
+  return { projects: [...applyHeld(first), ...applyHeld(rest)], favorites: first.length, evidenceNotice: ordered.evidenceNotice, latestIds };
 }
 
 function orderedProjects(snapshot: WorkspaceSnapshot, sort: ProjectSort): { projects: WorkspaceProject[]; evidenceNotice: string | null } {

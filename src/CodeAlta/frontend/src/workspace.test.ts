@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { WorkspaceSnapshot } from "#neoastra";
-import { archivedSessions, loadWorkspace, omittedSessions, sessionListSignature, sessionsForProject, unreadableProjectsNotice, withoutArchived, workspaceNotice, type WorkspaceState } from "./workspace";
+import { archivedSessions, loadWorkspace, omittedSessions, sessionListSignature, sessionListStructureSignature, sessionsForProject, unreadableProjectsNotice, withoutArchived, workspaceNotice, type WorkspaceState } from "./workspace";
 
 const empty: WorkspaceSnapshot = {
   configured: true, projects: [], sessions: [], projectsTruncated: false,
@@ -126,13 +126,17 @@ test("workspace names the project files it could not read", () => {
   assert.doesNotMatch(two, /cannot be read/, "the notice is translated");
 });
 
-test("session list signature changes with the sessions shown, not with their activity", () => {
+test("session list signature tracks activity timestamps while structure signature ignores updatedAt-only refreshes", () => {
   const session = { id: "a", title: "A", parentSessionId: null, scopeKind: "project", projectId: "p", workspacePath: "/p", updatedAt: "2026-01-01T00:00:00Z" };
   const snapshot = (...sessions: object[]) => ({ ...empty, sessions }) as unknown as WorkspaceSnapshot;
   const shown = sessionListSignature(snapshot(session));
+  const shownStructure = sessionListStructureSignature(snapshot(session));
 
-  assert.equal(sessionListSignature(snapshot({ ...session, updatedAt: "2026-01-02T00:00:00Z" })), shown);
+  const updated = snapshot({ ...session, updatedAt: "2026-01-02T00:00:00Z" });
+  assert.notEqual(sessionListSignature(updated), shown, "updatedAt changes must refresh Explorer timestamps and recency order");
+  assert.equal(sessionListStructureSignature(updated), shownStructure, "updatedAt-only refresh is not a structural change");
   assert.notEqual(sessionListSignature(snapshot(session, { ...session, id: "b", parentSessionId: "a" })), shown, "a sub-session appeared");
+  assert.notEqual(sessionListStructureSignature(snapshot(session, { ...session, id: "b", parentSessionId: "a" })), shownStructure, "a sub-session is a structural change");
   assert.notEqual(sessionListSignature(snapshot({ ...session, title: "Renamed" })), shown);
   // A rewind made through the alta tool changes nothing else of the row: the list is still read again, and the pane of the session with it.
   assert.notEqual(sessionListSignature(snapshot({ ...session, rewindCount: 1 })), sessionListSignature(snapshot({ ...session, rewindCount: 0, spaceId: null })), "the session was rewound");

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { WorkspaceSession } from "#neoastra";
-import { sessionHierarchy } from "./sessionHierarchy";
+import { buildSessionHierarchy, sessionHierarchy } from "./sessionHierarchy";
 
 const date = (day: number) => `2026-01-${String(day).padStart(2, "0")}T00:00:00Z`;
 const row = (id: string, parentSessionId: string | null = null, day = 1, title = id): WorkspaceSession => ({
@@ -96,4 +96,22 @@ test("a row says how many sessions it started, and a session of another scope is
   assert.deepEqual([parent.subAgents, parent.childrenElsewhere?.map(item => item.id)], [2, ["away"]]);
   // A child whose parent is not shown is a root: its parent is not there to count it.
   assert.deepEqual(sessionHierarchy([sessions[1]], sessions, "p1").map(item => [item.session.id, item.depth, item.subAgents]), [["first", 0, 0]]);
+});
+
+test("buildSessionHierarchy holds displayed root and child order when given calm held ranks and reports latestIds", () => {
+  const initial = [row("top", null, 5), row("old", null, 2), row("c-new", "old", 3), row("c-old", "old", 1)];
+  const first = buildSessionHierarchy(initial, initial, "p1");
+  assert.deepEqual(first.shownIds, ["top", "old", "c-new", "c-old"]);
+  assert.deepEqual(first.latestIds, ["top", "old", "c-new", "c-old"]);
+
+  // Updating `old` and `c-old` makes them newest, but held ranks keep the displayed order until calm order settles.
+  const held = new Map(first.shownIds.map((id, index) => [id, index]));
+  const updated = [row("top", null, 5), row("old", null, 9), row("c-new", "old", 3), row("c-old", "old", 8)];
+  const next = buildSessionHierarchy(updated, updated, "p1", held);
+  assert.deepEqual(next.shownIds, ["top", "old", "c-new", "c-old"], "held order stays steady for roots and children");
+  assert.deepEqual(next.latestIds, ["old", "c-old", "c-new", "top"], "latestIds captures the pending reorder");
+
+  // Once settled (held = null), the new recency order takes effect.
+  const settled = buildSessionHierarchy(updated, updated, "p1", null);
+  assert.deepEqual(settled.shownIds, ["old", "c-old", "c-new", "top"]);
 });

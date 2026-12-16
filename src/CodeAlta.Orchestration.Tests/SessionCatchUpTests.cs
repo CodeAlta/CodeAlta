@@ -78,6 +78,54 @@ public sealed class SessionCatchUpTests
     }
 
     [TestMethod]
+    public async Task FollowUpPrompt_UpdatesCatalogUpdatedAtImmediatelyWhileTurnIsRunning()
+    {
+        using var temp = TempDirectory.Create();
+        var provider = new ExternalProvider();
+        await using var host = await CreateHostAsync(temp, provider);
+        var sessionId = (await host.Commands.CreateDraftSessionAsync(host.CurrentProject, provider.Descriptor, "Old session")).SessionId;
+        await SendAsync(host, sessionId, "one");
+
+        // Backdate the recorded summary so the session looks old in the catalog, then force a fresh catalog read.
+        var store = host.SessionViewCatalog.JournalStore.CreateSessionStore();
+        var stale = DateTimeOffset.UtcNow.AddDays(-2);
+        var recorded = (await store.GetSessionSummaryAsync(sessionId))!;
+        await store.UpsertSessionAsync(recorded with { UpdatedAt = stale });
+        await host.AgentSessionCatalog.InvalidateAsync(sessionId);
+
+        AgentSessionMetadata? listedBefore = null;
+        await foreach (var item in host.AgentSessionCatalog.ListSessionsAsync())
+        {
+            if (item.SessionId == sessionId) listedBefore = item;
+        }
+        Assert.IsNotNull(listedBefore);
+        Assert.AreEqual(stale, listedBefore.UpdatedAt, "The catalog initially reflects the older UpdatedAt.");
+
+        // Pause the second turn mid-flight and verify the catalog already surfaces the bumped UpdatedAt.
+        provider.Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        provider.Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var send = host.Commands.AdmitSend(new(Guid.NewGuid().ToString("N"), sessionId, "two")).Receipt;
+        Assert.IsNotNull(send);
+        await provider.Started.Task.WithinAsync(Timeout);
+        try
+        {
+            AgentSessionMetadata? listedWhileRunning = null;
+            await foreach (var item in host.AgentSessionCatalog.ListSessionsAsync())
+            {
+                if (item.SessionId == sessionId) listedWhileRunning = item;
+            }
+
+            Assert.IsNotNull(listedWhileRunning);
+            Assert.IsTrue(listedWhileRunning.UpdatedAt > stale,
+                $"Catalog UpdatedAt should advance as soon as the follow-up prompt starts: stale={stale:O}, running={listedWhileRunning.UpdatedAt:O}");
+        }
+        finally
+        {
+            provider.Release.TrySetResult();
+        }
+    }
+
+    [TestMethod]
     public async Task Send_CatchesUpFirst_SoThatThePromptFollowsTheTurnsMadeElsewhere()
     {
         using var temp = TempDirectory.Create();

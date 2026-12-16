@@ -501,16 +501,32 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     private static string PromptText(AgentInput input)
         => string.Join('\n', input.Items.OfType<AgentInputItem.Text>().Select(static item => item.Value));
 
-    // The first prompt a person or an agent wrote names a session nobody named, in every mode.
-    private async Task TitleFromPromptAsync(AgentInput input, bool providerInitiated, CancellationToken cancellationToken)
+    // Records prompt activity on the session summary: always advances UpdatedAt (so existing/older sessions sort to the
+    // top as soon as a prompt starts, even while running or if the turn later fails/cancels, while #415 keeps
+    // metadata-only attaches from bumping it), and names an auto-titled session from its first human or agent prompt.
+    private async Task RecordPromptSummaryAsync(AgentInput input, bool providerInitiated, DateTimeOffset now, CancellationToken cancellationToken)
     {
+        string? firstPromptTitle = null;
         // A session read again without its first events had its first prompt there.
-        if (Volatile.Read(ref _firstPromptTitle) is not null || _firstPromptTitleUnread) return;
-        var text = PromptText(input);
-        if (!AgentSessionTitles.PromptNames(text, providerInitiated) || AgentSessionTitles.FromPrompt(text) is not { } title) return;
-        Volatile.Write(ref _firstPromptTitle, title);
+        if (Volatile.Read(ref _firstPromptTitle) is null && !_firstPromptTitleUnread)
+        {
+            var text = PromptText(input);
+            if (AgentSessionTitles.PromptNames(text, providerInitiated) && AgentSessionTitles.FromPrompt(text) is { } title)
+            {
+                Volatile.Write(ref _firstPromptTitle, title);
+                firstPromptTitle = title;
+            }
+        }
+
         await UpdateSummaryAsync(
-                summary => summary.TitleSource is AgentSessionTitleSource.Auto ? summary with { Title = title, UpdatedAt = DateTimeOffset.UtcNow } : summary,
+                summary =>
+                {
+                    var nextTitle = firstPromptTitle is not null && summary.TitleSource is AgentSessionTitleSource.Auto ? firstPromptTitle : summary.Title;
+                    var nextUpdatedAt = now > summary.UpdatedAt ? now : summary.UpdatedAt;
+                    return nextTitle == summary.Title && nextUpdatedAt == summary.UpdatedAt
+                        ? summary
+                        : summary with { Title = nextTitle, UpdatedAt = nextUpdatedAt };
+                },
                 cancellationToken)
             .ConfigureAwait(false);
     }
@@ -3116,17 +3132,18 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             MapInputItems(input.Items)) { IsInteractiveUserInput = interactive };
         _conversation.Add(message);
 
+        var now = DateTimeOffset.UtcNow;
         var rawEvent = new AgentRawEvent(
             ProviderId,
             SessionId,
-            DateTimeOffset.UtcNow,
+            now,
             UserMessageEventType,
             SerializeAgentInput(input),
             runId);
         var userContent = new AgentContentCompletedEvent(
             ProviderId,
             SessionId,
-            DateTimeOffset.UtcNow,
+            now,
             runId,
             AgentContentKind.User,
             // The message of a turn the provider started by itself is not one anyone wrote: its identifier says so, for
@@ -3146,20 +3163,20 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             _state = _state with
             {
                 LoadedSkills = MergeLoadedSkill(_state.LoadedSkills, activatedSkill),
-                UpdatedAt = DateTimeOffset.UtcNow,
+                UpdatedAt = now,
             };
 
             events.Add(new AgentRawEvent(
                 ProviderId,
                 SessionId,
-                DateTimeOffset.UtcNow,
+                now,
                 SkillActivationEventType,
                 JsonSerializer.SerializeToElement(activatedSkill, AgentJsonSerializerContext.Default.AgentLoadedSkillState),
                 runId));
             events.Add(new AgentActivityEvent(
                 ProviderId,
                 SessionId,
-                DateTimeOffset.UtcNow,
+                now,
                 runId,
                 AgentActivityKind.Skill,
                 AgentActivityPhase.Completed,
@@ -3170,13 +3187,14 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                 JsonSerializer.SerializeToElement(activatedSkill, AgentJsonSerializerContext.Default.AgentLoadedSkillState)));
         }
 
+        // Persist the updated summary (UpdatedAt and optional first-prompt title) before emitting the User content
+        // event so catalog invalidations triggered by that event immediately read the fresh summary.
+        await RecordPromptSummaryAsync(input, providerInitiated, now, cancellationToken).ConfigureAwait(false);
         await AppendEventsAsync(events, cancellationToken).ConfigureAwait(false);
         if (activatedSkills.Count > 0)
         {
             await _store.UpsertStateAsync(_state, cancellationToken).ConfigureAwait(false);
         }
-
-        await TitleFromPromptAsync(input, providerInitiated, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<bool> AppendPendingSteerInputsAsync(AgentRunId runId, CancellationToken cancellationToken)

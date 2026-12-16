@@ -93,3 +93,30 @@ test("sort preference falls back on missing, malformed or inaccessible WebView s
   assert.equal(saved, "recent");
   assert.equal(persistProjectSort(() => { throw Error("denied"); }, "name"), false);
 });
+
+test("recent project sort respects calm held ranks within favorites and non-favorites and reports latestIds", () => {
+  const projects = [project("f1", "Fav One"), project("f2", "Fav Two"), project("p1", "Proj One"), project("p2", "Proj Two")];
+  const initial = snapshot(projects, [
+    session("s-f1", "f1", "/f1", "2026-01-05T00:00:00Z"),
+    session("s-f2", "f2", "/f2", "2026-01-02T00:00:00Z"),
+    session("s-p1", "p1", "/p1", "2026-01-04T00:00:00Z"),
+    session("s-p2", "p2", "/p2", "2026-01-01T00:00:00Z"),
+  ]);
+  const first = projectRailProjection(initial, "recent", ["f1", "f2"]);
+  assert.deepEqual(first.projects.map(p => p.id), ["f1", "f2", "p1", "p2"]);
+  assert.deepEqual(first.latestIds, ["f1", "f2", "p1", "p2"]);
+
+  const held = new Map(first.projects.map((p, index) => [p.id, index]));
+  const updated = snapshot(projects, [
+    session("s-f1", "f1", "/f1", "2026-01-05T00:00:00Z"),
+    session("s-f2", "f2", "/f2", "2026-01-10T00:00:00Z"),
+    session("s-p1", "p1", "/p1", "2026-01-04T00:00:00Z"),
+    session("s-p2", "p2", "/p2", "2026-01-09T00:00:00Z"),
+  ]);
+  const duringHold = projectRailProjection(updated, "recent", ["f1", "f2"], held);
+  assert.deepEqual(duringHold.projects.map(p => p.id), ["f1", "f2", "p1", "p2"], "held keeps displayed recent order steady");
+  assert.deepEqual(duringHold.latestIds, ["f2", "f1", "p2", "p1"], "latestIds captures pending recency reorder");
+
+  // Name sort ignores calm held ranks.
+  assert.deepEqual(projectRailProjection(updated, "name", ["f1", "f2"], held).projects.map(p => p.id), ["f1", "f2", "p1", "p2"]);
+});

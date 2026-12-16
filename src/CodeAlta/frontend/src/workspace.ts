@@ -39,10 +39,11 @@ export function sessionsForProject(snapshot: WorkspaceSnapshot, projectId: strin
 }
 
 /**
- * What the Explorer shows of a snapshot's sessions, without their activity times: two snapshots with the
- * same signature list the same sessions under the same parents and titles, and leave as many older ones out.
+ * Structural identity of what the Explorer shows for a snapshot, excluding session activity times (`updatedAt`).
+ * Used to tell structural list changes (added/removed/renamed/moved sessions, sub-sessions, labels, models)
+ * apart from activity-only timestamp updates so background turns do not cancel in-flight creation/modal flows.
  */
-export function sessionListSignature(snapshot: WorkspaceSnapshot): string {
+export function sessionListStructureSignature(snapshot: WorkspaceSnapshot): string {
   return JSON.stringify([snapshot.projects.map(project => [project.id, project.name, project.path, project.archived, project.parentId ?? null, project.subPath ?? null,
     project.repositoryName ?? null, project.secure ?? null, project.noRepository ?? null, project.omittedSessions ?? 0, project.artifact ?? null, project.artifactIcon ?? null, project.artifactColor ?? null]),
     // What "Show more" counts of the sessions the lists leave out, and whether more of them can be asked for.
@@ -51,6 +52,20 @@ export function sessionListSignature(snapshot: WorkspaceSnapshot): string {
       session.worktreePath, session.worktreeMissing, session.rewindCount, session.forkedFromSessionId, session.forkKind, session.archived, session.providerConversation === true,
       session.labels?.join(",") ?? "", session.modelId ?? "", session.reasoningEffort ?? "", session.remoteState ?? "", session.remoteQueuedPosition ?? ""])
       .sort((a, b) => String(a[0]).localeCompare(String(b[0])))]);
+}
+
+/**
+ * Full signature of what the Explorer shows of a snapshot's projects and sessions, including each session's
+ * activity time (`updatedAt`). Any change to displayed rows, relative timestamps, or recency ordering produces
+ * a new signature; preventing live competing sessions from jumping under the pointer is handled in one place
+ * by `calmOrder.ts` rather than by suppressing timestamp updates here.
+ */
+export function sessionListSignature(snapshot: WorkspaceSnapshot): string {
+  return JSON.stringify([
+    sessionListStructureSignature(snapshot),
+    snapshot.sessions.map(session => [session.id, session.updatedAt ?? ""])
+      .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+  ]);
 }
 
 /**

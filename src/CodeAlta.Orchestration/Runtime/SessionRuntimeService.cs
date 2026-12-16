@@ -5502,8 +5502,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                         notifications = [];
                     }
                     actorChoresCompleted = true;
-                    // The session that runs writes its title: the sessions that are listed after a prompt or after
-                    // the end of a run are read again, and show it.
+                    // AgentSession persists UpdatedAt (and any automatic title change) before emitting User / Idle, so
+                    // invalidating the catalog here makes subsequent session listings reflect the new activity immediately.
                     if (@event is AgentContentCompletedEvent { Kind: AgentContentKind.User } or AgentErrorEvent
                         or AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.Idle })
                         await _agentSessionCatalog.InvalidateAsync(sessionId, CancellationToken.None).ConfigureAwait(false);

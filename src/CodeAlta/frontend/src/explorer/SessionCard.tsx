@@ -6,7 +6,7 @@ import { KeyGesture } from "../KeyGesture";
 import { labelPath, projectLabels, sessionLabels, type Label } from "../labels/labels";
 import { LabelBadge, LabelIcon } from "../labels/LabelViews";
 import { sessionRowProviderName } from "../machines/machineProviderNames";
-import { createCalmOrder } from "../mobile/calmOrder";
+import { useCalmOrder } from "./useCalmOrder";
 import { usePluginMenuEntries } from "../pluginButtons/pluginMenu";
 import { PluginIcon } from "../pluginButtons/PluginIcon";
 import { ModelIcon, ProviderBrandsContext, ProviderIcon, useProviderBrand } from "../ProviderIcon";
@@ -458,26 +458,10 @@ export function ExplorerCardFeed({
   const tipId = useId();
   const [menu, setMenu] = useState<{ id: string; scope: string | null; anchor: HTMLElement; at?: Readonly<{ x: number; y: number }> } | null>(null);
   const [labeling, setLabeling] = useState<string | null>(null);
-  // Calm order (same model as mobile): keep running/updating cards steady under the pointer and settle once quiet.
-  const [calmTick, setCalmTick] = useState(0);
-  const calmRef = useRef<ReturnType<typeof createCalmOrder> | null>(null);
-  if (!calmRef.current) {
-    calmRef.current = createCalmOrder({
-      clock: {
-        now: () => Date.now(),
-        setTimer: (callback, ms) => window.setTimeout(callback, ms),
-        clearTimer: timer => window.clearTimeout(timer as number),
-      },
-      onSettle: () => setCalmTick(v => v + 1),
-    });
-  }
-  useEffect(() => () => calmRef.current?.dispose(), []);
+  // Shared calm order (same model across Mobile, Card view, Tree view, and Recent projects):
+  // timestamps and status update in place; reordering waits until the list is quiet.
   const filterKey = filterWords.join(" ");
-  const lastFilterKey = useRef(filterKey);
-  if (lastFilterKey.current !== filterKey) {
-    lastFilterKey.current = filterKey;
-    calmRef.current.settle();
-  }
+  const calm = useCalmOrder(filterKey);
   const show = (id: string, scope: string | null, anchor: HTMLElement | null, at?: Readonly<{ x: number; y: number }>) =>
     setMenu(current => {
       if (!anchor || current?.id === id) return null;
@@ -540,15 +524,15 @@ export function ExplorerCardFeed({
       extraSub,
       filterWords,
       searchTextOf,
-      held: calmRef.current?.held ?? null,
+      held: calm.held,
     });
-    // `obsVersion` and `calmTick` invalidate the memo when live flags change or calm order settles.
+    // `obsVersion` and `calm.tick` invalidate the memo when live flags change or calm order settles.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessions, lineageSessions, projectById, projLabelsCache, sessionLabelsAll, flagsOf, waitingBelow, workingBelow, collapsed, selectedSessionId, limit, subLimit, extraSub, filterWords, t, obsVersion, calmTick]);
+  }, [sessions, lineageSessions, projectById, projLabelsCache, sessionLabelsAll, flagsOf, waitingBelow, workingBelow, collapsed, selectedSessionId, limit, subLimit, extraSub, filterWords, t, obsVersion, calm.tick]);
 
   useEffect(() => {
-    calmRef.current?.shown(feed.shownRootIds, feed.latestRootIds);
-  }, [feed.shownRootIds, feed.latestRootIds]);
+    calm.shown(feed.shownIds, feed.latestIds);
+  }, [calm.shown, feed.shownIds, feed.latestIds]);
 
   const filtered = filterWords.length > 0;
 
@@ -558,10 +542,7 @@ export function ExplorerCardFeed({
       role="region"
       aria-label={t("Sessions")}
       onKeyDown={cardFeedKeyDown}
-      onPointerEnter={() => calmRef.current?.down()}
-      onPointerLeave={() => calmRef.current?.up()}
-      onPointerDown={() => calmRef.current?.down()}
-      onScroll={() => calmRef.current?.scrolled()}
+      {...calm.handlers}
     >
       <div className="session-list session-cards-list">
         {feed.entries.map((entry, index) => {

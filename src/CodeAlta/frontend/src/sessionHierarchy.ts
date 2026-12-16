@@ -1,4 +1,5 @@
 import type { WorkspaceSession } from "#neoastra";
+import { keepOrder } from "./calmOrder";
 
 /** A row of the list of sessions: `subAgents` is how many sessions it started (its sub-agents), shown under it. */
 export type SessionHierarchyRow = { session: WorkspaceSession; depth: number; diagnostic: string | null; tooltip: string; subAgents?: number;
@@ -9,10 +10,26 @@ export type SessionHierarchyRow = { session: WorkspaceSession; depth: number; di
   /** Those of `childrenElsewhere` it links to, when not all of them: the ones the filter of the sidebar finds. */
   linked?: readonly WorkspaceSession[] };
 
+/** Tree-ordered session rows together with their shown and pure-recency id orders for calm reordering. */
+export type SessionHierarchyResult = Readonly<{
+  rows: SessionHierarchyRow[];
+  shownIds: string[];
+  latestIds: string[];
+}>;
+
 // Keep the server's bounded order for ties. Resolve only an exact persisted scope; a missing
 // header or a missing/truncated parent can never manufacture a same-scope relationship.
 export function sessionHierarchy(visibleScope: readonly WorkspaceSession[], all: readonly WorkspaceSession[],
-  selectedProjectId: string | null): SessionHierarchyRow[] {
+  selectedProjectId: string | null, held: ReadonlyMap<string, number> | null = null): SessionHierarchyRow[] {
+  return buildSessionHierarchy(visibleScope, all, selectedProjectId, held).rows;
+}
+
+/**
+ * Builds the session hierarchy for one scope, optionally holding sibling order with `calmOrder`'s `held` ranks
+ * while also reporting pure latest-activity `latestIds` so the caller can settle reordering once quiet.
+ */
+export function buildSessionHierarchy(visibleScope: readonly WorkspaceSession[], all: readonly WorkspaceSession[],
+  selectedProjectId: string | null, held: ReadonlyMap<string, number> | null = null): SessionHierarchyResult {
   const buckets = new Map<string, WorkspaceSession[]>();
   for (const session of all) {
     const key = session.id.toLowerCase();
@@ -96,9 +113,15 @@ export function sessionHierarchy(visibleScope: readonly WorkspaceSession[], all:
     if (!away.has(parent.id)) away.set(parent.id, []);
     away.get(parent.id)!.push(session);
   }
+  const applyOrder = (list: readonly WorkspaceSession[]) => {
+    const latest = [...list].sort(order);
+    if (!held || latest.length <= 1) return latest;
+    const byId = new Map(latest.map(session => [session.id, session]));
+    return keepOrder(latest.map(session => session.id), held).map(id => byId.get(id)!);
+  };
   const newest = (a: WorkspaceSession, b: WorkspaceSession) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0) || a.id.localeCompare(b.id);
-  const stack = visibleScope.filter(session => !parentOf.has(session.id)).sort(order)
-    .reverse().map(session => ({ session, depth: 0 }));
+  const roots = visibleScope.filter(session => !parentOf.has(session.id));
+  const stack = applyOrder(roots).reverse().map(session => ({ session, depth: 0 }));
   const seen = new Set<string>();
   while (stack.length) {
     const { session, depth } = stack.pop()!;
@@ -109,7 +132,7 @@ export function sessionHierarchy(visibleScope: readonly WorkspaceSession[], all:
     const home = elsewhere.get(session.id);
     const tooltip = [session.fullTitle + (session.fullTitleTruncated ? " [title truncated]" : ""),
       diagnostic ?? (parent ? `Child of '${parent.fullTitle}'` : home ? `Child of '${home.fullTitle}', ${home.archived ? "archived" : "listed elsewhere"}` : null)].filter(Boolean).join(" | ");
-    const children = (childrenById.get(session.id) ?? []).sort(order);
+    const children = applyOrder(childrenById.get(session.id) ?? []);
     const links = away.get(session.id)?.sort(newest);
     rows.push({ session, depth, diagnostic, tooltip, subAgents: children.length, ...(home ? { parentElsewhere: home } : {}), ...(links ? { childrenElsewhere: links } : {}) });
     for (const child of children.reverse()) stack.push({ session: child, depth: depth + 1 });
@@ -118,5 +141,20 @@ export function sessionHierarchy(visibleScope: readonly WorkspaceSession[], all:
   for (const session of visibleScope) if (!seen.has(session.id))
     rows.push({ session, depth: 0, diagnostic: "Lineage cannot be verified; shown at root.",
       tooltip: `${session.fullTitle} | Lineage cannot be verified; shown at root.` });
-  return rows;
+  const shownIds = rows.map(row => row.session.id);
+  if (!held) return { rows, shownIds, latestIds: shownIds };
+
+  const latestIds: string[] = [];
+  const latestSeen = new Set<string>();
+  const latestStack = [...roots].sort(order).reverse();
+  while (latestStack.length) {
+    const session = latestStack.pop()!;
+    if (latestSeen.has(session.id)) continue;
+    latestSeen.add(session.id);
+    latestIds.push(session.id);
+    const children = [...(childrenById.get(session.id) ?? [])].sort(order);
+    for (const child of children.reverse()) latestStack.push(child);
+  }
+  for (const session of visibleScope) if (!latestSeen.has(session.id)) latestIds.push(session.id);
+  return { rows, shownIds, latestIds };
 }

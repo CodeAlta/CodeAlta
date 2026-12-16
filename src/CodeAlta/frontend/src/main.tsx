@@ -56,7 +56,7 @@ import { ArtifactTypesContext, type ArtifactTypeCard, type ArtifactTypesSource }
 import { ArtifactShellContext, type ArtifactCardPreview, type ArtifactShellApi, type OpenArtifactModeRequest, type StartNewArtifactRequest } from "./artifacts/artifactShell";
 import { NewArtifactDialog } from "./artifacts/NewArtifactDialog";
 import { nothingWanted, storedTabSessions, wantedRequest, wantsKey, withWantedSession } from "./workspaceWants";
-import { archivedSessions, loadWorkspace, omittedSessions, sessionListSignature, sessionsForProject, unreadableProjectsNotice, withoutArchived, workspaceNotice, type WorkspaceState } from "./workspace";
+import { archivedSessions, loadWorkspace, omittedSessions, sessionListSignature, sessionListStructureSignature, sessionsForProject, unreadableProjectsNotice, withoutArchived, workspaceNotice, type WorkspaceState } from "./workspace";
 import { History } from "./HistoryPanel";
 import { BackgroundCallsContext } from "./BackgroundTaskViews";
 import { backgroundCalls, runningBackgroundTasks, type BackgroundCallState } from "./backgroundTasks";
@@ -198,7 +198,7 @@ import { remoteDeletionMessage } from "./sessionDeletionMessages";
 import { OverflowTip } from "./OverflowTip";
 import { RenamePopover } from "./RenamePopover";
 import { createProjectRename, projectNameVisible, projectRenameMessage, projectRenameSelectionCurrent, type ProjectNameTarget } from "./projectRename";
-import { sessionHierarchy } from "./sessionHierarchy";
+import { buildSessionHierarchy } from "./sessionHierarchy";
 import { SessionTabMenu, type SessionMenuEntry } from "./SessionTabMenu";
 import { plainTitle } from "./sessionTitle";
 import { KeyGesture } from "./KeyGesture";
@@ -211,6 +211,7 @@ import { claudeCodeOpenHostApi } from "./claudeCodeOpen/hostApi";
 import { ConversationElsewhereBanner, ConversationElsewhereLine, promptFocusTarget, useConversationElsewhere } from "./claudeCodeOpen/ConversationElsewhereNotice";
 import { openElsewhereEntries } from "./claudeCodeOpen/openElsewhereEntries";
 import { projectRailGroups, projectRailProjection, projectTitle, repositoryProjectIds } from "./explorer/projectRail";
+import { mergeCalmHandlers, useCalmOrder } from "./explorer/useCalmOrder";
 import { RepositoryRailRow } from "./subprojects/RepositoryRailRow";
 import { SubProjectsWindow } from "./subprojects/SubProjectsWindow";
 import { monorepoSetupPrompt } from "./subprojects/subProjects";
@@ -714,7 +715,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   }
   // The moves whose tabs have not followed them yet: each is retargeted with the first list that shows it moved.
   const pendingTabMoves = useRef<readonly WorkspaceMovedSession[]>([]);
-  function publishWorkspaceState(value: WorkspaceState) {
+  function publishWorkspaceState(value: WorkspaceState, options?: { activityOnly?: boolean }) {
     if (value.kind === "ready" && pendingTabMoves.current.length > 0) {
       const { shown, waiting } = splitPendingTabMoves(value.snapshot, pendingTabMoves.current);
       pendingTabMoves.current = waiting;
@@ -722,13 +723,17 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       retargetMovedTabs(shown);
     }
     advanceBrowserRevision(true);
-    invalidateCreation();
+    // An activity-only refresh (only session updatedAt timestamps changed) must not cancel an in-flight
+    // new-session creation or draft handoff that the user is composing in another scope.
+    if (!options?.activityOnly) invalidateCreation();
     currentSnapshot.current = value.kind === "ready" ? value.snapshot : undefined;
     markProjectInspection(value.kind === "ready");
     setWorkspaceState(value);
   }
-  // Sessions also appear without the window asking: an agent creates sub-sessions through the alta tool.
-  // While a run is live, and when it ends, the session list is read again and shown only if it differs.
+  // Sessions also appear without the window asking: an agent creates sub-sessions through the alta tool,
+  // and prompts/turns update session activity times (`updatedAt`). While a run is live, and when it starts
+  // or ends, the session list is read again and published when either structure or timestamps changed.
+  // Calm reordering (preventing competing active sessions from jumping under the pointer) lives in `calmOrder.ts`.
   const liveRuns = useRef(new Set<string>());
   const sessionListBody = useRef(async () => {});
   sessionListBody.current = async () => {
@@ -737,9 +742,10 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     const fresh = await workspace.snapshot({}, { timeoutMilliseconds: 30_000 });
     const shown = currentSnapshot.current;
     if (movingPending.current) { sessionLists.defer(); return; }
-    if (!creationAlive.current || !shown || !fresh.configured || revision !== browserRevision.current
-      || sessionListSignature(shown) === sessionListSignature(fresh)) return;
-    publishWorkspaceState({ kind: "ready", snapshot: fresh });
+    if (!creationAlive.current || !shown || !fresh.configured || revision !== browserRevision.current) return;
+    const structureChanged = sessionListStructureSignature(shown) !== sessionListStructureSignature(fresh);
+    if (!structureChanged && sessionListSignature(shown) === sessionListSignature(fresh)) return;
+    publishWorkspaceState({ kind: "ready", snapshot: fresh }, { activityOnly: !structureChanged });
     // The saved sessions go on with the list as it is now: it is read again as they are searched and extended.
     refreshBrowserCapture();
   };
@@ -762,8 +768,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     // A pane that stops watching its session (its tab went behind another) says nothing of the run: nothing ended.
     if (running === null) return;
     if (was && !running) { readSessionList.current(); refreshWorkItems.current(); }
-    // The first prompt of a session titles it when its run starts: the list is read once that is written.
-    if (!was && running) setTimeout(() => readSessionList.current(), 1_500);
+    // A run starting bumps UpdatedAt (and titles a new session on its first prompt): read right away and once settled.
+    if (!was && running) { readSessionList.current(); setTimeout(() => readSessionList.current(), 1_500); }
   };
   // A session also runs with no tab on it (a sub-agent, a prompt sent by the alta tool): the activity of the host
   // says when one starts and when it ends, and its title is read then as the one of a session of a tab is.
@@ -1537,7 +1543,19 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const [claudeCodeSearched, setClaudeCodeSearched] = useState(false);
   const filterView = useMemo(() => sidebarWords.length && snapshot ? sidebarFilterView(snapshot, sidebarWords, searchedClaudeCode?.conversations) : null,
     [snapshot, sidebarWords, searchedClaudeCode]);
-  const fullListing = snapshot ? projectRailProjection(snapshot, projectSort, projectTree.favorites) : null;
+  // Shared calm ordering for the Recent project rail (same model as Card view, Tree view sessions, and Mobile).
+  const recentProjectsCalm = useCalmOrder(`${spaceId}\n${explorerViewMode}\n${projectSort}\n${projectTree.favorites.join(",")}\n${sidebarWords.join(" ")}`);
+  const fullListing = useMemo(
+    () => (snapshot ? projectRailProjection(snapshot, projectSort, projectTree.favorites, projectSort === "recent" && explorerViewMode !== "cards" ? recentProjectsCalm.held : null) : null),
+    // `recentProjectsCalm.tick` invalidates when calm order settles.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [snapshot, projectSort, projectTree.favorites, explorerViewMode, recentProjectsCalm.tick],
+  );
+  useEffect(() => {
+    if (explorerViewMode !== "cards" && projectSort === "recent" && fullListing) {
+      recentProjectsCalm.shown(fullListing.projects.map(project => project.id), fullListing.latestIds);
+    }
+  }, [explorerViewMode, projectSort, fullListing, recentProjectsCalm.shown]);
   // A sub-project found keeps the repositories above it, unopened, so that it stays in its place in their groups.
   const filterShows = (id: string) => !!filterView && (filterView.projects.has(id) || !!filterView.frames?.has(id));
   const projectListing = fullListing && filterView ? { ...fullListing, projects: fullListing.projects.filter(project => filterShows(project.id)),
@@ -3240,10 +3258,22 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     if (view === "workspace" && !settingsVisible.current && !fileTabs.active) focusPromptSoon();
   }, [tabs, fileTabs, view]);
 
+  // Shared calm ordering for Tree view sessions across the selected scope and all expanded scopes.
+  const treeSessionsCalm = useCalmOrder(`${spaceId}\n${explorerViewMode}\n${sidebarWords.join(" ")}`);
+  const treeRailCalmHandlers = useMemo(
+    () => mergeCalmHandlers(recentProjectsCalm.handlers, treeSessionsCalm.handlers),
+    [recentProjectsCalm.handlers, treeSessionsCalm.handlers],
+  );
   const sessions = useMemo(() => (snapshot ? sessionsForProject(snapshot, projectId) : []), [snapshot, projectId]);
   // The lineage knows the archived sessions too: a child of an archived session is a child, at the top of its list.
   const lineageSessions = useMemo(() => (snapshot ? catalog.current ? [...snapshot.sessions, ...catalog.current.sessions.filter(session => session.archived)] : snapshot.sessions : []), [snapshot]);
-  const loadedSessionRows = useMemo(() => (snapshot ? sessionHierarchy(sessions, lineageSessions, projectId) : []), [snapshot, sessions, lineageSessions, projectId]);
+  const selectedHierarchy = useMemo(
+    () => (snapshot ? buildSessionHierarchy(sessions, lineageSessions, projectId, explorerViewMode === "cards" ? null : treeSessionsCalm.held) : { rows: [], shownIds: [], latestIds: [] }),
+    // `treeSessionsCalm.tick` invalidates when calm order settles.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [snapshot, sessions, lineageSessions, projectId, explorerViewMode, treeSessionsCalm.tick],
+  );
+  const loadedSessionRows = selectedHierarchy.rows;
   const extraSessions = sessionExtras.get(scopeKey(projectId)) ?? 0;
   const listLimits = (count: number, active: string | null) => ({ count, subCount: subAgentCount, active,
     extra: (id: string) => subAgentExtras.get(id) ?? 0, collapsed: (id: string) => isCollapsed(projectTree, id) });
@@ -3254,7 +3284,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const visibleSessions = listedSessions(selectedList.entries).map(row => row.session);
   // The sessions of the open scopes other than the selected one, which has the list above.
   const openScopes = useMemo(() => {
-    const scopes = new Map<string, { entries: SessionListEntry[]; more: number }>();
+    const scopes = new Map<string, { entries: SessionListEntry[]; more: number; shownIds: readonly string[]; latestIds: readonly string[] }>();
     if (!snapshot) return scopes;
     // Filtered, the scopes with something found are open too.
     const keys = new Set(projectTree.expanded);
@@ -3265,13 +3295,26 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     for (const key of keys) {
       const id = key === globalScope ? null : key;
       if (id === projectId || id !== null && !snapshot.projects.some(project => project.id === id)) continue;
-      const all = sessionHierarchy(sessionsForProject(snapshot, id), lineageSessions, id);
-      const list = filterView ? sessionList(filterSessionRows(all, sidebarWords), filteredLimits(null))
-        : sessionList(all, listLimits(recentSessionCount + (sessionExtras.get(key) ?? 0), null));
-      scopes.set(key, { entries: list.entries, more: list.hidden });
+      const built = buildSessionHierarchy(sessionsForProject(snapshot, id), lineageSessions, id, explorerViewMode === "cards" ? null : treeSessionsCalm.held);
+      const list = filterView ? sessionList(filterSessionRows(built.rows, sidebarWords), filteredLimits(null))
+        : sessionList(built.rows, listLimits(recentSessionCount + (sessionExtras.get(key) ?? 0), null));
+      scopes.set(key, { entries: list.entries, more: list.hidden, shownIds: built.shownIds, latestIds: built.latestIds });
     }
     return scopes;
-  }, [snapshot, projectTree.expanded, projectTree.collapsed, projectId, recentSessionCount, sessionExtras, subAgentCount, subAgentExtras, filterView, sidebarWords]);
+    // `treeSessionsCalm.tick` invalidates when calm order settles.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [snapshot, projectTree.expanded, projectTree.collapsed, projectId, recentSessionCount, sessionExtras, subAgentCount, subAgentExtras, filterView, sidebarWords, explorerViewMode, treeSessionsCalm.tick]);
+  useEffect(() => {
+    if (explorerViewMode === "cards" || !snapshot) return;
+    const shownIds: string[] = [...selectedHierarchy.shownIds];
+    const latestIds: string[] = [...selectedHierarchy.latestIds];
+    for (const key of [...openScopes.keys()].sort()) {
+      const scope = openScopes.get(key)!;
+      shownIds.push(...scope.shownIds);
+      latestIds.push(...scope.latestIds);
+    }
+    treeSessionsCalm.shown(shownIds, latestIds);
+  }, [explorerViewMode, snapshot, selectedHierarchy, openScopes, treeSessionsCalm.shown]);
   // Reset filter-local card folds when the sidebar filter is cleared, and pagination when switching spaces.
   useEffect(() => { if (sidebarWords.length === 0) setFilterCardFolded(current => current.size ? new Set() : current); }, [sidebarWords.length]);
   useEffect(() => { setCardFeedExtra(0); }, [spaceId]);
@@ -3360,8 +3403,10 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       // Another list was shown meanwhile: it is read again, as it may be older than this one.
       if (revision !== browserRevision.current || currentSnapshot.current !== shown) continue;
       // The archived sessions are not in the list: they are shown again when they are the only thing that came.
-      if (sessionListSignature(shown) !== sessionListSignature(fresh) || archivedBefore !== archivedIds(catalog.current)) {
-        publishWorkspaceState({ kind: "ready", snapshot: fresh });
+      const structureChanged = sessionListStructureSignature(shown) !== sessionListStructureSignature(fresh);
+      const archivedChanged = archivedBefore !== archivedIds(catalog.current);
+      if (structureChanged || archivedChanged || sessionListSignature(shown) !== sessionListSignature(fresh)) {
+        publishWorkspaceState({ kind: "ready", snapshot: fresh }, { activityOnly: !structureChanged && !archivedChanged });
         refreshBrowserCapture();
       } else {
         // The same list: it is what was asked for.
@@ -7464,7 +7509,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
           </div>)}
           </>;
           return <aside id="project-rail" className="project-rail" data-view-mode={explorerViewMode} aria-label={t(cardsMode ? "Sessions" : "Projects")} ref={projectRail} hidden={!railVisible}
-            {...sessionFamilyHover(() => currentSnapshot.current?.sessions ?? [])}><SessionFamilyContext.Provider value={sessionFamily}>
+            {...sessionFamilyHover(() => currentSnapshot.current?.sessions ?? [])} {...(!cardsMode ? treeRailCalmHandlers : undefined)}><SessionFamilyContext.Provider value={sessionFamily}>
           <LabelDragGhost view={railDrag.view} />
           {!snapshot && railHead}
           {snapshot && cardsMode && <>
@@ -7650,7 +7695,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
         </SessionFamilyContext.Provider></aside>; }}
           splitter={<PaneSplitter className="session-splitter" label={t("Resize Explorer")} value={ideWidth.width} hidden={narrow || !railVisible}
             onResize={delta => setIdeWidth(value => resizeIdeWidth(value, delta))} onReset={() => setIdeWidth(defaultIdeWidth)} />}
-          sessions={<aside className="session-rail" aria-label={t("Sessions")} ref={sessionRail} hidden={!railVisible}>
+          sessions={<aside className="session-rail" aria-label={t("Sessions")} ref={sessionRail} hidden={!railVisible} {...treeSessionsCalm.handlers}>
           {creatingBusy && !creatingShown && <p role="status" className="notice">{t("Creating session…")}</p>}
           {creatingMessage && !creatingShown && <p role="alert" className="notice error-text">{workflowNotice(language.locale, creatingMessage)}</p>}
           {creatingMessage && !creatingShown && <button type="button" className="quiet-button" disabled={creatingBusy} onClick={refreshSessionsAfterCreation}>{t("Refresh session list")}</button>}

@@ -1,7 +1,10 @@
 import { approvalWaiting } from "./approval";
 import { askWaiting } from "./ask";
 import { isBusy } from "./contract";
+import { keepOrder } from "../calmOrder";
 import { lastActive, type SessionView } from "./sessionStore";
+
+export { keepOrder };
 
 // The list of sessions as a tree, without the DOM: a sub-agent (a session another one started) is shown under the session
 // that started it, never above it, and the sub-agents of a session are folded under one summary row until it is opened.
@@ -45,22 +48,6 @@ export type FoldQuery = (id: string, asks: string) => boolean;
 
 /** The sessions it starts, its parent, and the activity of its whole branch: the order of the list. */
 type Node = { view: SessionView; parent: Node | null; children: Node[]; activity: number };
-
-/**
- * Orders sessions as the list shows them, the latest active first, but an order already shown is kept: those of `held` stay in
- * their order, and one that is not there yet goes right after the session it follows in the latest-first order, so that nothing
- * already shown moves for it.
- */
-export function keepOrder<T>(latestFirst: readonly T[], held: ReadonlyMap<T, number> | null): T[] {
-  if (!held) return [...latestFirst];
-  const kept = latestFirst.filter(item => held.has(item)).sort((a, b) => held.get(a)! - held.get(b)!);
-  let previous: T | null = null;
-  for (const item of latestFirst) {
-    if (!held.has(item)) kept.splice(previous === null ? 0 : kept.indexOf(previous) + 1, 0, item);
-    previous = item;
-  }
-  return kept;
-}
 
 /**
  * The rows of the list. A session whose parent is listed is under it, the parent being as recent as the latest of its branch;

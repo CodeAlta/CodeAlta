@@ -95,3 +95,14 @@ test("the latest order is taken at once when the user comes back to the list or 
   calm.shown(["b", "a"], ["b", "a"]);
   assert.equal(calm.waiting, false, "the latest order shown: nothing waits");
 });
+
+test("pointer movement (touched) delays reordering without locking the list indefinitely when stationary", () => {
+  const { time, calm, settled } = setUp();
+  calm.shown(["a", "b"], ["b", "a"]);
+  time.advance(3000);
+  calm.touched();
+  time.advance(4999);
+  assert.equal(settled(), 0, "quiet window restarted by pointer interaction");
+  time.advance(1);
+  assert.equal(settled(), 1, "settles 5 s after pointer stops moving, even if still parked over the list");
+});

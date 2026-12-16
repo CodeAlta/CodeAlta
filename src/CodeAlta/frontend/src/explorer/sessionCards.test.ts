@@ -101,6 +101,25 @@ test("buildFlattenedCardFeed orders all sessions by most recent activity across 
   });
   assert.deepEqual(heldFeed.shownRootIds, ["chat-new", "pB-wait", "pA-run", "pA-old"], "held order stays steady");
   assert.deepEqual(heldFeed.latestRootIds, ["pA-run", "chat-new", "pB-wait", "pA-old"], "latest order records the pending move");
+  assert.deepEqual(heldFeed.shownIds, ["chat-new", "pB-wait", "pA-run", "pA-old"]);
+  assert.deepEqual(heldFeed.latestIds, ["pA-run", "chat-new", "pB-wait", "pA-old"]);
+
+  // An idle older session that was previously held beyond `limit` and receives a newer updatedAt must appear in latestRootIds/latestIds so calmOrder settles to surface it.
+  const limitedHeld = new Map([["chat-new", 0], ["pB-wait", 1], ["pA-old", 2]]);
+  const revivedOld = { ...projAOld, updatedAt: "2026-12-06T13:00:00Z" };
+  const revivedFeed = buildFlattenedCardFeed([revivedOld, chatIdleNewest, projBWaiting], {
+    lineageSessions: [],
+    flagsOf: () => idle,
+    collapsed: () => true,
+    activeSessionId: null,
+    limit: 2,
+    subLimit: 6,
+    extraSub: () => 0,
+    held: limitedHeld,
+  });
+  assert.deepEqual(revivedFeed.shownRootIds, ["chat-new", "pB-wait"]);
+  assert.deepEqual(revivedFeed.latestRootIds, ["pA-old", "chat-new"], "revived session beyond limit enters latestRootIds");
+  assert.deepEqual(revivedFeed.latestIds, ["pA-old", "chat-new"]);
 });
 
 test("buildFlattenedCardFeed nests cross-project sub-sessions, reconciles unseen waiting/running descendants, and marks sub-sessions non-top-level", () => {
