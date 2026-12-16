@@ -38,6 +38,10 @@ internal sealed partial class DesktopFleetServers
     // Sign-ins with a code that wait for their second call, by handle; few at once, each until its code expires.
     private const int MaximumCodes = 8;
     private readonly ConcurrentDictionary<string, PendingCode> _codes = new(StringComparer.Ordinal);
+    // The methods a server offers, by link: the card reads them with each poll of its approvals, and the server limits how often
+    // one address reads them, so a minute of them is kept; a change of the settings from here drops them.
+    private static readonly TimeSpan LinkedMethodsLifetime = TimeSpan.FromMinutes(1);
+    private readonly ConcurrentDictionary<string, (DateTimeOffset ReadAt, SignInMethodsResponse Methods)> _linkedMethods = new(StringComparer.Ordinal);
 
     /// <summary>Gets what opens an address in the browser of the system; tests follow the address themselves.</summary>
     internal Func<Uri, bool> OpenBrowser { get; init; } = static address => DesktopLinks.Open(address.AbsoluteUri);
@@ -68,10 +72,13 @@ internal sealed partial class DesktopFleetServers
     /// <exception cref="KeyNotFoundException">No such link.</exception>
     /// <exception cref="FleetServerException">The server refused.</exception>
     /// <exception cref="HttpRequestException">The server does not answer.</exception>
-    public Task<SignInMethodsResponse> GetLinkedSignInMethodsAsync(string linkId, CancellationToken cancellationToken)
+    public async Task<SignInMethodsResponse> GetLinkedSignInMethodsAsync(string linkId, CancellationToken cancellationToken)
     {
         var link = _store.List().FirstOrDefault(candidate => candidate.Id == linkId) ?? throw new KeyNotFoundException($"No server link has the id '{linkId}'.");
-        return FleetServerClient.GetSignInMethodsAsync(link.Address, Handler, link.CertificatePin, cancellationToken);
+        if (_linkedMethods.TryGetValue(linkId, out var held) && DateTimeOffset.UtcNow - held.ReadAt < LinkedMethodsLifetime) return held.Methods;
+        var methods = await FleetServerClient.GetSignInMethodsAsync(link.Address, Handler, link.CertificatePin, cancellationToken).ConfigureAwait(false);
+        _linkedMethods[linkId] = (DateTimeOffset.UtcNow, methods);
+        return methods;
     }
 
     /// <summary>
@@ -501,7 +508,14 @@ internal sealed partial class DesktopFleetServers
     public async Task<SignInSettingsDto> SetSignInSettingsAsync(string linkId, SetSignInSettingsRequest request, CancellationToken cancellationToken)
     {
         using var client = Client(linkId);
-        return await client.SetSignInSettingsAsync(request, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await client.SetSignInSettingsAsync(request, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _linkedMethods.TryRemove(linkId, out _);
+        }
     }
 
     /// <summary>Has the server of a link read the address of a company provider, without saving it; an owner's computer only.</summary>
@@ -628,7 +642,7 @@ internal sealed partial class DesktopFleetServers
         // CodeAlta registers come back to 127.0.0.1.
         using var redirect = method == FleetSignInMethods.Company ? await StartCompanyRedirectAsync(client, cancellationToken).ConfigureAwait(false)
             : FleetLoopbackRedirect.Start(FleetLoopbackHost.IPAddress);
-        var start =await client.StartSignInAsync(method, redirect.RedirectUri, purpose, confirmation, approvalId, cancellationToken).ConfigureAwait(false);
+        var start = await client.StartSignInAsync(method, redirect.RedirectUri, purpose, confirmation, approvalId, cancellationToken).ConfigureAwait(false);
         if (start.State is not { Length: > 0 } state)
             throw new FleetServerException(HttpStatusCode.OK, FleetServerException.HttpErrorCode, null, "The server gave no state for the sign-in.");
         if (!Uri.TryCreate(start.AuthorizationUrl, UriKind.Absolute, out var authorization) || authorization.Scheme is not ("https" or "http") || !OpenBrowser(authorization))
@@ -666,7 +680,8 @@ internal sealed partial class DesktopFleetServers
         {
         }
 
-        if (port is not { } fixedPort) return FleetLoopbackRedirect.Start(FleetLoopbackHost.Localhost);
+        // A port outside the ones a server keeps is none: the server refuses the start if it fixed another.
+        if (port is not ({ } fixedPort and >= 1024 and <= 65535)) return FleetLoopbackRedirect.Start(FleetLoopbackHost.Localhost);
         try
         {
             return FleetLoopbackRedirect.StartAt(new Uri($"http://localhost:{fixedPort}/callback"));

@@ -1,4 +1,6 @@
 using System.Collections.Frozen;
+using System.Net;
+using System.Net.Sockets;
 using CodeAlta.Desktop.Fleet;
 using CodeAlta.Desktop.Rpc;
 using CodeAlta.Fleet.Server;
@@ -72,9 +74,11 @@ public sealed class FleetSignInEndToEndTests
             var held = await owner.SignInSettingsAsync(new FleetServerLinkRequest(ownerEpoch, linkId), token);
             Assert.AreEqual("ok", held.Status, held.Message);
             Assert.IsFalse(held.Settings!.Methods.Single(static method => method.Id == "microsoft").Available, "a placeholder client is not offered");
+            // The owner fixes the port of the redirect, as for a provider that compares it: every company sign-in comes back there.
+            var fixedPort = FreePort();
             var change = new FleetSignInSettingsRequest(ownerEpoch, linkId, held.Settings.Version, ["company", "passkey", "github"],
                 provider.Issuer.AbsoluteUri, provider.ClientId, provider.ClientSecret, "Contoso", null, false, [new FleetSignInGroupRoleView("0b1e-engineering", "auditor")],
-                AllowedDomains: ["contoso.example"]);
+                AllowedDomains: ["contoso.example"], RedirectPort: fixedPort);
             Assert.AreEqual("sign_in.confirmation_required", (await owner.SetSignInSettingsAsync(change, token)).Status, "changing the company sign-in needs the owner to sign in again");
 
             // The owner links their GitHub account, then confirms with it: a code to enter at GitHub, and the change goes on.
@@ -89,6 +93,7 @@ public sealed class FleetSignInEndToEndTests
             Assert.AreEqual("ok", set.Status, set.Message);
             Assert.IsTrue(set.Settings!.HasClientSecret);
             Assert.AreEqual(("0b1e-engineering", "auditor"), (set.Settings.GroupRoles.Single().Group, set.Settings.GroupRoles.Single().Role));
+            Assert.AreEqual<int?>(fixedPort, set.Settings.RedirectPort);
 
             // Every person is offered the company's account in Link…; the owner links theirs, confirming with GitHub.
             var offered = await owner.SignInSettingsAsync(new FleetServerLinkRequest(ownerEpoch, linkId), token);
@@ -119,6 +124,13 @@ public sealed class FleetSignInEndToEndTests
             var methods = await laptop.SignInMethodsAsync(new FleetSignInMethodsRequest(laptopEpoch, address), token);
             Assert.AreEqual("ok", methods.Status, methods.Message);
             CollectionAssert.AreEqual(new[] { "company", "passkey", "github" }, methods.Methods.Select(static method => method.Id).ToArray());
+            // The fixed port held by another program of the computer: the sign-in does not start, and says which port to free.
+            using (var squatter = new TcpListener(IPAddress.Loopback, fixedPort))
+            {
+                squatter.Start();
+                var taken = await laptop.JoinWithSignInAsync(new FleetSignInJoinRequest(laptopEpoch, address, "company"), token);
+                Assert.AreEqual("sign_in.port_taken", taken.Status, taken.Message);
+            }
             var joined = await laptop.JoinWithSignInAsync(new FleetSignInJoinRequest(laptopEpoch, address, "company"), token);
             Assert.AreEqual("ok", joined.Status, joined.Message);
             await Task.WhenAll(browsed);
@@ -154,6 +166,14 @@ public sealed class FleetSignInEndToEndTests
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
+    }
+
+    // A port of the loopback no program listens on now.
+    private static int FreePort()
+    {
+        using var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        return ((IPEndPoint)probe.LocalEndpoint).Port;
     }
 
     [TestMethod]
