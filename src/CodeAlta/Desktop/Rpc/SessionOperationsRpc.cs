@@ -175,7 +175,7 @@ internal sealed class SessionOperationsService
                 return new("invalid_request", _epoch, null);
             try { return Retain(_send!(new(request.ClientRequestId, request.SessionId, request.Text)
             {
-                Images = request.Images?.Select(image => new OwnedPromptImage(image.Title, image.MediaType, image.Base64)).ToArray(),
+                Images = PromptImages(request.Images),
                 References = request.References is { } scope ? new(scope.ProjectId, scope.ProjectPath) : null,
                 Skills = request.Skills == true,
                 // The mode is checked against the provider by the host: null keeps the session's, "provider" leaves it to the provider.
@@ -704,7 +704,7 @@ internal sealed class SessionOperationsService
             try { return Retain(_steer!(new(request.ClientRequestId, request.SessionId, runtime, attachment, request.ExpectedRunId, request.Text)
             {
                 Skills = request.Skills == true,
-                Images = request.Images?.Select(image => new OwnedPromptImage(image.Title, image.MediaType, image.Base64)).ToArray(),
+                Images = PromptImages(request.Images),
             }, cancellationToken)); }
             catch (ArgumentException) { return new("invalid_request", _epoch, null); }
             catch (OperationCanceledException) { throw; }
@@ -900,6 +900,10 @@ internal sealed class SessionOperationsService
         return value is { Length: 36 } && Guid.TryParseExact(value, "D", out parsed)
             && string.Equals(value, parsed.ToString("D"), StringComparison.Ordinal);
     }
+
+    private static OwnedPromptImage[]? PromptImages(IReadOnlyList<SessionPromptImage>? images)
+        => images?.Select(static image => image is null ? throw new ArgumentException("An attachment is null.", nameof(images))
+            : new OwnedPromptImage(image.Title, image.MediaType, image.Base64)).ToArray();
 
     private static bool Identity(string? value, int maximum, bool trim = true)
     {

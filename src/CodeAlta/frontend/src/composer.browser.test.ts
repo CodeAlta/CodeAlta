@@ -822,17 +822,14 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
     assert.deepEqual(JSON.parse(await evaluate("JSON.stringify([...document.querySelectorAll('.composer-queue-position')].map(mark=>mark.textContent))")), ["1", "2"]);
     assert.equal(await evaluate(`!!document.querySelector('.composer-toolbar [aria-label="Steer the running turn"]') && !!document.querySelector('.composer-toolbar [aria-label="Enqueue for the next turn"]')`), true);
 
-    // Images explain a disabled Steer now even while text-only prompts can steer the same running turn.
-    for (const text of ["look at this image", ""]) {
+    // A prompt with text and images can steer the running turn; images alone have nothing to steer with.
+    for (const [text, steerable] of [["look at this image", true], ["", false]] as const) {
       await evaluate(`fixture.enqueueWithImage(${JSON.stringify(text)})`);
       const imageRow = row(text || "Prompt");
       const imageSteer = `${imageRow}.querySelector('[aria-label="Steer now"]')`;
-      assert.equal(await wait(`!!${imageRow} && ${imageSteer}.disabled`), true);
-      assert.equal(await evaluate(`${imageSteer}.title`), "Prompts with images wait for the next turn; steering accepts text only");
+      assert.equal(await wait(`!!${imageRow} && ${imageSteer}.disabled===${!steerable}`), true);
+      assert.equal(await evaluate(`${imageSteer}.title`), steerable ? "Send now to the running turn as steering" : "This prompt waits for the next turn");
       assert.equal(await evaluate(`${imageRow}.querySelector('.composer-queue-images').textContent`), "1");
-      await evaluate(`${imageSteer}.click()`);
-      assert.deepEqual(await steers(), [], "a disabled action must not send text without its image");
-      assert.deepEqual(await sends(), ["first"]);
       await evaluate(`${imageRow}.querySelector('.composer-queue-delete').click()`);
       assert.equal(await wait("fixture.rows().length===2"), true);
     }
@@ -1004,6 +1001,13 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
     assert.deepEqual(await rows(), ["Queue:waiting:1:one", "Queue:waiting:1:three"]);
     await evaluate("document.querySelector('.composer-queue-clear').click()");
     assert.equal(await wait("fixture.rows().length===0 && !document.querySelector('.composer-queue-strip')"), true);
+
+    // A queued prompt with an image steers the running turn, its image going along.
+    await evaluate("fixture.enqueueWithImage('with a picture')");
+    assert.equal(await wait(`!!${row("with a picture")}`), true);
+    await evaluate(`${row("with a picture")}.querySelector('[aria-label="Steer now"]').click()`);
+    assert.equal(await wait("fixture.steerCalls.at(-1)?.text==='with a picture'"), true);
+    assert.equal(await evaluate("JSON.stringify(fixture.steerCalls.at(-1).images.map(image=>image.title))"), '["Image 1"]');
     const total = (await sends()).length;
     await evaluate("fixture.finishRun()");
     assert.equal(await wait(idle), true);
@@ -1013,6 +1017,31 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
     await write("modified idle"); await enter(true);
     assert.equal(await wait(`fixture.sendCalls.length===${total + 1} && ${running} && promptText()===''`), true);
     assert.equal((await sends()).at(-1), "modified idle");
+
+    // A plugin can cancel after admission. The row leaves without a new Send, even with a file in the composer.
+    await evaluate("fixture.steerMode('pending')");
+    await write("read");
+    await evaluate(`(()=>{const data=new DataTransfer(), input=document.querySelector('input[data-attach-input]');
+      data.items.add(new File(['hi'], 'summary.txt',{type:'text/plain'}));input.files=data.files;
+      input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    assert.equal(await wait("!!document.querySelector('.prompt-file-thumbnail')"), true);
+    await enter(true);
+    assert.equal(await wait("fixture.steerCalls.at(-1)?.images?.[0]?.title==='summary.txt' && promptText()===''"), true);
+    await evaluate("Object.assign(fixtureReceiptRows[0],{state:'terminal',outcome:'Cancelled',code:'plugin_cancelled'})");
+    assert.equal(await wait("fixture.rows().length===0"), true);
+
+    // A slow attachment fails after the run ends. Only the receipt allows a fresh Send.
+    await evaluate("fixture.enqueueWithImage('late picture')");
+    assert.equal(await wait(`!!${row("late picture")}`), true);
+    await steer();
+    assert.equal(await wait("fixture.rows()[0]==='Steer:delivering:1:late picture'"), true);
+    await evaluate("fixture.finishRun()");
+    assert.equal(await wait(idle), true);
+    assert.deepEqual(await rows(), ["Steer:delivering:1:late picture"]);
+    await evaluate("Object.assign(fixtureReceiptRows[0],{state:'terminal',outcome:'Failed',code:'steer_failed'})");
+    assert.equal(await wait(`fixture.sendCalls.length===${total + 2} && fixture.rows().length===0`), true);
+    assert.equal(await evaluate("fixture.sendCalls.at(-1).images[0].title"), "Image 1");
+    assert.equal((await sends()).at(-1), "late picture");
     await evaluate("fixture.finishRun()");
     assert.equal(await wait(idle), true);
 

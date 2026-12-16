@@ -314,12 +314,15 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
     // Called under _gate. A full owner has room when the command of one of its receipts has settled.
     private bool HasRoom() => _receipts.Count < _capacity || OldestSettled(images: false) is not null;
 
+    // The images stay with the receipt of the send or the steer that carried them.
+    private static bool HoldsImages(ReceiptEntry entry) => (entry.Send?.Images ?? entry.Steer?.Images) is { Count: > 0 };
+
     private LinkedListNode<ReceiptEntry>? OldestSettled(bool images)
     {
         for (var node = _kept.First; node is not null; node = node.Next)
         {
             var entry = node.Value;
-            if (images && entry.Send?.Images is not { Count: > 0 }) continue;
+            if (images && !HoldsImages(entry)) continue;
             // The receipt of a command that retains a dependency stays: that command is never released.
             if (entry.Receipt.Completion.IsCompleted && entry.Release is not { Released: false }) return node;
         }
@@ -330,7 +333,7 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
     // Called under _gate, by an admission that found room there.
     private void Keep(ReceiptEntry entry)
     {
-        var images = entry.Send?.Images is { Count: > 0 };
+        var images = HoldsImages(entry);
         if (images && _imageReceipts == MaximumImageReceipts) Forget(OldestSettled(images: true)!);
         if (_receipts.Count == _capacity) Forget(OldestSettled(images: false)!);
         _receipts.Add(entry.Receipt.ClientRequestId, _kept.AddLast(entry));
@@ -345,7 +348,7 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
         var receipt = entry.Receipt;
         _kept.Remove(node);
         _receipts.Remove(receipt.ClientRequestId);
-        if (entry.Send?.Images is { Count: > 0 }) _imageReceipts--;
+        if (HoldsImages(entry)) _imageReceipts--;
         switch (receipt.Kind)
         {
             case OwnedSessionCommandKind.Send: _operations.Remove(receipt.OperationId); break;
@@ -576,13 +579,13 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(request.Text);
         if (request.Text.Length != 0 || request.Images is not { Count: > 0 } && request.Attachments is not { Count: > 0 })
             ArgumentException.ThrowIfNullOrWhiteSpace(request.Text);
-        if (request.Images is { Count: > 0 } images)
+        if (request.Images is { } images)
         {
-            if (request.Selection?.ModelId is null || request.Text.Length > 32768)
+            if (images.Count > 0 && (request.Selection?.ModelId is null || request.Text.Length > 32768))
                 throw new ArgumentException("Images require an explicit model and text within the prompt limit.", nameof(request));
-            request = request with { Images = Array.AsReadOnly(images.ToArray()) };
+            request = request with { Images = images.Count == 0 ? null : Array.AsReadOnly(images.ToArray()) };
         }
-        if (request.Attachments is { Count: > 0 } attachments)
+        if (request.Attachments is { } attachments)
         {
             if (attachments.Any(static item => item is null)) throw new ArgumentException("An attachment is null.", nameof(request));
             request = request with { Attachments = Array.AsReadOnly(attachments.ToArray()) };
@@ -688,9 +691,11 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
         return new(OwnedSessionCommandAdmissionKind.Accepted, receipt);
     }
 
-    /// <summary>Reserves exact-target text steering independently of an in-flight owned send.</summary>
+    /// <summary>Reserves exact-target steering, a text and optionally images and files, independently of an in-flight owned send.</summary>
     /// <remarks>The text goes through the prompt-submit hooks of plugins first, as a send does: a plugin may replace it,
-    /// or answer it itself (<see cref="PluginHandledCode"/>, <see cref="PluginCancelledCode"/>), and then nothing reaches the turn.</remarks>
+    /// or answer it itself (<see cref="PluginHandledCode"/>, <see cref="PluginCancelledCode"/>), and then nothing reaches the turn.
+    /// The images and files are saved with the session when the steering runs, as those of a send are: it fails with
+    /// <see cref="ImageUnsupportedCode"/> when an image is for a model that does not read images.</remarks>
     /// <exception cref="ArgumentNullException">The request is null.</exception>
     /// <exception cref="ArgumentException">An identity or text is blank, an identity is padded, or the runtime/attachment identity is invalid.</exception>
     /// <exception cref="OperationCanceledException">Cancellation was requested before acceptance.</exception>
@@ -704,18 +709,34 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
         if (request.SessionId != request.SessionId.Trim() || request.ExpectedRunId != request.ExpectedRunId.Trim()
             || request.ExpectedRuntimeInstanceId == Guid.Empty || request.ExpectedAttachmentGeneration <= 0)
             throw new ArgumentException("Steering requires exact session, runtime, attachment and run identities.", nameof(request));
-        if (request.Images is { Count: > 0 }) throw new ArgumentException("A local steer takes saved attachments only.", nameof(request));
-        if (request.Attachments is { Count: > 0 } attached) request = request with { Attachments = Array.AsReadOnly(attached.ToArray()) };
+        // Freeze even empty lists: a caller cannot add an unchecked attachment after admission or change receipt accounting.
+        if (request.Images is { } images)
+        {
+            if (images.Count > 0 && request.Text.Length > 32768) throw new ArgumentException("Steering text exceeds the prompt limit.", nameof(request));
+            request = request with { Images = images.Count == 0 ? null : Array.AsReadOnly(images.ToArray()) };
+        }
+        if (request.Attachments is { } attached)
+        {
+            if (attached.Any(static item => item is null)) throw new ArgumentException("An attachment is null.", nameof(request));
+            request = request with { Attachments = Array.AsReadOnly(attached.ToArray()) };
+        }
         SteerOperation operation;
         lock (_gate)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (Known(request.ClientRequestId, previous => previous.Steer is { } steer && steer == request with { Attachments = steer.Attachments }
-                && (steer.Attachments ?? []).SequenceEqual(request.Attachments ?? [])) is { } known) return known;
+            var steered = request;
+            if (Known(request.ClientRequestId, previous => SameSteer(previous.Steer, steered)) is { } known) return known;
             if (_closed || _retained) return new(OwnedSessionCommandAdmissionKind.Closed);
             if (Retiring(request.SessionId)) return new(OwnedSessionCommandAdmissionKind.Busy);
             if (!HasRoom()) return new(OwnedSessionCommandAdmissionKind.Capacity);
             if (_steering.Contains(request.SessionId) || _runtime.IsScriptTurn(request.SessionId)) return new(OwnedSessionCommandAdmissionKind.Busy);
+            if (request.Images is { Count: > 0 })
+            {
+                // The images stay with their receipt, as those of a send do: the owner keeps few of them.
+                if (_imageReceipts == MaximumImageReceipts && OldestSettled(images: true) is null)
+                    return new(OwnedSessionCommandAdmissionKind.Capacity);
+                request = request with { Images = OwnedPromptImages.Freeze(request.Images) };
+            }
             var receipt = new OwnedSessionCommandReceipt(request.ClientRequestId, OwnedSessionCommandKind.Steer, request.SessionId);
             operation = new(request, receipt);
             Keep(new ReceiptEntry(receipt, Steer: request, Release: operation.ReleaseDecision));
@@ -739,29 +760,53 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
     {
         await operation.Launch.Task.ConfigureAwait(false);
         OwnedSessionCommandResult result;
+        IReadOnlyList<AgentInputItem> savedImages = [];
         try
         {
-            // The plugins see the prompt as it was typed; one that answers it itself settles the steer: nothing reaches the turn.
-            var prompt = await SubmitSteeringPromptAsync(operation).ConfigureAwait(false);
-            if (prompt.Settled is { } settled)
+            // Check image support before running hooks or saving copies, as a send does: a model without image input fails here.
+            var target = await ResolveSteeringAttachmentTargetAsync(operation).ConfigureAwait(false);
+            if (target is { Supported: false })
             {
-                result = settled;
+                result = new(OwnedSessionCommandOutcome.Failed, Code: ImageUnsupportedCode);
             }
             else
             {
-                var request = operation.Request with { Text = prompt.Text, Attachments = prompt.Attachments };
-                var notes = await SkillNotesAsync(request.Skills, request.SessionId, request.Text, operation.Execution.Token).ConfigureAwait(false);
-                var runId = await operation.RuntimeInvocation.RunAsync(() => _runtime.SteerOwnedCommandAsync(request, notes, operation.Execution.Token)).ConfigureAwait(false);
-                result = new(OwnedSessionCommandOutcome.Completed, runId);
+                // The plugins see the prompt as it was typed, before its copies are saved; one that answers it itself
+                // settles the steer here, so nothing is saved and nothing reaches the turn.
+                var prompt = await SubmitSteeringPromptAsync(operation).ConfigureAwait(false);
+                if (prompt.Settled is { } settled)
+                {
+                    result = settled;
+                }
+                else
+                {
+                    var token = operation.Execution.Token;
+                    var notes = await SkillNotesAsync(operation.Request.Skills, operation.Request.SessionId, prompt.Text, token).ConfigureAwait(false);
+                    if (prompt.Images is { Count: > 0 } images)
+                    {
+                        var confidential = await _runtime.IsConfidentialAsync(target!.Session!, token).ConfigureAwait(false);
+                        savedImages = await PromptAttachmentInput.SaveAsync(target.Session!, _catalog, images, operation.Receipt.OperationId.ToString("N"),
+                            target.Model, Documents, confidential, token).ConfigureAwait(false);
+                    }
+                    IReadOnlyList<AgentInputItem>? attachments = prompt.Attachments is not { Count: > 0 } && savedImages.Count == 0
+                        ? null
+                        : [.. prompt.Attachments ?? [], .. savedImages];
+                    var request = operation.Request with { Text = prompt.Text, Images = null, Attachments = attachments };
+                    var runId = await operation.RuntimeInvocation.RunAsync(() => _runtime.SteerOwnedCommandAsync(request, notes, token,
+                        savedImages.Count == 0 ? null : () => PromptAttachmentInput.DeleteCopies(savedImages))).ConfigureAwait(false);
+                    result = new(OwnedSessionCommandOutcome.Completed, runId);
+                }
             }
         }
         catch (OperationCanceledException failure) when (operation.Execution.IsCancellationRequested)
         {
+            if (!OwnedProviderEventForwarding.HasRetention(failure)) PromptAttachmentInput.DeleteCopies(savedImages);
             RecordFailure(failure, cleanup: false, operation.ReleaseDecision);
             result = new(OwnedSessionCommandOutcome.Cancelled);
         }
         catch (Exception ex)
         {
+            if (!OwnedProviderEventForwarding.HasRetention(ex)) PromptAttachmentInput.DeleteCopies(savedImages);
             RecordFailure(ex, cleanup: false, operation.ReleaseDecision);
             result = new(OwnedSessionCommandOutcome.Failed, Code: "steer_failed");
         }
@@ -772,6 +817,37 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
             operation.Receipt.Complete(result);
         }
     }
+
+    private sealed record SteeringAttachmentTarget(bool Supported, SessionViewDescriptor? Session, AgentModelInfo? Model);
+
+    // Resolves the session and observed model capability for a steering prompt with images or files.
+    // Returns null when the steer has no encoded images or files; Supported=false when an image targets a model that does not read images.
+    private async Task<SteeringAttachmentTarget?> ResolveSteeringAttachmentTargetAsync(SteerOperation operation)
+    {
+        var request = operation.Request;
+        if (request.Images is not { Count: > 0 } images) return null;
+        var token = operation.Execution.Token;
+        var session = await _runtime.ResolveOwnedSessionAsync(request.SessionId, token).ConfigureAwait(false)
+            ?? throw new InvalidOperationException("The observed steering target is unavailable.");
+        // The persisted selection may already be for the next turn. Use the model of the exact running attachment,
+        // both for image support and for PDF conversion. Dispatch checks the target again after the hooks and save.
+        var state = await _runtime.GetCurrentStateAsync(request.SessionId, token).ConfigureAwait(false);
+        if (state.RuntimeInstanceId != request.ExpectedRuntimeInstanceId || state.Entry is not { } entry
+            || entry.AttachmentGeneration != request.ExpectedAttachmentGeneration || entry.ActiveRunId != request.ExpectedRunId)
+            throw new InvalidOperationException("The observed steering target is stale.");
+        var models = ObservedImageModels?.Invoke(new ModelProviderId(entry.ProviderKey)) ?? [];
+        var (modelId, _) = StartingModel(entry.ProviderKey, entry.ModelId, entry.ReasoningEffort, models);
+        var model = models.SingleOrDefault(candidate => candidate.Id == modelId);
+        if (images.Any(OwnedPromptImages.IsImage) && AgentImageInputCapability.Read(model) != true)
+            return new(Supported: false, null, null);
+        return new(Supported: true, session, model);
+    }
+
+    // A retry is the same steering when it has the same fields, images and attachments: a record compares a list by reference.
+    private static bool SameSteer(OwnedTextSteerRequest? previous, OwnedTextSteerRequest steered)
+        => previous is not null && (previous with { Images = null, Attachments = null }) == (steered with { Images = null, Attachments = null })
+            && (previous.Images ?? []).SequenceEqual(steered.Images ?? [])
+            && (previous.Attachments ?? []).SequenceEqual(steered.Attachments ?? []);
 
     /// <summary>Takes back a steering message of a session, while its run has not given it to the model.</summary>
     /// <param name="sessionId">The session.</param>

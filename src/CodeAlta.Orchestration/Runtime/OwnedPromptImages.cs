@@ -135,7 +135,7 @@ internal static class OwnedPromptImages
             }
             if (zlib.ReadByte() != -1) throw Invalid();
         }
-        catch (IOException) { throw Invalid(); }
+        catch (Exception ex) when (ex is IOException or InvalidDataException) { throw Invalid(); }
         return bytes;
     }
 }

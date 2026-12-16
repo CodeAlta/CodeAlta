@@ -1,4 +1,6 @@
-import type { SessionReceiptPage, SessionSendRequest, SessionSteerRequest } from "#neoastra";
+import type { SessionReceiptPage, SessionReceiptView, SessionSendRequest, SessionSteerRequest } from "#neoastra";
+import { isImageAttachment, withLinkAttachments } from "./promptImages";
+import { pluginPromptOutcome } from "./sessionOperations";
 import { createOwnerChangeSignal } from "./ownerChangeSignal";
 import type { SteeringWithdrawal } from "./sessionSteering";
 
@@ -10,7 +12,7 @@ type QueueImages = NonNullable<SessionSendRequest["images"]>;
  */
 export type ComposerQueueItem = Readonly<{
   id: string; kind: "Queue" | "Steer"; epoch: string; sessionId: string; text: string;
-  /** Attachments of a queued prompt or a remote steer. */
+  /** Attachments of a queued prompt or a steer. */
   images: QueueImages | null;
   /** An explicitly requested next-send selection travels with an admitted programmatic prompt. */
   selection?: SessionSendRequest["selection"];
@@ -26,6 +28,8 @@ export type ComposerQueueItem = Readonly<{
   withdrawal?: "asking" | "taken" | "failed";
   /** The request of the current attempt, fixed once claimed: a retry cannot become a second prompt. */
   request?: Readonly<SessionSendRequest | SessionSteerRequest>;
+  /** Admission alone does not mean the steer reached the run: saving its files can outlast that run. */
+  steerSettled?: boolean;
   code?: string;
 }>;
 
@@ -35,7 +39,14 @@ const maximumCount = 999;
 const maximumImagePrompts = 8;
 
 function validText(text: string, images: QueueImages | null): boolean {
-  return text.length <= maximumText && (!!text.trim() || !!images?.length);
+  return withLinkAttachments(text, images).text.length <= maximumText && (!!text.trim() || !!images?.length);
+}
+
+/** Links become prompt text. A file or picture on its own still needs text to steer with. */
+export function canSteerPrompt(text: string, attachments: QueueImages | null, files: boolean, pictures: boolean): boolean {
+  const prompt = withLinkAttachments(text, attachments);
+  return !!prompt.text.trim() && prompt.text.length <= maximumText
+    && (!prompt.images?.length || files && (pictures || !prompt.images.some(isImageAttachment)));
 }
 
 /** The count a repeat field may hold: whole, at least one. */
@@ -69,10 +80,18 @@ export function createComposerQueue() {
     change.changed();
   }
   // After its last send a queued prompt leaves the list; before that it waits for the next idle moment.
-  function sent(item: ComposerQueueItem) {
+  function sent(item: ComposerQueueItem, receipt?: SessionReceiptView | null) {
     const canceled = admissions.get(item.id)?.signal.aborted;
     finishAdmission(item.id, true);
-    if (item.kind === "Steer") replace(item, { ...item, state: "delivering", code: undefined });
+    if (item.kind === "Steer") {
+      // A plugin's answer is displayed and dismissed by the panel, never sent again as a fresh prompt.
+      if (receipt?.state === "terminal" && !pluginPromptOutcome(receipt)) {
+        if (receipt.outcome === "Failed" && receipt.message)
+          replace(item, { ...item, state: "failed", request: undefined, code: receipt.message });
+        else if (receipt.outcome !== "Completed") requeue(item);
+        else replace(item, { ...item, state: "delivering", steerSettled: true, code: undefined });
+      } else if (item.state !== "delivering") replace(item, { ...item, state: "delivering", code: undefined });
+    }
     else if (item.count > 1 && !canceled) replace(item, { ...item, count: item.count - 1, state: "waiting", request: undefined, code: undefined });
     else replace(item, null);
   }
@@ -82,11 +101,17 @@ export function createComposerQueue() {
     items = [next, ...items.filter(value => value !== item)];
     change.changed();
   }
+  function hasRoom(images: QueueImages | null) {
+    return items.length < maximumItems && (!images || items.filter(item => item.images).length < maximumImagePrompts);
+  }
+  function canSteerNow(item: ComposerQueueItem, files = false, pictures = false): boolean {
+    return current(item) && !held.has(item.id) && !admissions.has(item.id) && item.kind === "Queue" && item.state === "waiting"
+      && (item.count === 1 || hasRoom(item.images)) && canSteerPrompt(item.text, item.images, files, pictures);
+  }
   function add(kind: ComposerQueueItem["kind"], epoch: string, sessionId: string, text: string, images: QueueImages | null = null,
     selection?: SessionSendRequest["selection"], notify = true): ComposerQueueItem | null {
     const attached = images?.length ? images : null;
-    if (items.length >= maximumItems || !validText(text, attached)
-      || attached && items.filter(item => item.images).length >= maximumImagePrompts) return null;
+    if (!hasRoom(attached) || !validText(text, attached)) return null;
     const item: ComposerQueueItem = Object.freeze({ id: crypto.randomUUID(), kind, epoch, sessionId, text, images: attached,
       ...(selection ? { selection: Object.freeze({ ...selection }) } : {}), count: 1, state: "waiting" });
     items = [...items, item];
@@ -167,7 +192,9 @@ export function createComposerQueue() {
     },
     isHeld: (item: ComposerQueueItem) => held.has(item.id),
     claim(item: ComposerQueueItem, request: NonNullable<ComposerQueueItem["request"]>): ComposerQueueItem | null {
-      if (!current(item) || item.state !== "waiting" || held.has(item.id)) return null;
+      // Keep reconciliation from requeuing a steer under a retry whose reply is still on its way.
+      const retry = item.kind === "Steer" && item.state === "uncertain" && request === item.request;
+      if (!current(item) || held.has(item.id) || item.state !== "waiting" && !retry) return null;
       const next = Object.freeze({ ...item, state: "sending" as const, request, code: undefined });
       replace(item, next);
       return items.find(value => value.id === item.id) ?? null;
@@ -178,7 +205,10 @@ export function createComposerQueue() {
       if (item && admissions.get(id)?.signal.aborted) { finishAdmission(id, false); replace(item, null); return; }
       if (item && (item.state === "sending" || item.state === "failed")) replace(item, { ...item, state: "waiting", request: undefined, code: undefined });
     },
-    sent(id: string): void { const item = items.find(value => value.id === id); if (item) sent(item); },
+    sent(id: string, receipt?: SessionReceiptView | null): void {
+      const item = items.find(value => value.id === id);
+      if (item && (!receipt || item.request?.clientRequestId === receipt.clientRequestId)) sent(item, receipt);
+    },
     delivered(id: string): void { const item = items.find(value => value.id === id); if (item?.kind === "Steer") replace(item, null); },
     uncertain(id: string, code: string): void {
       const item = items.find(value => value.id === id);
@@ -190,9 +220,10 @@ export function createComposerQueue() {
       if (item) replace(item, { ...item, state: "failed", request: undefined, code });
     },
     requeue(id: string): void { const item = items.find(value => value.id === id); if (item?.kind === "Steer") requeue(item); },
+    canSteerNow,
     /** Sends a queued prompt to the running turn instead: one send of it leaves the queue. */
-    steerNow(item: ComposerQueueItem, steerFiles = false): boolean {
-      if (!current(item) || admissions.has(item.id) || item.kind !== "Queue" || item.state !== "waiting" || item.images && !steerFiles || !item.text.trim()) return false;
+    steerNow(item: ComposerQueueItem, files = false, pictures = false): boolean {
+      if (!canSteerNow(item, files, pictures)) return false;
       const steer: ComposerQueueItem = Object.freeze({ id: crypto.randomUUID(), kind: "Steer", epoch: item.epoch, sessionId: item.sessionId,
         text: item.text, images: item.images, count: 1, state: "waiting" });
       items = item.count > 1 ? items.map(value => value === item ? Object.freeze({ ...item, count: item.count - 1 }) : value) : items.filter(value => value !== item);
@@ -206,7 +237,7 @@ export function createComposerQueue() {
         if (item.epoch !== epoch || item.sessionId !== sessionId || item.kind !== "Steer" || item.state !== "delivering") continue;
         const request = item.request;
         if (!request || !("expectedRunId" in request)) continue;
-        if (request.expectedRunId !== runId || texts.some(row => row.kind.toLowerCase() === "user" && row.clientRequestId === request.clientRequestId))
+        if ((item.steerSettled && request.expectedRunId !== runId) || texts.some(row => row.kind.toLowerCase() === "user" && row.clientRequestId === request.clientRequestId))
           replace(item, null);
       }
     },
@@ -215,15 +246,11 @@ export function createComposerQueue() {
       if (page.status !== "ok") return;
       for (const item of [...items]) {
         const request = item.request;
-        if (!request || item.withdrawal || item.epoch !== page.epoch || item.state !== "uncertain" && item.state !== "delivering") continue;
+        if (!request || item.withdrawal || item.steerSettled || item.epoch !== page.epoch || item.state !== "uncertain" && item.state !== "delivering") continue;
         const row = page.rows.find(row => row.clientRequestId === request.clientRequestId && row.sessionId === item.sessionId
           && row.kind === (item.kind === "Queue" ? "Send" : "Steer"));
         if (!row) continue;
-        // A refused upload must not turn into a second attempt as an ordinary Send.
-        if (item.kind === "Steer" && item.images && row.outcome === "Failed" && row.message)
-          replace(item, { ...item, state: "failed", request: undefined, code: row.message });
-        else if (item.kind === "Steer" && row.state === "terminal" && row.outcome !== "Completed") requeue(item);
-        else if (item.state === "uncertain") sent(item);
+        sent(item, row);
       }
     },
   };

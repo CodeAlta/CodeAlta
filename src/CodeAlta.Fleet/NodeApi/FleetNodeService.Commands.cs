@@ -462,7 +462,9 @@ public sealed partial class FleetNodeService
         if (parameters.AttachmentIds is { Count: > 0 })
         {
             var session = await RequireSessionAsync(sessionId, token).ConfigureAwait(false);
-            var files = await AttachmentsAsync(device, session, parameters.AttachmentIds, null, token).ConfigureAwait(false);
+            // The session may already name the next turn's model, not the one that must read these attachments.
+            var state = await _host.RuntimeService.GetCurrentStateAsync(sessionId, token).ConfigureAwait(false);
+            var files = await AttachmentsAsync(device, session, parameters.AttachmentIds, state.Entry?.ModelId, token).ConfigureAwait(false);
             request = request with { Attachments = [.. files.Select(static file => file.Input())] };
         }
         return Admit(_host.Commands.AdmitSteer(request, token));

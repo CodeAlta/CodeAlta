@@ -57,4 +57,7 @@ public sealed class AgentSteerOptions
     /// until the run gives it to the model; null when it never does.
     /// </summary>
     public string? WithdrawalId { get; init; }
+
+    // Release copies made for this input only when the run confirms withdrawal. Unlike NotTaken this must never requeue it.
+    internal Action? Withdrawn { get; init; }
 }

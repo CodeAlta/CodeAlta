@@ -3779,10 +3779,12 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         => SteerOwnedCommandAsync(request, [], executionCancellationToken);
 
     // The notes of the host (the skills the text names, ResolvePromptSkillsAsync) go before the text.
-    internal Task<AgentRunId> SteerOwnedCommandAsync(OwnedTextSteerRequest request, IReadOnlyList<AgentInputItem> notes, CancellationToken executionCancellationToken)
-        => AdmitAsync(() => SteerOwnedCommandBodyAsync(request, notes, executionCancellationToken), CancellationToken.None);
+    internal Task<AgentRunId> SteerOwnedCommandAsync(OwnedTextSteerRequest request, IReadOnlyList<AgentInputItem> notes,
+        CancellationToken executionCancellationToken, Action? discardCopies = null)
+        => AdmitAsync(() => SteerOwnedCommandBodyAsync(request, notes, executionCancellationToken, discardCopies), CancellationToken.None);
 
-    private async Task<AgentRunId> SteerOwnedCommandBodyAsync(OwnedTextSteerRequest request, IReadOnlyList<AgentInputItem> notes, CancellationToken executionCancellationToken)
+    private async Task<AgentRunId> SteerOwnedCommandBodyAsync(OwnedTextSteerRequest request, IReadOnlyList<AgentInputItem> notes,
+        CancellationToken executionCancellationToken, Action? discardCopies)
     {
         executionCancellationToken.ThrowIfCancellationRequested();
         if (request.ExpectedRuntimeInstanceId != _runtimeInstanceId || !_sessionActors.TryGet(request.SessionId, out var actor))
@@ -3810,6 +3812,9 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 Input = input with { ClientRequestId = request.ClientRequestId },
                 ExpectedRunId = expectedRun,
                 WithdrawalId = request.ClientRequestId,
+                // The run can hold a steer longer than the command owner keeps its receipt.
+                Withdrawn = discardCopies,
+                NotTaken = discardCopies,
             }, token), executionCancellationToken, handleUse!.Attachment.Cancellation.Token).ConfigureAwait(false);
             if (returnedRun != expectedRun)
                 throw new InvalidOperationException("The provider returned a different steering target.");

@@ -19,6 +19,11 @@ public sealed partial class OwnedSessionCommandService
     public const string PluginCancelledCode = "plugin_cancelled";
 
     /// <summary>
+    /// The code of a steer whose images the model of the session cannot read: the receipt failed, and nothing reached the turn.
+    /// </summary>
+    public const string ImageUnsupportedCode = "image_unsupported";
+
+    /// <summary>
     /// The code of a send that the policy of the organization refused (<see cref="CodeAlta.Agent.ManagedPolicy.SendRefusal"/>):
     /// the receipt is cancelled, nothing was sent to the agent, and <see cref="OwnedSessionCommandResult.Message"/> says why.
     /// </summary>
@@ -60,23 +65,26 @@ public sealed partial class OwnedSessionCommandService
     private async Task<SubmittedPrompt> SubmitSteeringPromptAsync(SteerOperation operation)
     {
         var request = operation.Request;
-        if (Plugins is null) return new(request.Text, request.Attachments, null, []);
+        if (Plugins is null) return new(request.Text, request.Attachments, request.Images, []);
         var token = operation.Execution.Token;
         var session = await _runtime.ResolveOwnedSessionAsync(request.SessionId, token).ConfigureAwait(false);
         // A session that is no longer owned is refused by the steering itself.
         if (session is null || !string.Equals(session.SessionId, request.SessionId, StringComparison.OrdinalIgnoreCase))
-            return new(request.Text, request.Attachments, null, []);
+            return new(request.Text, request.Attachments, request.Images, []);
         var project = string.IsNullOrWhiteSpace(session.ProjectRef) ? null
             : await _projects.GetByIdAsync(session.ProjectRef, token).ConfigureAwait(false);
         var spaceId = (await _runtime.ResolveSpaceAsync(session.SpaceId, project, token).ConfigureAwait(false)).Id;
         var attachments = request.Attachments ?? [];
-        var given = attachments.Select(static (item, index) => Describe(item, "attachment-" + (index + 1))).ToArray();
+        var images = request.Images ?? [];
+        var given = new PluginPromptAttachment[attachments.Count + images.Count];
+        for (var index = 0; index < attachments.Count; index++) given[index] = Describe(attachments[index], "attachment-" + (index + 1));
+        for (var index = 0; index < images.Count; index++) given[attachments.Count + index] = Describe(images[index], "image-" + (index + 1));
         var processed = await Plugins.ProcessSteeringPromptAsync(session, request.Text, given, spaceId, token).ConfigureAwait(false);
-        return Submitted(processed.Result, request.Text, attachments, []);
+        return Submitted(processed.Result, request.Text, attachments, images, requireText: true);
     }
 
     private static SubmittedPrompt Submitted(PluginPromptResult result, string typed, IReadOnlyList<AgentInputItem> attachments,
-        IReadOnlyList<OwnedPromptImage> images)
+        IReadOnlyList<OwnedPromptImage> images, bool requireText = false)
     {
         switch (result.Disposition)
         {
@@ -88,7 +96,7 @@ public sealed partial class OwnedSessionCommandService
                 var text = result.ReplacementText ?? typed;
                 if (!TryKeep(result.ReplacementAttachments, attachments, images, out var keptAttachments, out var keptImages))
                     (keptAttachments, keptImages) = (attachments, images);
-                if (string.IsNullOrWhiteSpace(text) && keptAttachments.Count == 0 && keptImages.Count == 0)
+                if (string.IsNullOrWhiteSpace(text) && (requireText || keptAttachments.Count == 0 && keptImages.Count == 0))
                     throw new ArgumentException("A plugin replaced the prompt with nothing to send.");
                 return new(text, keptAttachments.Count == 0 ? null : keptAttachments, keptImages.Count == 0 ? null : keptImages,
                     result.TemporaryPromptContributions);

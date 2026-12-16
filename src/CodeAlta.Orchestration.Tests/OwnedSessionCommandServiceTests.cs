@@ -594,9 +594,13 @@ public sealed class OwnedSessionCommandServiceTests
         Assert.AreEqual(OwnedSessionCommandAdmissionKind.Expired, f.AdmitSend(request).Kind);
         Assert.AreSame(last, f.AdmitSend(request with { ClientRequestId = "bounded-image-" + (OwnedSessionCommandService.MaximumImageReceipts - 1) }).Receipt);
         Assert.AreSame(next, f.AdmitSend(request with { ClientRequestId = "one-more" }).Receipt);
-        var text = f.Accept(f.AdmitSend(new("text-after-image-capacity", f.SessionId, "text only")));
+        var empty = new List<OwnedPromptImage>();
+        var plain = new OwnedTextSendRequest("text-after-image-capacity", f.SessionId, "text only");
+        var text = f.Accept(f.AdmitSend(plain with { Images = empty }));
         f.Provider.ReleaseAll();
         Assert.AreEqual(OwnedSessionCommandOutcome.Completed, (await f.Observe(text.Completion)).Outcome);
+        empty.Add(request.Images![0]);
+        Assert.AreSame(text, f.AdmitSend(plain).Receipt, "Changing an empty list must not turn a text receipt into an image receipt.");
     });
 
     [TestMethod]
@@ -2085,6 +2089,139 @@ public sealed class OwnedSessionCommandServiceTests
         Assert.AreEqual(request.ExpectedRunId, result.RunId!.Value.Value);
         Assert.AreEqual(request.ExpectedRunId, f.Provider.SteerOptions!.ExpectedRunId!.Value.Value);
         Assert.AreEqual(AgentPermissionDecisionKind.Deny, (await f.Observe(f.Permission(f.Provider.FirstSendOptions!.OnPermissionRequest!))).Kind);
+    });
+
+    // A turn that runs on the model, and a steer aimed at it.
+    private static async Task<(OwnedSessionCommandReceipt Send, OwnedTextSteerRequest Request)> RunningOn(Fixture f, string model)
+    {
+        f.Provider.ExposeSelectionModels = true;
+        await f.Observe(f.Host.ModelProviderInitializationService.RefreshProviderAsync(f.Provider.Descriptor.ProviderId));
+        var send = f.Accept(f.AdmitSend(new("send", f.SessionId, "text") { Selection = new(f.Provider.Descriptor.ProviderId.Value, "default", model, null) }));
+        await f.ObserveReadiness(f.Provider.SendStarted.Task, send, "send");
+        return (send, await f.SteerRequest());
+    }
+
+    [TestMethod]
+    public Task ImageSteer_SavesTheImageAndGivesItAfterTheText() => Fixture.RunAsync(async f =>
+    {
+        var (send, request) = await RunningOn(f, "image-model");
+        var png = OwnedPromptImageTests.Png(1, 1);
+        var steer = f.Accept(f.AdmitSteer(request with { Text = "look at this", Images = [new("Shot", "image/png", Convert.ToBase64String(png))] }));
+        await f.ObserveReadiness(f.Provider.SteerStarted.Task, steer, "steer");
+        var items = f.Provider.SteerOptions!.Input.Items;
+        var image = items.OfType<AgentInputItem.LocalImage>().Single();
+        Assert.AreEqual("Shot", image.DisplayName);
+        CollectionAssert.AreEqual(png, await File.ReadAllBytesAsync(image.Path));
+        Assert.HasCount(2, items);
+        Assert.AreEqual("look at this", ((AgentInputItem.Text)items[0]).Value);
+        Assert.AreEqual(image, items[^1]);
+        f.Provider.ReleaseSteer.TrySetResult();
+        Assert.AreEqual(OwnedSessionCommandOutcome.Completed, (await f.Observe(steer.Completion)).Outcome);
+        f.Provider.ReleaseAll();
+        await f.Observe(send.Completion);
+    });
+
+    [TestMethod]
+    public Task ImageSteer_FailsForAModelWithoutImagesAndStillTakesFiles() => Fixture.RunAsync(async f =>
+    {
+        var (send, request) = await RunningOn(f, "text-model");
+        var refused = f.Accept(f.AdmitSteer(request with { Images = [new("Shot", "image/png", Convert.ToBase64String(OwnedPromptImageTests.Png(1, 1)))] }));
+        var result = await f.Observe(refused.Completion);
+        Assert.AreEqual(OwnedSessionCommandOutcome.Failed, result.Outcome);
+        Assert.AreEqual(OwnedSessionCommandService.ImageUnsupportedCode, result.Code);
+        Assert.IsFalse(f.Provider.SteerStarted.Task.IsCompleted, "Nothing reached the turn.");
+        // A file goes to any model.
+        var file = f.Accept(f.AdmitSteer(request with { ClientRequestId = "file", Images = [new("notes.txt", "text/plain", Convert.ToBase64String("hello\n"u8.ToArray()))] }));
+        await f.ObserveReadiness(f.Provider.SteerStarted.Task, file, "file steer");
+        Assert.AreEqual("notes.txt", f.Provider.SteerOptions!.Input.Items.OfType<AgentInputItem.LocalFile>().Single().DisplayName);
+        f.Provider.ReleaseSteer.TrySetResult();
+        Assert.AreEqual(OwnedSessionCommandOutcome.Completed, (await f.Observe(file.Completion)).Outcome);
+        f.Provider.ReleaseAll();
+        await f.Observe(send.Completion);
+    });
+
+    [TestMethod]
+    public Task ImageSteer_UsesTheRunningModelNotTheOneChosenForTheNextSend() => Fixture.RunAsync(async f =>
+    {
+        var (send, request) = await RunningOn(f, "text-model");
+        var runtime = f.Host.RuntimeService;
+        var session = await f.Observe(runtime.ResolveOwnedSessionAsync(f.SessionId, CancellationToken.None));
+        Assert.IsNotNull(session);
+        session.ModelId = "image-model";
+        await f.Observe(runtime.SetActiveSessionModelAsync(f.SessionId, session.ModelId, null));
+        await f.Observe(runtime.PersistSessionLocalStateAsync(session));
+        Assert.AreEqual("text-model", (await f.Observe(runtime.GetCurrentStateAsync(f.SessionId))).Entry!.ModelId);
+        f.Provider.ReleaseSteer.TrySetResult();
+
+        var steer = f.Accept(f.AdmitSteer(request with { Images = [new("Shot", "image/png", Convert.ToBase64String(OwnedPromptImageTests.Png(1, 1)))] }));
+        Assert.AreEqual(OwnedSessionCommandService.ImageUnsupportedCode, (await f.Observe(steer.Completion)).Code);
+        Assert.IsFalse(f.Provider.SteerStarted.Task.IsCompleted);
+        f.Provider.ReleaseAll();
+        await f.Observe(send.Completion);
+    });
+
+    [TestMethod]
+    public Task ImageSteer_ReplaysByContentAndNeedsText() => Fixture.RunAsync(async f =>
+    {
+        var (send, request) = await RunningOn(f, "image-model");
+        var png = Convert.ToBase64String(OwnedPromptImageTests.Png(1, 1));
+        var withImage = request with { Images = [new("Shot", "image/png", png)] };
+        var steer = f.Accept(f.AdmitSteer(withImage));
+        Assert.AreSame(steer, f.AdmitSteer(request with { Images = [new("Shot", "image/png", png)] }).Receipt, "The same images in another list are the same steering.");
+        Assert.AreEqual(OwnedSessionCommandAdmissionKind.Conflict, f.AdmitSteer(request with { Images = [new("Other", "image/png", png)] }).Kind);
+        Assert.AreEqual(OwnedSessionCommandAdmissionKind.Conflict, f.AdmitSteer(request).Kind);
+        Assert.ThrowsExactly<ArgumentException>(() => f.AdmitSteer(withImage with { ClientRequestId = "empty", Text = " " }));
+        Assert.ThrowsExactly<ArgumentException>(() => f.AdmitSteer(withImage with { ClientRequestId = "long", Text = new string('x', 32769) }));
+        Assert.ThrowsExactly<ArgumentException>(() => f.AdmitSteer(request with { ClientRequestId = "null-attachment", Attachments = [null!] }));
+        await f.ObserveReadiness(f.Provider.SteerStarted.Task, steer, "steer");
+        f.Provider.ReleaseSteer.TrySetResult();
+        Assert.AreEqual(OwnedSessionCommandOutcome.Completed, (await f.Observe(steer.Completion)).Outcome);
+        f.Provider.ReleaseAll();
+        await f.Observe(send.Completion);
+    });
+
+    [TestMethod]
+    public Task ImageSteer_EmptyListsCannotChangeTheReceiptAndSteersShareTheImageLimit() => Fixture.RunAsync(async f =>
+    {
+        var (send, request) = await RunningOn(f, "text-model");
+        var images = new List<OwnedPromptImage>();
+        var plain = f.Accept(f.AdmitSteer(request with { Images = images }));
+        images.Add(new("Shot", "image/png", Convert.ToBase64String(OwnedPromptImageTests.Png(1, 1))));
+        f.Provider.ReleaseSteer.TrySetResult();
+        Assert.AreEqual(OwnedSessionCommandOutcome.Completed, (await f.Observe(plain.Completion)).Outcome);
+        Assert.AreSame(plain, f.AdmitSteer(request).Receipt);
+
+        var first = request with { ClientRequestId = "bounded-steer-0", Images = images };
+        for (var index = 0; index <= OwnedSessionCommandService.MaximumImageReceipts; index++)
+        {
+            var steer = f.Accept(f.AdmitSteer(first with { ClientRequestId = "bounded-steer-" + index }));
+            Assert.AreEqual(OwnedSessionCommandService.ImageUnsupportedCode, (await f.Observe(steer.Completion)).Code);
+        }
+        Assert.AreEqual(OwnedSessionCommandAdmissionKind.Expired, f.AdmitSteer(first).Kind);
+        Assert.AreSame(plain, f.AdmitSteer(request).Receipt);
+        f.Provider.ReleaseAll();
+        await f.Observe(send.Completion);
+    });
+
+    [TestMethod]
+    public Task ImageSteer_DeletesSavedCopyWhenTurnEndsBeforeDelivery() => Fixture.RunAsync(async f =>
+    {
+        var (send, request) = await RunningOn(f, "image-model");
+        var png = Convert.ToBase64String(OwnedPromptImageTests.Png(1, 1));
+        var steer = f.Accept(f.AdmitSteer(request with { Images = [new("Shot", "image/png", png)] }));
+        await f.ObserveReadiness(f.Provider.SteerStarted.Task, steer, "captured attachment");
+        Assert.IsTrue(File.Exists(f.Provider.SteerOptions!.Input.Items.OfType<AgentInputItem.LocalImage>().Single().Path));
+        f.Provider.CurrentRun = "later-run";
+        f.Provider.ReleaseSteer.TrySetResult();
+        var result = await f.Observe(steer.Completion);
+        Assert.AreEqual(OwnedSessionCommandOutcome.Failed, result.Outcome);
+        Assert.AreEqual("steer_failed", result.Code);
+        var leftover = Directory.Exists(f.Host.CatalogOptions.SessionsRoot)
+            ? Directory.GetFiles(f.Host.CatalogOptions.SessionsRoot, "*.png", SearchOption.AllDirectories)
+            : [];
+        Assert.IsEmpty(leftover, "A steer that failed before reaching the run must not leave orphaned image copies behind.");
+        f.Provider.ReleaseAll();
+        await f.Observe(send.Completion);
     });
 
     [TestMethod]

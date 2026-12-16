@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { clampQueueCount, createComposerQueue, queuePreview } from "./composerQueue";
+import { canSteerPrompt, clampQueueCount, createComposerQueue, queuePreview } from "./composerQueue";
+import { linkAttachment } from "./promptImages";
 import type { SessionReceiptView, SessionSendRequest, SessionSteerRequest } from "#neoastra";
 
 const send = (key: string, text = "queued text"): SessionSendRequest => ({ expectedEpoch: "epoch", sessionId: "session", clientRequestId: key,
@@ -226,7 +227,8 @@ test("steering now takes one send of a queued prompt", () => {
   assert.deepEqual(owner.list("epoch", "session").map(item => item.kind), ["Steer", "Steer"]);
   const image = [{ title: "Image 1", mediaType: "image/png", base64: "AAAA" }];
   const withImage = owner.add("Queue", "epoch", "session", "look", image)!;
-  assert.equal(owner.steerNow(withImage), false, "steering carries text only");
+  assert.equal(owner.steerNow(withImage, true, false), false, "a file-capable host still needs an image-capable model");
+  assert.equal(owner.steerNow(withImage, true, true), true);
 });
 
 test("clearing removes the prompts that have not left, and a prompt being edited is not sent", () => {
@@ -250,6 +252,80 @@ test("queued and steered prompts retain their images", () => {
   const added = owner.add("Queue", "epoch", "session", "", image);
   assert.equal(added?.images, image);
   assert.equal(owner.add("Steer", "epoch", "session", "text", image)?.images, image);
+});
+
+test("only attachments that reach the host need file or image support, and a link supplies text", () => {
+  const link = linkAttachment("folder", "docs", "[docs](docs)");
+  const file = { title: "notes.txt", mediaType: "text/plain", base64: "aGk=" };
+  assert.equal(canSteerPrompt("", [link], false, false), true);
+  assert.equal(canSteerPrompt("", [file], true, true), false);
+  assert.equal(canSteerPrompt("", [link, file], true, false), true);
+  assert.equal(canSteerPrompt("read", [file], false, false), false);
+  assert.equal(canSteerPrompt("read", [file], true, false), true);
+  assert.equal(createComposerQueue().add("Queue", "epoch", "session", "x".repeat(32768), [link]), null);
+});
+
+test("a local steer with images whose model does not read images requeues with its images intact", () => {
+  const owner = createComposerQueue();
+  const images = [{ title: "Shot", mediaType: "image/png", base64: "AAAA" }];
+  const item = owner.add("Steer", "epoch", "session", "look at this", images)!;
+  const claimed = owner.claim(item, { ...steer("key", "look at this"), images })!;
+  owner.sent(claimed.id);
+  owner.reconcile({ status: "ok", epoch: "epoch", rows: [{ ...receipt("key", "Steer", "Failed"), code: "image_unsupported" }], next: null });
+  const requeued = owner.list("epoch", "session")[0]!;
+  assert.deepEqual([requeued.kind, requeued.state, requeued.text, requeued.request], ["Queue", "waiting", "look at this", undefined]);
+  assert.equal(requeued.images, images);
+});
+
+test("a turn ending before its steer settles cannot swallow a refused attachment or resubmit a plugin cancellation", () => {
+  const files = [{ title: "notes.txt", mediaType: "text/plain", base64: "aGk=" }];
+  for (const outcome of ["Failed", "Completed", "Cancelled"]) {
+    const owner = createComposerQueue();
+    const item = owner.add("Queue", "epoch", "session", "read", files)!;
+    owner.edit(item, "read", 2);
+    owner.steerNow(owner.list("epoch", "session")[0], true);
+    const claimed = owner.claim(owner.list("epoch", "session")[0], { ...steer("key", "read"), images: files })!;
+    owner.sent(claimed.id);
+    owner.observeRun("epoch", "session", null, []);
+    assert.equal(owner.list("epoch", "session").length, 2);
+    const row = { ...receipt("key", "Steer", outcome), code: outcome === "Cancelled" ? "plugin_cancelled" : null };
+    owner.reconcile({ status: "ok", epoch: "epoch", rows: [row], next: null });
+    owner.observeRun("epoch", "session", null, []);
+    const remaining = owner.list("epoch", "session").filter(item => item.kind === "Queue");
+    assert.equal(remaining.length, outcome === "Failed" ? 2 : 1);
+    assert.ok(remaining.every(item => item.images === files && item.count === 1 && item.state === "waiting"));
+    if (outcome === "Completed") assert.equal(owner.list("epoch", "session").length, 1);
+  }
+});
+
+test("steering a repeat cannot bypass the image queue limit or take a prompt being edited", () => {
+  const owner = createComposerQueue();
+  const files = [{ title: "notes.txt", mediaType: "text/plain", base64: "aGk=" }];
+  const item = owner.add("Queue", "epoch", "session", "read", files)!;
+  owner.hold(item, true);
+  assert.equal(owner.steerNow(item, true), false);
+  owner.hold(item, false);
+  owner.edit(item, "read", 2);
+  for (let i = 1; i < 8; ++i) assert.ok(owner.add("Queue", "epoch", "session", "more", files));
+  assert.equal(owner.steerNow(owner.list("epoch", "session")[0], true), false);
+  assert.equal(owner.steerNow(owner.list("epoch", "session")[1], true), true, "one-for-one replacement needs no extra slot");
+});
+
+test("an exact steer retry owns the row until its reply, even if a failed receipt arrives first", () => {
+  const owner = createComposerQueue();
+  const request = steer("key");
+  const item = owner.add("Steer", "epoch", "session", request.text)!;
+  owner.claim(item, request);
+  owner.uncertain(item.id, "timeout");
+  const pending = owner.list("epoch", "session")[0];
+  assert.equal(owner.claim(pending, steer("different")), null);
+  assert.ok(owner.claim(pending, request));
+  const failed = receipt("key", "Steer", "Failed");
+  owner.reconcile({ status: "ok", epoch: "epoch", rows: [failed], next: null });
+  assert.equal(owner.list("epoch", "session")[0].state, "sending");
+  owner.sent(item.id, failed);
+  owner.sent(item.id, failed);
+  assert.deepEqual(owner.list("epoch", "session").map(row => [row.kind, row.state]), [["Queue", "waiting"]]);
 });
 
 test("a refused remote upload keeps the steered file without scheduling a second send", () => {
