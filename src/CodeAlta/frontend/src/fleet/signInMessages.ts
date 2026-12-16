@@ -188,12 +188,6 @@ export const signInMessages = {
     "Personen in keiner dieser Gruppen erhalten diese Rolle bei ihrer nächsten SSO-Anmeldung, auch die, die schon hier sind.",
     "これらのグループのどれにも属さないユーザーは、すでにいるユーザーも含め、次回の SSO サインインでこのロールになります。",
     "不在这些组中的人员（包括已在此处的人员）在下次 SSO 登录时获得此角色。"],
-  "This server keeps no role of new people: update it to choose one. The other settings were saved.": [
-    "Este servidor no guarda el rol de las personas nuevas: actualízalo para elegirlo. Los demás ajustes se guardaron.",
-    "Ce serveur ne garde pas de rôle des nouvelles personnes : mettez-le à jour pour en choisir un. Les autres réglages ont été enregistrés.",
-    "Dieser Server speichert keine Rolle neuer Personen: Aktualisiere ihn, um eine zu wählen. Die anderen Einstellungen wurden gespeichert.",
-    "このサーバーは新しいユーザーのロールを保持しません。選ぶにはサーバーを更新してください。ほかの設定は保存されました。",
-    "此服务器不保存新成员的角色：请更新它以进行选择。其他设置已保存。"],
   "The server read many addresses just now: it reads this one when you save.": [
     "El servidor acaba de leer muchas direcciones: leerá esta al guardar.",
     "Le serveur vient de lire beaucoup d’adresses : il lira celle-ci à l’enregistrement.",

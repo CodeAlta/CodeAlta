@@ -290,7 +290,7 @@ function ProbeLine({ probe }: { probe: ProviderProbe }) {
   if (probe.state === "limited") return <small className="fleet-sign-in-probe muted-text" role="status">{t("The server read many addresses just now: it reads this one when you save.")}</small>;
   if (probe.state === "found") return <small className="fleet-sign-in-probe" role="status"><AppIcon name="check" size={12} /> {probe.tenantId
     ? t("Found: {issuer}, tenant {tenant}", { issuer: probe.found, tenant: probe.tenantId }) : t("Found: {issuer}", { issuer: probe.found })}</small>;
-  return <Callout compact intent="warning" className="fleet-sign-in-probe">{t("The server cannot read a provider at this address.")}
+  return <Callout compact intent="warning" className="fleet-sign-in-probe" role="status">{t("The server cannot read a provider at this address.")}
     {probe.detail && <div className="muted-text">{probe.detail}</div>}</Callout>;
 }
 
@@ -438,11 +438,10 @@ function SignInDialog({ server, epoch, api, view, logins, onClose }: {
         newPersonRole: sentRole, redirectPort: sentPort, confirmWith: method, handle },
         { timeoutMilliseconds: method ? 11 * 60_000 : 60_000 });
       if (result.status === "ok") {
-        // A server before the role of new people saves the rest without it: say so rather than show it chosen.
-        const ignored = sentRole !== null && (result.settings?.newPersonRole || "member") !== sentRole;
+        // A server before the fixed port saves the rest without it: say so rather than show it fixed. (A role of new people
+        // is never sent to such a server: the host refuses it before, and nothing is saved.)
         const portIgnored = sentPort !== null && (result.settings?.redirectPort ?? 0) !== sentPort;
-        onClose(true, ignored ? "This server keeps no role of new people: update it to choose one. The other settings were saved."
-          : portIgnored ? "This server keeps no fixed port: update it to fix one. The other settings were saved." : null);
+        onClose(true, portIgnored ? "This server keeps no fixed port: update it to fix one. The other settings were saved." : null);
         return;
       }
       if (result.status === "sign_in.confirmation_required") { setConfirming(true); return; }
