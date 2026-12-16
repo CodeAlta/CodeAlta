@@ -34,6 +34,51 @@ internal static class AgentMediaCompaction
         return false;
     }
 
+    public static (int Images, int Audio) CountPrunableMedia(
+        IReadOnlyList<AgentConversationMessage> messages,
+        Func<AgentConversationMessage, bool>? preserveMessage = null)
+    {
+        ArgumentNullException.ThrowIfNull(messages);
+
+        var imageCount = 0;
+        var audioCount = 0;
+        foreach (var message in messages)
+        {
+            if (preserveMessage?.Invoke(message) == true)
+            {
+                continue;
+            }
+
+            foreach (var part in message.Parts)
+            {
+                if (AgentAudioInputs.IsAudio(part))
+                {
+                    audioCount++;
+                    continue;
+                }
+
+                if (part is AgentMessagePart.Data data && IsImage(data.MediaType))
+                {
+                    imageCount++;
+                    continue;
+                }
+
+                if (part is AgentMessagePart.ToolResult toolResult && AgentToolResultImages.HasImages(toolResult.Result))
+                {
+                    foreach (var item in toolResult.Result.Items)
+                    {
+                        if (AgentToolResultImages.IsImage(item))
+                        {
+                            imageCount++;
+                        }
+                    }
+                }
+            }
+        }
+
+        return (imageCount, audioCount);
+    }
+
     public static AgentInlineMediaPruneResult PruneInlineImages(
         IReadOnlyList<AgentConversationMessage> messages,
         Func<AgentConversationMessage, bool>? preserveMessage = null)

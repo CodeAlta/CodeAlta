@@ -266,6 +266,10 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             // local conversation, leaving the original counts intact for the provider's resume state.
             _state = _state with { Usage = AgentUsageFactory.AttachMessageCount(_state.Usage, 0) };
         }
+        if (_state.Usage is not null)
+        {
+            _lastUsagePrunedMediaCount = AgentMediaCompaction.CountPrunableMedia(_conversation);
+        }
         Provider = provider;
         // A provider that goes on working outside the runs says so to those who listen to the session.
         _remoteControlRegistration = turnExecutor is IAgentProviderRemoteControl remote
@@ -2974,11 +2978,45 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
 
     // Removing media invalidates the last request's token count unless the provider keeps its own context
     // or the current usage snapshot already reflects the same pruned media counts.
-    private AgentSessionUsage? SelectUsageForPromptEstimate(AgentInlineMediaPruneResult providerConversation)
-        => providerConversation.PrunedMediaCount != _lastUsagePrunedMediaCount
-           && _turnExecutor is not IAgentProviderCompaction
-            ? null
-            : _state.Usage;
+    // When more media was just pruned, never let the unanchored local heuristic jump above the usage-anchored
+    // estimate: removing media cannot increase the prompt's token count.
+    private AgentTokenEstimate EstimateProviderPromptTokens(
+        string? systemMessage,
+        string? developerInstructions,
+        AgentInlineMediaPruneResult providerConversation)
+    {
+        if (_turnExecutor is IAgentProviderCompaction ||
+            providerConversation.PrunedMediaCount == _lastUsagePrunedMediaCount)
+        {
+            return AgentTokenEstimator.EstimatePromptTokens(
+                systemMessage,
+                developerInstructions,
+                providerConversation.Messages,
+                _state.Usage);
+        }
+
+        var unanchored = AgentTokenEstimator.EstimatePromptTokens(
+            systemMessage,
+            developerInstructions,
+            providerConversation.Messages,
+            usage: null);
+        if (_state.Usage is not null &&
+            providerConversation.PrunedImageCount >= _lastUsagePrunedMediaCount.Images &&
+            providerConversation.PrunedAudioCount >= _lastUsagePrunedMediaCount.Audio)
+        {
+            var anchored = AgentTokenEstimator.EstimatePromptTokens(
+                systemMessage,
+                developerInstructions,
+                providerConversation.Messages,
+                _state.Usage);
+            if (anchored.Tokens < unanchored.Tokens)
+            {
+                return anchored with { IsEstimated = true };
+            }
+        }
+
+        return unanchored;
+    }
 
     private AgentSessionUsage? CreateConversationUsageSnapshot(
         string? systemMessage,
@@ -3236,11 +3274,10 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         CancellationToken cancellationToken)
     {
         var providerConversation = CreateProviderConversation();
-        var estimate = AgentTokenEstimator.EstimatePromptTokens(
+        var estimate = EstimateProviderPromptTokens(
             systemMessage,
             developerInstructions,
-            providerConversation.Messages,
-            SelectUsageForPromptEstimate(providerConversation));
+            providerConversation);
         var label = estimate.IsEstimated
             ? "Estimated active context"
             : "Active context window";
@@ -4358,11 +4395,11 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             throw new InvalidOperationException("The resolved input-context limit is not usable.");
         }
 
-        var estimate = AgentTokenEstimator.EstimatePromptTokens(
+        var providerConversation = CreateProviderConversation();
+        var estimate = EstimateProviderPromptTokens(
             systemMessage,
             developerInstructions,
-            _conversation,
-            _state.Usage);
+            providerConversation);
         var thresholdTokens = AgentTokenBudgetResolver.ResolveCompactionThreshold(budget.InputContextLimit.Value, modelInfo, settings);
         if (estimate.Tokens < thresholdTokens)
         {
@@ -4427,11 +4464,11 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
 
         var now = DateTimeOffset.UtcNow;
         var latestUserRequest = GetLatestUserRequest(_conversation);
-        var currentPromptEstimate = AgentTokenEstimator.EstimatePromptTokens(
+        var providerConversation = CreateProviderConversation();
+        var currentPromptEstimate = EstimateProviderPromptTokens(
             systemMessage,
             developerInstructions,
-            _conversation,
-            _state.Usage);
+            providerConversation);
         var currentPromptTokens = currentPromptEstimate.Tokens;
         var planningUsage = AgentUsageFactory.AttachWindowEstimate(
             _state.Usage,
@@ -5565,11 +5602,10 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         var thresholdTokens = AgentTokenBudgetResolver.ResolveCompactionThreshold(inputLimit.Value, modelInfo, settings);
         var perToolTokenLimit = Math.Max((long)Math.Floor(inputLimit.Value * AgentCompactionSettings.DefaultPostCompactionTargetRatio), 1L);
         var providerConversation = CreateProviderConversation();
-        var currentEstimate = AgentTokenEstimator.EstimatePromptTokens(
+        var currentEstimate = EstimateProviderPromptTokens(
             systemMessage,
             developerInstructions,
-            providerConversation.Messages,
-            SelectUsageForPromptEstimate(providerConversation));
+            providerConversation);
         var remainingTokens = Math.Max(thresholdTokens - currentEstimate.Tokens, 0L);
         // A provider that keeps its context can discard messages without notifying us. Its estimate
         // should not starve every subsequent tool call. Still enforce the per-tool limit.
