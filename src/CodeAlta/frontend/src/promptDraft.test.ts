@@ -1,6 +1,26 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createDraftIndicators, createLocalDrafts, draftSendFacts, draftStorageKey, givePromptBack, persistDraft, restoreDraft, transferPromptDraft } from "./promptDraft";
+import { createPromptAutoSend, createDraftIndicators, createLocalDrafts, draftSendFacts, draftStorageKey, givePromptBack, persistDraft, restoreDraft, transferPromptDraft } from "./promptDraft";
+
+test("an automatic send belongs to one opening, not to an old pane, another host or a reopened tab", () => {
+  const sends = createPromptAutoSend();
+  sends.prepare("epoch", "a", "initial");
+  sends.observe("epoch", "source");
+  assert.equal(sends.forSession("other", "a"), null);
+  sends.observe("epoch", "a");
+  const first = sends.forSession("epoch", "a")!;
+  sends.observe("epoch", "b");
+  sends.observe("epoch", "a");
+  assert.equal(sends.forSession("epoch", "a"), null);
+  sends.prepare("epoch", "a", "second");
+  const second = sends.forSession("epoch", "a")!;
+  assert.equal(first.consume(), false);
+  assert.equal(second.consume(), true);
+  assert.equal(second.consume(), false);
+  sends.prepare("epoch", "a", "third");
+  sends.observe("new", "a");
+  assert.equal(sends.forSession("epoch", "a"), null);
+});
 
 test("a prompt given back goes into an empty composer, and a draft that is there is kept", () => {
   const composer = (draftText: string, shown: boolean | null, stored: boolean) => {

@@ -139,7 +139,7 @@ A point is just before the prompt of a turn, or the end of the session (fork onl
 
 Open the **Fork or rewind** window with:
 
-- `/fork` or `/rewind`, from the search or by typing `/` in an empty prompt;
+- `/fork` or `/rewind`, from the search or by typing `/` in an empty prompt. A message after `/fork` becomes the prompt of the new fork (see below);
 - **Fork from here** or **Rewind to here** on one of your prompts in the timeline (beside **Copy**, or in its right-click menu);
 - **Fork…** in the **Actions** menu of a session in the Explorer, or `Ctrl`+`Shift`+`B` (the selected session, or the session of the row that has the keyboard).
 
@@ -156,10 +156,13 @@ The window lists the points, newest first: **End of the session**, then one row 
 | `Up` / `Down`, `PageUp` / `PageDown` | Move the selection |
 | `Tab` (in the filter) | Switch between **Fork** and **Rewind** |
 | `Ctrl+O` | List every turn, or **Only my prompts** |
-| `Enter` | Fork or rewind at the selected point |
-| `Esc` | Close without changing anything |
+| `Enter` | Fork or rewind at the selected point; in **Prompt for the new fork**, a new line |
+| `Ctrl+Enter` (`Cmd+Enter` on macOS) | Fork, from **Prompt for the new fork** |
+| `Esc` | Close the window. A fork or rewind already started goes on. |
 
-**After a fork**, the new session opens in a tab. A line above its timeline names the session it came from (click it to open it) and how many turns it started with. A fork is a session of its own, not a sub-agent of its source. It reuses the provider's prompt cache of its source, so its first request does not pay for the copied turns again.
+In **Fork** mode, **Prompt for the new fork** takes an optional first message, in Markdown. **Fork and send** creates the new session and sends the message there. If the message cannot be sent, or you leave the new session before it is ready, it stays in its composer as a draft. Without a message, the composer of the fork holds the prompt of the turn you forked before, or starts empty.
+
+**After a fork**, a line above its timeline names the session it came from (click it to open it) and how many turns it started with. A fork is a session of its own, not a sub-agent of its source. It reuses the provider's prompt cache of its source, so its first request does not pay for the copied turns again.
 
 **After a rewind**, a message says how many turns were removed.
 

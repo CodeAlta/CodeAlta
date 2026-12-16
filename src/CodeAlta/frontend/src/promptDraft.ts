@@ -1,5 +1,30 @@
 const maximumDraftUnits = 32768;
 
+export type PromptAutoSend = Readonly<{ text: string; images: number; literal: boolean; consume: () => boolean }>;
+
+/** One first send for a newly opened composer. Leaving it before choices load keeps the draft, not permission to send it later. */
+export function createPromptAutoSend() {
+  let pending: (PromptAutoSend & { epoch: string; sessionId: string }) | null = null;
+  let selected: string | null = null;
+  return {
+    prepare(epoch: string, sessionId: string, text: string, images = 0, literal = false) {
+      const offer = { epoch, sessionId, text, images, literal, consume(): boolean {
+        if (pending !== offer) return false;
+        pending = null;
+        return true;
+      } };
+      pending = offer;
+    },
+    observe(epoch: string | null | undefined, sessionId: string | null) {
+      if (pending && (pending.epoch !== epoch || pending.sessionId === selected && selected !== sessionId)) pending = null;
+      selected = sessionId;
+    },
+    forSession(epoch: string | null | undefined, sessionId: string): PromptAutoSend | null {
+      return pending && pending.epoch === epoch && pending.sessionId === sessionId ? pending : null;
+    },
+  };
+}
+
 export function draftStorageKey(sessionId: string): string {
   return `codealta.desktop.prompt.${sessionId}`;
 }

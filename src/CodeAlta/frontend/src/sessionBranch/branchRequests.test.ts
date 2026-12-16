@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createBranchRequests, keepRemovedTurnsKey, readKeepRemovedTurns, saveKeepRemovedTurns } from "./branchRequests";
+import { createBranchRequests, keepRemovedTurnsKey, parseForkCommand, readKeepRemovedTurns, saveKeepRemovedTurns } from "./branchRequests";
 
 test("a request is the one of its session, the same object until it is closed or replaced", () => {
   const requests = createBranchRequests();
@@ -27,16 +27,27 @@ test("a request is the one of its session, the same object until it is closed or
   assert.equal(published, 3);
   requests.close(null);
   assert.equal(published, 3);
-  // A change that was made closes the window of its session, whoever shows it now, and no other.
+  // A late completion after closing and reopening the same session must not close the new window.
   requests.open("a", "rewind");
-  requests.done("b");
+  requests.close(first);
   assert.equal(requests.forSession("a")?.mode, "rewind");
-  requests.done("a");
+  requests.close(requests.forSession("a"));
   assert.equal(requests.forSession("a"), null);
   assert.equal(published, 5);
   unsubscribe();
   requests.open("a", "fork");
   assert.equal(published, 5);
+  requests.open("a", "fork", null, "investigate the parser");
+  assert.deepEqual(requests.forSession("a"), { sessionId: "a", mode: "fork", promptOffset: null, initialPrompt: "investigate the parser" });
+  requests.open("a", "fork", null, "");
+  assert.deepEqual(requests.forSession("a"), { sessionId: "a", mode: "fork", promptOffset: null });
+});
+
+test("only /fork at the beginning is a fork command, with or without an initial prompt", () => {
+  assert.equal(parseForkCommand("/fork"), "");
+  assert.equal(parseForkCommand("  /FORK  investigate bug \n"), "investigate bug");
+  assert.equal(parseForkCommand("/fork first\nsecond"), "first\nsecond");
+  for (const text of ["fork", "/forking now", "text /fork now", "/fork?", "/fork-other"]) assert.equal(parseForkCommand(text), null);
 });
 
 test("a rewind keeps the removed turns unless the user chose otherwise, and the choice is remembered", () => {

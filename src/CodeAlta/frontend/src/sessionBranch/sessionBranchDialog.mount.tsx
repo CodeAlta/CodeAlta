@@ -8,9 +8,9 @@ import type { BranchMode, BranchTurn } from "./branchPoints";
 import { SessionBranchDialog, type BranchDialogHost, type BranchFacts } from "./SessionBranchDialog";
 import type { ForkResult, RewindResult } from "./sessionBranchRpc";
 
-type Shown = { mode: BranchMode; promptOffset: string | null; facts: BranchFacts; keep: boolean; revision: number };
+type Shown = { mode: BranchMode; promptOffset: string | null; facts: BranchFacts; keep: boolean; initialPrompt?: string | null; revision: number };
 const idle: BranchFacts = { canMutate: true, running: false, question: false, background: 0 };
-const state = { reads: [] as (number | null)[], forks: [] as (string | null)[], rewinds: [] as [string, boolean][], closed: 0, points: [] as (string | null)[],
+const state = { reads: [] as (number | null)[], forks: [] as (string | null)[], forkPrompts: [] as (string | null)[], rewinds: [] as [string, boolean][], closed: 0, points: [] as (string | null)[],
   keeps: [] as boolean[] };
 let turns: BranchTurn[] = [];
 let activeRunId: string | null = null;
@@ -25,8 +25,9 @@ const host: BranchDialogHost = {
     const end = beforeTurn === null ? turns.length : turns.findIndex(turn => turn.number === beforeTurn);
     return { kind: "ok", turns: turns.slice(Math.max(0, end - 100), end), total: turns.length, activeRunId };
   },
-  async fork(beforeRunId): Promise<ForkResult> {
+  async fork(beforeRunId, initialPrompt = null): Promise<ForkResult> {
     state.forks.push(beforeRunId);
+    state.forkPrompts.push(initialPrompt ?? null);
     await held();
     return answer.status ? { kind: "error", code: answer.status }
       : { kind: "forked", target: { scope: "global", projectPath: "/chats" }, sourceId: "session", id: "fork", title: "Session (fork)", turnCount: 1, prompt: null, promptTruncated: false };
@@ -47,7 +48,7 @@ function Fixture() {
   show = setShown;
   return <div className="ide-shell" style={{ display: "block", padding: 16 }}>
     <button type="button" id="origin">Where the focus was</button>
-    {shown && <SessionBranchDialog key={shown.revision} title="Parser review" request={{ sessionId: "session", mode: shown.mode, promptOffset: shown.promptOffset }}
+    {shown && <SessionBranchDialog key={shown.revision} title="Parser review" request={{ sessionId: "session", mode: shown.mode, promptOffset: shown.promptOffset, ...(shown.initialPrompt ? { initialPrompt: shown.initialPrompt } : {}) }}
       host={host} facts={shown.facts} keepRemovedTurns={shown.keep} onKeepRemovedTurns={keep => state.keeps.push(keep)}
       onPoint={offset => state.points.push(offset)} onClose={() => { state.closed++; setShown(null); }} />}
   </div>;
@@ -64,9 +65,9 @@ Object.assign(window, { branchFixture: { state,
     activeRunId = running;
   },
   /** Opens the window as a command or a message of the timeline does. */
-  show(mode: BranchMode, promptOffset: string | null = null, facts: Partial<BranchFacts> = {}, keep = true) {
+  show(mode: BranchMode, promptOffset: string | null = null, facts: Partial<BranchFacts> = {}, keep = true, initialPrompt: string | null = null) {
     document.getElementById("origin")!.focus();
-    flushSync(() => show!({ mode, promptOffset, facts: { ...idle, ...facts }, keep, revision: ++revision }));
+    flushSync(() => show!({ mode, promptOffset, facts: { ...idle, ...facts }, keep, initialPrompt, revision: ++revision }));
   },
   close() { flushSync(() => show!(null)); },
   /** What the next change answers, and whether it waits to be released. */

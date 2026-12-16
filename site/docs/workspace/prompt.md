@@ -35,7 +35,7 @@ In CodeAlta Desktop, ask about a session without interrupting it or adding anyth
 
 - Click the speech bubbles beside the microphone or in a question form, or type `/ask` followed by your question and press `Enter`.
 - Select text in the timeline or a side answer, right-click and choose **Ask a question**. The new thread quotes the selection. You can do this while a question or permission request waits for your answer.
-- Use **Follow up…** for another question in the same thread, or **New thread** for a fresh look at the session. Drag the top edge to resize the panel. `Esc` stops a running answer and closes the panel. Click the bubbles or send `/ask` alone to see recent threads.
+- Use **Follow up…** for another question in the same thread, or **New thread** for a fresh look at the session. Write Markdown and press `Shift+Enter` for a new line. Send with `Enter` or `Ctrl+Enter` (`Cmd+Enter` on macOS). Click **Stop** to stop a running answer without closing the panel, or press `Esc` to stop and close it. Drag the top edge to resize the panel, and click the bubbles or send `/ask` alone to see recent threads.
 - **Continue in a fork** opens the thread in its own tab under the original session. Closing the tab archives it. Choose **Make independent** in its session menu to keep it open as an ordinary fork that can edit files.
 
 With API providers, Claude Code and Codex CLI, a thread is a read-only fork of the conversation when you asked, including a note about any turn in progress. It can inspect files, search and run shell commands. It survives a restart. **Delete thread** removes it. Archiving or deleting the original session removes its hidden threads. At startup, CodeAlta removes threads unopened for more than seven days.

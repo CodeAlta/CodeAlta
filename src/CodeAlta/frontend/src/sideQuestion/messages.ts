@@ -2,7 +2,7 @@
 export const sideQuestionMessages = {
   "Ask a question": ["Hacer una pregunta", "Poser une question", "Eine Frage stellen", "質問する", "提问"],
   "Delete thread": ["Eliminar hilo", "Supprimer le fil", "Verlauf löschen", "スレッドを削除", "删除对话"],
-  "Continue in a fork": ["Continuar en una bifurcación", "Continuer dans une bifurcation", "In einem Fork fortfahren", "フォークで続行", "在分支中继续"],
+  "Continue in a fork": ["Continuar en una bifurcación", "Continuer dans un fork", "In einem Fork fortfahren", "フォークで続行", "在分叉中继续"],
   "Make independent": ["Hacer independiente", "Rendre indépendant", "Unabhängig machen", "独立させる", "设为独立会话"],
   "Side question": ["Pregunta aparte", "Question à part", "Nebenfrage", "サイド質問", "旁问"],
   "Ask a question about this session without adding it to the conversation.": ["Haz una pregunta sobre esta sesión sin añadirla a la conversación.", "Posez une question sur cette session sans l’ajouter à la conversation.", "Stellen Sie eine Frage zu dieser Sitzung, ohne sie zur Unterhaltung hinzuzufügen.", "会話に追加せず、このセッションについて質問します。", "询问有关此会话的问题，不将其加入对话。"],
@@ -36,4 +36,5 @@ export const sideQuestionMessages = {
   "Ask a side question about this session (/ask)": ["Haz una pregunta aparte sobre esta sesión (/ask)", "Poser une question à part sur cette session (/ask)", "Eine Nebenfrage zu dieser Sitzung stellen (/ask)",
     "このセッションについてサイド質問をする (/ask)", "就此会话提一个旁问 (/ask)"],
   "{count} side questions: show them": ["{count} preguntas aparte: mostrarlas", "{count} questions à part : les afficher", "{count} Nebenfragen: anzeigen", "サイド質問 {count} 件を表示", "{count} 个旁问：显示"],
+  "Ask (Enter; Shift+Enter for a new line)": ["Preguntar (Intro; Mayús+Intro para una nueva línea)", "Demander (Entrée ; Maj+Entrée pour un saut de ligne)", "Fragen (Eingabe; Umschalt+Eingabe für eine neue Zeile)", "質問する (Enter、改行は Shift+Enter)", "提问（Enter 发送；Shift+Enter 换行）"],
 } as const;

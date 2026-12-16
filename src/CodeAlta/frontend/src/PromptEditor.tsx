@@ -1,9 +1,9 @@
 import { useContext, useImperativeHandle, useLayoutEffect, useMemo, useRef, type ClipboardEventHandler, type KeyboardEventHandler, type Ref } from "react";
-import "monaco-editor/languages/definitions/markdown/register.js";
 import type { AttachmentReferences } from "./promptImages";
 import { promptEditorMinimum } from "./composerHeight";
 import { equationKey, equationKeybinding, useEquationEditing } from "./equationEditing";
-import { followPageFont, followShellTheme, monaco, pageFontOptions } from "./monaco/monacoEnvironment";
+import { keepEditContextSelection, MarkdownPromptEditor, type MarkdownPromptEditorHandle } from "./monaco/MarkdownPromptEditor";
+import { monaco } from "./monaco/monacoEnvironment";
 import { attachPromptMath } from "./promptMath";
 import { promptTypeEvent } from "./promptTyping";
 import { useShellLanguage } from "./shellLanguage";
@@ -11,8 +11,7 @@ import { SkillChoicesContext, skillMentionSpans, skillNames, type SkillChoices, 
 import { spokenInsertion } from "./speech/spokenText";
 
 export { equationKey } from "./equationEditing";
-export type PromptInput = Pick<HTMLTextAreaElement, "value" | "disabled" | "selectionStart" | "selectionEnd"
-  | "isConnected" | "focus" | "contains" | "closest" | "setSelectionRange" | "addEventListener" | "removeEventListener"> & {
+export type PromptInput = Omit<MarkdownPromptEditorHandle, "reset"> & {
   /**
    * Writes a spoken piece at the caret, in place of the selection, as one step of undo; the caret ends after
    * it. It is separated by a space from the word it follows. False when the editor took nothing.
@@ -22,10 +21,6 @@ export type PromptInput = Pick<HTMLTextAreaElement, "value" | "disabled" | "sele
   setInterimText: (text: string) => void;
   /** Opens the equation editor on the formula at the caret, or on the selection, to write it back as LaTeX. */
   editEquation: () => void;
-  /** Replaces the given offsets as one undoable edit, leaving the caret after the insertion. */
-  replaceRange: (start: number, end: number, text: string) => void;
-  /** Replaces the whole text, as one step of undo, with the caret at its end. */
-  replaceText: (text: string) => void;
 };
 
 export function PromptEditor({ ref, value, onChange, disabled = false, expanded = false, id, label, placeholder,
@@ -47,9 +42,11 @@ export function PromptEditor({ ref, value, onChange, disabled = false, expanded 
   shell?: boolean;
 }) {
   const { t } = useShellLanguage();
+  const base = useRef<MarkdownPromptEditorHandle>(null);
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<monaco.editor.IStandaloneCodeEditor>(null);
-  const latest = useRef({ value, onChange, disabled, onType, attachmentReferences }); latest.current = { value, onChange, disabled, onType, attachmentReferences };
+  const latest = useRef({ value, disabled, onType, attachmentReferences });
+  latest.current = { value, disabled, onType, attachmentReferences };
   // The formula at the caret (or the one given), or the selection, in the equation editor.
   const equations = useEquationEditing(editor, () => !latest.current.disabled);
   // What a dictation is hearing: a decoration at the caret, which the text of the model never holds.
@@ -97,94 +94,19 @@ export function PromptEditor({ ref, value, onChange, disabled = false, expanded 
     if (interim.current.shown) interim.current.shown.set(decorations);
     else if (decorations.length) interim.current.shown = instance.createDecorationsCollection(decorations);
   }
-  useLayoutEffect(() => {
-    const node = host.current!;
-    const model = monaco.editor.createModel(latest.current.value, "markdown");
-    const instance = monaco.editor.create(node.firstElementChild as HTMLElement, { model, automaticLayout: true, ariaLabel: label,
-      readOnly: latest.current.disabled, ...pageFontOptions("prompt"),
-      minimap: { enabled: false }, lineNumbers: "off", glyphMargin: false, folding: false,
-      lineDecorationsWidth: 0, lineNumbersMinChars: 0, scrollBeyondLastLine: false, wordWrap: "on",
-      overviewRulerLanes: 0, renderLineHighlight: "none", stickyScroll: { enabled: false },
-      padding: { top: 12, bottom: 12 }, scrollbar: { alwaysConsumeMouseWheel: false },
-      quickSuggestions: false, suggestOnTriggerCharacters: false, tabFocusMode: true, links: false, occurrencesHighlight: "off", matchBrackets: "never",
-      // The preview of a formula is drawn above the editor, which its frame clips: it is fixed to the window instead.
-      fixedOverflowWidgets: true });
-    editor.current = instance;
-    const unfollowTheme = followShellTheme(), unfollowFont = followPageFont(instance, "prompt");
-    // Formulas are previewed as they are written; Alt+= (Word's key for an equation) opens the equation editor, here and
-    // in the large editor, where the shortcuts of the window are off.
-    const detachMath = attachPromptMath(instance, { editLabel: `${t("Edit equation")} (${equationKey})`, onEdit: equations.open });
-    // An action, not a command: the command of a standalone editor is the page's, and would answer the key in another editor.
-    const equationAction = instance.addAction({ id: "codealta.insertEquation", label: t("Insert equation"), keybindings: [equationKeybinding()], run: () => equations.open() });
-
-    const size = () => { if (!expanded) node.style.height = `${Math.max(promptEditorMinimum, Math.min(248, instance.getContentHeight()))}px`; };
-    const resized = instance.onDidContentSizeChange(size); size();
-    let updating = false;
-    let previous = model.getValue();
-    const changed = model.onDidChangeContent(event => {
-      if (updating) return;
-      const next = model.getValue();
-      if (next.length > 32768) {
-        updating = true; instance.trigger("prompt", "undo", null); updating = false; return;
-      }
-      latest.current.attachmentReferences?.follow(previous, next, event.changes);
-      previous = next;
-      if (next !== latest.current.value) latest.current.onChange(next);
-      markSkills();
-      node.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    const selection = instance.onDidChangeCursorSelection(() => {
-      node.dispatchEvent(new Event("select"));
-      // What is being said follows the caret.
-      if (interim.current.text) showInterim();
-    });
-    // Chromium gives copy, cut and paste to the element that holds the selection of the page, not to the focused one, and
-    // the EditContext of the editor does not keep that selection: a modal window closed over the prompt (the `#` and `@`
-    // pickers) gives the focus back to the editor but leaves the selection where the window was removed, without a
-    // `selectionchange`, and Ctrl+C, Ctrl+X and Ctrl+V then did nothing. A key pressed in the editor puts the selection
-    // back in what takes the keys, before the browser runs the command of the key.
-    const page = node.ownerDocument;
-    const selectionIn = (focused: EventTarget | null) => {
-      const current = page.getSelection();
-      if (!current || !(focused instanceof Element) || !(focused as Element & { editContext?: unknown }).editContext) return;
-      if (current.anchorNode && focused.contains(current.anchorNode)) return;
-      current.collapse(focused, 0);
-    };
-    const keepPageSelection = (event: Event) => selectionIn(event.target);
-    node.addEventListener("keydown", keepPageSelection, true);
-    // A key redirected from outside the editor types through Monaco, at its selection, and leaves Chromium's page
-    // selection in its EditContext too: the original keydown never passed through keepPageSelection.
-    const typed = (event: Event) => {
-      const text = (event as CustomEvent<unknown>).detail;
-      if (typeof text !== "string" || !text || latest.current.disabled) return;
-      event.preventDefault();
-      instance.focus();
-      if (latest.current.onType?.(text)) return;
-      selectionIn(page.activeElement);
-      instance.trigger("keyboard", "type", { text });
-      const caret = instance.getPosition();
-      if (caret) instance.revealPosition(caret);
-    };
-    node.addEventListener(promptTypeEvent, typed);
-    markSkills();
-    return () => { node.removeEventListener("keydown", keepPageSelection, true); node.removeEventListener(promptTypeEvent, typed);
-      detachMath(); equationAction.dispose(); unfollowTheme(); unfollowFont(); changed.dispose(); selection.dispose(); resized.dispose(); instance.dispose(); model.dispose(); editor.current = null;
-      interim.current = { text: "", shown: null }; skillMarks.current.shown = null; skillMarks.current.asked++; node.removeAttribute("data-interim"); };
-  }, [expanded]);
   useLayoutEffect(markSkills, [knownSkills, skillChoices?.mentions]);
   useImperativeHandle(ref, () => ({
-    get value() { return editor.current?.getValue() ?? latest.current.value; },
+    get value() { return base.current?.value ?? latest.current.value; },
     get disabled() { return latest.current.disabled; },
-    get isConnected() { return host.current?.isConnected ?? false; },
-    get selectionStart() { const e = editor.current; return e?.getModel()?.getOffsetAt(e.getSelection()!.getStartPosition()) ?? 0; },
-    get selectionEnd() { const e = editor.current; return e?.getModel()?.getOffsetAt(e.getSelection()!.getEndPosition()) ?? 0; },
-    focus: () => editor.current?.focus(), contains: node => host.current?.contains(node) ?? false,
-    closest: ((selector: string) => host.current?.closest(selector) ?? null) as PromptInput["closest"],
-    setSelectionRange: (start, end) => { const model = editor.current?.getModel(); if (!model) return;
-      const a = model.getPositionAt(start ?? 0), b = model.getPositionAt(end ?? 0);
-      editor.current?.setSelection(new monaco.Selection(a.lineNumber, a.column, b.lineNumber, b.column)); },
-    addEventListener: (...args: Parameters<HTMLElement["addEventListener"]>) => host.current?.addEventListener(...args),
-    removeEventListener: (...args: Parameters<HTMLElement["removeEventListener"]>) => host.current?.removeEventListener(...args),
+    get isConnected() { return base.current?.isConnected ?? false; },
+    get selectionStart() { return base.current?.selectionStart ?? 0; },
+    get selectionEnd() { return base.current?.selectionEnd ?? 0; },
+    focus: () => base.current?.focus(),
+    contains: node => base.current?.contains(node) ?? false,
+    closest: ((selector: string) => base.current?.closest(selector) ?? null) as PromptInput["closest"],
+    setSelectionRange: (start, end) => base.current?.setSelectionRange(start, end),
+    addEventListener: (...args: Parameters<HTMLElement["addEventListener"]>) => base.current?.addEventListener(...args),
+    removeEventListener: (...args: Parameters<HTMLElement["removeEventListener"]>) => base.current?.removeEventListener(...args),
     insertAtCaret: text => {
       const instance = editor.current, model = instance?.getModel();
       if (!instance || !model || latest.current.disabled) return false;
@@ -204,41 +126,74 @@ export function PromptEditor({ ref, value, onChange, disabled = false, expanded 
     },
     setInterimText: text => { interim.current.text = text; showInterim(); },
     editEquation: () => equations.open(),
-    replaceRange: (start, end, text) => {
-      const instance = editor.current, model = instance?.getModel();
-      if (!instance || !model || latest.current.disabled) return;
-      const range = monaco.Range.fromPositions(model.getPositionAt(start), model.getPositionAt(end));
-      instance.pushUndoStop();
-      instance.executeEdits("attachment", [{ range, text, forceMoveMarkers: true }], inverse =>
-        [monaco.Selection.fromPositions(inverse[0].range.getEndPosition())]);
-      instance.pushUndoStop();
-    },
-    replaceText: text => {
-      const instance = editor.current, model = instance?.getModel();
-      if (!instance || !model || latest.current.disabled || model.getValue() === text) return;
-      instance.pushUndoStop();
-      instance.executeEdits("replace", [{ range: model.getFullModelRange(), text, forceMoveMarkers: true }], () => {
-        const end = model.getFullModelRange().getEndPosition();
-        return [new monaco.Selection(end.lineNumber, end.column, end.lineNumber, end.column)];
-      });
-      instance.pushUndoStop();
-    },
+    replaceRange: (start, end, text) => base.current?.replaceRange(start, end, text),
+    replaceText: text => base.current?.replaceText(text),
   }), []);
-  useLayoutEffect(() => {
-    const instance = editor.current;
-    if (!instance) return;
-    instance.updateOptions({ readOnly: disabled, ariaLabel: label });
-    if (instance.getValue() !== value) {
-      const model = instance.getModel()!;
-      instance.executeEdits("draft", [{ range: model.getFullModelRange(), text: value }]);
-    }
-  }, [value, disabled, label]);
-  return <><div id={id} ref={host} className={`prompt-editor${expanded ? " expanded" : ""}${covered ? " covered" : ""}`}
-    tabIndex={-1} onFocus={event => { if (event.target === event.currentTarget) editor.current?.focus(); }}
-    onKeyDownCapture={onKeyDown} onPasteCapture={event => { onPaste?.(event); if (event.defaultPrevented) event.stopPropagation(); }} onCompositionStart={onCompositionStart}
-    aria-label={label} aria-disabled={disabled || undefined} data-shell={shell ? "" : undefined} data-empty={!value ? "" : undefined} data-placeholder={!value ? placeholder : undefined} data-suggested={!value && placeholder && suggested ? "" : undefined}
-    // The placeholder is drawn by a style: a suggested prompt is also said to who does not see it.
-    aria-description={!value && placeholder && suggested ? placeholder : undefined}><div className="prompt-editor-surface" /></div>
+  return <>
+    <MarkdownPromptEditor
+      ref={base}
+      id={id}
+      value={value}
+      onChange={onChange}
+      disabled={disabled}
+      expanded={expanded}
+      covered={covered}
+      label={label}
+      placeholder={placeholder}
+      minHeight={promptEditorMinimum}
+      maxHeight={248}
+      padding={12}
+      maxLength={32768}
+      suggested={suggested}
+      shell={shell}
+      onPaste={onPaste}
+      onKeyDown={onKeyDown}
+      onCompositionStart={onCompositionStart}
+      onContentChange={(next, previous, changes) => {
+        latest.current.attachmentReferences?.follow(previous, next, changes);
+        markSkills();
+      }}
+      onSelectionChange={() => {
+        // What is being said follows the caret.
+        if (interim.current.text) showInterim();
+      }}
+      onEditorReady={(instance, _model, node) => {
+        editor.current = instance;
+        host.current = node;
+        // Formulas are previewed as they are written; Alt+= (Word's key for an equation) opens the equation editor, here and
+        // in the large editor, where the shortcuts of the window are off.
+        const detachMath = attachPromptMath(instance, { editLabel: `${t("Edit equation")} (${equationKey})`, onEdit: equations.open });
+        // An action, not a command: the command of a standalone editor is the page's, and would answer the key in another editor.
+        const equationAction = instance.addAction({ id: "codealta.insertEquation", label: t("Insert equation"), keybindings: [equationKeybinding()], run: () => equations.open() });
+        // A key redirected from outside the editor types through Monaco, at its selection, and leaves Chromium's page
+        // selection in its EditContext too: the original keydown never passed through keepPageSelection.
+        const page = node.ownerDocument;
+        const typed = (event: Event) => {
+          const text = (event as CustomEvent<unknown>).detail;
+          if (typeof text !== "string" || !text || latest.current.disabled) return;
+          event.preventDefault();
+          instance.focus();
+          if (latest.current.onType?.(text)) return;
+          keepEditContextSelection(page, page.activeElement);
+          instance.trigger("keyboard", "type", { text });
+          const caret = instance.getPosition();
+          if (caret) instance.revealPosition(caret);
+        };
+        node.addEventListener(promptTypeEvent, typed);
+        markSkills();
+        return () => {
+          node.removeEventListener(promptTypeEvent, typed);
+          detachMath();
+          equationAction.dispose();
+          editor.current = null;
+          host.current = null;
+          interim.current = { text: "", shown: null };
+          skillMarks.current.shown = null;
+          skillMarks.current.asked++;
+          node.removeAttribute("data-interim");
+        };
+      }}
+    />
     {equations.window}
   </>;
 }

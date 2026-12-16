@@ -42,9 +42,10 @@ import { MicButton } from "./speech/MicButton";
 import { SpeechContext } from "./speech/speech";
 import { entryRemoteControl, remoteControlView, sameRemoteControl, type RemoteControlOpenRequest, type RemoteControlView } from "./remoteControl";
 import { createAnsweredSuggestions, observedPromptSuggestion, shownPromptSuggestion, takesPromptSuggestion, type PromptSuggestion } from "./promptSuggestion";
-import { createDraftIndicators, createSessionComposerOwner } from "./promptDraft";
+import { createDraftIndicators, createSessionComposerOwner, type PromptAutoSend } from "./promptDraft";
 import { AppIcon } from "./AppIcon";
 import { equationKey, type PromptInput } from "./PromptEditor";
+import { parseForkCommand } from "./sessionBranch/branchRequests";
 import { parseSideQuestion } from "./sideQuestion/sideQuestions";
 import { shellAttachment, type ShellCommandEntry, type ShellCommands } from "./shellCommands/shellCommands";
 import { holdsShellOutput, useShellPrompt } from "./shellCommands/useShellPrompt";
@@ -108,7 +109,7 @@ export function sendFailureMessage(status: string, reason?: string): string {
 
 const noWaitingSubSessions: readonly WaitingSubSession[] = [];
 
-export function OwnedSessionPanel({ headless = false, remote = false, composerOwner, canAdmit = () => true, onRunActivity, toolOutputs, sessionId, epoch, projectId = null, usageTarget, persistedUsage = null, infoControl, submissions, steering, compaction, abortRuns, queue, capability, runtimeReader, permissionReviewer, heldReviewer = null, configuration, draftIndicators, selections, remindersTrigger, compactTrigger, onOpenReminders, onOpenAttachments, onOpenHelp, onOpenCommands, reminderActions, readReminderCount, activeReminderCount = null, archive = null, autoSend = null, inputLifetime, liveState, timelineNotices, onOpenCatalog, onOpenDocumentation, onSideQuestion, sideQuestionCount = 0, onSideQuestions, shellCommands, shellSlot = null, onShellPanel, active = true, observing = true, remoteControlRequest = null, waitingSubSessions = noWaitingSubSessions, createSubSessionReviewer = null, sessionFolder = null }: {
+export function OwnedSessionPanel({ headless = false, remote = false, composerOwner, canAdmit = () => true, onRunActivity, toolOutputs, sessionId, epoch, projectId = null, usageTarget, persistedUsage = null, infoControl, submissions, steering, compaction, abortRuns, queue, capability, runtimeReader, permissionReviewer, heldReviewer = null, configuration, draftIndicators, selections, remindersTrigger, compactTrigger, onOpenReminders, onOpenAttachments, onOpenHelp, onOpenCommands, reminderActions, readReminderCount, activeReminderCount = null, archive = null, autoSend = null, inputLifetime, liveState, timelineNotices, onOpenCatalog, onOpenDocumentation, onSideQuestion, onFork, sideQuestionCount = 0, onSideQuestions, shellCommands, shellSlot = null, onShellPanel, active = true, observing = true, remoteControlRequest = null, waitingSubSessions = noWaitingSubSessions, createSubSessionReviewer = null, sessionFolder = null }: {
   remote?: boolean;
   /** The folder the session works in: the folder dialog of the attach menu opens there, and a folder chosen in it is a project reference. */
   sessionFolder?: string | null;
@@ -154,9 +155,8 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
   onOpenReminders?: () => void;
   /** Opens the window of every attachment of the session. */
   onOpenAttachments?: () => void;
-  /** A prompt from the New session tab: sent once, when this composer holds exactly that text and its choices are validated. */
-  /** A first message to send once the composer holds it: its text, and how many images were pasted with it. */
-  autoSend?: { text: string; images?: number; consume: () => void } | null;
+  /** A first message to send once the composer holds it and its choices are validated. */
+  autoSend?: PromptAutoSend | null;
   /** Active reminders of this session as last reported by the host for the explorer markers; null while unknown. */
   activeReminderCount?: number | null;
   /**
@@ -168,6 +168,8 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
   onOpenCommands?: () => void;
   /** Handles /ask locally; the question never enters the session or its queue. */
   onSideQuestion?: (question: string) => void;
+  /** Handles /fork [prompt] locally by opening the Fork dialog with the optional initial prompt. */
+  onFork?: (prompt: string) => void;
   /** How many side questions the session has; its button in the composer shows them, or starts the first one. */
   sideQuestionCount?: number;
   /** Shows the side questions of the session, or hides them when they show. */
@@ -208,6 +210,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
   useLayoutEffect(() => { draftIndicators.clear(sessionId); }, [draftIndicators, sessionId, epoch]);
   function editText(value: string) {
     if (!canAdmit() || !scope.current || scope.current.signal.aborted) return;
+    autoSend?.consume();
     setSendFailure("");
     setSideQuestionNotice("");
     setPluginOutcome(null);
@@ -246,7 +249,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
   // then (the dictated text changed the prompt, and `inputRevision` with it).
   const speech = useContext(SpeechContext);
   const speechOwner = `session:${sessionId}`;
-  type SendActions = { submit: (queuePrompt?: boolean) => void; stagePrompt: (kind: "Queue" | "Steer") => boolean; steerFromComposer: () => void };
+  type SendActions = { submit: (queuePrompt?: boolean) => void; steerFromComposer: () => void };
   const sendActions = useRef<SendActions | null>(null);
   const sendWaits = useRef(false);
   function afterDictation(next: (actions: SendActions) => void): boolean {
@@ -642,7 +645,6 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
   // editor holds (`latestText`), not the one drawn last: a key can come before the draft it typed is drawn.
   function stagePrompt(kind: "Queue" | "Steer", value = latestText.current, attached = value === latestText.current ? images : []) {
     if (pending || invalidEpoch || !canAdmit() || !scope.current || scope.current.signal.aborted) return false;
-    if (value === latestText.current && (shell.take() || takeSideQuestion())) return true;
     if (!acceptsFiles && attached.some(item => !isLinkAttachment(item))) { setImageNotice("Update CodeAlta on the other machine to send attachments."); return false; }
     if (!queue.add(kind, epoch, sessionId, value, attached.length ? attached : null)) return false;
     if (value === latestText.current) {
@@ -825,6 +827,19 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
     inputRevision.current++; clearText();
     return true;
   }
+  // Intercept /fork [prompt] before queueing, steering, or sending to the provider.
+  function takeForkCommand(prompt = parseForkCommand(latestText.current)): boolean {
+    if (prompt === null) return false;
+    if (!onFork) { setSideQuestionNotice(t("Fork is unavailable for this session.")); return true; }
+    if (images.length) { setSideQuestionNotice(t("Remove attachments before forking.")); return true; }
+    setSideQuestionNotice("");
+    onFork(prompt);
+    inputRevision.current++; clearText();
+    return true;
+  }
+  function takeLocalCommand() {
+    return shell.take() || takeSideQuestion() || takeForkCommand();
+  }
   // Side question (the command, or the button of the composer): a prompt already typed is the question; an empty one
   // starts with /ask for the question to follow it.
   function startSideQuestion() {
@@ -835,13 +850,18 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
   }
   function submit(queuePrompt = enqueue) {
     if (!canAdmit()) return;
+    autoSend?.consume();
     if (afterDictation(actions => actions.submit(queuePrompt))) return;
+    sendPrompt(queuePrompt, true);
+  }
+  // A fork's confirmed first prompt is already addressed to the agent, even when it starts with /ask or /fork.
+  function sendPrompt(queuePrompt: boolean, localCommands = false) {
     const signal = mutationSignal();
     sendDiagnostics.info("composer action", { mounted: !!signal, aborted: signal?.aborted ?? false,
       capabilityValid: capability.canMutate(), pending: !!submissions.pending(sessionId),
       inFlight: submissions.pending(sessionId)?.inFlight ?? false, enqueue: queuePrompt, busy: composerBusy, hasImages: images.length > 0 });
     if (!signal || signal.aborted || !capability.canMutate()) return;
-    if (!pending && (shell.take() || takeSideQuestion())) return;
+    if (localCommands && !pending && takeLocalCommand()) return;
     // A prompt goes to the conversation: the panel of the shell commands gives it back the place it covers.
     shellCommands?.close(sessionId);
     // The provider was taken out of the space of the session: another one is chosen before anything is sent.
@@ -921,8 +941,8 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
   // A Send that waits for the models of its provider to be read again (checkModelThenSend): what it would send, so that
   // only that Send goes, once, and nothing goes when the draft, its images or its selection changed meanwhile.
   type CheckedSend = Readonly<{ queuePrompt: boolean; text: string; images: typeof images; latest: SessionSelection | null; selection: SessionSelection | null; provider: string }>;
-  const submitLatest = useRef(submit);
-  submitLatest.current = submit;
+  const submitLatest = useRef(sendPrompt);
+  submitLatest.current = sendPrompt;
   const checkedSend = useRef<CheckedSend | null>(null);
   const checking = useRef(false);
   const [checkingModel, setCheckingModel] = useState(false);
@@ -933,7 +953,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
     checkedSend.current = null;
     if (latestText.current !== send.text || images !== send.images || selections.current(epoch, sessionId) !== send.latest || selection !== send.selection
       || activeChoices?.current?.providerKey !== send.provider) return;
-    submitLatest.current(send.queuePrompt);
+    if (canAdmit()) submitLatest.current(send.queuePrompt);
   }, [choices]);
   // A run that ended may have failed because its provider no longer has the model: the host then reads its models again,
   // and the composer takes them once that read ends. A read that runs is joined; a list read today is not read again.
@@ -1134,17 +1154,20 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
     window.addEventListener(pluginComposerEvent, run);
     return () => window.removeEventListener(pluginComposerEvent, run);
   });
-  // One shot per mounted composer: the parent's marker is a ref, so this prop outlives its consumption.
-  const autoSent = useRef(false);
   useEffect(() => {
-    if (!autoSend || autoSent.current || text !== autoSend.text || images.length !== (autoSend.images ?? 0) || pending || invalidEpoch || !canAdmit() || !scope.current || scope.current.signal.aborted
-      || !choices || choices.status !== "ok" || choices.epoch !== epoch || choices.sessionId !== sessionId) return;
+    if (!autoSend || !active || !observing || !canAdmit() || !scope.current || scope.current.signal.aborted) return;
+    // Editing or sending manually withdraws the offer, even if undo later restores the exact same text.
+    if (latestText.current !== autoSend.text || images.length !== autoSend.images || pending || invalidEpoch) {
+      autoSend.consume();
+      return;
+    }
+    if (!choices || choices.status !== "ok" || choices.epoch !== epoch || choices.sessionId !== sessionId) return;
     const latest = selections.current(epoch, sessionId);
     if ((latest || selection) && (!validSelection(choices, latest ?? selection!) || latest && selection !== latest)) return;
-    autoSent.current = true;
-    autoSend.consume();
-    submit();
-  }, [autoSend, text, images, choices, selection, pending, invalidEpoch]);
+    if (!autoSend.consume()) return;
+    if (autoSend.literal) sendPrompt(false);
+    else submit();
+  }, [autoSend, active, observing, text, images, choices, selection, pending, invalidEpoch]);
   async function refresh(offset = 0) {
     const signal = scope.current?.signal;
     if (!signal) return;
@@ -1178,8 +1201,9 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
   const firstQueued = staged.find(item => item.kind === "Queue" && item.state === "waiting" && !queue.isHeld(item));
   function steerFromComposer() {
     if (pending || invalidEpoch || !canAdmit() || !capability.canMutate()) return;
+    autoSend?.consume();
     if (afterDictation(actions => actions.steerFromComposer())) return;
-    if (shell.take() || takeSideQuestion()) return;
+    if (takeLocalCommand()) return;
     if (!latestText.current.trim() && !images.length) {
       if (firstQueued && composerBusy) queue.steerNow(firstQueued, acceptsFiles, steerImages);
       return;
@@ -1685,7 +1709,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
     onFolder: () => void addFolder(), onIssues: referenceScope ? () => setIssueRequest(value => value + 1) : null };
   stageLatest.current = stagePrompt;
   editLatest.current = editText;
-  sendActions.current = { submit, stagePrompt, steerFromComposer };
+  sendActions.current = { submit, steerFromComposer };
   // The cards of the requests to load a skill of an MCP server read its SKILL.md from the host, for the user to read first.
   const showPermissionSkill = permissionSkillReader(sessionPermissions.skillContent, epoch);
   if (headless) return null;
@@ -1861,7 +1885,7 @@ ${value}` : value);
           ? !firstQueued || !queue.canSteerNow(firstQueued, acceptsFiles, steerImages) : !canSteerPrompt(text, images, acceptsFiles, steerImages))}
         aria-label={t("Steer the running turn")}
         title={t("Steer the running turn with this prompt")} endIcon={<kbd>{navigator.platform.startsWith("Mac") ? "Cmd+Enter" : "Ctrl+Enter"}</kbd>}>{t("Steer the running turn")}</Button>}
-      {composerBusy && <Button variant="minimal" icon={<AppIcon name="queue" size={16} />} onClick={() => { if (!afterDictation(actions => { actions.stagePrompt("Queue"); })) stagePrompt("Queue"); }}
+      {composerBusy && <Button variant="minimal" icon={<AppIcon name="queue" size={16} />} onClick={() => submit(true)}
         disabled={invalidEpoch || !!pending || !text.trim() && images.length === 0}
         aria-label={t("Enqueue for the next turn")}
         title={t("Enqueue this prompt for the next turn ({shortcut})", { shortcut: "Enter" })} endIcon={<kbd>Enter</kbd>}>{t("Enqueue for the next turn")}</Button>}

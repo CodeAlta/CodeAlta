@@ -17,7 +17,7 @@ import { createCompactionSubmissions } from "./sessionCompaction";
 import { createAbortRunSubmissions } from "./sessionAbortRun";
 import { createComposerQueue } from "./composerQueue";
 import { createRuntimeStateReader } from "./runtimeState";
-import { createDraftIndicators } from "./promptDraft";
+import { createDraftIndicators, createPromptAutoSend, draftStorageKey } from "./promptDraft";
 import { createNextSendSelectionStore } from "./nextSendSelection";
 import { askPluginComposer } from "./pluginUi";
 import { deliverHostDrop } from "./hostDrops";
@@ -105,9 +105,11 @@ const shellCommands = createShellCommands(async (_session, command) => (async fu
   if (command === "slow") await new Promise<void>(resolve => { slowCommand = resolve; });
   yield { kind: "exit", exitCode: 0, omitted: 0 };
 })());
+const forkCalls: string[] = [];
 const fixture = {
   sideQuestions,
   shellCommands,
+  forkCalls,
   // The actual timeline message, beside the panel, for comparing its rendered content and styles.
   showTimelineReference() {
     const host = document.createElement("div"); host.id = "timeline-reference";
@@ -180,12 +182,20 @@ const fixture = {
       async request => request.id === id ? { status: "ok", name: "notes.txt", mediaType: "text/plain", base64: btoa("hello") } : { status: "not_found" });
   },
   mount(hidden = false) { app.render(shell(hidden)); },
+  mountFork(text: string) {
+    localStorage.setItem(draftStorageKey(sessionId), text);
+    const sends = createPromptAutoSend();
+    sends.prepare(epoch, sessionId, text, 0, true);
+    const autoSend = sends.forSession(epoch, sessionId);
+    app.render(createElement(StrictMode, null, createElement(Composer, { ...props, autoSend })));
+  },
 };
 Object.assign(window, { fixture });
 
 const props = {
   epoch, sessionId, submissions, steering, queue,
   onSideQuestion: (question: string) => question ? sideQuestions.ask(sessionId, question) : sideQuestions.list(sessionId),
+  onFork: (prompt: string) => { forkCalls.push(prompt); },
   compaction, abortRuns,
   capability: createMutationCapability(epoch), draftIndicators: createDraftIndicators(), permissionReviewer: null,
   selections: createNextSendSelectionStore(key => localStorage.getItem(key), (key, value) => localStorage.setItem(key, value)),

@@ -4,14 +4,22 @@
 .side-question-grip { position: absolute; inset: -5px 0 auto; height: 10px; cursor: row-resize; touch-action: none; outline: 0; }
 .side-question-grip span { display: block; width: 28px; height: 2px; margin: 4px auto; border-radius: 2px; background: var(--line-strong); }
 .side-question-grip:hover span, .side-question-grip:active span, .side-question-grip:focus-visible span { background: var(--accent); }
-.side-question > header { display: flex; flex: none; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.side-question > header { display: flex; flex: none; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--line); }
+.side-question > header > strong { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .side-question > header > .bp6-tag { flex: none; }
 .side-question-icon { flex: none; color: var(--accent); }
 .side-question > header > .side-question-hint { flex: 1; min-width: 0; overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .side-question-recent .bp6-tag { margin-left: 6px; min-height: 16px; padding: 0 6px; }
+.side-question-content { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: auto; }
 .side-question-body { flex: 1 1 auto; overflow: auto; min-height: 0; padding: 12px 16px; line-height: 1.5; }
 .side-question-body > blockquote { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted); }
-.side-question-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 4px 12px; }
+/* Thread footer actions: destructive Delete separated cleanly on the left from Continue in a fork on the right. */
+.side-question-actions { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 3px 12px; border-top: 1px solid var(--line); background: color-mix(in srgb, var(--panel-2) 55%, var(--panel)); }
+.side-question-delete.bp6-button { color: var(--muted); }
+.side-question-delete.bp6-button:not(:disabled):hover, .side-question-delete.bp6-button:not(:disabled):focus-visible { color: var(--red); background: color-mix(in srgb, var(--red) 12%, transparent); }
+.side-question-fork.bp6-button { border-color: var(--line-strong); }
+.side-question-alert { display: flex; flex: none; align-items: center; gap: 6px; margin: 0; padding: 6px 12px; border-top: 1px solid var(--line); background: color-mix(in srgb, var(--red) 8%, var(--panel)); color: var(--red); font-size: 12px; }
+.side-question-alert > svg { flex: none; }
 /* The questions of a thread, one after another. */
 .side-question-turn + .side-question-turn { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
 /* What is said under the cards (thinking, stopped, failed) starts where they start. */
@@ -34,9 +42,17 @@
 .side-question-empty > svg { color: var(--accent); }
 .side-question-empty > strong { color: var(--text); }
 
-/* Another question, at the foot of the panel. */
-.side-question-ask { display: flex; flex: none; align-items: center; gap: 6px; padding: 8px 12px; border-top: 1px solid var(--line); }
-.side-question-ask > .bp6-input-group { flex: 1; min-width: 0; }
+/* Multiline Markdown prompt composer at the foot of the panel. */
+.side-question-ask { flex: 0 1 auto; min-height: 46px; padding: 5px 12px 6px; border-top: 1px solid var(--line); background: var(--panel); border-radius: 0 0 8px 8px; }
+.side-question-composer { max-height: 100%; --side-question-editor-bg: color-mix(in srgb, var(--bg) 45%, var(--panel)); display: flex; align-items: flex-end; gap: 6px; padding-inline-end: 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--side-question-editor-bg); transition: border-color 120ms ease; }
+.side-question-composer:focus-within { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
+.side-question-composer > .prompt-editor.side-question-editor { flex: 1 1 auto; min-width: 0; min-height: 32px; max-height: 100%; border: 0; border-radius: 7px; padding: 0 8px; background: transparent; }
+.side-question-composer > .prompt-editor.side-question-editor .monaco-editor,
+.side-question-composer > .prompt-editor.side-question-editor .monaco-editor-background,
+.side-question-composer > .prompt-editor.side-question-editor .monaco-editor .margin,
+.side-question-composer > .prompt-editor.side-question-editor .monaco-editor .inputarea.ime-input { background-color: var(--side-question-editor-bg); }
+.side-question-composer > .prompt-editor.side-question-editor[data-placeholder]::after { top: 6px; left: 8px; right: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.side-question-composer-actions { display: flex; flex: none; align-items: center; padding: 4px 0; }
 
 /* The button of the side questions in the composer, with how many the session has. */
 .composer-side-questions { position: relative; }

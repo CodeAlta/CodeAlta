@@ -23,7 +23,7 @@ test("restoring an archived session does not restore deleted threads or a late l
   archived = true;
   store.archived("one");
   store.archived("two");
-  await pending;
+  await Promise.all([pending, store.load("two")]);
   await store.load("one");
   assert.deepEqual(store.view("one").threads, []);
   assert.deepEqual(store.view("two").threads, []);
@@ -58,6 +58,30 @@ test("a quoted draft, follow-up, promotion and deletion use the right hidden for
   await store.finish("s", old, "delete");
   assert.deepEqual(store.view("s").threads, []);
   assert.deepEqual(calls, ["list:undefined", "undefined:> a\n> b\n\nwhy?:0", "new:more:0", "open:new", "show:new", "delete:old"]);
+});
+
+test("a pending thread action cannot run twice or accept a follow-up after the panel reopens", async () => {
+  let deletes = 0;
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const store = createSideQuestions(async () => { throw Error("unexpected send"); }, 50, 20, async (_, action) => {
+    if (action === "delete") { deletes++; await held; }
+    return { threads: [{ forkId: "old", updatedAt: "2026-12-12T00:00:00Z", turns: [{ question: "before", answer: "restart" }] }] };
+  });
+  await store.load("a");
+  const id = store.view("a").threads[0].id;
+  store.show("a", id);
+  const deleting = store.finish("a", id, "delete");
+  store.close("a");
+  store.show("a", id);
+  const second = store.finish("a", id, "delete");
+  assert.equal(deletes, 1);
+  assert.equal(store.canFollowUp("a", id), false);
+  store.compose("a", "new quote");
+  release();
+  await Promise.all([deleting, second]);
+  assert.equal(store.view("a").quote, "> new quote");
+  assert.equal(store.view("a").threads.length, 0);
 });
 
 test("only /ask at the beginning is a side question, with or without a question", () => {
@@ -248,4 +272,25 @@ test("the list holds threads, the latest asked last, and a new thread starts emp
   assert.equal(store.view("a").shown, three);
   assert.equal(store.view("a").composing, false);
   assert.equal(store.view("a").threads.length, 3);
+});
+
+test("stop aborts the running answer in the shown thread without closing the panel", async () => {
+  const { calls, store, settled } = threadHost(question => question === "held");
+  const partial = new Promise<void>(resolve => {
+    const off = store.subscribe(() => { if (store.view("a").threads[0]?.turns[0]?.answer) { off(); resolve(); } });
+  });
+  const id = store.ask("a", "held")!;
+  await partial;
+  assert.equal(store.isOpen("a"), true);
+  assert.equal(store.canFollowUp("a", id), false);
+  store.stop("a");
+  assert.equal(calls[0].signal.aborted, true);
+  await settled(id);
+  assert.equal(store.isOpen("a"), true);
+  assert.equal(store.view("a").shown, id);
+  assert.equal(store.view("a").threads[0].turns[0].state, "stopped");
+  assert.equal(store.view("a").threads[0].turns[0].answer, "answer to held");
+  assert.equal(store.canFollowUp("a", id), true);
+  assert.equal(store.followUp("a", id, "x".repeat(16_385)), null);
+  assert.equal(calls.length, 1);
 });

@@ -2,6 +2,8 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "re
 import { Button, Checkbox, InputGroup } from "@blueprintjs/core";
 import { ActivitySpinner } from "../ActivitySpinner";
 import { AppIcon, type IconName } from "../AppIcon";
+import { isMacPlatform } from "../commandRegistry";
+import { MarkdownPromptEditor, type MarkdownPromptEditorHandle } from "../monaco/MarkdownPromptEditor";
 import { promptProvenanceIcon, promptProvenanceTitle } from "../promptProvenance";
 import { AppWindowSurface } from "../AppWindow";
 import { modalDialogOpen } from "../modalDialogs";
@@ -20,7 +22,7 @@ const maximumSearchPages = 30;
 /** What the window asks for: the turns of its session, a fork, a rewind. */
 export type BranchDialogHost = Readonly<{
   readTurns: (beforeTurn: number | null, signal: AbortSignal) => Promise<TurnsRead>;
-  fork: (beforeRunId: string | null) => Promise<ForkResult>;
+  fork: (beforeRunId: string | null, initialPrompt?: string | null) => Promise<ForkResult>;
   rewind?: (beforeRunId: string, keepRemovedTurns: boolean) => Promise<RewindResult>;
 }>;
 
@@ -70,21 +72,22 @@ function turnActivity(t: Translate, turn: BranchTurn): string[] {
 const stateLabel = (status: string): MessageKey | null => status === "failed" ? "Failed" : status === "unfinished" ? "Unfinished" : status === "running" ? "Running" : null;
 
 /** The lines that say what a fork at a point does. */
-function forkLines(t: Translate, point: BranchTurn | null, total: number, runningTurn: number | null): { text: string; warning?: boolean }[] {
+function forkLines(t: Translate, point: BranchTurn | null, total: number, runningTurn: number | null, hasPrompt: boolean): { text: string; warning?: boolean }[] {
   const { kept } = forkConsequence(point, total, runningTurn);
   const lines: { text: string; warning?: boolean }[] = [];
   if (point) {
     lines.push({ text: kept === 0 ? t("A new session starts empty: no turn is before this one.")
       : kept === 1 ? t("A new session starts with turn 1 of this session.") : t("A new session starts with turns 1 to {last} of this session.", { last: kept }) });
     lines.push({ text: t("This session is not changed.") });
-    lines.push({ text: turnSender(point) === "you" ? t("The prompt of turn {number} is put in the composer of the new session, for you to edit and send.", { number: point.number })
+    lines.push({ text: hasPrompt ? t("Your prompt is sent immediately in the new session.")
+      : turnSender(point) === "you" ? t("The prompt of turn {number} is put in the composer of the new session, for you to edit and send.", { number: point.number })
       : t("Turn {number} was not started by a prompt of yours: the composer of the new session stays empty.", { number: point.number }) });
   } else {
     lines.push({ text: kept === 0 ? t("A new session starts empty: this session has no finished turn yet.")
       : kept === 1 ? t("A new session starts with the one turn of this session.") : t("A new session starts with all {count} turns of this session.", { count: kept }) });
     if (runningTurn !== null) lines.push({ text: t("The turn that is running now is not copied.") });
     lines.push({ text: t("This session is not changed.") });
-    lines.push({ text: t("The composer of the new session starts empty.") });
+    lines.push({ text: hasPrompt ? t("Your prompt is sent immediately in the new session.") : t("The composer of the new session starts empty.") });
   }
   return lines;
 }
@@ -109,6 +112,7 @@ function rewindLines(t: Translate, point: BranchTurn, total: number, keep: boole
  * The window of a fork or a rewind of a session. It lists the points of the session, the newest first (its end,
  * then the start of each turn), shows what the selected turn was and what the action does there, and makes
  * it on Enter. Typing filters the turns by their prompt; Tab in the filter switches between Fork and Rewind.
+ * In Fork mode, an optional Markdown prompt editor lets the user send a first prompt immediately in the fork.
  */
 export function SessionBranchDialog({ title, request, host, facts, keepRemovedTurns, onKeepRemovedTurns, onPoint, onClose }: {
   /** The title of the session. */
@@ -128,12 +132,14 @@ export function SessionBranchDialog({ title, request, host, facts, keepRemovedTu
   const dialog = useRef<HTMLDialogElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  const promptEditor = useRef<MarkdownPromptEditorHandle>(null);
   const origin = useRef<Element | null>(null);
   const listId = useId();
   const [mode, setMode] = useState<BranchMode>(request.mode);
   const [query, setQuery] = useState("");
   const [onlyMine, setOnlyMine] = useState(true);
   const [keep, setKeep] = useState(keepRemovedTurns ?? true);
+  const [forkPrompt, setForkPrompt] = useState(request.initialPrompt ?? "");
   const [loaded, setLoaded] = useState<{ turns: readonly BranchTurn[]; total: number; activeRunId: string | null } | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -143,6 +149,7 @@ export function SessionBranchDialog({ title, request, host, facts, keepRemovedTu
   // An outcome that is not known: nothing more is sent from this window.
   const [uncertain, setUncertain] = useState(false);
   const alive = useRef(true);
+  const acting = useRef(false);
   const reads = useRef(new AbortController());
   const hostRef = useRef(host); hostRef.current = host;
   const placed = useRef(false);
@@ -208,7 +215,7 @@ export function SessionBranchDialog({ title, request, host, facts, keepRemovedTu
     const everyTurn = !!target && turnSender(target) !== "you";
     const first = everyTurn ? branchRows(turns, total, { onlyMine: false, query: "" }) : rows;
     if (everyTurn) setOnlyMine(false);
-    setSelected(rowId(first[initialSelection(first, request.mode, target?.runId ?? null)] ?? { kind: "end" }));
+    setSelected(rowId(first[initialSelection(first, mode, target?.runId ?? null)] ?? { kind: "end" }));
     setReady(true);
   }, [loaded]);
   const index = keepSelection(rows, selected, 0);
@@ -236,42 +243,61 @@ export function SessionBranchDialog({ title, request, host, facts, keepRemovedTu
   function close() { onClose(); }
   function chooseKeep(value: boolean) { setKeep(value); onKeepRemovedTurns?.(value); }
 
-  async function act() {
-    if (row?.kind === "more") { void loadOlder(); return; }
+  async function act(allowLoadMore = true) {
+    if (row?.kind === "more") { if (allowLoadMore) void loadOlder(); return; }
     const rewind = hostRef.current.rewind;
-    if (!actionable || !row || mode === "rewind" && !rewind) return;
+    if (acting.current || !actionable || !row || mode === "rewind" && !rewind) return;
+    acting.current = true;
+    const editorValue = promptEditor.current?.value ?? forkPrompt;
+    const initialPrompt = mode === "fork" && editorValue.trim() ? editorValue : null;
+    const fromPromptEditor = !!promptEditor.current?.contains(document.activeElement);
     setBusy(mode); setFailure(null);
-    const result = mode === "fork" ? await hostRef.current.fork(point?.runId ?? null) : await rewind!(point!.runId, keep);
+    const result = mode === "fork" ? await hostRef.current.fork(point?.runId ?? null, initialPrompt) : await rewind!(point!.runId, keep);
     if (!alive.current) return;
     setBusy(null);
     if (result.kind !== "error") { onClose(); return; }
+    acting.current = outcomeUnknown(result.code);
     setFailure(branchMessage(result.code, mode));
     if (outcomeUnknown(result.code)) setUncertain(true);
     // The turns that are listed are no longer those of the session: they are read again, and the selection stays where it can.
     if (turnsOutdated(result.code)) void readFirst();
-    search.current?.focus();
+    if (fromPromptEditor && mode === "fork") promptEditor.current?.focus();
+    else search.current?.focus();
   }
 
   const now = Date.now();
+  const hasForkPrompt = mode === "fork" && !!forkPrompt.trim();
   const status = loadError ? null : !loaded ? t("Loading turns…") : turnCountText(t, total);
-  const actionLabel = mode === "fork" ? t("Fork") : !keep && point ? t("Rewind and delete") : t("Rewind");
-  const lines = !loaded || !row || row.kind === "more" ? [] : mode === "fork" ? forkLines(t, point, total, runningTurn)
+  const actionLabel = mode === "fork" ? t(hasForkPrompt ? "Fork and send" : "Fork") : !keep && point ? t("Rewind and delete") : t("Rewind");
+  const lines = !loaded || !row || row.kind === "more" ? [] : mode === "fork" ? forkLines(t, point, total, runningTurn, hasForkPrompt)
     : point ? rewindLines(t, point, total, keep, title, "draft" in facts && facts.draft === true) : [];
   const activity = point ? turnActivity(t, point) : [];
   const pointState = point ? stateLabel(point.status) : null;
   const pointTime = point ? timelineTime(point.startedAt, locale) : null;
+  const forkShortcut = isMacPlatform() ? "Cmd+Enter" : "Ctrl+Enter";
   return <dialog ref={dialog} className="app-dialog reference-palette session-branch-dialog" aria-modal="true" aria-labelledby={`${listId}-title`} data-mode={mode}
     onCancel={event => { event.preventDefault(); close(); }}
     onKeyDown={event => {
       event.stopPropagation();
-      if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.metaKey) return;
+      if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+      const element = event.target instanceof HTMLElement ? event.target : null;
+      // Editing inside the optional Fork prompt editor must behave naturally: arrows, newlines, Home/End, Ctrl+O, etc.
+      // Escape closes the window unless the editor took it first (a widget of its own closed).
+      if (element?.closest(".branch-fork-editor")) {
+        if (event.key === "Escape" && !event.defaultPrevented && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey) {
+          event.preventDefault();
+          close();
+        }
+        return;
+      }
+      if (event.repeat && (event.key === "Enter" || event.key === "Tab")) { event.preventDefault(); return; }
+      if (event.metaKey) return;
       const inSearch = event.target === search.current;
       if (event.ctrlKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "o") { event.preventDefault(); setOnlyMine(value => !value); return; }
       if (event.ctrlKey || event.altKey) return;
       // In the filter Tab switches the action, as it switches the category in the search window; elsewhere it moves the focus.
       if (host.rewind && event.key === "Tab" && inSearch && !event.shiftKey) { event.preventDefault(); switchMode(mode === "fork" ? "rewind" : "fork"); return; }
       // A button, a check box and a choice answer Enter and Space themselves.
-      const element = event.target instanceof HTMLElement ? event.target : null;
       const control = !inSearch && !!element?.closest("button, input");
       // The text of a long prompt is scrolled with the keys that move the selection elsewhere.
       if (element?.closest(".branch-prompt-text") && ["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End"].includes(event.key)) return;
@@ -283,8 +309,8 @@ export function SessionBranchDialog({ title, request, host, facts, keepRemovedTu
     }}>
     <AppWindowSurface storageKey="codealta.desktop.window.session-branch.v1" titleId={`${listId}-title`}
       title={<><AppIcon name="branch" size={14} /> {t(host.rewind ? "Fork or rewind" : "Fork Session")}<span className="reference-project"> · {title}</span></>}
-      preferredSize={viewport => ({ width: Math.min(980, viewport.width - 40), height: Math.min(640, viewport.height - 40) })}
-      minimumSize={{ width: 420, height: 340 }} onClose={close} closeLabel={t("Close")}
+      preferredSize={viewport => ({ width: Math.min(980, viewport.width - 40), height: Math.min(680, viewport.height - 40) })}
+      minimumSize={{ width: 420, height: 360 }} onClose={close} closeLabel={t("Close")}
       headerActions={status && <span className="reference-status" role="status">{!loaded && <ActivitySpinner size={12} />}{status}</span>}>
       <div className="branch-bar">
         {host.rewind && <div className="branch-mode" role="radiogroup" aria-label={t("Action")}>
@@ -361,6 +387,35 @@ export function SessionBranchDialog({ title, request, host, facts, keepRemovedTu
           </>}
         </section>
       </div>
+      {mode === "fork" && <div className="branch-fork-prompt">
+        <div className="branch-fork-prompt-header">
+          <span className="branch-fork-prompt-label" onClick={() => promptEditor.current?.focus()}>{t("Prompt for the new fork")}</span>
+          <span className="branch-fork-prompt-hint">{t("Optional · {shortcut} to fork", { shortcut: forkShortcut })}</span>
+        </div>
+        <MarkdownPromptEditor
+          id={`${listId}-fork-prompt`}
+          ref={promptEditor}
+          className="branch-fork-editor"
+          value={forkPrompt}
+          onChange={setForkPrompt}
+          disabled={!!busy || !facts.canMutate || uncertain}
+          label={t("Prompt for the new fork")}
+          placeholder={t("Optional prompt to send immediately in the new fork…")}
+          minHeight={56}
+          maxHeight={148}
+          padding={8}
+          maxLength={32768}
+          onKeyDown={event => {
+            if (event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+            const mac = isMacPlatform();
+            if (event.key === "Enter" && !event.shiftKey && !event.altKey && (mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)) {
+              event.preventDefault();
+              event.stopPropagation();
+              if (!event.repeat) void act(false);
+            }
+          }}
+        />
+      </div>}
       <div className="branch-actions">
         {mode === "rewind" && <Checkbox className="branch-keep" checked={keep} disabled={!!busy} label={t("Keep the removed turns in a separate session")}
           onChange={event => chooseKeep(event.currentTarget.checked)} />}
@@ -370,7 +425,7 @@ export function SessionBranchDialog({ title, request, host, facts, keepRemovedTu
         </span>
         <Button text={t("Cancel")} onClick={close} />
         <Button className="branch-act" intent={mode === "rewind" && !keep ? "danger" : "primary"} text={actionLabel} loading={!!busy} disabled={!actionable}
-          icon={<AppIcon name={mode === "fork" ? "branch" : "rewind"} size={14} />} onClick={() => void act()} />
+          icon={<AppIcon name={mode === "fork" ? "branch" : "rewind"} size={14} />} onClick={() => void act(false)} />
       </div>
       <footer className="reference-hint"><span><kbd>↑</kbd><kbd>↓</kbd> {t("move")}</span><span><kbd>Enter</kbd> {t(mode === "fork" ? "fork" : "rewind")}</span>
         {host.rewind && <span><kbd>Tab</kbd> {t("fork or rewind")}</span>}<span><kbd>Ctrl</kbd><kbd>O</kbd> {t("only my prompts")}</span><span><kbd>Esc</kbd> {t("close")}</span></footer>

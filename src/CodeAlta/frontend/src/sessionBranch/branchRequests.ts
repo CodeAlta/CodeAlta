@@ -4,7 +4,7 @@
 import type { BranchMode } from "./branchPoints";
 
 /** A request to show the window: for a session, in a mode, on the turn of a message when one was pointed at. */
-export type BranchRequest = Readonly<{ sessionId: string; mode: BranchMode; promptOffset: string | null }>;
+export type BranchRequest = Readonly<{ sessionId: string; mode: BranchMode; promptOffset: string | null; initialPrompt?: string | null }>;
 
 export function createBranchRequests() {
   let current: BranchRequest | null = null;
@@ -15,22 +15,13 @@ export function createBranchRequests() {
     /** The request of a session: the same object until it is closed or replaced, null for every other session. */
     forSession: (sessionId: string): BranchRequest | null => current?.sessionId === sessionId ? current : null,
     /** Asks for the window. A request replaces the one before: one window is shown at a time. */
-    open(sessionId: string, mode: BranchMode, promptOffset: string | null = null) {
-      current = { sessionId, mode, promptOffset };
+    open(sessionId: string, mode: BranchMode, promptOffset: string | null = null, initialPrompt?: string | null) {
+      current = initialPrompt ? { sessionId, mode, promptOffset, initialPrompt } : { sessionId, mode, promptOffset };
       publish();
     },
     /** Closes the window of a request; a request made since stays. */
     close(request: BranchRequest | null) {
       if (!current || request !== null && request !== current) return;
-      current = null;
-      publish();
-    },
-    /**
-     * Closes the window of a session once its change is made. The pane that showed it may be gone by then (a
-     * rewind mounts the pane of its session again), and the pane that takes its place must not show it anew.
-     */
-    done(sessionId: string) {
-      if (current?.sessionId !== sessionId) return;
       current = null;
       publish();
     },
@@ -49,4 +40,10 @@ export function readKeepRemovedTurns(read: (key: string) => string | null): bool
 
 export function saveKeepRemovedTurns(write: (key: string, value: string) => void, keep: boolean): void {
   try { write(keepRemovedTurnsKey, keep ? "true" : "false"); } catch { /* The choice holds for this window only. */ }
+}
+
+/** A composer command: its initial prompt for the fork, or an empty string; null for an ordinary prompt. */
+export function parseForkCommand(text: string): string | null {
+  const match = /^\s*\/fork(?:\s+([\s\S]*))?$/iu.exec(text);
+  return match ? (match[1]?.trim() ?? "") : null;
 }

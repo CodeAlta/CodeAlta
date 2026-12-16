@@ -294,6 +294,20 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
       await dragGrip(1000);
       const minimum = await geometry();
       assert.ok(minimum.height >= 119 && minimum.height <= 121, JSON.stringify(minimum));
+      const footerFits = `(() => {
+        const panel = document.querySelector('.side-question').getBoundingClientRect();
+        const footer = document.querySelector('.side-question-ask').getBoundingClientRect();
+        return footer.bottom <= panel.bottom && footer.top >= panel.top && footer.height >= 44;
+      })()`;
+      assert.equal(await evaluate(footerFits), true, "the composer stays inside the 120px panel");
+      await evaluate("document.querySelector('.side-question-editor').focus()");
+      await command("Input.insertText", { text: "waiting\n".repeat(12) });
+      await enter();
+      assert.equal(await evaluate("!!document.querySelector('.side-question-stop')"), true);
+      assert.equal(await evaluate(footerFits), true);
+      assert.equal(await evaluate("document.querySelector('.side-question-editor').getBoundingClientRect().bottom <= document.querySelector('.side-question').getBoundingClientRect().bottom"), true);
+      await key("a", "KeyA", 65, true);
+      await key("Backspace", "Backspace", 8);
       await dragGrip(-1000);
       const maximum = await geometry();
       assert.ok(maximum.height <= maximum.area - 7 && maximum.height >= maximum.area - 9, JSON.stringify(maximum));
@@ -305,6 +319,11 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
       assert.deepEqual(await sends(), []);
       assert.deepEqual(await rows(), []);
       assert.deepEqual(await steers(), []);
+      // While the first question streams, the Stop control is shown and Delete/Continue actions are disabled.
+      assert.equal(await wait("!!document.querySelector('.side-question-stop') && document.querySelector('.side-question-delete')?.disabled === true && document.querySelector('.side-question-fork')?.disabled === true"), true);
+      await evaluate("document.querySelector('.side-question-stop').click()");
+      // Stopping aborts the answer without closing the panel, enabling Delete/Continue and Send again.
+      assert.equal(await wait("!!document.querySelector('.side-question') && fixture.sideQuestions.view('fixture-session').threads[0].turns[0].state === 'stopped' && !document.querySelector('.side-question-stop') && document.querySelector('.side-question-delete')?.disabled === false && document.querySelector('.side-question-fork')?.disabled === false"), true);
       await key("Escape", "Escape", 27);
       assert.equal(await wait("!document.querySelector('.side-question')"), true);
       await write("/ask");
@@ -326,26 +345,56 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
       assert.equal(await wait("document.querySelector('.side-question-body')?.textContent.includes('Answer to queued?')"), true);
       assert.deepEqual(await rows(), []);
       assert.deepEqual(await sends(), []);
+      const shiftEnter = async () => {
+        await command("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, modifiers: 8, text: "\r", unmodifiedText: "\r" });
+        await command("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, modifiers: 8 });
+      };
+      const focusSideEditor = async () => {
+        await evaluate("document.querySelector('.side-question-editor').focus()");
+        assert.equal(await wait("!!document.activeElement?.closest('.side-question-editor')"), true);
+      };
       const askInPanel = async (text: string) => {
-        await evaluate(`(() => { const input = document.querySelector('.side-question-ask input'); const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-          set.call(input, ${JSON.stringify(text)}); input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+        await focusSideEditor();
+        await command("Input.insertText", { text });
+        assert.equal(await wait(`(document.querySelector('.side-question-editor .view-lines')?.textContent ?? '').replaceAll('\\u00a0', ' ').includes(${JSON.stringify(text)})`), true);
         await evaluate("document.querySelector('.side-question-ask button[type=submit]').click()");
       };
-      // A follow-up from the foot of the panel: it goes on in the same thread, with the earlier answer, and nothing is sent.
-      assert.equal(await wait("document.querySelector('.side-question-ask input')?.placeholder === 'Follow up…'"), true);
-      await askInPanel("follow?");
-      assert.equal(await wait("document.querySelector('.side-question-body')?.textContent.includes('Follow-up to follow? with 1 earlier turns')"), true);
+      // A follow-up from the foot of the panel: Monaco Markdown editor supports Shift+Enter newlines, auto-expands, and submits on Enter.
+      assert.equal(await wait("document.querySelector('.side-question-editor')?.dataset.placeholder === 'Follow up…'"), true);
+      const compactHeight = await evaluate("document.querySelector('.side-question-editor').getBoundingClientRect().height");
+      await focusSideEditor();
+      await command("Input.insertText", { text: "Check this code:" });
+      await shiftEnter();
+      await command("Input.insertText", { text: "```ts" });
+      await shiftEnter();
+      await command("Input.insertText", { text: "const x = 1;" });
+      await shiftEnter();
+      await command("Input.insertText", { text: "```" });
+      assert.equal(await wait(`document.querySelector('.side-question-editor').getBoundingClientRect().height > ${compactHeight} + 30`), true);
+      await enter(true);
+      assert.equal(await wait("document.querySelector('.side-question-body')?.textContent.includes('Follow-up to Check this code:') && document.querySelector('.side-question-body')?.textContent.includes('with 1 earlier turns')"), true);
+      assert.equal(await wait(`document.querySelector('.side-question-editor').getBoundingClientRect().height <= ${compactHeight} + 4`), true);
       assert.equal(await evaluate("document.querySelector('.side-question-body').textContent.includes('Answer to queued?')"), true);
       assert.equal(await evaluate("document.querySelectorAll('.side-question-turn').length"), 2);
       assert.equal(await evaluate("document.querySelector('.composer-side-count')?.textContent"), "2");
       assert.deepEqual(await sends(), []);
-      // New starts an empty thread, its field focused: its question opens a thread of its own.
+      // Undo must not put a submitted question into another thread.
+      await focusSideEditor();
+      await key("z", "KeyZ", 90, true);
+      assert.equal(await evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true, cancelable:true, repeat:true}))"), false);
+      assert.equal(await evaluate("document.querySelector('.side-question-editor').hasAttribute('data-empty')"), true);
+      // New starts an empty thread, its Monaco editor focused: its question opens a thread of its own.
       await evaluate("document.querySelector('.side-question-new').click()");
-      assert.equal(await wait("document.activeElement === document.querySelector('.side-question-ask input') && !document.querySelector('.side-question-turn')"), true);
+      assert.equal(await wait("!!document.activeElement?.closest('.side-question-editor') && !document.querySelector('.side-question-turn')"), true);
       await askInPanel("fresh?");
       assert.equal(await wait("document.querySelector('.side-question-body')?.textContent.includes('Answer to fresh?')"), true);
       assert.equal(await evaluate("document.querySelectorAll('.side-question-turn').length"), 1);
       assert.equal(await evaluate("document.querySelector('.composer-side-count')?.textContent"), "3");
+      // The redesigned footer & composer fit cleanly in both dark and light themes with zero horizontal overflow.
+      for (const theme of ["dark", "light"]) {
+        await evaluate(`document.documentElement.dataset.theme=${JSON.stringify(theme)}; document.body.classList.toggle('bp6-dark', ${theme === "dark"})`);
+        assert.equal(await evaluate("(() => { const p = document.querySelector('.side-question'); return p.scrollWidth <= p.clientWidth + 1 && document.querySelector('.side-question-actions').scrollWidth <= p.clientWidth + 1; })()"), true);
+      }
       // The button of the composer hides the panel, and shows the list of the threads again, with how many turns each has.
       await evaluate("document.querySelector('.composer-side-questions').click()");
       assert.equal(await wait("!document.querySelector('.side-question')"), true);
@@ -359,6 +408,36 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
       await write("/ask unsupported?");
       await enter();
       assert.equal(await wait("document.querySelector('.side-question-failure')?.textContent === 'The provider of this session runs an agent of its own and cannot answer side questions.'"), true);
+      // /fork <prompt> in the main composer intercepts before sending to the provider and passes the prompt to onFork.
+      await key("Escape", "Escape", 27);
+      await write("/fork investigate parser");
+      await enter();
+      assert.equal(await wait("fixture.forkCalls.length === 1 && fixture.forkCalls[0] === 'investigate parser' && promptText() === ''"), true);
+      await write("/fork queue");
+      await evaluate("document.querySelector('.composer-actions-menu').open=true; document.querySelector('[aria-label=\"Enqueue for the next turn\"]').click()");
+      assert.deepEqual(await rows(), []);
+      assert.equal(await wait("fixture.forkCalls[1]==='queue' && promptText()===''"), true);
+      await write("/fork steer");
+      await steer();
+      assert.equal(await wait("fixture.forkCalls[2]==='steer' && promptText()===''"), true);
+      assert.deepEqual(await steers(), []);
+      assert.deepEqual(await sends(), []);
+      await write("/fork with attachment");
+      await evaluate(`(()=>{const data=new DataTransfer(), input=document.querySelector('input[data-attach-input]');
+        data.items.add(new File(['hello'],'notes.txt',{type:'text/plain'}));input.files=data.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+      assert.equal(await wait("!!document.querySelector('.prompt-image-thumbnail')"), true);
+      await enter();
+      assert.equal(await wait("document.body.innerText.includes('Remove attachments before forking.')"), true);
+      assert.equal(await evaluate("promptText().startsWith('/fork with attachment') && fixture.forkCalls.length===3"), true);
+      await evaluate("document.querySelector('.prompt-image-remove').click()");
+      assert.equal(await wait("!document.querySelector('.prompt-image-thumbnail')"), true);
+      // A prompt explicitly confirmed for the new fork is text, not another local command.
+      // Refusal keeps the exact draft; StrictMode and later rerenders cannot retry it.
+      await evaluate("fixture.finishRun(); fixture.sendMode('refuse'); fixture.mountFork('/fork follow up')");
+      assert.equal(await wait("fixture.sendCalls.length===1 && promptText()==='/fork follow up' && document.querySelector('.composer-status-line')?.textContent.includes('was not accepted')"), true);
+      assert.deepEqual(await sends(), ["/fork follow up"]);
+      assert.equal(await evaluate("fixture.forkCalls.length"), 3);
+      assert.deepEqual(exceptions, []);
       return;
     }
 

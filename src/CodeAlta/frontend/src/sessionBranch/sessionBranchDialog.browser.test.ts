@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
-import { browserBaseArgs, browserExecutable, waitForBrowserPort } from "../browserTarget";
+import { browserBaseArgs, browserExecutable, endBrowser, waitForBrowserPort } from "../browserTarget";
 import { devToolsAnswerLimit, pageWaitLimit, testLimit, testLimitRanOut } from "../testTime";
 
 const edge = browserExecutable;
@@ -16,7 +16,25 @@ test("the window of a fork or a rewind lists the points of a session, says what 
   let browser: ReturnType<typeof spawn> | undefined;
   let socket: WebSocket | undefined;
   try {
-    await build({ entryPoints: [fileURLToPath(new URL("./sessionBranchDialog.mount.tsx", import.meta.url))], outfile: join(root, "fixture.js"), bundle: true, platform: "browser", format: "iife" });
+    await build({
+      entryPoints: [fileURLToPath(new URL("./sessionBranchDialog.mount.tsx", import.meta.url))],
+      outfile: join(root, "fixture.js"),
+      bundle: true,
+      platform: "browser",
+      format: "iife",
+      loader: { ".css": "empty", ".ttf": "dataurl", ".svg": "dataurl" },
+      plugins: [{ name: "editor-worker", setup(bundle) {
+        bundle.onResolve({ filter: /^monaco-editor\/.*\?worker$/ }, args => ({ path: args.path, namespace: "fixture-worker" }));
+        bundle.onLoad({ filter: /.*/, namespace: "fixture-worker" }, async () => {
+          const worker = await build({ entryPoints: [fileURLToPath(new URL("../../node_modules/monaco-editor/esm/vs/editor/editor.worker.js", import.meta.url))],
+            bundle: true, platform: "browser", format: "iife", write: false });
+          return { loader: "js", contents: `export default class extends Worker { constructor() {
+            const url=URL.createObjectURL(new Blob([${JSON.stringify(worker.outputFiles[0].text)}],{type:"text/javascript"}));
+            super(url); URL.revokeObjectURL(url);
+          } }` };
+        });
+      } }],
+    });
     await writeFile(join(root, "style.css"), await readFile(new URL("../../node_modules/@blueprintjs/core/lib/css/blueprint.css", import.meta.url), "utf8")
       + await readFile(new URL("../style.css", import.meta.url), "utf8") + await readFile(new URL("./sessionBranch.css", import.meta.url), "utf8"));
     const page = join(root, "fixture.html");
@@ -47,10 +65,18 @@ test("the window of a fork or a rewind lists the points of a session, says what 
     const wait = (expression: string, milliseconds = pageWaitLimit) => evaluate<boolean>(
       `new Promise(resolve=>{const end=Date.now()+${milliseconds};const tick=()=>{let ok=false;try{ok=!!(${expression})}catch{}ok?resolve(true):Date.now()>end?resolve(false):setTimeout(tick,25)};tick()})`);
     // A key as the keyboard sends it: to the element that has the focus.
-    const keys: Record<string, number> = { ArrowDown: 40, ArrowUp: 38, PageDown: 34, PageUp: 33, Home: 36, End: 35, Enter: 13, Escape: 27, Tab: 9, o: 79 };
-    const press = async (key: string, control = false) => {
-      const params = { key, code: key.length === 1 ? `Key${key.toUpperCase()}` : key, windowsVirtualKeyCode: keys[key], modifiers: control ? 2 : 0 };
+    const keys: Record<string, number> = { ArrowDown: 40, ArrowUp: 38, PageDown: 34, PageUp: 33, Home: 36, End: 35, Enter: 13, Escape: 27, Tab: 9, Backspace: 8, o: 79 };
+    const press = async (key: string, control = false, shift = false) => {
+      const modifiers = (control ? 2 : 0) | (shift ? 8 : 0);
+      const params = { key, code: key.length === 1 ? `Key${key.toUpperCase()}` : key, windowsVirtualKeyCode: keys[key], modifiers };
       await command("Input.dispatchKeyEvent", { type: "rawKeyDown", ...params });
+      await command("Input.dispatchKeyEvent", { type: "keyUp", ...params });
+    };
+    const keyDownUp = async (key: string, control = false, shift = false) => {
+      const modifiers = (control ? 2 : 0) | (shift ? 8 : 0);
+      const params = { key, code: key.length === 1 ? `Key${key.toUpperCase()}` : key, windowsVirtualKeyCode: keys[key], modifiers };
+      const enterText = key === "Enter" && !control ? { text: "\r", unmodifiedText: "\r" } : {};
+      await command("Input.dispatchKeyEvent", { type: "keyDown", ...params, ...enterText });
       await command("Input.dispatchKeyEvent", { type: "keyUp", ...params });
     };
     const type = (text: string) => command("Input.insertText", { text });
@@ -63,6 +89,9 @@ test("the window of a fork or a rewind lists the points of a session, says what 
     const state = (name: string) => evaluate<unknown>(`branchFixture.state.${name}`);
     // The pages that were asked for. The fixture mounts in strict mode, which runs the first read of a window twice.
     const reads = () => evaluate<unknown>("branchFixture.state.reads.filter((value,index,all)=>index===0||value!==all[index-1])");
+    await command("Page.enable");
+    await command("Page.addScriptToEvaluateOnNewDocument", { source: "Object.defineProperty(navigator,'platform',{get:()=>'Win32'})" });
+    await command("Emulation.setFocusEmulationEnabled", { enabled: true });
     await command("Page.navigate", { url: pathToFileURL(page).href });
     assert.equal(await wait("window.branchFixture"), true);
 
@@ -79,6 +108,8 @@ test("the window of a fork or a rewind lists the points of a session, says what 
     assert.equal(await evaluate(`${dialog}.querySelector('.reference-status').textContent`), "5 turns");
     assert.match(await evaluate<string>(consequence), /Turn 5, the last one, is removed from this session\.\nThe session then ends after turn 4\.\nThe prompt of turn 5 is put back in the composer, for you to edit and send\.\nFiles changed by this turn are not restored\.\nThe session as it is now is kept in a separate session, named after this one and marked “before rewind”\./);
     assert.equal(await evaluate(`${act}.textContent + '|' + ${act}.disabled + '|' + ${dialog}.querySelector('.branch-keep input').checked`), "Rewind|false|true");
+    // Rewind mode NEVER shows the Fork prompt editor.
+    assert.equal(await evaluate(`!${dialog}.querySelector('.branch-fork-prompt') && !${dialog}.querySelector('.branch-fork-editor')`), true);
     assert.deepEqual(await reads(), [null]);
 
     // The arrows move the selection, and the preview says the numbers of the turn that is selected.
@@ -103,6 +134,8 @@ test("the window of a fork or a rewind lists the points of a session, says what 
     // Tab in the filter switches to Fork: the end of the session is where a fork starts from.
     await press("Tab");
     assert.equal(await wait(`${mode}==='fork'`), true);
+    // Fork mode shows the optional Monaco Markdown prompt editor.
+    assert.equal(await wait(`!!${dialog}.querySelector('.branch-fork-prompt') && !!${dialog}.querySelector('.branch-fork-editor .monaco-editor')`), true);
     assert.equal(await evaluate(`${dialog}.querySelector('[role=radio][aria-checked=true]').textContent + '|' + ${act}.textContent + '|' + ${act}.disabled + '|' + !${dialog}.querySelector('.branch-keep')`), "Fork|Fork|false|true");
     assert.match(await evaluate<string>(consequence), /A new session starts with all 5 turns of this session\.\nThis session is not changed\.\nThe composer of the new session starts empty\./);
     assert.equal(await evaluate(`document.activeElement===${dialog}.querySelector('input[type=search]')`), true, "Tab keeps the focus in the filter.");
@@ -141,6 +174,8 @@ test("the window of a fork or a rewind lists the points of a session, says what 
 
     // Enter makes the fork: the buttons wait for the answer, a refusal keeps the window open with its reason.
     await evaluate("branchFixture.answer('session_in_use', true)");
+    await evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true, repeat:true}))");
+    assert.deepEqual(await state("forks"), [], "holding Enter must not confirm a newly opened window");
     await press("Enter");
     assert.equal(await wait(`${dialog}.querySelector('.branch-outcome [role=status]')?.textContent==='Creating the fork…'`), true);
     // Cancel stays available: closing never waits for the host.
@@ -175,7 +210,7 @@ test("the window of a fork or a rewind lists the points of a session, says what 
     assert.deepEqual(await state("forks"), ["run-3"]);
 
     // A message of the timeline opens the window on its own turn, whoever sent it: an agent's turn is then listed.
-    await evaluate("branchFixture.state.forks.length=0; branchFixture.answer(null); branchFixture.show('fork','3000')");
+    await evaluate("branchFixture.state.forks.length=0; branchFixture.state.forkPrompts.length=0; branchFixture.answer(null); branchFixture.show('fork','3000')");
     assert.equal(await wait(`${dialog} && ${selected}==='the review of the child is done'`), true);
     assert.equal(await evaluate(`${selected} + '|' + ${dialog}.querySelector('.branch-filter input[type=checkbox]').checked + '|' + ${mode}`), "the review of the child is done|false|fork");
     // A message sent while a turn ran belongs to that turn.
@@ -185,7 +220,74 @@ test("the window of a fork or a rewind lists the points of a session, says what 
     await press("Enter");
     assert.equal(await wait(`!${dialog}`), true);
     assert.deepEqual(await state("forks"), ["run-2"]);
+    assert.deepEqual(await state("forkPrompts"), [null]);
     assert.equal(await state("closed"), 3);
+
+    // Optional Fork prompt editor: multiline Markdown, arrow keys & Enter behave naturally, Ctrl+Enter forks & sends, Rewind hides it.
+    await evaluate("branchFixture.state.forks.length=0; branchFixture.state.forkPrompts.length=0; branchFixture.show('fork')");
+    assert.equal(await wait(`${dialog} && !!${dialog}.querySelector('.branch-fork-editor .monaco-editor')`), true);
+    await evaluate(`${dialog}.querySelector('.branch-fork-editor').focus()`);
+    assert.equal(await wait(`!!document.activeElement?.closest('.branch-fork-editor')`), true);
+    const forkEditorText = `(${dialog}.querySelector('.branch-fork-editor .view-lines')?.textContent ?? '').replaceAll('\\u00a0', ' ')`;
+    const initialEditorHeight = await evaluate<number>(`${dialog}.querySelector('.branch-fork-editor').getBoundingClientRect().height`);
+    await type("Line 1");
+    await keyDownUp("Enter");
+    await type("```ts");
+    await keyDownUp("Enter");
+    await type("const a = 1;");
+    await keyDownUp("Enter");
+    await type("```");
+    // Plain Enter in the prompt editor adds newlines instead of forking, and grows the editor.
+    assert.equal(await wait(`${forkEditorText}.includes('const a = 1;')`), true);
+    assert.equal(await wait(`${dialog}.querySelector('.branch-fork-editor').getBoundingClientRect().height > ${initialEditorHeight} + 16`), true);
+    assert.deepEqual(await state("forks"), []);
+    // Arrow keys inside the editor move the caret without changing the selected branch point.
+    await keyDownUp("ArrowDown");
+    await keyDownUp("ArrowUp");
+    assert.equal(await evaluate(`${dialog}.querySelector('[role=option][aria-selected=true]').classList.contains('branch-row-end')`), true);
+    await press("o", true);
+    assert.equal(await evaluate(`${dialog}.querySelector('.branch-filter input[type=checkbox]').checked`), true);
+    await evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true, ctrlKey:true, isComposing:true}))");
+    assert.deepEqual(await state("forks"), []);
+    await press("Tab");
+    assert.equal(await evaluate(mode), "fork");
+    // Button label and consequence summary reflect the entered prompt.
+    assert.equal(await evaluate(`${act}.textContent`), "Fork and send");
+    assert.match(await evaluate<string>(consequence), /Your prompt is sent immediately in the new session\./);
+    // Switching to Rewind hides the editor; switching back to Fork restores it with the draft intact.
+    await evaluate(`${dialog}.querySelector('[role=radio][data-mode=rewind]').click()`);
+    assert.equal(await wait(`${mode}==='rewind' && !${dialog}.querySelector('.branch-fork-prompt')`), true);
+    await evaluate(`${dialog}.querySelector('[role=radio][data-mode=fork]').click()`);
+    assert.equal(await wait(`${mode}==='fork' && ${forkEditorText}.includes('const a = 1;')`), true);
+    // Ctrl+Enter inside the Fork prompt editor creates the fork and passes the multiline prompt.
+    await evaluate(`${dialog}.querySelector('.branch-fork-editor').focus()`);
+    assert.equal(await wait(`!!document.activeElement?.closest('.branch-fork-editor')`), true);
+    await keyDownUp("Enter", true);
+    assert.equal(await wait(`!${dialog}`), true);
+    // Switching to Rewind moved selection from End of session to turn 5 (run-5), and switching back to Fork kept run-5 selected.
+    assert.deepEqual(await state("forks"), ["run-5"]);
+    assert.deepEqual((await state("forkPrompts") as (string | null)[]).map(value => value?.replaceAll("\r\n", "\n") ?? null), ["Line 1\n```ts\nconst a = 1;\n```"]);
+
+    // Prefilled /fork <prompt> populates the Fork editor, updates the summary, and submits on Enter from the filter.
+    await evaluate("branchFixture.state.forks.length=0; branchFixture.state.forkPrompts.length=0; branchFixture.show('fork', null, {}, true, 'Audit edge cases')");
+    assert.equal(await wait(`${dialog} && ${forkEditorText}.includes('Audit edge cases')`), true);
+    assert.equal(await evaluate(`${act}.textContent`), "Fork and send");
+    assert.match(await evaluate<string>(consequence), /Your prompt is sent immediately in the new session\./);
+    await press("Enter");
+    assert.equal(await wait(`!${dialog}`), true);
+    assert.deepEqual(await state("forks"), [null]);
+    assert.deepEqual(await state("forkPrompts"), ["Audit edge cases"]);
+
+    // The limit rejects only the overflowing edit, not the preceding valid keystroke.
+    await evaluate("branchFixture.show('fork',null,{},true,'x'.repeat(32767))");
+    assert.equal(await wait(`${dialog} && !${act}.disabled`), true);
+    await evaluate(`${dialog}.querySelector('.branch-fork-editor').focus()`);
+    await type("a");
+    await type("b");
+    await keyDownUp("Enter", true);
+    assert.equal(await wait(`!${dialog}`), true);
+    assert.equal(await evaluate("branchFixture.state.forkPrompts.at(-1)?.length"), 32768);
+    assert.equal(await evaluate("branchFixture.state.forkPrompts.at(-1)?.includes('a')"), true);
 
     // A rewind that does not keep what it removes says so, is remembered, and is sent as chosen.
     await evaluate("branchFixture.show('rewind','4000')");
@@ -259,15 +361,27 @@ test("the window of a fork or a rewind lists the points of a session, says what 
     assert.deepEqual(await reads(), [null, 51]);
     assert.match(await evaluate<string>(consequence), /Turns 20 to 150 \(131 turns\) are removed from this session\.\nThe session then ends after turn 19\./);
 
-    // The window fits a narrow page: the list goes above the preview, and nothing that scrolls does so sideways.
+    // The window fits a narrow page in both dark and light themes: the list goes above the preview, and nothing overflows sideways.
     await command("Emulation.setDeviceMetricsOverride", { width: 560, height: 620, deviceScaleFactor: 1, mobile: false });
+    await evaluate("branchFixture.close(); branchFixture.show('fork')");
+    assert.equal(await wait(`${dialog} && !!${dialog}.querySelector('.branch-fork-editor .monaco-editor')`), true);
     assert.equal(await wait(`getComputedStyle(${dialog}.querySelector('.branch-panes')).gridTemplateColumns.split(' ').length===1`), true);
-    assert.equal(await evaluate(`[...${dialog}.querySelectorAll('.app-window-body,.branch-panes,.branch-list,.branch-preview')].every(part=>part.scrollWidth<=part.clientWidth+1) && ${dialog}.querySelector('.app-window').getBoundingClientRect().right<=innerWidth`), true);
+    await evaluate(`${dialog}.querySelector('.branch-fork-editor').focus()`);
+    await type("long line\n".repeat(14));
+    assert.equal(await wait(`${dialog}.querySelector('.branch-fork-editor').offsetHeight >= 140`), true);
+    assert.equal(await evaluate(`${dialog}.querySelector('.branch-preview').getBoundingClientRect().bottom <= ${dialog}.querySelector('.branch-fork-prompt').getBoundingClientRect().top + 1`), true, "the stacked preview does not overlap a tall editor");
+    for (const theme of ["dark", "light"]) {
+      await evaluate(`document.documentElement.dataset.theme=${JSON.stringify(theme)}; document.body.classList.toggle('bp6-dark', ${theme === "dark"})`);
+      assert.equal(await evaluate(`[...${dialog}.querySelectorAll('.app-window-body,.branch-panes,.branch-list,.branch-preview,.branch-fork-prompt')].every(part=>part.scrollWidth<=part.clientWidth+1) && ${dialog}.querySelector('.app-window').getBoundingClientRect().right<=innerWidth`), true);
+    }
+    await evaluate(`${dialog}.querySelector('.branch-fork-editor').focus()`);
+    await press("Escape");
+    assert.equal(await wait(`!${dialog}`), true, "Escape in the editor closes the window");
   } finally {
     // Edge's launcher can exit while the browser it started goes on: the browser itself is asked to close.
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ id: 9999, method: "Browser.close" }));
     socket?.close();
-    if (browser && browser.exitCode === null) { const closed = new Promise<void>(resolve => browser!.once("exit", () => resolve())); browser.kill(); await Promise.race([closed, new Promise(resolve => setTimeout(resolve, testLimit(5000)))]); }
+    await endBrowser(browser);
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });

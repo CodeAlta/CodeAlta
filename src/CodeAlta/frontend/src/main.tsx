@@ -156,7 +156,7 @@ import { createTimelineScrollMemory, useExplicitNewestHistory, useTimelinePositi
 import { workspaceEditingSelector, type ShortcutAction } from "./shortcuts";
 import { typeKeyIntoPrompt } from "./promptTyping";
 import { createDraftIndicators, createLocalDrafts, draftSendFacts, draftStorageKey, givePromptBack, persistDraft, restoreDraft, transferPromptDraft,
-  createSessionComposerOwner, type PromptBackComposer } from "./promptDraft";
+  createPromptAutoSend, createSessionComposerOwner, type PromptAutoSend, type PromptBackComposer } from "./promptDraft";
 import type { UnsentPrompt } from "./timeline";
 import { SessionDraftStatus } from "./SessionDraftBadge";
 import { composerSizeKey, rememberComposerHeight } from "./composerHeight";
@@ -584,7 +584,7 @@ type SessionBookmarkHost = Readonly<{ hub: BookmarksHub; reveals: RevealRequests
  * two changes, which the window of the application carries through (the new session, its tab, the prompt).
  */
 type SessionBranchHost = Readonly<{ requests: BranchRequests;
-  fork: (session: WorkspaceSession, projectId: string | null, beforeRunId: string | null) => Promise<ForkResult>;
+  fork: (session: WorkspaceSession, projectId: string | null, beforeRunId: string | null, initialPrompt?: string | null) => Promise<ForkResult>;
   rewind: (session: WorkspaceSession, projectId: string | null, beforeRunId: string, keepRemovedTurns: boolean) => Promise<RewindResult> }>;
 
 const demoMode = import.meta.env.VITE_DEMO_MODE === "true";
@@ -870,7 +870,10 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   // A prompt typed in the New session tab is sent as soon as its session exists and holds the text.
   // A first message typed under the preview of a Claude Code conversation is sent the same way once its session holds it,
   // with the images pasted with it.
-  const autoSend = useRef<{ sessionId: string; text: string; images?: number } | null>(null);
+  const [autoSend] = useState(createPromptAutoSend);
+  useLayoutEffect(() => {
+    autoSend.observe(status?.hostEpoch, fileTabs.active ? null : sessionId);
+  }, [autoSend, status?.hostEpoch, sessionId, fileTabs.active]);
 
   function editLocalDraft(text: string) {
     localDrafts.edit(draftScope, text);
@@ -1987,11 +1990,12 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     if (creationAlive.current && intent === saveFollowUp.current) showSpace(leaving.spaceId, leaving.target, true);
   }
   // A session the shown space does not list: its own space is shown first.
-  function revealSession(session: WorkspaceSession, focusPrompt = false) {
+  function revealSession(session: WorkspaceSession, focusPrompt = false, onSelected?: () => void) {
     const target = { projectId: session.scopeKind === "project" ? session.projectId : null, sessionId: session.id,
-      then: focusPrompt ? focusPromptSoon : undefined };
-    if (currentSnapshot.current?.sessions.some(candidate => candidate.id === session.id)) selectProject(target.projectId, target.sessionId, focusPrompt);
-    else showSpace(sessionHome(spacesHub.getSnapshot().spaces, { spaceId: session.spaceId, projectId: target.projectId }).id, target);
+      then: () => { onSelected?.(); if (focusPrompt) focusPromptSoon(); } };
+    if (currentSnapshot.current?.sessions.some(candidate => candidate.id === session.id)) {
+      protectNavigation([session.id], () => { selectAdmittedProject(target.projectId, target.sessionId); target.then(); });
+    } else showSpace(sessionHome(spacesHub.getSnapshot().spaces, { spaceId: session.spaceId, projectId: target.projectId }).id, target);
   }
   const revealSessionLatest = useRef(revealSession); revealSessionLatest.current = revealSession;
   // Shows a space on one of its sessions: the one that waits for the user there. A session that just started is read first.
@@ -5557,11 +5561,12 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     return session;
   }
   function openImportedSession(session: WorkspaceSession, cliSessionId: string | undefined, send: Readonly<{ text: string; images: number }> | null) {
-    if (send) autoSend.current = { sessionId: session.id, text: send.text, images: send.images };
+    const epoch = currentHostEpoch.current;
     if (cliSessionId) setFileTabs(state => state.open.filter(tab => isClaudeCodeTab(tab) && tab.key === cliSessionId).reduce(dropClaudeCodeTab, state));
     keptSession.current = session.id;
-    revealSessionLatest.current(session);
-    focusPromptSoon();
+    revealSessionLatest.current(session, true, () => {
+      if (send && epoch && currentHostEpoch.current === epoch) autoSend.prepare(epoch, session.id, send.text, send.images);
+    });
   }
   async function showImportedSession(id: string, title: string, cliSessionId?: string) {
     const session = await findImportedSession(id, title);
@@ -6729,7 +6734,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
           }
           recordHandoff("");
           // The composer of the session sends what it was given, its attachments too: it refuses the images a model cannot read, and keeps them.
-          autoSend.current = { sessionId: selection.sessionId, text: handoff.text, images: handoff.images.length };
+          autoSend.prepare(epoch!, selection.sessionId, handoff.text, handoff.images.length);
           // The session now owns the text and the attachments; the New session tab starts empty again.
           if (handoff.scope === draftScope && localDrafts.peek(draftScope)?.revision === handoff.revision) editLocalDraft("");
           if (handoff.images.length) submissions.imageDrafts.replace(handoff.imageKey, handoff.images, []);
@@ -6787,35 +6792,53 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     const selection = selectedSessionInfoSelection(snapshot, selectedSession, projectId, selectedSessionId.current, selectedScope.current);
     if (view === "workspace" && owned && currentProjectWritable() && selection) branchHost.requests.open(selection.sessionId, mode);
   }
-  // A fork: the new session is listed, given the prompt of the turn it stops before as its draft, and opened in a tab.
-  async function forkSessionOfPane(row: WorkspaceSession, paneProjectId: string | null, beforeRunId: string | null, open = true): Promise<ForkResult> {
+  // A fork: the new session is listed, given either the optional initial prompt (to send at once) or the prompt of the turn it stops before as its draft, and opened in a tab.
+  async function forkSessionOfPane(row: WorkspaceSession, paneProjectId: string | null, beforeRunId: string | null, open = true, initialPrompt: string | null = null): Promise<ForkResult> {
     const epoch = status?.hostEpoch ?? undefined;
     const target = branchTarget(currentSnapshot.current, row, paneProjectId);
     if (!target) return { kind: "error", code: "scope_missing" };
+    const request = open ? branchHost.requests.forSession(row.id) : null;
     const result = await sessionBranch.fork(epoch, target, row.id, beforeRunId, mutation?.capability);
-    if (result.kind === "forked") branchHost.requests.done(row.id);
-    if (result.kind === "forked" && creationAlive.current) void showFork(result, epoch!, row.title, open);
+    if (request && result.kind === "forked") branchHost.requests.close(request);
+    if (result.kind === "forked" && creationAlive.current) void showFork(result, epoch!, row.title, open, initialPrompt);
     return result;
   }
-  async function showFork(result: Extract<ForkResult, { kind: "forked" }>, epoch: string, sourceTitle: string, open: boolean) {
+  async function showFork(result: Extract<ForkResult, { kind: "forked" }>, epoch: string, sourceTitle: string, open: boolean, initialPrompt: string | null = null) {
     const say = (key: MessageKey, parameters?: Readonly<Record<string, string | number>>) => translate(shownLocale.current, key, parameters);
+    const customPrompt = initialPrompt?.trim() ? initialPrompt : null;
     // The composer of the fork does not exist yet: the prompt waits for it as its draft. A draft that is there is never replaced.
-    const prompt = composerPrompt(result.prompt);
-    if (prompt) transferPromptDraft(key => localStorage.getItem(key), (key, value) => localStorage.setItem(key, value), result.id, prompt);
+    const prompt = customPrompt ?? composerPrompt(result.prompt);
+    const draftSaved = prompt ? transferPromptDraft(key => localStorage.getItem(key), (key, value) => localStorage.setItem(key, value), result.id, prompt) : false;
+    if (open || customPrompt) openingSession.current = result.id;
     let fresh: WorkspaceSnapshot | undefined;
     try { fresh = await workspace.snapshot({}, { timeoutMilliseconds: 30_000 }); } catch { /* The fork exists whatever the list says. */ }
     if (!creationAlive.current) return;
     const title = plainTitle(result.title || sourceTitle);
     const fork = fresh?.configured && currentHostEpoch.current === epoch ? (catalog.current ?? fresh).sessions.find(session => session.id === result.id) : undefined;
     if (!fresh || !fork) {
-      showToast({ message: say("The fork “{title}” was created, but it could not be opened from here. Look for it in the list of sessions.", { title }), intent: "warning", icon: "warning-sign", timeout: 12_000 });
+      showToast({
+        message: customPrompt
+          ? say("The fork “{title}” was created, but it could not be opened to send your prompt. Look for it in the list of sessions.", { title })
+          : say("The fork “{title}” was created, but it could not be opened from here. Look for it in the list of sessions.", { title }),
+        intent: "warning", icon: "warning-sign", timeout: 12_000,
+        action: customPrompt ? { text: say("Copy the prompt"), onClick: () => void navigator.clipboard.writeText(customPrompt).catch(() => { }) } : undefined,
+      });
       return;
     }
+    if (customPrompt && !draftSaved) {
+      showToast({
+        message: say("The fork “{title}” was created, but your prompt could not be placed in its composer. Copy it and send it manually.", { title }),
+        intent: "warning", icon: "warning-sign", timeout: 15_000,
+        action: { text: say("Copy the prompt"), onClick: () => void navigator.clipboard.writeText(customPrompt).catch(() => { }) },
+      });
+    }
     publishWorkspaceState({ kind: "ready", snapshot: fresh });
-    if (open) {
+    if (open || customPrompt) {
       keptSession.current = fork.id;
-      revealSessionLatest.current(fork);
-      focusPromptSoon();
+      // Only arm the send after navigation is admitted. A superseded opening must leave just the saved draft.
+      revealSessionLatest.current(fork, true, () => {
+        if (draftSaved && customPrompt && currentHostEpoch.current === epoch) autoSend.prepare(epoch, fork.id, customPrompt, 0, true);
+      });
     }
     showToast({ intent: "success", icon: "tick", timeout: 8000, message: result.turnCount === 0 ? say("The fork “{title}” was created empty.", { title })
       : say("The fork “{title}” was created with {turns}.", { title, turns: result.turnCount === 1 ? say("1 turn") : say("{count} turns", { count: result.turnCount }) }) });
@@ -6825,8 +6848,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     const epoch = status?.hostEpoch ?? undefined;
     const target = branchTarget(currentSnapshot.current, row, paneProjectId);
     if (!target) return { kind: "error", code: "scope_missing" };
+    const request = branchHost.requests.forSession(row.id);
     const result = await sessionBranch.rewind(epoch, target, row.id, beforeRunId, keepRemovedTurns, mutation?.capability);
-    if (result.kind === "rewound") branchHost.requests.done(row.id);
+    if (request && result.kind === "rewound") branchHost.requests.close(request);
     if (result.kind === "rewound" && creationAlive.current) void showRewind(result, epoch!, row);
     return result;
   }
@@ -6852,7 +6876,10 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     if (fresh?.configured && currentHostEpoch.current === epoch) publishWorkspaceState({ kind: "ready", snapshot: fresh });
     else showToast({ message: say("The session was rewound, but the list of sessions could not be read. Refresh the sessions to see it as it is now."), intent: "warning", icon: "warning-sign", timeout: 12_000 });
   }
-  branchActions.current = { fork: forkSessionOfPane, rewind: rewindSessionOfPane };
+  branchActions.current = {
+    fork: (row, paneProjectId, beforeRunId, initialPrompt) => forkSessionOfPane(row, paneProjectId, beforeRunId, true, initialPrompt ?? null),
+    rewind: rewindSessionOfPane,
+  };
 
   async function renameSessionRow(session: WorkspaceSession, title: string) {
     if (!isEditTarget(session) || session.id !== renamingId || !mutation || !rowAccess(session, session.projectId).rename) return;
@@ -7798,7 +7825,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                 onOpenCatalog={navigate} onOpenDocumentation={openDocumentation} onOpenReminders={openSelectedReminders} onOpenAttachments={pluginEpoch === null ? undefined : () => openSessionAttachments(row)} onOpenHelp={openHelp} onOpenCommands={openCommandSearch}
                 readReminders={readReminders} reminderActions={reminderActions} status={status} mutation={mutation}
                 activeReminderCount={activeReminders ? activeReminders.get(row.id) ?? 0 : null}
-                autoSend={autoSend.current?.sessionId === row.id ? { text: autoSend.current.text, images: autoSend.current.images, consume: () => { autoSend.current = null; } } : null}
+                autoSend={autoSend.forSession(status?.hostEpoch, row.id)}
                 submissions={submissions} timelineImages={timelineImages} toolRecords={toolRecords} steering={steering} compaction={compaction} abortRuns={abortRuns} queue={queue} draftIndicators={draftIndicators}
                 askActions={askActions} display={owners.display} scrollMemory={scrollMemory} runtimeReader={owners.runtimeReader}
                 permissionReviewer={owners.permissionReviewer} heldReviewer={owners.heldReviewer} inputReviewer={owners.inputReviewer} configuration={configurationState.snapshot}
@@ -8311,7 +8338,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     {backgroundDialog?.action === "fork" && dialogRow && rowAccess(dialogRow, backgroundDialog.projectId, backgroundDialog).fork &&
       <SessionBranchDialog key={dialogRow.id} title={plainTitle(dialogRow.title)} request={{ sessionId: dialogRow.id, mode: "fork", promptOffset: null }}
         host={{ readTurns: (before, signal) => readSessionTurns(workspaceApi.sessionTurns, backgroundDialog.hostEpoch!, dialogRow.id, before, signal),
-          fork: before => forkSessionOfPane(dialogRow, backgroundDialog.projectId, before, false) }}
+          fork: (before, initialPrompt) => forkSessionOfPane(dialogRow, backgroundDialog.projectId, before, false, initialPrompt ?? null) }}
         facts={{ canMutate: true }} onClose={() => setBackgroundDialog(null)} />}
     {backgroundDialog?.action === "continue" && backgroundDialog.hostEpoch && snapshot && dialogRow && inCloud(dialogRow)
       && rowAccess(dialogRow, backgroundDialog.projectId, backgroundDialog).open && owned && mutation?.capability.canMutate() &&
@@ -8742,7 +8769,7 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
   cloud?: Readonly<{ provider: string | null; projectPath: string | null; onOpenLink: (url: string) => void; onChanged: () => void;
     onTerminal: CloudTerminalRunner; continueRequest: CloudContinueRequest | null; folderBusy: boolean }> | null;
   /** A draft prompt to send once this session's composer holds it. */
-  autoSend?: { text: string; images?: number; consume: () => void } | null;
+  autoSend?: PromptAutoSend | null;
   /** The automation that started the session, named on the card of the prompt it sent. */
   automation?: AutomationOrigin;
   /** The work items the session proposes, shown over the top right corner of its timeline. */
@@ -8945,7 +8972,7 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
   const branchEpoch = branch && ownedSession && !demoMode ? status!.hostEpoch! : null;
   const branchDialogHost = useMemo<BranchDialogHost | null>(() => branch && branchEpoch ? {
     readTurns: (beforeTurn, signal) => readSessionTurns(workspaceApi.sessionTurns, branchEpoch, session.id, beforeTurn, signal),
-    fork: beforeRunId => branch.fork(session, selectedProjectId, beforeRunId),
+    fork: (beforeRunId, initialPrompt) => branch.fork(session, selectedProjectId, beforeRunId, initialPrompt ?? null),
     rewind: (beforeRunId, keepRemovedTurns) => branch.rewind(session, selectedProjectId, beforeRunId, keepRemovedTurns),
   } : null, [branch, branchEpoch, session, selectedProjectId]);
   // A request for a session that cannot be changed here is dropped.
@@ -9031,7 +9058,7 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
       lifetime={infoLifetime} canRead={() => !!mutation?.capability.canMutate()}
       spaceResources={sessionSpaces && !demoMode ? { spaces: sessionSpaces.spaces, read: () => sessionSpaces.read(session.id) } : null}
       target={ownedSession && !demoMode && mutation?.capability.canMutate() ? runtimeTarget(snapshot, { sessionId: session.id, projectId: selectedProjectId, path: session.workspacePath }, status?.hostEpoch ?? undefined) : null} />}
-    {branchRequest && branchDialogHost && <SessionBranchDialog key={`${branchRequest.mode}:${branchRequest.promptOffset ?? ""}`} title={plainTitle(session.title)} request={branchRequest} host={branchDialogHost}
+    {branchRequest && branchDialogHost && <SessionBranchDialog key={`${branchRequest.mode}:${branchRequest.promptOffset ?? ""}:${branchRequest.initialPrompt ?? ""}`} title={plainTitle(session.title)} request={branchRequest} host={branchDialogHost}
       facts={{ canMutate: !!mutation?.capability.canMutate(), running: running === true, question: askMode !== "none", background: backgroundRunning, draft: branchDraft }}
       keepRemovedTurns={readKeepRemovedTurns(key => localStorage.getItem(key))} onKeepRemovedTurns={keep => saveKeepRemovedTurns((key, value) => localStorage.setItem(key, value), keep)}
       onPoint={showBranchPoint} onClose={() => branch?.requests.close(branchRequest)} />}
@@ -9117,6 +9144,7 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
                 projectId: selectedProjectId, expectedProjectPath: selectedProjectId === null ? null : session.workspacePath } : null}
               onOpenCatalog={onOpenCatalog} onOpenDocumentation={onOpenDocumentation} timelineNotices={timelineNotices} liveState={ownedSession ? live : null} inputLifetime={infoLifetime} remindersTrigger={remindersTrigger} compactTrigger={compactTrigger} infoControl={infoControl} projectId={selectedProjectId} onOpenReminders={() => onOpenReminders(session.id, status.hostEpoch!, selectedProjectId)} onOpenAttachments={onOpenAttachments} onOpenHelp={onOpenHelp} onOpenCommands={onOpenCommands}
               onSideQuestion={ownedSession && !session.machineId ? question => { shellCommands.close(session.id); if (question) sideQuestions.ask(session.id, question); else sideQuestions.list(session.id); } : undefined}
+              onFork={branchDialogHost ? prompt => { shellCommands.close(session.id); branch?.requests.open(session.id, "fork", null, prompt || undefined); } : undefined}
               sideQuestionCount={sideQuestionView.threads.length}
               onSideQuestions={() => { if (sideQuestions.isOpen(session.id)) sideQuestions.close(session.id); else { shellCommands.close(session.id); sideQuestions.list(session.id); } }}
               shellCommands={ownedSession && !session.machineId && !inCloud(session) ? shellCommands : undefined} shellSlot={shellSlot}

@@ -21,7 +21,7 @@ export type SideQuestionTurn = Readonly<{ id: number; question: string; answer: 
   /** Why it failed: the status of the host (`unsupported`, `missing_session`…), with what the host said, if anything. */
   failure: Readonly<{ status: string; message: string | null }> | null }>;
 /** A side conversation: its first question and the follow-ups, the oldest first. */
-export type SideQuestionThread = Readonly<{ id: number; forkId?: string; turns: readonly SideQuestionTurn[] }>;
+export type SideQuestionThread = Readonly<{ id: number; forkId?: string; finishing?: boolean; turns: readonly SideQuestionTurn[] }>;
 /**
  * What the panel of a session shows: one thread, the list of the threads, an empty thread about to be asked
  * (`composing`), or nothing. The threads go from the least to the most recently asked.
@@ -39,7 +39,7 @@ const empty: SideQuestionView = Object.freeze({ threads: Object.freeze([]), show
 /** Cached threads are backed by hidden forks. Only standalone turns need to travel with a follow-up. */
 export function createSideQuestions(ask: SideQuestionAsk, limit = sideQuestionLimit, turnLimit = sideQuestionTurnLimit, host?: SideThreadHost) {
   const views = new Map<string, SideQuestionView>();
-  const hydrated = new Set<string>();
+  const hydrated = new Map<string, symbol>();
   const running = new Map<number, AbortController>();
   const listeners = new Set<() => void>();
   let next = 1;
@@ -68,7 +68,7 @@ export function createSideQuestions(ask: SideQuestionAsk, limit = sideQuestionLi
     (current(sessionId).threads.find(item => item.id === threadId)?.turns.length ?? 0) >= turnLimit;
   const canFollowUp = (sessionId: string, threadId: number) => {
     const thread = current(sessionId).threads.find(item => item.id === threadId);
-    return !!thread && !isFull(sessionId, threadId) && thread.turns.at(-1)?.state !== "running";
+    return !!thread && !thread.finishing && !isFull(sessionId, threadId) && thread.turns.at(-1)?.state !== "running";
   };
   const isOpen = (sessionId: string) => {
     const view = views.get(sessionId);
@@ -115,15 +115,17 @@ export function createSideQuestions(ask: SideQuestionAsk, limit = sideQuestionLi
   return {
     async load(sessionId: string) {
       if (!host || hydrated.has(sessionId)) return;
-      hydrated.add(sessionId);
+      // A restore may already be loading again when the pre-archive read finishes.
+      const read = Symbol();
+      hydrated.set(sessionId, read);
       try {
         const { threads } = await host(sessionId, "list");
-        if (!threads?.length || !hydrated.has(sessionId)) return;
+        if (!threads?.length || hydrated.get(sessionId) !== read) return;
         const view = current(sessionId);
         const saved = [...threads].reverse().filter(row => row.turns.length && !view.threads.some(thread => thread.forkId === row.forkId));
         set(sessionId, { ...view, threads: [...saved.map(row => ({ id: next++, forkId: row.forkId,
           turns: row.turns.map(item => ({ ...turn(item.question), answer: item.answer, state: "done" as const, askedAt: row.updatedAt })) })), ...view.threads] });
-      } catch { hydrated.delete(sessionId); }
+      } catch { if (hydrated.get(sessionId) === read) hydrated.delete(sessionId); }
     },
     /** Archiving removes the hidden journals. A later restore must read the source anew. */
     archived(sessionId: string) {
@@ -136,13 +138,23 @@ export function createSideQuestions(ask: SideQuestionAsk, limit = sideQuestionLi
     },
     async finish(sessionId: string, id: number, action: "delete" | "show") {
       const thread = current(sessionId).threads.find(item => item.id === id);
-      if (!thread || thread.turns.at(-1)?.state === "running") return;
+      if (!thread || thread.finishing || thread.turns.at(-1)?.state === "running") return;
       if (thread.forkId || action === "show") {
         if (!host) return;
-        await host(sessionId, action, thread.forkId, thread.forkId ? [] : thread.turns.map(item => ({ question: item.question, answer: priorAnswer(item.answer) })));
+        // The operation belongs to the thread even if the user lists, closes and reopens it.
+        const mark = (value: SideQuestionThread) => {
+          const view = current(sessionId);
+          if (view.threads.some(item => item.id === id))
+            set(sessionId, { ...view, threads: view.threads.map(item => item.id === id ? value : item) });
+        };
+        mark({ ...thread, finishing: true });
+        try {
+          await host(sessionId, action, thread.forkId, thread.forkId ? [] : thread.turns.map(item => ({ question: item.question, answer: priorAnswer(item.answer) })));
+        } catch (error) { mark(thread); throw error; }
       }
       const view = current(sessionId);
-      set(sessionId, { ...view, threads: view.threads.filter(item => item !== thread),
+      if (!view.threads.some(item => item.id === id)) return;
+      set(sessionId, { ...view, threads: view.threads.filter(item => item.id !== id),
         ...(view.shown === id ? { shown: null, listing: action === "delete" } : {}) });
     },
     /** What the panel of a session shows: the same object until it changes. */
@@ -171,7 +183,7 @@ export function createSideQuestions(ask: SideQuestionAsk, limit = sideQuestionLi
      */
     followUp(sessionId: string, threadId: number, question: string): number | null {
       const text = question.trim();
-      if (!text || !canFollowUp(sessionId, threadId)) return null;
+      if (!text || text.length > 16_384 || !canFollowUp(sessionId, threadId)) return null;
       // One question runs at a time in a panel: the one of another thread shown is stopped, as when a thread is shown.
       if (current(sessionId).shown !== threadId) stop(sessionId, current(sessionId).shown);
       const thread = current(sessionId).threads.find(item => item.id === threadId)!;
@@ -196,12 +208,14 @@ export function createSideQuestions(ask: SideQuestionAsk, limit = sideQuestionLi
       const view = current(sessionId);
       const thread = view.threads.find(thread => thread.id === id);
       if (!thread) return;
-      if (thread.forkId) void host?.(sessionId, "open", thread.forkId).catch(() => {});
+      if (thread.forkId && !thread.finishing) void host?.(sessionId, "open", thread.forkId).catch(() => {});
       if (view.shown !== id) stop(sessionId, view.shown);
       set(sessionId, { ...current(sessionId), shown: id, listing: false, composing: false });
     },
     /** Whether the panel of a session shows something: a thread, an empty one or the list. */
     isOpen(sessionId: string): boolean { return isOpen(sessionId); },
+    /** Stops the question that runs in the thread shown for a session, keeping what it answered so far. */
+    stop(sessionId: string) { stop(sessionId, current(sessionId).shown); },
     /** Closes the panel of a session, and stops the question of the thread it shows if that still runs. */
     close(sessionId: string) {
       if (!isOpen(sessionId)) return;

@@ -1,8 +1,11 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type PointerEvent } from "react";
-import { Button, InputGroup, Tag } from "@blueprintjs/core";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type PointerEvent } from "react";
+import { Button, Tag } from "@blueprintjs/core";
 import { ActivitySpinner } from "../ActivitySpinner";
 import { AppIcon } from "../AppIcon";
+import { isMacPlatform } from "../commandRegistry";
+import { dispatchComposerKey } from "../composerKeyboard";
 import { modalDialogOpen } from "../modalDialogs";
+import { MarkdownPromptEditor, type MarkdownPromptEditorHandle } from "../monaco/MarkdownPromptEditor";
 import { sessionTime } from "../sessionTime";
 import { useShellLanguage } from "../shellLanguage";
 import { TimelineGroupView } from "../TimelineEntryGroup";
@@ -62,28 +65,28 @@ export function SideQuestionPanel({ store, sessionId, active }: { store: SideQue
   // Null: the panel fits what it shows; a drag gives it a height of its own, in percent of the timeline, until a reset.
   const [height, setHeight] = useState<number | null>(null);
   const [draft, setDraft] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<number | null>(null);
   const panel = useRef<HTMLElement>(null);
   const body = useRef<HTMLDivElement>(null);
-  const field = useRef<HTMLInputElement>(null);
+  const field = useRef<MarkdownPromptEditorHandle>(null);
   const grip = useRef<HTMLDivElement>(null);
   const drag = useRef<{ id: number; y: number; height: number } | null>(null);
   const view = useSyncExternalStore(store.subscribe, () => store.view(sessionId));
   const visible = view.listing || view.composing || view.shown !== null;
   const thread = view.shown === null ? undefined : view.threads.find(item => item.id === view.shown);
   const turns = thread?.turns.length ?? 0;
+  const busy = !!thread?.finishing;
   useEffect(() => { if (active) void store.load(sessionId); }, [active, store, sessionId]);
-  useEffect(() => {
-    setFailed(false);
+  useLayoutEffect(() => {
+    setFailed(null);
+    field.current?.reset();
     setDraft("");
     if (view.composing) field.current?.focus();
-  }, [sessionId, view.revision, view.composing, view.shown]);
+  }, [sessionId, view.revision, view.composing, view.listing, view.shown]);
   async function finish(id: number, action: "delete" | "show") {
-    setBusy(true);
+    setFailed(null);
     try { await store.finish(sessionId, id, action); }
-    catch { setFailed(true); }
-    finally { setBusy(false); }
+    catch { if (store.view(sessionId).shown === id) setFailed(id); }
   }
   // A new question of the thread shown, or another thread: the panel scrolls to where it starts.
   useEffect(() => {
@@ -102,7 +105,7 @@ export function SideQuestionPanel({ store, sessionId, active }: { store: SideQue
   useEffect(() => {
     if (!active || !visible) return;
     const escape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || modalDialogOpen()) return;
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || modalDialogOpen()) return;
       event.preventDefault(); event.stopPropagation();
       store.close(sessionId);
     };
@@ -123,15 +126,21 @@ export function SideQuestionPanel({ store, sessionId, active }: { store: SideQue
   }
   // A thread that holds as many questions as it may takes no follow-up: the field starts another thread.
   const followsUp = thread !== undefined && !store.isFull(sessionId, thread.id);
+  const running = thread?.turns.at(-1)?.state === "running";
   const quote = view.composing ? view.quote : undefined;
   const tooLong = draft.length + (quote ? quote.length + 2 : 0) > 16_384;
-  const canAsk = !busy && !tooLong && (!followsUp || store.canFollowUp(sessionId, thread.id));
+  const canAsk = !busy && !running && !tooLong && (!followsUp || store.canFollowUp(sessionId, thread.id));
   function ask() {
-    const question = draft.trim();
-    if (!question || !canAsk) return;
-    if (followsUp) store.followUp(sessionId, thread.id, question);
-    else store.ask(sessionId, question);
-    setDraft("");
+    const raw = field.current?.value ?? draft;
+    const question = raw.trim();
+    const exceeds = raw.length + (quote ? quote.length + 2 : 0) > 16_384;
+    if (!question || !canAsk || exceeds || store.view(sessionId) !== view) return;
+    const sent = followsUp ? store.followUp(sessionId, thread.id, question) : store.ask(sessionId, question);
+    if (sent !== null) {
+      // Text and Enter can arrive before React ever renders a nonempty draft.
+      field.current?.reset();
+      setDraft("");
+    }
   }
   const count = view.threads.length;
   const placeholder = t(followsUp ? "Follow up…" : count ? "Ask another side question…" : "Ask a side question…");
@@ -167,41 +176,81 @@ export function SideQuestionPanel({ store, sessionId, active }: { store: SideQue
         title={t("Recent side questions")} onClick={() => store.list(sessionId)}>{t("Recent")}<Tag minimal round>{count}</Tag></Button>}
       <Button variant="minimal" size="small" icon={<AppIcon name="close" size={14} />} aria-label={t("Close")} title={t("Close (Esc)")} onClick={() => store.close(sessionId)} />
     </header>
-    <div ref={body} className="side-question-body">
-      {view.listing ? count ? <ul className="side-question-list">{[...view.threads].reverse().map(item => {
-        const first = item.turns[0], latest = item.turns.at(-1)!;
-        const asked = sessionTime(latest.askedAt, locale);
-        const preview = answerPreview(latest.answer);
-        return <li key={item.id} data-state={latest.state}><button type="button" onClick={() => store.show(sessionId, item.id)}>
-          <span className="side-question-row-head"><strong>{first.question}</strong>
-            {item.turns.length > 1 && <Tag minimal round>{t("{count} turns", { count: item.turns.length })}</Tag>}
-            <time dateTime={asked.dateTime} title={asked.title}>{asked.label}</time></span>
-          <span className="side-question-row-answer">
-            {latest.state === "running" ? <><ActivitySpinner size={12} />{t("Thinking…")}</>
-              : latest.state === "failed" ? <><AppIcon name="warning" size={12} />{t("Failed")}</>
-              : latest.state === "stopped" && !preview ? t("Stopped")
-              : preview}
-          </span>
-        </button></li>;
-      })}</ul>
-        : <div className="side-question-empty"><AppIcon name="chat" size={26} /><strong>{t("No side questions yet.")}</strong>
-          <span>{t("Ask one below: the session goes on, and nothing is added to its conversation.")}</span></div>
-      : thread ? thread.turns.map(turn => <SideQuestionTurnView key={turn.id} turn={turn} sessionId={sessionId} />)
-      : quote ? <blockquote>{quote}</blockquote>
-      : <div className="side-question-empty"><AppIcon name="chat" size={26} /><strong>{t("New side question")}</strong>
-        <span>{t("Ask one below: the session goes on, and nothing is added to its conversation.")}</span></div>}
+    <div className="side-question-content">
+      <div ref={body} className="side-question-body">
+        {view.listing ? count ? <ul className="side-question-list">{[...view.threads].reverse().map(item => {
+          const first = item.turns[0], latest = item.turns.at(-1)!;
+          const asked = sessionTime(latest.askedAt, locale);
+          const preview = answerPreview(latest.answer);
+          return <li key={item.id} data-state={latest.state}><button type="button" onClick={() => store.show(sessionId, item.id)}>
+            <span className="side-question-row-head"><strong>{first.question}</strong>
+              {item.turns.length > 1 && <Tag minimal round>{t("{count} turns", { count: item.turns.length })}</Tag>}
+              <time dateTime={asked.dateTime} title={asked.title}>{asked.label}</time></span>
+            <span className="side-question-row-answer">
+              {latest.state === "running" ? <><ActivitySpinner size={12} />{t("Thinking…")}</>
+                : latest.state === "failed" ? <><AppIcon name="warning" size={12} />{t("Failed")}</>
+                : latest.state === "stopped" && !preview ? t("Stopped")
+                : preview}
+            </span>
+          </button></li>;
+        })}</ul>
+          : <div className="side-question-empty"><AppIcon name="chat" size={26} /><strong>{t("No side questions yet.")}</strong>
+            <span>{t("Ask one below: the session goes on, and nothing is added to its conversation.")}</span></div>
+        : thread ? thread.turns.map(turn => <SideQuestionTurnView key={turn.id} turn={turn} sessionId={sessionId} />)
+        : quote ? <blockquote>{quote}</blockquote>
+        : <div className="side-question-empty"><AppIcon name="chat" size={26} /><strong>{t("New side question")}</strong>
+          <span>{t("Ask one below: the session goes on, and nothing is added to its conversation.")}</span></div>}
+      </div>
+      {thread && <div className="side-question-actions">
+        <Button className="side-question-delete" variant="minimal" size="small" icon={<AppIcon name="trash" size={13} />} disabled={busy || running} onClick={() => void finish(thread.id, "delete")}>{t("Delete thread")}</Button>
+        <Button className="side-question-fork" variant="outlined" size="small" icon={<AppIcon name="branch" size={13} />} disabled={busy || running} onClick={() => void finish(thread.id, "show")}>{t("Continue in a fork")}</Button>
+      </div>}
+      {failed === thread?.id && <p role="alert" className="side-question-alert"><AppIcon name="warning" size={13} /><span>{t("The side question failed.")}</span></p>}
+      {tooLong && <p role="alert" className="side-question-alert"><AppIcon name="warning" size={13} /><span>{t("A side question can have at most 16384 characters.")}</span></p>}
     </div>
-    {thread && <div className="side-question-actions">
-      <Button variant="minimal" size="small" disabled={busy || thread.turns.at(-1)?.state === "running"} onClick={() => void finish(thread.id, "delete")}>{t("Delete thread")}</Button>
-      <Button variant="outlined" size="small" disabled={busy || thread.turns.at(-1)?.state === "running"} onClick={() => void finish(thread.id, "show")}>{t("Continue in a fork")}</Button>
-    </div>}
-    {failed && <p role="alert">{t("The side question failed.")}</p>}
-    {tooLong && <p role="alert">{t("A side question can have at most 16384 characters.")}</p>}
     {/* A follow-up in the thread shown, sent once its latest answer has come, or the first question of another thread: the panel stays. */}
     <form className="side-question-ask" onSubmit={event => { event.preventDefault(); ask(); }}>
-      <InputGroup inputRef={field} size="small" value={draft} onValueChange={setDraft} maxLength={16_384} aria-label={placeholder}
-        placeholder={placeholder} leftIcon={<AppIcon name="chat" size={14} className="bp6-icon" />} />
-      <Button type="submit" size="small" intent="primary" icon={<AppIcon name="send" size={14} />} disabled={!draft.trim() || !canAsk} aria-label={t("Ask")} title={t("Ask")} />
+      <div className="side-question-composer">
+        <MarkdownPromptEditor
+          ref={field}
+          className="side-question-editor"
+          value={draft}
+          onChange={setDraft}
+          disabled={busy}
+          label={placeholder}
+          placeholder={placeholder}
+          minHeight={32}
+          maxHeight={160}
+          padding={6}
+          maxLength={16_384}
+          onKeyDown={event => {
+            const handled = dispatchComposerKey({
+              key: event.key,
+              ctrlKey: event.ctrlKey,
+              shiftKey: event.shiftKey,
+              altKey: event.altKey,
+              metaKey: event.metaKey,
+              repeat: event.repeat,
+              isComposing: event.nativeEvent.isComposing,
+              keyCode: event.nativeEvent.keyCode,
+              defaultPrevented: event.defaultPrevented,
+            }, ask, ask, isMacPlatform());
+            // Holding a send key must not start inserting newlines in the next question.
+            if (handled || event.repeat && event.key === "Enter" && !event.shiftKey && !event.altKey
+              && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+              event.preventDefault();
+              event.stopPropagation();
+            }
+          }}
+        />
+        <div className="side-question-composer-actions">
+          {running
+            ? <Button type="button" className="side-question-stop" size="small" intent="danger" variant="outlined" icon={<AppIcon name="stop" size={13} />}
+              aria-label={t("Stop")} title={t("Stop")} onClick={() => store.stop(sessionId)} />
+            : <Button type="submit" className="side-question-send" size="small" intent="primary" icon={<AppIcon name="send" size={14} />}
+              disabled={!draft.trim() || !canAsk} aria-label={t("Ask")} title={t("Ask (Enter; Shift+Enter for a new line)")} />}
+        </div>
+      </div>
     </form>
   </section>;
 }

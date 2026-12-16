@@ -1,12 +1,12 @@
 /* The window of a fork or a rewind of a session, the actions of a prompt of the timeline, and where a fork comes from. */
-.session-branch-dialog .app-window-body { container-type: inline-size; }
+dialog.session-branch-dialog[open] > .app-window > .app-window-body { container-type: inline-size; overflow-y: auto; }
 .branch-bar { display: flex; align-items: center; gap: 12px; margin: 10px 12px 0; }
 .branch-mode { display: inline-flex; flex: none; padding: 2px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); }
 .app-dialog .branch-mode > button:not(.bp6-button) { display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-weight: 550; }
 .app-dialog .branch-mode > button:not(.bp6-button)[aria-checked="true"] { background: var(--accent-soft); color: var(--text); box-shadow: inset 0 0 0 1px var(--accent); }
 .branch-mode-text { margin: 0; min-width: 0; color: var(--muted); font-size: 12px; }
 .branch-filter { margin-top: 10px; }
-.branch-panes { flex: 1 1 0; min-height: 0; display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); border-top: 1px solid var(--line); }
+.branch-panes { flex: 1 1 0; min-height: 96px; display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); border-top: 1px solid var(--line); }
 .branch-list { padding: 6px; }
 .branch-row { display: grid; grid-template-columns: 30px minmax(0, 1fr); column-gap: 8px; row-gap: 2px; padding: 6px 10px 6px 6px; border-radius: 5px; cursor: default; font-size: 13px; }
 .branch-row + .branch-row { margin-top: 1px; }
@@ -37,6 +37,17 @@
 .branch-consequence li[data-warning] > svg { flex: none; transform: translateY(2px); }
 .branch-block { display: flex; align-items: flex-start; gap: 6px; margin: 8px 0 0; padding-top: 8px; border-top: 1px solid var(--line); color: var(--text); font-weight: 550; }
 .branch-block > svg { flex: none; margin-top: 2px; color: var(--accent); }
+.branch-fork-prompt { flex: none; min-width: 0; display: flex; flex-direction: column; gap: 6px; padding: 8px 12px 10px; border-top: 1px solid var(--line); background: color-mix(in srgb, var(--panel-2) 35%, var(--panel)); }
+.branch-fork-prompt-header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.branch-fork-prompt-label { font-size: 12px; font-weight: 600; color: var(--text); cursor: default; }
+.branch-fork-prompt-hint { font-size: 11.5px; color: var(--muted); }
+.branch-fork-prompt > .prompt-editor.branch-fork-editor { --branch-editor-bg: color-mix(in srgb, var(--bg) 45%, var(--panel)); padding: 0 10px; border-radius: 8px; background: var(--branch-editor-bg); }
+.branch-fork-prompt > .prompt-editor.branch-fork-editor .monaco-editor,
+.branch-fork-prompt > .prompt-editor.branch-fork-editor .monaco-editor-background,
+.branch-fork-prompt > .prompt-editor.branch-fork-editor .monaco-editor .margin,
+.branch-fork-prompt > .prompt-editor.branch-fork-editor .monaco-editor .inputarea.ime-input { background-color: var(--branch-editor-bg); }
+.branch-fork-prompt > .prompt-editor.branch-fork-editor[data-placeholder]::after { top: 8px; left: 10px; right: 10px; }
+.branch-fork-prompt > .prompt-editor.branch-fork-editor:focus-within { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
 .branch-actions { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-top: 1px solid var(--line); }
 .branch-actions .bp6-control { flex: none; margin: 0; font-size: 12px; }
 .branch-outcome { flex: 1 1 0; min-width: 0; font-size: 12px; }
@@ -44,7 +55,7 @@
 .branch-actions .bp6-button { flex: none; }
 @container (max-width: 640px) {
   .branch-bar { flex-wrap: wrap; row-gap: 6px; }
-  .branch-panes { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(96px, 2fr) minmax(120px, 3fr); }
+  .branch-panes { min-height: 217px; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(96px, 2fr) minmax(120px, 3fr); }
   .branch-preview { border-inline-start: 0; border-top: 1px solid var(--line); }
   .branch-actions { flex-wrap: wrap; }
   .branch-outcome { flex-basis: 100%; order: 3; }
