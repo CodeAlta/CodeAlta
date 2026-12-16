@@ -425,8 +425,9 @@ public static class FleetSignInApprovals
     {
         if (company is null || company.AllowedDomains is null && company.AllowedTenants is null || company.AllowedDomains is { Count: > 0 } || company.AllowedTenants is { Count: > 0 }
             || !Uri.TryCreate(company.Issuer?.Trim(), UriKind.Absolute, out var issuer)) return false;
-        return !(issuer.Host.Equals("accounts.google.com", StringComparison.OrdinalIgnoreCase) || issuer.Host.Equals("login.microsoftonline.com", StringComparison.OrdinalIgnoreCase)
-            || issuer.Host.Equals("login.microsoft.com", StringComparison.OrdinalIgnoreCase) || issuer.Host.Equals("sts.windows.net", StringComparison.OrdinalIgnoreCase));
+        var host = issuer.Host.TrimEnd('.');
+        return !(host.Equals("accounts.google.com", StringComparison.OrdinalIgnoreCase) || host.Equals("login.microsoftonline.com", StringComparison.OrdinalIgnoreCase)
+            || host.Equals("login.microsoft.com", StringComparison.OrdinalIgnoreCase) || host.Equals("sts.windows.net", StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>Gets the digest of a change: what an approval binds to, whatever device computes it.</summary>

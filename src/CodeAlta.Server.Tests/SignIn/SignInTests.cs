@@ -1659,6 +1659,107 @@ public sealed class SignInTests
         Assert.IsNull(RedirectPortOf(await server.SendAsync(null, HttpMethod.Get, "/api/v1/sign-in/methods")));
     }
 
+    [TestMethod]
+    public async Task ProbingAProvider_IsOwnerOnly_RateLimited_AndRejectsUserInfoOrOversizedResponses()
+    {
+        await using var provider = await FakeOidcProvider.StartAsync(clientSecret: "company-secret");
+        await using var server = await ServerFixture.StartAsync(signIn: Options(provider), configure: options => new Hosting.CoordinatorServerOptions
+        {
+            DataRoot = options.DataRoot, Urls = options.Urls, TimeProvider = options.TimeProvider, ConfigureLogging = options.ConfigureLogging,
+            EnvironmentVariable = options.EnvironmentVariable, SignIn = options.SignIn,
+            RateLimits = new AuthenticationRateLimits { SignInProbe = new RateLimit(4, TimeSpan.FromMinutes(1)) },
+        });
+        using var owner = new TestDevice("Desktop");
+        using var node = new TestDevice("Mac mini");
+        using var member = new TestDevice("Member laptop");
+        var (setup, _) = await server.SetUpWithNodeAsync(owner, node);
+        var issuer = provider.Issuer.AbsoluteUri.TrimEnd('/');
+
+        // Enroll and approve a member: only an owner's controller device may probe provider addresses.
+        await ConfigureCompanyAsync(server, owner, provider, requireSso: false);
+        provider.Account = new FakeAccount("sam-probe", "sam@contoso.example", "Sam", []);
+        var (start, back) = await StartAsync(server, member, FleetSignInMethods.Company);
+        var completed = (await CompleteAsync(server, member, start, back)).Read<CompleteSignInResponse>();
+        var enrolled = await server.SendAsync(member, HttpMethod.Post, "/api/v1/enroll",
+            new EnrollRequest(string.Empty, member.PublicKey, member.Name, null, completed.Grant));
+        Assert.AreEqual(HttpStatusCode.Created, enrolled.Status, enrolled.Body.ToString());
+        var entry = await server.NextEntryAsync(owner, FleetDeviceListOperations.Add, member.DeviceId, member.PublicKey, FleetDeviceKinds.Controller, completed.Person.Id, setup.Organization.Id);
+        Assert.AreEqual(HttpStatusCode.OK, (await server.SendAsync(owner, HttpMethod.Post, $"/api/v1/devices/{member.DeviceId}/approve", new DeviceListChangeRequest(entry))).Status);
+
+        var memberProbe = await server.SendAsync(member, HttpMethod.Post, "/api/v1/sign-in/settings/probe", new ProbeSignInProviderRequest(issuer));
+        Assert.AreEqual((HttpStatusCode.Forbidden, FleetErrorCodes.Forbidden), Answer(memberProbe));
+
+        // UserInfo and overly long addresses are rejected before contacting any host.
+        var withUserInfo = await server.SendAsync(owner, HttpMethod.Post, "/api/v1/sign-in/settings/probe", new ProbeSignInProviderRequest("https://user:pass@idp.example"));
+        Assert.AreEqual((HttpStatusCode.BadRequest, SignInErrorCodes.SettingsInvalid), Answer(withUserInfo));
+        var tooLong = await server.SendAsync(owner, HttpMethod.Post, "/api/v1/sign-in/settings/probe", new ProbeSignInProviderRequest("https://idp.example/" + new string('a', 2050)));
+        Assert.AreEqual((HttpStatusCode.BadRequest, SignInErrorCodes.SettingsInvalid), Answer(tooLong));
+
+        // Trailing-dot Google host still requires allowed domains.
+        var held = (await server.SendAsync(owner, HttpMethod.Get, "/api/v1/sign-in/settings")).Read<SignInSettingsDto>();
+        var googleDot = await server.SendAsync(owner, HttpMethod.Put, "/api/v1/sign-in/settings", new SetSignInSettingsRequest(held.Version, [FleetSignInMethods.Company],
+            new CompanySignInSettings("https://accounts.google.com.", "client", "secret", AllowedDomains: [], AllowedTenants: []), false));
+        Assert.AreEqual((HttpStatusCode.BadRequest, SignInErrorCodes.SettingsInvalid), Answer(googleDot));
+        Assert.IsFalse(FleetSignInApprovals.LetsInEveryAccount(new CompanySignInSettings("https://accounts.google.com.", "client", AllowedDomains: [], AllowedTenants: [])));
+
+        // Past the rate limit (4/min; 3 already used above), probing returns 429 request.rate_limited.
+        Assert.AreEqual(HttpStatusCode.OK, (await server.SendAsync(owner, HttpMethod.Post, "/api/v1/sign-in/settings/probe", new ProbeSignInProviderRequest(issuer))).Status);
+        var limited = await server.SendAsync(owner, HttpMethod.Post, "/api/v1/sign-in/settings/probe", new ProbeSignInProviderRequest(issuer));
+        Assert.AreEqual((HttpStatusCode.TooManyRequests, CoordinatorErrorCodes.RateLimited), Answer(limited));
+    }
+
+    [TestMethod]
+    public async Task ExternalProviderClient_BlocksMetadataAndLoopbackAddresses_CapsResponseSize_AndMapsTimeouts()
+    {
+        // Blocked addresses: cloud metadata, link-local, unspecified, multicast, NAT64-wrapped metadata, and loopback outside test mode.
+        foreach (var blocked in new[]
+        {
+            "169.254.169.254", "169.254.0.1", "0.0.0.0", "0.1.2.3", "224.0.0.1", "255.255.255.255",
+            "::", "fe80::1", "fd00:ec2::254", "ff02::1", "::ffff:169.254.169.254", "64:ff9b::169.254.169.254",
+        })
+        {
+            Assert.IsTrue(ExternalSignInClient.IsBlockedProviderAddress(IPAddress.Parse(blocked), allowLoopback: false), blocked);
+            Assert.IsTrue(ExternalSignInClient.IsBlockedProviderAddress(IPAddress.Parse(blocked), allowLoopback: true), blocked);
+        }
+
+        foreach (var loopback in new[] { "127.0.0.1", "127.0.0.2", "::1", "::ffff:127.0.0.1" })
+        {
+            Assert.IsTrue(ExternalSignInClient.IsBlockedProviderAddress(IPAddress.Parse(loopback), allowLoopback: false), loopback);
+            Assert.IsFalse(ExternalSignInClient.IsBlockedProviderAddress(IPAddress.Parse(loopback), allowLoopback: true), loopback);
+        }
+
+        // Public, private LAN (RFC 1918), and Tailscale CGNAT addresses stay allowed for self-hosted identity providers over HTTPS.
+        foreach (var allowed in new[] { "93.184.216.34", "10.0.0.5", "172.16.0.10", "192.168.1.50", "100.64.0.12", "2001:db8::1", "fd7a:115c:a1e0::1" })
+        {
+            Assert.IsFalse(ExternalSignInClient.IsBlockedProviderAddress(IPAddress.Parse(allowed), allowLoopback: false), allowed);
+        }
+
+        // Oversized discovery document (> 1 MiB) is rejected cleanly as ProviderUnavailable.
+        using var hugeHandler = new StubHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(new string('x', 1024 * 1024 + 64)),
+        });
+        using var hugeClient = new ExternalSignInClient(new SignInOptions { ProviderHandler = hugeHandler }, TimeProvider.System);
+        var hugeError = await Assert.ThrowsExactlyAsync<ExternalSignInException>(() => hugeClient.ProbeAsync(
+            new ExternalProvider(FleetSignInMethods.Company, ExternalProviderKind.OpenIdConnect, new Uri("https://idp.example"), new SignInClient("probe"), "openid"),
+            CancellationToken.None));
+        Assert.AreEqual(SignInErrorCodes.ProviderUnavailable, hugeError.Code);
+
+        // Internal HTTP timeout (TaskCanceledException when caller did not cancel) maps to ProviderUnavailable.
+        using var timeoutHandler = new StubHttpHandler(_ => throw new TaskCanceledException("Simulated HTTP client timeout."));
+        using var timeoutClient = new ExternalSignInClient(new SignInOptions { ProviderHandler = timeoutHandler }, TimeProvider.System);
+        var timeoutError = await Assert.ThrowsExactlyAsync<ExternalSignInException>(() => timeoutClient.ProbeAsync(
+            new ExternalProvider(FleetSignInMethods.Company, ExternalProviderKind.OpenIdConnect, new Uri("https://idp.example"), new SignInClient("probe"), "openid"),
+            CancellationToken.None));
+        Assert.AreEqual(SignInErrorCodes.ProviderUnavailable, timeoutError.Code);
+    }
+
+    private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromResult(respond(request));
+    }
+
     private static int? RedirectPortOf(ApiAnswer methods)
     {
         var offered = methods.Read<SignInMethodsResponse>().Methods;

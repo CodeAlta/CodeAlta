@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Text.Json;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Protocols;
@@ -83,6 +84,8 @@ public sealed class ExternalSignInException : Exception
 public sealed class ExternalSignInClient : IDisposable
 {
     private const string TenantPlaceholder = "{tenantid}";
+    private const long MaxProviderResponseBytes = 1024 * 1024;
+    private static readonly IPAddress AwsIpv6Metadata = IPAddress.Parse("fd00:ec2::254");
 
     private readonly HttpClient _http;
     private readonly SignInOptions _options;
@@ -100,8 +103,11 @@ public sealed class ExternalSignInClient : IDisposable
         ArgumentNullException.ThrowIfNull(time);
         _options = options;
         _time = time;
-        _http = options.ProviderHandler is null ? new HttpClient() : new HttpClient(options.ProviderHandler, disposeHandler: false);
+        _http = options.ProviderHandler is null
+            ? new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, ConnectCallback = ConnectProviderAsync }, disposeHandler: true)
+            : new HttpClient(options.ProviderHandler, disposeHandler: false);
         _http.Timeout = TimeSpan.FromSeconds(20);
+        _http.MaxResponseContentBufferSize = MaxProviderResponseBytes;
         _http.DefaultRequestHeaders.UserAgent.ParseAdd("CodeAlta-Server");
     }
 
@@ -232,7 +238,7 @@ public sealed class ExternalSignInClient : IDisposable
     // OpenID Connect provider takes both, and must then send auth_time (OpenID Connect Core 3.1.2.1, 2).
     private static FreshAuthentication FreshAuthenticationOf(ExternalProvider provider)
         => IsMicrosoftHost(provider.Authority) ? FreshAuthentication.Prompt
-            : provider.Method == "google" || provider.Authority.Host.Equals("accounts.google.com", StringComparison.OrdinalIgnoreCase) ? FreshAuthentication.MaxAge
+            : provider.Method == "google" || provider.Authority.Host.TrimEnd('.').Equals("accounts.google.com", StringComparison.OrdinalIgnoreCase) ? FreshAuthentication.MaxAge
             : FreshAuthentication.Prompt | FreshAuthentication.MaxAge;
 
     /// <summary>
@@ -256,8 +262,12 @@ public sealed class ExternalSignInClient : IDisposable
     /// <param name="address">The address.</param>
     /// <returns>Whether its host is <c>login.microsoftonline.com</c>, <c>login.microsoft.com</c> or <c>sts.windows.net</c>.</returns>
     internal static bool IsMicrosoftHost(Uri address)
-        => address.Host.Equals("login.microsoftonline.com", StringComparison.OrdinalIgnoreCase) || address.Host.Equals("login.microsoft.com", StringComparison.OrdinalIgnoreCase)
-            || address.Host.Equals("sts.windows.net", StringComparison.OrdinalIgnoreCase);
+    {
+        var host = address.Host.TrimEnd('.');
+        return host.Equals("login.microsoftonline.com", StringComparison.OrdinalIgnoreCase)
+            || host.Equals("login.microsoft.com", StringComparison.OrdinalIgnoreCase)
+            || host.Equals("sts.windows.net", StringComparison.OrdinalIgnoreCase);
+    }
 
     [Flags]
     private enum FreshAuthentication
@@ -367,7 +377,8 @@ public sealed class ExternalSignInClient : IDisposable
             configuration = await OpenIdConnectConfigurationRetriever.GetAsync(address, new HttpDocumentRetriever(_http) { RequireHttps = !IsLoopbackHttp(new Uri(address)) },
                 cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception exception) when (exception is InvalidOperationException or IOException or HttpRequestException or ArgumentException or System.Text.Json.JsonException)
+        catch (Exception exception) when (exception is InvalidOperationException or IOException or HttpRequestException or ArgumentException or System.Text.Json.JsonException
+            || exception is OperationCanceledException && !cancellationToken.IsCancellationRequested)
         {
             throw new ExternalSignInException(SignInErrorCodes.ProviderUnavailable, $"The discovery document of {provider.Authority} cannot be read.", exception);
         }
@@ -380,7 +391,10 @@ public sealed class ExternalSignInClient : IDisposable
         // their tenant; for one tenant named by its domain, the same tenant by its id.
         if (!string.Equals(configuration.Issuer?.TrimEnd('/'), provider.Authority.AbsoluteUri.TrimEnd('/'), StringComparison.Ordinal)
             && !IsTenantTemplate(provider.Authority, configuration.Issuer) && EntraTenantOf(provider.Authority, configuration.Issuer) is null)
-            throw new ExternalSignInException(SignInErrorCodes.ProviderUnavailable, $"The discovery document of {provider.Authority} names the issuer '{configuration.Issuer}'.");
+        {
+            var reported = configuration.Issuer is { Length: > 200 } longIssuer ? longIssuer[..200] + "…" : configuration.Issuer;
+            throw new ExternalSignInException(SignInErrorCodes.ProviderUnavailable, $"The discovery document of {provider.Authority} names the issuer '{reported}'.");
+        }
         return configuration.Issuer!.TrimEnd('/');
     }
 
@@ -606,10 +620,88 @@ public sealed class ExternalSignInClient : IDisposable
         {
             return await Manager(provider).GetConfigurationAsync(cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception exception) when (exception is InvalidOperationException or IOException or HttpRequestException or ArgumentException)
+        catch (Exception exception) when (exception is InvalidOperationException or IOException or HttpRequestException or ArgumentException
+            || exception is OperationCanceledException && !cancellationToken.IsCancellationRequested)
         {
             throw new ExternalSignInException(SignInErrorCodes.ProviderUnavailable, $"The discovery document of {provider.Authority} cannot be read.", exception);
         }
+    }
+
+    // Connects to a provider only after checking every resolved address: blocks link-local/cloud metadata, unspecified,
+    // multicast, and (outside loopback test mode) loopback, while allowing private LAN/Tailnet addresses for self-hosted IdPs.
+    private async ValueTask<Stream> ConnectProviderAsync(SocketsHttpConnectionContext context, CancellationToken cancellationToken)
+    {
+        var host = context.DnsEndPoint.Host;
+        var addresses = IPAddress.TryParse(host, out var literal)
+            ? [literal]
+            : await Dns.GetHostAddressesAsync(host, cancellationToken).ConfigureAwait(false);
+        if (addresses.Length == 0)
+            throw new HttpRequestException($"The provider host '{host}' did not resolve to an address.");
+        foreach (var address in addresses)
+        {
+            if (IsBlockedProviderAddress(address, _options.AllowLoopbackHttpProviders))
+                throw new HttpRequestException($"The provider host '{host}' resolves to a blocked address.");
+        }
+
+        Exception? last = null;
+        foreach (var address in addresses)
+        {
+            var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+            try
+            {
+                await socket.ConnectAsync(address, context.DnsEndPoint.Port, cancellationToken).ConfigureAwait(false);
+                return new NetworkStream(socket, ownsSocket: true);
+            }
+            catch (Exception exception) when (exception is SocketException or OperationCanceledException && !cancellationToken.IsCancellationRequested)
+            {
+                socket.Dispose();
+                last = exception;
+            }
+            catch
+            {
+                socket.Dispose();
+                throw;
+            }
+        }
+
+        throw last ?? new HttpRequestException($"Could not connect to provider '{host}'.");
+    }
+
+    /// <summary>Gets whether an IP address is blocked for outbound OpenID Connect provider connections.</summary>
+    /// <param name="address">The resolved address.</param>
+    /// <param name="allowLoopback">Whether loopback addresses are allowed (test providers only).</param>
+    /// <returns>True when the connection must be refused.</returns>
+    internal static bool IsBlockedProviderAddress(IPAddress address, bool allowLoopback)
+    {
+        ArgumentNullException.ThrowIfNull(address);
+        if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
+        if (IPAddress.IsLoopback(address)) return !allowLoopback;
+        if (address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any) || address.Equals(IPAddress.Broadcast)) return true;
+        if (address.AddressFamily == AddressFamily.InterNetwork)
+        {
+            Span<byte> bytes = stackalloc byte[4];
+            if (!address.TryWriteBytes(bytes, out _)) return true;
+            // 0.0.0.0/8 (this network), 169.254.0.0/16 (link-local / cloud IMDS), 224.0.0.0/4+ (multicast & reserved).
+            return bytes[0] == 0 || bytes[0] == 169 && bytes[1] == 254 || bytes[0] >= 224;
+        }
+
+        if (address.AddressFamily == AddressFamily.InterNetworkV6)
+        {
+            if (address.IsIPv6LinkLocal || address.IsIPv6Multicast || address.IsIPv6SiteLocal || address.Equals(AwsIpv6Metadata)) return true;
+            Span<byte> bytes = stackalloc byte[16];
+            if (!address.TryWriteBytes(bytes, out _)) return true;
+            // NAT64 well-known prefix 64:ff9b::/96 embeds an IPv4 address in the last 4 bytes.
+            if (bytes[0] == 0x00 && bytes[1] == 0x64 && bytes[2] == 0xff && bytes[3] == 0x9b
+                && bytes[4] == 0 && bytes[5] == 0 && bytes[6] == 0 && bytes[7] == 0
+                && bytes[8] == 0 && bytes[9] == 0 && bytes[10] == 0 && bytes[11] == 0)
+            {
+                return IsBlockedProviderAddress(new IPAddress(bytes[12..16]), allowLoopback);
+            }
+
+            return false;
+        }
+
+        return true;
     }
 
     private ConfigurationManager<OpenIdConnectConfiguration> Manager(ExternalProvider provider)

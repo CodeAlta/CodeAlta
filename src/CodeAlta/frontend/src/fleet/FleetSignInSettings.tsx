@@ -6,7 +6,7 @@ import { ActivitySpinner } from "../ActivitySpinner";
 import { useShellLanguage } from "../shellLanguage";
 import type { MessageKey } from "../localization";
 import { serverProblem } from "./fleetServer";
-import { allowedValues, approvalLines, companyLinkMissing, companyTenants, confirmWays, groupRoleChoices, hasCompany, isEntraIssuer, letsInEveryAccount, linkOffers, newPersonRoleChange, providerKind, refuseNewPerson, removableLogin, requireSsoPasskeyProblem, signInCode, signInDraft, signInDraftProblem, signInProblem, signInSummary, unfilledDraftProblems, companyRedirect, redirectPortOf, redirectPortChange, type SignInCode as Code, type SignInDraft } from "./signIn";
+import { allowedValues, approvalLines, companyLinkMissing, companyTenants, confirmWays, groupRoleChoices, hasCompany, isEntraIssuer, isValidProviderAddress, letsInEveryAccount, linkOffers, newPersonRoleChange, providerKind, refuseNewPerson, removableLogin, requireSsoPasskeyProblem, signInCode, signInDraft, signInDraftProblem, signInProblem, signInSummary, unfilledDraftProblems, companyRedirect, redirectPortOf, redirectPortChange, type SignInCode as Code, type SignInDraft } from "./signIn";
 import { ConfirmPopover } from "../ConfirmPopover";
 import { SignInCode } from "./SignInCode";
 import { SignInMethodIcon } from "./SignInMethodIcon";
@@ -370,7 +370,7 @@ function SignInDialog({ server, epoch, api, view, logins, onClose }: {
   const issuer = draft.issuer.trim();
   useEffect(() => {
     // The address held was read when it was saved; another one is read once the owner stops typing.
-    if (!issuer || issuer === (view.issuer ?? "") || providerKind(issuer) === null) { setProbe(null); return; }
+    if (!issuer || issuer === (view.issuer ?? "") || !isValidProviderAddress(issuer)) { setProbe(null); return; }
     const abort = new AbortController();
     setProbe({ issuer, state: "reading" });
     const timer = setTimeout(() => {
@@ -490,11 +490,11 @@ function SignInDialog({ server, epoch, api, view, logins, onClose }: {
             <HTMLSelect className="fleet-sign-in-new-role" value={draft.newPersonRole} disabled={working} onChange={event => update({ newPersonRole: event.target.value })}
               options={[...newPersonChoices, ...(draft.groupRoles.length > 0 || draft.newPersonRole === refuseNewPerson ? [refuseNewPerson] : [])]
                 .map(choice => ({ value: choice, label: t(roleNames[choice]) }))} /></label>
-          {noGroupRole ? <Callout compact intent="warning" className="fleet-sign-in-no-group-role">
-            {t("People in none of these groups get this role at their next SSO sign-in, people already here included.")}</Callout>
-            : draft.newPersonRole === "admin" && <Callout compact intent="warning" className="fleet-sign-in-admin">
-              {t(everyAccount ? "Anyone with an account at this provider becomes an admin once you approve their computer."
-                : "Each new person becomes an admin once you approve their computer.")}</Callout>}
+          {noGroupRole && <Callout compact intent="warning" className="fleet-sign-in-no-group-role">
+            {t("People in none of these groups get this role at their next SSO sign-in, people already here included.")}</Callout>}
+          {draft.newPersonRole === "admin" && <Callout compact intent="warning" className="fleet-sign-in-admin">
+            {t(everyAccount ? "Anyone with an account at this provider becomes an admin once you approve their computer."
+              : "Each new person becomes an admin once you approve their computer.")}</Callout>}
           <Button className="fleet-sign-in-more" size="small" variant="minimal" icon={<AppIcon name={more ? "chevronDown" : "chevronRight"} size={14} />}
             text={t("More options: name shown, groups and roles, require SSO")} aria-expanded={more} onClick={() => setMore(value => !value)} />
           {more && <div className="fleet-sign-in-more-fields">

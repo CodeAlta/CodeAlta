@@ -332,9 +332,12 @@ public sealed class SignInService : IDisposable
     {
         const string Discovery = "/.well-known/openid-configuration";
         var trimmed = text?.Trim() ?? string.Empty;
+        if (trimmed.Length > 2048) throw Invalid("The address of the company's provider is too long.");
         if (trimmed.TrimEnd('/').EndsWith(Discovery, StringComparison.OrdinalIgnoreCase)) trimmed = trimmed.TrimEnd('/')[..^Discovery.Length];
         if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var issuer) || issuer.Scheme != Uri.UriSchemeHttps && !(_options.AllowLoopbackHttpProviders && issuer.IsLoopback))
             throw Invalid("The issuer of the company's provider must be an https:// address.");
+        if (!string.IsNullOrEmpty(issuer.UserInfo))
+            throw Invalid("The address of the company's provider cannot name a user or a password.");
         if (!string.IsNullOrEmpty(issuer.Query) || !string.IsNullOrEmpty(issuer.Fragment))
             throw Invalid("The address of the company's provider is its issuer or its discovery URL, without ? or #.");
         return issuer;
@@ -1044,7 +1047,7 @@ public sealed class SignInService : IDisposable
         var person = actor.Kind == FleetDeviceKinds.Controller && actor.OwnerPersonId is not null
             ? await _store.GetPersonAsync(actor.OwnerPersonId, cancellationToken).ConfigureAwait(false)
             : null;
-        if (person is null || person.Role != PersonRoles.Owner)
+        if (person is null || !person.IsActive || person.Role != PersonRoles.Owner)
             throw CoordinatorException.Forbidden(FleetErrorCodes.Forbidden, "Only a controller device of an owner changes how people sign in.");
         return person;
     }
@@ -1394,7 +1397,7 @@ public sealed class SignInService : IDisposable
     private static bool IsSeveralTenants(Uri issuer)
         => issuer.AbsolutePath.Trim('/').Split('/')[0].ToLowerInvariant() is "organizations" or "common" or "consumers";
 
-    private static bool IsGoogle(Uri issuer) => issuer.Host.Equals("accounts.google.com", StringComparison.OrdinalIgnoreCase);
+    private static bool IsGoogle(Uri issuer) => issuer.Host.TrimEnd('.').Equals("accounts.google.com", StringComparison.OrdinalIgnoreCase);
 
     private static bool CryptographicEquals(string left, string right)
         => System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(System.Text.Encoding.UTF8.GetBytes(left), System.Text.Encoding.UTF8.GetBytes(right));

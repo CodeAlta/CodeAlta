@@ -45,6 +45,7 @@ test("company sign-in needs an https issuer and a client id, and requiring it ne
   const draft = signInDraft(settings());
   assert.equal(signInDraftProblem(draft), null);
   assert.equal(signInDraftProblem({ ...draft, issuer: "http://idp.example" }), "The issuer is an https:// address.");
+  assert.equal(signInDraftProblem({ ...draft, issuer: "https://user:pass@idp.example" }), "The issuer is an https:// address.");
   assert.equal(signInDraftProblem({ ...draft, issuer: "http://127.0.0.1:5000" }), null, "a provider on this computer, for tests");
   assert.equal(signInDraftProblem({ ...draft, clientId: " " }), "SSO needs its client id.");
   assert.equal(signInDraftProblem({ ...draft, issuer: "", clientId: "" }), "SSO needs its issuer and client id.");
@@ -78,7 +79,9 @@ test("the kind of a provider is told by its address, the issuer or the discovery
   assert.equal(providerKind(""), null);
   assert.equal(providerKind("https://auth.example.com/application/o/codealta/.well-known/openid-configuration"), "own");
   assert.equal(providerKind("https://accounts.google.com"), "google");
+  assert.equal(providerKind("https://accounts.google.com."), "google");
   for (const tenant of ["organizations", "common", "Consumers"]) assert.equal(providerKind(`https://login.microsoftonline.com/${tenant}/v2.0`), "entra-multi", tenant);
+  assert.equal(providerKind("https://login.microsoftonline.com./organizations/v2.0"), "entra-multi");
   assert.equal(providerKind("https://login.microsoftonline.com/contoso.onmicrosoft.com/v2.0/.well-known/openid-configuration"), "entra");
 });
 

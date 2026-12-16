@@ -44,6 +44,14 @@ public sealed partial class FleetServerClient
             ?? throw new FleetServerException(response.StatusCode, FleetServerException.HttpErrorCode, null, "The server answered no sign-in methods.");
     }
 
+    /// <summary>Reads the ways a person may sign in to this server now, through this client (carrying tunnel access and pinned certificates).</summary>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>The methods.</returns>
+    /// <exception cref="FleetServerException">The server refused the call.</exception>
+    /// <exception cref="HttpRequestException">The server does not answer.</exception>
+    public Task<SignInMethodsResponse> GetSignInMethodsAsync(CancellationToken cancellationToken = default)
+        => SendAsync(HttpMethod.Get, "api/v1/sign-in/methods", null, FleetSignInJsonContext.Default.SignInMethodsResponse, cancellationToken);
+
     /// <summary>
     /// Starts a sign-in through the system browser: the server gives the address to open, which comes back to
     /// <paramref name="redirectUri"/>; or, for a method that uses a device code, the page and the code the person enters

@@ -74,9 +74,10 @@ internal sealed partial class DesktopFleetServers
     /// <exception cref="HttpRequestException">The server does not answer.</exception>
     public async Task<SignInMethodsResponse> GetLinkedSignInMethodsAsync(string linkId, CancellationToken cancellationToken)
     {
-        var link = _store.List().FirstOrDefault(candidate => candidate.Id == linkId) ?? throw new KeyNotFoundException($"No server link has the id '{linkId}'.");
+        if (!_store.List().Any(candidate => candidate.Id == linkId)) throw new KeyNotFoundException($"No server link has the id '{linkId}'.");
         if (_linkedMethods.TryGetValue(linkId, out var held) && DateTimeOffset.UtcNow - held.ReadAt < LinkedMethodsLifetime) return held.Methods;
-        var methods = await FleetServerClient.GetSignInMethodsAsync(link.Address, Handler, link.CertificatePin, cancellationToken).ConfigureAwait(false);
+        using var client = Client(linkId);
+        var methods = await client.GetSignInMethodsAsync(cancellationToken).ConfigureAwait(false);
         _linkedMethods[linkId] = (DateTimeOffset.UtcNow, methods);
         return methods;
     }
@@ -673,7 +674,7 @@ internal sealed partial class DesktopFleetServers
         int? port = null;
         try
         {
-            var methods = await FleetServerClient.GetSignInMethodsAsync(client.ServerAddress, Handler, client.CertificatePin, cancellationToken).ConfigureAwait(false);
+            var methods = await client.GetSignInMethodsAsync(cancellationToken).ConfigureAwait(false);
             port = methods.Methods.FirstOrDefault(static offered => offered.Id == FleetSignInMethods.Company)?.RedirectPort;
         }
         catch (Exception exception) when (exception is HttpRequestException or FleetServerException or JsonException)

@@ -197,7 +197,7 @@ export const refuseNewPerson = "refuse";
 export function providerKind(issuer: string): "own" | "entra" | "entra-multi" | "google" | null {
   let url: URL;
   try { url = new URL(issuer.trim()); } catch { return null; }
-  const host = url.hostname.toLowerCase();
+  const host = url.hostname.toLowerCase().replace(/\.+$/u, "");
   if (host === "accounts.google.com") return "google";
   if (!isEntraIssuer(issuer)) return "own";
   // One tenant only as the server reads it from the address, `<tenant>/v2.0` (a discovery URL of it too): any other
@@ -228,9 +228,17 @@ export function hasCompany(draft: SignInDraft): boolean {
 /** Whether an issuer is Microsoft Entra ID's (its host): a provider that never confirms an email, so its accounts are let in by tenant id. */
 export function isEntraIssuer(issuer: string): boolean {
   try {
-    const host = new URL(issuer.trim()).hostname.toLowerCase();
+    const host = new URL(issuer.trim()).hostname.toLowerCase().replace(/\.+$/u, "");
     return host === "login.microsoftonline.com" || host === "login.microsoft.com" || host === "sts.windows.net";
   } catch { return false; }
+}
+
+/** Whether a provider address is an https:// (or loopback http:// for tests) URL with no userinfo, query or fragment. */
+export function isValidProviderAddress(issuer: string): boolean {
+  let url: URL;
+  try { url = new URL(issuer.trim()); } catch { return false; }
+  return (url.protocol === "https:" || url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname))
+    && !url.username && !url.password && !url.search && !url.hash;
 }
 
 /**
@@ -255,9 +263,7 @@ export const unfilledDraftProblems: ReadonlySet<MessageKey> = new Set<MessageKey
  */
 export function signInDraftProblem(draft: SignInDraft, kind: string | null = providerKind(draft.issuer), hasPasskey = true): MessageKey | null {
   if (hasCompany(draft)) {
-    let url: URL | null = null;
-    try { url = new URL(draft.issuer.trim()); } catch { url = null; }
-    if (!url || url.protocol !== "https:" && !(url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)) || url.search || url.hash)
+    if (!isValidProviderAddress(draft.issuer))
       return "The issuer is an https:// address.";
     if (!draft.clientId.trim()) return "SSO needs its client id.";
     if (Number.isNaN(redirectPortOf(draft))) return "The port is a number from 1024 to 65535.";
