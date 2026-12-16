@@ -22,7 +22,7 @@ const reasons: Record<string, MessageKey> = {
   MissingPath: "Plugin folder not found", InvalidPackage: "Invalid plugin folder", UnsafeDirective: "Invalid plugin folder", UnsafePath: "Invalid plugin folder",
   Authentication: "Git authentication failed", HostKey: "Git connection refused", Certificate: "Git connection refused", Redirect: "Git connection refused",
   Rewrite: "Git connection refused", Offline: "Offline", Timeout: "Git request timed out", Limit: "Git limit exceeded", GitUnavailable: "Unavailable",
-  InvalidState: "Failed", Storage: "Failed", TargetChanged: "Plugin selection changed. Refresh and review again.",
+  InvalidState: "Failed", Storage: "Failed", AccessDenied: "File access denied", TargetChanged: "Plugin selection changed. Refresh and review again.",
 };
 const actions: Record<string, MessageKey> = { check: "Check updates", upgrade: "Upgrade", approve: "Review & install", forget: "Forget approval", remove: "Remove source" };
 const filters: Record<GitFilter, MessageKey> = { external: "External", updates: "Updates", pending: "Needs approval" };

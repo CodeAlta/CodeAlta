@@ -899,6 +899,67 @@ public sealed class PluginsRpcTests
         Assert.AreEqual(challenges, verifier.Challenges, "A closed service must not open a prompt.");
     }
 
+    [TestMethod]
+    public async Task GitFailure_MapsFileAccessDeniedSeparatelyFromVerificationUnavailable()
+    {
+        using var repo = new ExternalPluginRepository();
+        repo.Write("plugin.cs", "// one");
+        repo.Commit();
+        var catalog = new ProjectCatalog(new CatalogOptions { GlobalRoot = repo.Profile });
+        var projectDir = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(repo.Profile)!, "locked-project")).FullName;
+        var project = await catalog.UpsertFromPathAsync(projectDir);
+        await using var runtime = new PluginRuntimeManager();
+        await runtime.StartAsync(repo.Options with { GitOverride = repo.Client });
+        var verifier = new Presence { Available = true };
+        var service = new PluginsService(catalog, Epoch, runtime) { Verifier = verifier };
+
+        var fileDenied = service.Failure(new UnauthorizedAccessException("Access to the path is denied."));
+        Assert.AreEqual(("failed", "AccessDenied"), (fileDenied.Status, fileDenied.Reason));
+
+        var selectionChanged = service.Failure(new UnauthorizedAccessException("External plugin management is not available in this context."), stale: true);
+        Assert.AreEqual(("stale", (string?)null), (selectionChanged.Status, selectionChanged.Reason));
+
+        // End-to-end: a real filesystem permission failure reading the project config must not report system verification unavailable.
+        var configDir = Directory.CreateDirectory(Path.Combine(projectDir, ".alta")).FullName;
+        var configPath = Path.Combine(configDir, "config.toml");
+        File.WriteAllText(configPath, "# locked\n");
+        var inspect = new PluginsGitRequest(Epoch, project.Id, "inspect", "Project", Repo: ExternalPluginRepository.Url);
+        if (OperatingSystem.IsWindows())
+        {
+            var file = new FileInfo(configPath);
+            var acl = file.GetAccessControl(AccessControlSections.Access);
+            var deny = new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid, null), FileSystemRights.ReadData, AccessControlType.Deny);
+            acl.AddAccessRule(deny);
+            file.SetAccessControl(acl);
+            try
+            {
+                var reply = await service.GitAsync(inspect, default);
+                if (reply.Status != "ok") Assert.AreEqual(("failed", "AccessDenied"), (reply.Status, reply.Reason));
+            }
+            finally
+            {
+                acl.RemoveAccessRuleSpecific(deny);
+                file.SetAccessControl(acl);
+            }
+        }
+        else
+        {
+            var mode = File.GetUnixFileMode(configPath);
+            File.SetUnixFileMode(configPath, UnixFileMode.None);
+            try
+            {
+                var reply = await service.GitAsync(inspect, default);
+                if (reply.Status != "ok") Assert.AreEqual(("failed", "AccessDenied"), (reply.Status, reply.Reason));
+            }
+            finally { File.SetUnixFileMode(configPath, mode); }
+        }
+
+        // Once the service is closed (CanManage is false), unauthorized management remains unavailable.
+        service.CloseReviews();
+        var closed = service.Failure(new UnauthorizedAccessException("External plugin management is not available in this context."));
+        Assert.AreEqual(("unavailable", (string?)null), (closed.Status, closed.Reason));
+    }
+
     /// <summary>A built-in plugin that contributes nothing.</summary>
     public sealed class QuietPlugin : PluginBase;
 

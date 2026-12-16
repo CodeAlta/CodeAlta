@@ -51,6 +51,7 @@ export const pluginCardMessages = {
   "Git request timed out": ["Se agotó el tiempo de la solicitud Git", "Délai de la requête Git dépassé", "Zeitüberschreitung der Git-Anfrage", "Git リクエストがタイムアウトしました", "Git 请求超时"],
   "Git limit exceeded": ["Límite de Git superado", "Limite Git dépassée", "Git-Limit überschritten", "Git の制限を超えました", "超出 Git 限制"],
   "Git operation failed": ["Falló la operación Git", "Échec de l’opération Git", "Git-Vorgang fehlgeschlagen", "Git 操作に失敗しました", "Git 操作失败"],
+  "File access denied": ["Acceso al archivo denegado", "Accès au fichier refusé", "Dateizugriff verweigert", "ファイルへのアクセスが拒否されました", "文件访问被拒绝"],
   "Plugin check failed": ["Error al comprobar el plugin", "Échec de la vérification du plugin", "Plugin-Prüfung fehlgeschlagen", "プラグインの確認に失敗", "插件检查失败"],
   "Plugin review already open.": ["Ya hay una revisión abierta.", "Une vérification est déjà ouverte.", "Eine Plugin-Prüfung ist bereits geöffnet.", "プラグインの確認画面が開いています。", "已有打开的插件审阅。"],
   "Source conflict": ["Conflicto de origen", "Conflit de sources", "Quellenkonflikt", "ソースの競合", "来源冲突"],

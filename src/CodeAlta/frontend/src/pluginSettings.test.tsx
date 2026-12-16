@@ -359,6 +359,8 @@ test("Git verification unavailability preserves the operating system reason and 
     assert.equal(formatGitFailure("unavailable", reason, t), `${t("System verification unavailable.")} ${reason}`);
     assert.equal(formatGitFailure("unavailable", null, t), t("System verification unavailable."));
     assert.equal(formatGitFailure("failed", "Authentication", t), t("Git authentication failed"));
+    assert.equal(formatGitFailure("failed", "AccessDenied", t), t("File access denied"));
+    assert.notEqual(formatGitFailure("failed", "AccessDenied", t), t("System verification unavailable."));
     assert.equal(formatGitFailure("busy", null, t), t("Plugin review already open."));
   }
 

@@ -218,12 +218,14 @@ internal sealed partial class PluginsService
         if (CurrentReview() is { } pending) Drop(pending, "unavailable");
     }
 
-    private static PluginsGitResponse Failure(Exception ex) => ex switch
+    internal PluginsGitResponse Failure(Exception ex, bool stale = false) => ex switch
     {
         ExternalPluginException { Problem: ExternalPluginProblem.TargetChanged } => new("stale"),
         ExternalPluginException problem => new("failed", Reason: problem.Problem.ToString()),
         ArgumentException => new("invalid"),
-        UnauthorizedAccessException => new("unavailable"),
+        UnauthorizedAccessException when !CanManage => new("unavailable"),
+        UnauthorizedAccessException when stale => new("stale"),
+        UnauthorizedAccessException => new("failed", Reason: "AccessDenied"),
         _ => new("failed"),
     };
 
@@ -263,7 +265,11 @@ internal sealed partial class PluginsService
             }
             return await PrepareAsync(request, project, null, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException) { return Failure(ex); }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Failure(ex);
+        }
     }
 
     private async Task<bool> ScopeCurrentAsync(SettingsProjectScope.Resolution project, CancellationToken token)
@@ -323,6 +329,7 @@ internal sealed partial class PluginsService
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            token.ThrowIfCancellationRequested();
             var failure = Failure(ex);
             return new(failure.Status, Reason: failure.Reason);
         }
@@ -465,6 +472,11 @@ internal sealed partial class PluginsService
             }
             return new("ok", Review: view);
         }
+        catch (UnauthorizedAccessException ex)
+        {
+            token.ThrowIfCancellationRequested();
+            return Failure(ex, stale: !affected.SequenceEqual(Affected(owner, ids)));
+        }
         finally { if (!retained) manager.Dispose(); }
     }
 
@@ -541,7 +553,9 @@ internal sealed partial class PluginsService
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            var result = Failure(ex);
+            token.ThrowIfCancellationRequested();
+            var stale = ex is UnauthorizedAccessException && !pending.Affected.SequenceEqual(Affected(pending.Owner, pending.View.Changes.Select(c => c.Id)));
+            var result = Failure(ex, stale);
             reply = new(result.Status, true, Reason: result.Reason);
             return result;
         }
