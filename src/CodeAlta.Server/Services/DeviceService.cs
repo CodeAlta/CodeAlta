@@ -213,6 +213,11 @@ public sealed class DeviceService
         if (!await SignInStore.RegisterSignedInDeviceAsync(device, audit with { ActorPersonId = grant.PersonId, Details = $"{{\"kind\":\"controller\",\"by\":\"{grant.Method}\"}}" },
                 cancellationToken).ConfigureAwait(false))
         {
+            if (await _store.GetPersonAsync(grant.PersonId, cancellationToken).ConfigureAwait(false) is not { IsActive: true })
+            {
+                await _store.AppendAuditAsync(audit with { ActorPersonId = grant.PersonId, Result = Identity.SignIn.SignInErrorCodes.GrantInvalid }, cancellationToken).ConfigureAwait(false);
+                throw CoordinatorException.Unauthenticated(Identity.SignIn.SignInErrorCodes.GrantInvalid, "This sign-in is no longer valid.");
+            }
             await _store.AppendAuditAsync(audit with { Result = CoordinatorErrorCodes.DeviceExists }, cancellationToken).ConfigureAwait(false);
             throw CoordinatorException.Conflict(CoordinatorErrorCodes.DeviceExists, "A device with this key is already registered.");
         }

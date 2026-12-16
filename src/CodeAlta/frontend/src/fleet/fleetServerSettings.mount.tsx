@@ -39,10 +39,10 @@ const campaign = (request: FleetUpdateStartRequest): FleetUpdateCampaignView => 
     state: machine.online ? "switching" : "pending", running: machine.version, message: null, online: machine.online })) });
 // Passkeys, Microsoft and GitHub on, Google not registered by the project yet, no company sign-in; the owner linked nothing.
 let signIn: FleetSignInSettingsView = { methods: [
-  { id: "company", name: "Company sign-in", enabled: false, available: false }, { id: "passkey", name: "Passkey", enabled: true, available: true },
+  { id: "company", name: "SSO", enabled: false, available: false }, { id: "passkey", name: "Passkey", enabled: true, available: true },
   { id: "microsoft", name: "Microsoft", enabled: true, available: true }, { id: "google", name: "Google", enabled: true, available: false },
   { id: "github", name: "GitHub", enabled: true, available: true }], issuer: null, clientId: null, hasClientSecret: false, displayName: null, groupsClaim: "groups", groupRoles: [],
-  requireSso: false, version: 0, updatedAt: null, allowedDomains: [], allowedTenants: [] };
+  requireSso: false, version: 0, updatedAt: null, allowedDomains: [], allowedTenants: [], everyAccount: false, newPersonRole: null, redirectPort: null };
 let logins: FleetSignInLoginView[] = [];
 const unavailable = async () => { throw new Error("not in this fixture"); };
 // Left, the page is empty; the recovery key of the person links it again.
@@ -51,6 +51,7 @@ let linked = true;
 let statusDelay = 0;
 let reads = 0;
 let announce: (() => void) | null = null;
+let releaseProbe: (() => void) | null = null;
 const api: FleetServerApi = {
   status: async () => {
     reads++;
@@ -104,7 +105,7 @@ const api: FleetServerApi = {
     updates = { ...updates, policy: { ...updates.policy, mode: request.mode, pinnedVersion: request.pinnedVersion, window: request.window, timeZone: request.timeZone } };
     return { status: "ok", message: null };
   },
-  signInSettings: async () => ({ status: "ok", settings: signIn, logins, message: null, approvals, linkApprovals }),
+  signInSettings: async () => ({ status: "ok", settings: signIn, logins, message: null, approvals, linkApprovals, offered: null }),
   approveSignInLink: async (request: { approvalId: string; digest: string }) => {
     calls.push(JSON.stringify({ approvedLink: request.approvalId, digest: request.digest }));
     linkApprovals = linkApprovals.filter(approval => approval.id !== request.approvalId);
@@ -117,15 +118,17 @@ const api: FleetServerApi = {
   },
   setSignInSettings: async (request: FleetSignInSettingsRequest) => {
     calls.push(JSON.stringify({ signIn: { version: request.version, enabled: request.enabled, issuer: request.issuer, clientId: request.clientId, secret: request.clientSecret,
-      name: request.displayName, requireSso: request.requireSso, domains: request.allowedDomains, confirmWith: request.confirmWith } }));
+      name: request.displayName, requireSso: request.requireSso, domains: request.allowedDomains, newPersonRole: request.newPersonRole, redirectPort: request.redirectPort,
+      confirmWith: request.confirmWith } }));
     // As the server: a change of the company sign-in waits for the owner to sign in again.
-    if (request.issuer !== signIn.issuer && !request.confirmWith) return { status: "sign_in.confirmation_required", settings: null, logins: [], message: null, approvals: null, linkApprovals: null };
+    if (request.issuer !== signIn.issuer && !request.confirmWith) return { status: "sign_in.confirmation_required", settings: null, logins: [], message: null, approvals: null, linkApprovals: null, offered: null };
     // As the server: the Microsoft account the person picks to confirm is not one linked to them.
-    if (request.confirmWith === "microsoft") return { status: "sign_in.not_linked", settings: null, logins: [], message: "This account is not linked to you: confirm with a method linked to you.", approvals: null, linkApprovals: null };
+    if (request.confirmWith === "microsoft") return { status: "sign_in.not_linked", settings: null, logins: [], message: "This account is not linked to you: confirm with a method linked to you.", approvals: null, linkApprovals: null, offered: null };
     signIn = { ...signIn, version: signIn.version + 1, issuer: request.issuer, clientId: request.clientId, hasClientSecret: !!request.clientSecret, displayName: request.displayName,
-      requireSso: request.requireSso, allowedDomains: request.allowedDomains ?? [], methods: signIn.methods.map(method => ({ ...method, enabled: request.enabled.includes(method.id),
+      requireSso: request.requireSso, allowedDomains: request.allowedDomains ?? [], newPersonRole: request.newPersonRole,
+      redirectPort: request.redirectPort === null ? signIn.redirectPort ?? null : request.redirectPort || null, methods: signIn.methods.map(method => ({ ...method, enabled: request.enabled.includes(method.id),
         name: method.id === "company" ? request.displayName ?? method.name : method.name, available: method.id === "company" ? !!request.issuer : method.available })) };
-    return { status: "ok", settings: signIn, logins: [], message: null, approvals: null, linkApprovals: null };
+    return { status: "ok", settings: signIn, logins: [], message: null, approvals: null, linkApprovals: null, offered: null };
   },
   // GitHub gives a code and waits for the person, until Cancel; the others link at once.
   startSignInCode: async (request: FleetSignInCodeRequest) => {
@@ -153,6 +156,15 @@ const api: FleetServerApi = {
     logins = logins.filter(login => login.id !== request.loginId);
     return { status: "ok", message: null };
   },
+  // As the server: the address of a provider is read without saving it; one with "nothing" in it answers nothing there.
+  probeSignInProvider: async (request: { issuer: string }) => {
+    calls.push(JSON.stringify({ probe: request.issuer }));
+    if (request.issuer.includes("slow.example")) await new Promise<void>(resolve => { releaseProbe = resolve; });
+    const issuer = request.issuer.replace(/\/\.well-known\/openid-configuration$/u, "");
+    if (issuer.includes("nothing")) return { status: "sign_in.invalid_settings", message: "The provider's discovery document could not be read.", issuer: null, kind: null, tenantId: null };
+    const entra = issuer.startsWith("https://login.microsoftonline.com/");
+    return { status: "ok", message: null, issuer, kind: entra ? (issuer.includes("/organizations/") ? "entra-multi" : "entra") : "own", tenantId: null };
+  },
   openSignInPage: async (request: { handle: string }) => { calls.push(JSON.stringify({ openPage: request.handle })); return { status: "ok", message: null }; },
   watch: async (_: unknown, options?: { signal?: AbortSignal }) => (async function* () {
     while (!options?.signal?.aborted) {
@@ -164,16 +176,20 @@ const api: FleetServerApi = {
   create: unavailable, join: unavailable, revoke: unavailable, signInMethods: unavailable, joinWithSignIn: unavailable,
 };
 Object.assign(window, { fleetFixture: { calls, skip: (count: number) => { skippedEntries = count; },
+  releaseProbe: () => releaseProbe?.(), changeSettings: () => { signIn = { ...signIn, version: signIn.version + 1 }; announce?.(); },
   unlink: () => { linked = false; }, slow: (milliseconds: number) => { statusDelay = milliseconds; }, announce: () => announce?.(), reads: () => reads,
   // A person who signs in with the company's account and a Microsoft account (a passkey is linked by the test).
   logins: () => { logins = [
     { method: "company", name: "alex@contoso.example", createdAt: "2026-11-01T08:00:00Z", lastUsedAt: null, id: "a_company" },
     { method: "microsoft", name: "alex@outlook.com", createdAt: "2026-11-02T08:00:00Z", lastUsedAt: null, id: "a_microsoft" }]; },
+  // The owner turned on the company's sign-in, Contoso, without linking their own account.
+  company: () => { signIn = { ...signIn, issuer: "https://login.contoso.example", clientId: "contoso-client", displayName: "Contoso",
+    methods: signIn.methods.map(method => method.id === "company" ? { ...method, name: "Contoso", enabled: true, available: true } : method) }; },
   askLink: () => { linkApprovals = [{ id: "link-1", requestedBy: "Laptop", method: "passkey", digest: "digest-of-the-link-shown", expiresAt: "2026-11-04T12:10:00Z" }]; },
   ask: () => { approvals = [{ id: "approval-1", requestedBy: "Office desktop", issuer: "https://login.contoso.example", clientId: "contoso-client", secretChanges: true,
     allowedDomains: ["contoso.example"], allowedTenants: [], requireSso: true, enabled: ["company", "passkey"], expiresAt: "2026-11-04T12:10:00Z",
     digest: "digest-of-the-change-shown", displayName: "Contoso", groupsClaim: "roles", groupRoles: [{ group: "g-admins", role: "admin" }], secretRemoved: false,
-    breakGlassPersonId: null, companyOff: false }]; } } });
+    breakGlassPersonId: null, companyOff: false, newPersonRole: null, everyAccount: false }]; } } });
 
 createRoot(document.getElementById("root")!).render(<StrictMode>
   <ShellLanguageContext.Provider value={{ locale: "en", choice: "en", setLanguage: () => {} }}>

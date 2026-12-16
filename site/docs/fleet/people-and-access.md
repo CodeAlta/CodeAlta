@@ -22,7 +22,7 @@ The people are a table: narrow it with **Filter** and the **Role**, **Team** and
   <figcaption class="small text-secondary mt-2">People and access: what waits for you, then the people of your organization.</figcaption>
 </figure>
 
-Until then they are listed as **Invited**, and **Expired** once their code no longer works. If their code expired or was lost, the paper plane at the end of their row gives them a new one, and the codes given before stop working. People who sign in with your company's sign-in join without an invitation, as members.
+Until then they are listed as **Invited**, and **Expired** once their code no longer works. If their code expired or was lost, the paper plane at the end of their row gives them a new one, and the codes given before stop working. People who sign in with your SSO join without an invitation, with the role of new people the owner chose (a member unless set otherwise).
 
 ## Roles
 
@@ -34,7 +34,7 @@ Until then they are listed as **Invited**, and **Expired** once their code no lo
 | **Auditor** | Reads the audit log, statistics and who can do what; changes nothing |
 | **Guest** | Only what is shared with them |
 
-Change a role with the menu on the row of the person. With your company's sign-in, **Roles from groups** can give them instead, by the id of each group (see [Fleet](readme.md)). No role reads what others did not share: an owner or an admin sees that a session exists and what it costs, never what it says. The organization always keeps an owner.
+Change a role with the menu on the row of the person. With your SSO, **Roles from groups** can give them instead, by the id of each group (see [Fleet](readme.md)). No role reads what others did not share: an owner or an admin sees that a session exists and what it costs, never what it says. The organization always keeps an owner.
 
 ## Teams and team machines
 

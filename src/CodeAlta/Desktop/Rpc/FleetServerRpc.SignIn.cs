@@ -150,6 +150,18 @@ internal sealed partial class FleetServerService
                 // A server before link approvals has none; a device list that does not verify shows none to approve.
             }
 
+            // The methods the server offers, which are the ones the person may link: for every person, an owner's settings aside.
+            FleetSignInMethodView[]? offered = null;
+            try
+            {
+                offered = [.. (await _servers.GetLinkedSignInMethodsAsync(request.LinkId, cancellationToken).ConfigureAwait(false)).Methods
+                    .Select(static method => new FleetSignInMethodView(method.Id, method.DisplayName, method.BreakGlass))];
+            }
+            catch (Exception exception) when (exception is FleetServerException or HttpRequestException or OperationCanceledException && !cancellationToken.IsCancellationRequested)
+            {
+                // Without them, the page offers what an owner's settings or the methods of its own say.
+            }
+
             try
             {
                 settings = SettingsView(await _servers.GetSignInSettingsAsync(request.LinkId, cancellationToken).ConfigureAwait(false));
@@ -162,7 +174,7 @@ internal sealed partial class FleetServerService
             }
 
             return new("ok", settings, [.. logins.Select(static login => new FleetSignInLoginView(login.Method, login.Name, Time(login.CreatedAt),
-                login.LastUsedAt is { } used ? Time(used) : null, login.Id))], null, approvals, linkApprovals);
+                login.LastUsedAt is { } used ? Time(used) : null, login.Id))], null, approvals, linkApprovals, offered);
         }
         catch (Exception exception) when (Failure(exception) is { } failure)
         {
@@ -202,6 +214,7 @@ internal sealed partial class FleetServerService
             || request.AllowedTenants is { Length: > 50 } || request.AllowedDomains?.Any(static value => value is null or { Length: > 253 }) == true
             || request.AllowedTenants?.Any(static value => value is null or { Length: > 64 }) == true
             || request.ConfirmWith is not null && !FleetSignInMethods.IsKnown(request.ConfirmWith) && request.ConfirmWith != ConfirmOnDevice
+            || request.NewPersonRole is { Length: > 16 } || request.RedirectPort is < 0 or (> 0 and < 1024) or > 65535
             || request.GroupRoles is { Length: > 200 } || request.GroupRoles?.Any(static role => role is null || role.Group is not { Length: > 0 and <= 256 } || role.Role is not { Length: <= 16 }) == true)
             return new("invalid_request", null, [], null);
         var company = string.IsNullOrWhiteSpace(request.Issuer) && string.IsNullOrWhiteSpace(request.ClientId)
@@ -209,7 +222,7 @@ internal sealed partial class FleetServerService
             : new CompanySignInSettings(request.Issuer?.Trim() ?? string.Empty, request.ClientId?.Trim() ?? string.Empty, request.ClientSecret,
                 string.IsNullOrWhiteSpace(request.DisplayName) ? null : request.DisplayName.Trim(), string.IsNullOrWhiteSpace(request.GroupsClaim) ? null : request.GroupsClaim.Trim(),
                 request.GroupRoles is null ? null : [.. request.GroupRoles.Select(static role => new GroupRoleDto(role.Group.Trim(), role.Role))],
-                request.AllowedDomains ?? [], request.AllowedTenants ?? []);
+                request.AllowedDomains, request.AllowedTenants, request.NewPersonRole, request.RedirectPort);
         try
         {
             // A change of the company sign-in asks the person to sign in again first, or another of their computers to approve
@@ -227,6 +240,26 @@ internal sealed partial class FleetServerService
         catch (Exception exception) when (Failure(exception) is { } failure)
         {
             return new(failure.Status, null, [], failure.Message);
+        }
+    }
+
+    /// <summary>
+    /// Has the server read the address of a company provider, without saving it, while an owner types it: the issuer it
+    /// would save and the kind of provider, which decides what the window asks.
+    /// </summary>
+    [NeoRpcMethod("probeSignInProvider")]
+    public async Task<FleetSignInProbeResult> ProbeSignInProviderAsync(FleetSignInProbeRequest request, CancellationToken cancellationToken)
+    {
+        if (Refuse(request?.ExpectedEpoch) is { } refused) return new(refused, null, null, null, null);
+        if (!FleetServerLinkStore.IsValidId(request!.LinkId) || request.Issuer is not { Length: > 0 and <= MaximumText }) return new("invalid_request", null, null, null, null);
+        try
+        {
+            var probed = await _servers!.ProbeSignInProviderAsync(request.LinkId, request.Issuer.Trim(), cancellationToken).ConfigureAwait(false);
+            return new("ok", null, probed.Issuer, probed.Kind, probed.TenantId);
+        }
+        catch (Exception exception) when (Failure(exception) is { } failure)
+        {
+            return new(failure.Status, failure.Message, null, null, null);
         }
     }
 
@@ -305,7 +338,8 @@ internal sealed partial class FleetServerService
             [.. change.AllowedDomains ?? []], [.. change.AllowedTenants ?? []], change.RequireSso, [.. change.EnabledMethods], Time(approval.ExpiresAt),
             FleetSignInApprovals.Digest(change), change.DisplayName, change.GroupsClaim,
             change.GroupRoles is { } roles ? [.. roles.Select(static role => new FleetSignInGroupRoleView(role.Group, role.Role))] : null,
-            change.ClientSecretSha256 is { Length: 0 }, change.BreakGlassPersonId, !change.EnabledMethods.Contains(FleetSignInMethods.Company));
+            change.ClientSecretSha256 is { Length: 0 }, change.BreakGlassPersonId, !change.EnabledMethods.Contains(FleetSignInMethods.Company), change.NewPersonRole,
+            change.EveryAccount == true);
     }
 
     /// <summary>The sign-in settings as the page shows them: never the client secret, only whether one is set.</summary>
@@ -315,8 +349,23 @@ internal sealed partial class FleetServerService
         => new([.. settings.Methods.Select(static method => new FleetSignInMethodSettingView(method.Id, method.DisplayName, method.Enabled, method.Available))],
             settings.Company?.Issuer, settings.Company?.ClientId, settings.Company?.HasClientSecret ?? false, settings.Company?.DisplayName, settings.Company?.GroupsClaim ?? "groups",
             [.. (settings.Company?.GroupRoles ?? []).Select(static role => new FleetSignInGroupRoleView(role.Group, role.Role))], settings.RequireSso, (int)Math.Min(settings.Version, int.MaxValue), settings.UpdatedAt is { } updated ? Time(updated) : null,
-            [.. settings.Company?.AllowedDomains ?? []], [.. settings.Company?.AllowedTenants ?? []]);
+            [.. settings.Company?.AllowedDomains ?? []], [.. settings.Company?.AllowedTenants ?? []], settings.Company?.EveryAccount ?? false, settings.Company?.NewPersonRole,
+            settings.Company?.RedirectPort);
 }
+
+/// <summary>The address of a company provider for the server to read, without saving it.</summary>
+/// <param name="ExpectedEpoch">The host epoch the page knows.</param>
+/// <param name="LinkId">The link of the server.</param>
+/// <param name="Issuer">The address as the owner typed it: the issuer, or the discovery URL.</param>
+internal sealed record FleetSignInProbeRequest(string ExpectedEpoch, string LinkId, string Issuer);
+
+/// <summary>What the server read at the address of a company provider.</summary>
+/// <param name="Status"><c>ok</c>, the code of the server's refusal (<c>sign_in.invalid_settings</c> when it could not read the provider), <c>unreachable</c>, <c>not_found</c>, <c>invalid_request</c>, <c>stale_epoch</c> or <c>unavailable</c>.</param>
+/// <param name="Message">What the failure said.</param>
+/// <param name="Issuer">The issuer the server would save.</param>
+/// <param name="Kind">The kind of provider: <c>own</c>, <c>entra</c> (one tenant), <c>entra-multi</c> or <c>google</c>.</param>
+/// <param name="TenantId">The tenant of Entra ID with one tenant, which the server lets in; null otherwise.</param>
+internal sealed record FleetSignInProbeResult(string Status, string? Message, string? Issuer, string? Kind, string? TenantId);
 
 /// <summary>A request for the sign-in methods of a server.</summary>
 /// <param name="ExpectedEpoch">The host epoch the page knows.</param>
@@ -416,8 +465,12 @@ internal sealed record FleetSignInMethodSettingView(string Id, string Name, bool
 /// <param name="UpdatedAt">When they were last set, or null.</param>
 /// <param name="AllowedDomains">The email domains company sign-in lets in.</param>
 /// <param name="AllowedTenants">The tenant ids company sign-in lets in.</param>
+/// <param name="EveryAccount">Whether company sign-in lets in every account of its provider (none named); false with none named lets nobody in.</param>
+/// <param name="NewPersonRole">The role of new people and of people in no group (<c>refuse</c> refuses them); null for <c>member</c>.</param>
+/// <param name="RedirectPort">The port a company sign-in comes back to, fixed for a provider that compares it; null for any port.</param>
 internal sealed record FleetSignInSettingsView(FleetSignInMethodSettingView[] Methods, string? Issuer, string? ClientId, bool HasClientSecret, string? DisplayName, string GroupsClaim,
-    FleetSignInGroupRoleView[] GroupRoles, bool RequireSso, int Version, string? UpdatedAt, string[] AllowedDomains, string[] AllowedTenants);
+    FleetSignInGroupRoleView[] GroupRoles, bool RequireSso, int Version, string? UpdatedAt, string[] AllowedDomains, string[] AllowedTenants, bool EveryAccount, string? NewPersonRole,
+    int? RedirectPort = null);
 
 /// <summary>A group of the company's provider and the role its members get at each company sign-in.</summary>
 /// <param name="Group">The id of the group in the groups claim.</param>
@@ -445,13 +498,14 @@ internal sealed record FleetSignInLoginRemoveRequest(string ExpectedEpoch, strin
 /// <param name="Message">What the failure said.</param>
 /// <param name="Approvals">For an owner, the changes of the company sign-in other computers of theirs ask this one to approve.</param>
 /// <param name="LinkApprovals">The links of ways to sign in other computers of this person ask this one to approve.</param>
+/// <param name="Offered">The methods the server offers now, which the person may link; null when the server did not say.</param>
 internal sealed record FleetSignInSettingsResult(string Status, FleetSignInSettingsView? Settings, FleetSignInLoginView[] Logins, string? Message,
-    FleetSignInApprovalView[]? Approvals = null, FleetSignInLinkApprovalView[]? LinkApprovals = null);
+    FleetSignInApprovalView[]? Approvals = null, FleetSignInLinkApprovalView[]? LinkApprovals = null, FleetSignInMethodView[]? Offered = null);
 
 /// <summary>A link of a way to sign in another computer of this person asks this one to approve.</summary>
 /// <param name="Id">The approval.</param>
 /// <param name="RequestedBy">The computer that links.</param>
-/// <param name="Method">The method it links: <c>passkey</c>, <c>microsoft</c>, <c>google</c> or <c>github</c>.</param>
+/// <param name="Method">The method it links: <c>passkey</c>, <c>company</c>, <c>microsoft</c>, <c>google</c> or <c>github</c>.</param>
 /// <param name="Digest">The digest of the link, which <c>approveSignInLink</c> names.</param>
 /// <param name="ExpiresAt">When it stops waiting.</param>
 internal sealed record FleetSignInLinkApprovalView(string Id, string RequestedBy, string Method, string Digest, string ExpiresAt);
@@ -481,9 +535,11 @@ internal sealed record FleetSignInLinkApprovalRequest(string ExpectedEpoch, stri
 /// <param name="SecretRemoved">Whether it removes the client secret.</param>
 /// <param name="BreakGlassPersonId">The break-glass owner it names; null for the person of the computer that asks (yours).</param>
 /// <param name="CompanyOff">Whether company sign-in is off after it.</param>
+/// <param name="NewPersonRole">The role of new people and of people in no group it sets (<c>refuse</c> refuses them), or null to keep it.</param>
+/// <param name="EveryAccount">Whether it lets in every account of the provider: no domain and no tenant named.</param>
 internal sealed record FleetSignInApprovalView(string Id, string RequestedBy, string? Issuer, string? ClientId, bool SecretChanges, string[] AllowedDomains, string[] AllowedTenants,
     bool RequireSso, string[] Enabled, string ExpiresAt, string Digest, string? DisplayName, string? GroupsClaim, FleetSignInGroupRoleView[]? GroupRoles, bool SecretRemoved,
-    string? BreakGlassPersonId, bool CompanyOff);
+    string? BreakGlassPersonId, bool CompanyOff, string? NewPersonRole = null, bool EveryAccount = false);
 
 /// <summary>A change to approve from this computer.</summary>
 /// <param name="ExpectedEpoch">The host epoch the page knows.</param>
@@ -511,6 +567,8 @@ internal sealed record FleetSignInApprovalRequest(string ExpectedEpoch, string L
 /// <c>sign_in.confirmation_required</c>); null for none.
 /// </param>
 /// <param name="Handle">The handle of <c>startSignInCode</c> with the purpose <c>confirm</c>, for GitHub; null otherwise.</param>
+/// <param name="NewPersonRole">The role of new people and of people in no group (<c>refuse</c> refuses them); null keeps the one set.</param>
+/// <param name="RedirectPort">The port a company sign-in comes back to, from 1024 to 65535; null keeps the one set, 0 lets each computer choose one.</param>
 internal sealed record FleetSignInSettingsRequest(string ExpectedEpoch, string LinkId, int Version, string[] Enabled, string? Issuer, string? ClientId, string? ClientSecret,
     string? DisplayName, string? GroupsClaim, bool RequireSso, FleetSignInGroupRoleView[]? GroupRoles = null, string[]? AllowedDomains = null, string[]? AllowedTenants = null,
-    string? ConfirmWith = null, string? Handle = null);
+    string? ConfirmWith = null, string? Handle = null, string? NewPersonRole = null, int? RedirectPort = null);

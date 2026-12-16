@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
+using System.Text.Json;
 using CodeAlta.Fleet.Protocol;
 using CodeAlta.Fleet.Protocol.Api;
 using CodeAlta.Fleet.Server;
@@ -11,7 +13,7 @@ namespace CodeAlta.Desktop.Fleet;
 internal sealed class DesktopSignInException : Exception
 {
     /// <summary>Initializes a new instance of the <see cref="DesktopSignInException"/> class.</summary>
-    /// <param name="code">The stable code: <c>sign_in.cancelled</c>, <c>sign_in.browser</c>, <c>sign_in.timeout</c> or <c>sign_in.invalid_attempt</c>.</param>
+    /// <param name="code">The stable code: <c>sign_in.cancelled</c>, <c>sign_in.browser</c>, <c>sign_in.timeout</c>, <c>sign_in.invalid_attempt</c> or <c>sign_in.port_taken</c>.</param>
     /// <param name="message">What happened.</param>
     public DesktopSignInException(string code, string message) : base(message) => Code = code;
 
@@ -36,6 +38,11 @@ internal sealed partial class DesktopFleetServers
     // Sign-ins with a code that wait for their second call, by handle; few at once, each until its code expires.
     private const int MaximumCodes = 8;
     private readonly ConcurrentDictionary<string, PendingCode> _codes = new(StringComparer.Ordinal);
+    // The methods a server offers, by link: the card reads them with each poll of its approvals, and the server limits how often
+    // one address reads them, so a minute of them is kept; a change of the settings from here drops them.
+    private static readonly TimeSpan LinkedMethodsLifetime = TimeSpan.FromMinutes(1);
+    private sealed record LinkedMethods(DateTimeOffset ReadAt, SignInMethodsResponse? Methods);
+    private readonly ConcurrentDictionary<string, LinkedMethods> _linkedMethods = new(StringComparer.Ordinal);
 
     /// <summary>Gets what opens an address in the browser of the system; tests follow the address themselves.</summary>
     internal Func<Uri, bool> OpenBrowser { get; init; } = static address => DesktopLinks.Open(address.AbsoluteUri);
@@ -58,6 +65,25 @@ internal sealed partial class DesktopFleetServers
     /// <exception cref="HttpRequestException">The server does not answer, or presents another certificate than the pinned one.</exception>
     public Task<SignInMethodsResponse> GetSignInMethodsAsync(Uri address, string? certificatePin, CancellationToken cancellationToken)
         => FleetServerClient.GetSignInMethodsAsync(address, Handler, certificatePin, cancellationToken);
+
+    /// <summary>Reads the ways a person may sign in to the server of a link now, which are also the ones they may link.</summary>
+    /// <param name="linkId">The link.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>The methods.</returns>
+    /// <exception cref="KeyNotFoundException">No such link.</exception>
+    /// <exception cref="FleetServerException">The server refused.</exception>
+    /// <exception cref="HttpRequestException">The server does not answer.</exception>
+    public async Task<SignInMethodsResponse> GetLinkedSignInMethodsAsync(string linkId, CancellationToken cancellationToken)
+    {
+        if (!_store.List().Any(candidate => candidate.Id == linkId)) throw new KeyNotFoundException($"No server link has the id '{linkId}'.");
+        var held = _linkedMethods.GetOrAdd(linkId, static _ => new LinkedMethods(DateTimeOffset.MinValue, null));
+        if (held.Methods is not null && DateTimeOffset.UtcNow - held.ReadAt < LinkedMethodsLifetime) return held.Methods;
+        using var client = Client(linkId);
+        var methods = await client.GetSignInMethodsAsync(cancellationToken).ConfigureAwait(false);
+        // A save or unlink while the call was in flight invalidates its answer too.
+        _linkedMethods.TryUpdate(linkId, new LinkedMethods(DateTimeOffset.UtcNow, methods), held);
+        return methods;
+    }
 
     /// <summary>
     /// Starts a sign-in with a code (GitHub) to join a server: the server asks the provider for the code the person enters;
@@ -486,7 +512,28 @@ internal sealed partial class DesktopFleetServers
     public async Task<SignInSettingsDto> SetSignInSettingsAsync(string linkId, SetSignInSettingsRequest request, CancellationToken cancellationToken)
     {
         using var client = Client(linkId);
-        return await client.SetSignInSettingsAsync(request, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await client.SetSignInSettingsAsync(request, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _linkedMethods.TryRemove(linkId, out _);
+        }
+    }
+
+    /// <summary>Has the server of a link read the address of a company provider, without saving it; an owner's computer only.</summary>
+    /// <param name="linkId">The link.</param>
+    /// <param name="issuer">The address: the issuer, or the discovery URL.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>What the server read.</returns>
+    /// <exception cref="KeyNotFoundException">No such link.</exception>
+    /// <exception cref="FleetServerException">The server refused, or could not read the provider.</exception>
+    /// <exception cref="HttpRequestException">The server does not answer.</exception>
+    public async Task<ProbeSignInProviderResponse> ProbeSignInProviderAsync(string linkId, string issuer, CancellationToken cancellationToken)
+    {
+        using var client = Client(linkId);
+        return await client.ProbeSignInProviderAsync(issuer, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -597,11 +644,13 @@ internal sealed partial class DesktopFleetServers
     {
         // A company registers its own client, and Entra ID's Web platform takes only https:// or http://localhost there; the clients
         // CodeAlta registers come back to 127.0.0.1.
-        using var redirect = FleetLoopbackRedirect.Start(method == FleetSignInMethods.Company ? FleetLoopbackHost.Localhost : FleetLoopbackHost.IPAddress);
+        using var redirect = method == FleetSignInMethods.Company ? await StartCompanyRedirectAsync(client, cancellationToken).ConfigureAwait(false)
+            : FleetLoopbackRedirect.Start(FleetLoopbackHost.IPAddress);
         var start = await client.StartSignInAsync(method, redirect.RedirectUri, purpose, confirmation, approvalId, cancellationToken).ConfigureAwait(false);
         if (start.State is not { Length: > 0 } state)
             throw new FleetServerException(HttpStatusCode.OK, FleetServerException.HttpErrorCode, null, "The server gave no state for the sign-in.");
-        if (!Uri.TryCreate(start.AuthorizationUrl, UriKind.Absolute, out var authorization) || authorization.Scheme is not ("https" or "http") || !OpenBrowser(authorization))
+        if (!Uri.TryCreate(start.AuthorizationUrl, UriKind.Absolute, out var authorization) || authorization.Scheme is not ("https" or "http")
+            || authorization.UserInfo.Length != 0 || method == FleetSignInMethods.Company && authorization.Scheme == "http" && !authorization.IsLoopback || !OpenBrowser(authorization))
             throw new DesktopSignInException("sign_in.browser", "The browser of this computer did not open the sign-in.");
         using var expiry = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var left = start.ExpiresAt - DateTimeOffset.UtcNow;
@@ -619,6 +668,33 @@ internal sealed partial class DesktopFleetServers
         if (answer.Error is not null || answer.Code is null)
             throw new DesktopSignInException("sign_in.cancelled", answer.Error == "access_denied" ? "The sign-in was cancelled." : $"The sign-in did not complete: {answer.Error}.");
         return await client.CompleteSignInAsync(start.AttemptId, answer.Code, answer.State!, cancellationToken).ConfigureAwait(false);
+    }
+
+    // The redirect of a company sign-in: on the port the owner fixed for a provider that compares it, which the server offers
+    // with the method, else on a port of the system. A server that does not say (unreachable here, or of a version before)
+    // gets a port of the system, and refuses it if it fixed another.
+    private async Task<FleetLoopbackRedirect> StartCompanyRedirectAsync(FleetServerClient client, CancellationToken cancellationToken)
+    {
+        int? port = null;
+        try
+        {
+            var methods = await client.GetSignInMethodsAsync(cancellationToken).ConfigureAwait(false);
+            port = methods.Methods.FirstOrDefault(static offered => offered.Id == FleetSignInMethods.Company)?.RedirectPort;
+        }
+        catch (Exception exception) when (exception is HttpRequestException or FleetServerException or JsonException or OperationCanceledException && !cancellationToken.IsCancellationRequested)
+        {
+        }
+
+        // A port outside the ones a server keeps is none: the server refuses the start if it fixed another.
+        if (port is not ({ } fixedPort and >= 1024 and <= 65535)) return FleetLoopbackRedirect.Start(FleetLoopbackHost.Localhost);
+        try
+        {
+            return FleetLoopbackRedirect.StartAt(new Uri($"http://localhost:{fixedPort}/callback"));
+        }
+        catch (SocketException)
+        {
+            throw new DesktopSignInException("sign_in.port_taken", $"Port {fixedPort} of this computer, where SSO comes back, is in use: close what uses it, then sign in again.");
+        }
     }
 
     // The first call of a device flow: the server asks the provider for a code, which waits here, with the client of its

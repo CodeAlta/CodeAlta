@@ -862,8 +862,7 @@ internal sealed partial class AccessService
         ArgumentNullException.ThrowIfNull(audit);
         if (!FleetOrganizationRoles.IsKnown(role) || role == FleetOrganizationRoles.Owner) throw new ArgumentException("Groups give a role other than owner.", nameof(role));
         if (person.Role == FleetOrganizationRoles.Owner || person.Role == role) return false;
-        var outcome = await _access.SetPersonRoleAsync(person.OrganizationId, person.Id, role, audit, cancellationToken).ConfigureAwait(false);
-        if (outcome != RoleChangeOutcome.Changed) return false;
+        if (!await _access.ApplyGroupRoleAsync(person, role, audit, cancellationToken).ConfigureAwait(false)) return false;
         Changed(person.OrganizationId);
         return true;
     }

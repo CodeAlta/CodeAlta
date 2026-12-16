@@ -72,6 +72,13 @@ internal static class SignInEndpoints
             .Produces<SignInSettingsDto>()
             .WithSummary("Changes the sign-in methods, the company's OpenID Connect provider and whether people must use it; for an owner's controller device.");
 
+        signIn.MapPost("/settings/probe", async (ProbeSignInProviderRequest? request, HttpContext context, SignInService service)
+                => Results.Json(await service.ProbeProviderAsync(DeviceAuthenticationMiddleware.GetDevice(context), request, context.RequestAborted).ConfigureAwait(false),
+                    FleetSignInJsonContext.Default.ProbeSignInProviderResponse))
+            .WithMetadata(new RateLimitedAttribute(RateLimitedActions.SignInProbe))
+            .Produces<ProbeSignInProviderResponse>()
+            .WithSummary("Reads the address of a company provider without saving it: the issuer the server would keep, its kind and its tenant; for an owner's controller device.");
+
         signIn.MapPost("/settings/approvals", (SetSignInSettingsRequest? request, HttpContext context, SignInService service) =>
                 AuditedAsync(context, "sign_in.approval.request", actor => service.RequestApprovalAsync(actor, request, ApiEndpoints.Origin(context), context.RequestAborted),
                     FleetSignInJsonContext.Default.SignInApprovalDto))

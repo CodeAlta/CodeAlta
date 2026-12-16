@@ -234,6 +234,14 @@ public interface IAccessStore
     /// <returns>What happened.</returns>
     ValueTask<RoleChangeOutcome> SetPersonRoleAsync(string organizationId, string personId, string role, AuditEntry audit, CancellationToken cancellationToken = default);
 
+    /// <summary>Applies a sign-in group role only if the person is still active with the non-owner role read at sign-in.</summary>
+    /// <param name="person">The person as read at sign-in.</param>
+    /// <param name="role">The role their groups give, never owner.</param>
+    /// <param name="audit">The audit record.</param>
+    /// <param name="cancellationToken">Cancels the write.</param>
+    /// <returns>Whether the role changed.</returns>
+    ValueTask<bool> ApplyGroupRoleAsync(PersonRecord person, string role, AuditEntry audit, CancellationToken cancellationToken);
+
     /// <summary>
     /// Suspends a person: their status, their team memberships and grants taken back, and what they owned given to its
     /// successors, paused; never the last active owner.

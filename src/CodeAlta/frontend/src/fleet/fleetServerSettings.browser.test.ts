@@ -61,8 +61,8 @@ test("another computer of the owner asks to change the company sign-in: this one
     await page.until(`document.querySelector('.fleet-sign-in-approval')`, "the change to approve");
     assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-approval li')].map(item => item.textContent)`),
       ["Issuer: https://login.contoso.example · contoso-client", "Name shown: Contoso", "Groups claim: roles", "Email domains let in: contoso.example",
-        "Roles from groups: g-admins → admin", "Sign in with: company, passkey", "Require company sign-in", "Break-glass owner: you", "A new client secret"]);
-    assert.match(await page.evaluate(`document.querySelector('.fleet-sign-in-approval').textContent`) as string, /^Office desktop asks to change the company sign-in\./u);
+        "Roles from groups: g-admins → admin", "Sign in with: company, passkey", "Require SSO", "Break-glass owner: you", "A new client secret"]);
+    assert.match(await page.evaluate(`document.querySelector('.fleet-sign-in-approval').textContent`) as string, /^Office desktop asks to change SSO\./u);
     await page.clickText(".fleet-sign-in-approval .bp6-button", "Approve");
     await page.until(`!document.querySelector('.fleet-sign-in-approval')`, "approved");
     // The approval names the digest of the change shown: the host signs that change or nothing.
@@ -290,6 +290,27 @@ test("another computer of the person asks to add a way to sign in: this one appr
   }, options);
 });
 
+test("an owner who turned company sign-in on links their own account from the reminder, which then goes", { skip: !edge, timeout: testLimit(90_000) }, async () => {
+  await withCanvas(async page => {
+    await page.until(`document.querySelector('.fleet-sign-in-summary')`, "the sign-in of the server");
+    assert.equal(await page.evaluate(`document.querySelector('.fleet-sign-in-link-company')`), null, "no reminder without company sign-in");
+    await page.evaluate(`window.fleetFixture.company()`);
+    // The host announces the change: the row reads it again.
+    await page.evaluate(`window.fleetFixture.announce()`);
+    await page.until(`document.querySelector('.fleet-sign-in-link-company')`, "the reminder");
+    await page.clickText(".fleet-server-sign-in .bp6-button", "Link…");
+    await page.until(`[...document.querySelectorAll('.bp6-menu-item')].some(item => item.textContent === 'Link Contoso')`, "the company's account offered");
+    await page.clickText(".fleet-server-sign-in .bp6-button", "Link…");
+    await page.until(`!document.querySelector('.bp6-menu-item')`, "the menu closed");
+    assert.equal(await page.evaluate(`document.querySelector('.fleet-sign-in-link-company').textContent`),
+      "Link your own Contoso account: otherwise, signing in with it on another computer makes a second person.Link Contoso");
+    await page.clickText(".fleet-sign-in-link-company .bp6-button", "Link Contoso");
+    await page.until(`!document.querySelector('.fleet-sign-in-link-company') && document.querySelectorAll('.fleet-sign-in-logins .bp6-tag').length === 1`, "linked");
+    assert.deepEqual((await calls(page)).filter(call => call.linkSignIn), [{ linkSignIn: "company" }], "the person's first way in, at once");
+    assert.deepEqual(page.problems, []);
+  }, options);
+});
+
 test("each linked account has its mark and a remove button asking beside the row; a company account has none, and Link… still offers an account already linked", { skip: !edge, timeout: testLimit(90_000) }, async () => {
   await withCanvas(async page => {
     await page.until(`document.querySelector('.fleet-sign-in-summary')`, "the sign-in of the server");
@@ -299,7 +320,7 @@ test("each linked account has its mark and a remove button asking beside the row
     await page.until(`document.querySelectorAll('.fleet-sign-in-logins .bp6-tag').length === 3`, "the ways in of the person");
     assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-login')].map(row => [row.textContent, !!row.querySelector('svg'),
       row.querySelector('.fleet-sign-in-login-remove')?.getAttribute('aria-label') ?? null])`), [
-      ["Company sign-in · alex@contoso.example", true, null],
+      ["SSO · alex@contoso.example", true, null],
       ["Microsoft · alex@outlook.com", true, "Remove Microsoft · alex@outlook.com"],
       ["Passkey · Passkey on Windows", true, "Remove Passkey · Passkey on Windows"]], "each with its mark; the company's account without a remove button");
     assert.equal(await page.evaluate(`document.querySelector('.fleet-sign-in-login .bp6-tag').title`),
@@ -338,6 +359,24 @@ test("the owner links a passkey, turns company sign-in on and requires it, and t
       "Google is not registered by the project yet");
     assert.match(await page.evaluate(`document.querySelector('.fleet-sign-in-logins').textContent`) as string, /None yet\./u);
 
+    // With no way in linked yet, turning SSO on says at once that saving it needs one, before any field is filled.
+    await page.clickText(".fleet-server-sign-in .bp6-button", "Change…");
+    await page.until(`document.querySelector('.fleet-sign-in-dialog .fleet-sign-in-methods')`, "the form");
+    await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-dialog .bp6-switch')].find(label => label.textContent === 'Single sign-on (SSO)').querySelector('input').click()`);
+    await page.until(`document.querySelector('.fleet-sign-in-no-way-in')?.textContent.startsWith('Saving SSO asks you to confirm with a way to sign in linked to you, and you have none yet')`,
+      "the way in needed, said first");
+    // Requiring SSO then also needs that passkey: the same warning says both, once, and saving waits for it.
+    await page.evaluate(`(() => { const inputs = [...document.querySelectorAll('.fleet-sign-in-dialog .fleet-server-form .bp6-input')];
+      const set = (input, value) => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })); };
+      set(inputs[0], 'https://login.contoso.example/v2.0'); set(inputs[1], 'contoso-client'); return true; })()`);
+    await page.clickText(".fleet-sign-in-dialog .bp6-button", "More options: name shown, groups and roles, require SSO");
+    await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-dialog .bp6-switch')].find(label => label.textContent === 'Require SSO').querySelector('input').click()`);
+    await page.until(`document.querySelector('.fleet-sign-in-no-way-in')?.textContent.startsWith('Requiring SSO needs a passkey of yours first: saving is confirmed with it')`, "one message for both");
+    assert.equal(await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-dialog [role=alert]')].map(alert => alert.textContent).find(text => text.includes('passkey')) ?? null`), null, "not said twice");
+    assert.equal(await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-dialog .bp6-button')].find(button => button.textContent === 'Save').disabled`), true, "saving waits for the passkey");
+    await page.clickText(".fleet-sign-in-dialog .bp6-button", "Cancel");
+    await page.until(`!document.querySelector('.fleet-sign-in-dialog')`, "the form closed");
+
     // Link… adds a passkey through the browser: the host does it, the row lists it.
     await page.clickText(".fleet-server-sign-in .bp6-button", "Link…");
     await page.until(`[...document.querySelectorAll('.bp6-menu-item')].some(item => item.textContent === 'Add a passkey')`, "what may be linked");
@@ -366,26 +405,73 @@ test("the owner links a passkey, turns company sign-in on and requires it, and t
     await page.until(`document.querySelector('.fleet-sign-in-dialog .fleet-sign-in-methods')`, "the form");
     assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-methods label')].map(label => [label.textContent, label.querySelector('input').checked])`),
       [["Passkey", true], ["Microsoft", true], ["Google · Not registered yet", true], ["GitHub", true]]);
+    // The fields of the company's provider show once it is turned on.
+    assert.equal(await page.evaluate(`document.querySelector('.fleet-sign-in-company')`), null);
+    await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-dialog .bp6-switch')].find(label => label.textContent === 'Single sign-on (SSO)').querySelector('input').click()`);
+    // The fields not filled yet are said once the owner tries to save, not while they fill them.
+    assert.equal(await page.evaluate(`document.querySelector('.fleet-sign-in-dialog [role=alert]')`), null);
+    await page.clickText(".fleet-sign-in-dialog .bp6-button", "Save");
+    await page.until(`document.querySelector('.fleet-sign-in-dialog [role=alert]')?.textContent === 'SSO needs its issuer and client id.'`, "the provider is needed");
     // The redirect to register is the one company sign-in comes back to: localhost, since Entra ID's Web platform takes no 127.0.0.1.
-    assert.equal(await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-dialog small')].map(small => small.textContent).find(text => text.startsWith('Redirect'))`),
-      "Redirect to register at the provider: http://localhost/callback (any port; on Entra ID, a Web platform redirect).");
-    await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-dialog .bp6-switch')].find(label => label.textContent === 'Company sign-in').querySelector('input').click()`);
-    await page.until(`document.querySelector('.fleet-sign-in-dialog [role=alert]')?.textContent === 'Company sign-in needs its issuer and client id.'`, "the provider is needed");
-    // Entra ID never confirms an email: with its issuer the dialog says its accounts are let in by tenant id; another issuer needs no such word.
+    assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-redirect code, .fleet-sign-in-redirect small')].map(item => item.textContent)`),
+      ["http://localhost/callback", "Any port: CodeAlta chooses one at each sign-in."]);
+    const set = (values: Record<number, string>) => page.evaluate(`(() => { const inputs = [...document.querySelectorAll('.fleet-sign-in-dialog .fleet-server-form .bp6-input')];
+      const set = (input, value) => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })); };
+      for (const [at, value] of Object.entries(${JSON.stringify(values)})) set(inputs[Number(at)], value); return true; })()`);
+    // A previous address may answer after a later one, even if the request was cancelled.
+    await set({ 0: "https://slow.example" });
+    await page.until(`window.fleetFixture.calls.some(call => call.includes('slow.example'))`, "first probe running");
+    await set({ 0: "https://nothing.example" });
+    await page.until(`document.querySelector('.fleet-sign-in-probe')?.textContent.startsWith('The server cannot read a provider at this address.')`, "the address read");
+    await page.evaluate("window.fleetFixture.releaseProbe()");
+    await page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))");
+    assert.match(await page.evaluate(`document.querySelector('.fleet-sign-in-probe')?.textContent`) as string, /^The server cannot read/u);
+    // Entra ID never confirms an email: with its issuer the dialog says its accounts are let in by tenant id, which for several companies are named.
     assert.equal(await page.evaluate(`document.querySelector('.fleet-sign-in-entra')`), null);
-    await page.evaluate(type(".fleet-sign-in-dialog .fleet-server-form .bp6-input", "https://login.microsoftonline.com/organizations/v2.0"));
+    await set({ 0: "https://login.microsoftonline.com/organizations/v2.0", 1: "contoso-client" });
     await page.until(`document.querySelector('.fleet-sign-in-entra')`, "the warning about Entra ID");
     assert.equal(await page.evaluate(`document.querySelector('.fleet-sign-in-entra').textContent`),
       "Entra ID does not confirm emails, so an email domain would refuse all its accounts: they are let in by tenant id.");
-    await page.evaluate(`(() => { const inputs = [...document.querySelectorAll('.fleet-sign-in-dialog .fleet-server-form .bp6-input')];
-      const set = (input, value) => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })); };
-      set(inputs[0], 'https://login.contoso.example/v2.0'); set(inputs[1], 'contoso-client'); set(inputs[2], 'the-secret'); set(inputs[3], 'Contoso'); return true; })()`);
+    assert.equal(await page.evaluate(`document.querySelector('.fleet-sign-in-redirect-entra').textContent`),
+      "On Entra ID: a Web platform redirect, and the optional claim auth_time in Token configuration.");
+    await page.until(`document.querySelector('.fleet-sign-in-dialog [role=alert]')?.textContent === 'Entra ID for several companies needs the tenant ids it lets in.'`, "the tenants are needed");
+    // A provider of the company's own needs no domain: with none, the window says who can then ask to join.
+    await set({ 0: "https://login.contoso.example/v2.0", 2: "the-secret" });
+    await page.until(`document.querySelector('.fleet-sign-in-probe')?.textContent.trim() === 'Found: https://login.contoso.example/v2.0'`, "the provider found");
     assert.equal(await page.evaluate(`document.querySelector('.fleet-sign-in-entra')`), null, "no word about Entra ID for another issuer");
-    await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-dialog .bp6-switch')].find(label => label.textContent === 'Require company sign-in').querySelector('input').click()`);
-    // Whose accounts it lets in is named: nothing named is refused.
-    await page.until(`document.querySelector('.fleet-sign-in-dialog [role=alert]')?.textContent === 'Company sign-in needs the email domains or the tenant ids it lets in.'`, "the domains are needed");
-    await page.evaluate(`(() => { const input = [...document.querySelectorAll('.fleet-sign-in-dialog .fleet-server-form .bp6-input')][5];
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'Contoso.example, fabrikam.example'); input.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+    assert.equal(await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-dialog label > span')].some(span => span.textContent === 'Tenant ids let in')`), false);
+    await page.until(`!document.querySelector('.fleet-sign-in-dialog [role=alert]') && document.querySelector('.fleet-sign-in-every-account')`, "no domain, with its warning");
+    assert.ok((await page.evaluate(`document.querySelector('.fleet-sign-in-every-account').textContent`) as string).startsWith("Anyone with an account at this provider can ask to join."));
+    await set({ 4: "Contoso.example, fabrikam.example" });
+    await page.until(`!document.querySelector('.fleet-sign-in-every-account')`, "the domains named");
+    // A provider that compares the port of the redirect gets one fixed, which the redirect to register then names.
+    await set({ 3: "80" });
+    await page.until(`document.querySelector('.fleet-sign-in-redirect code')?.textContent === 'http://localhost/callback'`, "no port of the system");
+    await page.until(`document.querySelector('.fleet-sign-in-dialog [role=alert]')?.textContent === 'The port is a number from 1024 to 65535.'`, "a port of the system refused");
+    await set({ 3: "8765" });
+    await page.until(`document.querySelector('.fleet-sign-in-redirect code')?.textContent === 'http://localhost:8765/callback'`, "the port in the redirect");
+    assert.equal(await page.evaluate(`document.querySelector('.fleet-sign-in-redirect small').textContent`), "This port must stay free on each computer that signs in.");
+    // The role of new people: admin warns.
+    const role = (value: string) => page.evaluate(`(() => { const select = document.querySelector('.fleet-sign-in-new-role select');
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(select, ${JSON.stringify(value)}); select.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+    assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-new-role option')].map(option => option.textContent)`), ["Member", "Auditor", "Guest", "Admin"]);
+    await role("admin");
+    await page.until(`document.querySelector('.fleet-sign-in-admin')?.textContent === 'Each new person becomes an admin once you approve their computer.'`, "the admin warning");
+    await role("guest");
+    // The name shown, the groups and requiring company sign-in are under More options, closed until used.
+    assert.equal(await page.evaluate(`document.querySelector('.fleet-sign-in-more-fields')`), null);
+    await page.clickText(".fleet-sign-in-dialog .bp6-button", "More options: name shown, groups and roles, require SSO");
+    await page.until(`document.querySelector('.fleet-sign-in-more-fields')`, "More open");
+    await set({ 5: "Contoso" });
+    // With groups, the role is also the one of the people in none of them, those already here too: the window says so.
+    assert.equal(await page.evaluate(`document.querySelector('.fleet-sign-in-no-group-role')`), null);
+    await page.clickText(".fleet-sign-in-dialog .bp6-button", "Add a group");
+    await set({ 7: "g-engineering" });
+    await page.until(`document.querySelector('.fleet-sign-in-no-group-role')?.textContent === 'People in none of these groups get this role at their next SSO sign-in, people already here included.'`,
+      "the warning of the role of people in no group");
+    assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-new-role option')].map(option => option.textContent)`),
+      ["Member", "Auditor", "Guest", "Admin", "Cannot sign in"]);
+    await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-dialog .bp6-switch')].find(label => label.textContent === 'Require SSO').querySelector('input').click()`);
     await page.until(`!document.querySelector('.fleet-sign-in-dialog [role=alert]')`, "the form holds");
     await page.shot("fleet-sign-in-dialog");
     // Changing the company sign-in asks the owner to sign in again, with a method linked to them.
@@ -395,13 +481,26 @@ test("the owner links a passkey, turns company sign-in on and requires it, and t
     await page.until(`!document.querySelector('.fleet-sign-in-dialog')`, "the form closes");
     const saved = (await page.evaluate(`[...window.fleetFixture.calls]`) as string[]).map(call => JSON.parse(call)).filter(call => call.signIn || call.linkSignIn);
     const change = { version: 0, enabled: ["passkey", "microsoft", "google", "github", "company"], issuer: "https://login.contoso.example/v2.0", clientId: "contoso-client",
-      secret: "the-secret", name: "Contoso", requireSso: true, domains: ["contoso.example", "fabrikam.example"] };
+      secret: "the-secret", name: "Contoso", requireSso: true, domains: ["contoso.example", "fabrikam.example"], newPersonRole: "guest", redirectPort: 8765 };
     assert.deepEqual(saved, [{ linkSignIn: "passkey" }, { linkSignIn: "github" }, { signIn: { ...change, confirmWith: null } }, { signIn: { ...change, confirmWith: "passkey" } }]);
-    await page.until(`document.querySelector('.fleet-sign-in-summary')?.textContent === 'Company sign-in required'`, "the row read again");
+    await page.until(`document.querySelector('.fleet-sign-in-summary')?.textContent === 'SSO required'`, "the row read again");
     await page.clickText(".fleet-server-sign-in .bp6-button", "Change…");
     await page.until(`document.querySelector('.fleet-sign-in-dialog input[type=password]')`, "the form again");
     assert.deepEqual(await page.evaluate(`[document.querySelector('.fleet-sign-in-dialog input[type=password]').value, document.querySelector('.fleet-sign-in-dialog input[type=password]').placeholder]`),
       ["", "••••"], "the secret is set, never shown");
+
+    // Another owner saves while the dialog is open: this draft still names the version it opened on.
+    const before = await page.evaluate("window.fleetFixture.reads()") as number;
+    await page.evaluate("window.fleetFixture.changeSettings()");
+    await page.until(`window.fleetFixture.reads() > ${before}`, "the page received the other change");
+    await set({ 2: "old-client-secret" });
+    await set({ 0: "https://replacement.example" });
+    await page.until(`document.querySelector('.fleet-sign-in-dialog input[type=password]').value === ''`, "the new provider has no old secret");
+    await page.clickText(".fleet-sign-in-dialog .bp6-button", "Save");
+    await page.until(`document.querySelector('.fleet-sign-in-dialog .fleet-sign-in-confirm')`, "change requested");
+    const replacement = (await calls(page)).filter(call => call.signIn).at(-1).signIn;
+    assert.equal(replacement.version, 1);
+    assert.equal(replacement.secret, "");
     assert.deepEqual(page.problems, []);
   }, options);
 });
@@ -424,13 +523,15 @@ test("confirming a change with an account that is not theirs names the ways in t
     await page.until(`document.querySelectorAll('.fleet-sign-in-logins .bp6-tag').length === 2`, "the two ways in listed");
     await page.clickText(".fleet-server-sign-in .bp6-button", "Change…");
     await page.until(`document.querySelector('.fleet-sign-in-dialog .fleet-sign-in-methods')`, "the form");
-    await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-dialog .bp6-switch')].find(label => label.textContent === 'Company sign-in').querySelector('input').click()`);
+    await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-dialog .bp6-switch')].find(label => label.textContent === 'Single sign-on (SSO)').querySelector('input').click()`);
     await page.evaluate(`(() => { const inputs = [...document.querySelectorAll('.fleet-sign-in-dialog .fleet-server-form .bp6-input')];
       const set = (input, value) => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })); };
-      set(inputs[0], 'https://login.contoso.example/v2.0'); set(inputs[1], 'contoso-client'); set(inputs[5], 'contoso.example'); return true; })()`);
+      set(inputs[0], 'https://login.contoso.example/v2.0'); set(inputs[1], 'contoso-client'); return true; })()`);
     await page.until(`!document.querySelector('.fleet-sign-in-dialog [role=alert]')`, "the form holds");
     await page.clickText(".fleet-sign-in-dialog .bp6-button", "Save");
     await page.until(`[...document.querySelectorAll('.fleet-sign-in-confirm-methods .bp6-button')].some(button => button.textContent === 'Continue with Microsoft')`, "the confirmation asked");
+    // With no domain named, the confirmation says again who can then ask to join.
+    assert.equal(await page.evaluate(`document.querySelector('.fleet-sign-in-confirm-every-account')?.textContent`), "Anyone with an account at this provider can ask to join.");
     await page.clickText(".fleet-sign-in-confirm-methods .bp6-button", "Continue with Microsoft");
     await page.until(`document.querySelector('.fleet-sign-in-dialog [role=alert]')`, "the refusal");
     assert.equal(await page.evaluate(`document.querySelector('.fleet-sign-in-dialog [role=alert]').textContent`),

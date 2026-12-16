@@ -47,7 +47,7 @@ Your computers talk to each other directly, encrypted end to end. Each machine k
 
 **CodeAlta Server** (`altaserver`) is one place your computers connect to, for you alone or for a whole team. You run it on a computer of yours or on a server of your company. It adds:
 
-- **People and teams.** Invite a person with a link; they sign in with Microsoft, Google, GitHub, a passkey or your company's sign-in. A team shares its machines and automations.
+- **People and teams.** Invite a person with a link; they sign in with Microsoft, Google, GitHub, a passkey or your SSO. A team shares its machines and automations.
 - **Reach.** Every computer keeps one outgoing connection to the server, so a machine at home or in the cloud is reachable from anywhere, without opening a port.
 - **Work for everyone.** Automations run on the right machine, budgets cap what machines spend, and you see the statistics of all your machines, update them all at once and give them secrets.
 - **Control.** Policies set what machines may do, a kill switch stops every machine at once, and an audit log records who did what.

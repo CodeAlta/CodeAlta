@@ -16,7 +16,8 @@ namespace CodeAlta.Desktop.Tests;
 /// Approving a change of the company sign-in on another computer of the owner (<c>doc/fleet/identity.md</c>, confirming
 /// dangerous actions): the computer signs only the change its page showed. A server that shows one change and answers
 /// another one when Approve is clicked gets nothing signed; and the page is shown every field of the change that matters
-/// to who may sign in.
+/// to who may sign in. A field added later is left out of the digest when unused, and a computer of the version before
+/// refuses a change that uses it.
 /// </summary>
 [TestClass]
 public sealed class FleetSignInApprovalBindingTests
@@ -49,6 +50,18 @@ public sealed class FleetSignInApprovalBindingTests
             Assert.AreEqual("ok", created.Status, created.Message);
             var linkId = created.Server!.Id;
 
+            // An older server ignores the role and would admit people as members despite "refuse". No partial save or approval.
+            transport.Legacy = true;
+            var legacy = new FleetSignInSettingsRequest(epoch, linkId, 0, ["company", "passkey"], provider.Issuer.AbsoluteUri, provider.ClientId,
+                provider.ClientSecret, "Contoso", null, false, [new FleetSignInGroupRoleView("g-admins", "admin")], AllowedDomains: ["contoso.example"], NewPersonRole: "refuse");
+            Assert.AreEqual("sign_in.invalid_settings", (await owner.SetSignInSettingsAsync(legacy, token)).Status);
+            Assert.AreEqual(0, transport.Writes);
+            transport.Legacy = false;
+            Assert.AreEqual("invalid_request", (await owner.SetSignInSettingsAsync(legacy with { RedirectPort = 80 }, token)).Status);
+            Assert.AreEqual("sign_in.invalid_settings", (await owner.SetSignInSettingsAsync(legacy with { AllowedDomains = null }, token)).Status,
+                "lists left out are not a request to admit every account");
+            Assert.AreEqual("ok", (await owner.ProbeSignInProviderAsync(new FleetSignInProbeRequest(epoch, linkId, provider.Issuer.AbsoluteUri), token)).Status);
+
             // The owner's laptop, another controller device of the same person, asks for the change.
             using var laptopKey = DeviceIdentity.LoadOrCreate(At("laptop"));
             using var laptop = new FleetServerClient(address, laptopKey);
@@ -59,7 +72,7 @@ public sealed class FleetSignInApprovalBindingTests
             var held = await laptop.GetSignInSettingsAsync(token);
             var shown = new SetSignInSettingsRequest(held.Version, [FleetSignInMethods.Company, FleetSignInMethods.Passkey],
                 new CompanySignInSettings(provider.Issuer.AbsoluteUri, provider.ClientId, "contoso-secret", "Contoso", "roles", [new GroupRoleDto("g-admins", "admin")],
-                    ["contoso.example"]), false);
+                    ["contoso.example"], NewPersonRole: FleetNewPersonRoles.Refuse), false);
             var asked = await laptop.RequestSignInApprovalAsync(shown, token);
 
             // The page shows the change with every field that decides who signs in, and the digest of what it shows.
@@ -71,6 +84,23 @@ public sealed class FleetSignInApprovalBindingTests
             CollectionAssert.AreEqual(new[] { FleetSignInMethods.Company, FleetSignInMethods.Passkey }, view.Enabled);
             Assert.IsFalse(view.CompanyOff);
             Assert.AreEqual(FleetSignInApprovals.Digest(asked.Change), view.Digest);
+            Assert.AreEqual(FleetNewPersonRoles.Refuse, view.NewPersonRole);
+            // A computer of the version before reads the change without the role of new people: the digest it computes is
+            // not the server's, so it signs nothing; without the role, the digest is the one it computes.
+            Assert.AreNotEqual(asked.Digest, FleetSignInApprovals.Digest(asked.Change with { NewPersonRole = null }));
+            var unused = FleetSignInApprovals.Describe(shown with { Company = shown.Company! with { NewPersonRole = null } });
+            StringAssert.DoesNotMatch(System.Text.Json.JsonSerializer.Serialize(unused, FleetSignInApprovalJsonContext.Default.SignInChangeDto),
+                new System.Text.RegularExpressions.Regex("newPersonRole|everyAccount"));
+            // A change that lets in every account says so in what is digested: a computer of the version before, which reads
+            // no domain and no tenant as letting nobody in, signs none. Lists left out keep the ones set; Entra ID and Google
+            // never let in every account.
+            var open = shown.Company! with { AllowedDomains = [], AllowedTenants = null, NewPersonRole = null };
+            Assert.IsTrue(FleetSignInApprovals.Describe(shown with { Company = open }).EveryAccount);
+            Assert.AreNotEqual(FleetSignInApprovals.Digest(FleetSignInApprovals.Describe(shown with { Company = open })),
+                FleetSignInApprovals.Digest(FleetSignInApprovals.Describe(shown with { Company = open }) with { EveryAccount = null }));
+            Assert.IsNull(FleetSignInApprovals.Describe(shown with { Company = open with { AllowedDomains = null } }).EveryAccount, "both left out keep the ones set");
+            Assert.IsNull(FleetSignInApprovals.Describe(shown with { Company = open with { Issuer = "https://login.microsoftonline.com/contoso.onmicrosoft.com/v2.0" } }).EveryAccount);
+            Assert.IsNull(FleetSignInApprovals.Describe(shown with { Company = open with { Issuer = "https://accounts.google.com" } }).EveryAccount);
 
             // The server now answers another change, self-consistent with its own digest: the computer signs nothing.
             transport.Swap = change => change with { AllowedDomains = ["gmail.com"] };
@@ -116,12 +146,17 @@ public sealed class FleetSignInApprovalBindingTests
         public Func<SignInChangeDto, SignInChangeDto>? Swap { get; set; }
 
         public int Approvals { get; private set; }
+        public bool Legacy { get; set; }
+        public int Writes { get; private set; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var path = request.RequestUri!.AbsolutePath;
             if (request.Method == HttpMethod.Post && path.StartsWith("/api/v1/sign-in/settings/approvals/", StringComparison.Ordinal) && path.EndsWith("/approve", StringComparison.Ordinal))
                 Approvals++;
+            if (request.Method == HttpMethod.Put && path == "/api/v1/sign-in/settings") Writes++;
+            if (Legacy && request.Method == HttpMethod.Get && path == "/api/v1/sign-in/settings")
+                return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent("""{"methods":[],"requireSso":false,"version":0}""") };
             var response = await base.SendAsync(request, cancellationToken);
             if (Swap is not { } swap || request.Method != HttpMethod.Get || path != "/api/v1/sign-in/settings/approvals" || !response.IsSuccessStatusCode) return response;
             var list = await response.Content.ReadFromJsonAsync(FleetSignInJsonContext.Default.ListResponseSignInApprovalDto, cancellationToken);
