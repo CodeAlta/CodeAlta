@@ -2147,9 +2147,27 @@ public sealed class OwnedSessionCommandServiceTests
         Assert.AreEqual(OwnedSessionCommandAdmissionKind.Conflict, f.AdmitSteer(request with { Images = [new("Other", "image/png", png)] }).Kind);
         Assert.AreEqual(OwnedSessionCommandAdmissionKind.Conflict, f.AdmitSteer(request).Kind);
         Assert.ThrowsExactly<ArgumentException>(() => f.AdmitSteer(request with { ClientRequestId = "empty", Text = " ", Images = [] }));
+        Assert.ThrowsExactly<ArgumentException>(() => f.AdmitSteer(request with { ClientRequestId = "null-attachment", Attachments = [null!] }));
         await f.ObserveReadiness(f.Provider.SteerStarted.Task, steer, "steer");
         f.Provider.ReleaseSteer.TrySetResult();
         Assert.AreEqual(OwnedSessionCommandOutcome.Completed, (await f.Observe(steer.Completion)).Outcome);
+        f.Provider.ReleaseAll();
+        await f.Observe(send.Completion);
+    });
+
+    [TestMethod]
+    public Task ImageSteer_DeletesSavedCopyWhenTurnEndsBeforeDelivery() => Fixture.RunAsync(async f =>
+    {
+        var (send, request) = await RunningOn(f, "image-model");
+        var png = Convert.ToBase64String(OwnedPromptImageTests.Png(1, 1));
+        var steer = f.Accept(f.AdmitSteer(request with { ExpectedRunId = "stale-run", Images = [new("Shot", "image/png", png)] }));
+        var result = await f.Observe(steer.Completion);
+        Assert.AreEqual(OwnedSessionCommandOutcome.Failed, result.Outcome);
+        Assert.AreEqual("steer_failed", result.Code);
+        var leftover = Directory.Exists(f.Host.CatalogOptions.SessionsRoot)
+            ? Directory.GetFiles(f.Host.CatalogOptions.SessionsRoot, "*.png", SearchOption.AllDirectories)
+            : [];
+        Assert.IsEmpty(leftover, "A steer that failed before reaching the run must not leave orphaned image copies behind.");
         f.Provider.ReleaseAll();
         await f.Observe(send.Completion);
     });

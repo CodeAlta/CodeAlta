@@ -252,6 +252,18 @@ test("queued and steered prompts retain their images", () => {
   assert.equal(owner.add("Steer", "epoch", "session", "text", image)?.images, image);
 });
 
+test("a local steer with images whose model does not read images requeues with its images intact", () => {
+  const owner = createComposerQueue();
+  const images = [{ title: "Shot", mediaType: "image/png", base64: "AAAA" }];
+  const item = owner.add("Steer", "epoch", "session", "look at this", images)!;
+  const claimed = owner.claim(item, { ...steer("key", "look at this"), images })!;
+  owner.sent(claimed.id);
+  owner.reconcile({ status: "ok", epoch: "epoch", rows: [{ ...receipt("key", "Steer", "Failed"), code: "image_unsupported" }], next: null });
+  const requeued = owner.list("epoch", "session")[0]!;
+  assert.deepEqual([requeued.kind, requeued.state, requeued.text, requeued.request], ["Queue", "waiting", "look at this", undefined]);
+  assert.equal(requeued.images, images);
+});
+
 test("a refused remote upload keeps the steered file without scheduling a second send", () => {
   const owner = createComposerQueue();
   const files = [{ title: "notes.txt", mediaType: "text/plain", base64: "aGk=" }];

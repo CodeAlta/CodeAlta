@@ -474,9 +474,15 @@ public sealed class DesktopOwnedSessionTests
     {
         OwnedTextSteerRequest? seen = null;
         var service = new SessionOperationsService("current", _ => throw new AssertFailedException("Send called"),
-            _ => throw new AssertFailedException("Abort called"), steer => { seen = steer; return new(OwnedSessionCommandAdmissionKind.Closed); });
+            _ => throw new AssertFailedException("Abort called"), steer =>
+            {
+                if (steer.Images?.Any(static image => image is null) == true) throw new ArgumentException("Null image.");
+                seen = steer;
+                return new(OwnedSessionCommandAdmissionKind.Closed);
+            });
         var request = new SessionSteerRequest("current", "key", "session", "abcdefab-1234-5678-9abc-abcdefabcdef", "1", "run", "");
         Assert.AreEqual("invalid_request", service.Steer(request with { Images = [new("Shot", "image/png", "AAAA")] }, CancellationToken.None).Status);
+        Assert.AreEqual("invalid_request", service.Steer(request with { Text = "look", Images = [null!] }, CancellationToken.None).Status);
         Assert.IsNull(seen);
         Assert.AreEqual("closed", service.Steer(request with { Text = "look", Images = [new("Shot", "image/png", "AAAA")] }, CancellationToken.None).Status);
         Assert.AreEqual("look", seen!.Text);

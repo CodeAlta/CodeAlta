@@ -178,6 +178,42 @@ public sealed class OwnedSessionPromptHookTests
     }
 
     [TestMethod]
+    public async Task OwnedSteer_APluginCancellingOrDroppingImages_LeavesNoOrphanedCopiesOnDisk()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var png = Convert.ToBase64String(OwnedPromptImageTests.Png(1, 1));
+        var first = new OwnedPromptImage("First", "image/png", png);
+        var second = new OwnedPromptImage("Second", "image/png", png);
+
+        // Cancelling a steer with images saves nothing to disk.
+        fixture.Plugin.Handler = context => context.Text == "cancel me" ? PluginPromptResult.Cancel("Blocked.") : null;
+        var (_, cancelled) = await fixture.SteerAsync("cancel me", [first]);
+        Assert.AreEqual(OwnedSessionCommandOutcome.Cancelled, cancelled.Outcome);
+        Assert.AreEqual(OwnedSessionCommandService.PluginCancelledCode, cancelled.Code);
+        await fixture.AssertNoMoreTurnsAsync();
+        Assert.IsEmpty(fixture.SavedPngFiles(), "A cancelled steer must not write image copies to disk.");
+
+        // Replacing a steer with whitespace text while keeping an image fails without saving.
+        fixture.Plugin.Handler = context => context.Text == "blank me" ? PluginPromptResult.Replace("   ", [context.Attachments[0]]) : null;
+        var (_, blanked) = await fixture.SteerAsync("blank me", [first]);
+        Assert.AreEqual(OwnedSessionCommandOutcome.Failed, blanked.Outcome);
+        await fixture.AssertNoMoreTurnsAsync();
+        Assert.IsEmpty(fixture.SavedPngFiles(), "A steer replaced with blank text must not save images.");
+
+        // Replacing a steer and keeping only the second image saves only the kept copy.
+        fixture.Plugin.Handler = context => context.Text == "keep second"
+            ? PluginPromptResult.Replace("KEPT", [context.Attachments[1]])
+            : null;
+        var (_, replaced) = await fixture.SteerAsync("keep second", [first, second]);
+        Assert.AreEqual(OwnedSessionCommandOutcome.Completed, replaced.Outcome, replaced.Code);
+        var steered = await fixture.NextTurnAsync();
+        Assert.AreEqual("KEPT\nAttached image 1: Second", steered.UserText);
+        var seen = fixture.Plugin.Seen.ToArray()[^1];
+        CollectionAssert.AreEqual(new[] { "image-1", "image-2" }, seen.Attachments.Select(static item => item.Metadata["id"]).ToArray());
+        Assert.HasCount(1, fixture.SavedPngFiles(), "Only the kept image should be saved to disk.");
+    }
+
+    [TestMethod]
     public async Task HeadlessRun_APromptAPluginAnswers_EndsWithWhatThePluginSaid()
     {
         await using var fixture = await Fixture.CreateAsync();
@@ -244,13 +280,18 @@ public sealed class OwnedSessionPromptHookTests
             return await receipt.Completion.WithinAsync(TestDeadlines.Hang);
         }
 
+        private int _steerCounter;
+
         // Starts a turn that holds, steers the text into it, then lets the turn go on: the send of that turn settles with
         // its run. Returns the run that was steered and the result of the steer; the first turn is already read.
-        public async Task<(string RunId, OwnedSessionCommandResult Result)> SteerAsync(string text)
+        public async Task<(string RunId, OwnedSessionCommandResult Result)> SteerAsync(string text, IReadOnlyList<OwnedPromptImage>? images = null)
         {
+            if (images is { Count: > 0 })
+                await Host.ModelProviderInitializationService.RefreshProviderAsync(Provider.Descriptor.ProviderId).WithinAsync(TestDeadlines.Hang);
+            var n = Interlocked.Increment(ref _steerCounter);
             var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             Provider.HoldNextTurn(hold);
-            var send = Host.Commands.AdmitSend(new("start", Session.SessionId, "start")).Receipt;
+            var send = Host.Commands.AdmitSend(new($"start-{n}", Session.SessionId, "start")).Receipt;
             Assert.IsNotNull(send);
             try
             {
@@ -263,7 +304,10 @@ public sealed class OwnedSessionPromptHookTests
                     state = await Host.RuntimeService.GetCurrentStateAsync(Session.SessionId, timeout.Token);
                 }
                 var runId = state.Entry.ActiveRunId;
-                var receipt = Host.Commands.AdmitSteer(new("steer", Session.SessionId, state.RuntimeInstanceId, state.Entry.AttachmentGeneration, runId, text)).Receipt;
+                var receipt = Host.Commands.AdmitSteer(new($"steer-{n}", Session.SessionId, state.RuntimeInstanceId, state.Entry.AttachmentGeneration, runId, text)
+                {
+                    Images = images,
+                }).Receipt;
                 Assert.IsNotNull(receipt);
                 var result = await receipt.Completion.WithinAsync(TestDeadlines.Hang);
                 hold.TrySetResult();
@@ -275,6 +319,10 @@ public sealed class OwnedSessionPromptHookTests
                 hold.TrySetResult();
             }
         }
+
+        public string[] SavedPngFiles() => Directory.Exists(Host.CatalogOptions.SessionsRoot)
+            ? Directory.GetFiles(Host.CatalogOptions.SessionsRoot, "*.png", SearchOption.AllDirectories)
+            : [];
 
         // The steered turn ended without a turn more: nothing reached it.
         public async Task AssertNoMoreTurnsAsync()
@@ -363,7 +411,7 @@ public sealed class OwnedSessionPromptHookTests
             {
                 ProviderId = Descriptor.ProviderId,
                 Availability = ModelProviderAvailability.Ready,
-                Models = [new AgentModelInfo("fake-model", DisplayName: "Fake Model")],
+                Models = [new AgentModelInfo("fake-model", DisplayName: "Fake Model", Capabilities: new Dictionary<string, object?> { ["supportsImageInput"] = true })],
                 SelectedModelId = "fake-model",
             });
 

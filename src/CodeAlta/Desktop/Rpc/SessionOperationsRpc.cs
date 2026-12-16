@@ -704,7 +704,7 @@ internal sealed class SessionOperationsService
             try { return Retain(_steer!(new(request.ClientRequestId, request.SessionId, runtime, attachment, request.ExpectedRunId, request.Text)
             {
                 Skills = request.Skills == true,
-                Images = request.Images?.Select(image => new OwnedPromptImage(image.Title, image.MediaType, image.Base64)).ToArray(),
+                Images = request.Images?.Select(image => image is null ? null! : new OwnedPromptImage(image.Title, image.MediaType, image.Base64)).ToArray(),
             }, cancellationToken)); }
             catch (ArgumentException) { return new("invalid_request", _epoch, null); }
             catch (OperationCanceledException) { throw; }

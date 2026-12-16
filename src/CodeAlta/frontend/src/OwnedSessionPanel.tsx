@@ -633,7 +633,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
   const acceptsFiles = allowsAttachments(remote, activeChoices?.remoteAttachments);
   // A prompt with attachments steers the running turn when it has text and the model reads its pictures, the selection of the
   // composer standing for the model of the turn (the host checks the one the session runs); otherwise it waits for the next turn.
-  const busyKind = () => images.length && (!acceptsFiles || !text.trim() || hasImages && imageCapability !== true) ? "Queue" : "Steer";
+  const busyKind = () => images.length && (!acceptsFiles || !latestText.current.trim() || hasImages && imageCapability !== true) ? "Queue" : "Steer";
   // Above the composer and never refused: a queued prompt waits for the session to be idle, a steering prompt
   // for the running turn. Only the composer's own text takes its images along. The composer's text is the one the
   // editor holds (`latestText`), not the one drawn last: a key can come before the draft it typed is drawn.
@@ -693,6 +693,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
         // A plugin answered it already (a replay of a settled request): it never reaches the turn, and leaves the list.
         if (result.receipt && settlePluginOutcome(result.receipt, runId)) queue.delivered(id);
         else if (remote && result.receipt?.outcome === "Failed" && result.receipt.message) queue.fail(id, result.receipt.message);
+        else if (result.receipt?.state === "terminal" && result.receipt.outcome !== "Completed") queue.requeue(id);
       }
       else if (result.status === "uncertain") queue.uncertain(id, "uncertain");
       else if (result.status === "busy") { queue.release(id); retryLater(); }

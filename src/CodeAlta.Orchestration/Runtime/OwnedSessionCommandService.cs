@@ -710,7 +710,11 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
             || request.ExpectedRuntimeInstanceId == Guid.Empty || request.ExpectedAttachmentGeneration <= 0)
             throw new ArgumentException("Steering requires exact session, runtime, attachment and run identities.", nameof(request));
         if (request.Images is { Count: > 0 } images) request = request with { Images = Array.AsReadOnly(images.ToArray()) };
-        if (request.Attachments is { Count: > 0 } attached) request = request with { Attachments = Array.AsReadOnly(attached.ToArray()) };
+        if (request.Attachments is { Count: > 0 } attached)
+        {
+            if (attached.Any(static item => item is null)) throw new ArgumentException("An attachment is null.", nameof(request));
+            request = request with { Attachments = Array.AsReadOnly(attached.ToArray()) };
+        }
         SteerOperation operation;
         lock (_gate)
         {
@@ -751,38 +755,52 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
     {
         await operation.Launch.Task.ConfigureAwait(false);
         OwnedSessionCommandResult result;
+        IReadOnlyList<AgentInputItem> savedImages = [];
         try
         {
-            // The images and files are saved first, so that the plugins and the turn get them as saved attachments, as for a send.
-            var typed = await SaveSteeringImagesAsync(operation).ConfigureAwait(false);
-            if (typed is null)
+            // Check image support before running hooks or saving copies, as a send does: a model without image input fails here.
+            var target = await ResolveSteeringAttachmentTargetAsync(operation).ConfigureAwait(false);
+            if (target is { Supported: false })
             {
                 result = new(OwnedSessionCommandOutcome.Failed, Code: ImageUnsupportedCode);
             }
             else
             {
-                // The plugins see the prompt as it was typed; one that answers it itself settles the steer: nothing reaches the turn.
-                var prompt = await SubmitSteeringPromptAsync(operation, typed).ConfigureAwait(false);
+                // The plugins see the prompt as it was typed, before its copies are saved; one that answers it itself
+                // settles the steer here, so nothing is saved and nothing reaches the turn.
+                var prompt = await SubmitSteeringPromptAsync(operation).ConfigureAwait(false);
                 if (prompt.Settled is { } settled)
                 {
                     result = settled;
                 }
                 else
                 {
-                    var request = typed with { Text = prompt.Text, Attachments = prompt.Attachments };
-                    var notes = await SkillNotesAsync(request.Skills, request.SessionId, request.Text, operation.Execution.Token).ConfigureAwait(false);
-                    var runId = await operation.RuntimeInvocation.RunAsync(() => _runtime.SteerOwnedCommandAsync(request, notes, operation.Execution.Token)).ConfigureAwait(false);
+                    var token = operation.Execution.Token;
+                    var notes = await SkillNotesAsync(operation.Request.Skills, operation.Request.SessionId, prompt.Text, token).ConfigureAwait(false);
+                    if (prompt.Images is { Count: > 0 } images)
+                    {
+                        var confidential = await _runtime.IsConfidentialAsync(target!.Session!, token).ConfigureAwait(false);
+                        savedImages = await PromptAttachmentInput.SaveAsync(target.Session!, _catalog, images, operation.Receipt.OperationId.ToString("N"),
+                            target.Model, Documents, confidential, token).ConfigureAwait(false);
+                    }
+                    IReadOnlyList<AgentInputItem>? attachments = prompt.Attachments is not { Count: > 0 } && savedImages.Count == 0
+                        ? null
+                        : [.. prompt.Attachments ?? [], .. savedImages];
+                    var request = operation.Request with { Text = prompt.Text, Images = null, Attachments = attachments };
+                    var runId = await operation.RuntimeInvocation.RunAsync(() => _runtime.SteerOwnedCommandAsync(request, notes, token)).ConfigureAwait(false);
                     result = new(OwnedSessionCommandOutcome.Completed, runId);
                 }
             }
         }
         catch (OperationCanceledException failure) when (operation.Execution.IsCancellationRequested)
         {
+            if (!OwnedProviderEventForwarding.HasRetention(failure)) DeleteSteeringAttachments(savedImages);
             RecordFailure(failure, cleanup: false, operation.ReleaseDecision);
             result = new(OwnedSessionCommandOutcome.Cancelled);
         }
         catch (Exception ex)
         {
+            if (!OwnedProviderEventForwarding.HasRetention(ex)) DeleteSteeringAttachments(savedImages);
             RecordFailure(ex, cleanup: false, operation.ReleaseDecision);
             result = new(OwnedSessionCommandOutcome.Failed, Code: "steer_failed");
         }
@@ -794,23 +812,46 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
         }
     }
 
-    // The images and files of a steering prompt are saved with the session as those of a send are, and become its attachments.
-    // Null when an image is for a model that does not read images, whose capability is the observed one of the model the
-    // session runs: nothing reaches the turn then.
-    private async Task<OwnedTextSteerRequest?> SaveSteeringImagesAsync(SteerOperation operation)
+    private sealed record SteeringAttachmentTarget(bool Supported, SessionViewDescriptor? Session, AgentModelInfo? Model);
+
+    // Resolves the session and observed model capability for a steering prompt with images or files.
+    // Returns null when the steer has no encoded images or files; Supported=false when an image targets a model that does not read images.
+    private async Task<SteeringAttachmentTarget?> ResolveSteeringAttachmentTargetAsync(SteerOperation operation)
     {
         var request = operation.Request;
-        if (request.Images is not { Count: > 0 } images) return request;
+        if (request.Images is not { Count: > 0 } images) return null;
         var token = operation.Execution.Token;
         var session = await _runtime.ResolveOwnedSessionAsync(request.SessionId, token).ConfigureAwait(false)
             ?? throw new InvalidOperationException("The observed steering target is unavailable.");
         var (modelId, _) = await CompleteModelAsync(session.ResolvedProviderKey, session.ModelId, session.ReasoningEffort, observedOnly: true).ConfigureAwait(false);
         var model = ObservedImageModels?.Invoke(new ModelProviderId(session.ResolvedProviderKey)).SingleOrDefault(candidate => candidate.Id == modelId);
-        if (images.Any(OwnedPromptImages.IsImage) && AgentImageInputCapability.Read(model) != true) return null;
-        var confidential = await _runtime.IsConfidentialAsync(session, token).ConfigureAwait(false);
-        var saved = await PromptAttachmentInput.SaveAsync(session, _catalog, images, operation.Receipt.OperationId.ToString("N"),
-            model, Documents, confidential, token).ConfigureAwait(false);
-        return request with { Images = null, Attachments = [.. request.Attachments ?? [], .. saved] };
+        if (images.Any(OwnedPromptImages.IsImage) && AgentImageInputCapability.Read(model) != true)
+            return new(Supported: false, null, null);
+        return new(Supported: true, session, model);
+    }
+
+    // A steer that never reached the run leaves no orphaned copy behind: the prompt is queued and saved again on Send.
+    private static void DeleteSteeringAttachments(IReadOnlyList<AgentInputItem> saved)
+    {
+        foreach (var item in saved)
+        {
+            var path = item switch
+            {
+                AgentInputItem.LocalImage image => image.Path,
+                AgentInputItem.LocalFile file => file.Path,
+                _ => null,
+            };
+            if (string.IsNullOrWhiteSpace(path)) continue;
+            TryDeleteFile(path);
+            if (item is AgentInputItem.LocalFile) TryDeleteFile(AgentAttachedFiles.ConvertedPath(path));
+        }
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try { File.Delete(path); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     // A retry is the same steering when it has the same fields, images and attachments: a record compares a list by reference.
