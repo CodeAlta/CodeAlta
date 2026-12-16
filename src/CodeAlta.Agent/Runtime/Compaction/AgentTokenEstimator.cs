@@ -116,12 +116,17 @@ internal static class AgentTokenEstimator
         return true;
     }
 
+    internal static long? GetOperationWindowTokens(AgentOperationUsageSnapshot? operation)
+        => AgentInputTokenUsage.From(operation) is { } input
+            ? input.Total + Math.Max(0, operation?.OutputTokens ?? 0)
+            : null;
+
     private static bool TryGetLastOperationWindowEstimate(
         IReadOnlyList<AgentConversationMessage> conversation,
         AgentOperationUsageSnapshot lastOperation,
         out AgentTokenEstimate estimate)
     {
-        var baselineTokens = Sum(lastOperation.InputTokens, lastOperation.OutputTokens);
+        var baselineTokens = GetOperationWindowTokens(lastOperation);
         if (baselineTokens is not > 0)
         {
             estimate = default!;
@@ -245,9 +250,6 @@ internal static class AgentTokenEstimator
 
     private static long EstimateText(string? text)
         => string.IsNullOrWhiteSpace(text) ? 0 : TokenEstimator.Estimate(text.AsSpan().Trim());
-
-    private static long? Sum(long? left, long? right)
-        => left.HasValue || right.HasValue ? (left ?? 0) + (right ?? 0) : null;
 
     private static int FindLastAssistantMessageIndex(IReadOnlyList<AgentConversationMessage> conversation)
     {

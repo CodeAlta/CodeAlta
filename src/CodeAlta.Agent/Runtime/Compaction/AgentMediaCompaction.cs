@@ -36,20 +36,17 @@ internal static class AgentMediaCompaction
 
     public static (int Images, int Audio) CountPrunableMedia(
         IReadOnlyList<AgentConversationMessage> messages,
-        Func<AgentConversationMessage, bool>? preserveMessage = null)
+        int messageCount)
     {
         ArgumentNullException.ThrowIfNull(messages);
+        ArgumentOutOfRangeException.ThrowIfNegative(messageCount);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(messageCount, messages.Count);
 
         var imageCount = 0;
         var audioCount = 0;
-        foreach (var message in messages)
+        for (var index = 0; index < messageCount; index++)
         {
-            if (preserveMessage?.Invoke(message) == true)
-            {
-                continue;
-            }
-
-            foreach (var part in message.Parts)
+            foreach (var part in messages[index].Parts)
             {
                 if (AgentAudioInputs.IsAudio(part))
                 {

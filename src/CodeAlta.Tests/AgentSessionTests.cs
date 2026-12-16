@@ -2065,7 +2065,9 @@ public sealed partial class AgentSessionTests
     }
 
     [TestMethod]
-    public async Task AgentSession_SendAsync_DoesNotResetWindowWhenProviderReportsContinuationDeltaUsage()
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task AgentSession_SendAsync_DoesNotResetWindowWhenProviderReportsContinuationDeltaUsage(bool reportsWindow)
     {
         using var temp = TestTempDirectory.Create();
         var store = new FileSystemAgentSessionStore(new AgentRuntimePathLayout(Path.Combine(temp.Path, "machine", "agents")));
@@ -2114,7 +2116,9 @@ public sealed partial class AgentSessionTests
                         AssistantMessage = new AgentConversationMessage(
                             AgentConversationRole.Assistant,
                             [new AgentMessagePart.Text("Second answer.")]),
-                        Usage = CreateWindowUsageSnapshot(1_200, 272_000, 1_100, 100),
+                        Usage = reportsWindow
+                            ? CreateWindowUsageSnapshot(1_200, 272_000, 1_100, 100)
+                            : CreateProviderUsageSnapshot(1_100, 100),
                         UsageIsIncremental = true,
                     });
                 }),
@@ -2195,6 +2199,8 @@ public sealed partial class AgentSessionTests
         var second = await store.GetStateAsync(provider.ProtocolFamily, provider.ProviderKey, summary.SessionId).ConfigureAwait(false);
         Assert.AreEqual(expiresAt, second?.Usage?.PromptCacheExpiresAt);
         Assert.AreEqual(rateLimits, second?.Usage?.RateLimits);
+        Assert.IsTrue(second?.Usage?.CurrentTokens > 5_000, "A rate-limit update must keep the previous window plus the new messages.");
+        Assert.IsNull(second.Usage.LastOperation, "Do not bill the previous operation twice.");
         // The summary is saved with it: a restart still knows when the cache expires.
         var reopened = new FileSystemAgentSessionStore(new AgentRuntimePathLayout(root));
         var saved = await reopened.GetSessionAsync(provider.ProtocolFamily, provider.ProviderKey, summary.SessionId).ConfigureAwait(false);
@@ -6189,6 +6195,15 @@ public sealed partial class AgentSessionTests
     }
 
     [TestMethod]
+    public void AgentTokenEstimator_EstimatePromptTokens_UsesTheCacheInclusiveOperationInput()
+    {
+        var assistant = new AgentConversationMessage(AgentConversationRole.Assistant, [new AgentMessagePart.Text("Done")]);
+        var usage = new AgentSessionUsage(LastOperation: new AgentOperationUsageSnapshot(
+            InputTokens: 10, OutputTokens: 20, CacheReadTokens: 500, CacheWriteTokens: 50));
+        Assert.AreEqual(580L, AgentTokenEstimator.EstimatePromptTokens(null, null, [assistant], usage).Tokens);
+    }
+
+    [TestMethod]
     public void AgentTokenEstimator_EstimatePromptTokens_DoesNotTakeASummaryRequestForTheSizeOfThePrompt()
     {
         var conversation = new[]
@@ -6350,7 +6365,10 @@ public sealed partial class AgentSessionTests
     }
 
     [TestMethod]
-    public async Task AgentSession_SendAsync_AfterCompaction_AnchorsWindowUsageOnProviderLastOperation()
+    [DataRow("window")]
+    [DataRow("operation")]
+    [DataRow("separate-cache")]
+    public async Task AgentSession_SendAsync_AfterCompaction_AnchorsWindowUsageOnProviderResponse(string report)
     {
         using var temp = TestTempDirectory.Create();
         var store = new FileSystemAgentSessionStore(new AgentRuntimePathLayout(Path.Combine(temp.Path, "machine", "agents")));
@@ -6370,8 +6388,6 @@ public sealed partial class AgentSessionTests
             (_, _, _) => Task.FromResult(CreateTextResponse("Initial reply " + new string('b', 400)) with { Usage = CreateProviderUsageSnapshot(300, 50) }),
             (_, _, _) => Task.FromResult(CreateTextResponse("Second reply " + new string('c', 400)) with { Usage = CreateProviderUsageSnapshot(500, 50) }),
             (_, _, _) => Task.FromResult(
-                // Post-compaction provider response: only LastOperation is reported (Window is null),
-                // matching OpenAI Responses / Codex / Anthropic behavior.
                 new AgentTurnResponse
                 {
                     AssistantMessage = new AgentConversationMessage(
@@ -6380,7 +6396,13 @@ public sealed partial class AgentSessionTests
                             new AgentMessagePart.Reasoning("Post-compaction reasoning", ProtectedData: SampleProtectedReasoningPayload),
                             new AgentMessagePart.Text(largeAssistantText),
                         ]),
-                    Usage = CreateProviderUsageSnapshot(420, 30),
+                    Usage = report switch
+                    {
+                        "window" => new AgentSessionUsage(Window: new AgentWindowUsageSnapshot(450, 100_000, null)),
+                        "operation" => CreateProviderUsageSnapshot(420, 30),
+                        // A legacy provider counts the cache separately from its reported input.
+                        _ => AgentUsageFactory.CreateOperationUsage("gpt-5.4", null, 20, 30, 50, 400, null, DateTimeOffset.UtcNow),
+                    },
                 }));
 
         await using var session = new AgentSession(
@@ -6492,11 +6514,13 @@ public sealed partial class AgentSessionTests
     }
 
     [TestMethod]
-    public async Task AgentSession_CompactWithOutcomeAsync_FileActivityOnlyTracksEventsSincePreviousCompaction()
+    [DataRow(0.15, 1)]
+    [DataRow(0.00001, 0)]
+    public async Task AgentSession_CompactWithOutcomeAsync_FileActivityOnlyTracksEventsSincePreviousCompaction(double share, int visibleFiles)
     {
         using var temp = TestTempDirectory.Create();
         var store = new FileSystemAgentSessionStore(new AgentRuntimePathLayout(Path.Combine(temp.Path, "machine", "agents")));
-        var provider = CreateProvider(AgentCompactionSettings.Default with { Enabled = false });
+        var provider = CreateProvider(AgentCompactionSettings.Default with { Enabled = false, FileContextShareOfSummaryTarget = share });
         var summary = CreateSummary("session-file-activity-window") with { WorkingDirectory = temp.Path };
         var state = CreateState("session-file-activity-window");
         await store.UpsertSessionAsync(summary).ConfigureAwait(false);
@@ -6562,6 +6586,7 @@ public sealed partial class AgentSessionTests
         CollectionAssert.Contains(checkpoints[0].ReadFiles.ToArray(), file1);
         CollectionAssert.Contains(checkpoints[1].ReadFiles.ToArray(), file2);
         CollectionAssert.DoesNotContain(checkpoints[1].ReadFiles.ToArray(), file1);
+        Assert.AreEqual(visibleFiles, checkpoints[1].ModelVisibleReadFileCount);
     }
 
     [TestMethod]
@@ -6650,6 +6675,66 @@ public sealed partial class AgentSessionTests
         Assert.AreEqual(0, compactionCalls, "Resuming a session with an earlier pruned image should preserve the persisted provider usage instead of falling back to local-heuristic.");
         var finalState = await store.GetStateAsync(provider.ProtocolFamily, provider.ProviderKey, summary.SessionId).ConfigureAwait(false);
         Assert.AreEqual(510L, finalState?.Usage?.Window?.CurrentTokens);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task AgentSession_SendAsync_ThresholdCompactionPreservesThePendingImage(bool compactAfterTool)
+    {
+        using var temp = TestTempDirectory.Create();
+        var store = new FileSystemAgentSessionStore(new AgentRuntimePathLayout(Path.Combine(temp.Path, "machine", "agents")));
+        var provider = CreateProvider(AgentCompactionSettings.Default with { Ratio = 0.9 });
+        var summary = CreateSummary("session-pending-image");
+        var state = CreateState(summary.SessionId);
+        await store.UpsertSessionAsync(summary).ConfigureAwait(false);
+        await store.UpsertStateAsync(state).ConfigureAwait(false);
+        var imagePath = Path.Combine(temp.Path, "screen.png");
+        var imageBytes = AgentToolImagesTests.CreateImage(64, 64, SkiaSharp.SKEncodedImageFormat.Png);
+        await File.WriteAllBytesAsync(imagePath, imageBytes).ConfigureAwait(false);
+
+        var image = Convert.ToBase64String(imageBytes);
+        var tool = new AgentToolDefinition(
+            new AgentToolSpec("take_shot", "Take a screenshot.", JsonDocument.Parse("{}").RootElement),
+            (_, _) => Task.FromResult(new AgentToolResult(true, [new AgentToolResultItem.Image(image, "image/png", "shot.png")])));
+        var executor = new ScriptedTurnExecutor(
+            [CreateModelWithContextWindow(40_000)],
+            (_, _, _) => Task.FromResult(CreateStructuredSummaryResponse()),
+            (_, _, _) => Task.FromResult(CreateTextResponse("First reply.") with { Usage = CreateProviderUsageSnapshot(compactAfterTool ? 100 : 35_500, 20) }),
+            (request, _, _) =>
+            {
+                Assert.AreEqual(!compactAfterTool, request.State.CompactionCheckpointEventId is not null);
+                Assert.IsTrue(request.Conversation[^1].Parts.Any(static part => part is AgentMessagePart.Data),
+                    "Compaction moved the active user message, but its image still belongs to this request.");
+                return Task.FromResult(new AgentTurnResponse
+                {
+                    AssistantMessage = new AgentConversationMessage(AgentConversationRole.Assistant,
+                        [new AgentMessagePart.ToolCall("shot", "take_shot", JsonDocument.Parse("{}").RootElement)]),
+                    Usage = CreateProviderUsageSnapshot(compactAfterTool ? 35_500 : 1_800, 20),
+                });
+            },
+            (request, _, _) =>
+            {
+                Assert.IsNotNull(request.State.CompactionCheckpointEventId);
+                var result = request.Conversation[^1].Parts.OfType<AgentMessagePart.ToolResult>().Single();
+                Assert.IsTrue(result.Result.Items.Any(static item => item is AgentToolResultItem.Image),
+                    "The model must see the tool image before it is pruned.");
+                return Task.FromResult(CreateTextResponse("Compared.") with { Usage = CreateProviderUsageSnapshot(2_900, 20) });
+            });
+        var options = new AgentSessionCreateOptions
+        {
+            ProviderKey = provider.ProviderKey,
+            Model = "gpt-5.4",
+            WorkingDirectory = temp.Path,
+            OnPermissionRequest = CreateOptions(provider, temp.Path).OnPermissionRequest,
+            Tools = [tool],
+        };
+        await using var session = new AgentSession(ModelProviderIds.OpenAIResponses, provider, summary, state, [], store, executor, options);
+        await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("First prompt.") }).ConfigureAwait(false);
+        await session.SendAsync(new AgentSendOptions
+        {
+            Input = new AgentInput([new AgentInputItem.Text("Inspect."), new AgentInputItem.LocalImage(imagePath, "screen.png", "image/png")]),
+        }).ConfigureAwait(false);
     }
 
     [TestMethod]
@@ -6746,6 +6831,20 @@ public sealed partial class AgentSessionTests
         Assert.IsTrue(
             persistedState!.Usage!.Window!.CurrentTokens < 2_000L,
             $"Expected pruned text-only context to drop well below provider media usage, got {persistedState.Usage.Window.CurrentTokens}.");
+
+        // Recover the durable response as if interrupted between recording provider usage and the idle refresh.
+        var history = await store.ReadEventsAsync(provider.ProtocolFamily, provider.ProviderKey, summary.SessionId).ConfigureAwait(false);
+        var interrupted = history.TakeWhile(static e => e is not AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.Idle }).ToArray();
+        var beforeIdle = interrupted.OfType<AgentSessionUpdateEvent>().Last(static e => e.Kind == AgentSessionUpdateKind.UsageUpdated).Usage;
+        Assert.AreEqual(15_010L, beforeIdle?.CurrentTokens);
+        var resumedExecutor = new ScriptedTurnExecutor((request, _, _) =>
+        {
+            Assert.IsTrue(request.State.Usage?.CurrentTokens < 2_000, "A window saved before idle still includes the image.");
+            return Task.FromResult(CreateTextResponse("Continued."));
+        });
+        await using var resumed = new AgentSession(ModelProviderIds.OpenAIResponses, provider, summary,
+            state with { Usage = beforeIdle }, interrupted, store, resumedExecutor, CreateOptions(provider, temp.Path));
+        await resumed.SendAsync(new AgentSendOptions { Input = AgentInput.Text("Continue.") }).ConfigureAwait(false);
     }
 
     [TestMethod]

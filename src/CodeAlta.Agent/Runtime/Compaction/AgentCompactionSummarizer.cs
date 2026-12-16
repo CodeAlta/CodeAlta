@@ -945,7 +945,7 @@ internal sealed class AgentCompactionSummarizer(
             var candidateModified = selectedModified.Concat([path]).ToArray();
             var candidate = new FileActivity(selectedRead, candidateModified);
             var candidateRendered = BuildRelevantFilesSection(candidate);
-            if (AgentTokenEstimator.EstimateTextTokens(candidateRendered) > budgetTokens && selectedModified.Count + selectedRead.Count > 0)
+            if (AgentTokenEstimator.EstimateTextTokens(candidateRendered) > budgetTokens)
             {
                 break;
             }
@@ -958,7 +958,7 @@ internal sealed class AgentCompactionSummarizer(
             var candidateRead = selectedRead.Concat([path]).ToArray();
             var candidate = new FileActivity(candidateRead, selectedModified);
             var candidateRendered = BuildRelevantFilesSection(candidate);
-            if (AgentTokenEstimator.EstimateTextTokens(candidateRendered) > budgetTokens && selectedModified.Count + selectedRead.Count > 0)
+            if (AgentTokenEstimator.EstimateTextTokens(candidateRendered) > budgetTokens)
             {
                 break;
             }
