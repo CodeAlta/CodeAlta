@@ -252,7 +252,39 @@ public static class BrowserRelay
         await WriteExitDiagnosticsAsync(error, exitCode, stderrTail.Snapshot(), connectError).ConfigureAwait(false);
     }
 
-    internal static async Task CopyFlushingAsync(Stream source, Stream destination, CancellationToken token)
+    private static bool IsSynchronousBlockingStream(Stream stream)
+        => stream is FileStream { IsAsync: false } or PipeStream { IsAsync: false };
+
+    internal static Task CopyFlushingAsync(Stream source, Stream destination, CancellationToken token)
+    {
+        if (IsSynchronousBlockingStream(source))
+        {
+            return Task.Factory.StartNew(() =>
+            {
+                var buffer = ArrayPool<byte>.Shared.Rent(32 * 1024);
+                try
+                {
+                    while (true)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        var read = source.Read(buffer, 0, buffer.Length);
+                        if (read <= 0) break;
+                        token.ThrowIfCancellationRequested();
+                        destination.Write(buffer, 0, read);
+                        destination.Flush();
+                    }
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(buffer);
+                }
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        }
+
+        return CopyFlushingCoreAsync(source, destination, token);
+    }
+
+    private static async Task CopyFlushingCoreAsync(Stream source, Stream destination, CancellationToken token)
     {
         var buffer = ArrayPool<byte>.Shared.Rent(32 * 1024);
         try
@@ -423,7 +455,45 @@ public static class BrowserRelay
             }
         }
 
-        public async Task DrainAsync(Stream stream, CancellationToken cancellationToken, TaskCompletionSource<int>? firefoxPort = null)
+        public Task DrainAsync(Stream stream, CancellationToken cancellationToken, TaskCompletionSource<int>? firefoxPort = null)
+        {
+            // Synchronous OS pipes (Process.StandardError, AnonymousPipe*Stream) queue a ThreadPool work item
+            // per read chunk in Stream.ReadAsync, starving small pools and dropping trailing stderr on exit.
+            if (IsSynchronousBlockingStream(stream))
+            {
+                return Task.Factory.StartNew(() => DrainSynchronous(stream, cancellationToken, firefoxPort),
+                    CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            }
+
+            return DrainAsynchronousAsync(stream, cancellationToken, firefoxPort);
+        }
+
+        private void DrainSynchronous(Stream stream, CancellationToken cancellationToken, TaskCompletionSource<int>? firefoxPort)
+        {
+            var line = firefoxPort is null ? null : new byte[MaxStderrTailBytes];
+            var length = 0;
+            var rented = ArrayPool<byte>.Shared.Rent(4096);
+            try
+            {
+                while (!cancellationToken.IsCancellationRequested)
+                {
+                    var read = stream.Read(rented, 0, rented.Length);
+                    if (read <= 0) break;
+                    ProcessRead(rented.AsSpan(0, read), ref line, ref length, firefoxPort);
+                }
+            }
+            catch (Exception exception) when (exception is IOException or ObjectDisposedException or OperationCanceledException or NotSupportedException)
+            {
+                // The process exited or its error handle was closed.
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+                CompleteFirefoxPort(line, length, firefoxPort);
+            }
+        }
+
+        private async Task DrainAsynchronousAsync(Stream stream, CancellationToken cancellationToken, TaskCompletionSource<int>? firefoxPort)
         {
             // A single byte reader both finds Firefox's announcement and records all following bytes,
             // including any read ahead. Never buffer an unbounded line while waiting for the endpoint.
@@ -435,24 +505,7 @@ public static class BrowserRelay
                 int read;
                 while ((read = await stream.ReadAsync(rented, cancellationToken).ConfigureAwait(false)) > 0)
                 {
-                    Append(rented.AsSpan(0, read));
-                    if (line is null) continue;
-                    for (var index = 0; index < read; index++)
-                    {
-                        var value = rented[index];
-                        if (value is (byte)'\n' or (byte)'\r')
-                        {
-                            if (length <= line.Length && FirefoxPort(line.AsSpan(0, length)) is { } port)
-                            {
-                                firefoxPort!.TrySetResult(port);
-                                line = null;
-                                break;
-                            }
-                            length = 0;
-                        }
-                        else if (length < line.Length) line[length++] = value;
-                        else length = line.Length + 1; // Never parse a truncated port number.
-                    }
+                    ProcessRead(rented.AsSpan(0, read), ref line, ref length, firefoxPort);
                 }
             }
             catch (Exception exception) when (exception is IOException or ObjectDisposedException or OperationCanceledException or NotSupportedException)
@@ -462,8 +515,35 @@ public static class BrowserRelay
             finally
             {
                 ArrayPool<byte>.Shared.Return(rented);
-                if (line is not null) firefoxPort!.TrySetResult(length > line.Length ? 0 : FirefoxPort(line.AsSpan(0, length)) ?? 0);
+                CompleteFirefoxPort(line, length, firefoxPort);
             }
+        }
+
+        private void ProcessRead(ReadOnlySpan<byte> chunk, ref byte[]? line, ref int length, TaskCompletionSource<int>? firefoxPort)
+        {
+            Append(chunk);
+            if (line is null) return;
+            for (var index = 0; index < chunk.Length; index++)
+            {
+                var value = chunk[index];
+                if (value is (byte)'\n' or (byte)'\r')
+                {
+                    if (length <= line.Length && FirefoxPort(line.AsSpan(0, length)) is { } port)
+                    {
+                        firefoxPort!.TrySetResult(port);
+                        line = null;
+                        break;
+                    }
+                    length = 0;
+                }
+                else if (length < line.Length) line[length++] = value;
+                else length = line.Length + 1; // Never parse a truncated port number.
+            }
+        }
+
+        private static void CompleteFirefoxPort(byte[]? line, int length, TaskCompletionSource<int>? firefoxPort)
+        {
+            if (line is not null) firefoxPort!.TrySetResult(length > line.Length ? 0 : FirefoxPort(line.AsSpan(0, length)) ?? 0);
         }
 
         private static int? FirefoxPort(ReadOnlySpan<byte> line)

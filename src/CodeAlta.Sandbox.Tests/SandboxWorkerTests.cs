@@ -169,6 +169,26 @@ public sealed class SandboxWorkerTests
     }
 
     [TestMethod]
+    public async Task BrowserRelay_StderrTailDrainsLargeSynchronousPipeToFinalLine()
+    {
+        using var writer = new AnonymousPipeServerStream(PipeDirection.Out);
+        using var reader = new AnonymousPipeClientStream(PipeDirection.In, writer.ClientSafePipeHandle);
+        var tail = new BrowserRelay.StderrTail(BrowserRelay.MaxStderrTailBytes);
+        var drain = tail.DrainAsync(reader, CancellationToken.None);
+
+        var noise = Encoding.UTF8.GetBytes(new string('v', 512) + "\r\n");
+        for (var i = 0; i < 40; i++) await writer.WriteAsync(noise);
+        await writer.WriteAsync("FATAL: trailing diagnostic\r\n"u8.ToArray());
+        await writer.FlushAsync();
+        writer.Dispose();
+
+        await drain.WithinAsync(Deadline);
+        var snapshot = tail.Snapshot();
+        Assert.IsTrue(snapshot.EndsWith("FATAL: trailing diagnostic", StringComparison.Ordinal), snapshot);
+        Assert.IsLessThanOrEqualTo(BrowserRelay.MaxStderrTailBytes, Encoding.UTF8.GetByteCount(snapshot));
+    }
+
+    [TestMethod]
     public void BrowserRelayDiagnostics_FormatsPosixSignalsAndWindowsExitCodes()
     {
         Assert.AreEqual("Browser exited with code 134 (SIGABRT).", Core.Processes.BrowserRelayDiagnostics.FormatExitStatus("Browser", 134, isWindows: false, isMacOS: false));
