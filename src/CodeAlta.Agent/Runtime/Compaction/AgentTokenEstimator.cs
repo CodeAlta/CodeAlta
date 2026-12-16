@@ -9,6 +9,19 @@ internal static class AgentTokenEstimator
         string? developerInstructions,
         IReadOnlyList<AgentConversationMessage> conversation,
         AgentSessionUsage? usage)
+        => EstimatePromptTokens(
+            systemMessage,
+            developerInstructions,
+            conversation,
+            usage,
+            allowLastOperationAcrossCheckpoint: false);
+
+    public static AgentTokenEstimate EstimatePromptTokens(
+        string? systemMessage,
+        string? developerInstructions,
+        IReadOnlyList<AgentConversationMessage> conversation,
+        AgentSessionUsage? usage,
+        bool allowLastOperationAcrossCheckpoint)
     {
         ArgumentNullException.ThrowIfNull(conversation);
 
@@ -19,7 +32,7 @@ internal static class AgentTokenEstimator
 
         // The summary request of a compaction is an operation of the session, not a request of this conversation:
         // what it read says nothing of the size of the prompt.
-        if (!HasLeadingCheckpoint(conversation) &&
+        if ((allowLastOperationAcrossCheckpoint || !HasLeadingCheckpoint(conversation)) &&
             usage?.LastOperation is { } lastOperation &&
             !string.Equals(lastOperation.Initiator, AgentCompactionSummarizer.UsageInitiator, StringComparison.Ordinal) &&
             TryGetLastOperationWindowEstimate(conversation, lastOperation, out var lastOperationEstimate))
@@ -140,7 +153,9 @@ internal static class AgentTokenEstimator
         return part switch
         {
             AgentMessagePart.Text text => EstimateText(text.Value) + 4,
-            AgentMessagePart.Reasoning reasoning => EstimateText(reasoning.Value) + EstimateText(reasoning.ProtectedData) + 8,
+            // ProtectedData is an opaque provider-encrypted or signed payload (e.g. OpenAI encrypted_content,
+            // Anthropic thinking signature), not plain text tokenized at its base64 length.
+            AgentMessagePart.Reasoning reasoning => EstimateText(reasoning.Value) + 8,
             AgentMessagePart.ToolCall toolCall => EstimateText(toolCall.Name) + EstimateText(toolCall.Arguments.GetRawText()) + 16,
             AgentMessagePart.ToolResult toolResult => EstimateToolResult(toolResult.Result) + 16,
             AgentMessagePart.Uri uri when AgentMediaCompaction.IsAudio(uri.MediaType) => EstimateAudio(uri),

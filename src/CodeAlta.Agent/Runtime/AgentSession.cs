@@ -129,6 +129,9 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     private AgentSessionState _state;
     private AgentRunId? _activeRunId;
     private int? _activeRunConversationStartIndex;
+    // Pruned media counts represented by the current _state.Usage snapshot; media pruning only invalidates
+    // that baseline when the pruned counts change since the snapshot was recorded.
+    private (int Images, int Audio) _lastUsagePrunedMediaCount;
     private ActiveRun? _activeRun;
     private readonly object _lifetimeGate = new();
     private int _operationUses;
@@ -2969,9 +2972,13 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             : pruned with { Messages = normalized };
     }
 
-    // Removing media invalidates the last request's token count unless the provider keeps its own context.
+    // Removing media invalidates the last request's token count unless the provider keeps its own context
+    // or the current usage snapshot already reflects the same pruned media counts.
     private AgentSessionUsage? SelectUsageForPromptEstimate(AgentInlineMediaPruneResult providerConversation)
-        => (providerConversation.PrunedImageCount > 0 || providerConversation.PrunedAudioCount > 0) && _turnExecutor is not IAgentProviderCompaction ? null : _state.Usage;
+        => (providerConversation.PrunedImageCount, providerConversation.PrunedAudioCount) != _lastUsagePrunedMediaCount
+           && _turnExecutor is not IAgentProviderCompaction
+            ? null
+            : _state.Usage;
 
     private AgentSessionUsage? CreateConversationUsageSnapshot(
         string? systemMessage,
@@ -3020,7 +3027,8 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             systemMessage,
             developerInstructions,
             conversation,
-            usageForEstimate);
+            usageForEstimate,
+            allowLastOperationAcrossCheckpoint: ReferenceEquals(usageForEstimate, usage));
         var label = estimate.IsEstimated
             ? "Estimated active context"
             : "Active context window";
@@ -3243,7 +3251,13 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                 providerConversation.Messages.Count,
                 DateTimeOffset.UtcNow,
                 label);
-        if (refreshedUsage is null || Equals(refreshedUsage, _state.Usage))
+        if (refreshedUsage is null)
+        {
+            return;
+        }
+
+        _lastUsagePrunedMediaCount = (providerConversation.PrunedImageCount, providerConversation.PrunedAudioCount);
+        if (Equals(refreshedUsage, _state.Usage))
         {
             return;
         }
@@ -3340,6 +3354,11 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             _lastUsageModelId = effectiveModelForUsage;
             _lastUsageContextSize = effectiveContextForUsage;
             _lastUsageWasTemporaryOverride = _activeRunIsTemporaryOverride;
+        }
+
+        if (effectiveUsage is not null)
+        {
+            _lastUsagePrunedMediaCount = (providerConversation.PrunedImageCount, providerConversation.PrunedAudioCount);
         }
 
         _state = _state with
@@ -4721,6 +4740,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
 
         var completedAt = DateTimeOffset.UtcNow;
         var usage = CreateCompactionUsage(result, budget, _conversation.Count, _state.Usage);
+        _lastUsagePrunedMediaCount = (0, 0);
         _state = _state with
         {
             CompactionEventOffset = CountDurableEvents() + 1,

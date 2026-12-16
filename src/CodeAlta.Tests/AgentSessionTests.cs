@@ -6332,6 +6332,409 @@ public sealed partial class AgentSessionTests
     }
 
     [TestMethod]
+    public void AgentTokenEstimator_EstimateMessage_IgnoresOpaqueProtectedReasoningPayload()
+    {
+        var withoutProtectedData = new AgentConversationMessage(
+            AgentConversationRole.Assistant,
+            [new AgentMessagePart.Reasoning("Checking result")]);
+        var protectedPayload = string.Concat(Enumerable.Repeat("gAAAAABrH5TdXa247adhyU4Bfpdgsrm8DQASIMIHz__H2hc1Wtc3CeDh_", 80));
+        var withProtectedData = new AgentConversationMessage(
+            AgentConversationRole.Assistant,
+            [new AgentMessagePart.Reasoning("Checking result", ProtectedData: protectedPayload)]);
+
+        Assert.AreEqual(
+            AgentTokenEstimator.EstimateMessage(withoutProtectedData),
+            AgentTokenEstimator.EstimateMessage(withProtectedData));
+    }
+
+    [TestMethod]
+    public async Task AgentSession_SendAsync_AfterCompaction_AnchorsWindowUsageOnProviderLastOperation()
+    {
+        using var temp = TestTempDirectory.Create();
+        var store = new FileSystemAgentSessionStore(new AgentRuntimePathLayout(Path.Combine(temp.Path, "machine", "agents")));
+        var provider = CreateProvider(AgentCompactionSettings.Default with
+        {
+            Enabled = false,
+        });
+        var summary = CreateSummary("session-post-compaction-usage");
+        var state = CreateState("session-post-compaction-usage");
+        await store.UpsertSessionAsync(summary).ConfigureAwait(false);
+        await store.UpsertStateAsync(state).ConfigureAwait(false);
+
+        var largeAssistantText = "Detailed analysis " + new string('a', 12_000);
+        var protectedPayload = string.Concat(Enumerable.Repeat("gAAAAABrH5TdXa247adhyU4Bfpdgsrm8DQASIMIHz__H2hc1Wtc3CeDh_", 80));
+        var model = new AgentModelInfo("gpt-5.4", "GPT-5.4", Capabilities: new Dictionary<string, object?>(StringComparer.Ordinal) { ["contextWindow"] = 100_000L });
+        var executor = new ScriptedTurnExecutor(
+            [model],
+            (_, _, _) => Task.FromResult(
+                new AgentTurnResponse
+                {
+                    AssistantMessage = new AgentConversationMessage(
+                        AgentConversationRole.Assistant,
+                        [new AgentMessagePart.Text(
+                            """
+                            ## Objective
+                            Keep going.
+
+                            ## Active User Request
+                            Continue work.
+
+                            ## Constraints
+                            - None.
+
+                            ## Progress
+                            ### Done
+                            - First step.
+
+                            ### In Progress
+                            - Second step.
+
+                            ### Blocked
+                            - None.
+
+                            ## Decisions
+                            - Keep state compact.
+
+                            ## Next Steps
+                            - Finish verification.
+
+                            ## Critical Context
+                            - Context summary.
+
+                            ## Relevant Files
+                            - None tracked.
+                            """)]),
+                }),
+            (_, _, _) => Task.FromResult(
+                new AgentTurnResponse
+                {
+                    AssistantMessage = new AgentConversationMessage(
+                        AgentConversationRole.Assistant,
+                        [new AgentMessagePart.Text("Initial reply " + new string('b', 400))]),
+                    Usage = new AgentSessionUsage(
+                        LastOperation: new AgentOperationUsageSnapshot(InputTokens: 300, OutputTokens: 50),
+                        Scope: AgentUsageScope.LastOperation,
+                        Source: AgentUsageSource.ProviderUsage,
+                        UpdatedAt: DateTimeOffset.UtcNow),
+                }),
+            (_, _, _) => Task.FromResult(
+                new AgentTurnResponse
+                {
+                    AssistantMessage = new AgentConversationMessage(
+                        AgentConversationRole.Assistant,
+                        [new AgentMessagePart.Text("Second reply " + new string('c', 400))]),
+                    Usage = new AgentSessionUsage(
+                        LastOperation: new AgentOperationUsageSnapshot(InputTokens: 500, OutputTokens: 50),
+                        Scope: AgentUsageScope.LastOperation,
+                        Source: AgentUsageSource.ProviderUsage,
+                        UpdatedAt: DateTimeOffset.UtcNow),
+                }),
+            (_, _, _) => Task.FromResult(
+                // Post-compaction provider response: only LastOperation is reported (Window is null),
+                // matching OpenAI Responses / Codex / Anthropic behavior.
+                new AgentTurnResponse
+                {
+                    AssistantMessage = new AgentConversationMessage(
+                        AgentConversationRole.Assistant,
+                        [
+                            new AgentMessagePart.Reasoning("Post-compaction reasoning", ProtectedData: protectedPayload),
+                            new AgentMessagePart.Text(largeAssistantText),
+                        ]),
+                    Usage = new AgentSessionUsage(
+                        LastOperation: new AgentOperationUsageSnapshot(InputTokens: 420, OutputTokens: 30),
+                        Scope: AgentUsageScope.LastOperation,
+                        Source: AgentUsageSource.ProviderUsage,
+                        UpdatedAt: DateTimeOffset.UtcNow),
+                }));
+
+        await using var session = new AgentSession(
+            ModelProviderIds.OpenAIResponses,
+            provider,
+            summary,
+            state,
+            [],
+            store,
+            executor,
+            CreateOptions(provider, temp.Path));
+        _ = await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("Turn 1 " + new string('x', 400)) }).ConfigureAwait(false);
+        _ = await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("Turn 2 " + new string('y', 400)) }).ConfigureAwait(false);
+        var outcome = await ((IAgentCompactionOutcomeProvider)session).CompactWithOutcomeAsync().ConfigureAwait(false);
+        Assert.IsNotNull(outcome);
+        Assert.IsTrue(outcome!.Success);
+        Assert.IsTrue(outcome.MessagesRemoved > 0, "Expected compaction to create a leading checkpoint.");
+
+        _ = await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("Turn 3") }).ConfigureAwait(false);
+
+        var persistedState = await store.GetStateAsync(provider.ProtocolFamily, provider.ProviderKey, summary.SessionId).ConfigureAwait(false);
+        Assert.IsNotNull(persistedState?.Usage?.Window);
+        Assert.AreEqual(450L, persistedState!.Usage!.Window!.CurrentTokens);
+        Assert.IsNotNull(persistedState.CompactionCheckpointEventId);
+    }
+
+    [TestMethod]
+    public async Task AgentSession_SendAsync_AfterEarlierTurnImagePruned_KeepsProviderUsageOnSubsequentTurns()
+    {
+        using var temp = TestTempDirectory.Create();
+        var store = new FileSystemAgentSessionStore(new AgentRuntimePathLayout(Path.Combine(temp.Path, "machine", "agents")));
+        var provider = CreateProvider(AgentCompactionSettings.Default with
+        {
+            Enabled = true,
+            Ratio = 0.90,
+            KeepLastUserMessage = true,
+            AllowSplitTurn = true,
+        });
+        var summary = CreateSummary("session-pruned-image-usage");
+        var state = CreateState("session-pruned-image-usage");
+        await store.UpsertSessionAsync(summary).ConfigureAwait(false);
+        await store.UpsertStateAsync(state).ConfigureAwait(false);
+
+        var imageBytes = AgentToolImagesTests.CreateImage(64, 64, SkiaSharp.SKEncodedImageFormat.Png, noise: true);
+        var imagePath = Path.Combine(temp.Path, "screen.png");
+        await File.WriteAllBytesAsync(imagePath, imageBytes).ConfigureAwait(false);
+
+        var compactionCalls = 0;
+        var tool = new AgentToolDefinition(
+            new AgentToolSpec("echo_tool", "Echoes a short status.", JsonDocument.Parse("""{"type":"object"}""").RootElement),
+            (_, _) => Task.FromResult(new AgentToolResult(true, [new AgentToolResultItem.Text("ok")])));
+        var model = new AgentModelInfo("gpt-5.4", "GPT-5.4", Capabilities: new Dictionary<string, object?>(StringComparer.Ordinal) { ["contextWindow"] = 1_000L });
+
+        var executor = new ScriptedTurnExecutor(
+            [model],
+            (_, _, _) =>
+            {
+                compactionCalls++;
+                return Task.FromResult(
+                    new AgentTurnResponse
+                    {
+                        AssistantMessage = new AgentConversationMessage(
+                            AgentConversationRole.Assistant,
+                            [new AgentMessagePart.Text(
+                                """
+                                ## Objective
+                                Summary.
+                                ## Active User Request
+                                Continue.
+                                ## Constraints
+                                - None.
+                                ## Progress
+                                ### Done
+                                - Done.
+                                ### In Progress
+                                - Work.
+                                ### Blocked
+                                - None.
+                                ## Decisions
+                                - None.
+                                ## Next Steps
+                                - Continue.
+                                ## Critical Context
+                                - None.
+                                ## Relevant Files
+                                - None tracked.
+                                """)]),
+                    });
+            },
+            (_, _, _) => Task.FromResult(
+                new AgentTurnResponse
+                {
+                    AssistantMessage = new AgentConversationMessage(
+                        AgentConversationRole.Assistant,
+                        [new AgentMessagePart.Text("Noted the screenshot.")]),
+                    Usage = new AgentSessionUsage(
+                        LastOperation: new AgentOperationUsageSnapshot(InputTokens: 350, OutputTokens: 50),
+                        Scope: AgentUsageScope.LastOperation,
+                        Source: AgentUsageSource.ProviderUsage,
+                        UpdatedAt: DateTimeOffset.UtcNow),
+                }),
+            (_, _, _) => Task.FromResult(
+                // Turn 2 step 1: provider already ran on the pruned conversation (without Turn 1's image)
+                // and reports 450 + 20 = 470 tokens, while the assistant message itself has a large payload
+                // whose local heuristic exceeds the 900-token threshold.
+                new AgentTurnResponse
+                {
+                    AssistantMessage = new AgentConversationMessage(
+                        AgentConversationRole.Assistant,
+                        [
+                            new AgentMessagePart.Text(string.Join(' ', Enumerable.Repeat("alphaBeta_gamma123", 400))),
+                            new AgentMessagePart.ToolCall("call-1", "echo_tool", JsonDocument.Parse("{}").RootElement),
+                        ]),
+                    Usage = new AgentSessionUsage(
+                        LastOperation: new AgentOperationUsageSnapshot(InputTokens: 450, OutputTokens: 20),
+                        Scope: AgentUsageScope.LastOperation,
+                        Source: AgentUsageSource.ProviderUsage,
+                        UpdatedAt: DateTimeOffset.UtcNow),
+                }),
+            (_, _, _) => Task.FromResult(
+                new AgentTurnResponse
+                {
+                    AssistantMessage = new AgentConversationMessage(
+                        AgentConversationRole.Assistant,
+                        [new AgentMessagePart.Text("All done.")]),
+                    Usage = new AgentSessionUsage(
+                        LastOperation: new AgentOperationUsageSnapshot(InputTokens: 490, OutputTokens: 15),
+                        Scope: AgentUsageScope.LastOperation,
+                        Source: AgentUsageSource.ProviderUsage,
+                        UpdatedAt: DateTimeOffset.UtcNow),
+                }));
+
+        var options = new AgentSessionCreateOptions
+        {
+            ProviderKey = provider.ProviderKey,
+            Model = "gpt-5.4",
+            WorkingDirectory = temp.Path,
+            OnPermissionRequest = CreateOptions(provider, temp.Path).OnPermissionRequest,
+            Tools = [tool],
+        };
+        await using var session = new AgentSession(
+            ModelProviderIds.OpenAIResponses,
+            provider,
+            summary,
+            state,
+            [],
+            store,
+            executor,
+            options);
+
+        // Turn 1 attaches an inline image; once Turn 1 ends, that image becomes pruned on Turn 2.
+        var turn1Input = new AgentInput([
+            new AgentInputItem.Text("Inspect this image."),
+            new AgentInputItem.LocalImage(imagePath, "screen.png", "image/png"),
+        ]);
+        _ = await session.SendAsync(new AgentSendOptions { Input = turn1Input }).ConfigureAwait(false);
+        Assert.AreEqual(0, compactionCalls);
+
+        // Turn 2 runs a tool call after Turn 1's image was already pruned and accounted for by the provider.
+        _ = await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("Run the check.") }).ConfigureAwait(false);
+
+        Assert.AreEqual(0, compactionCalls, "Provider usage from Turn 2 should not be discarded just because an earlier turn's image remains pruned.");
+        var persistedState = await store.GetStateAsync(provider.ProtocolFamily, provider.ProviderKey, summary.SessionId).ConfigureAwait(false);
+        Assert.AreEqual(505L, persistedState?.Usage?.Window?.CurrentTokens);
+    }
+
+    [TestMethod]
+    public async Task AgentSession_CompactWithOutcomeAsync_FileActivityOnlyTracksEventsSincePreviousCompaction()
+    {
+        using var temp = TestTempDirectory.Create();
+        var store = new FileSystemAgentSessionStore(new AgentRuntimePathLayout(Path.Combine(temp.Path, "machine", "agents")));
+        var provider = CreateProvider(AgentCompactionSettings.Default with { Enabled = false });
+        var summary = CreateSummary("session-file-activity-window") with { WorkingDirectory = temp.Path };
+        var state = CreateState("session-file-activity-window");
+        await store.UpsertSessionAsync(summary).ConfigureAwait(false);
+        await store.UpsertStateAsync(state).ConfigureAwait(false);
+
+        var file1 = Path.Combine(temp.Path, "before-compaction.cs");
+        var file2 = Path.Combine(temp.Path, "after-compaction.cs");
+        await File.WriteAllTextAsync(file1, "class Before {}").ConfigureAwait(false);
+        await File.WriteAllTextAsync(file2, "class After {}").ConfigureAwait(false);
+
+        var model = new AgentModelInfo("gpt-5.4", "GPT-5.4", Capabilities: new Dictionary<string, object?>(StringComparer.Ordinal) { ["contextWindow"] = 100_000L });
+        var executor = new ScriptedTurnExecutor(
+            [model],
+            (_, _, _) => Task.FromResult(
+                new AgentTurnResponse
+                {
+                    AssistantMessage = new AgentConversationMessage(
+                        AgentConversationRole.Assistant,
+                        [new AgentMessagePart.Text(
+                            """
+                            ## Objective
+                            Track file activity.
+                            ## Active User Request
+                            Inspect files.
+                            ## Constraints
+                            - None.
+                            ## Progress
+                            ### Done
+                            - Inspected.
+                            ### In Progress
+                            - Continue.
+                            ### Blocked
+                            - None.
+                            ## Decisions
+                            - None.
+                            ## Next Steps
+                            - Continue.
+                            ## Critical Context
+                            - None.
+                            ## Relevant Files
+                            - Tracked.
+                            """)]),
+                }),
+            (_, _, _) => Task.FromResult(new AgentTurnResponse
+            {
+                AssistantMessage = new AgentConversationMessage(
+                    AgentConversationRole.Assistant,
+                    [new AgentMessagePart.ToolCall("call-1", "read_file", JsonSerializer.SerializeToElement(new { path = file1 }))]),
+            }),
+            (_, _, _) => Task.FromResult(new AgentTurnResponse
+            {
+                AssistantMessage = new AgentConversationMessage(
+                    AgentConversationRole.Assistant,
+                    [new AgentMessagePart.Text("Read first file.")]),
+            }),
+            (_, _, _) => Task.FromResult(new AgentTurnResponse
+            {
+                AssistantMessage = new AgentConversationMessage(
+                    AgentConversationRole.Assistant,
+                    [new AgentMessagePart.Text("Ready to compact first segment.")]),
+            }),
+            (_, _, _) => Task.FromResult(new AgentTurnResponse
+            {
+                AssistantMessage = new AgentConversationMessage(
+                    AgentConversationRole.Assistant,
+                    [new AgentMessagePart.ToolCall("call-2", "read_file", JsonSerializer.SerializeToElement(new { path = file2 }))]),
+            }),
+            (_, _, _) => Task.FromResult(new AgentTurnResponse
+            {
+                AssistantMessage = new AgentConversationMessage(
+                    AgentConversationRole.Assistant,
+                    [new AgentMessagePart.Text("Read second file.")]),
+            }),
+            (_, _, _) => Task.FromResult(new AgentTurnResponse
+            {
+                AssistantMessage = new AgentConversationMessage(
+                    AgentConversationRole.Assistant,
+                    [new AgentMessagePart.Text("Ready to compact second segment.")]),
+            }));
+
+        await using var session = new AgentSession(
+            ModelProviderIds.OpenAIResponses,
+            provider,
+            summary,
+            state,
+            [],
+            store,
+            executor,
+            CreateOptions(provider, temp.Path));
+
+        _ = await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("Inspect file 1") }).ConfigureAwait(false);
+        _ = await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("Wrap up segment 1") }).ConfigureAwait(false);
+        var first = await ((IAgentCompactionOutcomeProvider)session).CompactWithOutcomeAsync().ConfigureAwait(false);
+        Assert.IsNotNull(first);
+        Assert.IsTrue(first!.Success);
+        Assert.IsTrue(first.MessagesRemoved > 0);
+
+        _ = await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("Inspect file 2") }).ConfigureAwait(false);
+        _ = await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("Wrap up segment 2") }).ConfigureAwait(false);
+        var second = await ((IAgentCompactionOutcomeProvider)session).CompactWithOutcomeAsync().ConfigureAwait(false);
+        Assert.IsNotNull(second);
+        Assert.IsTrue(second!.Success);
+        Assert.IsTrue(second.MessagesRemoved > 0);
+
+        var persistedHistory = await store.ReadEventsAsync(provider.ProtocolFamily, provider.ProviderKey, summary.SessionId).ConfigureAwait(false);
+        var checkpoints = persistedHistory
+            .OfType<AgentRawEvent>()
+            .Where(static evt => evt.BackendEventType == "local.compactionCheckpoint")
+            .Select(static evt => evt.Raw.Deserialize(AgentJsonSerializerContext.Default.AgentCompactionCheckpoint)!)
+            .ToArray();
+
+        Assert.AreEqual(2, checkpoints.Length);
+        CollectionAssert.Contains(checkpoints[0].ReadFiles.ToArray(), file1);
+        CollectionAssert.Contains(checkpoints[1].ReadFiles.ToArray(), file2);
+        CollectionAssert.DoesNotContain(checkpoints[1].ReadFiles.ToArray(), file1);
+    }
+
+    [TestMethod]
     public async Task AgentSession_SendAsync_OverflowCompactsAndRetriesOnce()
     {
         using var temp = TestTempDirectory.Create();
