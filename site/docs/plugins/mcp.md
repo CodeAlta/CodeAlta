@@ -350,9 +350,9 @@ In CodeAlta Desktop, click the MCP status above the prompt (`MCP 3/3 · active t
 
 The window shows:
 
-- A summary: the servers the session uses, its active tools, the servers it could activate and those turned off.
+- A summary: the servers the session uses, its active tools (loaded or used in the session), the servers it could activate and those turned off.
 - Each server, with its state (**In use**, **Available**, **Turned off**), its transport and the file that defines it. **All tools** marks a server activated as a whole.
-- Its tools, with their descriptions: a green dot for a tool the session has, an empty one for a tool it can activate. Click a tool for its arguments and the name agents call it by.
+- Its tools, with their descriptions: a green dot and **Loaded** or **Used** indicator for tools loaded directly or called in this session (including through Code Mode `exec`, native tool search and `alta mcp tool call`), and an empty dot for tools available to load or call. Click a tool for its arguments and the name agents call it by. The window refreshes live as the session uses tools.
 - **In this session** keeps what the session has, **All servers** shows every tool; the search box finds a server or a tool by its name or description.
 - **MCP settings** opens the [MCP Servers page](#mcp-servers-page).
 

@@ -114,7 +114,7 @@ og_type: website
           <div class="alta-story-copy">
             <p class="alta-kicker"><span>01</span> Sessions &amp; delegation</p>
             <h3 id="feature-title-sessions">More minds.<br>One clear view.</h3>
-            <p>CodeAlta’s agent harness <a href="{{site.basepath}}/docs/benchmark/">holds its own against Claude Code and Codex</a> on hard tasks of real projects, and coordinates multiple agents and their tools for efficient, reliable parallel work. Delegate to child sessions, follow progress side by side, and keep the details in view. Archive what is done and bring it back when you need it.</p>
+            <p>CodeAlta’s agent harness <a href="{{site.basepath}}/docs/benchmark/">holds its own against Claude Code and Codex</a> on hard tasks of real projects, and coordinates multiple agents and their tools for efficient, reliable parallel work. Delegate to child sessions, follow progress side by side, steer a running turn with images or files, inspect every <a href="{{site.basepath}}/docs/workspace/prompt/#attachments-of-a-session">session attachment</a> in one window, and keep the details in view. Archive what is done and bring it back when you need it.</p>
             <a href="{{site.basepath}}/docs/sessions/">Meet your agents <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
           </div>
           <div class="alta-window alta-story-shot"><img src="{{site.basepath}}/img/alta-desktop-split-three.webp" alt="A parent Markdig session and two delegated sessions arranged in three CodeAlta panes" width="2400" height="1500" fetchpriority="high"></div>
@@ -186,7 +186,7 @@ og_type: website
           <div class="alta-story-copy">
             <p class="alta-kicker"><span>09</span> Fork &amp; rewind</p>
             <h3 id="feature-title-fork">Go back.<br>Branch out.</h3>
-            <p>Continue from any turn of a session in a new one, or take the session itself back and try again. Nothing is lost by default: a rewind keeps the turns it removes in a session of their own.</p>
+            <p>Continue from any turn of a session in a new one — optionally with a Markdown prompt sent right away — or take the session itself back and try again. Nothing is lost by default: a rewind keeps the turns it removes in a session of their own.</p>
             <a href="{{site.basepath}}/docs/sessions/#fork-and-rewind">Fork or rewind a session <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
           </div>
           <div class="alta-window alta-story-shot"><img src="{{site.basepath}}/img/alta-desktop-fork-rewind.webp" alt="The Fork or rewind window listing the turns of a session, with what a fork at the selected turn does" width="2400" height="1500" loading="lazy"></div>
