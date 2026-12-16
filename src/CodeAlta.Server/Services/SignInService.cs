@@ -250,6 +250,10 @@ public sealed class SignInService : IDisposable
                 // does not turn every account on, only a change that names none does, which the window warns of.
                 if (keepAllowed && held.Document.Company!.EveryAccount != true)
                     throw Invalid("SSO needs the email domains or the tenant ids it lets in.");
+                // Every account held is kept for the provider it was chosen for: another one lets in every account only by a
+                // change that names no domain, which its approval shows.
+                if (keepAllowed && !string.Equals(held.Document.Company!.Issuer, company.Issuer, StringComparison.Ordinal))
+                    throw Invalid("Name the email domains or the tenant ids SSO lets in, or give both empty to let in every account.");
                 // Every account is let in only by a change that says so where its approval shows it (FleetSignInApprovals.Describe):
                 // empty lists, not lists left out with no provider held, nor lists of blanks, which read as naming some.
                 if (!keepAllowed && !FleetSignInApprovals.LetsInEveryAccount(given))
@@ -291,7 +295,7 @@ public sealed class SignInService : IDisposable
         var record = new SignInSettingsRecord(actor.OrganizationId, JsonSerializer.Serialize(document, SignInSettingsJsonContext.Default.SignInSettingsDocument), secret,
             held.Version + 1, _time.GetUtcNow());
         var details = JsonSerializer.Serialize(new SignInSettingsAudit(enabled, company?.Issuer, request.RequireSso, company?.AllowedDomains, company?.AllowedTenants, company?.EveryAccount,
-            company?.NewPersonRole),
+            company?.NewPersonRole, company?.RedirectPort),
             SignInSettingsJsonContext.Default.SignInSettingsAudit);
         switch (await _signIn.SetSignInSettingsAsync(record, document.BreakGlassPersonId, origin.Audit("sign_in.settings.set", actor, actor.OrganizationId, details: details),
                     cancellationToken).ConfigureAwait(false))
@@ -395,7 +399,7 @@ public sealed class SignInService : IDisposable
         RequireMethod(settings, request.Method, purpose);
         // The owner fixed the port for a provider that compares it: a device that chose another one (of a version before) would fail there.
         if (request.Method == FleetSignInMethods.Company && settings.Document.Company?.RedirectPort is { } port && new Uri(redirect).Port != port)
-            throw CoordinatorException.BadRequest(SignInErrorCodes.RedirectInvalid, $"This organization's SSO comes back to port {port} of the device: update CodeAlta.");
+            throw CoordinatorException.BadRequest(SignInErrorCodes.RedirectInvalid, $"This organization's SSO comes back to port {port} of the device, which this sign-in did not use: sign in again, or update CodeAlta if it does not know that port.");
 
         var id = SignInAttempts.NewSecret();
         var state = SignInAttempts.NewSecret();
@@ -1390,14 +1394,14 @@ public sealed class SignInService : IDisposable
     private static bool IsSeveralTenants(Uri issuer)
         => issuer.AbsolutePath.Trim('/').Split('/')[0].ToLowerInvariant() is "organizations" or "common" or "consumers";
 
-    private static bool IsGoogle(Uri issuer) =>issuer.Host.Equals("accounts.google.com", StringComparison.OrdinalIgnoreCase);
+    private static bool IsGoogle(Uri issuer) => issuer.Host.Equals("accounts.google.com", StringComparison.OrdinalIgnoreCase);
 
     private static bool CryptographicEquals(string left, string right)
         => System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(System.Text.Encoding.UTF8.GetBytes(left), System.Text.Encoding.UTF8.GetBytes(right));
 
     private static string Truncate(string text) => text.Length <= 128 ? text : text[..128];
 
-    // The groups an owner maps: each once, to a role other than owner, by an id of the claim.
+    // The role of new people an owner chose: one a person may have or refused, never owner; null for member.
     private static string? ReadNewPersonRole(string given)
     {
         var role = given.Trim().ToLowerInvariant();
@@ -1414,6 +1418,7 @@ public sealed class SignInService : IDisposable
     private static bool RefusesNoGroup(CompanyDocument? company, IReadOnlyCollection<string> groups)
         => company is { NewPersonRole: FleetNewPersonRoles.Refuse, GroupRoles: { Length: > 0 } map } && !map.Any(role => groups.Contains(role.Group, StringComparer.Ordinal));
 
+    // The groups an owner maps: each once, to a role other than owner, by an id of the claim.
     private static GroupRoleDto[] GroupRoles(IReadOnlyList<GroupRoleDto> given)
     {
         if (given.Count > MaxGroupRoles) throw Invalid($"At most {MaxGroupRoles} groups give roles.");
@@ -1470,7 +1475,7 @@ internal sealed record CompanyDocument(string Issuer, string ClientId, string? D
 
 /// <summary>What the audit log records of a change of the settings, never a secret.</summary>
 internal sealed record SignInSettingsAudit(string[] Enabled, string? Issuer, bool RequireSso, string[]? AllowedDomains = null, string[]? AllowedTenants = null,
-    bool? EveryAccount = null, string? NewPersonRole = null);
+    bool? EveryAccount = null, string? NewPersonRole = null, int? RedirectPort = null);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(SignInSettingsDocument))]

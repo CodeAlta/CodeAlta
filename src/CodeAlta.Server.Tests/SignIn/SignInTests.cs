@@ -686,6 +686,16 @@ public sealed class SignInTests
             Assert.AreEqual(HttpStatusCode.OK, signedIn.Status, signedIn.Body.ToString());
         }
 
+        // Lists left out keep every account only at the provider it was chosen for: at another one, the approval would not say it.
+        await using (var other = await FakeOidcProvider.StartAsync(clientSecret: "other-secret"))
+        {
+            server.Clock.Advance(TimeSpan.FromSeconds(30));
+            var moved = await server.SendAsync(owner, HttpMethod.Put, "/api/v1/sign-in/settings", new SetSignInSettingsRequest(settings.Version,
+                [FleetSignInMethods.Company, FleetSignInMethods.Passkey], new CompanySignInSettings(other.Issuer.AbsoluteUri, other.ClientId, other.ClientSecret, "Contoso"), false,
+                Confirmation: await ConfirmAsync(server, owner)));
+            Assert.AreEqual(SignInErrorCodes.SettingsInvalid, moved.Code, moved.Body.ToString());
+        }
+
         // Naming a domain again is a change of who is let in: the other domains are refused.
         server.Clock.Advance(TimeSpan.FromSeconds(30));
         settings = await ConfigureCompanyAsync(server, owner, provider, requireSso: false, domains: ["contoso.example"]);
@@ -1633,6 +1643,8 @@ public sealed class SignInTests
         Assert.AreEqual(HttpStatusCode.OK, set.Status, set.Body.ToString());
         Assert.AreEqual(fixedPort, set.Read<SignInSettingsDto>().Company!.RedirectPort);
         Assert.AreEqual(fixedPort, RedirectPortOf(await server.SendAsync(null, HttpMethod.Get, "/api/v1/sign-in/methods")), "every computer learns it with the method");
+        var audit = (await server.SendAsync(owner, HttpMethod.Get, "/api/v1/audit?limit=500")).Read<ListResponse<AuditRecordDto>>().Items;
+        StringAssert.Contains(audit.Last(static record => record.Action == "sign_in.settings.set").Details, $"\"redirectPort\":{fixedPort}", "who fixed it is in the audit log");
 
         // A device that comes back to another port (of a version before) is refused before the provider; the port fixed signs in.
         var other = await server.SendAsync(laptop, HttpMethod.Post, "/api/v1/sign-in/start",

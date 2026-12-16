@@ -79,7 +79,7 @@ internal static class SignInEndpoints
             .Produces<ProbeSignInProviderResponse>()
             .WithSummary("Reads the address of a company provider without saving it: the issuer the server would keep, its kind and its tenant; for an owner's controller device.");
 
-        signIn.MapPost("/settings/approvals",(SetSignInSettingsRequest? request, HttpContext context, SignInService service) =>
+        signIn.MapPost("/settings/approvals", (SetSignInSettingsRequest? request, HttpContext context, SignInService service) =>
                 AuditedAsync(context, "sign_in.approval.request", actor => service.RequestApprovalAsync(actor, request, ApiEndpoints.Origin(context), context.RequestAborted),
                     FleetSignInJsonContext.Default.SignInApprovalDto))
             .Produces<SignInApprovalDto>()

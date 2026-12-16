@@ -138,17 +138,16 @@ to it.
 - The owner sets its address, client id and secret; the server reads its discovery document before keeping them, and
   never gives the secret back. The address is the issuer or the discovery URL as the provider shows it
   (`/.well-known/openid-configuration` at its end is removed). While the owner types it, the desktop has the server read
-  it without saving (`POST /api/v1/sign-in/settings/probe`, owner only, at most 30 reads a minute from one IP address,
-  `sign_in.probe`): the issuer it would keep and the kind of provider, so a wrong address shows before saving.
-  Entra ID's multi-tenant `organizations` and `common` endpoints name their issuer
-  with a placeholder for each tenant: accepted for Microsoft's own sign-in only, as when a token is checked, and with
+  it without saving (`POST /api/v1/sign-in/settings/probe`, owner only, rate limited): the issuer it would keep and
+  the kind of provider, so a wrong address shows before saving. Entra ID's multi-tenant `organizations` and `common`
+  endpoints name their issuer with a placeholder for each tenant: accepted for Microsoft's own sign-in only, as when a token is checked, and with
   the tenants named below. For Entra ID with one tenant (`login.microsoftonline.com/<tenant>/v2.0`, by its id or a
   domain name), the server keeps the issuer the discovery document names, always the tenant's GUID, and lets in that
   tenant. The redirect registered at the provider is the loopback of the desktop under the name
   `localhost` (`http://localhost/callback`, any port; the desktop listens on IPv4 and IPv6), since Entra ID's Web platform
   registers only `https://` or `http://localhost` addresses; CodeAlta's own clients come back to `127.0.0.1`. A provider
   that compares the port of a loopback redirect (Zitadel) gets a fixed port from the owner, kept with the settings and
-  offered in the list of methods: the desktop reads it there and listens on it (`sign_in.port_taken` when the port is in
+  offered in the list of methods: the desktop reads it there and listens on it (or says the port is in
   use), and the server refuses a start whose redirect uses another port. The port is not in the approval digest: it
   changes where the code comes back on the device, not who signs in. A program of the computer can take a fixed port
   before the desktop as it could a random one, only more easily: the desktop then refuses to start the sign-in.
