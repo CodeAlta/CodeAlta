@@ -122,6 +122,7 @@ public sealed class SignInTests
         var cases = new (Action<FakeOidcProvider> Tamper, string Code)[]
         {
             (static p => p.Audience = "another-client", SignInErrorCodes.WrongAudience),
+            (static p => p.Audience = p.ClientId + "/", SignInErrorCodes.WrongAudience),
             (static p => p.TokenIssuer = "https://evil.example", SignInErrorCodes.WrongIssuer),
             (static p => p.Nonce = "another-nonce", SignInErrorCodes.WrongNonce),
             (static p => p.Lifetime = TimeSpan.FromMinutes(-10), SignInErrorCodes.TokenExpired),
@@ -664,6 +665,48 @@ public sealed class SignInTests
     }
 
     [TestMethod]
+    public async Task LegacyAdmissionAndGroupSettingsSurviveAnUnchangedSave()
+    {
+        await using var provider = await FakeOidcProvider.StartAsync(clientSecret: "company-secret");
+        await using var server = await ServerFixture.StartAsync(signIn: Options(provider));
+        using var owner = new TestDevice("Desktop");
+        using var laptop = new TestDevice("Laptop");
+        var setup = await server.SetUpAsync(owner);
+        var store = (ISignInStore)server.Server.Store;
+        var issuer = provider.Issuer.AbsoluteUri.TrimEnd('/');
+        long version = 0;
+        foreach (var (domain, tenant) in new[] { (true, false), (false, true), (true, true) })
+        {
+            // The previous server wrote no everyAccount, redirectPort or newPersonRole.
+            var domains = domain ? """["contoso.example"]""" : "[]";
+            var tenants = tenant ? """["tenant-a"]""" : "[]";
+            var legacy = $$"""
+                {"enabled":["company","passkey"],"company":{"issuer":"{{issuer}}","clientId":"{{provider.ClientId}}","groupsClaim":"groups",
+                "groupRoles":[{"group":"g","role":"guest"}],"allowedDomains":{{domains}},"allowedTenants":{{tenants}}},"requireSso":false,"companyGeneration":9}
+                """;
+            Assert.IsTrue(await store.SetSignInSettingsAsync(new SignInSettingsRecord(setup.Organization.Id, legacy, provider.ClientSecret, ++version, server.Clock.Now),
+                new AuditEntry("test.legacy", AuditEntry.Success, null, null, null, null, null)));
+            var saved = await SetAsync(server, owner, held => new SetSignInSettingsRequest(held.Version, ["company", "passkey"],
+                new CompanySignInSettings(issuer, provider.ClientId), false));
+            Assert.AreEqual(HttpStatusCode.OK, saved.Status, saved.Body.ToString());
+            var settings = saved.Read<SignInSettingsDto>();
+            version = settings.Version;
+            Assert.IsFalse(settings.Company!.EveryAccount);
+            Assert.AreEqual(domain ? 1 : 0, settings.Company.AllowedDomains!.Count);
+            Assert.AreEqual(tenant ? 1 : 0, settings.Company.AllowedTenants!.Count);
+            Assert.IsNull(settings.Company.NewPersonRole);
+            Assert.IsNull(settings.Company.RedirectPort);
+            provider.Account = new FakeAccount($"sam-{version}", "sam@contoso.example", "Sam", ["g"], TenantId: "tenant-a");
+            var (start, back) = await StartAsync(server, laptop, FleetSignInMethods.Company);
+            var result = (await CompleteAsync(server, laptop, start, back)).Read<CompleteSignInResponse>();
+            Assert.AreEqual(FleetOrganizationRoles.Guest, (await server.Server.Store.GetPersonAsync(result.Person.Id))!.Role);
+            provider.Account = provider.Account with { Email = domain ? "sam@other.example" : "sam@contoso.example", TenantId = domain ? "tenant-a" : "tenant-b" };
+            (start, back) = await StartAsync(server, laptop, FleetSignInMethods.Company);
+            Assert.AreEqual(SignInErrorCodes.IdentityNotAllowed, (await CompleteAsync(server, laptop, start, back)).Code);
+        }
+    }
+
+    [TestMethod]
     public async Task AProviderOfTheCompanysOwnLetsInEveryAccountWhenNoDomainIsNamed_ButSettingsSavedBeforeStillLetInNobody()
     {
         await using var provider = await FakeOidcProvider.StartAsync(clientSecret: "company-secret");
@@ -686,10 +729,21 @@ public sealed class SignInTests
             Assert.AreEqual(HttpStatusCode.OK, signedIn.Status, signedIn.Body.ToString());
         }
 
+        // A provider can change its answer between setup and sign-in: the new issuer must not get to assert someone else's accounts.
+        await server.SendAsync(owner, HttpMethod.Post, "/api/v1/sign-in/settings/probe", new ProbeSignInProviderRequest(provider.Issuer.AbsoluteUri));
+        provider.DiscoveryIssuer = "https://another.example";
+        var changed = await server.SendAsync(laptop, HttpMethod.Post, "/api/v1/sign-in/start", new StartSignInRequest(FleetSignInMethods.Company, laptop.PublicKey, Redirect));
+        Assert.AreEqual(SignInErrorCodes.ProviderUnavailable, changed.Code);
+        provider.DiscoveryIssuer = null;
+
         // Lists left out keep every account only at the provider it was chosen for: at another one, the approval would not say it.
         await using (var other = await FakeOidcProvider.StartAsync(clientSecret: "other-secret"))
         {
             server.Clock.Advance(TimeSpan.FromSeconds(30));
+            var forwarded = await server.SendAsync(owner, HttpMethod.Put, "/api/v1/sign-in/settings", new SetSignInSettingsRequest(settings.Version,
+                settings.Methods.Where(static method => method.Enabled).Select(static method => method.Id).ToArray(),
+                new CompanySignInSettings(other.Issuer.AbsoluteUri, other.ClientId, AllowedDomains: []), false, Confirmation: await ConfirmAsync(server, owner)));
+            Assert.AreEqual(SignInErrorCodes.SettingsInvalid, forwarded.Code, "another issuer cannot inherit the first one's secret");
             var moved = await server.SendAsync(owner, HttpMethod.Put, "/api/v1/sign-in/settings", new SetSignInSettingsRequest(settings.Version,
                 [FleetSignInMethods.Company, FleetSignInMethods.Passkey], new CompanySignInSettings(other.Issuer.AbsoluteUri, other.ClientId, other.ClientSecret, "Contoso"), false,
                 Confirmation: await ConfirmAsync(server, owner)));
@@ -911,7 +965,7 @@ public sealed class SignInTests
         var signedIn = (await CompleteAsync(server, laptop, start, back)).Read<CompleteSignInResponse>();
         Assert.AreEqual(PersonRoles.Admin, (await server.Server.Store.GetPersonAsync(signedIn.Person.Id))!.Role);
         var audit = (await server.SendAsync(owner, HttpMethod.Get, "/api/v1/audit?limit=500")).Read<ListResponse<AuditRecordDto>>().Items;
-        Assert.IsTrue(audit.Any(record => record.Action == "person.role" && record.Target == signedIn.Person.Id && record.Details?.Contains("sign-in", StringComparison.Ordinal) == true));
+        StringAssert.Contains(audit.Single(record => record.Action == "person.create" && record.Target == signedIn.Person.Id).Details, "\"role\":\"admin\"");
 
         // Out of g-admins, in g-audit: an auditor at the next sign-in; in no mapped group: a member.
         provider.Account = provider.Account with { Groups = ["g-engineering", "g-audit"] };
@@ -923,8 +977,11 @@ public sealed class SignInTests
         await CompleteAsync(server, laptop, start, back);
         Assert.AreEqual(PersonRoles.Member, (await server.Server.Store.GetPersonAsync(signedIn.Person.Id))!.Role);
 
-        // An owner stays an owner whatever their groups say.
+        // An owner stays an owner whatever their groups say, even when promoted during a sign-in.
+        var before = (await server.Server.Store.GetPersonAsync(signedIn.Person.Id))!;
         Assert.AreEqual(HttpStatusCode.OK, (await server.SendAsync(owner, HttpMethod.Put, $"/api/v1/people/{signedIn.Person.Id}/role", new SetRoleRequest(FleetOrganizationRoles.Owner))).Status);
+        Assert.IsFalse(await ((IAccessStore)server.Server.Store).ApplyGroupRoleAsync(before, FleetOrganizationRoles.Guest,
+            new AuditEntry("person.role", AuditEntry.Success, before.Id, null, before.Id, null, null), CancellationToken.None));
         (start, back) = await StartAsync(server, laptop, FleetSignInMethods.Company);
         await CompleteAsync(server, laptop, start, back);
         Assert.AreEqual(PersonRoles.Owner, (await server.Server.Store.GetPersonAsync(signedIn.Person.Id))!.Role);
@@ -968,6 +1025,12 @@ public sealed class SignInTests
         Assert.AreEqual(HttpStatusCode.OK, (await SetAsync(FleetOrganizationRoles.Auditor, new GroupRoleDto("g-admins", FleetOrganizationRoles.Admin))).Status);
         var ann = (await SignInAsync(new FakeAccount("ann-1", "ann@contoso.example", "Ann", ["g-other"]))).Read<CompleteSignInResponse>().Person;
         Assert.AreEqual(FleetOrganizationRoles.Auditor, (await server.Server.Store.GetPersonAsync(ann.Id))!.Role);
+
+        // A mapped guest must never be created as the fallback admin, even if the request ends just after the insert.
+        Assert.AreEqual(HttpStatusCode.OK, (await SetAsync(FleetOrganizationRoles.Admin, new GroupRoleDto("g-guests", FleetOrganizationRoles.Guest))).Status);
+        var mapped = (await SignInAsync(new FakeAccount("jo-1", "jo@contoso.example", "Jo", ["g-guests"]))).Read<CompleteSignInResponse>().Person;
+        var audit = (await server.SendAsync(owner, HttpMethod.Get, "/api/v1/audit?limit=500")).Read<ListResponse<AuditRecordDto>>().Items;
+        StringAssert.Contains(audit.Single(record => record.Action == "person.create" && record.Target == mapped.Id).Details, "\"role\":\"guest\"");
 
         // Refused when in no group: no person is made, and a person made before is refused; an owner in no group is not.
         var refuseSet = await SetAsync(FleetNewPersonRoles.Refuse, new GroupRoleDto("g-admins", FleetOrganizationRoles.Admin));
@@ -1186,7 +1249,8 @@ public sealed class SignInTests
 
         // The owner signs in with their company account on a laptop before linking it: a second person.
         var (start, back) = await StartAsync(server, laptop, FleetSignInMethods.Company);
-        var second = (await CompleteAsync(server, laptop, start, back)).Read<CompleteSignInResponse>().Person;
+        var completed = (await CompleteAsync(server, laptop, start, back)).Read<CompleteSignInResponse>();
+        var second = completed.Person;
         Assert.AreNotEqual(setup.Owner.Id, second.Id);
 
         // While that person is active, the account stays theirs, and the refusal says how to repair it.
@@ -1195,10 +1259,16 @@ public sealed class SignInTests
         Assert.AreEqual(SignInErrorCodes.LinkedElsewhere, refused.Code, refused.Body.ToString());
         StringAssert.Contains(refused.Body.ToString(), "remove that person in People and access");
 
+        var store = (ISignInStore)server.Server.Store;
+        var old = (await store.ListLoginsAsync(second.Id)).Single();
         // Removed, the second person is suspended; linking the account from the owner's computer moves it to the owner.
         var removed = await server.SendAsync(owner, HttpMethod.Post, $"/api/v1/people/{second.Id}/deprovision", new DeprovisionRequest(FleetPrincipalKinds.Person, setup.Owner.Id));
         Assert.AreEqual(HttpStatusCode.OK, removed.Status, removed.Body.ToString());
         server.Clock.Advance(TimeSpan.FromSeconds(30));
+        var stale = await server.SendAsync(laptop, HttpMethod.Post, "/api/v1/enroll", new EnrollRequest(string.Empty, laptop.PublicKey, laptop.Name, null, completed.Grant));
+        Assert.AreEqual(SignInErrorCodes.GrantInvalid, stale.Code);
+        var (suspended, suspendedBack) = await StartAsync(server, laptop, FleetSignInMethods.Company);
+        Assert.AreEqual(SignInErrorCodes.IdentityNotAllowed, (await CompleteAsync(server, laptop, suspended, suspendedBack)).Code);
         (link, linkBack) = await StartAsync(server, owner, FleetSignInMethods.Company, FleetSignInPurposes.Link, await ConfirmAsync(server, owner, key));
         var moved = await CompleteAsync(server, owner, link, linkBack);
         Assert.AreEqual(HttpStatusCode.OK, moved.Status, moved.Body.ToString());
@@ -1209,6 +1279,10 @@ public sealed class SignInTests
         var entry = audit.Last(static record => record.Action == "sign_in.link");
         Assert.AreEqual((AuditEntry.Success, setup.Owner.Id), (entry.Result, entry.ActorPersonId));
         StringAssert.Contains(entry.Details, second.Id, "the audit names the person it came from");
+
+        // An update started for the suspended holder must not overwrite the new holder's login.
+        await store.UpdateLoginAsync(old with { Name = "stale" });
+        Assert.AreNotEqual("stale", (await store.FindLoginAsync(old.OrganizationId, old.Issuer, old.Subject))!.Name);
 
         // The account now signs the owner in on another computer.
         var (next, nextBack) = await StartAsync(server, other, FleetSignInMethods.Company);
@@ -1245,7 +1319,7 @@ public sealed class SignInTests
         await ConfigureCompanyAsync(server, owner, provider, false, domains: ["fabrikam.example"]);
         server.Clock.Advance(TimeSpan.FromSeconds(30));
         held.SetResult();
-        await completing;
+        Assert.AreEqual(SignInErrorCodes.AttemptInvalid, (await completing).Code);
 
         // That sign-in was judged by the settings before: the account is not known to sign in under these, which refuse it,
         // so the passkey stays the owner's last way in.
@@ -1634,11 +1708,17 @@ public sealed class SignInTests
         Task<ApiAnswer> SetPortAsync(int? port) => SetAsync(server, owner, held => new SetSignInSettingsRequest(held.Version,
             [FleetSignInMethods.Company, FleetSignInMethods.Passkey, FleetSignInMethods.Microsoft, FleetSignInMethods.GitHub],
             new CompanySignInSettings(provider.Issuer.AbsoluteUri, provider.ClientId, DisplayName: "Contoso", RedirectPort: port), false));
-        Assert.IsNull(RedirectPortOf(await server.SendAsync(null, HttpMethod.Get, "/api/v1/sign-in/methods")), "any port until the owner fixes one");
+        var dynamicMethods = await server.SendAsync(null, HttpMethod.Get, "/api/v1/sign-in/methods");
+        Assert.IsNull(RedirectPortOf(dynamicMethods), "any port until the owner fixes one");
+        Assert.IsFalse(dynamicMethods.Body.ToString().Contains("redirectPort", StringComparison.Ordinal));
+        var (pending, pendingBack) = await StartAsync(server, laptop, FleetSignInMethods.Company);
 
         // A port of the system is refused, and changing only the port needs no confirmation: it does not change who signs in.
         Assert.AreEqual(SignInErrorCodes.SettingsInvalid, (await SetPortAsync(80)).Code);
+        Assert.AreEqual(SignInErrorCodes.SettingsInvalid, (await SetPortAsync(65536)).Code);
         var fixedPort = new Uri(Redirect).Port;
+        Assert.AreEqual(HttpStatusCode.OK, (await SetPortAsync(fixedPort + 1)).Status);
+        Assert.AreEqual(SignInErrorCodes.AttemptInvalid, (await CompleteAsync(server, laptop, pending, pendingBack)).Code);
         var set = await SetPortAsync(fixedPort);
         Assert.AreEqual(HttpStatusCode.OK, set.Status, set.Body.ToString());
         Assert.AreEqual(fixedPort, set.Read<SignInSettingsDto>().Company!.RedirectPort);
@@ -1706,6 +1786,12 @@ public sealed class SignInTests
         Assert.AreEqual(HttpStatusCode.OK, (await server.SendAsync(owner, HttpMethod.Post, "/api/v1/sign-in/settings/probe", new ProbeSignInProviderRequest(issuer))).Status);
         var limited = await server.SendAsync(owner, HttpMethod.Post, "/api/v1/sign-in/settings/probe", new ProbeSignInProviderRequest(issuer));
         Assert.AreEqual((HttpStatusCode.TooManyRequests, CoordinatorErrorCodes.RateLimited), Answer(limited));
+        // A preview cannot consume the save budget. Saving also reads discovery before confirmation, and has its own limit.
+        var request = new SetSignInSettingsRequest(held.Version, [FleetSignInMethods.Company], new CompanySignInSettings(issuer, provider.ClientId), false);
+        for (var index = 0; index < 3; index++)
+            Assert.AreEqual(SignInErrorCodes.ConfirmationRequired, (await server.SendAsync(owner, HttpMethod.Put, "/api/v1/sign-in/settings", request)).Code);
+        var retry = await server.SendAsync(owner, HttpMethod.Put, "/api/v1/sign-in/settings", request);
+        Assert.AreEqual((HttpStatusCode.TooManyRequests, CoordinatorErrorCodes.RateLimited), Answer(retry));
     }
 
     [TestMethod]
@@ -1754,6 +1840,33 @@ public sealed class SignInTests
         Assert.AreEqual(SignInErrorCodes.ProviderUnavailable, timeoutError.Code);
     }
 
+    [TestMethod]
+    public async Task DiscoveryAndTokenAnswersAreCheckedBeforeTheyReachTheDevice()
+    {
+        var provider = new ExternalProvider(FleetSignInMethods.Company, ExternalProviderKind.OpenIdConnect, new Uri("https://idp.example"), new SignInClient("client", "secret"), "openid");
+        var endpoint = "http://insecure.example/auth";
+        var token = """{"error":"secret"}""";
+        using var handler = new StubHttpHandler(request => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(request.Method == HttpMethod.Post ? token : request.RequestUri!.AbsolutePath == "/keys" ? """{"keys":[]}""" :
+                $$"""{"issuer":"https://idp.example","authorization_endpoint":"{{endpoint}}","token_endpoint":"https://idp.example/token","jwks_uri":"https://idp.example/keys"}"""),
+        });
+        using var client = new ExternalSignInClient(new SignInOptions { ProviderHandler = handler }, TimeProvider.System);
+        foreach (var invalid in new[] { endpoint, "https://user:pass@idp.example/auth", "not a URL" })
+        {
+            endpoint = invalid;
+            var failure = await Assert.ThrowsExactlyAsync<ExternalSignInException>(() => client.ProbeAsync(provider, CancellationToken.None));
+            Assert.AreEqual(SignInErrorCodes.ProviderUnavailable, failure.Code);
+        }
+        endpoint = "https://idp.example/auth";
+        foreach (var answer in new[] { token, """{"error":{}}""", "[]" })
+        {
+            token = answer;
+            var failure = await Assert.ThrowsExactlyAsync<ExternalSignInException>(() => client.RedeemAsync(provider, "code", Redirect, "verifier", "nonce", CancellationToken.None));
+            Assert.IsFalse(failure.Message.Contains("secret", StringComparison.Ordinal));
+        }
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -1780,7 +1893,7 @@ public sealed class SignInTests
         var held = (await server.SendAsync(owner, HttpMethod.Get, "/api/v1/sign-in/settings")).Read<SignInSettingsDto>();
         var set = await server.SendAsync(owner, HttpMethod.Put, "/api/v1/sign-in/settings", new SetSignInSettingsRequest(held.Version,
             [FleetSignInMethods.Company, FleetSignInMethods.Passkey, FleetSignInMethods.Microsoft, FleetSignInMethods.GitHub],
-            new CompanySignInSettings(provider.Issuer.AbsoluteUri, provider.ClientId, held.Company is null ? provider.ClientSecret ?? string.Empty : null, "Contoso", null,
+            new CompanySignInSettings(provider.Issuer.AbsoluteUri, provider.ClientId, held.Company?.Issuer != provider.Issuer.AbsoluteUri.TrimEnd('/') ? provider.ClientSecret ?? string.Empty : null, "Contoso", null,
                 AllowedDomains: domains ?? (tenants is null ? ["contoso.example"] : null), AllowedTenants: tenants), requireSso, Confirmation: confirmation));
         Assert.AreEqual(HttpStatusCode.OK, set.Status, set.Body.ToString());
         return set.Read<SignInSettingsDto>();

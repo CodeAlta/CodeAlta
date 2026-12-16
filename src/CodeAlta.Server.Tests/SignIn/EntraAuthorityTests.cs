@@ -91,6 +91,12 @@ public sealed class EntraAuthorityTests
         var company = set.Read<SignInSettingsDto>().Company!;
         Assert.AreEqual($"https://login.microsoftonline.com/{Tenant}/v2.0", company.Issuer);
         CollectionAssert.AreEqual(new[] { Tenant }, company.AllowedTenants!.ToArray());
+
+        // The tenant a change shows for approval must not be silently replaced by the one the provider names.
+        var mismatch = await server.SendAsync(owner, HttpMethod.Put, "/api/v1/sign-in/settings", new SetSignInSettingsRequest(held.Version + 1,
+            [FleetSignInMethods.Company, FleetSignInMethods.Passkey],
+            new CompanySignInSettings(company.Issuer, "client", DisplayName: "Contoso", AllowedTenants: ["another-tenant"]), false));
+        Assert.AreEqual(SignInErrorCodes.SettingsInvalid, mismatch.Code);
     }
 
     private const string Tenant = "72f988bf-86f1-41af-91ab-2d7cd011db47";

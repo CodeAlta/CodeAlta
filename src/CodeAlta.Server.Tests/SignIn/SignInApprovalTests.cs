@@ -15,6 +15,19 @@ namespace CodeAlta.Server.Tests.SignIn;
 public sealed class SignInApprovalTests
 {
     [TestMethod]
+    public void AnUnchangedAdmissionUsesTheOriginalApprovalDigest()
+    {
+        var company = new CompanySignInSettings("https://idp.example", "client", AllowedDomains: ["example.org"]);
+        string Digest(CompanySignInSettings settings) => FleetSignInApprovals.Digest(FleetSignInApprovals.Describe(new SetSignInSettingsRequest(7, ["company"], settings, false)));
+
+        // SHA-256 of the original v1 domain and camel-case change JSON (including the original null fields).
+        Assert.AreEqual("n6B_ehHjRqPCec6WZZJTP2tYB4j10h5KbhELagk1UJk", Digest(company));
+        Assert.AreEqual(Digest(company), Digest(company with { RedirectPort = 8765 }), "port-only changes do not change admission");
+        Assert.AreNotEqual(Digest(company), Digest(company with { NewPersonRole = "guest" }));
+        Assert.AreNotEqual(Digest(company), Digest(company with { AllowedDomains = [] }));
+    }
+
+    [TestMethod]
     public async Task AnotherOfTheOwnersDevicesApprovesExactlyTheChange_WhichAppliesOnce()
     {
         await using var provider = await FakeOidcProvider.StartAsync(clientSecret: "company-secret");
@@ -36,6 +49,8 @@ public sealed class SignInApprovalTests
         Assert.AreEqual(SignInErrorCodes.ConfirmationRequired, (await Assert.ThrowsExactlyAsync<FleetServerException>(() => desktop.SetSignInSettingsAsync(change))).Code);
 
         // The desktop asks; the change travels with the hash of the secret only, and the desktop never approves its own change.
+        var malformed = change with { Company = change.Company! with { GroupRoles = [null!] } };
+        Assert.AreEqual(SignInErrorCodes.SettingsInvalid, (await Assert.ThrowsExactlyAsync<FleetServerException>(() => desktop.RequestSignInApprovalAsync(malformed))).Code);
         var asked = await desktop.RequestSignInApprovalAsync(change);
         Assert.AreEqual("pending", asked.Status);
         Assert.IsFalse(System.Text.Json.JsonSerializer.Serialize(asked.Change).Contains("company-secret", StringComparison.Ordinal), "no device is shown the secret");

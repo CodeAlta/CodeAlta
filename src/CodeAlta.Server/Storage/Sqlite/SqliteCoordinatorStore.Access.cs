@@ -207,6 +207,22 @@ public sealed partial class SqliteCoordinatorStore : IAccessStore
     }
 
     /// <inheritdoc />
+    public ValueTask<bool> ApplyGroupRoleAsync(PersonRecord person, string role, AuditEntry audit, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(person);
+        ArgumentNullException.ThrowIfNull(audit);
+        if (!person.IsActive || person.Role == PersonRoles.Owner || role == PersonRoles.Owner || role == person.Role) return ValueTask.FromResult(false);
+        return WriteAsync((connection, transaction) =>
+        {
+            // A promotion to owner or suspension since the token was read wins over the group mapping.
+            if (Execute(connection, transaction, "UPDATE people SET role = $role WHERE id = $id AND organization_id = $org AND role = $before AND status = $status",
+                    ("$role", role), ("$id", person.Id), ("$org", person.OrganizationId), ("$before", person.Role), ("$status", person.Status)) == 0) return false;
+            AppendAudit(connection, transaction, audit);
+            return true;
+        }, cancellationToken);
+    }
+
+    /// <inheritdoc />
     public ValueTask<RoleChangeOutcome> SuspendPersonAsync(string organizationId, string personId, DateTimeOffset now, IReadOnlyList<TransferRecord> transfers,
         IReadOnlyList<ResourceOwnerRecord> owners, IReadOnlyList<AuditEntry> audit, CancellationToken cancellationToken = default)
     {

@@ -480,6 +480,7 @@ internal sealed partial class DesktopFleetServers : IAsyncDisposable
 
             // The connector and its keys go with the link, and the folder of the link with its anchor.
             removed = _connections is { } connections ? await connections.RemoveAsync(linkId, cancellationToken).ConfigureAwait(false) : _store.Remove(linkId);
+            _linkedMethods.TryRemove(linkId, out _);
         }
         finally
         {

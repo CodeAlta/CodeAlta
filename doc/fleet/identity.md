@@ -136,7 +136,9 @@ to it.
 - An organization configures its OpenID Connect provider (Entra ID, Okta, Google Workspace, Keycloak...); SAML is not
   planned.
 - The owner sets its address, client id and secret; the server reads its discovery document before keeping them, and
-  never gives the secret back. The address is the issuer or the discovery URL as the provider shows it
+  never gives the secret back. Changing issuer requires a new secret or an explicit choice of a public client.
+  The server connects directly, without cookies, proxies or redirects, and checks the issuer and endpoints again
+  when signing in. The address is the issuer or the discovery URL as the provider shows it
   (`/.well-known/openid-configuration` at its end is removed). While the owner types it, the desktop has the server read
   it without saving (`POST /api/v1/sign-in/settings/probe`, owner only, rate limited): the issuer it would keep and
   the kind of provider, so a wrong address shows before saving. Entra ID's multi-tenant `organizations` and `common`
@@ -164,7 +166,9 @@ to it.
 - **Enforcement**: the organization requires its company sign-in, and no other way signs a new device in, except
   the passkey of one **break-glass Owner**, who must have one before the organization requires company sign-in.
 - People are created at their first sign-in, with the **role of new people** the owner chose (member unless changed;
-  auditor, guest or admin). The groups of each sign-in are kept with its login, and map
+  auditor, guest or admin). Before sending a role change for approval or saving it, the client checks
+  `supportsNewPersonRole` on the server's settings: an older server would ignore the role and admit members instead.
+  The groups of each sign-in are kept with its login, and map
   to roles by **group id** (Entra app roles rather than group claims, which overflow past 200 groups): at each company
   sign-in the widest mapped role applies, and the role of new people for someone in none. With groups named, the owner
   may instead **refuse** the people in none (`refuse`): no person is made, and one already made is refused at their

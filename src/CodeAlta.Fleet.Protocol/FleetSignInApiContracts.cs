@@ -209,7 +209,11 @@ public sealed record GroupRoleDto(string Group, string Role);
 /// <param name="Version">The version of the settings, which the next change names.</param>
 /// <param name="UpdatedAt">When they were last set, or null for the defaults.</param>
 public sealed record SignInSettingsDto(IReadOnlyList<SignInMethodDto> Methods, CompanySignInDto? Company, bool RequireSso, string? BreakGlassPersonId, long Version,
-    DateTimeOffset? UpdatedAt);
+    DateTimeOffset? UpdatedAt)
+{
+    /// <summary>Gets whether this server enforces the role of new people, including refusal outside the configured groups.</summary>
+    public bool SupportsNewPersonRole { get; init; }
+}
 
 /// <summary>The kinds of company providers, which decide who the server can let in with no domain named.</summary>
 public static class FleetCompanyProviderKinds
@@ -250,7 +254,7 @@ public sealed record ProbeSignInProviderResponse(string Issuer, string Kind, str
 /// Entra ID with one tenant, the server saves the issuer its discovery document names, and lets in that tenant.
 /// </param>
 /// <param name="ClientId">The client id.</param>
-/// <param name="ClientSecret">The client secret; null keeps the one set, empty removes it (a public client with PKCE).</param>
+/// <param name="ClientSecret">The client secret; null keeps the one set for the same issuer, empty removes it (a public client with PKCE).</param>
 /// <param name="DisplayName">The name for people, or null.</param>
 /// <param name="GroupsClaim">The claim of the groups; null for <c>groups</c>.</param>
 /// <param name="GroupRoles">The groups that give a role at each company sign-in; null keeps the ones set, empty removes them.</param>

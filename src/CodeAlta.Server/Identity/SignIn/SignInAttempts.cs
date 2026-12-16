@@ -138,6 +138,9 @@ public sealed class SignInAttempt
     /// <summary>Gets when it started: a confirmation is answered by an authentication at the provider since then.</summary>
     public DateTimeOffset StartedAt { get; init; }
 
+    /// <summary>Gets the version of the settings that chose the company provider, client and redirect for this attempt.</summary>
+    internal long SettingsVersion { get; init; }
+
     /// <summary>Gets the provider's device code, which never leaves the server; null for a redirect.</summary>
     public string? DeviceCode { get; init; }
 

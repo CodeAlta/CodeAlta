@@ -60,6 +60,8 @@ export function ServerSignIn({ server, epoch, api = fleetServer, revision }: { s
   const [problem, setProblem] = useState<{ key: MessageKey; detail?: string | null; values?: Record<string, string> } | null>(null);
   const [generation, setGeneration] = useState(0);
   useEffect(() => {
+    // The draft must keep the version it opened on: a poll must not silently rebase edits onto another owner's change.
+    if (editing) return;
     const abort = new AbortController();
     api.signInSettings({ expectedEpoch: epoch, linkId: server.id }, { signal: abort.signal, timeoutMilliseconds: 20_000 }).then(value => {
       if (abort.signal.aborted) return;
@@ -70,7 +72,7 @@ export function ServerSignIn({ server, epoch, api = fleetServer, revision }: { s
       setLinkApprovals(value.status === "ok" ? value.linkApprovals ?? [] : []);
     }, () => { if (!abort.signal.aborted) { setSettings(null); setLogins(null); } });
     return () => abort.abort();
-  }, [api, epoch, server.id, revision, generation]);
+  }, [api, epoch, server.id, revision, generation, editing]);
   // The row reads again now and then: another computer of the person may ask this one to approve a link, or, for an
   // owner, a change of the company sign-in.
   useEffect(() => {
@@ -298,15 +300,15 @@ function ProbeLine({ probe }: { probe: ProviderProbe }) {
  */
 function RedirectBox({ entra, port, working, update }: { entra: boolean; port: string; working: boolean; update: (change: Partial<SignInDraft>) => void }) {
   const { t } = useShellLanguage();
-  const [copied, setCopied] = useState(false);
+  const [copiedAddress, setCopiedAddress] = useState<string | null>(null);
   const fixed = redirectPortOf({ redirectPort: port });
   const redirect = companyRedirect(fixed);
-  useEffect(() => setCopied(false), [redirect]);
+  const copied = copiedAddress === redirect;
   return <div className="fleet-sign-in-redirect" role="group" aria-label={t("Register this redirect at your provider")}>
     <span>{t("Register this redirect at your provider")}</span>
     <div className="fleet-sign-in-redirect-row"><code>{redirect}</code>
       <Button size="small" variant="minimal" icon={<AppIcon name={copied ? "check" : "copy"} size={14} />} text={t(copied ? "Copied" : "Copy")}
-        onClick={() => void navigator.clipboard?.writeText(redirect).then(() => setCopied(true), () => { /* No clipboard: the address stays to read. */ })} /></div>
+        onClick={() => void navigator.clipboard?.writeText(redirect).then(() => setCopiedAddress(redirect), () => { /* No clipboard: the address stays to read. */ })} /></div>
     <small className="muted-text">{t(fixed && Number.isFinite(fixed) ? "This port must stay free on each computer that signs in." : "Any port: CodeAlta chooses one at each sign-in.")}</small>
     <label className="fleet-sign-in-redirect-port"><span>{t("Fixed port (if your provider requires it)")}</span>
       <InputGroup value={port} disabled={working} inputMode="numeric" placeholder="8765" spellCheck={false} onChange={event => update({ redirectPort: event.target.value })} /></label>
@@ -321,7 +323,7 @@ function EveryAccountWarning() {
     {t("Leave the domains empty only if you decide who has an account there, as with your own Authentik or Keycloak. On a provider where anyone can make an account, name your domains. Each new computer still waits for your approval, and with groups in More options, people in none can be refused.")}</Callout>;
 }
 
-/** The groups of the company's provider that give a role at each sign-in: the widest of a person's groups applies, a member in none; owners keep theirs. */
+/** The groups of the company's provider that give a role at each sign-in: the widest of a person's groups applies; owners keep theirs. */
 function GroupRoles({ draft, working, update }: { draft: SignInDraft; working: boolean; update: (change: Partial<SignInDraft>) => void }) {
   const { t } = useShellLanguage();
   const set = (index: number, change: Partial<{ group: string; role: string }>) =>
@@ -368,6 +370,7 @@ function SignInDialog({ server, epoch, api, view, logins, onClose }: {
   // What the server read at the provider address typed, for that address.
   const [probe, setProbe] = useState<ProviderProbe | null>(null);
   const issuer = draft.issuer.trim();
+  const replacingProvider = view.hasClientSecret && issuer !== view.issuer;
   useEffect(() => {
     // The address held was read when it was saved; another one is read once the owner stops typing.
     if (!issuer || issuer === (view.issuer ?? "") || !isValidProviderAddress(issuer)) { setProbe(null); return; }
@@ -401,9 +404,14 @@ function SignInDialog({ server, epoch, api, view, logins, onClose }: {
   const invalid = signInDraftProblem(draft, kind, confirmWith.includes("passkey"));
   const passkeyFirst = noWayInShown && invalid === requireSsoPasskeyProblem;
   const shownInvalid = invalid && !passkeyFirst && (tried || !unfilledDraftProblems.has(invalid)) ? invalid : null;
-  const update = (change: Partial<SignInDraft>) => setDraft(value => ({ ...value, ...change }));
+  const update = (change: Partial<SignInDraft>) => {
+    setProblem(null);
+    setConfirming(false);
+    setDraft(value => ({ ...value, ...change }));
+  };
   const toggle = (method: string, on: boolean) => update({ enabled: on ? [...draft.enabled.filter(item => item !== method), method] : draft.enabled.filter(item => item !== method) });
   async function save(method: string | null = null) {
+    if (working) return;
     if (invalid) { setTried(true); return; }
     setWorking(true);
     setWaitingOn(method);
@@ -422,7 +430,8 @@ function SignInDialog({ server, epoch, api, view, logins, onClose }: {
       const sentRole = company ? newPersonRoleChange(draft, view) : null;
       const sentPort = company ? redirectPortChange(draft, view) : null;
       const result = await api.setSignInSettings({ expectedEpoch: epoch, linkId: server.id, version: view.version, enabled: draft.enabled,
-        issuer: company ? draft.issuer.trim() : null, clientId: company ? draft.clientId.trim() : null, clientSecret: company && draft.clientSecret ? draft.clientSecret : null,
+        issuer: company ? issuer : null, clientId: company ? draft.clientId.trim() : null,
+        clientSecret: company && (draft.clientSecret || replacingProvider) ? draft.clientSecret : null,
         displayName: company ? draft.displayName.trim() || null : null, groupsClaim: company ? draft.groupsClaim.trim() || null : null, requireSso: draft.requireSso,
         groupRoles: company ? draft.groupRoles.map(role => ({ group: role.group.trim(), role: role.role })) : null,
         allowedDomains: company ? allowedValues(draft.allowedDomains) : null, allowedTenants: company ? companyTenants(draft, kind) : null,
@@ -463,17 +472,18 @@ function SignInDialog({ server, epoch, api, view, logins, onClose }: {
           <small className="muted-text">{t("OpenID Connect: Authentik, Keycloak, Entra ID, Okta…")}</small>
         </div>
         {noWayInShown && <Callout compact intent="warning" className="fleet-sign-in-no-way-in">{t(passkeyFirst ? passkeyFirstMessage : noWayInMessage)}</Callout>}
-        {(draft.enabled.includes("company") || hasCompany(draft)) && <div className="fleet-sign-in-company">
+        {(draft.enabled.includes("company") || hasCompany(draft) || draft.requireSso) && <div className="fleet-sign-in-company">
           <label><span>{t("Provider address")}</span>
             <InputGroup value={draft.issuer} disabled={working} placeholder="https://auth.example.com/application/o/codealta/" spellCheck={false}
-              onChange={event => update({ issuer: event.target.value })} /></label>
+              onChange={event => update({ issuer: event.target.value, clientSecret: "" })} /></label>
           {probe?.issuer === issuer && <ProbeLine probe={probe} />}
           <div className="fleet-telemetry-choices">
             <label><span>{t("Client id")}</span>
               <InputGroup value={draft.clientId} disabled={working} spellCheck={false} onChange={event => update({ clientId: event.target.value })} /></label>
             <label><span>{t("Client secret")}</span>
-              <InputGroup type="password" autoComplete="off" value={draft.clientSecret} disabled={working} placeholder={view.hasClientSecret ? "••••" : undefined}
-                title={view.hasClientSecret ? t("A secret is set: leave empty to keep it.") : undefined} onChange={event => update({ clientSecret: event.target.value })} /></label>
+              <InputGroup type="password" autoComplete="off" value={draft.clientSecret} disabled={working} placeholder={view.hasClientSecret && !replacingProvider ? "••••" : undefined}
+                title={view.hasClientSecret && !replacingProvider ? t("A secret is set: leave empty to keep it.") : undefined} onChange={event => update({ clientSecret: event.target.value })} />
+              {replacingProvider && !draft.clientSecret && <small className="muted-text">{t("Client secret removed")}</small>}</label>
           </div>
           <RedirectBox entra={isEntraIssuer(draft.issuer)} port={draft.redirectPort} working={working} update={update} />
           <label><span>{t("Email domains (optional)")}</span>

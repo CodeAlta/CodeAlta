@@ -69,7 +69,11 @@ public sealed class GroupRoleMapper : ISignInRoleMapper
     {
         ArgumentNullException.ThrowIfNull(person);
         ArgumentNullException.ThrowIfNull(groups);
-        if (person.Role == PersonRoles.Owner) return null;
+        return person.Role == PersonRoles.Owner ? null : RoleFor(groups);
+    }
+
+    internal string RoleFor(IReadOnlyList<string> groups)
+    {
         var widest = groups.Select(group => _roles.GetValueOrDefault(group)).OfType<string>()
             .OrderBy(static role => IndexOf(role)).FirstOrDefault();
         return widest ?? _noGroupRole;
@@ -234,15 +238,21 @@ public sealed class SignInService : IDisposable
                 throw Invalid("SSO with Google needs the email domains it lets in: anyone can make a Google account.");
             if (IsEntraId(issuer) && IsSeveralTenants(issuer) && tenants.Length == 0) throw Invalid("SSO with Entra ID needs the tenant ids it lets in.");
             // A provider that does not answer is refused now rather than at the first sign-in of a person.
+            if (RateLimiter is { } limiter) await limiter.RequireAddressAsync(RateLimitedActions.SignInSettings, origin, _store).ConfigureAwait(false);
             var discovered = await DiscoverAsync(issuer, company.ClientId, cancellationToken).ConfigureAwait(false);
             // Entra ID with one tenant lets in that tenant only, which its discovery document names by its id: the server
             // keeps that issuer and lets in that tenant, so the owner types neither.
             if (ExternalSignInClient.EntraTenantOf(issuer, discovered) is { } tenant)
             {
+                if (!keepAllowed && tenants.Length != 0 && (tenants.Length != 1 || tenants[0] != tenant))
+                    throw Invalid("The tenant ids do not match the tenant named by the Entra ID address.");
                 company = company with { Issuer = discovered, AllowedTenants = [tenant] };
                 tenants = [tenant];
             }
 
+            // A secret left out is never forwarded to another provider, even after confirmation.
+            if (given.ClientSecret is null && secret is not null && held.Document.Company?.Issuer != company.Issuer)
+                throw Invalid("Changing the provider needs its own client secret, or an empty secret for a public client.");
             if (IsEntraId(issuer) && tenants.Length == 0) throw Invalid("SSO with Entra ID needs the tenant ids it lets in.");
             if (domains.Length == 0 && tenants.Length == 0)
             {
@@ -273,7 +283,7 @@ public sealed class SignInService : IDisposable
         {
             if (company is null || !enabled.Contains(FleetSignInMethods.Company)) throw Invalid("Requiring SSO needs SSO configured and enabled.");
             var keeper = breakGlass is null ? null : await _store.GetPersonAsync(breakGlass, cancellationToken).ConfigureAwait(false);
-            if (keeper is null || keeper.OrganizationId != actor.OrganizationId || keeper.Role != PersonRoles.Owner)
+            if (keeper is null || !keeper.IsActive || keeper.OrganizationId != actor.OrganizationId || keeper.Role != PersonRoles.Owner)
                 throw Invalid("The break-glass person must be an owner of the organization.");
             // Their way in is a passkey: without one, company sign-in required would leave the organization to its provider.
             if ((await _signIn.ListPasskeysAsync(keeper.Id, cancellationToken).ConfigureAwait(false)).Count == 0)
@@ -300,6 +310,8 @@ public sealed class SignInService : IDisposable
         switch (await _signIn.SetSignInSettingsAsync(record, document.BreakGlassPersonId, origin.Audit("sign_in.settings.set", actor, actor.OrganizationId, details: details),
                     cancellationToken).ConfigureAwait(false))
         {
+            case SignInSettingsWriteOutcome.NotOwner:
+                throw CoordinatorException.Forbidden(FleetErrorCodes.Forbidden, "Only a controller device of an active owner changes how people sign in.");
             case SignInSettingsWriteOutcome.VersionMoved:
                 throw CoordinatorException.Conflict(SignInErrorCodes.SettingsInvalid, "The sign-in settings changed meanwhile: read them again.");
             case SignInSettingsWriteOutcome.BreakGlassWithoutPasskey:
@@ -334,7 +346,7 @@ public sealed class SignInService : IDisposable
         var trimmed = text?.Trim() ?? string.Empty;
         if (trimmed.Length > 2048) throw Invalid("The address of the company's provider is too long.");
         if (trimmed.TrimEnd('/').EndsWith(Discovery, StringComparison.OrdinalIgnoreCase)) trimmed = trimmed.TrimEnd('/')[..^Discovery.Length];
-        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var issuer) || issuer.Scheme != Uri.UriSchemeHttps && !(_options.AllowLoopbackHttpProviders && issuer.IsLoopback))
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var issuer) || issuer.Scheme != Uri.UriSchemeHttps && !(_options.AllowLoopbackHttpProviders && issuer.Scheme == Uri.UriSchemeHttp && issuer.IsLoopback))
             throw Invalid("The issuer of the company's provider must be an https:// address.");
         if (!string.IsNullOrEmpty(issuer.UserInfo))
             throw Invalid("The address of the company's provider cannot name a user or a password.");
@@ -447,7 +459,7 @@ public sealed class SignInService : IDisposable
         {
             Id = id, OrganizationId = organization.Id, Method = request.Method, Purpose = purpose, DeviceId = key.DeviceId, PublicKey = key.Text,
             LinkingPersonId = linking, FirstWayIn = firstWayIn,
-            RedirectUri = redirect, State = state, Nonce = nonce, CodeVerifier = verifier,
+            RedirectUri = redirect, State = state, Nonce = nonce, CodeVerifier = verifier, SettingsVersion = settings.Version,
             ExpiresAt = now + lifetime, StartedAt = now,
             DeviceCode = device?.DeviceCode, PollInterval = device?.Interval ?? 5,
             // GitHub's interval is the time between two requests for a token, the first one included.
@@ -491,6 +503,9 @@ public sealed class SignInService : IDisposable
                 .ConfigureAwait(false);
 
         var settings = await ReadSettingsAsync(attempt.OrganizationId, cancellationToken).ConfigureAwait(false);
+        // Never send the code and verifier to a replacement provider or use a redirect the owner just changed.
+        if (attempt.Method == FleetSignInMethods.Company && attempt.SettingsVersion != settings.Version)
+            throw await RefuseAsync(origin, signed.DeviceId, attempt.Method, SignInErrorCodes.AttemptInvalid, "SSO changed: start again.", cancellationToken).ConfigureAwait(false);
         try
         {
             RequireMethod(settings, attempt.Method, attempt.Purpose);
@@ -524,6 +539,9 @@ public sealed class SignInService : IDisposable
                 throw await RefuseAsync(origin, signed.DeviceId, attempt.Method, exception.Code, exception.Message, cancellationToken).ConfigureAwait(false);
             }
 
+            // The token exchange can outlive a policy change. Check again before creating a person or applying a role.
+            if (attempt.Method == FleetSignInMethods.Company && (await ReadSettingsAsync(attempt.OrganizationId, cancellationToken).ConfigureAwait(false)).Version != settings.Version)
+                throw await RefuseAsync(origin, signed.DeviceId, attempt.Method, SignInErrorCodes.AttemptInvalid, "SSO changed: start again.", cancellationToken).ConfigureAwait(false);
             (person, login) = await ResolvePersonAsync(attempt, settings, identity, origin, signed.DeviceId, cancellationToken).ConfigureAwait(false);
         }
 
@@ -671,6 +689,9 @@ public sealed class SignInService : IDisposable
     private async Task<CompleteSignInResponse> FinishAsync(SignInAttempt attempt, HeldSettings settings, PersonRecord person, LoginRecord? login, RequestOrigin origin,
         string deviceId, CancellationToken cancellationToken)
     {
+        if (!person.IsActive)
+            throw await RefuseAsync(origin, deviceId, attempt.Method, SignInErrorCodes.IdentityNotAllowed, "This person is suspended.", cancellationToken, person.Id).ConfigureAwait(false);
+
         // Company sign-in required: no other way in for anyone but the break-glass owner, whatever the method proved.
         if (attempt.Purpose == FleetSignInPurposes.Enroll && settings.Document.RequireSso && attempt.Method != FleetSignInMethods.Company
             && person.Id != settings.Document.BreakGlassPersonId)
@@ -680,7 +701,7 @@ public sealed class SignInService : IDisposable
         }
 
         // The groups of a company sign-in are kept with its login, and give the role the organization maps them to.
-        if (login is not null && attempt.Method == FleetSignInMethods.Company && person.IsActive)
+        if (login is not null && attempt.Method == FleetSignInMethods.Company && person.Role != PersonRoles.Owner)
         {
             var mapper = settings.Document.Company?.GroupRoles is { Length: > 0 } map ? new GroupRoleMapper(map, NoGroupRole(settings.Document.Company)) : Roles;
             if (mapper.MapRole(person, ReadGroups(login.Groups)) is { } role && role != person.Role && FleetOrganizationRoles.IsKnown(role) && Access is { } access)
@@ -962,8 +983,11 @@ public sealed class SignInService : IDisposable
         if (attempt.Method != FleetSignInMethods.Company)
             throw await RefuseAsync(origin, deviceId, attempt.Method, SignInErrorCodes.NotLinked,
                 "No person of this organization linked this account: sign in on one of your devices and link it first.", cancellationToken).ConfigureAwait(false);
-        var created = new PersonRecord(SetupService.NewId(), attempt.OrganizationId, Truncate(identity.Name ?? identity.Email ?? "Member"),
-            NoGroupRole(settings.Document.Company), now);
+        // Insert with the mapped role, never a wider fallback that would survive cancellation before FinishAsync.
+        var role = NoGroupRole(settings.Document.Company);
+        if (settings.Document.Company?.GroupRoles is { Length: > 0 } map)
+            role = new GroupRoleMapper(map, role).RoleFor(identity.Groups);
+        var created = new PersonRecord(SetupService.NewId(), attempt.OrganizationId, Truncate(identity.Name ?? identity.Email ?? "Member"), role, now);
         var first = new LoginRecord(attempt.OrganizationId, created.Id, attempt.Method, identity.Issuer, identity.Subject, identity.Email, name, groups, now, now, generation);
         var held = await _signIn.CreatePersonWithLoginAsync(created, first, new AuditEntry("person.create", AuditEntry.Success, created.Id, deviceId, created.Id,
             origin.SourceAddress, origin.RequestId, $"{{\"by\":\"company\",\"role\":\"{created.Role}\"}}"), cancellationToken).ConfigureAwait(false);
@@ -1039,7 +1063,7 @@ public sealed class SignInService : IDisposable
                     company.AllowedDomains ?? [], company.AllowedTenants ?? [], company.EveryAccount == true,
                     company.NewPersonRole, company.RedirectPort)
                 : null,
-            settings.Document.RequireSso, settings.Document.BreakGlassPersonId, settings.Version, settings.UpdatedAt);
+            settings.Document.RequireSso, settings.Document.BreakGlassPersonId, settings.Version, settings.UpdatedAt) { SupportsNewPersonRole = true };
 
     private async Task<PersonRecord> RequireOwnerAsync(DeviceRecord actor, CancellationToken cancellationToken)
     {
@@ -1047,7 +1071,7 @@ public sealed class SignInService : IDisposable
         var person = actor.Kind == FleetDeviceKinds.Controller && actor.OwnerPersonId is not null
             ? await _store.GetPersonAsync(actor.OwnerPersonId, cancellationToken).ConfigureAwait(false)
             : null;
-        if (person is null || !person.IsActive || person.Role != PersonRoles.Owner)
+        if (person is null || !person.IsActive || person.Role != PersonRoles.Owner || person.OrganizationId != actor.OrganizationId)
             throw CoordinatorException.Forbidden(FleetErrorCodes.Forbidden, "Only a controller device of an owner changes how people sign in.");
         return person;
     }
@@ -1055,7 +1079,7 @@ public sealed class SignInService : IDisposable
     private string RequireLoopbackRedirect(string? text)
     {
         // The browser comes back to the device that started the sign-in, never to an address elsewhere.
-        if (!Uri.TryCreate(text, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttp || !uri.IsLoopback || uri.IsDefaultPort || !string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment) || !string.IsNullOrEmpty(uri.UserInfo)
+        if (!Uri.TryCreate(text, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttp || !uri.IsLoopback || uri.Port < 1024 || !string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment) || !string.IsNullOrEmpty(uri.UserInfo)
             || uri.Host is not ("127.0.0.1" or "[::1]" or "localhost"))
             throw CoordinatorException.BadRequest(SignInErrorCodes.RedirectInvalid, "redirectUri must be http://127.0.0.1:<port>/<path> on the device.");
         return uri.AbsoluteUri;
@@ -1108,7 +1132,15 @@ public sealed class SignInService : IDisposable
     {
         ArgumentNullException.ThrowIfNull(origin);
         var owner = await RequireOwnerAsync(actor, cancellationToken).ConfigureAwait(false);
-        if (request?.EnabledMethods is null) throw Invalid("The request needs the change to approve.");
+        if (request?.EnabledMethods is null || request.EnabledMethods.Any(static method => !FleetSignInMethods.IsKnown(method)))
+            throw Invalid("The request needs the change to approve.");
+        // Only put a usable issuer and group mapping on the other computer's approval card.
+        if (request.Company is { } company)
+        {
+            ReadIssuer(company.Issuer);
+            if (company.GroupRoles is { } roles) GroupRoles(roles);
+            if (company.NewPersonRole is { } role) ReadNewPersonRole(role);
+        }
         var change = FleetSignInApprovals.Describe(request with { Confirmation = null, ApprovalId = null });
         var approval = new SignInApprovalRequest
         {
@@ -1340,7 +1372,7 @@ public sealed class SignInService : IDisposable
             || !(before.AllowedDomains ?? []).SequenceEqual(after.AllowedDomains ?? [], StringComparer.Ordinal)
             || !(before.AllowedTenants ?? []).SequenceEqual(after.AllowedTenants ?? [], StringComparer.Ordinal) || before.EveryAccount != after.EveryAccount
             || (before.NewPersonRole == FleetNewPersonRoles.Refuse) != (after.NewPersonRole == FleetNewPersonRoles.Refuse)
-            || after.NewPersonRole == FleetNewPersonRoles.Refuse && !(before.GroupRoles ?? []).SequenceEqual(after.GroupRoles ?? []));
+            || after.NewPersonRole == FleetNewPersonRoles.Refuse && (before.GroupsClaim != after.GroupsClaim || !(before.GroupRoles ?? []).SequenceEqual(after.GroupRoles ?? [])));
 
     // What makes a change one of the company sign-in: its provider, its secret, who it lets in, the roles its groups
     // give, whether it is on or required, and the break-glass owner. The other methods are turned on and off without a confirmation.

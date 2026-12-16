@@ -1,4 +1,5 @@
 using System.Buffers.Text;
+using System.Net;
 using System.Net.Http.Json;
 using CodeAlta.Fleet.Protocol;
 using CodeAlta.Fleet.Protocol.Api;
@@ -40,8 +41,7 @@ public sealed partial class FleetServerClient
         using var response = await http.GetAsync(new Uri(serverAddress, "api/v1/sign-in/methods"), cancellationToken).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
             throw new FleetServerException(response.StatusCode, FleetServerException.HttpErrorCode, null, $"The server answered {(int)response.StatusCode} to the sign-in methods.");
-        return await response.Content.ReadFromJsonAsync(FleetSignInJsonContext.Default.SignInMethodsResponse, cancellationToken).ConfigureAwait(false)
-            ?? throw new FleetServerException(response.StatusCode, FleetServerException.HttpErrorCode, null, "The server answered no sign-in methods.");
+        return CheckMethods(await response.Content.ReadFromJsonAsync(FleetSignInJsonContext.Default.SignInMethodsResponse, cancellationToken).ConfigureAwait(false));
     }
 
     /// <summary>Reads the ways a person may sign in to this server now, through this client (carrying tunnel access and pinned certificates).</summary>
@@ -49,8 +49,12 @@ public sealed partial class FleetServerClient
     /// <returns>The methods.</returns>
     /// <exception cref="FleetServerException">The server refused the call.</exception>
     /// <exception cref="HttpRequestException">The server does not answer.</exception>
-    public Task<SignInMethodsResponse> GetSignInMethodsAsync(CancellationToken cancellationToken = default)
-        => SendAsync(HttpMethod.Get, "api/v1/sign-in/methods", null, FleetSignInJsonContext.Default.SignInMethodsResponse, cancellationToken);
+    public async Task<SignInMethodsResponse> GetSignInMethodsAsync(CancellationToken cancellationToken = default)
+        => CheckMethods(await SendAsync(HttpMethod.Get, "api/v1/sign-in/methods", null, FleetSignInJsonContext.Default.SignInMethodsResponse, cancellationToken).ConfigureAwait(false));
+
+    private static SignInMethodsResponse CheckMethods(SignInMethodsResponse? answer)
+        => answer?.Methods is not null && !answer.Methods.Any(static method => method is null || string.IsNullOrEmpty(method.Id) || method.DisplayName is null)
+            ? answer : throw new FleetServerException(HttpStatusCode.OK, FleetServerException.HttpErrorCode, null, "The server answered no usable list of sign-in methods.");
 
     /// <summary>
     /// Starts a sign-in through the system browser: the server gives the address to open, which comes back to
@@ -244,11 +248,12 @@ public sealed partial class FleetServerClient
     /// <exception cref="ArgumentNullException"><paramref name="request"/> is null.</exception>
     /// <exception cref="FleetServerException">The server refused the settings.</exception>
     /// <exception cref="HttpRequestException">The server does not answer.</exception>
-    public Task<SignInSettingsDto> SetSignInSettingsAsync(SetSignInSettingsRequest request, CancellationToken cancellationToken = default)
+    public async Task<SignInSettingsDto> SetSignInSettingsAsync(SetSignInSettingsRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return SendAsync(HttpMethod.Put, "api/v1/sign-in/settings", Body(request, FleetSignInJsonContext.Default.SetSignInSettingsRequest), FleetSignInJsonContext.Default.SignInSettingsDto,
-            cancellationToken);
+        await RequireRoleSupportAsync(request, cancellationToken).ConfigureAwait(false);
+        return await SendAsync(HttpMethod.Put, "api/v1/sign-in/settings", Body(request, FleetSignInJsonContext.Default.SetSignInSettingsRequest), FleetSignInJsonContext.Default.SignInSettingsDto,
+            cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Reads the address of a company provider without saving it; an owner's controller device only.</summary>
@@ -275,11 +280,19 @@ public sealed partial class FleetServerClient
     /// <exception cref="ArgumentNullException"><paramref name="request"/> is null.</exception>
     /// <exception cref="FleetServerException">The server refused.</exception>
     /// <exception cref="HttpRequestException">The server does not answer.</exception>
-    public Task<SignInApprovalDto> RequestSignInApprovalAsync(SetSignInSettingsRequest request, CancellationToken cancellationToken = default)
+    public async Task<SignInApprovalDto> RequestSignInApprovalAsync(SetSignInSettingsRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return SendAsync(HttpMethod.Post, "api/v1/sign-in/settings/approvals", Body(request, FleetSignInJsonContext.Default.SetSignInSettingsRequest),
-            FleetSignInJsonContext.Default.SignInApprovalDto, cancellationToken);
+        await RequireRoleSupportAsync(request, cancellationToken).ConfigureAwait(false);
+        return await SendAsync(HttpMethod.Post, "api/v1/sign-in/settings/approvals", Body(request, FleetSignInJsonContext.Default.SetSignInSettingsRequest),
+            FleetSignInJsonContext.Default.SignInApprovalDto, cancellationToken).ConfigureAwait(false);
+    }
+
+    // Older servers ignore unknown fields. Applying the rest while ignoring "refuse" or "guest" would admit members instead.
+    private async Task RequireRoleSupportAsync(SetSignInSettingsRequest request, CancellationToken cancellationToken)
+    {
+        if (request.Company?.NewPersonRole is not null && !(await GetSignInSettingsAsync(cancellationToken).ConfigureAwait(false)).SupportsNewPersonRole)
+            throw new FleetServerException(HttpStatusCode.BadRequest, "sign_in.invalid_settings", null, "Update the server before choosing a role for new people. Nothing was saved.");
     }
 
     /// <summary>Reads an approval of this device's person.</summary>

@@ -21,11 +21,15 @@ public sealed partial class SqliteCoordinatorStore : ISignInStore
 
     /// <inheritdoc />
     public async ValueTask<bool> SetSignInSettingsAsync(SignInSettingsRecord settings, AuditEntry audit, CancellationToken cancellationToken = default)
-        => await SetSignInSettingsAsync(settings, null, audit, cancellationToken).ConfigureAwait(false) == SignInSettingsWriteOutcome.Set;
+        => await WriteSignInSettingsAsync(settings, null, audit, false, cancellationToken).ConfigureAwait(false) == SignInSettingsWriteOutcome.Set;
 
     /// <inheritdoc />
     public ValueTask<SignInSettingsWriteOutcome> SetSignInSettingsAsync(SignInSettingsRecord settings, string? breakGlassPersonId, AuditEntry audit,
         CancellationToken cancellationToken = default)
+        => WriteSignInSettingsAsync(settings, breakGlassPersonId, audit, true, cancellationToken);
+
+    private ValueTask<SignInSettingsWriteOutcome> WriteSignInSettingsAsync(SignInSettingsRecord settings, string? breakGlassPersonId, AuditEntry audit,
+        bool fromDevice, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(audit);
@@ -35,8 +39,13 @@ public sealed partial class SqliteCoordinatorStore : ISignInStore
             // The settings change only from the version they name: two owners editing at once do not overwrite each other.
             var held = SettingsVersion(connection, transaction, settings.OrganizationId);
             if (settings.Version != held + 1) return SignInSettingsWriteOutcome.VersionMoved;
+            // Discovery may have taken long enough for an owner to lose access or their device to be revoked.
+            bool ActiveOwner(string id) => QuerySingle(connection, transaction, PersonColumns + " FROM people WHERE id = $id AND organization_id = $org", ReadPerson,
+                ("$id", id), ("$org", settings.OrganizationId)) is { IsActive: true, Role: PersonRoles.Owner };
+            if (fromDevice && (audit.ActorDeviceId is not { } device || audit.ActorPersonId is not { } owner || !ActiveOwner(owner) || !MayAddWayIn(connection, transaction, owner, device)))
+                return SignInSettingsWriteOutcome.NotOwner;
             // Company sign-in required leaves its break-glass owner a passkey, whatever was removed meanwhile.
-            if (breakGlassPersonId is not null && CountWhere(connection, transaction, "passkeys", "person_id", breakGlassPersonId) == 0)
+            if (breakGlassPersonId is not null && (!ActiveOwner(breakGlassPersonId) || CountWhere(connection, transaction, "passkeys", "person_id", breakGlassPersonId) == 0))
                 return SignInSettingsWriteOutcome.BreakGlassWithoutPasskey;
             Execute(connection, transaction,
                 "INSERT INTO sign_in_settings (organization_id, settings, company_client_secret_sealed, version, updated_at) VALUES ($org, $settings, $secret, $version, $at) " +
@@ -97,12 +106,13 @@ public sealed partial class SqliteCoordinatorStore : ISignInStore
         {
             var existing = QuerySingle(connection, transaction, LoginColumns + " WHERE organization_id = $org AND issuer = $issuer AND subject = $subject", ReadLogin,
                 ("$org", login.OrganizationId), ("$issuer", login.Issuer), ("$subject", login.Subject));
+            if (!MayAddWayIn(connection, transaction, login.PersonId, addition.DeviceId)) return LoginLinkOutcome.DeviceNotApproved;
             if (existing?.PersonId == login.PersonId) return LoginLinkOutcome.AlreadyLinked;
             // An account held by a suspended person (a second person that the owner removed) moves to the person who links it:
             // linking already signs in with that account, so only its holder takes it. An active person keeps it.
-            if (existing is not null && QuerySingle(connection, transaction, PersonColumns + " FROM people WHERE id = $id", ReadPerson, ("$id", existing.PersonId)) is not { IsActive: false })
+            if (existing is not null && QuerySingle(connection, transaction, PersonColumns + " FROM people WHERE id = $id AND organization_id = $org", ReadPerson,
+                    ("$id", existing.PersonId), ("$org", login.OrganizationId)) is not { Status: CodeAlta.Fleet.Protocol.FleetPersonStatuses.Suspended })
                 return LoginLinkOutcome.LinkedElsewhere;
-            if (!MayAddWayIn(connection, transaction, login.PersonId, addition.DeviceId)) return LoginLinkOutcome.DeviceNotApproved;
             if (addition.FirstWayIn && WaysIn(connection, transaction, login.PersonId) > 0) return LoginLinkOutcome.NotFirst;
             if (existing is not null)
             {
@@ -211,8 +221,8 @@ public sealed partial class SqliteCoordinatorStore : ISignInStore
         ArgumentNullException.ThrowIfNull(login);
         return new ValueTask(WriteAsync((connection, transaction) => Execute(connection, transaction,
             "UPDATE logins SET email = $email, name = $name, groups = $groups, last_sign_in_at = $at, company_generation = $generation " +
-            "WHERE organization_id = $org AND issuer = $issuer AND subject = $subject",
-            ("$email", login.Email), ("$name", login.Name), ("$groups", login.Groups), ("$at", ToNullableTime(login.LastSignInAt)), ("$generation", login.CompanyGeneration),
+            "WHERE organization_id = $org AND issuer = $issuer AND subject = $subject AND person_id = $person",
+            ("$person", login.PersonId), ("$email", login.Email), ("$name", login.Name), ("$groups", login.Groups), ("$at", ToNullableTime(login.LastSignInAt)), ("$generation", login.CompanyGeneration),
             ("$org", login.OrganizationId),
             ("$issuer", login.Issuer), ("$subject", login.Subject)), cancellationToken).AsTask());
     }
@@ -286,6 +296,9 @@ public sealed partial class SqliteCoordinatorStore : ISignInStore
         ArgumentNullException.ThrowIfNull(audit);
         return WriteAsync((connection, transaction) =>
         {
+            // A grant issued before suspension cannot enroll another device afterwards.
+            if (QuerySingle(connection, transaction, PersonColumns + " FROM people WHERE id = $id AND organization_id = $org", ReadPerson,
+                    ("$id", device.OwnerPersonId), ("$org", device.OrganizationId)) is not { IsActive: true }) return false;
             if (ReadDevice(connection, transaction, device.Id) is not null || CountWhere(connection, transaction, "devices", "fingerprint", device.Fingerprint) > 0) return false;
             InsertDevice(connection, transaction, device);
             AppendAudit(connection, transaction, audit);

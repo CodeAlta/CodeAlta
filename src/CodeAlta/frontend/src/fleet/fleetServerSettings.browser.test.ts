@@ -418,9 +418,14 @@ test("the owner links a passkey, turns company sign-in on and requires it, and t
     const set = (values: Record<number, string>) => page.evaluate(`(() => { const inputs = [...document.querySelectorAll('.fleet-sign-in-dialog .fleet-server-form .bp6-input')];
       const set = (input, value) => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })); };
       for (const [at, value] of Object.entries(${JSON.stringify(values)})) set(inputs[Number(at)], value); return true; })()`);
-    // The server reads the address while the window is open: a wrong one shows before saving.
+    // A previous address may answer after a later one, even if the request was cancelled.
+    await set({ 0: "https://slow.example" });
+    await page.until(`window.fleetFixture.calls.some(call => call.includes('slow.example'))`, "first probe running");
     await set({ 0: "https://nothing.example" });
     await page.until(`document.querySelector('.fleet-sign-in-probe')?.textContent.startsWith('The server cannot read a provider at this address.')`, "the address read");
+    await page.evaluate("window.fleetFixture.releaseProbe()");
+    await page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))");
+    assert.match(await page.evaluate(`document.querySelector('.fleet-sign-in-probe')?.textContent`) as string, /^The server cannot read/u);
     // Entra ID never confirms an email: with its issuer the dialog says its accounts are let in by tenant id, which for several companies are named.
     assert.equal(await page.evaluate(`document.querySelector('.fleet-sign-in-entra')`), null);
     await set({ 0: "https://login.microsoftonline.com/organizations/v2.0", 1: "contoso-client" });
@@ -483,6 +488,19 @@ test("the owner links a passkey, turns company sign-in on and requires it, and t
     await page.until(`document.querySelector('.fleet-sign-in-dialog input[type=password]')`, "the form again");
     assert.deepEqual(await page.evaluate(`[document.querySelector('.fleet-sign-in-dialog input[type=password]').value, document.querySelector('.fleet-sign-in-dialog input[type=password]').placeholder]`),
       ["", "••••"], "the secret is set, never shown");
+
+    // Another owner saves while the dialog is open: this draft still names the version it opened on.
+    const before = await page.evaluate("window.fleetFixture.reads()") as number;
+    await page.evaluate("window.fleetFixture.changeSettings()");
+    await page.until(`window.fleetFixture.reads() > ${before}`, "the page received the other change");
+    await set({ 2: "old-client-secret" });
+    await set({ 0: "https://replacement.example" });
+    await page.until(`document.querySelector('.fleet-sign-in-dialog input[type=password]').value === ''`, "the new provider has no old secret");
+    await page.clickText(".fleet-sign-in-dialog .bp6-button", "Save");
+    await page.until(`document.querySelector('.fleet-sign-in-dialog .fleet-sign-in-confirm')`, "change requested");
+    const replacement = (await calls(page)).filter(call => call.signIn).at(-1).signIn;
+    assert.equal(replacement.version, 1);
+    assert.equal(replacement.secret, "");
     assert.deepEqual(page.problems, []);
   }, options);
 });

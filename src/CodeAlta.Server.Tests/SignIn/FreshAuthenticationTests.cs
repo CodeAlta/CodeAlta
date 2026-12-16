@@ -22,13 +22,17 @@ public sealed class FreshAuthenticationTests
     public void AConfirmationWithoutTheTimeOfItsAuthenticationIsNotFresh_AtEveryProvider(string method, string authority)
     {
         var provider = new ExternalProvider(method, ExternalProviderKind.OpenIdConnect, new Uri(authority), new SignInClient("client"), "openid profile email");
-        var missing = Assert.ThrowsExactly<ExternalSignInException>(() => ExternalSignInClient.RequireFreshAuthentication(provider, new Dictionary<string, object>(), Started));
+        var missing = Assert.ThrowsExactly<ExternalSignInException>(() => ExternalSignInClient.RequireFreshAuthentication(provider, new Dictionary<string, object>(), Started, Started));
         Assert.AreEqual(SignInErrorCodes.NotFresh, missing.Code);
         StringAssert.Contains(missing.Message, "auth_time");
 
-        // A sign-in of before the confirmation started is not fresh either; one of now is.
-        var before = new Dictionary<string, object> { ["auth_time"] = (Started - TimeSpan.FromHours(1)).ToUnixTimeSeconds() };
-        Assert.AreEqual(SignInErrorCodes.NotFresh, Assert.ThrowsExactly<ExternalSignInException>(() => ExternalSignInClient.RequireFreshAuthentication(provider, before, Started)).Code);
-        ExternalSignInClient.RequireFreshAuthentication(provider, new Dictionary<string, object> { ["auth_time"] = (Started + TimeSpan.FromSeconds(20)).ToUnixTimeSeconds() }, Started);
+        // A timestamp outside the confirmation window or outside the range of a date confirms nothing.
+        var now = Started + TimeSpan.FromMinutes(5);
+        foreach (var seconds in new[] { (Started - TimeSpan.FromHours(1)).ToUnixTimeSeconds(), (now + TimeSpan.FromHours(1)).ToUnixTimeSeconds(), long.MaxValue })
+        {
+            var claims = new Dictionary<string, object> { ["auth_time"] = seconds };
+            Assert.AreEqual(SignInErrorCodes.NotFresh, Assert.ThrowsExactly<ExternalSignInException>(() => ExternalSignInClient.RequireFreshAuthentication(provider, claims, Started, now)).Code);
+        }
+        ExternalSignInClient.RequireFreshAuthentication(provider, new Dictionary<string, object> { ["auth_time"] = now.ToUnixTimeSeconds() }, Started, now);
     }
 }

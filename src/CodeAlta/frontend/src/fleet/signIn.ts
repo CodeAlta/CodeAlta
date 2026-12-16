@@ -53,8 +53,9 @@ export function approvalLines(approval: FleetSignInApprovalView, held: FleetSign
   if (approval.everyAccount) lines.push({ key: "Anyone with an account at this provider can ask to join." });
   if (approval.groupRoles) lines.push(approval.groupRoles.length === 0 ? { key: "Roles from groups removed" }
     : { key: "Roles from groups", value: approval.groupRoles.map(role => `${role.group} → ${role.role}`).join(", ") });
-  if (approval.newPersonRole === "refuse") lines.push({ key: "People in no group cannot sign in" });
-  else if (approval.newPersonRole) lines.push({ key: "Role of new people", value: approval.newPersonRole });
+  const role = approval.newPersonRole?.trim().toLowerCase();
+  if (role === "refuse") lines.push({ key: "People in no group cannot sign in" });
+  else if (role) lines.push({ key: (approval.groupRoles ?? held?.groupRoles)?.length ? "People in no group" : "Role of new people", value: role });
   lines.push({ key: "Sign in with", value: approval.enabled.join(", ") });
   if (approval.requireSso) {
     lines.push({ key: "Require SSO" });
@@ -236,9 +237,11 @@ export function isEntraIssuer(issuer: string): boolean {
 /** Whether a provider address is an https:// (or loopback http:// for tests) URL with no userinfo, query or fragment. */
 export function isValidProviderAddress(issuer: string): boolean {
   let url: URL;
-  try { url = new URL(issuer.trim()); } catch { return false; }
+  const text = issuer.trim();
+  if (text.length > 2048 || /[?#]/u.test(text)) return false;
+  try { url = new URL(text); } catch { return false; }
   return (url.protocol === "https:" || url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname))
-    && !url.username && !url.password && !url.search && !url.hash;
+    && !url.username && !url.password;
 }
 
 /**
@@ -275,6 +278,7 @@ export function signInDraftProblem(draft: SignInDraft, kind: string | null = pro
   }
   if (draft.requireSso && (!hasCompany(draft) || !draft.enabled.includes("company"))) return "Requiring SSO needs SSO on.";
   if (draft.requireSso && !hasPasskey) return requireSsoPasskeyProblem;
+  if (!hasCompany(draft)) return null;
   const groups = draft.groupRoles.map(role => role.group.trim());
   if (groups.some(group => !group)) return "Each group needs its id.";
   if (new Set(groups).size !== groups.length) return "A group gives one role.";

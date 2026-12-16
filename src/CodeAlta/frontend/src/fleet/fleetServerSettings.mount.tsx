@@ -51,6 +51,7 @@ let linked = true;
 let statusDelay = 0;
 let reads = 0;
 let announce: (() => void) | null = null;
+let releaseProbe: (() => void) | null = null;
 const api: FleetServerApi = {
   status: async () => {
     reads++;
@@ -158,6 +159,7 @@ const api: FleetServerApi = {
   // As the server: the address of a provider is read without saving it; one with "nothing" in it answers nothing there.
   probeSignInProvider: async (request: { issuer: string }) => {
     calls.push(JSON.stringify({ probe: request.issuer }));
+    if (request.issuer.includes("slow.example")) await new Promise<void>(resolve => { releaseProbe = resolve; });
     const issuer = request.issuer.replace(/\/\.well-known\/openid-configuration$/u, "");
     if (issuer.includes("nothing")) return { status: "sign_in.invalid_settings", message: "The provider's discovery document could not be read.", issuer: null, kind: null, tenantId: null };
     const entra = issuer.startsWith("https://login.microsoftonline.com/");
@@ -174,6 +176,7 @@ const api: FleetServerApi = {
   create: unavailable, join: unavailable, revoke: unavailable, signInMethods: unavailable, joinWithSignIn: unavailable,
 };
 Object.assign(window, { fleetFixture: { calls, skip: (count: number) => { skippedEntries = count; },
+  releaseProbe: () => releaseProbe?.(), changeSettings: () => { signIn = { ...signIn, version: signIn.version + 1 }; announce?.(); },
   unlink: () => { linked = false; }, slow: (milliseconds: number) => { statusDelay = milliseconds; }, announce: () => announce?.(), reads: () => reads,
   // A person who signs in with the company's account and a Microsoft account (a passkey is linked by the test).
   logins: () => { logins = [

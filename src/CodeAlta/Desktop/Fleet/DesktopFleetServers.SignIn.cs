@@ -41,7 +41,8 @@ internal sealed partial class DesktopFleetServers
     // The methods a server offers, by link: the card reads them with each poll of its approvals, and the server limits how often
     // one address reads them, so a minute of them is kept; a change of the settings from here drops them.
     private static readonly TimeSpan LinkedMethodsLifetime = TimeSpan.FromMinutes(1);
-    private readonly ConcurrentDictionary<string, (DateTimeOffset ReadAt, SignInMethodsResponse Methods)> _linkedMethods = new(StringComparer.Ordinal);
+    private sealed record LinkedMethods(DateTimeOffset ReadAt, SignInMethodsResponse? Methods);
+    private readonly ConcurrentDictionary<string, LinkedMethods> _linkedMethods = new(StringComparer.Ordinal);
 
     /// <summary>Gets what opens an address in the browser of the system; tests follow the address themselves.</summary>
     internal Func<Uri, bool> OpenBrowser { get; init; } = static address => DesktopLinks.Open(address.AbsoluteUri);
@@ -75,10 +76,12 @@ internal sealed partial class DesktopFleetServers
     public async Task<SignInMethodsResponse> GetLinkedSignInMethodsAsync(string linkId, CancellationToken cancellationToken)
     {
         if (!_store.List().Any(candidate => candidate.Id == linkId)) throw new KeyNotFoundException($"No server link has the id '{linkId}'.");
-        if (_linkedMethods.TryGetValue(linkId, out var held) && DateTimeOffset.UtcNow - held.ReadAt < LinkedMethodsLifetime) return held.Methods;
+        var held = _linkedMethods.GetOrAdd(linkId, static _ => new LinkedMethods(DateTimeOffset.MinValue, null));
+        if (held.Methods is not null && DateTimeOffset.UtcNow - held.ReadAt < LinkedMethodsLifetime) return held.Methods;
         using var client = Client(linkId);
         var methods = await client.GetSignInMethodsAsync(cancellationToken).ConfigureAwait(false);
-        _linkedMethods[linkId] = (DateTimeOffset.UtcNow, methods);
+        // A save or unlink while the call was in flight invalidates its answer too.
+        _linkedMethods.TryUpdate(linkId, new LinkedMethods(DateTimeOffset.UtcNow, methods), held);
         return methods;
     }
 
@@ -646,7 +649,8 @@ internal sealed partial class DesktopFleetServers
         var start = await client.StartSignInAsync(method, redirect.RedirectUri, purpose, confirmation, approvalId, cancellationToken).ConfigureAwait(false);
         if (start.State is not { Length: > 0 } state)
             throw new FleetServerException(HttpStatusCode.OK, FleetServerException.HttpErrorCode, null, "The server gave no state for the sign-in.");
-        if (!Uri.TryCreate(start.AuthorizationUrl, UriKind.Absolute, out var authorization) || authorization.Scheme is not ("https" or "http") || !OpenBrowser(authorization))
+        if (!Uri.TryCreate(start.AuthorizationUrl, UriKind.Absolute, out var authorization) || authorization.Scheme is not ("https" or "http")
+            || authorization.UserInfo.Length != 0 || method == FleetSignInMethods.Company && authorization.Scheme == "http" && !authorization.IsLoopback || !OpenBrowser(authorization))
             throw new DesktopSignInException("sign_in.browser", "The browser of this computer did not open the sign-in.");
         using var expiry = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var left = start.ExpiresAt - DateTimeOffset.UtcNow;
@@ -677,7 +681,7 @@ internal sealed partial class DesktopFleetServers
             var methods = await client.GetSignInMethodsAsync(cancellationToken).ConfigureAwait(false);
             port = methods.Methods.FirstOrDefault(static offered => offered.Id == FleetSignInMethods.Company)?.RedirectPort;
         }
-        catch (Exception exception) when (exception is HttpRequestException or FleetServerException or JsonException)
+        catch (Exception exception) when (exception is HttpRequestException or FleetServerException or JsonException or OperationCanceledException && !cancellationToken.IsCancellationRequested)
         {
         }
 

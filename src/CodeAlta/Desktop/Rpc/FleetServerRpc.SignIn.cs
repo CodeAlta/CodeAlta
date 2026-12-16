@@ -157,7 +157,7 @@ internal sealed partial class FleetServerService
                 offered = [.. (await _servers.GetLinkedSignInMethodsAsync(request.LinkId, cancellationToken).ConfigureAwait(false)).Methods
                     .Select(static method => new FleetSignInMethodView(method.Id, method.DisplayName, method.BreakGlass))];
             }
-            catch (Exception exception) when (exception is FleetServerException or HttpRequestException)
+            catch (Exception exception) when (exception is FleetServerException or HttpRequestException or OperationCanceledException && !cancellationToken.IsCancellationRequested)
             {
                 // Without them, the page offers what an owner's settings or the methods of its own say.
             }
@@ -214,14 +214,15 @@ internal sealed partial class FleetServerService
             || request.AllowedTenants is { Length: > 50 } || request.AllowedDomains?.Any(static value => value is null or { Length: > 253 }) == true
             || request.AllowedTenants?.Any(static value => value is null or { Length: > 64 }) == true
             || request.ConfirmWith is not null && !FleetSignInMethods.IsKnown(request.ConfirmWith) && request.ConfirmWith != ConfirmOnDevice
-            || request.NewPersonRole is { Length: > 16 } || request.RedirectPort is < 0 or > 65535 || request.GroupRoles is { Length: > 200 } || request.GroupRoles?.Any(static role => role is null || role.Group is not { Length: > 0 and <= 256 } || role.Role is not { Length: <= 16 }) == true)
+            || request.NewPersonRole is { Length: > 16 } || request.RedirectPort is < 0 or (> 0 and < 1024) or > 65535
+            || request.GroupRoles is { Length: > 200 } || request.GroupRoles?.Any(static role => role is null || role.Group is not { Length: > 0 and <= 256 } || role.Role is not { Length: <= 16 }) == true)
             return new("invalid_request", null, [], null);
         var company = string.IsNullOrWhiteSpace(request.Issuer) && string.IsNullOrWhiteSpace(request.ClientId)
             ? null
             : new CompanySignInSettings(request.Issuer?.Trim() ?? string.Empty, request.ClientId?.Trim() ?? string.Empty, request.ClientSecret,
                 string.IsNullOrWhiteSpace(request.DisplayName) ? null : request.DisplayName.Trim(), string.IsNullOrWhiteSpace(request.GroupsClaim) ? null : request.GroupsClaim.Trim(),
                 request.GroupRoles is null ? null : [.. request.GroupRoles.Select(static role => new GroupRoleDto(role.Group.Trim(), role.Role))],
-                request.AllowedDomains ?? [], request.AllowedTenants ?? [], request.NewPersonRole, request.RedirectPort);
+                request.AllowedDomains, request.AllowedTenants, request.NewPersonRole, request.RedirectPort);
         try
         {
             // A change of the company sign-in asks the person to sign in again first, or another of their computers to approve

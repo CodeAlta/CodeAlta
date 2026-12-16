@@ -50,6 +50,18 @@ public sealed class FleetSignInApprovalBindingTests
             Assert.AreEqual("ok", created.Status, created.Message);
             var linkId = created.Server!.Id;
 
+            // An older server ignores the role and would admit people as members despite "refuse". No partial save or approval.
+            transport.Legacy = true;
+            var legacy = new FleetSignInSettingsRequest(epoch, linkId, 0, ["company", "passkey"], provider.Issuer.AbsoluteUri, provider.ClientId,
+                provider.ClientSecret, "Contoso", null, false, [new FleetSignInGroupRoleView("g-admins", "admin")], AllowedDomains: ["contoso.example"], NewPersonRole: "refuse");
+            Assert.AreEqual("sign_in.invalid_settings", (await owner.SetSignInSettingsAsync(legacy, token)).Status);
+            Assert.AreEqual(0, transport.Writes);
+            transport.Legacy = false;
+            Assert.AreEqual("invalid_request", (await owner.SetSignInSettingsAsync(legacy with { RedirectPort = 80 }, token)).Status);
+            Assert.AreEqual("sign_in.invalid_settings", (await owner.SetSignInSettingsAsync(legacy with { AllowedDomains = null }, token)).Status,
+                "lists left out are not a request to admit every account");
+            Assert.AreEqual("ok", (await owner.ProbeSignInProviderAsync(new FleetSignInProbeRequest(epoch, linkId, provider.Issuer.AbsoluteUri), token)).Status);
+
             // The owner's laptop, another controller device of the same person, asks for the change.
             using var laptopKey = DeviceIdentity.LoadOrCreate(At("laptop"));
             using var laptop = new FleetServerClient(address, laptopKey);
@@ -134,12 +146,17 @@ public sealed class FleetSignInApprovalBindingTests
         public Func<SignInChangeDto, SignInChangeDto>? Swap { get; set; }
 
         public int Approvals { get; private set; }
+        public bool Legacy { get; set; }
+        public int Writes { get; private set; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var path = request.RequestUri!.AbsolutePath;
             if (request.Method == HttpMethod.Post && path.StartsWith("/api/v1/sign-in/settings/approvals/", StringComparison.Ordinal) && path.EndsWith("/approve", StringComparison.Ordinal))
                 Approvals++;
+            if (request.Method == HttpMethod.Put && path == "/api/v1/sign-in/settings") Writes++;
+            if (Legacy && request.Method == HttpMethod.Get && path == "/api/v1/sign-in/settings")
+                return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent("""{"methods":[],"requireSso":false,"version":0}""") };
             var response = await base.SendAsync(request, cancellationToken);
             if (Swap is not { } swap || request.Method != HttpMethod.Get || path != "/api/v1/sign-in/settings/approvals" || !response.IsSuccessStatusCode) return response;
             var list = await response.Content.ReadFromJsonAsync(FleetSignInJsonContext.Default.ListResponseSignInApprovalDto, cancellationToken);

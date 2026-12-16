@@ -104,7 +104,8 @@ public sealed class ExternalSignInClient : IDisposable
         _options = options;
         _time = time;
         _http = options.ProviderHandler is null
-            ? new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, ConnectCallback = ConnectProviderAsync }, disposeHandler: true)
+            // A proxy would resolve the target itself, leaving ConnectProviderAsync checking the proxy instead.
+            ? new HttpClient(new SocketsHttpHandler { UseProxy = false, UseCookies = false, AllowAutoRedirect = false, ConnectCallback = ConnectProviderAsync }, disposeHandler: true)
             : new HttpClient(options.ProviderHandler, disposeHandler: false);
         _http.Timeout = TimeSpan.FromSeconds(20);
         _http.MaxResponseContentBufferSize = MaxProviderResponseBytes;
@@ -149,7 +150,6 @@ public sealed class ExternalSignInClient : IDisposable
         ArgumentNullException.ThrowIfNull(provider);
         RequireOpenIdConnect(provider);
         var endpoint = (await GetConfigurationAsync(provider, cancellationToken).ConfigureAwait(false)).AuthorizationEndpoint;
-        if (string.IsNullOrEmpty(endpoint)) throw new ExternalSignInException(SignInErrorCodes.ProviderUnavailable, "The provider names no authorization endpoint.");
         var query = new List<KeyValuePair<string, string>>
         {
             new("response_type", "code"), new("client_id", provider.Client.ClientId), new("redirect_uri", redirectUri), new("scope", provider.Scopes), new("state", state),
@@ -190,7 +190,7 @@ public sealed class ExternalSignInClient : IDisposable
     /// <param name="authenticatedSince">
     /// For a sign-in that asked for a fresh authentication, the start of the sign-in: the ID token's <c>auth_time</c> must
     /// not be older (a provider that answered <c>max_age</c> always sends it; Microsoft's sends it only as an optional
-    /// claim, and its <c>prompt=login</c> is trusted without it); null for an ordinary sign-in.
+    /// claim, without which it cannot confirm a change); null for an ordinary sign-in.
     /// </param>
     /// <param name="cancellationToken">Cancels the calls.</param>
     /// <returns>The account.</returns>
@@ -203,8 +203,6 @@ public sealed class ExternalSignInClient : IDisposable
         RequireOpenIdConnect(provider);
         var configuration = await GetConfigurationAsync(provider, cancellationToken).ConfigureAwait(false);
         var tokenEndpoint = configuration.TokenEndpoint;
-        if (string.IsNullOrEmpty(tokenEndpoint)) throw new ExternalSignInException(SignInErrorCodes.ProviderUnavailable, "The provider names no token endpoint.");
-        RequireTransport(new Uri(tokenEndpoint));
 
         var form = new List<KeyValuePair<string, string>>
         {
@@ -225,10 +223,9 @@ public sealed class ExternalSignInClient : IDisposable
         }
         using var token = await ReadJsonAsync(request, "token", cancellationToken).ConfigureAwait(false);
         var root = token.RootElement;
-        if (root.TryGetProperty("error", out var error))
-        {
-            throw new ExternalSignInException(SignInErrorCodes.CodeRefused, $"The provider refused the code: {error.GetString()}.");
-        }
+        // A provider error may echo the code, client secret or other request data.
+        if (root.TryGetProperty("error", out _))
+            throw new ExternalSignInException(SignInErrorCodes.CodeRefused, "The provider refused the code.");
 
         return await ValidateIdTokenAsync(provider, root, nonce, authenticatedSince, cancellationToken).ConfigureAwait(false);
     }
@@ -299,7 +296,7 @@ public sealed class ExternalSignInClient : IDisposable
             var text = error.ValueKind == JsonValueKind.String ? error.GetString() : null;
             throw new ExternalSignInException(SignInErrorCodes.ProviderUnavailable, text == "device_flow_disabled"
                 ? "The GitHub App of this server does not have the device flow on."
-                : $"GitHub refused the client of this server: {text}.");
+                : "GitHub refused the client of this server.");
         }
 
         var deviceCode = TextOf(root, "device_code");
@@ -309,7 +306,7 @@ public sealed class ExternalSignInClient : IDisposable
             throw new ExternalSignInException(SignInErrorCodes.ProviderUnavailable, "GitHub answered no usable device code.");
         // The person is sent to GitHub's own page, never to an address elsewhere that an answer would name.
         if (!string.Equals(page.GetLeftPart(UriPartial.Authority), provider.Authority.GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase))
-            throw new ExternalSignInException(SignInErrorCodes.ProviderUnavailable, $"GitHub named a page at {page.GetLeftPart(UriPartial.Authority)} to enter the code.");
+            throw new ExternalSignInException(SignInErrorCodes.ProviderUnavailable, "GitHub named a page outside its own site to enter the code.");
         RequireTransport(page);
         var expiresIn = Number(root, "expires_in") is { } seconds and > 0 ? TimeSpan.FromSeconds(Math.Min(seconds, 3600)) : TimeSpan.FromMinutes(15);
         return new DeviceAuthorization(deviceCode, userCode, page, expiresIn, Interval(Number(root, "interval"), 5));
@@ -352,7 +349,7 @@ public sealed class ExternalSignInClient : IDisposable
                 "device_flow_disabled" => throw new ExternalSignInException(SignInErrorCodes.ProviderUnavailable, "The GitHub App of this server does not have the device flow on."),
                 "incorrect_client_credentials" or "unsupported_grant_type" => throw new ExternalSignInException(SignInErrorCodes.ProviderUnavailable,
                     $"GitHub refused the client of this server: {error.GetString()}."),
-                var other => throw new ExternalSignInException(SignInErrorCodes.CodeRefused, $"GitHub refused the device code: {other}."),
+                _ => throw new ExternalSignInException(SignInErrorCodes.CodeRefused, "GitHub refused the device code."),
             };
         }
 
@@ -377,25 +374,41 @@ public sealed class ExternalSignInClient : IDisposable
             configuration = await OpenIdConnectConfigurationRetriever.GetAsync(address, new HttpDocumentRetriever(_http) { RequireHttps = !IsLoopbackHttp(new Uri(address)) },
                 cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception exception) when (exception is InvalidOperationException or IOException or HttpRequestException or ArgumentException or System.Text.Json.JsonException
+        catch (Exception exception) when (exception is InvalidOperationException or IOException or HttpRequestException or ArgumentException or FormatException or JsonException
             || exception is OperationCanceledException && !cancellationToken.IsCancellationRequested)
         {
             throw new ExternalSignInException(SignInErrorCodes.ProviderUnavailable, $"The discovery document of {provider.Authority} cannot be read.", exception);
         }
 
+        ValidateDiscovery(provider, configuration);
         // A provider fixed since its document was kept: its next sign-in reads it again, at the address read and at the one of
         // the issuer it names (Entra ID with one tenant is kept by its id).
         _configurations.TryRemove(address, out _);
         if (Uri.TryCreate(configuration.Issuer, UriKind.Absolute, out var named)) _configurations.TryRemove(MetadataAddress(named), out _);
+        return configuration.Issuer!.TrimEnd('/');
+    }
+
+    // The configuration used at sign-in is fetched independently of the probe, including after a metadata refresh.
+    private void ValidateDiscovery(ExternalProvider provider, OpenIdConnectConfiguration configuration)
+    {
         // The issuer is the authority's; for the multi-tenant authorities of Entra ID, the template its tokens fill with
         // their tenant; for one tenant named by its domain, the same tenant by its id.
         if (!string.Equals(configuration.Issuer?.TrimEnd('/'), provider.Authority.AbsoluteUri.TrimEnd('/'), StringComparison.Ordinal)
             && !IsTenantTemplate(provider.Authority, configuration.Issuer) && EntraTenantOf(provider.Authority, configuration.Issuer) is null)
         {
-            var reported = configuration.Issuer is { Length: > 200 } longIssuer ? longIssuer[..200] + "…" : configuration.Issuer;
-            throw new ExternalSignInException(SignInErrorCodes.ProviderUnavailable, $"The discovery document of {provider.Authority} names the issuer '{reported}'.");
+            throw new ExternalSignInException(SignInErrorCodes.ProviderUnavailable, $"The discovery document of {provider.Authority} names another issuer.");
         }
-        return configuration.Issuer!.TrimEnd('/');
+
+        CheckEndpoint(configuration.AuthorizationEndpoint, "authorization");
+        CheckEndpoint(configuration.TokenEndpoint, "token");
+        CheckEndpoint(configuration.JwksUri, "signing keys");
+
+        void CheckEndpoint(string? text, string name)
+        {
+            if (!Uri.TryCreate(text, UriKind.Absolute, out var endpoint) || endpoint.UserInfo.Length != 0 || endpoint.Fragment.Length != 0
+                || endpoint.Scheme != Uri.UriSchemeHttps && !IsLoopbackHttp(endpoint))
+                throw new ExternalSignInException(SignInErrorCodes.ProviderUnavailable, $"The provider names no usable {name} endpoint.");
+        }
     }
 
     /// <summary>
@@ -410,6 +423,7 @@ public sealed class ExternalSignInClient : IDisposable
         if (issuer is null || !IsMicrosoftHost(authority) || authority.Scheme != Uri.UriSchemeHttps) return null;
         if (authority.AbsolutePath.Trim('/').Split('/') is not [var tenant, "v2.0"] || tenant.ToLowerInvariant() is "organizations" or "common" or "consumers") return null;
         if (!Uri.TryCreate(issuer, UriKind.Absolute, out var named) || named.Scheme != Uri.UriSchemeHttps || !IsMicrosoftHost(named)
+            || named.UserInfo.Length != 0 || named.Query.Length != 0 || named.Fragment.Length != 0 || !named.IsDefaultPort
             || named.AbsolutePath.Trim('/').Split('/') is not [var id, "v2.0"] || !Guid.TryParseExact(id, "D", out var guid)) return null;
         // A tenant named by its id is the issuer's own; one named by its domain can only be told by Microsoft's answer.
         return Guid.TryParseExact(tenant, "D", out var given) && given != guid ? null : guid.ToString("D");
@@ -449,7 +463,7 @@ public sealed class ExternalSignInClient : IDisposable
         var claims = result.Claims;
         if (!claims.TryGetValue("nonce", out var claimed) || !string.Equals(claimed as string, nonce, StringComparison.Ordinal))
             throw new ExternalSignInException(SignInErrorCodes.WrongNonce, "The ID token does not carry the nonce of this sign-in.");
-        if (authenticatedSince is { } since) RequireFreshAuthentication(provider, claims, since);
+        if (authenticatedSince is { } since) RequireFreshAuthentication(provider, claims, since, _time.GetUtcNow());
         var issuer = (string)claims["iss"];
         var subject = Text(claims, "sub") ?? throw new ExternalSignInException(SignInErrorCodes.TokenInvalid, "The ID token has no subject.");
         // A Microsoft account is keyed on its tenant and object id, which stay when its sub (per application) would not.
@@ -470,7 +484,7 @@ public sealed class ExternalSignInClient : IDisposable
     // the token, or the sign-in confirms nothing. Microsoft's authorities send auth_time only when the registration of the
     // application asks for it (an optional claim of the ID token): prompt=login alone is in the address, which the device
     // that opens it may drop.
-    internal static void RequireFreshAuthentication(ExternalProvider provider, IDictionary<string, object> claims, DateTimeOffset since)
+    internal static void RequireFreshAuthentication(ExternalProvider provider, IDictionary<string, object> claims, DateTimeOffset since, DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(provider);
         ArgumentNullException.ThrowIfNull(claims);
@@ -481,8 +495,8 @@ public sealed class ExternalSignInClient : IDisposable
                 : "The provider did not say when you signed in (the auth_time claim): confirm with another way to sign in.");
         }
 
-        if (DateTimeOffset.FromUnixTimeSeconds(seconds) < since - FreshnessSkew)
-            throw new ExternalSignInException(SignInErrorCodes.NotFresh, "The provider used a sign-in of before: sign in again there.");
+        if (seconds < (since - FreshnessSkew).ToUnixTimeSeconds() || seconds > (now + FreshnessSkew).ToUnixTimeSeconds())
+            throw new ExternalSignInException(SignInErrorCodes.NotFresh, "The provider did not confirm a recent sign-in: sign in again there.");
     }
 
     // The clocks of the provider and of the server differ by a little.
@@ -506,6 +520,7 @@ public sealed class ExternalSignInClient : IDisposable
         {
             ValidAudience = provider.Client.ClientId,
             ValidateAudience = true,
+            IgnoreTrailingSlashWhenValidatingAudience = false,
             ValidateIssuer = true,
             ValidateLifetime = true,
             RequireExpirationTime = true,
@@ -521,13 +536,14 @@ public sealed class ExternalSignInClient : IDisposable
                 return expires is { } end && end.ToUniversalTime() + parameters.ClockSkew >= now && (notBefore is not { } start || start.ToUniversalTime() - parameters.ClockSkew <= now);
             },
             // The common endpoint of Microsoft names its issuer with a placeholder for the tenant of each account.
-            IssuerValidator = (issuer, securityToken, _) =>
+            IssuerValidator = (issuer, securityToken, parameters) =>
             {
                 var expected = configuration.Issuer ?? provider.Authority.AbsoluteUri;
                 // The same rule as when the authority was set (ProbeAsync): Microsoft's template only, filled with the token's own tenant.
-                if (IsTenantTemplate(provider.Authority, configuration.Issuer) && securityToken is JsonWebToken jwt && jwt.TryGetPayloadValue<string>("tid", out var tid)
-                    && !string.IsNullOrEmpty(tid) && tid.All(static c => char.IsAsciiLetterOrDigit(c) || c == '-'))
+                if (IsTenantTemplate(provider.Authority, configuration.Issuer))
                 {
+                    if (securityToken is not JsonWebToken jwt || !jwt.TryGetPayloadValue<string>("tid", out var tid) || !Guid.TryParseExact(tid, "D", out _))
+                        throw new SecurityTokenInvalidIssuerException("The token names no tenant.");
                     expected = expected.Replace(TenantPlaceholder, tid, StringComparison.OrdinalIgnoreCase);
                 }
 
@@ -585,20 +601,25 @@ public sealed class ExternalSignInClient : IDisposable
         {
             response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException && !cancellationToken.IsCancellationRequested)
+        catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException && !cancellationToken.IsCancellationRequested)
         {
             throw new ExternalSignInException(SignInErrorCodes.ProviderUnavailable, $"The provider does not answer at its {what} endpoint.", exception);
         }
 
         using (response)
         {
-            var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
             JsonDocument document;
             try
             {
+                var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
                 document = JsonDocument.Parse(string.IsNullOrWhiteSpace(text) ? "{}" : text);
+                if (document.RootElement.ValueKind != JsonValueKind.Object)
+                {
+                    document.Dispose();
+                    throw new JsonException();
+                }
             }
-            catch (JsonException exception)
+            catch (Exception exception) when (exception is JsonException or InvalidOperationException)
             {
                 throw new ExternalSignInException(SignInErrorCodes.ProviderUnavailable, $"The provider's {what} endpoint answered something else than JSON.", exception);
             }
@@ -618,9 +639,11 @@ public sealed class ExternalSignInClient : IDisposable
     {
         try
         {
-            return await Manager(provider).GetConfigurationAsync(cancellationToken).ConfigureAwait(false);
+            var configuration = await Manager(provider).GetConfigurationAsync(cancellationToken).ConfigureAwait(false);
+            ValidateDiscovery(provider, configuration);
+            return configuration;
         }
-        catch (Exception exception) when (exception is InvalidOperationException or IOException or HttpRequestException or ArgumentException
+        catch (Exception exception) when (exception is InvalidOperationException or IOException or HttpRequestException or ArgumentException or FormatException or JsonException
             || exception is OperationCanceledException && !cancellationToken.IsCancellationRequested)
         {
             throw new ExternalSignInException(SignInErrorCodes.ProviderUnavailable, $"The discovery document of {provider.Authority} cannot be read.", exception);
@@ -719,8 +742,8 @@ public sealed class ExternalSignInClient : IDisposable
 
     private void RequireTransport(Uri address)
     {
-        if (address.Scheme == Uri.UriSchemeHttps || IsLoopbackHttp(address)) return;
-        throw new ExternalSignInException(SignInErrorCodes.ProviderUnavailable, $"The provider at {address.GetLeftPart(UriPartial.Authority)} is not reached over https://.");
+        if (address.IsAbsoluteUri && address.UserInfo.Length == 0 && (address.Scheme == Uri.UriSchemeHttps || IsLoopbackHttp(address))) return;
+        throw new ExternalSignInException(SignInErrorCodes.ProviderUnavailable, "The provider must be reached over https:// without user information.");
     }
 
     private bool IsLoopbackHttp(Uri address) => _options.AllowLoopbackHttpProviders && address.Scheme == Uri.UriSchemeHttp && address.IsLoopback;

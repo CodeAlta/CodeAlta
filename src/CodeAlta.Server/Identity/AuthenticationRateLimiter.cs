@@ -36,6 +36,9 @@ public static class RateLimitedActions
     /// <summary>A read of the address of a company provider, which the server fetches.</summary>
     public const string SignInProbe = "sign_in.probe";
 
+    /// <summary>A provider discovery while saving settings, counted separately from the owner's previews.</summary>
+    public const string SignInSettings = "sign_in.settings.set";
+
     /// <summary>An enrollment with an enrollment token or the grant of a sign-in.</summary>
     public const string Enroll = "enroll";
 
@@ -106,7 +109,7 @@ public sealed class AuthenticationRateLimits
         RateLimitedActions.SignInComplete => SignInComplete,
         RateLimitedActions.SignInPoll => SignInPoll,
         RateLimitedActions.Passkey => Passkey,
-        RateLimitedActions.SignInProbe => SignInProbe,
+        RateLimitedActions.SignInProbe or RateLimitedActions.SignInSettings => SignInProbe,
         RateLimitedActions.Enroll => Enroll,
         RateLimitedActions.Recover => Recover,
         RateLimitedActions.HookIngress => HookIngress,

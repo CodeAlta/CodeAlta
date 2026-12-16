@@ -45,7 +45,8 @@ test("company sign-in needs an https issuer and a client id, and requiring it ne
   const draft = signInDraft(settings());
   assert.equal(signInDraftProblem(draft), null);
   assert.equal(signInDraftProblem({ ...draft, issuer: "http://idp.example" }), "The issuer is an https:// address.");
-  assert.equal(signInDraftProblem({ ...draft, issuer: "https://user:pass@idp.example" }), "The issuer is an https:// address.");
+  for (const issuer of ["https://user:pass@idp.example", "https://idp.example?", "https://idp.example#", "https://idp.example/" + "a".repeat(2048)])
+    assert.equal(signInDraftProblem({ ...draft, issuer }), "The issuer is an https:// address.", issuer);
   assert.equal(signInDraftProblem({ ...draft, issuer: "http://127.0.0.1:5000" }), null, "a provider on this computer, for tests");
   assert.equal(signInDraftProblem({ ...draft, clientId: " " }), "SSO needs its client id.");
   assert.equal(signInDraftProblem({ ...draft, issuer: "", clientId: "" }), "SSO needs its issuer and client id.");
@@ -91,6 +92,8 @@ test("the role of new people is member unless set, and refusing people in no gro
   assert.equal(signInDraft(settings({ newPersonRole: "guest" })).newPersonRole, "guest");
   assert.equal(signInDraftProblem({ ...draft, newPersonRole: "refuse" }), null, "groups are named");
   assert.equal(signInDraftProblem({ ...draft, groupRoles: [], newPersonRole: "refuse" }), "Refusing the people in no group needs the groups that give a role.");
+  assert.equal(signInDraftProblem({ ...draft, enabled: ["passkey"], issuer: "", clientId: "", groupRoles: [], newPersonRole: "refuse" }), null,
+    "removing a provider does not validate its hidden group settings");
   // A change sends the role only when it changes it: one that does not keeps the digest of its approval for computers of the version before.
   assert.equal(newPersonRoleChange(draft, settings()), null);
   assert.equal(newPersonRoleChange({ ...draft, newPersonRole: "guest" }, settings()), "guest");
@@ -208,4 +211,5 @@ test("a change to approve shows every field that decides who signs in, and what 
   assert.ok(!text(approvalLines(approval({ issuer: "https://login.microsoftonline.com/contoso.onmicrosoft.com/v2.0", allowedDomains: [] }), null))
     .includes("Anyone with an account at this provider can ask to join."), "Entra ID with one tenant lets in that tenant: the change says it lets in no other account");
   assert.ok(text(approvalLines(approval({ groupRoles: [{ group: "g-admins", role: "admin" }], newPersonRole: "refuse" }), null)).includes("People in no group cannot sign in"));
+  assert.ok(text(approvalLines(approval({ newPersonRole: " ADMIN " }), settings())).includes("People in no group: admin"));
 });
