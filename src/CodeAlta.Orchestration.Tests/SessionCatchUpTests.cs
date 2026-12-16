@@ -106,9 +106,9 @@ public sealed class SessionCatchUpTests
         provider.Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
         var send = host.Commands.AdmitSend(new(Guid.NewGuid().ToString("N"), sessionId, "two")).Receipt;
         Assert.IsNotNull(send);
-        await provider.Started.Task.WithinAsync(Timeout);
         try
         {
+            await provider.Started.Task.WithinAsync(Timeout);
             AgentSessionMetadata? listedWhileRunning = null;
             await foreach (var item in host.AgentSessionCatalog.ListSessionsAsync())
             {
@@ -123,6 +123,7 @@ public sealed class SessionCatchUpTests
         {
             provider.Release.TrySetResult();
         }
+        Assert.AreEqual(OwnedSessionCommandOutcome.Completed, (await send.Completion.WithinAsync(Timeout)).Outcome);
     }
 
     [TestMethod]

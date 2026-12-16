@@ -1,5 +1,7 @@
 // Disposable browser fixture mounting ExplorerCardFeed (flattened cross-project + Chats cards) under StrictMode.
-import { StrictMode, useState } from "react";
+import { StrictMode, useEffect, useMemo, useState } from "react";
+import { keepOrder } from "../calmOrder";
+import { useCalmOrder } from "./useCalmOrder";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import type { WorkspaceProject, WorkspaceSession } from "#neoastra";
@@ -193,8 +195,21 @@ function FixtureApp({ width, initialFilter }: { width: number; initialFilter: st
   );
 }
 
+// The rail projections memoize by snapshot and calm tick, not by the filter applied afterwards.
+function CalmRail({ filter, bumped }: { filter: string; bumped: boolean }) {
+  const calm = useCalmOrder(filter);
+  const latest = useMemo(() => bumped ? ["b", "a"] : ["a", "b"], [bumped]);
+  const shown = useMemo(() => keepOrder(latest, calm.held), [latest, calm.tick]);
+  useEffect(() => calm.shown(shown, latest), [shown, latest, calm.shown]);
+  return <div id="rail" {...calm.handlers}>{shown.join("")}</div>;
+}
+
 const fixture = {
   state,
+  rail(filter: string, bumped: boolean) {
+    flushSync(() => root.render(<StrictMode><CalmRail filter={filter} bumped={bumped} /></StrictMode>));
+    return document.getElementById("rail")!.textContent;
+  },
   render(width = 240, theme: "dark" | "light" = "dark", filter = "") {
     state.actions.length = 0;
     state.filter = filter;

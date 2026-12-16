@@ -9,6 +9,25 @@ const options = {
   styles: ["../labels/labels.css", "../explorer/explorer.css", "../explorer/sessionCards.css"],
 } as const;
 
+test("a filter reset takes the latest order even when the rail snapshot is unchanged", { skip: !edge, timeout: testLimit(60_000) }, async () => {
+  await withCanvas(async page => {
+    assert.deepEqual(await page.evaluate(`[
+      cardsFixture.rail("", false),
+      cardsFixture.rail("", true),
+      cardsFixture.rail("query", true),
+      cardsFixture.rail("query", false),
+      cardsFixture.rail("", false)
+    ]`), ["ab", "ab", "ba", "ba", "ab"]);
+    // Losing the window during a drag may leave no pointerup in this document.
+    await page.evaluate(`(() => {
+      document.getElementById("rail").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      cardsFixture.rail("", true);
+      window.dispatchEvent(new Event("blur"));
+    })()`);
+    await page.until(`document.getElementById("rail").textContent === "ba"`, "the pending order settles after focus loss");
+  }, options);
+});
+
 test("flattened card feed orders active first across projects & Chats, aligns sub-session dots horizontally, hides labels on sub-sessions, and preserves keyboard navigation", { skip: !edge, timeout: testLimit(240_000) }, async () => {
   await withCanvas(async page => {
     await page.evaluate(`cardsFixture.render(240, "dark")`);

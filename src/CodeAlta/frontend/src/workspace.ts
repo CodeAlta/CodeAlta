@@ -49,6 +49,7 @@ export function sessionListStructureSignature(snapshot: WorkspaceSnapshot): stri
     // What "Show more" counts of the sessions the lists leave out, and whether more of them can be asked for.
     snapshot.omittedChatSessions ?? 0, snapshot.wantedTruncated === true,
     snapshot.sessions.map(session => [session.id, session.title, session.parentSessionId, session.scopeKind, session.projectId, session.workspacePath,
+      session.machineId ?? null, session.spaceId ?? null, session.createdAt ?? null, session.providerKey ?? null,
       session.worktreePath, session.worktreeMissing, session.rewindCount, session.forkedFromSessionId, session.forkKind, session.archived, session.providerConversation === true,
       session.labels?.join(",") ?? "", session.modelId ?? "", session.reasoningEffort ?? "", session.remoteState ?? "", session.remoteQueuedPosition ?? ""])
       .sort((a, b) => String(a[0]).localeCompare(String(b[0])))]);
@@ -60,12 +61,17 @@ export function sessionListStructureSignature(snapshot: WorkspaceSnapshot): stri
  * a new signature; preventing live competing sessions from jumping under the pointer is handled in one place
  * by `calmOrder.ts` rather than by suppressing timestamp updates here.
  */
-export function sessionListSignature(snapshot: WorkspaceSnapshot): string {
-  return JSON.stringify([
-    sessionListStructureSignature(snapshot),
-    snapshot.sessions.map(session => [session.id, session.updatedAt ?? ""])
-      .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
-  ]);
+export function sessionListSignature(snapshot: WorkspaceSnapshot, structure = sessionListStructureSignature(snapshot)): string {
+  return structure + JSON.stringify(snapshot.sessions.map(session => [session.id, session.updatedAt ?? ""])
+    .sort((a, b) => String(a[0]).localeCompare(String(b[0]))));
+}
+
+/** Classify both background and on-demand reads without sorting and serializing each structure twice. */
+export function sessionListChange(shown: WorkspaceSnapshot, fresh: WorkspaceSnapshot, archivedChanged = false): "structure" | "activity" | null {
+  if (archivedChanged) return "structure";
+  const structure = sessionListStructureSignature(shown);
+  if (structure !== sessionListStructureSignature(fresh)) return "structure";
+  return sessionListSignature(shown, structure) === sessionListSignature(fresh, structure) ? null : "activity";
 }
 
 /**

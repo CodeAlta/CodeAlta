@@ -1,5 +1,5 @@
 import type { WorkspaceProject, WorkspaceSnapshot } from "#neoastra";
-import { keepOrder } from "../calmOrder";
+import { keepOrderById } from "../calmOrder";
 import { labelAncestors, type Label } from "../labels/labels";
 
 export type ProjectSort = "name" | "recent";
@@ -72,11 +72,7 @@ export function projectRailProjection(snapshot: WorkspaceSnapshot, sort: Project
   projects: WorkspaceProject[]; favorites: number; evidenceNotice: string | null; latestIds: string[];
 } {
   const ordered = orderedProjects(snapshot, sort);
-  const applyHeld = (list: WorkspaceProject[]) => {
-    if (sort !== "recent" || !held || list.length <= 1) return list;
-    const byId = new Map(list.map(project => [project.id, project]));
-    return keepOrder(list.map(project => project.id), held).map(id => byId.get(id)!);
-  };
+  const applyHeld = (list: WorkspaceProject[]) => keepOrderById(list, sort === "recent" ? held : null, project => project.id);
   if (!favorites.length) {
     const latestIds = ordered.projects.map(project => project.id);
     return { projects: applyHeld(ordered.projects), favorites: 0, evidenceNotice: ordered.evidenceNotice, latestIds };

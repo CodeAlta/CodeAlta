@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createCalmOrder, type CalmOrder } from "../calmOrder";
+import { useLayoutEffect, useMemo, useState } from "react";
+import { createCalmOrder } from "../calmOrder";
 
 /** DOM interaction handlers that keep a calm-ordered Explorer list steady under pointer activity and scrolling. */
 export type CalmInteractionHandlers = Readonly<{
@@ -22,85 +22,60 @@ const pointerMoveThrottleMs = 250;
  * while actively moving, pressing, or scrolling inside the sidebar never causes rows to jump under the pointer.
  */
 export function useCalmOrder(resetKey: string) {
-  const [tick, setTick] = useState(0);
-  const calmRef = useRef<CalmOrder | null>(null);
-  const lastMoveRef = useRef(-Infinity);
-  const releasePointerRef = useRef<(() => void) | null>(null);
-
-  if (!calmRef.current) {
-    calmRef.current = createCalmOrder({
+  const [revision, setRevision] = useState(0);
+  // A new scope reads the latest order immediately. Dispose the old timer/listeners only on commit:
+  // rendering a filter that React later abandons must not release the visible list.
+  const binding = useMemo(() => {
+    const calm = createCalmOrder({
       clock: {
         now: () => Date.now(),
         setTimer: (callback, ms) => window.setTimeout(callback, ms),
         clearTimer: timer => window.clearTimeout(timer as number),
       },
-      onSettle: () => setTick(value => value + 1),
+      onSettle: () => setRevision(value => value + 1),
     });
-  }
-
-  const lastResetKeyRef = useRef(resetKey);
-  if (lastResetKeyRef.current !== resetKey) {
-    lastResetKeyRef.current = resetKey;
-    releasePointerRef.current?.();
-    calmRef.current.settle();
-  }
-
-  useEffect(() => () => {
-    releasePointerRef.current?.();
-    calmRef.current?.dispose();
-  }, []);
-
-  const handlers = useMemo<CalmInteractionHandlers>(() => {
+    let lastMove = -Infinity;
+    let pressed = false;
     const endPress = () => {
-      if (!releasePointerRef.current) return;
-      releasePointerRef.current();
-      calmRef.current?.up();
+      if (!pressed) return;
+      pressed = false;
+      window.removeEventListener("pointerup", endPress, true);
+      window.removeEventListener("pointercancel", endPress, true);
+      window.removeEventListener("blur", endPress);
+      calm.up();
     };
-    return {
+    const handlers: CalmInteractionHandlers = {
       onPointerEnter: () => {
-        lastMoveRef.current = Date.now();
-        calmRef.current?.touched();
+        lastMove = Date.now();
+        calm.touched();
       },
       onPointerMove: () => {
         const now = Date.now();
-        if (now - lastMoveRef.current < pointerMoveThrottleMs) return;
-        lastMoveRef.current = now;
-        calmRef.current?.touched();
+        if (now - lastMove < pointerMoveThrottleMs) return;
+        lastMove = now;
+        calm.touched();
       },
       onPointerDown: () => {
-        calmRef.current?.down();
-        if (!releasePointerRef.current && typeof window !== "undefined") {
-          const cleanup = () => {
-            window.removeEventListener("pointerup", endPress);
-            window.removeEventListener("pointercancel", endPress);
-            releasePointerRef.current = null;
-          };
-          releasePointerRef.current = cleanup;
-          window.addEventListener("pointerup", endPress, { once: true });
-          window.addEventListener("pointercancel", endPress, { once: true });
-        }
+        if (pressed) return;
+        pressed = true;
+        calm.down();
+        // An outside release may never reach the window, or a child may stop propagation.
+        window.addEventListener("pointerup", endPress, true);
+        window.addEventListener("pointercancel", endPress, true);
+        window.addEventListener("blur", endPress);
       },
-      onScrollCapture: () => {
-        calmRef.current?.scrolled();
-      },
+      onScrollCapture: calm.scrolled,
     };
-  }, []);
-
-  const shown = useCallback((shownIds: readonly string[], latestIds: readonly string[]) => {
-    calmRef.current?.shown(shownIds, latestIds);
-  }, []);
-
-  const settle = useCallback(() => {
-    releasePointerRef.current?.();
-    calmRef.current?.settle();
-  }, []);
+    return { calm, handlers, dispose: () => { endPress(); calm.dispose(); } };
+  }, [resetKey]);
+  useLayoutEffect(() => binding.dispose, [binding]);
 
   return {
-    get held() { return calmRef.current?.held ?? null; },
-    tick,
-    shown,
-    settle,
-    handlers,
+    get held() { return binding.calm.held; },
+    // Consumers memoize by tick even when a changed filter doesn't change their source rows.
+    tick: `${revision}:${resetKey}`,
+    shown: binding.calm.shown,
+    handlers: binding.handlers,
   };
 }
 

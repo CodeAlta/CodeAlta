@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { WorkspaceSnapshot } from "#neoastra";
-import { archivedSessions, loadWorkspace, omittedSessions, sessionListSignature, sessionListStructureSignature, sessionsForProject, unreadableProjectsNotice, withoutArchived, workspaceNotice, type WorkspaceState } from "./workspace";
+import { archivedSessions, loadWorkspace, omittedSessions, sessionListChange, sessionListSignature, sessionListStructureSignature, sessionsForProject, unreadableProjectsNotice, withoutArchived, workspaceNotice, type WorkspaceState } from "./workspace";
 
 const empty: WorkspaceSnapshot = {
   configured: true, projects: [], sessions: [], projectsTruncated: false,
@@ -135,6 +135,14 @@ test("session list signature tracks activity timestamps while structure signatur
   const updated = snapshot({ ...session, updatedAt: "2026-01-02T00:00:00Z" });
   assert.notEqual(sessionListSignature(updated), shown, "updatedAt changes must refresh Explorer timestamps and recency order");
   assert.equal(sessionListStructureSignature(updated), shownStructure, "updatedAt-only refresh is not a structural change");
+  assert.equal(sessionListChange(snapshot(session), snapshot(session)), null);
+  assert.equal(sessionListChange(snapshot(session), updated), "activity");
+  assert.equal(sessionListChange(snapshot(session), updated, true), "structure", "archive membership changed too");
+  for (const change of [{ machineId: "other" }, { spaceId: "work" }, { providerKey: "other" }, { createdAt: session.updatedAt }]) {
+    const moved = snapshot({ ...session, ...change, updatedAt: "2026-01-03T00:00:00Z" });
+    assert.notEqual(sessionListStructureSignature(moved), shownStructure, "identity or provider change must invalidate stale captures");
+    assert.equal(sessionListChange(snapshot(session), moved), "structure");
+  }
   assert.notEqual(sessionListSignature(snapshot(session, { ...session, id: "b", parentSessionId: "a" })), shown, "a sub-session appeared");
   assert.notEqual(sessionListStructureSignature(snapshot(session, { ...session, id: "b", parentSessionId: "a" })), shownStructure, "a sub-session is a structural change");
   assert.notEqual(sessionListSignature(snapshot({ ...session, title: "Renamed" })), shown);

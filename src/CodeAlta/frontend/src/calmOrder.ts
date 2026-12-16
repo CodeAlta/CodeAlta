@@ -34,6 +34,13 @@ export function keepOrder<T>(latestFirst: readonly T[], held: ReadonlyMap<T, num
   return kept;
 }
 
+/** Hold objects by stable id across snapshots, always taking their data from the new list. */
+export function keepOrderById<T>(latest: T[], held: ReadonlyMap<string, number> | null, id: (item: T) => string): T[] {
+  if (!held || latest.length < 2) return latest;
+  const byId = new Map(latest.map(item => [id(item), item]));
+  return keepOrder(latest.map(id), held).map(key => byId.get(key)!);
+}
+
 /**
  * Controls when a recency-sorted list applies a new order. While the user looks at or interacts with the list,
  * rows update their timestamps and live status in place; a changed order waits until the list has been quiet for

@@ -504,7 +504,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     // Records prompt activity on the session summary: always advances UpdatedAt (so existing/older sessions sort to the
     // top as soon as a prompt starts, even while running or if the turn later fails/cancels, while #415 keeps
     // metadata-only attaches from bumping it), and names an auto-titled session from its first human or agent prompt.
-    private async Task RecordPromptSummaryAsync(AgentInput input, bool providerInitiated, DateTimeOffset now, CancellationToken cancellationToken)
+    private async Task RecordPromptSummaryAsync(AgentInput input, bool providerInitiated, DateTimeOffset now)
     {
         string? firstPromptTitle = null;
         // A session read again without its first events had its first prompt there.
@@ -527,7 +527,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                         ? summary
                         : summary with { Title = nextTitle, UpdatedAt = nextUpdatedAt };
                 },
-                cancellationToken)
+                CancellationToken.None)
             .ConfigureAwait(false);
     }
 
@@ -3130,8 +3130,6 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         var message = new AgentConversationMessage(
             AgentConversationRole.User,
             MapInputItems(input.Items)) { IsInteractiveUserInput = interactive };
-        _conversation.Add(message);
-
         var now = DateTimeOffset.UtcNow;
         var rawEvent = new AgentRawEvent(
             ProviderId,
@@ -3160,12 +3158,6 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         var activatedSkills = CreateUserActivatedSkillStates(input);
         foreach (var activatedSkill in activatedSkills)
         {
-            _state = _state with
-            {
-                LoadedSkills = MergeLoadedSkill(_state.LoadedSkills, activatedSkill),
-                UpdatedAt = now,
-            };
-
             events.Add(new AgentRawEvent(
                 ProviderId,
                 SessionId,
@@ -3187,10 +3179,26 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                 JsonSerializer.SerializeToElement(activatedSkill, AgentJsonSerializerContext.Default.AgentLoadedSkillState)));
         }
 
-        // Persist the updated summary (UpdatedAt and optional first-prompt title) before emitting the User content
-        // event so catalog invalidations triggered by that event immediately read the fresh summary.
-        await RecordPromptSummaryAsync(input, providerInitiated, now, cancellationToken).ConfigureAwait(false);
-        await AppendEventsAsync(events, cancellationToken).ConfigureAwait(false);
+        // A rejected append must not name the session, bump its activity or put the prompt in the next turn.
+        // Once durable, finish the summary even on abort, before User invalidates the catalog. Subscribers
+        // still need the saved prompt if the separate summary write fails.
+        var recorded = MaskSessionEvents(events);
+        await _store.AppendEventsAsync(_protocolFamily, _providerKey, SessionId, recorded, cancellationToken).ConfigureAwait(false);
+        _conversation.Add(message);
+        foreach (var skill in activatedSkills)
+        {
+            _state = _state with { LoadedSkills = MergeLoadedSkill(_state.LoadedSkills, skill), UpdatedAt = now };
+        }
+        AddToHistory(recorded);
+        try
+        {
+            await RecordPromptSummaryAsync(input, providerInitiated, now).ConfigureAwait(false);
+        }
+        finally
+        {
+            PublishEvents(recorded);
+        }
+
         if (activatedSkills.Count > 0)
         {
             await _store.UpsertStateAsync(_state, cancellationToken).ConfigureAwait(false);
@@ -4137,12 +4145,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             return;
         }
 
-        // What a tool or an agent that runs its own tools wrote, what the model answered: no secret is kept, journaled or shown,
-        // not even one split between two deltas.
-        if (SecretMasker is { } masker)
-        {
-            events = masker.MaskEvents(MaskStreams(masker, events));
-        }
+        events = MaskSessionEvents(events);
 
         // Whatever compacts the conversation (the session or its provider), the model no longer has the files it read.
         if (events.Any(static @event => @event is AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.CompactionStarted or AgentSessionUpdateKind.CompactionCompleted }))
@@ -4156,6 +4159,15 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             await _store.AppendEventsAsync(_protocolFamily, _providerKey, SessionId, events, cancellationToken).ConfigureAwait(false);
         }
 
+        PublishEvents(events);
+    }
+
+    // No secret is kept, journaled or shown, not even one split between two deltas.
+    private IReadOnlyList<AgentEvent> MaskSessionEvents(IReadOnlyList<AgentEvent> events)
+        => SecretMasker is { } masker ? masker.MaskEvents(MaskStreams(masker, events)) : events;
+
+    private void PublishEvents(IReadOnlyList<AgentEvent> events)
+    {
         foreach (var @event in events)
         {
             Publish(@event);

@@ -156,7 +156,7 @@ public sealed class AgentSessionPromptSuggestionTests
         using var directory = TestTempDirectory.Create();
         var executor = new AnsweringExecutor { Chunks = ["Done.\n<next_prompt>run the tests</next_prompt>"] };
         var inner = new FileSystemAgentSessionStore(new AgentRuntimePathLayout(Path.Combine(directory.Path, "store")));
-        await using var session = await CreateSessionAsync(directory, executor, promptSuggestions: true, store: new LockedOnSuggestionStore(inner));
+        await using var session = await CreateSessionAsync(directory, executor, promptSuggestions: true, store: new FaultingStore(inner));
         var events = Collect(session);
 
         await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("hello") }).WithinAsync(Timeout);
@@ -180,6 +180,23 @@ public sealed class AgentSessionPromptSuggestionTests
         await using var off = await CreateSessionAsync(directory, executor, promptSuggestions: true, static () => false);
         await off.SendAsync(new AgentSendOptions { Input = AgentInput.Text("hello") }).WithinAsync(Timeout);
         Assert.IsNull((await ReadSummaryAsync(directory, off.SessionId)).PromptSuggestion);
+    }
+
+    [TestMethod]
+    public async Task RejectedPrompt_DoesNotAdvanceTheSummaryOrEnterHistory()
+    {
+        using var directory = TestTempDirectory.Create();
+        var inner = new FileSystemAgentSessionStore(new AgentRuntimePathLayout(Path.Combine(directory.Path, "store")));
+        var store = new FaultingStore(inner) { RejectPrompt = true };
+        await using var session = await CreateSessionAsync(directory, new AnsweringExecutor(), promptSuggestions: false, store: store);
+        var before = await ReadSummaryAsync(directory, session.SessionId);
+
+        await Assert.ThrowsExactlyAsync<IOException>(() => session.SendAsync(new() { Input = AgentInput.Text("not saved") }).WithinAsync(Timeout));
+
+        var after = await ReadSummaryAsync(directory, session.SessionId);
+        Assert.AreEqual(before.UpdatedAt, after.UpdatedAt);
+        Assert.AreEqual(before.Title, after.Title);
+        Assert.IsFalse((await session.GetHistoryAsync()).OfType<AgentContentCompletedEvent>().Any(e => e.Kind == AgentContentKind.User));
     }
 
     [TestMethod]
@@ -284,9 +301,11 @@ public sealed class AgentSessionPromptSuggestionTests
         public override Task ClosingAsync(AgentRunId runId) => Task.CompletedTask;
     }
 
-    /// <summary>A store whose cache is locked whenever a summary with a suggestion is written.</summary>
-    private sealed class LockedOnSuggestionStore(FileSystemAgentSessionStore inner) : IAgentSessionJournalStore
+    /// <summary>Simulates a locked suggestion cache or a rejected user message.</summary>
+    private sealed class FaultingStore(FileSystemAgentSessionStore inner) : IAgentSessionJournalStore
     {
+        public bool RejectPrompt { get; init; }
+
         public Task UpsertSessionAsync(AgentSessionSummary session, CancellationToken cancellationToken = default)
             => session.PromptSuggestion is null ? inner.UpsertSessionAsync(session, cancellationToken) : throw new AgentSessionCacheLockedException();
 
@@ -303,7 +322,9 @@ public sealed class AgentSessionPromptSuggestionTests
             => inner.ListSessionSummariesAsync(cancellationToken);
 
         public Task AppendEventsAsync(string protocolFamily, string providerKey, string sessionId, IReadOnlyList<AgentEvent> events, CancellationToken cancellationToken = default)
-            => inner.AppendEventsAsync(protocolFamily, providerKey, sessionId, events, cancellationToken);
+            => RejectPrompt && events.Any(e => e is AgentContentCompletedEvent { Kind: AgentContentKind.User })
+                ? throw new IOException("Prompt append failed.")
+                : inner.AppendEventsAsync(protocolFamily, providerKey, sessionId, events, cancellationToken);
 
         public Task<IReadOnlyList<AgentEvent>> ReadEventsAsync(string protocolFamily, string providerKey, string sessionId, CancellationToken cancellationToken = default)
             => inner.ReadEventsAsync(protocolFamily, providerKey, sessionId, cancellationToken);

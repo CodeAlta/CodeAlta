@@ -1,7 +1,7 @@
 import type { WorkspaceProject, WorkspaceSession } from "#neoastra";
 import { modelBrand, type Brand } from "../brands";
 import type { Label } from "../labels/labels";
-import { keepOrder } from "../calmOrder";
+import { keepOrderById } from "../calmOrder";
 import { plainTitle } from "../sessionTitle";
 
 /** Live visual state of a session card, ordered from highest to lowest attention priority. */
@@ -125,9 +125,9 @@ export type FlattenedCardFeed = Readonly<{
   shownRootIds: readonly string[];
   /** Root session ids in the latest pure recency order (before applying `held` ranks), for calm-order settling. */
   latestRootIds: readonly string[];
-  /** All displayed session card ids (roots and expanded sub-sessions) in emitted order, for calm-order tracking. */
+  /** Held tree order before folding and pagination, including loaded cards beyond the display limits. */
   shownIds: readonly string[];
-  /** All displayed session card ids in pure recency order (before applying `held` ranks), for calm-order settling. */
+  /** The same tree before applying held ranks, for calm-order settling. */
   latestIds: readonly string[];
 }>;
 
@@ -434,24 +434,26 @@ export function buildFlattenedCardFeed(
     return b.session.id.localeCompare(a.session.id);
   };
 
-  const applyCalmOrder = (list: Node[], held: ReadonlyMap<string, number> | null): Node[] => {
-    const latest = [...list].sort(compareByRecency);
-    if (!held) return latest;
-    const byIdMap = new Map(latest.map(n => [n.session.id, n]));
-    return keepOrder(latest.map(n => n.session.id), held).map(id => byIdMap.get(id)!);
+  // Rank the whole loaded tree, as in Tree view. A card below either limit is not a new
+  // insertion when it becomes active: keep its rank until the list settles.
+  const latestIds: string[] = [];
+  const hold = (latest: Node[]): Node[] => {
+    for (const node of latest) {
+      latestIds.push(node.session.id);
+      if (node.children.length) node.children = hold(visibleChildren(node).sort(compareByRecency));
+    }
+    return keepOrderById(latest, options.held ?? null, node => node.session.id);
   };
-
-  const latestOrderedRoots = [...visibleRoots].sort(compareByRecency);
-  const orderedRoots = applyCalmOrder(visibleRoots, options.held ?? null);
-  const sortChildren = (list: Node[]) => {
-    for (const node of list) {
-      if (node.children.length > 1) {
-        node.children = applyCalmOrder(node.children, options.held ?? null);
-      }
-      if (node.children.length > 0) sortChildren(node.children);
+  const latestOrderedRoots = visibleRoots.sort(compareByRecency);
+  const orderedRoots = hold(latestOrderedRoots);
+  const shownIds: string[] = [];
+  const collectShown = (nodes: Node[]) => {
+    for (const node of nodes) {
+      shownIds.push(node.session.id);
+      if (node.children.length) collectShown(node.children);
     }
   };
-  sortChildren(orderedRoots);
+  collectShown(orderedRoots);
 
   // Track lineage of the currently selected session so it always stays visible beyond count limits.
   const activeLineage = new Set<string>();
@@ -556,50 +558,14 @@ export function buildFlattenedCardFeed(
     }
   };
 
-  let shownRoots = 0;
-  let hiddenRoots = 0;
-  let activeRoots = 0;
-  const shownRootIds: string[] = [];
-  for (const root of orderedRoots) {
-    const active = isBranchActive(root);
-    if (active) activeRoots++;
-    if (filtering || active || activeLineage.has(root.session.id) || shownRoots < options.limit) {
-      shownRoots++;
-      shownRootIds.push(root.session.id);
-      emitNode(root, 0);
-    } else {
-      hiddenRoots++;
-    }
-  }
-  const shownIds = rawEntries.flatMap(entry => entry.kind === "card" ? [entry.session.id] : []);
-
-  // Compute the pure recency order of roots (and expanded sub-sessions) so calmOrder detects both reorders
-  // among visible cards and older sessions that newly enter the top `limit`.
-  const latestRootIds: string[] = [];
-  const latestIds: string[] = [];
-  const collectLatest = (node: Node) => {
-    latestIds.push(node.session.id);
-    const children = visibleChildren(node);
-    if (children.length === 0 || options.collapsed(node.session.id)) return;
-    const latestChildren = children.length > 1 ? [...children].sort(compareByRecency) : children;
-    const extra = Math.max(0, options.extraSub(node.session.id));
-    const maxSubs = filtering ? Number.MAX_SAFE_INTEGER : options.subLimit + extra;
-    let shown = 0;
-    for (const child of latestChildren) {
-      if (shown < maxSubs || activeLineage.has(child.session.id) || isBranchActive(child)) {
-        shown++;
-        collectLatest(child);
-      }
-    }
-  };
-  let latestShownRoots = 0;
-  for (const root of latestOrderedRoots) {
-    if (filtering || isBranchActive(root) || activeLineage.has(root.session.id) || latestShownRoots < options.limit) {
-      latestShownRoots++;
-      latestRootIds.push(root.session.id);
-      collectLatest(root);
-    }
-  }
+  const showRoot = (root: Node, index: number) =>
+    filtering || index < options.limit || isBranchActive(root) || activeLineage.has(root.session.id);
+  const shownRoots = orderedRoots.filter(showRoot);
+  const hiddenRoots = orderedRoots.length - shownRoots.length;
+  const activeRoots = orderedRoots.filter(isBranchActive).length;
+  const shownRootIds = shownRoots.map(root => root.session.id);
+  const latestRootIds = latestOrderedRoots.filter(showRoot).map(root => root.session.id);
+  for (const root of shownRoots) emitNode(root, 0);
 
   // Compute exact tree connector rails for every indented entry (both cards and "Show more…" disclosures).
   const depths = rawEntries.map(e => e.depth);

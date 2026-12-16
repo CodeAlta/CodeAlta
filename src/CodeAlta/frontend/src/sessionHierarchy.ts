@@ -1,5 +1,5 @@
 import type { WorkspaceSession } from "#neoastra";
-import { keepOrder } from "./calmOrder";
+import { keepOrderById } from "./calmOrder";
 
 /** A row of the list of sessions: `subAgents` is how many sessions it started (its sub-agents), shown under it. */
 export type SessionHierarchyRow = { session: WorkspaceSession; depth: number; diagnostic: string | null; tooltip: string; subAgents?: number;
@@ -113,12 +113,7 @@ export function buildSessionHierarchy(visibleScope: readonly WorkspaceSession[],
     if (!away.has(parent.id)) away.set(parent.id, []);
     away.get(parent.id)!.push(session);
   }
-  const applyOrder = (list: readonly WorkspaceSession[]) => {
-    const latest = [...list].sort(order);
-    if (!held || latest.length <= 1) return latest;
-    const byId = new Map(latest.map(session => [session.id, session]));
-    return keepOrder(latest.map(session => session.id), held).map(id => byId.get(id)!);
-  };
+  const applyOrder = (list: readonly WorkspaceSession[]) => keepOrderById([...list].sort(order), held, session => session.id);
   const newest = (a: WorkspaceSession, b: WorkspaceSession) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0) || a.id.localeCompare(b.id);
   const roots = visibleScope.filter(session => !parentOf.has(session.id));
   const stack = applyOrder(roots).reverse().map(session => ({ session, depth: 0 }));

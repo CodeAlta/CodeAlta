@@ -56,7 +56,7 @@ import { ArtifactTypesContext, type ArtifactTypeCard, type ArtifactTypesSource }
 import { ArtifactShellContext, type ArtifactCardPreview, type ArtifactShellApi, type OpenArtifactModeRequest, type StartNewArtifactRequest } from "./artifacts/artifactShell";
 import { NewArtifactDialog } from "./artifacts/NewArtifactDialog";
 import { nothingWanted, storedTabSessions, wantedRequest, wantsKey, withWantedSession } from "./workspaceWants";
-import { archivedSessions, loadWorkspace, omittedSessions, sessionListSignature, sessionListStructureSignature, sessionsForProject, unreadableProjectsNotice, withoutArchived, workspaceNotice, type WorkspaceState } from "./workspace";
+import { archivedSessions, loadWorkspace, omittedSessions, sessionListChange, sessionsForProject, unreadableProjectsNotice, withoutArchived, workspaceNotice, type WorkspaceState } from "./workspace";
 import { History } from "./HistoryPanel";
 import { BackgroundCallsContext } from "./BackgroundTaskViews";
 import { backgroundCalls, runningBackgroundTasks, type BackgroundCallState } from "./backgroundTasks";
@@ -743,9 +743,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     const shown = currentSnapshot.current;
     if (movingPending.current) { sessionLists.defer(); return; }
     if (!creationAlive.current || !shown || !fresh.configured || revision !== browserRevision.current) return;
-    const structureChanged = sessionListStructureSignature(shown) !== sessionListStructureSignature(fresh);
-    if (!structureChanged && sessionListSignature(shown) === sessionListSignature(fresh)) return;
-    publishWorkspaceState({ kind: "ready", snapshot: fresh }, { activityOnly: !structureChanged });
+    const change = sessionListChange(shown, fresh);
+    if (!change) return;
+    publishWorkspaceState({ kind: "ready", snapshot: fresh }, { activityOnly: change === "activity" });
     // The saved sessions go on with the list as it is now: it is read again as they are searched and extended.
     refreshBrowserCapture();
   };
@@ -1544,7 +1544,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const filterView = useMemo(() => sidebarWords.length && snapshot ? sidebarFilterView(snapshot, sidebarWords, searchedClaudeCode?.conversations) : null,
     [snapshot, sidebarWords, searchedClaudeCode]);
   // Shared calm ordering for the Recent project rail (same model as Card view, Tree view sessions, and Mobile).
-  const recentProjectsCalm = useCalmOrder(`${spaceId}\n${explorerViewMode}\n${projectSort}\n${projectTree.favorites.join(",")}\n${sidebarWords.join(" ")}`);
+  const recentProjectsCalm = useCalmOrder(`${spaceId}\n${explorerViewMode}\n${projectGrouping}\n${projectSort}\n${projectTree.favorites.join(",")}\n${sidebarWords.join(" ")}`);
   const fullListing = useMemo(
     () => (snapshot ? projectRailProjection(snapshot, projectSort, projectTree.favorites, projectSort === "recent" && explorerViewMode !== "cards" ? recentProjectsCalm.held : null) : null),
     // `recentProjectsCalm.tick` invalidates when calm order settles.
@@ -3403,10 +3403,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       // Another list was shown meanwhile: it is read again, as it may be older than this one.
       if (revision !== browserRevision.current || currentSnapshot.current !== shown) continue;
       // The archived sessions are not in the list: they are shown again when they are the only thing that came.
-      const structureChanged = sessionListStructureSignature(shown) !== sessionListStructureSignature(fresh);
-      const archivedChanged = archivedBefore !== archivedIds(catalog.current);
-      if (structureChanged || archivedChanged || sessionListSignature(shown) !== sessionListSignature(fresh)) {
-        publishWorkspaceState({ kind: "ready", snapshot: fresh }, { activityOnly: !structureChanged && !archivedChanged });
+      const change = sessionListChange(shown, fresh, archivedBefore !== archivedIds(catalog.current));
+      if (change) {
+        publishWorkspaceState({ kind: "ready", snapshot: fresh }, { activityOnly: change === "activity" });
         refreshBrowserCapture();
       } else {
         // The same list: it is what was asked for.
@@ -7526,6 +7525,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                 <button type="button" className="quiet-button" onClick={() => void refreshDeletedSession()}>{t("Refresh session list")}</button>
               </div>}
               <ExplorerCardFeed
+                key={spaceId}
                 sessions={snapshot.sessions}
                 lineageSessions={lineageSessions}
                 projects={snapshot.projects}

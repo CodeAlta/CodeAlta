@@ -105,9 +105,7 @@ test("buildFlattenedCardFeed orders all sessions by most recent activity across 
   assert.deepEqual(heldFeed.latestIds, ["pA-run", "chat-new", "pB-wait", "pA-old"]);
 
   // An idle older session that was previously held beyond `limit` and receives a newer updatedAt must appear in latestRootIds/latestIds so calmOrder settles to surface it.
-  const limitedHeld = new Map([["chat-new", 0], ["pB-wait", 1], ["pA-old", 2]]);
-  const revivedOld = { ...projAOld, updatedAt: "2026-12-06T13:00:00Z" };
-  const revivedFeed = buildFlattenedCardFeed([revivedOld, chatIdleNewest, projBWaiting], {
+  const limited = {
     lineageSessions: [],
     flagsOf: () => idle,
     collapsed: () => true,
@@ -115,11 +113,35 @@ test("buildFlattenedCardFeed orders all sessions by most recent activity across 
     limit: 2,
     subLimit: 6,
     extraSub: () => 0,
-    held: limitedHeld,
-  });
+  };
+  const before = buildFlattenedCardFeed([projAOld, chatIdleNewest, projBWaiting], limited);
+  const limitedHeld = new Map(before.shownIds.map((id, rank) => [id, rank]));
+  const revivedOld = { ...projAOld, updatedAt: "2026-12-06T13:00:00Z" };
+  const revivedFeed = buildFlattenedCardFeed([revivedOld, chatIdleNewest, projBWaiting], { ...limited, held: limitedHeld });
   assert.deepEqual(revivedFeed.shownRootIds, ["chat-new", "pB-wait"]);
   assert.deepEqual(revivedFeed.latestRootIds, ["pA-old", "chat-new"], "revived session beyond limit enters latestRootIds");
-  assert.deepEqual(revivedFeed.latestIds, ["pA-old", "chat-new"]);
+  assert.deepEqual(revivedFeed.latestIds, ["pA-old", "chat-new", "pB-wait"]);
+});
+
+test("calm ranks survive child pagination without treating revived cards as new insertions", () => {
+  const options = {
+    lineageSessions: [], flagsOf: () => idle, collapsed: () => false, activeSessionId: null,
+    limit: 1, subLimit: 1, extraSub: () => 0,
+  };
+  const old = "2026-12-05T00:00:00Z", fresh = "2026-12-07T00:00:00Z";
+  const cards = (updatedAt: string) => [
+    session("parent"),
+    session("child", { parentSessionId: "parent" }), session("hidden-child", { parentSessionId: "parent", updatedAt }),
+  ];
+  const first = buildFlattenedCardFeed(cards(old), options);
+  const held = new Map(first.shownIds.map((id, rank) => [id, rank]));
+  const next = buildFlattenedCardFeed(cards(fresh), { ...options, held });
+  assert.deepEqual(next.entries.flatMap(e => e.kind === "card" ? [e.session.id] : []), ["parent", "child"]);
+  assert.notDeepEqual(next.shownIds, next.latestIds, "the calm timer must see the pending move");
+  const settled = buildFlattenedCardFeed(cards(fresh), options);
+  assert.deepEqual(settled.shownIds, next.latestIds);
+  assert.deepEqual(settled.shownRootIds, ["parent"]);
+  assert.deepEqual(settled.entries.flatMap(e => e.kind === "card" ? [e.session.id] : []), ["parent", "hidden-child"]);
 });
 
 test("buildFlattenedCardFeed nests cross-project sub-sessions, reconciles unseen waiting/running descendants, and marks sub-sessions non-top-level", () => {
