@@ -885,9 +885,16 @@ internal sealed class AgentCompactionSummarizer(
         var seenReadFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var seenModifiedFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var activity in history.OfType<AgentActivityEvent>().Reverse())
+        for (var index = history.Count - 1; index >= 0; index--)
         {
-            if (activity.Kind is not AgentActivityKind.ToolCall || activity.Details is not { } details)
+            var @event = history[index];
+            if (@event is AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.CompactionCompleted }
+                or AgentRawEvent { BackendEventType: AgentSession.CompactionCheckpointEventType })
+            {
+                break;
+            }
+
+            if (@event is not AgentActivityEvent { Kind: AgentActivityKind.ToolCall, Details: { } details })
             {
                 continue;
             }
@@ -938,7 +945,7 @@ internal sealed class AgentCompactionSummarizer(
             var candidateModified = selectedModified.Concat([path]).ToArray();
             var candidate = new FileActivity(selectedRead, candidateModified);
             var candidateRendered = BuildRelevantFilesSection(candidate);
-            if (AgentTokenEstimator.EstimateTextTokens(candidateRendered) > budgetTokens && selectedModified.Count + selectedRead.Count > 0)
+            if (AgentTokenEstimator.EstimateTextTokens(candidateRendered) > budgetTokens)
             {
                 break;
             }
@@ -951,7 +958,7 @@ internal sealed class AgentCompactionSummarizer(
             var candidateRead = selectedRead.Concat([path]).ToArray();
             var candidate = new FileActivity(candidateRead, selectedModified);
             var candidateRendered = BuildRelevantFilesSection(candidate);
-            if (AgentTokenEstimator.EstimateTextTokens(candidateRendered) > budgetTokens && selectedModified.Count + selectedRead.Count > 0)
+            if (AgentTokenEstimator.EstimateTextTokens(candidateRendered) > budgetTokens)
             {
                 break;
             }

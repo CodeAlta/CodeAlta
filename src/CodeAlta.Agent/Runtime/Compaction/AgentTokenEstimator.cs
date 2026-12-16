@@ -9,6 +9,19 @@ internal static class AgentTokenEstimator
         string? developerInstructions,
         IReadOnlyList<AgentConversationMessage> conversation,
         AgentSessionUsage? usage)
+        => EstimatePromptTokens(
+            systemMessage,
+            developerInstructions,
+            conversation,
+            usage,
+            allowLastOperationAcrossCheckpoint: false);
+
+    public static AgentTokenEstimate EstimatePromptTokens(
+        string? systemMessage,
+        string? developerInstructions,
+        IReadOnlyList<AgentConversationMessage> conversation,
+        AgentSessionUsage? usage,
+        bool allowLastOperationAcrossCheckpoint)
     {
         ArgumentNullException.ThrowIfNull(conversation);
 
@@ -19,7 +32,7 @@ internal static class AgentTokenEstimator
 
         // The summary request of a compaction is an operation of the session, not a request of this conversation:
         // what it read says nothing of the size of the prompt.
-        if (!HasLeadingCheckpoint(conversation) &&
+        if ((allowLastOperationAcrossCheckpoint || !HasLeadingCheckpoint(conversation)) &&
             usage?.LastOperation is { } lastOperation &&
             !string.Equals(lastOperation.Initiator, AgentCompactionSummarizer.UsageInitiator, StringComparison.Ordinal) &&
             TryGetLastOperationWindowEstimate(conversation, lastOperation, out var lastOperationEstimate))
@@ -103,12 +116,17 @@ internal static class AgentTokenEstimator
         return true;
     }
 
+    internal static long? GetOperationWindowTokens(AgentOperationUsageSnapshot? operation)
+        => AgentInputTokenUsage.From(operation) is { } input
+            ? input.Total + Math.Max(0, operation?.OutputTokens ?? 0)
+            : null;
+
     private static bool TryGetLastOperationWindowEstimate(
         IReadOnlyList<AgentConversationMessage> conversation,
         AgentOperationUsageSnapshot lastOperation,
         out AgentTokenEstimate estimate)
     {
-        var baselineTokens = Sum(lastOperation.InputTokens, lastOperation.OutputTokens);
+        var baselineTokens = GetOperationWindowTokens(lastOperation);
         if (baselineTokens is not > 0)
         {
             estimate = default!;
@@ -140,7 +158,9 @@ internal static class AgentTokenEstimator
         return part switch
         {
             AgentMessagePart.Text text => EstimateText(text.Value) + 4,
-            AgentMessagePart.Reasoning reasoning => EstimateText(reasoning.Value) + EstimateText(reasoning.ProtectedData) + 8,
+            // ProtectedData is an opaque provider-encrypted or signed payload (e.g. OpenAI encrypted_content,
+            // Anthropic thinking signature), not plain text tokenized at its base64 length.
+            AgentMessagePart.Reasoning reasoning => EstimateText(reasoning.Value) + 8,
             AgentMessagePart.ToolCall toolCall => EstimateText(toolCall.Name) + EstimateText(toolCall.Arguments.GetRawText()) + 16,
             AgentMessagePart.ToolResult toolResult => EstimateToolResult(toolResult.Result) + 16,
             AgentMessagePart.Uri uri when AgentMediaCompaction.IsAudio(uri.MediaType) => EstimateAudio(uri),
@@ -230,9 +250,6 @@ internal static class AgentTokenEstimator
 
     private static long EstimateText(string? text)
         => string.IsNullOrWhiteSpace(text) ? 0 : TokenEstimator.Estimate(text.AsSpan().Trim());
-
-    private static long? Sum(long? left, long? right)
-        => left.HasValue || right.HasValue ? (left ?? 0) + (right ?? 0) : null;
 
     private static int FindLastAssistantMessageIndex(IReadOnlyList<AgentConversationMessage> conversation)
     {

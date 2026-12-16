@@ -34,6 +34,48 @@ internal static class AgentMediaCompaction
         return false;
     }
 
+    public static (int Images, int Audio) CountPrunableMedia(
+        IReadOnlyList<AgentConversationMessage> messages,
+        int messageCount)
+    {
+        ArgumentNullException.ThrowIfNull(messages);
+        ArgumentOutOfRangeException.ThrowIfNegative(messageCount);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(messageCount, messages.Count);
+
+        var imageCount = 0;
+        var audioCount = 0;
+        for (var index = 0; index < messageCount; index++)
+        {
+            foreach (var part in messages[index].Parts)
+            {
+                if (AgentAudioInputs.IsAudio(part))
+                {
+                    audioCount++;
+                    continue;
+                }
+
+                if (part is AgentMessagePart.Data data && IsImage(data.MediaType))
+                {
+                    imageCount++;
+                    continue;
+                }
+
+                if (part is AgentMessagePart.ToolResult toolResult && AgentToolResultImages.HasImages(toolResult.Result))
+                {
+                    foreach (var item in toolResult.Result.Items)
+                    {
+                        if (AgentToolResultImages.IsImage(item))
+                        {
+                            imageCount++;
+                        }
+                    }
+                }
+            }
+        }
+
+        return (imageCount, audioCount);
+    }
+
     public static AgentInlineMediaPruneResult PruneInlineImages(
         IReadOnlyList<AgentConversationMessage> messages,
         Func<AgentConversationMessage, bool>? preserveMessage = null)
@@ -205,4 +247,7 @@ internal sealed record AgentInlineMediaPruneResult(
     IReadOnlyList<AgentConversationMessage> Messages,
     int PrunedImageCount,
     int PrunedAudioCount,
-    long PrunedBase64Characters);
+    long PrunedBase64Characters)
+{
+    public (int Images, int Audio) PrunedMediaCount => (PrunedImageCount, PrunedAudioCount);
+}

@@ -31,7 +31,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     private const string ToolCallUpdateEventType = "local.toolCallUpdate";
     private const string ReadFileToolName = "read_file";
     private const string CompactionSnapshotEventType = "local.compactionSnapshot";
-    private const string CompactionCheckpointEventType = "local.compactionCheckpoint";
+    internal const string CompactionCheckpointEventType = "local.compactionCheckpoint";
     private const int FallbackModelVisibleToolResultCharacterLimit = 120_000;
     private const int ToolResultTruncationFooterReserve = 512;
     private static readonly Regex SkillContentTagRegex = new(
@@ -129,6 +129,9 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     private AgentSessionState _state;
     private AgentRunId? _activeRunId;
     private int? _activeRunConversationStartIndex;
+    // Pruned media counts represented by the current _state.Usage snapshot; media pruning only invalidates
+    // that baseline when the pruned counts change since the snapshot was recorded.
+    private (int Images, int Audio) _lastUsagePrunedMediaCount;
     private ActiveRun? _activeRun;
     private readonly object _lifetimeGate = new();
     private int _operationUses;
@@ -252,7 +255,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         {
             _historyDeltasByContent[delta.ContentId] = _historyDeltasByContent.GetValueOrDefault(delta.ContentId) + 1;
         }
-        _conversation = ReplayConversation(history, _state);
+        _conversation = ReplayConversation(history, _state, out _lastUsagePrunedMediaCount);
         if (earlierHistory is { ConversationIncluded: false })
         {
             // The provider holds the conversation of the events not read: it is replayed only when the provider asks.
@@ -2978,9 +2981,47 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             : pruned with { Messages = normalized };
     }
 
-    // Removing media invalidates the last request's token count unless the provider keeps its own context.
-    private AgentSessionUsage? SelectUsageForPromptEstimate(AgentInlineMediaPruneResult providerConversation)
-        => (providerConversation.PrunedImageCount > 0 || providerConversation.PrunedAudioCount > 0) && _turnExecutor is not IAgentProviderCompaction ? null : _state.Usage;
+    // Removing media invalidates the last request's token count unless the provider keeps its own context
+    // or the current usage snapshot already reflects the same pruned media counts.
+    // When more media was just pruned, never let the unanchored local heuristic jump above the usage-anchored
+    // estimate: removing media cannot increase the prompt's token count.
+    private AgentTokenEstimate EstimateProviderPromptTokens(
+        string? systemMessage,
+        string? developerInstructions,
+        AgentInlineMediaPruneResult providerConversation)
+    {
+        if (_turnExecutor is IAgentProviderCompaction ||
+            providerConversation.PrunedMediaCount == _lastUsagePrunedMediaCount)
+        {
+            return AgentTokenEstimator.EstimatePromptTokens(
+                systemMessage,
+                developerInstructions,
+                providerConversation.Messages,
+                _state.Usage);
+        }
+
+        var unanchored = AgentTokenEstimator.EstimatePromptTokens(
+            systemMessage,
+            developerInstructions,
+            providerConversation.Messages,
+            usage: null);
+        if (_state.Usage is not null &&
+            providerConversation.PrunedImageCount >= _lastUsagePrunedMediaCount.Images &&
+            providerConversation.PrunedAudioCount >= _lastUsagePrunedMediaCount.Audio)
+        {
+            var anchored = AgentTokenEstimator.EstimatePromptTokens(
+                systemMessage,
+                developerInstructions,
+                providerConversation.Messages,
+                _state.Usage);
+            if (anchored.Tokens < unanchored.Tokens)
+            {
+                return anchored with { IsEstimated = true };
+            }
+        }
+
+        return unanchored;
+    }
 
     private AgentSessionUsage? CreateConversationUsageSnapshot(
         string? systemMessage,
@@ -3002,9 +3043,14 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                 : null;
         }
 
-        // The provider may count messages from the unread prefix too (and count tools differently).
-        // Its current window covers this response, at the end of the locally loaded messages.
-        if (_earlierConversation is not null && usage.MessageCount > conversation.Count)
+        // CreateOperationUsage has no message count: prefer the cache-inclusive input and output
+        // of this request to a provider total. A window reported alone still covers this response.
+        // Providers keeping their own context can count messages from the unread prefix too.
+        var operationTokens = !providerKeepsContext && usage.MessageCount is null
+            ? AgentTokenEstimator.GetOperationWindowTokens(usage.LastOperation)
+            : null;
+        if ((usage.CurrentTokens is > 0 && usage.MessageCount is null && operationTokens is null) ||
+            (_earlierConversation is not null && usage.MessageCount > conversation.Count))
         {
             usage = AgentUsageFactory.AttachMessageCount(usage, conversation.Count)!;
         }
@@ -3014,14 +3060,15 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         // carried the whole conversation is counted whole too, even below the local estimate made before it (which
         // over-counts on some models). Only a request that continued a response the provider kept may count no more
         // than its tail: the larger count of the conversation stands then.
-        var usageForEstimate = providerKeepsContext || !usageIsIncremental
-            ? usage
-            : SelectUsageForConversationEstimate(previousUsage, usage, conversation.Count);
-        if (providerKeepsContext && usage.CurrentTokens is null)
+        var reportedTokens = operationTokens ?? usage.CurrentTokens;
+        var usePreviousWindow = reportedTokens is not > 0 ||
+            (!providerKeepsContext && usageIsIncremental &&
+             previousUsage?.Window is { MessageCount: >= 0 } previousWindow &&
+             previousWindow.MessageCount <= conversation.Count && reportedTokens < previousWindow.CurrentTokens);
+        if (usePreviousWindow)
         {
             // Rate limits and totals across multiple model calls say nothing about the window.
-            // Keep them for statistics, but estimate from the last window and the new messages.
-            usageForEstimate = previousUsage?.CurrentTokens is > 0 ? previousUsage : null;
+            // Keep the new operation for statistics, but never report the previous operation again.
             usage = usage with { Window = previousUsage?.Window ?? usage.Window };
         }
 
@@ -3029,7 +3076,8 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             systemMessage,
             developerInstructions,
             conversation,
-            usageForEstimate);
+            usePreviousWindow ? (providerKeepsContext && previousUsage?.CurrentTokens is not > 0 ? null : previousUsage) : usage,
+            allowLastOperationAcrossCheckpoint: !usePreviousWindow);
         var label = estimate.IsEstimated
             ? "Estimated active context"
             : "Active context window";
@@ -3053,31 +3101,6 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         => AgentUsageFactory.AttachWindowEstimate(null, modelInfo, tokens, messageCount, DateTimeOffset.UtcNow, "Estimated active context") is { } usage
             ? usage with { Source = AgentUsageSource.LocalEstimate, LastOperation = null }
             : null;
-
-    private static AgentSessionUsage SelectUsageForConversationEstimate(
-        AgentSessionUsage? previousUsage,
-        AgentSessionUsage usage,
-        int conversationMessageCount)
-    {
-        if (previousUsage?.Window is not { CurrentTokens: > 0, MessageCount: >= 0 } previousWindow ||
-            previousWindow.MessageCount.Value > conversationMessageCount ||
-            usage.Window?.CurrentTokens is not { } currentTokens ||
-            currentTokens >= previousWindow.CurrentTokens.Value)
-        {
-            return usage;
-        }
-
-        // Provider-native continuation can report usage for only the incremental request tail.
-        // Keep the provider operation breakdown from the latest response, but base the active
-        // window estimate on the last non-smaller window snapshot plus locally-added messages.
-        return previousUsage with
-        {
-            LastOperation = usage.LastOperation ?? previousUsage.LastOperation,
-            RateLimits = usage.RateLimits ?? previousUsage.RateLimits,
-            Details = usage.Details ?? previousUsage.Details,
-            UpdatedAt = usage.UpdatedAt == default ? previousUsage.UpdatedAt : usage.UpdatedAt,
-        };
-    }
 
     private async Task AppendUserMessageAsync(AgentInput input, AgentRunId runId, string? askId, CancellationToken cancellationToken, string? sourceSessionId = null,
         string? provenance = null, bool providerInitiated = false, bool isNonHumanCaller = false)
@@ -3235,11 +3258,10 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         CancellationToken cancellationToken)
     {
         var providerConversation = CreateProviderConversation();
-        var estimate = AgentTokenEstimator.EstimatePromptTokens(
+        var estimate = EstimateProviderPromptTokens(
             systemMessage,
             developerInstructions,
-            providerConversation.Messages,
-            SelectUsageForPromptEstimate(providerConversation));
+            providerConversation);
         var label = estimate.IsEstimated
             ? "Estimated active context"
             : "Active context window";
@@ -3252,7 +3274,13 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                 providerConversation.Messages.Count,
                 DateTimeOffset.UtcNow,
                 label);
-        if (refreshedUsage is null || Equals(refreshedUsage, _state.Usage))
+        if (refreshedUsage is null)
+        {
+            return;
+        }
+
+        _lastUsagePrunedMediaCount = providerConversation.PrunedMediaCount;
+        if (Equals(refreshedUsage, _state.Usage))
         {
             return;
         }
@@ -3349,6 +3377,11 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             _lastUsageModelId = effectiveModelForUsage;
             _lastUsageContextSize = effectiveContextForUsage;
             _lastUsageWasTemporaryOverride = _activeRunIsTemporaryOverride;
+        }
+
+        if (effectiveUsage is not null)
+        {
+            _lastUsagePrunedMediaCount = providerConversation.PrunedMediaCount;
         }
 
         _state = _state with
@@ -4311,7 +4344,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             {
                 return await ExecuteRequestAsync(request with
                 {
-                    Conversation = ResolveAttachments(_conversation, request.ModelInfo),
+                    Conversation = ResolveAttachments(CreateProviderConversation().Messages, request.ModelInfo),
                     State = _state,
                 }).ConfigureAwait(false);
             }
@@ -4346,11 +4379,11 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             throw new InvalidOperationException("The resolved input-context limit is not usable.");
         }
 
-        var estimate = AgentTokenEstimator.EstimatePromptTokens(
+        var providerConversation = CreateProviderConversation();
+        var estimate = EstimateProviderPromptTokens(
             systemMessage,
             developerInstructions,
-            _conversation,
-            _state.Usage);
+            providerConversation);
         var thresholdTokens = AgentTokenBudgetResolver.ResolveCompactionThreshold(budget.InputContextLimit.Value, modelInfo, settings);
         if (estimate.Tokens < thresholdTokens)
         {
@@ -4415,11 +4448,11 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
 
         var now = DateTimeOffset.UtcNow;
         var latestUserRequest = GetLatestUserRequest(_conversation);
-        var currentPromptEstimate = AgentTokenEstimator.EstimatePromptTokens(
+        var providerConversation = CreateProviderConversation();
+        var currentPromptEstimate = EstimateProviderPromptTokens(
             systemMessage,
             developerInstructions,
-            _conversation,
-            _state.Usage);
+            providerConversation);
         var currentPromptTokens = currentPromptEstimate.Tokens;
         var planningUsage = AgentUsageFactory.AttachWindowEstimate(
             _state.Usage,
@@ -4702,6 +4735,14 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                     FixedPromptTokens = fixedPromptTokens,
                     RetainedMessageTokens = retainedMessageTokens,
                 };
+                if (_activeRunConversationStartIndex is not null)
+                {
+                    // A split turn may keep only the anchor and a suffix. Map the first surviving
+                    // active message by identity before pruning rewrites it. Skip the new checkpoint.
+                    var firstActive = unprunedRetainedConversation.FindIndex(ShouldPreserveInlineMediaForActiveRun);
+                    _activeRunConversationStartIndex = 1 + (firstActive < 0 ? retainedConversation.Count : firstActive);
+                }
+
                 break;
             }
         }
@@ -4730,6 +4771,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
 
         var completedAt = DateTimeOffset.UtcNow;
         var usage = CreateCompactionUsage(result, budget, _conversation.Count, _state.Usage);
+        _lastUsagePrunedMediaCount = default;
         _state = _state with
         {
             CompactionEventOffset = CountDurableEvents() + 1,
@@ -5251,9 +5293,25 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     }
 
     private bool ShouldPreserveInlineMediaInCompactedMessage(AgentConversationMessage message)
-        => _conversation.Count > 0 &&
-           _conversation[^1].Role is AgentConversationRole.User &&
-           ReferenceEquals(message, _conversation[^1]);
+    {
+        // The provider has not seen the pending user input or the results of its latest tool calls.
+        // A threshold compaction before the next request must not replace their media with notes.
+        var start = _activeRunConversationStartIndex ?? _conversation.Count;
+        for (var index = _conversation.Count - 1; index >= start; index--)
+        {
+            if (_conversation[index].Role is AgentConversationRole.Assistant)
+            {
+                break;
+            }
+
+            if (ReferenceEquals(message, _conversation[index]))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     private bool ShouldPreserveInlineMediaForActiveRun(AgentConversationMessage message)
     {
@@ -5552,11 +5610,10 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         var thresholdTokens = AgentTokenBudgetResolver.ResolveCompactionThreshold(inputLimit.Value, modelInfo, settings);
         var perToolTokenLimit = Math.Max((long)Math.Floor(inputLimit.Value * AgentCompactionSettings.DefaultPostCompactionTargetRatio), 1L);
         var providerConversation = CreateProviderConversation();
-        var currentEstimate = AgentTokenEstimator.EstimatePromptTokens(
+        var currentEstimate = EstimateProviderPromptTokens(
             systemMessage,
             developerInstructions,
-            providerConversation.Messages,
-            SelectUsageForPromptEstimate(providerConversation));
+            providerConversation);
         var remainingTokens = Math.Max(thresholdTokens - currentEstimate.Tokens, 0L);
         // A provider that keeps its context can discard messages without notifying us. Its estimate
         // should not starve every subsequent tool call. Still enforce the per-tool limit.
@@ -6232,6 +6289,12 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     private static List<AgentConversationMessage> ReplayConversation(
         IReadOnlyList<AgentEvent> history,
         AgentSessionState state)
+        => ReplayConversation(history, state, out _);
+
+    private static List<AgentConversationMessage> ReplayConversation(
+        IReadOnlyList<AgentEvent> history,
+        AgentSessionState state,
+        out (int Images, int Audio) prunedMediaCount)
     {
         var conversation = new List<AgentConversationMessage>();
         AgentCompactionCheckpoint? latestCheckpoint = null;
@@ -6269,8 +6332,16 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
 
         durableOffset = 0;
         var includeAfterCheckpoint = latestCheckpoint is null;
+        var completedMessageCount = 0;
         foreach (var @event in history)
         {
+            // Usage saved mid-turn can still include the active images and audio. Only the
+            // messages through the last idle refresh are known to have been pruned.
+            if (includeAfterCheckpoint && @event is AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.Idle })
+            {
+                completedMessageCount = conversation.Count;
+            }
+
             if (@event is AgentContentDeltaEvent)
             {
                 continue;
@@ -6334,6 +6405,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             {
                 var snapshot = rawEvent.Raw.Deserialize(AgentJsonSerializerContext.Default.AgentCompactionSnapshot);
                 conversation.Clear();
+                completedMessageCount = 0;
                 if (snapshot is not null)
                 {
                     conversation.Add(snapshot.SummaryMessage);
@@ -6341,6 +6413,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             }
         }
 
+        prunedMediaCount = state.Usage is null ? default : AgentMediaCompaction.CountPrunableMedia(conversation, completedMessageCount);
         var normalized = AgentConversationToolCallRecovery.NormalizeForReplay(conversation);
         return ReferenceEquals(normalized, conversation) ? conversation : [.. normalized];
     }
