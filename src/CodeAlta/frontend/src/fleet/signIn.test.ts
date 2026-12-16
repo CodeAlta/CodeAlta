@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { FleetSignInApprovalView, FleetSignInSettingsView } from "#neoastra";
-import { allowedValues, approvalLines, companyLinkMissing, confirmWays, isEntraIssuer, letsInEveryAccount, linkOffers, newPersonRoleChange, orderedSignInMethods, companyRedirect, redirectPortChange, redirectPortOf, providerKind, removableLogin, signInCode, signInDraft, signInDraftProblem, signInProblem, signInSummary } from "./signIn";
+import { allowedValues, approvalLines, companyLinkMissing, companyTenants, confirmWays, isEntraIssuer, letsInEveryAccount, linkOffers, newPersonRoleChange, orderedSignInMethods, companyRedirect, redirectPortChange, redirectPortOf, providerKind, removableLogin, signInCode, signInDraft, signInDraftProblem, signInProblem, signInSummary } from "./signIn";
 const settings = (look: Partial<FleetSignInSettingsView> = {}): FleetSignInSettingsView => ({ methods: [
   { id: "company", name: "Contoso", enabled: true, available: true }, { id: "passkey", name: "Passkey", enabled: true, available: true },
   { id: "microsoft", name: "Microsoft", enabled: true, available: false }, { id: "google", name: "Google", enabled: false, available: true },
@@ -115,9 +115,17 @@ test("a port fixed for a provider that compares it is in the redirect, from 1024
 });
 
 test("what the server read at the address decides the kind of provider: an Entra ID address of no tenant it can read needs the tenant ids", () => {
-  const draft = { ...signInDraft(settings()), issuer: "https://sts.windows.net/72f988bf-86f1-41af-91ab-2d7cd011db47/", allowedDomains: "" };
+  const draft = { ...signInDraft(settings()), issuer: "https://login.microsoftonline.com/72f988bf-86f1-41af-91ab-2d7cd011db47/v2.0", allowedDomains: "", allowedTenants: "" };
   assert.equal(signInDraftProblem(draft), null, "by its address, one tenant");
   assert.equal(signInDraftProblem(draft, "entra-multi"), "Entra ID for several companies needs the tenant ids it lets in.");
+  // One tenant only where the server reads it from the address, `<tenant>/v2.0` or its discovery URL: it sends no tenant.
+  assert.equal(providerKind("https://login.microsoftonline.com/contoso.onmicrosoft.com/v2.0/.well-known/openid-configuration"), "entra");
+  assert.deepEqual(companyTenants({ ...draft, allowedTenants: "0a1b" }, providerKind(draft.issuer)), []);
+  // Another Entra ID address of a tenant is read as several: the field shows, and the tenants held are sent.
+  const sts = { ...draft, issuer: "https://sts.windows.net/72f988bf-86f1-41af-91ab-2d7cd011db47/", allowedTenants: "0a1b" };
+  assert.equal(providerKind(sts.issuer), "entra-multi");
+  assert.deepEqual(companyTenants(sts, providerKind(sts.issuer)), ["0a1b"]);
+  assert.equal(signInDraftProblem({ ...sts, allowedTenants: "" }), "Entra ID for several companies needs the tenant ids it lets in.");
   assert.equal(letsInEveryAccount({ ...draft, issuer: "https://auth.example.com" }, "own"), true);
   assert.equal(letsInEveryAccount({ ...draft, issuer: "https://auth.example.com" }, "google"), false);
 });

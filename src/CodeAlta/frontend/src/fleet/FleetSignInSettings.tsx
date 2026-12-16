@@ -6,7 +6,7 @@ import { ActivitySpinner } from "../ActivitySpinner";
 import { useShellLanguage } from "../shellLanguage";
 import type { MessageKey } from "../localization";
 import { serverProblem } from "./fleetServer";
-import { allowedValues, approvalLines, companyLinkMissing, confirmWays, groupRoleChoices, hasCompany, isEntraIssuer, letsInEveryAccount, linkOffers, newPersonRoleChange, providerKind, refuseNewPerson, removableLogin, requireSsoPasskeyProblem, signInCode, signInDraft, signInDraftProblem, signInProblem, signInSummary, unfilledDraftProblems, companyRedirect, redirectPortOf, redirectPortChange, type SignInCode as Code, type SignInDraft } from "./signIn";
+import { allowedValues, approvalLines, companyLinkMissing, companyTenants, confirmWays, groupRoleChoices, hasCompany, isEntraIssuer, letsInEveryAccount, linkOffers, newPersonRoleChange, providerKind, refuseNewPerson, removableLogin, requireSsoPasskeyProblem, signInCode, signInDraft, signInDraftProblem, signInProblem, signInSummary, unfilledDraftProblems, companyRedirect, redirectPortOf, redirectPortChange, type SignInCode as Code, type SignInDraft } from "./signIn";
 import { ConfirmPopover } from "../ConfirmPopover";
 import { SignInCode } from "./SignInCode";
 import { SignInMethodIcon } from "./SignInMethodIcon";
@@ -425,8 +425,7 @@ function SignInDialog({ server, epoch, api, view, logins, onClose }: {
         issuer: company ? draft.issuer.trim() : null, clientId: company ? draft.clientId.trim() : null, clientSecret: company && draft.clientSecret ? draft.clientSecret : null,
         displayName: company ? draft.displayName.trim() || null : null, groupsClaim: company ? draft.groupsClaim.trim() || null : null, requireSso: draft.requireSso,
         groupRoles: company ? draft.groupRoles.map(role => ({ group: role.group.trim(), role: role.role })) : null,
-        allowedDomains: company ? allowedValues(draft.allowedDomains) : null, // Entra ID with one tenant lets in the tenant of its address, which the server reads: the hidden field sends none.
-        allowedTenants: company ? kind === "entra" ? [] : allowedValues(draft.allowedTenants) : null,
+        allowedDomains: company ? allowedValues(draft.allowedDomains) : null, allowedTenants: company ? companyTenants(draft, kind) : null,
         newPersonRole: sentRole, redirectPort: sentPort, confirmWith: method, handle },
         { timeoutMilliseconds: method ? 11 * 60_000 : 60_000 });
       if (result.status === "ok") {

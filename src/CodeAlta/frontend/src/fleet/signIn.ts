@@ -200,8 +200,16 @@ export function providerKind(issuer: string): "own" | "entra" | "entra-multi" | 
   const host = url.hostname.toLowerCase();
   if (host === "accounts.google.com") return "google";
   if (!isEntraIssuer(issuer)) return "own";
-  const tenant = url.pathname.split("/").find(segment => segment.length > 0)?.toLowerCase();
+  // One tenant only as the server reads it from the address, `<tenant>/v2.0` (a discovery URL of it too): any other
+  // Entra ID address (`sts.windows.net/<tenant>/`, `organizations`) needs the tenant ids named.
+  const segments = url.pathname.replace(/\/\.well-known\/openid-configuration\/?$/iu, "").split("/").filter(segment => segment.length > 0);
+  const tenant = segments.length === 2 && segments[1] === "v2.0" ? segments[0].toLowerCase() : null;
   return !tenant || tenant === "organizations" || tenant === "common" || tenant === "consumers" ? "entra-multi" : "entra";
+}
+
+/** The tenant ids a change sends: none for Entra ID with one tenant, whose tenant the server reads from the address. */
+export function companyTenants(draft: Pick<SignInDraft, "allowedTenants">, kind: string | null): string[] {
+  return kind === "entra" ? [] : allowedValues(draft.allowedTenants);
 }
 
 /**
