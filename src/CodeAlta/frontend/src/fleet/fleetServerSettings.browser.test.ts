@@ -365,6 +365,15 @@ test("the owner links a passkey, turns company sign-in on and requires it, and t
     await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-dialog .bp6-switch')].find(label => label.textContent === 'Single sign-on (SSO)').querySelector('input').click()`);
     await page.until(`document.querySelector('.fleet-sign-in-no-way-in')?.textContent.startsWith('Saving SSO asks you to confirm with a way to sign in linked to you, and you have none yet')`,
       "the way in needed, said first");
+    // Requiring SSO then also needs that passkey: the same warning says both, once, and saving waits for it.
+    await page.evaluate(`(() => { const inputs = [...document.querySelectorAll('.fleet-sign-in-dialog .fleet-server-form .bp6-input')];
+      const set = (input, value) => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })); };
+      set(inputs[0], 'https://login.contoso.example/v2.0'); set(inputs[1], 'contoso-client'); return true; })()`);
+    await page.clickText(".fleet-sign-in-dialog .bp6-button", "More options: name shown, groups and roles, require SSO");
+    await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-dialog .bp6-switch')].find(label => label.textContent === 'Require SSO').querySelector('input').click()`);
+    await page.until(`document.querySelector('.fleet-sign-in-no-way-in')?.textContent.startsWith('Requiring SSO needs a passkey of yours first: saving is confirmed with it')`, "one message for both");
+    assert.equal(await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-dialog [role=alert]')].map(alert => alert.textContent).find(text => text.includes('passkey')) ?? null`), null, "not said twice");
+    assert.equal(await page.evaluate(`[...document.querySelectorAll('.fleet-sign-in-dialog .bp6-button')].find(button => button.textContent === 'Save').disabled`), true, "saving waits for the passkey");
     await page.clickText(".fleet-sign-in-dialog .bp6-button", "Cancel");
     await page.until(`!document.querySelector('.fleet-sign-in-dialog')`, "the form closed");
 

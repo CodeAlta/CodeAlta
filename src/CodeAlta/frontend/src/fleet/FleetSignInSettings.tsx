@@ -6,7 +6,7 @@ import { ActivitySpinner } from "../ActivitySpinner";
 import { useShellLanguage } from "../shellLanguage";
 import type { MessageKey } from "../localization";
 import { serverProblem } from "./fleetServer";
-import { allowedValues, approvalLines, companyLinkMissing, confirmWays, groupRoleChoices, hasCompany, isEntraIssuer, letsInEveryAccount, linkOffers, newPersonRoleChange, providerKind, refuseNewPerson, removableLogin, signInCode, signInDraft, signInDraftProblem, signInProblem, signInSummary, unfilledDraftProblems, companyRedirect, redirectPortOf, redirectPortChange, type SignInCode as Code, type SignInDraft } from "./signIn";
+import { allowedValues, approvalLines, companyLinkMissing, confirmWays, groupRoleChoices, hasCompany, isEntraIssuer, letsInEveryAccount, linkOffers, newPersonRoleChange, providerKind, refuseNewPerson, removableLogin, requireSsoPasskeyProblem, signInCode, signInDraft, signInDraftProblem, signInProblem, signInSummary, unfilledDraftProblems, companyRedirect, redirectPortOf, redirectPortChange, type SignInCode as Code, type SignInDraft } from "./signIn";
 import { ConfirmPopover } from "../ConfirmPopover";
 import { SignInCode } from "./SignInCode";
 import { SignInMethodIcon } from "./SignInMethodIcon";
@@ -271,6 +271,8 @@ export function ServerSignIn({ server, epoch, api = fleetServer, revision }: { s
 
 /** Why saving SSO waits on a way in the owner does not have yet, and what to do. */
 const noWayInMessage = "Saving SSO asks you to confirm with a way to sign in linked to you, and you have none yet: link a passkey first (Link… > Add a passkey), or approve it on another of your computers.";
+// With no way in yet, requiring SSO asks for the passkey the warning above names: both said in one message.
+const passkeyFirstMessage = "Requiring SSO needs a passkey of yours first: saving is confirmed with it, and it signs you in if the provider fails. Link one with Link… > Add a passkey.";
 
 /** The names of the roles a company sign-in may give, and of refusing it. */
 const roleNames: Record<string, MessageKey> = { admin: "Admin", member: "Member", auditor: "Auditor", guest: "Guest", [refuseNewPerson]: "Cannot sign in" };
@@ -399,7 +401,8 @@ function SignInDialog({ server, epoch, api, view, logins, onClose }: {
   // A role other than member, with groups named, is given at each sign-in to the people in none, those already here too.
   const noGroupRole = draft.groupRoles.length > 0 && draft.newPersonRole !== "member" && draft.newPersonRole !== refuseNewPerson;
   const invalid = signInDraftProblem(draft, kind, confirmWith.includes("passkey"));
-  const shownInvalid = invalid && (tried || !unfilledDraftProblems.has(invalid)) ? invalid : null;
+  const passkeyFirst = noWayInShown && invalid === requireSsoPasskeyProblem;
+  const shownInvalid = invalid && !passkeyFirst && (tried || !unfilledDraftProblems.has(invalid)) ? invalid : null;
   const update = (change: Partial<SignInDraft>) => setDraft(value => ({ ...value, ...change }));
   const toggle = (method: string, on: boolean) => update({ enabled: on ? [...draft.enabled.filter(item => item !== method), method] : draft.enabled.filter(item => item !== method) });
   async function save(method: string | null = null) {
@@ -461,7 +464,7 @@ function SignInDialog({ server, epoch, api, view, logins, onClose }: {
           <Switch checked={draft.enabled.includes("company")} disabled={working} labelElement={<span className="fleet-sign-in-method-label"><SignInMethodIcon method="company" />{t("Single sign-on (SSO)")}</span>} onChange={event => toggle("company", event.currentTarget.checked)} />
           <small className="muted-text">{t("OpenID Connect: Authentik, Keycloak, Entra ID, Okta…")}</small>
         </div>
-        {noWayInShown && <Callout compact intent="warning" className="fleet-sign-in-no-way-in">{t(noWayInMessage)}</Callout>}
+        {noWayInShown && <Callout compact intent="warning" className="fleet-sign-in-no-way-in">{t(passkeyFirst ? passkeyFirstMessage : noWayInMessage)}</Callout>}
         {(draft.enabled.includes("company") || hasCompany(draft)) && <div className="fleet-sign-in-company">
           <label><span>{t("Provider address")}</span>
             <InputGroup value={draft.issuer} disabled={working} placeholder="https://auth.example.com/application/o/codealta/" spellCheck={false}
@@ -526,7 +529,7 @@ function SignInDialog({ server, epoch, api, view, logins, onClose }: {
     </DialogBody>
     <DialogFooter actions={<>
       <Button disabled={working} text={t("Cancel")} onClick={() => onClose(false)} />
-      <Button intent="primary" disabled={!!shownInvalid || working} icon={working ? <ActivitySpinner size={14} /> : undefined} text={t("Save")} onClick={() => void save()} />
+      <Button intent="primary" disabled={!!shownInvalid || passkeyFirst || working} icon={working ? <ActivitySpinner size={14} /> : undefined} text={t("Save")} onClick={() => void save()} />
     </>} />
   </Dialog>;
 }

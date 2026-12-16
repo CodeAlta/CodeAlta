@@ -362,6 +362,12 @@ export const signInMessages = {
     "Um SSO zu speichern, bestätigst du mit einer mit dir verknüpften Anmeldemöglichkeit, und du hast noch keine: Verknüpfe zuerst einen Passkey (Verknüpfen … > Passkey hinzufügen) oder genehmige es auf einem anderen deiner Computer.",
     "SSO を保存するには、あなたにリンクされたサインイン方法で確認する必要がありますが、まだありません。先にパスキーをリンクする ([リンク…] > [パスキーを追加]) か、別のコンピューターで承認してください。",
     "保存 SSO 需要用已关联到你的登录方式确认，而你还没有：请先关联通行密钥（“关联…”>“添加通行密钥”），或在你的另一台计算机上批准。"],
+  "Requiring SSO needs a passkey of yours first: saving is confirmed with it, and it signs you in if the provider fails. Link one with Link… > Add a passkey.": [
+    "Exigir el SSO requiere antes una llave de acceso tuya: confirma el guardado y te permite iniciar sesión si el proveedor falla. Vincula una con Vincular… > Añadir una llave de acceso.",
+    "Exiger le SSO demande d’abord une clé d’accès à vous : elle confirme l’enregistrement et vous connecte si le fournisseur tombe en panne. Liez-en une avec Lier… > Ajouter une clé d’accès.",
+    "Um SSO zu verlangen, brauchst du zuerst einen eigenen Passkey: Er bestätigt das Speichern und meldet dich an, falls der Anbieter ausfällt. Verknüpfe einen mit Verknüpfen … > Passkey hinzufügen.",
+    "SSO を必須にするには、先にあなたのパスキーが必要です。保存の確認に使い、プロバイダーが使えなくなったときのサインインにも使います。[リンク…] > [パスキーを追加] でリンクしてください。",
+    "要求 SSO 前需要先有你自己的通行密钥：它用于确认保存，并在提供方出故障时让你登录。请通过“关联…”>“添加通行密钥”关联一个。"],
   "Requiring SSO needs SSO on.": [
     "Exigir el SSO requiere activarlo.",
     "Exiger le SSO demande de l’activer.",

@@ -233,6 +233,9 @@ export function newPersonRoleChange(draft: SignInDraft, view: Pick<FleetSignInSe
 }
 
 /** The problems of a draft that only say a field is not filled yet: shown once the owner tries to save, not while they type. */
+/** Requiring SSO keeps the owner's passkey as their way in when the provider fails. */
+export const requireSsoPasskeyProblem = "Requiring SSO needs a passkey of yours first, to sign in if the provider fails: add one with Link… > Add a passkey.";
+
 export const unfilledDraftProblems: ReadonlySet<MessageKey> = new Set<MessageKey>(["The issuer is an https:// address.", "SSO needs its client id.",
   "SSO needs its issuer and client id.", "Each group needs its id.", "The port is a number from 1024 to 65535."]);
 
@@ -256,7 +259,7 @@ export function signInDraftProblem(draft: SignInDraft, kind: string | null = pro
     return "SSO needs its issuer and client id.";
   }
   if (draft.requireSso && (!hasCompany(draft) || !draft.enabled.includes("company"))) return "Requiring SSO needs SSO on.";
-  if (draft.requireSso && !hasPasskey) return "Requiring SSO needs a passkey of yours first, to sign in if the provider fails: add one with Link… > Add a passkey.";
+  if (draft.requireSso && !hasPasskey) return requireSsoPasskeyProblem;
   const groups = draft.groupRoles.map(role => role.group.trim());
   if (groups.some(group => !group)) return "Each group needs its id.";
   if (new Set(groups).size !== groups.length) return "A group gives one role.";
