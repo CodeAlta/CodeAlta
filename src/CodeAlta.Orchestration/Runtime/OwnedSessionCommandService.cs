@@ -579,13 +579,13 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(request.Text);
         if (request.Text.Length != 0 || request.Images is not { Count: > 0 } && request.Attachments is not { Count: > 0 })
             ArgumentException.ThrowIfNullOrWhiteSpace(request.Text);
-        if (request.Images is { Count: > 0 } images)
+        if (request.Images is { } images)
         {
-            if (request.Selection?.ModelId is null || request.Text.Length > 32768)
+            if (images.Count > 0 && (request.Selection?.ModelId is null || request.Text.Length > 32768))
                 throw new ArgumentException("Images require an explicit model and text within the prompt limit.", nameof(request));
-            request = request with { Images = Array.AsReadOnly(images.ToArray()) };
+            request = request with { Images = images.Count == 0 ? null : Array.AsReadOnly(images.ToArray()) };
         }
-        if (request.Attachments is { Count: > 0 } attachments)
+        if (request.Attachments is { } attachments)
         {
             if (attachments.Any(static item => item is null)) throw new ArgumentException("An attachment is null.", nameof(request));
             request = request with { Attachments = Array.AsReadOnly(attachments.ToArray()) };
@@ -709,8 +709,13 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
         if (request.SessionId != request.SessionId.Trim() || request.ExpectedRunId != request.ExpectedRunId.Trim()
             || request.ExpectedRuntimeInstanceId == Guid.Empty || request.ExpectedAttachmentGeneration <= 0)
             throw new ArgumentException("Steering requires exact session, runtime, attachment and run identities.", nameof(request));
-        if (request.Images is { Count: > 0 } images) request = request with { Images = Array.AsReadOnly(images.ToArray()) };
-        if (request.Attachments is { Count: > 0 } attached)
+        // Freeze even empty lists: a caller cannot add an unchecked attachment after admission or change receipt accounting.
+        if (request.Images is { } images)
+        {
+            if (images.Count > 0 && request.Text.Length > 32768) throw new ArgumentException("Steering text exceeds the prompt limit.", nameof(request));
+            request = request with { Images = images.Count == 0 ? null : Array.AsReadOnly(images.ToArray()) };
+        }
+        if (request.Attachments is { } attached)
         {
             if (attached.Any(static item => item is null)) throw new ArgumentException("An attachment is null.", nameof(request));
             request = request with { Attachments = Array.AsReadOnly(attached.ToArray()) };
@@ -787,20 +792,21 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
                         ? null
                         : [.. prompt.Attachments ?? [], .. savedImages];
                     var request = operation.Request with { Text = prompt.Text, Images = null, Attachments = attachments };
-                    var runId = await operation.RuntimeInvocation.RunAsync(() => _runtime.SteerOwnedCommandAsync(request, notes, token)).ConfigureAwait(false);
+                    var runId = await operation.RuntimeInvocation.RunAsync(() => _runtime.SteerOwnedCommandAsync(request, notes, token,
+                        savedImages.Count == 0 ? null : () => PromptAttachmentInput.DeleteCopies(savedImages))).ConfigureAwait(false);
                     result = new(OwnedSessionCommandOutcome.Completed, runId);
                 }
             }
         }
         catch (OperationCanceledException failure) when (operation.Execution.IsCancellationRequested)
         {
-            if (!OwnedProviderEventForwarding.HasRetention(failure)) DeleteSteeringAttachments(savedImages);
+            if (!OwnedProviderEventForwarding.HasRetention(failure)) PromptAttachmentInput.DeleteCopies(savedImages);
             RecordFailure(failure, cleanup: false, operation.ReleaseDecision);
             result = new(OwnedSessionCommandOutcome.Cancelled);
         }
         catch (Exception ex)
         {
-            if (!OwnedProviderEventForwarding.HasRetention(ex)) DeleteSteeringAttachments(savedImages);
+            if (!OwnedProviderEventForwarding.HasRetention(ex)) PromptAttachmentInput.DeleteCopies(savedImages);
             RecordFailure(ex, cleanup: false, operation.ReleaseDecision);
             result = new(OwnedSessionCommandOutcome.Failed, Code: "steer_failed");
         }
@@ -823,35 +829,18 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
         var token = operation.Execution.Token;
         var session = await _runtime.ResolveOwnedSessionAsync(request.SessionId, token).ConfigureAwait(false)
             ?? throw new InvalidOperationException("The observed steering target is unavailable.");
-        var (modelId, _) = await CompleteModelAsync(session.ResolvedProviderKey, session.ModelId, session.ReasoningEffort, observedOnly: true).ConfigureAwait(false);
-        var model = ObservedImageModels?.Invoke(new ModelProviderId(session.ResolvedProviderKey)).SingleOrDefault(candidate => candidate.Id == modelId);
+        // The persisted selection may already be for the next turn. Use the model of the exact running attachment,
+        // both for image support and for PDF conversion. Dispatch checks the target again after the hooks and save.
+        var state = await _runtime.GetCurrentStateAsync(request.SessionId, token).ConfigureAwait(false);
+        if (state.RuntimeInstanceId != request.ExpectedRuntimeInstanceId || state.Entry is not { } entry
+            || entry.AttachmentGeneration != request.ExpectedAttachmentGeneration || entry.ActiveRunId != request.ExpectedRunId)
+            throw new InvalidOperationException("The observed steering target is stale.");
+        var models = ObservedImageModels?.Invoke(new ModelProviderId(entry.ProviderKey)) ?? [];
+        var (modelId, _) = StartingModel(entry.ProviderKey, entry.ModelId, entry.ReasoningEffort, models);
+        var model = models.SingleOrDefault(candidate => candidate.Id == modelId);
         if (images.Any(OwnedPromptImages.IsImage) && AgentImageInputCapability.Read(model) != true)
             return new(Supported: false, null, null);
         return new(Supported: true, session, model);
-    }
-
-    // A steer that never reached the run leaves no orphaned copy behind: the prompt is queued and saved again on Send.
-    private static void DeleteSteeringAttachments(IReadOnlyList<AgentInputItem> saved)
-    {
-        foreach (var item in saved)
-        {
-            var path = item switch
-            {
-                AgentInputItem.LocalImage image => image.Path,
-                AgentInputItem.LocalFile file => file.Path,
-                _ => null,
-            };
-            if (string.IsNullOrWhiteSpace(path)) continue;
-            TryDeleteFile(path);
-            if (item is AgentInputItem.LocalFile) TryDeleteFile(AgentAttachedFiles.ConvertedPath(path));
-        }
-    }
-
-    private static void TryDeleteFile(string path)
-    {
-        try { File.Delete(path); }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
     }
 
     // A retry is the same steering when it has the same fields, images and attachments: a record compares a list by reference.

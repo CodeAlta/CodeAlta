@@ -93,6 +93,30 @@ public sealed class PromptAttachmentInputTests
         StringAssert.EndsWith(converted[1], ".docx");
     }
 
+    [TestMethod]
+    public async Task MaterializeAsync_CancelledConversionRemovesTheWholeBatchAndEarlierMarkdown()
+    {
+        using var root = new TempRoot();
+        var pdf = Convert.ToBase64String("%PDF-1.4\n%%EOF\n"u8.ToArray());
+        var path = Attachments(root, ("one.pdf", "application/pdf", pdf), ("two.pdf", "application/pdf", pdf),
+            ("notes.txt", "text/plain", "aGk="));
+        using var cancellation = new CancellationTokenSource();
+        var conversions = 0;
+        var documents = new AttachedDocumentConverter("dotnet", (start, _, token) =>
+        {
+            if (++conversions == 2) cancellation.Cancel();
+            token.ThrowIfCancellationRequested();
+            File.WriteAllText(start.ArgumentList[^1], "converted");
+            return Task.FromResult(0);
+        });
+
+        await Assert.ThrowsExactlyAsync<OperationCanceledException>(() =>
+            PromptAttachmentInput.MaterializeAsync(Session(), root.Catalog, path, null, documents, cancellation.Token));
+
+        Assert.AreEqual(2, conversions);
+        Assert.IsEmpty(Directory.GetFiles(root.Catalog.SessionsRoot, "*", SearchOption.AllDirectories));
+    }
+
     private static AgentModelInfo Model(bool images, bool pdf = false)
         => new("m", Capabilities: new Dictionary<string, object?> { ["supportsImageInput"] = images, ["supportsPdfInput"] = pdf });
 

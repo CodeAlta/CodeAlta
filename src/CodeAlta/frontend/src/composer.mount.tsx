@@ -40,7 +40,7 @@ let sendMode: "accept" | "busy" | "refuse" | "hold" = "accept";
 let heldSend: (() => void) | null = null;
 // The command of the shell (`slow`) that ends when the test says.
 let slowCommand: (() => void) | null = null;
-let steerMode: "accept" | "refuse" | "expired" = "accept";
+let steerMode: "accept" | "pending" | "refuse" | "expired" = "accept";
 let withdrawMode: "withdrawn" | "taken" = "withdrawn";
 const operationId = () => `22222222-2222-4222-8222-${String(++operations).padStart(12, "0")}`;
 
@@ -57,6 +57,12 @@ const submissions = createOwnedSubmissions(async (request): Promise<SessionAdmis
 }, unavailable);
 const steering = createSteeringSubmissions(async (request): Promise<SessionAdmission> => {
   fixture.steerCalls.push(request);
+  if (steerMode === "pending") {
+    const receipt: SessionReceiptView = { kind: "Steer", clientRequestId: request.clientRequestId, sessionId: request.sessionId,
+      operationId: operationId(), targetOperationId: null, state: "pending", outcome: null, code: null, runId: null };
+    (window as Window & { fixtureReceiptRows?: SessionReceiptView[] }).fixtureReceiptRows = [receipt];
+    return { status: "accepted", epoch: request.expectedEpoch, receipt };
+  }
   if (steerMode !== "accept") return { status: steerMode === "refuse" ? "conflict" : "expired", epoch: request.expectedEpoch, receipt: null };
   return { status: "accepted", epoch: request.expectedEpoch, receipt: { kind: "Steer", clientRequestId: request.clientRequestId,
     sessionId: request.sessionId, operationId: operationId(), targetOperationId: null, state: "terminal", outcome: "Completed", code: null,

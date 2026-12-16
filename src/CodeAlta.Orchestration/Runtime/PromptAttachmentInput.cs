@@ -96,18 +96,51 @@ public static class PromptAttachmentInput
         for (var index = 0; index < saved.Count; index++)
         {
             var attachment = saved[index];
-            if (OwnedPromptImages.IsImage(attachments[index]))
-            {
-                items.Add(new AgentInputItem.LocalImage(attachment.Path, attachment.Title, attachment.MediaType));
-                continue;
-            }
-
-            if (NeedsConversion(attachment.MediaType, model) || confidential && attachment.MediaType == AgentPdfInputs.MediaType)
-                await documents.ConvertAsync(attachment.Path, cancellationToken).ConfigureAwait(false);
-            items.Add(new AgentInputItem.LocalFile(attachment.Path, attachment.Title, attachment.MediaType));
+            items.Add(OwnedPromptImages.IsImage(attachments[index])
+                ? new AgentInputItem.LocalImage(attachment.Path, attachment.Title, attachment.MediaType)
+                : new AgentInputItem.LocalFile(attachment.Path, attachment.Title, attachment.MediaType));
         }
 
-        return items;
+        // The store has already written the entire batch, including files after a cancelled conversion.
+        try
+        {
+            foreach (var attachment in saved)
+            {
+                if (NeedsConversion(attachment.MediaType, model) || confidential && attachment.MediaType == AgentPdfInputs.MediaType)
+                    await documents.ConvertAsync(attachment.Path, cancellationToken).ConfigureAwait(false);
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            return items;
+        }
+        catch
+        {
+            DeleteCopies(items);
+            throw;
+        }
+    }
+
+    // Only the fresh copies of this batch, never existing attachments supplied by reference.
+    internal static void DeleteCopies(IReadOnlyList<AgentInputItem> saved)
+    {
+        foreach (var item in saved)
+        {
+            var path = item switch
+            {
+                AgentInputItem.LocalImage image => image.Path,
+                AgentInputItem.LocalFile file => file.Path,
+                _ => null,
+            };
+            if (string.IsNullOrWhiteSpace(path)) continue;
+            TryDeleteFile(path);
+            if (item is AgentInputItem.LocalFile) TryDeleteFile(AgentAttachedFiles.ConvertedPath(path));
+        }
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try { File.Delete(path); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     /// <summary>

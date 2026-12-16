@@ -828,7 +828,7 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
       const imageRow = row(text || "Prompt");
       const imageSteer = `${imageRow}.querySelector('[aria-label="Steer now"]')`;
       assert.equal(await wait(`!!${imageRow} && ${imageSteer}.disabled===${!steerable}`), true);
-      assert.equal(await evaluate(`${imageSteer}.title`), "Send now to the running turn as steering");
+      assert.equal(await evaluate(`${imageSteer}.title`), steerable ? "Send now to the running turn as steering" : "This prompt waits for the next turn");
       assert.equal(await evaluate(`${imageRow}.querySelector('.composer-queue-images').textContent`), "1");
       await evaluate(`${imageRow}.querySelector('.composer-queue-delete').click()`);
       assert.equal(await wait("fixture.rows().length===2"), true);
@@ -1017,6 +1017,31 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
     await write("modified idle"); await enter(true);
     assert.equal(await wait(`fixture.sendCalls.length===${total + 1} && ${running} && promptText()===''`), true);
     assert.equal((await sends()).at(-1), "modified idle");
+
+    // A plugin can cancel after admission. The row leaves without a new Send, even with a file in the composer.
+    await evaluate("fixture.steerMode('pending')");
+    await write("read");
+    await evaluate(`(()=>{const data=new DataTransfer(), input=document.querySelector('input[data-attach-input]');
+      data.items.add(new File(['hi'], 'summary.txt',{type:'text/plain'}));input.files=data.files;
+      input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    assert.equal(await wait("!!document.querySelector('.prompt-file-thumbnail')"), true);
+    await enter(true);
+    assert.equal(await wait("fixture.steerCalls.at(-1)?.images?.[0]?.title==='summary.txt' && promptText()===''"), true);
+    await evaluate("Object.assign(fixtureReceiptRows[0],{state:'terminal',outcome:'Cancelled',code:'plugin_cancelled'})");
+    assert.equal(await wait("fixture.rows().length===0"), true);
+
+    // A slow attachment fails after the run ends. Only the receipt allows a fresh Send.
+    await evaluate("fixture.enqueueWithImage('late picture')");
+    assert.equal(await wait(`!!${row("late picture")}`), true);
+    await steer();
+    assert.equal(await wait("fixture.rows()[0]==='Steer:delivering:1:late picture'"), true);
+    await evaluate("fixture.finishRun()");
+    assert.equal(await wait(idle), true);
+    assert.deepEqual(await rows(), ["Steer:delivering:1:late picture"]);
+    await evaluate("Object.assign(fixtureReceiptRows[0],{state:'terminal',outcome:'Failed',code:'steer_failed'})");
+    assert.equal(await wait(`fixture.sendCalls.length===${total + 2} && fixture.rows().length===0`), true);
+    assert.equal(await evaluate("fixture.sendCalls.at(-1).images[0].title"), "Image 1");
+    assert.equal((await sends()).at(-1), "late picture");
     await evaluate("fixture.finishRun()");
     assert.equal(await wait(idle), true);
 

@@ -13,7 +13,7 @@ public sealed class OwnedPromptImageTests
     {
         var png = Png(1, 1);
         CollectionAssert.AreEqual(png, OwnedPromptImages.Decode(new("Image 1", "image/png", Convert.ToBase64String(png))));
-        foreach (var invalid in new[] { png[..^1], Png(1, 1, 5), new byte[65_537] })
+        foreach (var invalid in new[] { png[..^1], Png(1, 1, 5), Png(1, 1, corruptStream: true), new byte[65_537] })
             Assert.ThrowsExactly<ArgumentException>(() => OwnedPromptImages.Decode(new("Image 1", "image/png", Convert.ToBase64String(invalid))));
         png[^5] ^= 1;
         Assert.ThrowsExactly<ArgumentException>(() => OwnedPromptImages.Decode(new("Image 1", "image/png", Convert.ToBase64String(png))));
@@ -65,7 +65,7 @@ public sealed class OwnedPromptImageTests
         }
     }
 
-    internal static byte[] Png(int width, int height, byte filter = 0, bool noise = false)
+    internal static byte[] Png(int width, int height, byte filter = 0, bool noise = false, bool corruptStream = false)
     {
         using var output = new MemoryStream();
         output.Write(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 });
@@ -85,6 +85,7 @@ public sealed class OwnedPromptImageTests
                 zlib.Write(row);
             }
         }
+        if (corruptStream) compressed.GetBuffer()[0] = 0; // Bad zlib header, valid chunk checksum.
         Chunk("IDAT", compressed.ToArray()); Chunk("IEND", []);
         return output.ToArray();
 

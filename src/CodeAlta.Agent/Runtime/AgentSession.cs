@@ -2133,19 +2133,28 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         ObjectDisposedException.ThrowIf(_disposed, this);
 
         // Under the gate the run takes the inputs with: an input is taken back here or given to the model there, never both.
+        var withdrawn = false;
+        Action? cleanup = null;
         await _stateGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var kept = _pendingSteerInputs.Where(steer => !string.Equals(steer.WithdrawalId, withdrawalId, StringComparison.Ordinal)).ToArray();
-            if (kept.Length == _pendingSteerInputs.Count) return false;
-            _pendingSteerInputs.Clear();
-            foreach (var steer in kept) _pendingSteerInputs.Enqueue(steer);
-            return true;
+            for (var remaining = _pendingSteerInputs.Count; remaining > 0; remaining--)
+            {
+                var steer = _pendingSteerInputs.Dequeue();
+                if (string.Equals(steer.WithdrawalId, withdrawalId, StringComparison.Ordinal))
+                {
+                    withdrawn = true;
+                    cleanup += steer.Withdrawn;
+                }
+                else _pendingSteerInputs.Enqueue(steer);
+            }
         }
         finally
         {
             _stateGate.Release();
         }
+        cleanup?.Invoke();
+        return withdrawn;
     }
 
     /// <inheritdoc />

@@ -178,6 +178,21 @@ public sealed class OwnedSessionPromptHookTests
     }
 
     [TestMethod]
+    public async Task OwnedSteer_WithdrawalRemovesOnlyTheUnconsumedCopy()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var image = new OwnedPromptImage("Shot", "image/png", Convert.ToBase64String(OwnedPromptImageTests.Png(1, 1)));
+        await fixture.SteerAsync("first", [image]);
+        await fixture.NextTurnAsync();
+        var kept = fixture.SavedPngFiles().Single();
+
+        await fixture.SteerAsync("take back", [image], withdraw: true);
+
+        await fixture.AssertNoMoreTurnsAsync();
+        Assert.AreEqual(kept, fixture.SavedPngFiles().Single());
+    }
+
+    [TestMethod]
     public async Task OwnedSteer_APluginCancellingOrDroppingImages_LeavesNoOrphanedCopiesOnDisk()
     {
         await using var fixture = await Fixture.CreateAsync();
@@ -284,7 +299,7 @@ public sealed class OwnedSessionPromptHookTests
 
         // Starts a turn that holds, steers the text into it, then lets the turn go on: the send of that turn settles with
         // its run. Returns the run that was steered and the result of the steer; the first turn is already read.
-        public async Task<(string RunId, OwnedSessionCommandResult Result)> SteerAsync(string text, IReadOnlyList<OwnedPromptImage>? images = null)
+        public async Task<(string RunId, OwnedSessionCommandResult Result)> SteerAsync(string text, IReadOnlyList<OwnedPromptImage>? images = null, bool withdraw = false)
         {
             if (images is { Count: > 0 })
                 await Host.ModelProviderInitializationService.RefreshProviderAsync(Provider.Descriptor.ProviderId).WithinAsync(TestDeadlines.Hang);
@@ -310,6 +325,11 @@ public sealed class OwnedSessionPromptHookTests
                 }).Receipt;
                 Assert.IsNotNull(receipt);
                 var result = await receipt.Completion.WithinAsync(TestDeadlines.Hang);
+                if (withdraw)
+                {
+                    Assert.AreEqual(OwnedSessionCommandOutcome.Completed, result.Outcome);
+                    Assert.AreEqual("withdrawn", await Host.Commands.TryWithdrawSteerAsync(Session.SessionId, receipt.ClientRequestId, timeout.Token));
+                }
                 hold.TrySetResult();
                 Assert.AreEqual(OwnedSessionCommandOutcome.Completed, (await send.Completion.WithinAsync(TestDeadlines.Hang)).Outcome);
                 return (runId, result);

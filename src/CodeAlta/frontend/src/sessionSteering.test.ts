@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { SessionAdmission, SessionReceiptPage, SessionRuntimeStateResponse, SessionSteerRequest } from "#neoastra";
+import { linkAttachment } from "./promptImages";
 import { createMutationCapability } from "./sessionOperations";
 import { captureSteering, createSteeringSubmissions } from "./sessionSteering";
 import { testLimit } from "./testTime";
@@ -16,6 +17,15 @@ test("a remote steer captures the files with its exact run", () => {
   assert.deepEqual(captured.images, [file]);
   assert.equal(captured.expectedRunId, "run");
   assert.ok(Object.isFrozen(captured.images));
+});
+
+test("steering folds links into the text and keeps only real attachments on the request", () => {
+  const folder = linkAttachment("folder", "docs", "[docs](docs)");
+  const file = { title: "notes.txt", mediaType: "text/plain", base64: "aGk=" };
+  assert.equal(captureSteering("epoch", "session", observation, "", "key", [file]), null);
+  const request = captureSteering("epoch", "session", observation, "", "key", [file, folder])!;
+  assert.equal(request.text, "[docs](docs)");
+  assert.deepEqual(request.images, [file]);
 });
 
 const signal = new AbortController().signal;

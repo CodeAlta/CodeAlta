@@ -476,7 +476,6 @@ public sealed class DesktopOwnedSessionTests
         var service = new SessionOperationsService("current", _ => throw new AssertFailedException("Send called"),
             _ => throw new AssertFailedException("Abort called"), steer =>
             {
-                if (steer.Images?.Any(static image => image is null) == true) throw new ArgumentException("Null image.");
                 seen = steer;
                 return new(OwnedSessionCommandAdmissionKind.Closed);
             });
