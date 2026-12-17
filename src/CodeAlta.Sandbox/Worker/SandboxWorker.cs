@@ -57,7 +57,17 @@ public static class SandboxWorker
         ArgumentNullException.ThrowIfNull(output);
         ArgumentNullException.ThrowIfNull(error);
         var channel = new SandboxWorkerChannel(input, output);
-        var first = await channel.ReadAsync().ConfigureAwait(false);
+        SandboxWorkerMessage? first;
+        try
+        {
+            first = await channel.ReadAsync().ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException and not OutOfMemoryException)
+        {
+            await BrowserRelay.TryWriteErrorAsync(error, $"Sandbox worker failed: {exception.Message}").ConfigureAwait(false);
+            throw;
+        }
+
         if (first is null) return;
         // A relay owns both streams until exit. A session worker can never switch into this mode.
         if (first.Type == SandboxWorkerMessageTypes.BrowserRelay)
@@ -75,8 +85,17 @@ public static class SandboxWorker
             return;
         }
 
-        await using var worker = new Session(channel);
-        await worker.RunAsync(first, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await using var worker = new Session(channel);
+            await worker.RunAsync(first, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException and not OutOfMemoryException)
+        {
+            // Take() redirects fd 2 to the null device; write session-worker failures to the preserved container error pipe.
+            await BrowserRelay.TryWriteErrorAsync(error, $"Sandbox worker failed: {exception.Message}").ConfigureAwait(false);
+            throw;
+        }
     }
 
     private sealed class Session : IAsyncDisposable

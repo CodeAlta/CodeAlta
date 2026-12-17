@@ -363,7 +363,7 @@ public sealed partial class SessionRuntimeService
     }
 
     private string WorkerCommandLine()
-        => SandboxWorkerCommandLine ?? $"\"{Environment.ProcessPath}\" {SandboxWorker.Option}";
+        => SandboxWorkerCommandLine ?? SandboxCommandLine.ForCurrentProcess();
 
     // The sandbox of a session runs only what it can hold; this says why it cannot run, for the user and the agent.
     private static string SandboxProblem(SessionSandbox sandbox)

@@ -37,8 +37,13 @@ public sealed class SandboxedProcess
 /// <summary>The worker of a sandboxed session, as CodeAlta talks to it: tool calls, and background commands.</summary>
 public sealed class SandboxWorkerClient : IAsyncDisposable
 {
+    private static readonly TimeSpan DiagnosticsWait = TimeSpan.FromSeconds(1);
+
     private readonly SandboxWorkerChannel _channel;
-    private readonly IAsyncDisposable? _process;
+    private readonly ISandboxProcess? _process;
+    private readonly BrowserRelay.StderrTail? _stderr;
+    private readonly Task? _draining;
+    private readonly Task<int?>? _exit;
     private readonly ConcurrentDictionary<long, Call> _calls = new();
     private readonly ConcurrentDictionary<long, TaskCompletionSource<SandboxWorkerMessage>> _files = new();
     private readonly ConcurrentDictionary<long, SandboxedProcess> _processes = new();
@@ -49,10 +54,17 @@ public sealed class SandboxWorkerClient : IAsyncDisposable
     private long _nextId;
     private string? _ended;
 
-    private SandboxWorkerClient(SandboxWorkerChannel channel, IAsyncDisposable? process)
+    private SandboxWorkerClient(SandboxWorkerChannel channel, ISandboxProcess? process)
     {
         _channel = channel;
         _process = process;
+        if (process is not null)
+        {
+            _stderr = new BrowserRelay.StderrTail(BrowserRelay.MaxStderrTailBytes);
+            _draining = _stderr.DrainAsync(process.StandardError, CancellationToken.None);
+            _exit = ObserveExitAsync(process);
+        }
+
         _reading = Task.Run(ReadAsync);
     }
 
@@ -170,6 +182,8 @@ public sealed class SandboxWorkerClient : IAsyncDisposable
         }
         catch (Exception exception) when (exception is IOException or ObjectDisposedException or OperationCanceledException)
         {
+            if (Volatile.Read(ref _ended) is null && _process is not null && Volatile.Read(ref _disposed) == 0 && !_closing.IsCancellationRequested)
+                End(await FormatEndedReasonAsync($"The worker of the sandbox stopped: {exception.Message}").ConfigureAwait(false));
             return Failure(invocation.ToolName, Volatile.Read(ref _ended) ?? exception.Message);
         }
         finally
@@ -226,24 +240,45 @@ public sealed class SandboxWorkerClient : IAsyncDisposable
             // The reader stops with its stream.
         }
 
+        if (_draining is not null)
+        {
+            try
+            {
+                await _draining.WaitAsync(TimeSpan.FromMilliseconds(500)).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+            }
+        }
+
         _closing.Dispose();
     }
 
     private async Task InitializeAsync(SandboxWorkerInit init, CancellationToken cancellationToken)
     {
-        await _channel.WriteAsync(new SandboxWorkerMessage
+        try
         {
-            Type = SandboxWorkerMessageTypes.Init,
-            SessionId = init.SessionId,
-            ProviderId = init.ProviderId,
-            WorkingDirectory = init.WorkingDirectory,
-            WritableRoots = [.. init.WritableRoots],
-            ProtectedRoots = init.ProtectedRoots.Count > 0 ? [.. init.ProtectedRoots] : null,
-            Scratchpad = init.Scratchpad,
-            TemporaryFolders = [.. init.TemporaryFolders],
-            Home = init.Home,
-            CommandGuard = init.CommandGuard,
-        }, cancellationToken).ConfigureAwait(false);
+            await _channel.WriteAsync(new SandboxWorkerMessage
+            {
+                Type = SandboxWorkerMessageTypes.Init,
+                SessionId = init.SessionId,
+                ProviderId = init.ProviderId,
+                WorkingDirectory = init.WorkingDirectory,
+                WritableRoots = [.. init.WritableRoots],
+                ProtectedRoots = init.ProtectedRoots.Count > 0 ? [.. init.ProtectedRoots] : null,
+                Scratchpad = init.Scratchpad,
+                TemporaryFolders = [.. init.TemporaryFolders],
+                Home = init.Home,
+                CommandGuard = init.CommandGuard,
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested && exception is IOException or ObjectDisposedException)
+        {
+            var reason = await FormatEndedReasonAsync("The worker of the sandbox ended.").ConfigureAwait(false);
+            End(reason);
+            throw new SandboxUnavailableException(Volatile.Read(ref _ended) ?? reason, exception);
+        }
+
         try
         {
             await _ready.Task.WaitAsync(TimeSpan.FromSeconds(60), cancellationToken).ConfigureAwait(false);
@@ -263,11 +298,11 @@ public sealed class SandboxWorkerClient : IAsyncDisposable
                 Dispatch(message);
             }
 
-            End("The worker of the sandbox ended.");
+            End(await FormatEndedReasonAsync("The worker of the sandbox ended.").ConfigureAwait(false));
         }
         catch (Exception exception) when (exception is IOException or ObjectDisposedException or InvalidDataException or JsonException)
         {
-            End($"The worker of the sandbox stopped: {exception.Message}");
+            End(await FormatEndedReasonAsync($"The worker of the sandbox stopped: {exception.Message}").ConfigureAwait(false));
         }
     }
 
@@ -380,7 +415,45 @@ public sealed class SandboxWorkerClient : IAsyncDisposable
         }
         catch (Exception exception) when (exception is IOException or ObjectDisposedException or OperationCanceledException)
         {
-            End(exception.Message);
+            End(await FormatEndedReasonAsync(exception.Message).ConfigureAwait(false));
+        }
+    }
+
+    private async Task<string> FormatEndedReasonAsync(string summary)
+    {
+        if (_process is null || Volatile.Read(ref _disposed) != 0 || _closing.IsCancellationRequested) return summary;
+        try
+        {
+            await Task.WhenAll(_draining!, _exit!).WaitAsync(DiagnosticsWait, _closing.Token).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+        }
+        catch (OperationCanceledException)
+        {
+        }
+
+        if (Volatile.Read(ref _disposed) != 0) return summary;
+        var stderr = _stderr!.Snapshot();
+        var exitCode = _exit!.IsCompletedSuccessfully ? _exit.Result : null;
+        var status = exitCode is int code and not (0 or -1)
+            ? CodeAlta.Core.Processes.BrowserRelayDiagnostics.FormatExitStatus("Worker", code)
+            : null;
+        if (status is not null && !string.IsNullOrEmpty(stderr)) return $"{summary} {status}\n{stderr}";
+        if (status is not null) return $"{summary} {status}";
+        if (!string.IsNullOrEmpty(stderr)) return $"{summary}\n{stderr}";
+        return summary;
+    }
+
+    private static async Task<int?> ObserveExitAsync(ISandboxProcess process)
+    {
+        try
+        {
+            return await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            return null;
         }
     }
 

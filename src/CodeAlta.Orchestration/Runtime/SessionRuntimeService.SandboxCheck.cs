@@ -54,11 +54,14 @@ public sealed partial class SessionRuntimeService
         // and the shell would not start in a folder below it.
         var folder = Directory.CreateDirectory(Path.Combine(EffectiveSandboxDataRoot, "check", Guid.NewGuid().ToString("N")[..12])).FullName;
         var sessionId = "sandbox-check-" + Guid.NewGuid().ToString("N");
+        var scratchpad = SandboxScratchpadOf(sessionId);
         try
         {
             // The variables the profile sets are read as for a session of no space and no project: a secret that is not set fails the start.
             var (withValues, variableProblem) = ResolveSandboxVariables(profile!, SandboxVariableResolver(SecretScope.None, null));
-            var start = new SessionSandboxStart(sessionId, "check", withValues, new SandboxSessionFolders { WorkingDirectory = folder }, [], CommandGuard: false)
+            // Include a per-check scratchpad so the check exercises the same parent-chain denies as real sessions.
+            var start = new SessionSandboxStart(sessionId, "check", withValues,
+                new SandboxSessionFolders { WorkingDirectory = folder, Scratchpad = scratchpad }, [], CommandGuard: false)
             {
                 VariableProblem = variableProblem,
             };
@@ -79,12 +82,15 @@ public sealed partial class SessionRuntimeService
         finally
         {
             await SandboxWorkers.StopAsync(sessionId).ConfigureAwait(false);
-            try
+            foreach (var directory in new[] { folder, scratchpad })
             {
-                Directory.Delete(folder, recursive: true);
-            }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-            {
+                try
+                {
+                    if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                }
             }
         }
     }

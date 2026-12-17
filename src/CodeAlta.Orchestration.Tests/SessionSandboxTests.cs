@@ -926,6 +926,9 @@ public sealed class SessionSandboxTests
         Assert.IsTrue(steps.Take(4).All(static step => step.Passed), string.Join("\n", steps));
         Assert.HasCount(1, backend.Starts);
         Assert.AreEqual("strict", backend.Starts[0].ProfileName);
+        var checkScratchpad = backend.Starts[0].ReadWrite.SingleOrDefault(path => path.StartsWith(Path.Combine(f.Runtime.ScratchpadRoot, "sandbox"), StringComparison.OrdinalIgnoreCase));
+        Assert.IsNotNull(checkScratchpad, "the sandbox check exercises a scratchpad under the CodeAlta root, like real sessions");
+        Assert.IsFalse(Directory.Exists(checkScratchpad), "the check cleans up its temporary scratchpad");
     }
 
     [TestMethod]

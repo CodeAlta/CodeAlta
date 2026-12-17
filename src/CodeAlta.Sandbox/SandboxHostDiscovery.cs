@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using MxcFilesystem = Microsoft.Mxc.Sdk.V1.Policy.Filesystem;
@@ -184,22 +185,58 @@ public static class SandboxHostDiscovery
 
     // CodeAlta's own folder, which holds the worker, and the .NET runtime it runs on.
     private static IReadOnlyList<string> ProgramFolders()
-    {
-        var folders = new List<string> { Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory) };
-        // The .NET root: the process when it is `dotnet`, else DOTNET_ROOT, else the places installers use.
-        var processFolder = Path.GetDirectoryName(Environment.ProcessPath);
-        string?[] candidates =
-        [
-            processFolder is not null && Path.GetFileNameWithoutExtension(Environment.ProcessPath)!.Equals("dotnet", StringComparison.OrdinalIgnoreCase) ? processFolder : null,
+        => ProgramFolders(
+            AppContext.BaseDirectory,
+            Environment.ProcessPath,
+            RuntimeEnvironment.GetRuntimeDirectory(),
             Environment.GetEnvironmentVariable("DOTNET_ROOT"),
-            OperatingSystem.IsWindows() ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "dotnet") : null,
-            OperatingSystem.IsMacOS() ? "/usr/local/share/dotnet" : null,
-            OperatingSystem.IsLinux() ? "/usr/share/dotnet" : null,
-            OperatingSystem.IsLinux() ? "/usr/lib/dotnet" : null,
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".dotnet"),
-        ];
-        var root = candidates.FirstOrDefault(static folder => !string.IsNullOrWhiteSpace(folder) && Directory.Exists(Path.Combine(folder, "shared")));
-        if (root is not null) folders.Add(Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)));
-        return folders;
+            [
+                OperatingSystem.IsWindows() ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "dotnet") : null,
+                OperatingSystem.IsMacOS() ? "/usr/local/share/dotnet" : null,
+                OperatingSystem.IsLinux() ? "/usr/share/dotnet" : null,
+                OperatingSystem.IsLinux() ? "/usr/lib/dotnet" : null,
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".dotnet"),
+            ],
+            Directory.Exists);
+
+    internal static IReadOnlyList<string> ProgramFolders(
+        string baseDirectory,
+        string? processPath,
+        string? runtimeDirectory,
+        string? dotnetRootEnv,
+        IEnumerable<string?> fallbackDotnetRoots,
+        Func<string, bool> directoryExists)
+    {
+        var folders = new List<string> { Path.TrimEndingDirectorySeparator(Path.GetFullPath(baseDirectory)) };
+        var runtimeRoot = DotnetRootOf(runtimeDirectory);
+        var processFolder = !string.IsNullOrWhiteSpace(processPath)
+            && Path.GetFileNameWithoutExtension(processPath).Equals("dotnet", StringComparison.OrdinalIgnoreCase)
+            ? Path.GetDirectoryName(processPath)
+            : null;
+        // Always grant the actual .NET installation hosting this process (for example ~/.dotnet or Homebrew, even when
+        // /usr/local/share/dotnet also exists from an older SDK), plus an explicit DOTNET_ROOT if it differs.
+        foreach (var primary in new[] { runtimeRoot, processFolder, dotnetRootEnv })
+        {
+            if (!string.IsNullOrWhiteSpace(primary) && directoryExists(Path.Combine(primary, "shared")))
+                folders.Add(Path.TrimEndingDirectorySeparator(Path.GetFullPath(primary)));
+        }
+
+        if (folders.Count == 1)
+        {
+            var fallback = fallbackDotnetRoots.FirstOrDefault(folder => !string.IsNullOrWhiteSpace(folder) && directoryExists(Path.Combine(folder, "shared")));
+            if (fallback is not null) folders.Add(Path.TrimEndingDirectorySeparator(Path.GetFullPath(fallback)));
+        }
+
+        return [.. folders.Distinct(SandboxPolicyBuilder.PathComparer)];
+    }
+
+    internal static string? DotnetRootOf(string? runtimeDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(runtimeDirectory)) return null;
+        var framework = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(runtimeDirectory));
+        var shared = Path.GetDirectoryName(framework);
+        var root = Path.GetDirectoryName(shared);
+        return root is not null && string.Equals(Path.GetFileName(framework), "Microsoft.NETCore.App", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(Path.GetFileName(shared), "shared", StringComparison.OrdinalIgnoreCase) ? root : null;
     }
 }

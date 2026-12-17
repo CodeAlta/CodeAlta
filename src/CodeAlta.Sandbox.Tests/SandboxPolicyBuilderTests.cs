@@ -1091,6 +1091,42 @@ public sealed class SandboxPolicyBuilderTests
         }
     }
 
+    [TestMethod]
+    public void ProgramFolders_IncludesRunningRuntimeRootEvenWhenOlderFallbackInstallExists()
+    {
+        using var temp = new TempTree();
+        var appDir = temp.Folder("app");
+        var userDotnet = temp.Folder("home/.dotnet");
+        var userRuntime = temp.Folder("home/.dotnet/shared/Microsoft.NETCore.App/11.0.0");
+        var systemDotnet = temp.Folder("system/dotnet");
+        temp.Folder("system/dotnet/shared/Microsoft.NETCore.App/8.0.0");
+        var explicitRoot = temp.Folder("brew/dotnet");
+        temp.Folder("brew/dotnet/shared/Microsoft.NETCore.App/11.0.0");
+
+        var withoutEnv = SandboxHostDiscovery.ProgramFolders(
+            appDir,
+            Path.Combine(appDir, "alta"),
+            userRuntime,
+            dotnetRootEnv: null,
+            [systemDotnet, userDotnet],
+            Directory.Exists);
+
+        CollectionAssert.Contains(withoutEnv.ToList(), appDir);
+        CollectionAssert.Contains(withoutEnv.ToList(), userDotnet);
+        CollectionAssert.DoesNotContain(withoutEnv.ToList(), systemDotnet);
+
+        var withEnv = SandboxHostDiscovery.ProgramFolders(
+            appDir,
+            Path.Combine(appDir, "alta"),
+            userRuntime,
+            dotnetRootEnv: explicitRoot,
+            [systemDotnet],
+            Directory.Exists);
+
+        CollectionAssert.Contains(withEnv.ToList(), userDotnet);
+        CollectionAssert.Contains(withEnv.ToList(), explicitRoot);
+    }
+
     private static SandboxPolicy Build(TempTree temp, ResolvedSandboxProfile profile, string workingDirectory, Dictionary<string, string>? session = null,
         IReadOnlyList<string>? repositories = null)
         => SandboxPolicyBuilder.Build(profile, new SandboxSessionFolders { WorkingDirectory = workingDirectory, Repositories = repositories ?? [] },

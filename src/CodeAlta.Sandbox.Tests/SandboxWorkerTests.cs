@@ -206,6 +206,125 @@ public sealed class SandboxWorkerTests
         Assert.AreEqual("Container exited unexpectedly.", Core.Processes.BrowserRelayDiagnostics.FormatExitStatus("Container", null, isWindows: false, isMacOS: false));
     }
 
+    [TestMethod]
+    public async Task SandboxWorkerClient_StartAsync_ReportsStderrAndExitCodeWhenWorkerExitsBeforeReady()
+    {
+        using var temp = new TempTree();
+        var project = temp.Folder("project");
+        var policy = SandboxPolicyBuilder.Build(SandboxProfiles.Resolve("strict", []),
+            new SandboxSessionFolders { WorkingDirectory = project },
+            new SandboxHost { DataRoot = temp.Folder("data"), HomeDirectory = temp.Folder("home"), Environment = new Dictionary<string, string>() },
+            [], "s1");
+
+        using var stdin = new MemoryStream();
+        using var stdout = new MemoryStream();
+        using var stderr = new MemoryStream(Encoding.UTF8.GetBytes("/bin/sh: /Users/alice/Applications/CodeAlta.app/Contents/MacOS/CodeAlta: Operation not permitted\n"));
+        var backend = new FakeSandboxBackend(new FakeSandboxProcess(stdin, stdout, stderr, exitCode: 126));
+
+        var error = await Assert.ThrowsExactlyAsync<SandboxUnavailableException>(() =>
+            SandboxWorkerClient.StartAsync(backend, policy, "worker", null,
+                new SandboxWorkerInit("s1", "openrouter", project, [project], null, null, false), CancellationToken.None).WithinAsync(Deadline));
+
+        StringAssert.Contains(error.Message, "The worker of the sandbox ended.");
+        StringAssert.Contains(error.Message, "Worker exited with code 126.");
+        StringAssert.Contains(error.Message, "Operation not permitted");
+    }
+
+    [TestMethod]
+    public async Task SandboxWorkerClient_StartAsync_ReportsStderrAndExitCodeWhenInitWriteFails()
+    {
+        using var temp = new TempTree();
+        var project = temp.Folder("project");
+        var policy = SandboxPolicyBuilder.Build(SandboxProfiles.Resolve("strict", []),
+            new SandboxSessionFolders { WorkingDirectory = project },
+            new SandboxHost { DataRoot = temp.Folder("data"), HomeDirectory = temp.Folder("home"), Environment = new Dictionary<string, string>() },
+            [], "s1");
+
+        using var stdin = new AnonymousPipeServerStream(PipeDirection.Out);
+        using (var clientEnd = new AnonymousPipeClientStream(PipeDirection.In, stdin.ClientSafePipeHandle))
+        {
+            stdin.DisposeLocalCopyOfClientHandle();
+            // Close the worker's read end immediately to trigger a broken pipe (IOException) on the Init write.
+        }
+
+        using var stdout = new MemoryStream();
+        using var stderr = new MemoryStream(Encoding.UTF8.GetBytes("You must install or update .NET to run this application.\n"));
+        var backend = new FakeSandboxBackend(new FakeSandboxProcess(stdin, stdout, stderr, exitCode: 150));
+
+        var error = await Assert.ThrowsExactlyAsync<SandboxUnavailableException>(() =>
+            SandboxWorkerClient.StartAsync(backend, policy, "worker", null,
+                new SandboxWorkerInit("s1", "openrouter", project, [project], null, null, false), CancellationToken.None).WithinAsync(Deadline));
+
+        StringAssert.Contains(error.Message, "Worker exited with code 150.");
+        StringAssert.Contains(error.Message, "You must install or update .NET");
+    }
+
+    [TestMethod]
+    public async Task SandboxWorkerClient_InvokeAsync_ReportsStderrAndExitCodeWhenWorkerCrashesMidSession()
+    {
+        using var temp = new TempTree();
+        var project = temp.Folder("project");
+        var policy = SandboxPolicyBuilder.Build(SandboxProfiles.Resolve("strict", []),
+            new SandboxSessionFolders { WorkingDirectory = project },
+            new SandboxHost { DataRoot = temp.Folder("data"), HomeDirectory = temp.Folder("home"), Environment = new Dictionary<string, string>() },
+            [], "s1");
+
+        using var toWorker = new AnonymousPipeServerStream(PipeDirection.Out);
+        using var workerInput = new AnonymousPipeClientStream(PipeDirection.In, toWorker.ClientSafePipeHandle);
+        using var fromWorker = new AnonymousPipeServerStream(PipeDirection.Out);
+        using var hostInput = new AnonymousPipeClientStream(PipeDirection.In, fromWorker.ClientSafePipeHandle);
+        using var errWrite = new AnonymousPipeServerStream(PipeDirection.Out);
+        using var errRead = new AnonymousPipeClientStream(PipeDirection.In, errWrite.ClientSafePipeHandle);
+        var exit = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var process = new FakeSandboxProcess(toWorker, hostInput, errRead, exit);
+        var backend = new FakeSandboxBackend(process);
+
+        var workerTask = Task.Run(async () =>
+        {
+            var channel = new SandboxWorkerChannel(workerInput, fromWorker);
+            var init = await channel.ReadAsync();
+            Assert.AreEqual(SandboxWorkerMessageTypes.Init, init?.Type);
+            await channel.WriteAsync(new SandboxWorkerMessage { Type = SandboxWorkerMessageTypes.Ready, ProcessId = 42 }, CancellationToken.None);
+            _ = await channel.ReadAsync();
+            await errWrite.WriteAsync("Fatal error: worker crashed\n"u8.ToArray());
+            await errWrite.FlushAsync();
+            errWrite.Dispose();
+            fromWorker.Dispose();
+            exit.TrySetResult(134);
+        });
+
+        await using var client = await SandboxWorkerClient.StartAsync(backend, policy, "worker", null,
+            new SandboxWorkerInit("s1", "openrouter", project, [project], null, null, false), CancellationToken.None).WithinAsync(Deadline);
+
+        var result = await client.InvokeAsync(Call("shell_command", new { command = "echo test" }),
+            Host((_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce))), CancellationToken.None).WithinAsync(Deadline);
+
+        await workerTask.WithinAsync(Deadline);
+        Assert.IsFalse(result.Success);
+        StringAssert.Contains(result.Error, "The worker of the sandbox ended.");
+        StringAssert.Contains(result.Error, "Worker exited with code 134");
+        StringAssert.Contains(result.Error, "Fatal error: worker crashed");
+    }
+
+    [TestMethod]
+    public async Task SandboxWorker_RunAsync_WritesSessionFailureToPreservedErrorStream()
+    {
+        using var toWorker = new AnonymousPipeServerStream(PipeDirection.Out);
+        using var workerInput = new AnonymousPipeClientStream(PipeDirection.In, toWorker.ClientSafePipeHandle);
+        using var fromWorker = new AnonymousPipeServerStream(PipeDirection.Out);
+        using var hostInput = new AnonymousPipeClientStream(PipeDirection.In, fromWorker.ClientSafePipeHandle);
+        using var errorBuffer = new MemoryStream();
+
+        var workerTask = Task.Run(() => SandboxWorker.RunAsync(workerInput, fromWorker, errorBuffer, CancellationToken.None));
+        var channel = new SandboxWorkerChannel(hostInput, toWorker);
+        await channel.WriteAsync(new SandboxWorkerMessage { Type = SandboxWorkerMessageTypes.Invoke, Id = 1, Tool = "shell_command" }, CancellationToken.None).WithinAsync(Deadline);
+        toWorker.Dispose();
+
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(() => workerTask.WithinAsync(Deadline));
+        var error = Encoding.UTF8.GetString(errorBuffer.ToArray());
+        StringAssert.Contains(error, "Sandbox worker failed: A worker must be initialized.");
+    }
+
     private sealed class FakeSandboxBackend(ISandboxProcess process) : ISandboxBackend
     {
         public SandboxAvailability GetAvailability() => new(true, "fake", null, null, new HashSet<SandboxNetwork> { SandboxNetwork.Off, SandboxNetwork.Hosts, SandboxNetwork.On });
@@ -214,14 +333,27 @@ public sealed class SandboxWorkerTests
             => Task.FromResult(process);
     }
 
-    private sealed class FakeSandboxProcess(Stream input, Stream output, Stream error, int? exitCode) : ISandboxProcess
+    private sealed class FakeSandboxProcess(Stream input, Stream output, Stream error, TaskCompletionSource<int>? exit) : ISandboxProcess
     {
-        private readonly TaskCompletionSource<int> _exit = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource<int> _exit = exit ?? new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public FakeSandboxProcess(Stream input, Stream output, Stream error, int? exitCode)
+            : this(input, output, error, exitCode is int code ? Completed(code) : null)
+        {
+        }
+
+        private static TaskCompletionSource<int> Completed(int code)
+        {
+            var source = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+            source.TrySetResult(code);
+            return source;
+        }
+
         public int Id => 1;
         public Stream StandardInput { get; } = input;
         public Stream StandardOutput { get; } = output;
         public Stream StandardError { get; } = error;
-        public Task<int> WaitForExitAsync(CancellationToken cancellationToken) => exitCode is int code ? Task.FromResult(code) : _exit.Task;
+        public Task<int> WaitForExitAsync(CancellationToken cancellationToken) => _exit.Task;
         public void Kill() => _exit.TrySetResult(137);
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
