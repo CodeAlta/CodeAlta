@@ -51,6 +51,7 @@ public sealed class SandboxWorkerClient : IAsyncDisposable
     private readonly CancellationToken _closingToken;
     private readonly CancellationTokenSource _closing = new();
     private int _disposed;
+    private int _ending;
     private readonly Task _reading;
     private long _nextId;
     private string? _ended;
@@ -74,7 +75,7 @@ public sealed class SandboxWorkerClient : IAsyncDisposable
     internal TimeSpan CancelGrace { get; set; } = TimeSpan.FromSeconds(30);
 
     /// <summary>Gets whether the worker is gone: its process ended, or it broke the protocol.</summary>
-    public bool HasEnded => Volatile.Read(ref _ended) is not null;
+    public bool HasEnded => Volatile.Read(ref _ending) != 0 || Volatile.Read(ref _ended) is not null;
 
     /// <summary>Gets the process id of the worker as it reported it, once it is ready.</summary>
     public int? WorkerProcessId { get; private set; }
@@ -318,10 +319,12 @@ public sealed class SandboxWorkerClient : IAsyncDisposable
                 Dispatch(message);
             }
 
+            Volatile.Write(ref _ending, 1);
             End(await FormatEndedReasonAsync("The worker of the sandbox ended.").ConfigureAwait(false));
         }
         catch (Exception exception) when (exception is IOException or ObjectDisposedException or InvalidDataException or JsonException)
         {
+            Volatile.Write(ref _ending, 1);
             End(await FormatEndedReasonAsync($"The worker of the sandbox stopped: {exception.Message}").ConfigureAwait(false));
         }
     }
@@ -414,6 +417,7 @@ public sealed class SandboxWorkerClient : IAsyncDisposable
 
     private void End(string reason)
     {
+        Volatile.Write(ref _ending, 1);
         if (Interlocked.CompareExchange(ref _ended, reason, null) is not null) return;
         _ready.TrySetResult(reason);
         foreach (var file in _files.Values) file.TrySetResult(new SandboxWorkerMessage { Type = SandboxWorkerMessageTypes.BrowserFile, Error = reason });
@@ -441,6 +445,7 @@ public sealed class SandboxWorkerClient : IAsyncDisposable
 
     private async Task<string> WriteFailedAsync(Exception exception)
     {
+        Volatile.Write(ref _ending, 1);
         if (Volatile.Read(ref _ended) is { } ended) return ended;
         var reason = await FormatEndedReasonAsync($"The worker of the sandbox stopped: {exception.Message}").ConfigureAwait(false);
         End(reason);

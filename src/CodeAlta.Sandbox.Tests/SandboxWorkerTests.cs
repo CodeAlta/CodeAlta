@@ -336,6 +336,46 @@ public sealed class SandboxWorkerTests
     }
 
     [TestMethod]
+    public async Task SandboxWorkerClient_HasEndedTurnsTrueImmediatelyWhileStderrDrains()
+    {
+        using var temp = new TempTree();
+        var project = temp.Folder("project");
+        var policy = SandboxPolicyBuilder.Build(SandboxProfiles.Resolve("strict", []),
+            new SandboxSessionFolders { WorkingDirectory = project },
+            new SandboxHost { DataRoot = temp.Folder("data"), HomeDirectory = temp.Folder("home"), Environment = new Dictionary<string, string>() },
+            [], "s1");
+
+        using var toWorker = new AnonymousPipeServerStream(PipeDirection.Out);
+        using var workerInput = new AnonymousPipeClientStream(PipeDirection.In, toWorker.ClientSafePipeHandle);
+        using var fromWorker = new AnonymousPipeServerStream(PipeDirection.Out);
+        using var hostInput = new AnonymousPipeClientStream(PipeDirection.In, fromWorker.ClientSafePipeHandle);
+        using var errWrite = new AnonymousPipeServerStream(PipeDirection.Out);
+        using var errRead = new AnonymousPipeClientStream(PipeDirection.In, errWrite.ClientSafePipeHandle);
+        var exit = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var backend = new FakeSandboxBackend(new FakeSandboxProcess(toWorker, hostInput, errRead, exit));
+
+        var workerTask = Task.Run(async () =>
+        {
+            var channel = new SandboxWorkerChannel(workerInput, fromWorker);
+            _ = await channel.ReadAsync();
+            await channel.WriteAsync(new SandboxWorkerMessage { Type = SandboxWorkerMessageTypes.Ready, ProcessId = 42 }, CancellationToken.None);
+        });
+
+        await using var client = await SandboxWorkerClient.StartAsync(backend, policy, "worker", null,
+            new SandboxWorkerInit("s1", "openrouter", project, [project], null, null, false), CancellationToken.None).WithinAsync(Deadline);
+        await workerTask.WithinAsync(Deadline);
+
+        // Close protocol stdout while stderr and process exit are still pending (within the 1 s diagnostics drain window).
+        fromWorker.Dispose();
+        var watch = Stopwatch.StartNew();
+        while (!client.HasEnded && watch.Elapsed < TimeSpan.FromMilliseconds(500)) await Task.Delay(10);
+        Assert.IsTrue(client.HasEnded, "HasEnded must turn true immediately so SessionSandboxWorkers replaces the dead worker instead of reusing it");
+
+        errWrite.Dispose();
+        exit.TrySetResult(1);
+    }
+
+    [TestMethod]
     public async Task SandboxWorker_RunAsync_WritesSessionFailureToPreservedErrorStream()
     {
         using var toWorker = new AnonymousPipeServerStream(PipeDirection.Out);
