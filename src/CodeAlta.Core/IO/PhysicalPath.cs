@@ -36,17 +36,23 @@ public static partial class PhysicalPath
     /// </summary>
     /// <param name="fullPath">A full path.</param>
     /// <returns>The path with its links resolved.</returns>
+    /// <exception cref="ArgumentException">The path contains a null character.</exception>
     /// <exception cref="IOException">The path goes through too many links, or a folder could not be read.</exception>
     /// <exception cref="UnauthorizedAccessException">A folder could not be read.</exception>
-    public static string Resolve(string fullPath) => Resolve(fullPath, 0, out _);
-
-    internal static string Resolve(string fullPath, out bool isDirectory) => Resolve(fullPath, 0, out isDirectory);
+    public static string Resolve(string fullPath)
+    {
+        ArgumentNullException.ThrowIfNull(fullPath);
+        // Win32 would otherwise inspect only the prefix before the first null.
+        if (fullPath.Contains('\0')) throw new ArgumentException("The path contains a null character.", nameof(fullPath));
+        return Resolve(fullPath, 0, out _);
+    }
 
     /// <summary>
     /// Resolves a single direct child segment beneath an already-resolved physical parent directory.
     /// </summary>
     internal static string ResolveChild(string resolvedParent, string segment, out bool isDirectory)
     {
+        if (segment.Contains('\0')) throw new ArgumentException("The name contains a null character.", nameof(segment));
         var next = Path.Combine(resolvedParent, segment);
         if (OperatingSystem.IsWindows())
         {
@@ -251,6 +257,7 @@ public static partial class PhysicalPath
     public static string AsStored(string fullPath)
     {
         ArgumentNullException.ThrowIfNull(fullPath);
+        if (fullPath.Contains('\0')) return fullPath;
         var root = Path.GetPathRoot(fullPath);
         if (string.IsNullOrEmpty(root)) return fullPath;
         var current = OperatingSystem.IsWindows() ? root.ToUpperInvariant() : root;

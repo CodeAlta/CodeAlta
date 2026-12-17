@@ -18,11 +18,9 @@ public sealed class PhysicalPathTests
         Assert.AreEqual("MixedCaseDir", Path.GetFileName(expectedDir));
         Assert.AreEqual("PromptFile.md", Path.GetFileName(expectedFile));
 
-        if (OperatingSystem.IsWindows() || OperatingSystem.IsMacOS())
-        {
-            var upper = Path.Combine(temp.Path, "MIXEDCASEDIR", "PROMPTFILE.MD");
-            Assert.AreEqual(expectedFile, PhysicalPath.AsStored(upper));
-        }
+        var upper = Path.Combine(temp.Path, "MIXEDCASEDIR", "PROMPTFILE.MD");
+        Assert.AreEqual(File.Exists(upper) ? expectedFile : Path.Combine(PhysicalPath.AsStored(temp.Path), "MIXEDCASEDIR", "PROMPTFILE.MD"),
+            PhysicalPath.AsStored(upper));
 
         var missing = Path.Combine(sub, "DoesNotExist", "Leaf.md");
         var storedMissing = PhysicalPath.AsStored(missing);
@@ -30,11 +28,39 @@ public sealed class PhysicalPathTests
     }
 
     [TestMethod]
+    public void WindowsLookups_DoNotTruncateAtEmbeddedNull()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var temp = TestTempDirectory.Create();
+        var directory = Directory.CreateDirectory(Path.Combine(temp.Path, "folder")).FullName;
+        var invalid = directory + "\0suffix";
+        Assert.AreEqual("folder\0suffix", Path.GetFileName(PhysicalPath.AsStored(invalid)));
+        Assert.ThrowsExactly<ArgumentException>(() => PhysicalPath.Resolve(invalid));
+    }
+
+    [TestMethod]
+    public void WindowsLongPath_ResolvesDirectoryLinkAndFindsStoredCase()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var temp = TestTempDirectory.Create();
+        var parent = Directory.CreateDirectory(Path.Combine(temp.Path, new string('a', 100), new string('b', 100))).FullName;
+        var target = Directory.CreateDirectory(Path.Combine(temp.Path, "target")).FullName;
+        var link = Path.Combine(parent, "DirectoryLink");
+        if (!TryCreateDirectorySymlink(link, target))
+        {
+            Assert.Inconclusive("Creating directory symbolic links is not permitted in this environment.");
+        }
+
+        Assert.AreEqual(PhysicalPath.Resolve(target), PhysicalPath.Resolve(link));
+        var upper = Path.Combine(parent, "DIRECTORYLINK");
+        Assert.AreEqual(Directory.Exists(upper) ? "DirectoryLink" : "DIRECTORYLINK", Path.GetFileName(PhysicalPath.AsStored(upper)));
+    }
+
+    [TestMethod]
     public void ResolveChild_MatchesResolveForExistingMissingAndDirectoryEntries()
     {
         using var temp = TestTempDirectory.Create();
-        var resolvedRoot = PhysicalPath.Resolve(temp.Path, out var rootIsDir);
-        Assert.IsTrue(rootIsDir);
+        var resolvedRoot = PhysicalPath.Resolve(temp.Path);
 
         var sub = Directory.CreateDirectory(Path.Combine(temp.Path, "agents")).FullName;
         var file = Path.Combine(sub, "agent-01.prompt.md");
@@ -42,7 +68,7 @@ public sealed class PhysicalPathTests
 
         var resolvedSub = PhysicalPath.ResolveChild(resolvedRoot, "agents", out var subIsDir);
         Assert.IsTrue(subIsDir);
-        Assert.AreEqual(PhysicalPath.Resolve(sub), resolvedSub);
+        Assert.AreEqual(PhysicalPath.Resolve(sub + Path.DirectorySeparatorChar), resolvedSub);
 
         var resolvedFile = PhysicalPath.ResolveChild(resolvedSub, "agent-01.prompt.md", out var fileIsDir);
         Assert.IsFalse(fileIsDir);
@@ -75,8 +101,51 @@ public sealed class PhysicalPathTests
         var paths = new PrivatePluginPaths([profile]);
         Assert.IsTrue(paths.Allows(prompts));
         Assert.IsTrue(paths.Allows(allowedSibling));
-        Assert.IsFalse(paths.Allows(linkedFile), "A sibling symlink targeting a private plugin file must be rejected even when its parent directory is cached.");
+        Assert.IsFalse(paths.Allows(linkedFile), "A sibling symlink targeting a private plugin file must be rejected after checking its parent directory.");
         Assert.IsFalse(paths.Allows(privateFile));
+    }
+
+    [TestMethod]
+    public void PrivatePluginPaths_RechecksAncestorsAfterDirectoryReplacement()
+    {
+        using var temp = TestTempDirectory.Create();
+        var profile = Path.Combine(temp.Path, "profile");
+        var store = Directory.CreateDirectory(Path.Combine(profile, "external-plugins")).FullName;
+        var packages = Directory.CreateDirectory(Path.Combine(store, "packages")).FullName;
+        File.WriteAllText(Path.Combine(packages, "agent.md"), "private");
+        var parent = Path.Combine(temp.Path, "public");
+        var folder = Directory.CreateDirectory(Path.Combine(parent, "packages")).FullName;
+        var paths = new PrivatePluginPaths([profile]);
+        Assert.IsTrue(paths.Allows(folder));
+        Assert.IsTrue(paths.CoveredByDenies(folder, []));
+
+        Directory.Delete(parent, recursive: true);
+        if (!TryCreateDirectorySymlink(parent, store))
+        {
+            Assert.Inconclusive("Creating directory symbolic links is not permitted in this environment.");
+        }
+
+        Assert.IsFalse(paths.Allows(Path.Combine(folder, "agent.md")));
+        Assert.IsFalse(paths.Allows(folder));
+        Assert.IsFalse(paths.CoveredByDenies(folder, []));
+    }
+
+    [TestMethod]
+    public void OtherTools_BrokenProfileDoesNotMaskRootOrHomeErrors()
+    {
+        using var temp = TestTempDirectory.Create();
+        var home = temp.Path;
+        var profile = Path.Combine(home, ".alta");
+        if (!TryCreateDirectorySymlink(profile, profile)
+            || !TryCreateDirectorySymlink(Path.Combine(home, ".claude"), Path.GetPathRoot(home)!))
+        {
+            Assert.Inconclusive("Creating directory symbolic links is not permitted in this environment.");
+        }
+
+        var tools = Agent.OtherToolFolders.Resolve(home, copilotFolder: home);
+        Assert.AreEqual("Choose a folder other than your home folder.", tools.Copilot.Error);
+        Assert.AreEqual("Choose a folder below the disk root.", tools.Claude.Error);
+        Assert.AreEqual("Invalid or inaccessible folder.", tools.Shared.Error);
     }
 
     [TestMethod]
@@ -96,6 +165,8 @@ public sealed class PhysicalPathTests
         }
 
         var paths = new PrivatePluginPaths([profile]);
+        Assert.IsFalse(paths.CoveredByDenies(temp.Path, [profile, PhysicalPath.Resolve(profile)]));
+        Assert.IsTrue(paths.CoveredByDenies(temp.Path, [profile, PhysicalPath.Resolve(profile), PhysicalPath.Resolve(externalTarget)]));
         Assert.IsFalse(paths.Allows(externalTarget), "The resolved target of a redirected private plugin subtree must be rejected.");
         Assert.IsFalse(paths.Allows(targetFile));
     }

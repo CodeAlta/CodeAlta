@@ -69,30 +69,12 @@ public sealed record OtherToolFolders(OtherToolFolder Claude, OtherToolFolder Co
 
     private struct ResolvedHome(string? home)
     {
-        private bool _resolved;
         private string? _realHome;
         private string? _realAlta;
-        private Exception? _error;
 
-        public (string RealHome, string RealAlta) Get()
-        {
-            if (!_resolved)
-            {
-                _resolved = true;
-                try
-                {
-                    _realHome = Path.TrimEndingDirectorySeparator(PhysicalPath.Resolve(home!));
-                    _realAlta = Path.TrimEndingDirectorySeparator(PhysicalPath.ResolveChild(_realHome, ".alta", out _));
-                }
-                catch (Exception ex) when (ex is IOException or ArgumentException or NotSupportedException or UnauthorizedAccessException)
-                {
-                    _error = ex;
-                }
-            }
-
-            if (_error is not null) throw _error;
-            return (_realHome!, _realAlta!);
-        }
+        // Resolve each only when its check is reached: a broken ~/.alta must not mask a root or home error.
+        public string Home => _realHome ??= Path.TrimEndingDirectorySeparator(PhysicalPath.Resolve(home!));
+        public string Alta => _realAlta ??= PhysicalPath.ResolveChild(Home, ".alta", out _);
     }
 
     private static OtherToolFolder Select(string? home, string name, string? setting, string? variable, OtherToolFolder tool, ref ResolvedHome resolvedHome)
@@ -113,26 +95,16 @@ public sealed record OtherToolFolders(OtherToolFolder Claude, OtherToolFolder Co
             if (!Path.IsPathFullyQualified(path)) return tool with { Error = "Use an absolute path." };
             path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
             var comparison = OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
-            var isDefaultFolder = path.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(home, name))), comparison);
-            tool = tool with { Folder = path, IsDefaultFolder = isDefaultFolder };
+            var defaultPath = Path.GetFullPath(Path.Combine(home, name));
+            tool = tool with { Folder = path, IsDefaultFolder = path.Equals(defaultPath, comparison) };
             if (File.Exists(path)) return tool with { Error = "This is a file, not a folder." };
-            string real;
-            string realHome;
-            string realAlta;
-            if (isDefaultFolder)
-            {
-                (realHome, realAlta) = resolvedHome.Get();
-                real = Path.TrimEndingDirectorySeparator(PhysicalPath.ResolveChild(realHome, name, out _));
-                if (Path.GetPathRoot(real) == real) return tool with { Error = "Choose a folder below the disk root." };
-            }
-            else
-            {
-                real = Path.TrimEndingDirectorySeparator(PhysicalPath.Resolve(path));
-                if (Path.GetPathRoot(real) == real) return tool with { Error = "Choose a folder below the disk root." };
-                (realHome, realAlta) = resolvedHome.Get();
-            }
-            if (real.Equals(realHome, comparison)) return tool with { Error = "Choose a folder other than your home folder." };
-            if (real.Equals(realAlta, comparison)) return tool with { Error = "Choose a folder other than ~/.alta." };
+            // A differently cased setting may name another directory on a case-sensitive volume.
+            var real = path.Equals(defaultPath, StringComparison.Ordinal)
+                ? PhysicalPath.ResolveChild(resolvedHome.Home, name, out _)
+                : PhysicalPath.Resolve(path);
+            if (Path.GetPathRoot(real) == real) return tool with { Error = "Choose a folder below the disk root." };
+            if (real.Equals(resolvedHome.Home, comparison)) return tool with { Error = "Choose a folder other than your home folder." };
+            if (real.Equals(resolvedHome.Alta, comparison)) return tool with { Error = "Choose a folder other than ~/.alta." };
             return tool;
         }
         catch (Exception ex) when (ex is IOException or ArgumentException or NotSupportedException or UnauthorizedAccessException)
