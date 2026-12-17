@@ -11,8 +11,8 @@ internal sealed class MobilePushEvents
 {
     private readonly Lock _gate = new();
     private readonly Dictionary<string, string> _turns = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, string?> _running = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, string> _endedRuns = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string? RunId, DateTimeOffset Started)> _running = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Queue<string>> _endedRuns = new(StringComparer.Ordinal);
     private Dictionary<string, PluginAskSummary> _asks = new(StringComparer.Ordinal);
     private Dictionary<string, PluginPermissionSummary> _permissions = new(StringComparer.Ordinal);
     private int _generation;
@@ -53,21 +53,21 @@ internal sealed class MobilePushEvents
                 case AgentActivityEvent { Kind: AgentActivityKind.Turn } turn:
                     if (turn.Phase is AgentActivityPhase.Started or AgentActivityPhase.Progressed)
                     {
-                        MarkRunning(sessionId, runId);
+                        MarkRunning(sessionId, runId, agentEvent.Timestamp);
                         return;
                     }
                     if (turn.Phase is not (AgentActivityPhase.Completed or AgentActivityPhase.Failed or AgentActivityPhase.Canceled)) return;
-                    ClearRunning(sessionId, runId, out var turnActiveRunId);
-                    if ((runId ?? turnActiveRunId) is { } endedTurnRunId) _endedRuns[sessionId] = endedTurnRunId;
-                    if (turn.Phase == AgentActivityPhase.Canceled) return;
-                    if (_turns.GetValueOrDefault(sessionId) == turn.ActivityId) return;
-                    _turns[sessionId] = turn.ActivityId;
-                    _notices.Writer.TryWrite(new(sessionId, turn.Phase == AgentActivityPhase.Failed ? "failed" : "completed", Generation: _generation));
+                    End(sessionId, runId, turn.Phase switch
+                    {
+                        AgentActivityPhase.Completed => "completed",
+                        AgentActivityPhase.Failed => "failed",
+                        _ => null,
+                    }, turn.ActivityId);
                     return;
                 // A session that tells no turn activity (every runtime now) starts its turn with the prompt, and ends it idle
                 // or on an error; a stopped run is no alert.
                 case AgentContentCompletedEvent { Kind: AgentContentKind.User }:
-                    MarkRunning(sessionId, runId);
+                    MarkRunning(sessionId, runId, agentEvent.Timestamp);
                     return;
                 case AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.Idle }:
                     End(sessionId, runId, "completed");
@@ -84,42 +84,39 @@ internal sealed class MobilePushEvents
         }
     }
 
-    private void MarkRunning(string sessionId, string? runId)
+    private void MarkRunning(string sessionId, string? runId, DateTimeOffset started)
     {
-        // Events can reach plugins out of order: a prompt arriving after its own run already ended must not stick running.
-        if (runId is not null && _endedRuns.GetValueOrDefault(sessionId) == runId) return;
-        _running[sessionId] = runId;
+        // The session runs one prompt at a time, but their callbacks can arrive in reverse order.
+        // Keep only the newest so a missed end cannot block asks in later turns.
+        if (runId is not null && _endedRuns.GetValueOrDefault(sessionId)?.Contains(runId) == true) return;
+        if (_running.TryGetValue(sessionId, out var active) && active.Started > started) return;
+        _running[sessionId] = (runId, started);
     }
 
-    // Once per turn: a named run ends once even when its prompt arrived out of order or failed before it was recorded;
-    // a nameless event ends only a turn seen running so an idle session or follow-up runtime error ends nothing more.
-    private void End(string sessionId, string? runId, string? kind)
+    private void End(string sessionId, string? runId, string? kind, string? activityId = null)
     {
-        var wasRunning = ClearRunning(sessionId, runId, out var activeRunId);
+        // A send can report a second, nameless runtime error after the next run has started.
+        // Only a matching end can release a prompt's pending asks.
+        var wasRunning = _running.TryGetValue(sessionId, out var active) && active.RunId == runId;
+        if (wasRunning) _running.Remove(sessionId);
+
         if (runId is not null)
         {
-            if (_endedRuns.GetValueOrDefault(sessionId) == runId) return;
-            _endedRuns[sessionId] = runId;
+            // A named run can fail before its prompt, or its prompt can arrive several turns late.
+            // Remember recent ends, not the whole session history.
+            if (!_endedRuns.TryGetValue(sessionId, out var ended)) _endedRuns[sessionId] = ended = new();
+            if (ended.Contains(runId)) return;
+            if (ended.Count == 8) ended.Dequeue();
+            ended.Enqueue(runId);
         }
-        else if (!wasRunning)
+        else if (activityId is not null)
         {
-            return;
+            if (_turns.GetValueOrDefault(sessionId) == activityId) return;
+            _turns[sessionId] = activityId;
         }
-        else if (activeRunId is not null)
-        {
-            _endedRuns[sessionId] = activeRunId;
-        }
+        else if (!wasRunning) return;
 
         if (kind is not null) _notices.Writer.TryWrite(new(sessionId, kind, Generation: _generation));
-    }
-
-    private bool ClearRunning(string sessionId, string? runId, out string? activeRunId)
-    {
-        if (!_running.TryGetValue(sessionId, out activeRunId)) return false;
-        // A late end of a previous run must not clear the next run that already started.
-        if (runId is not null && activeRunId is not null && activeRunId != runId) return false;
-        _running.Remove(sessionId);
-        return true;
     }
 
     internal void Pending(IReadOnlyCollection<PluginAskSummary>? asks, IReadOnlyCollection<PluginPermissionSummary>? permissions)

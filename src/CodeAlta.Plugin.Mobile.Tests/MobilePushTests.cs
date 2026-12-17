@@ -110,6 +110,7 @@ public sealed class MobilePushTests
         // Out-of-order nameless follow-up error before the run's own error: still notifies failed once.
         events.Observe(Prompt("run-4"));
         events.Observe(new AgentErrorEvent(provider, "s1", DateTimeOffset.UtcNow, "Upstream failed.", new HttpRequestException("down")));
+        Assert.IsFalse(events.Reader.TryRead(out _), "Only the named error knows how the run ended.");
         events.Observe(new AgentErrorEvent(provider, "s1", DateTimeOffset.UtcNow, "Upstream failed.", new HttpRequestException("down"), new AgentRunId("run-4")));
         Assert.AreEqual(new MobilePushNotice("s1", "failed"), Read(events));
         Assert.IsFalse(events.Reader.TryRead(out _));
@@ -148,6 +149,63 @@ public sealed class MobilePushTests
         Assert.IsFalse(events.Reader.TryRead(out _));
         events.Pending([ask], []);
         Assert.AreEqual(new MobilePushNotice("s1", "answer"), Read(events));
+    }
+
+    [TestMethod]
+    public void ADelayedRuntimeFailureCannotEndTheNextQueuedRun()
+    {
+        var events = new MobilePushEvents();
+        var provider = new ModelProviderId("test");
+        var failure = new HttpRequestException("down");
+        var next = new AgentRunId("next");
+        events.Observe(new AgentErrorEvent(provider, "s1", DateTimeOffset.UtcNow, failure.Message, failure, new AgentRunId("first")));
+        Assert.AreEqual(new MobilePushNotice("s1", "failed"), Read(events));
+        events.Observe(new AgentContentCompletedEvent(provider, "s1", DateTimeOffset.UtcNow, next, AgentContentKind.User, "u", null, "Go"));
+        events.Observe(new AgentErrorEvent(provider, "s1", DateTimeOffset.UtcNow, failure.Message, failure));
+        events.Pending([new("s1", "ask", "0", "pending", false)], []);
+        Assert.IsFalse(events.Reader.TryRead(out _), "The previous send's nameless error cannot fail the next run or release its ask.");
+        events.Observe(new AgentSessionUpdateEvent(provider, "s1", DateTimeOffset.UtcNow, next, AgentSessionUpdateKind.Idle, null));
+        Assert.AreEqual(new MobilePushNotice("s1", "completed"), Read(events));
+    }
+
+    [TestMethod]
+    public void LatePromptsAcrossQueuedRunsDoNotHideOrReleaseAsks()
+    {
+        var events = new MobilePushEvents();
+        var provider = new ModelProviderId("test");
+        var ask = new PluginAskSummary("s1", "ask", "0", "pending", false);
+        var start = DateTimeOffset.UnixEpoch;
+        var first = new AgentContentCompletedEvent(provider, "s1", start, new AgentRunId("first"), AgentContentKind.User, "u1", null, "Go");
+        var firstEnd = new AgentSessionUpdateEvent(provider, "s1", start.AddSeconds(1), first.RunId, AgentSessionUpdateKind.Idle, null);
+        var second = new AgentContentCompletedEvent(provider, "s1", start.AddSeconds(2), new AgentRunId("second"), AgentContentKind.User, "u2", null, "Go again");
+        var secondEnd = new AgentSessionUpdateEvent(provider, "s1", start.AddSeconds(3), second.RunId, AgentSessionUpdateKind.Idle, null);
+
+        events.Observe(second);
+        events.Observe(first);
+        events.Observe(firstEnd);
+        Assert.AreEqual(new MobilePushNotice("s1", "completed"), Read(events));
+        events.Pending([ask], []);
+        Assert.IsFalse(events.Reader.TryRead(out _), "The second run is still running even if the first prompt reached the plugin later.");
+        events.Observe(secondEnd);
+        Assert.AreEqual(new MobilePushNotice("s1", "completed"), Read(events));
+
+        events.Reset();
+        events.Observe(firstEnd);
+        events.Observe(second);
+        events.Observe(secondEnd);
+        events.Observe(first);
+        Assert.AreEqual("completed", Read(events).Kind);
+        Assert.AreEqual("completed", Read(events).Kind);
+        events.Pending([ask], []);
+        Assert.AreEqual("answer", Read(events).Kind, "A prompt delayed past both ends must not leave the session running.");
+
+        events.Reset();
+        events.Observe(first);
+        events.Observe(second);
+        events.Observe(secondEnd);
+        Assert.AreEqual("completed", Read(events).Kind);
+        events.Pending([ask], []);
+        Assert.AreEqual("answer", Read(events).Kind, "A missing end of an earlier turn cannot block asks after the next turn finishes.");
     }
 
     [TestMethod]
