@@ -80,6 +80,61 @@ public sealed class DesktopMacBundleTests
     }
 
     [TestMethod]
+    public void IsRunningFromBundle_MatchesOnlyTheBundlesExecutable()
+    {
+        var bundle = Path.Combine(Path.GetTempPath(), "codealta-running", "CodeAlta.app");
+        var executable = Path.Combine(bundle, "Contents", "MacOS", DesktopMacBundle.Executable);
+        Assert.IsTrue(DesktopMacBundle.IsRunningFromBundle(executable, bundle));
+        Assert.IsFalse(DesktopMacBundle.IsRunningFromBundle("/Users/me/.dotnet/tools/.store/codealta/5.2.0/alta", bundle));
+        Assert.IsFalse(DesktopMacBundle.IsRunningFromBundle(null, bundle));
+        Assert.IsFalse(DesktopMacBundle.IsRunningFromBundle(executable, null));
+    }
+
+    [TestMethod]
+    public void EnvironmentWith_ReplacesKeyAndNullTerminates()
+    {
+        var env = new Dictionary<string, string>
+        {
+            [DesktopMacBundle.LoginVariable] = "1",
+            [DesktopMacBundle.ReexecVariable] = "stale",
+            ["PATH"] = "/usr/bin",
+        };
+        var updated = DesktopMacBundle.EnvironmentWith(env, DesktopMacBundle.ReexecVariable, "icon");
+        Assert.IsNull(updated[^1]);
+        CollectionAssert.Contains(updated, DesktopMacBundle.LoginVariable + "=1");
+        CollectionAssert.Contains(updated, "PATH=/usr/bin");
+        CollectionAssert.Contains(updated, DesktopMacBundle.ReexecVariable + "=icon");
+        CollectionAssert.DoesNotContain(updated, DesktopMacBundle.ReexecVariable + "=stale");
+    }
+
+    [TestMethod]
+    public void ConsumeReexec_ReadsClearsAndDecodesIconChange()
+    {
+        var previous = Environment.GetEnvironmentVariable(DesktopMacBundle.ReexecVariable);
+        try
+        {
+            Environment.SetEnvironmentVariable(DesktopMacBundle.ReexecVariable, null);
+            Assert.IsFalse(DesktopMacBundle.ConsumeReexec(out var iconChanged));
+            Assert.IsFalse(iconChanged);
+
+            Environment.SetEnvironmentVariable(DesktopMacBundle.ReexecVariable, "1");
+            Assert.IsTrue(DesktopMacBundle.ConsumeReexec(out iconChanged));
+            Assert.IsFalse(iconChanged);
+            Assert.IsNull(Environment.GetEnvironmentVariable(DesktopMacBundle.ReexecVariable));
+            Assert.IsFalse(DesktopMacBundle.ConsumeReexec(out _));
+
+            Environment.SetEnvironmentVariable(DesktopMacBundle.ReexecVariable, "icon");
+            Assert.IsTrue(DesktopMacBundle.ConsumeReexec(out iconChanged));
+            Assert.IsTrue(iconChanged);
+            Assert.IsNull(Environment.GetEnvironmentVariable(DesktopMacBundle.ReexecVariable));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(DesktopMacBundle.ReexecVariable, previous);
+        }
+    }
+
+    [TestMethod]
     public void AppLink_NamesTheRunningVersion()
     {
         if (OperatingSystem.IsWindows()) Assert.Inconclusive("The link of the bundle is a macOS file.");

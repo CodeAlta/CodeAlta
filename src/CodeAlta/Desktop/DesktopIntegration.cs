@@ -31,7 +31,11 @@ internal static class DesktopIntegration
     /// An existing macOS bundle got another icon. The Dock keeps the picture it has of an application that
     /// runs, and shows the new one at the next start: until then the application sets it.
     /// </param>
-    internal readonly record struct DesktopEntryChange(bool Added, bool IconChanged);
+    internal readonly record struct DesktopEntryChange(bool Added, bool IconChanged)
+    {
+        /// <summary>Whether the desktop entry was written or replaced during this start.</summary>
+        internal bool Written { get; init; }
+    }
 
     /// <summary>The identity Windows groups the application's windows, its shortcut and its taskbar pin under.</summary>
     internal const string WindowsAppId = "CodeAlta.Desktop";
@@ -95,6 +99,9 @@ internal static class DesktopIntegration
     /// <returns>What this start changed: nothing for an entry that is up to date or cannot be written.</returns>
     internal static DesktopEntryChange Ensure(string dataRoot, string version)
     {
+        var existed = false;
+        var iconChanged = false;
+        var written = false;
         try
         {
             var launcher = InstalledLauncher(AppContext.BaseDirectory, OperatingSystem.IsWindows());
@@ -125,9 +132,8 @@ internal static class DesktopIntegration
                 // Not the version: an update leaves the bundle, and what the system allowed it, as they are.
                 current = DesktopMacBundle.Fingerprint(infoPlist, host, script, bundleIcon) + "\n" + start;
             }
-            var existed = File.Exists(target) || Directory.Exists(target);
+            existed = File.Exists(target) || Directory.Exists(target);
             if (existed && File.Exists(stamp) && File.ReadAllText(stamp) == current) return default;
-            var iconChanged = false;
             Directory.CreateDirectory(folder);
             if (OperatingSystem.IsWindows())
             {
@@ -139,15 +145,16 @@ internal static class DesktopIntegration
             }
             else if (macBundle is not null && OperatingSystem.IsMacOS()) iconChanged = WriteMacBundle(target, macBundle, Path.Combine(AppContext.BaseDirectory, bundleIcon!));
             else WriteLinuxEntry(target, launcher, CopyIcon(folder, "alta.png"));
+            written = true;
             File.WriteAllText(stamp, current);
-            LogManager.GetLogger("CodeAlta.Desktop").Info($"Desktop entry written: {target}");
-            return new(!existed, existed && iconChanged);
+            if (LogManager.IsInitialized) LogManager.GetLogger("CodeAlta.Desktop").Info($"Desktop entry written: {target}");
+            return new(!existed, existed && iconChanged) { Written = true };
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException or COMException
             or InvalidCastException or NotSupportedException or ArgumentException or PlatformNotSupportedException)
         {
-            LogManager.GetLogger("CodeAlta.Desktop").Warn($"The desktop entry could not be written: {exception.Message}");
-            return default;
+            if (LogManager.IsInitialized) LogManager.GetLogger("CodeAlta.Desktop").Warn($"The desktop entry could not be written: {exception.Message}");
+            return written ? new(!existed, existed && iconChanged) { Written = true } : default;
         }
     }
 
@@ -370,7 +377,7 @@ internal static class DesktopIntegration
     {
         var iconChanged = File.Exists(icon) && Differs(icon, Path.Combine(bundle, "Contents", "Resources", "alta.icns"));
         var hosted = DesktopMacBundle.Write(bundle, content.InfoPlist, content.Host, content.Script, icon);
-        if (!hosted && content.Host is not null) LogManager.GetLogger("CodeAlta.Desktop").Warn("The bundle starts the tool through its script: its host could not be signed.");
+        if (!hosted && content.Host is not null && LogManager.IsInitialized) LogManager.GetLogger("CodeAlta.Desktop").Warn("The bundle starts the tool through its script: its host could not be signed.");
         // The Finder and the Dock notice a changed bundle by its modification time.
         Directory.SetLastWriteTimeUtc(bundle, DateTime.UtcNow);
         return iconChanged;
