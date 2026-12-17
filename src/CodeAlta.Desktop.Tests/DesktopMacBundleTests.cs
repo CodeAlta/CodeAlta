@@ -85,9 +85,40 @@ public sealed class DesktopMacBundleTests
         var bundle = Path.Combine(Path.GetTempPath(), "codealta-running", "CodeAlta.app");
         var executable = Path.Combine(bundle, "Contents", "MacOS", DesktopMacBundle.Executable);
         Assert.IsTrue(DesktopMacBundle.IsRunningFromBundle(executable, bundle));
+        Assert.IsTrue(DesktopMacBundle.IsRunningFromBundle(executable, bundle + Path.DirectorySeparatorChar));
         Assert.IsFalse(DesktopMacBundle.IsRunningFromBundle("/Users/me/.dotnet/tools/.store/codealta/5.2.0/alta", bundle));
         Assert.IsFalse(DesktopMacBundle.IsRunningFromBundle(null, bundle));
         Assert.IsFalse(DesktopMacBundle.IsRunningFromBundle(executable, null));
+    }
+
+    [TestMethod]
+    public void IsRunningFromBundle_ResolvesSymlinkedBundleParent()
+    {
+        if (OperatingSystem.IsWindows()) Assert.Inconclusive("POSIX realpath symlink resolution is Unix-only.");
+        var root = Path.Combine(Path.GetTempPath(), "codealta-running-link-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var realApps = Path.Combine(root, "real-apps");
+            var linkApps = Path.Combine(root, "link-apps");
+            var realBundle = Path.Combine(realApps, "CodeAlta.app");
+            var realExecutable = Path.Combine(realBundle, "Contents", "MacOS", DesktopMacBundle.Executable);
+            Directory.CreateDirectory(Path.GetDirectoryName(realExecutable)!);
+            File.WriteAllText(realExecutable, string.Empty);
+            Directory.CreateSymbolicLink(linkApps, realApps);
+
+            var linkedBundle = Path.Combine(linkApps, "CodeAlta.app");
+            Assert.IsTrue(DesktopMacBundle.IsRunningFromBundle(realExecutable, linkedBundle));
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+    }
+
+    [TestMethod]
+    public void ReexecArguments_PrependsExecutableAndNullTerminates()
+    {
+        var executable = "/Users/me/Applications/CodeAlta.app/Contents/MacOS/CodeAlta";
+        CollectionAssert.AreEqual(new string?[] { executable, null }, DesktopMacBundle.ReexecArguments(executable, []));
+        CollectionAssert.AreEqual(new string?[] { executable, "--profile", "/tmp/my profile", null },
+            DesktopMacBundle.ReexecArguments(executable, ["--profile", "/tmp/my profile"]));
     }
 
     [TestMethod]
@@ -108,6 +139,7 @@ public sealed class DesktopMacBundleTests
     }
 
     [TestMethod]
+    [DoNotParallelize]
     public void ConsumeReexec_ReadsClearsAndDecodesIconChange()
     {
         var previous = Environment.GetEnvironmentVariable(DesktopMacBundle.ReexecVariable);
@@ -116,6 +148,11 @@ public sealed class DesktopMacBundleTests
             Environment.SetEnvironmentVariable(DesktopMacBundle.ReexecVariable, null);
             Assert.IsFalse(DesktopMacBundle.ConsumeReexec(out var iconChanged));
             Assert.IsFalse(iconChanged);
+
+            Environment.SetEnvironmentVariable(DesktopMacBundle.ReexecVariable, string.Empty);
+            Assert.IsFalse(DesktopMacBundle.ConsumeReexec(out iconChanged));
+            Assert.IsFalse(iconChanged);
+            Assert.IsNull(Environment.GetEnvironmentVariable(DesktopMacBundle.ReexecVariable));
 
             Environment.SetEnvironmentVariable(DesktopMacBundle.ReexecVariable, "1");
             Assert.IsTrue(DesktopMacBundle.ConsumeReexec(out iconChanged));

@@ -114,7 +114,14 @@ internal static class DesktopMacBundle
         if (string.IsNullOrWhiteSpace(processPath) || string.IsNullOrWhiteSpace(bundle)) return false;
         var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
             ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        return string.Equals(Path.GetFullPath(processPath), Path.GetFullPath(Path.Combine(bundle, "Contents", "MacOS", Executable)), comparison);
+        var fullProcess = Path.GetFullPath(processPath);
+        var fullExpected = Path.GetFullPath(Path.Combine(bundle, "Contents", "MacOS", Executable));
+        if (string.Equals(fullProcess, fullExpected, comparison)) return true;
+        // On macOS, Environment.ProcessPath is realpath-canonicalized while ~/Applications or /var may traverse a symlink.
+        if (OperatingSystem.IsWindows()) return false;
+        return RealPath(fullProcess) is { } realProcess
+            && RealPath(fullExpected) is { } realExpected
+            && string.Equals(realProcess, realExpected, comparison);
     }
 
     /// <summary>
@@ -194,6 +201,14 @@ internal static class DesktopMacBundle
     internal static string?[] LoginShellArguments(string shell, string executable, IReadOnlyList<string> args)
         => [shell, "-l", "-c", "exec \"$0\" \"$@\"", executable, .. args, null];
 
+    /// <summary>The arguments of <see cref="Reexec"/>, ended by null.</summary>
+    internal static string?[] ReexecArguments(string executable, IReadOnlyList<string> args)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(executable);
+        ArgumentNullException.ThrowIfNull(args);
+        return [executable, .. args, null];
+    }
+
     /// <summary>
     /// Replaces the current process in place with the executable of <paramref name="bundle"/> after it was
     /// rewritten, keeping the same PID and Dock entry while restoring a valid on-disk binary and code signature.
@@ -205,13 +220,16 @@ internal static class DesktopMacBundle
         ArgumentException.ThrowIfNullOrEmpty(bundle);
         ArgumentNullException.ThrowIfNull(args);
         var executable = Path.Combine(bundle, "Contents", "MacOS", Executable);
-        execve(executable, [executable, .. args, null],
+        execve(executable, ReexecArguments(executable, args),
             EnvironmentWith(Environment.GetEnvironmentVariables(), ReexecVariable, iconChanged ? ReexecWithIconValue : "1"));
     }
 
     /// <summary>Copies <paramref name="environment"/> for <c>execve</c> with <paramref name="key"/> set to <paramref name="value"/>.</summary>
     internal static string?[] EnvironmentWith(IDictionary environment, string key, string value)
     {
+        ArgumentNullException.ThrowIfNull(environment);
+        ArgumentException.ThrowIfNullOrEmpty(key);
+        ArgumentNullException.ThrowIfNull(value);
         var entries = new List<string?>(environment.Count + 2);
         foreach (DictionaryEntry variable in environment)
             if (variable.Key is string name && name != key) entries.Add(name + "=" + variable.Value);
@@ -228,8 +246,9 @@ internal static class DesktopMacBundle
     internal static bool ConsumeReexec(out bool iconChanged)
     {
         var value = Environment.GetEnvironmentVariable(ReexecVariable);
-        if (value is null)
+        if (string.IsNullOrEmpty(value))
         {
+            if (value is not null) Environment.SetEnvironmentVariable(ReexecVariable, null);
             iconChanged = false;
             return false;
         }
@@ -264,8 +283,22 @@ internal static class DesktopMacBundle
                 | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
     }
 
+    private static string? RealPath(string path)
+    {
+        var resolved = realpath(path, 0);
+        if (resolved == 0) return null;
+        try { return Marshal.PtrToStringUTF8(resolved); }
+        finally { free(resolved); }
+    }
+
     [DllImport("libc", SetLastError = true)]
     private static extern int rename([MarshalAs(UnmanagedType.LPUTF8Str)] string from, [MarshalAs(UnmanagedType.LPUTF8Str)] string to);
+
+    [DllImport("libc", SetLastError = true)]
+    private static extern nint realpath([MarshalAs(UnmanagedType.LPUTF8Str)] string path, nint resolvedPath);
+
+    [DllImport("libc")]
+    private static extern void free(nint pointer);
 
     // An array of strings takes LPStr only, which is UTF-8 outside Windows.
     [DllImport("libc", SetLastError = true)]

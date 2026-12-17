@@ -379,7 +379,11 @@ internal static class DesktopIntegration
         var hosted = DesktopMacBundle.Write(bundle, content.InfoPlist, content.Host, content.Script, icon);
         if (!hosted && content.Host is not null && LogManager.IsInitialized) LogManager.GetLogger("CodeAlta.Desktop").Warn("The bundle starts the tool through its script: its host could not be signed.");
         // The Finder and the Dock notice a changed bundle by its modification time.
-        Directory.SetLastWriteTimeUtc(bundle, DateTime.UtcNow);
+        try { Directory.SetLastWriteTimeUtc(bundle, DateTime.UtcNow); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // The bundle contents are already replaced; updating the folder timestamp is best-effort.
+        }
         return iconChanged;
     }
 
