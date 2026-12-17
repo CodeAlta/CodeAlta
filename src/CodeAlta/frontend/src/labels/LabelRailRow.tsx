@@ -80,8 +80,8 @@ export function LabelRailRow({ group, labels, folded, onFold, editing, drop, dra
   const save = (look: LabelLook) => editing && run(() => editing.update(label.id, { name: look.name, icon: look.icon, color: look.color }), t("The label could not be changed."));
   const child = (look: LabelLook) => editing && run(() => editing.create(look.name, { parent: label.id, icon: look.icon || null, color: look.color || null }),
     t("The label could not be created."));
-  const count = group.projects.length;
-  return <li className="project-label-row" data-depth={group.depth} data-label-drop={label.id} data-drop={drop} data-movable={drag?.onPointerDown ? "true" : undefined}
+  const count = group.projects.length + (group.nestedProjectIds?.size ?? 0);
+  return <li className="project-label-row" data-depth={group.depth} data-label-drop={label.repository ? undefined : label.id} data-drop={drop} data-movable={drag?.onPointerDown ? "true" : undefined}
     data-colored={label.color ? "true" : undefined} style={labelTint(label)} onPointerDown={drag?.onPointerDown}
     onContextMenu={event => { if (editing && !(event.target as HTMLElement).closest("input, textarea, [role=menu], dialog")) { event.preventDefault(); setMenu(true); } }}>
     <button type="button" className="project-label-toggle" data-label={label.id} aria-expanded={!folded}

@@ -129,8 +129,10 @@ export type RailLabelGroup = Readonly<{
   depth: number;
   /** The labels shown above it in this place, from the top: it is listed in the last one, and their folding hides it. */
   ancestors: readonly string[];
-  /** Its projects, in the order of the list. */
+  /** Its direct rows, in the order of the list. */
   projects: readonly WorkspaceProject[];
+  /** Projects explicitly carrying this user label but shown inside its repository groups instead of as direct rows. */
+  nestedProjectIds?: ReadonlySet<string>;
   /**
    * The repository whose group this is: its title stands for the repository, its first project is the repository itself
    * (the sessions at its root), then its sub-projects. Absent for a label.
@@ -260,9 +262,10 @@ export function projectRailGroups(projects: readonly WorkspaceProject[], favorit
     placed.add(label.id);
     // Repositories held by this label already list themselves and their sub-projects (nested maps included) in their groups.
     const held = repositories.filter(repository => !nested(repository) && home.get(repository.id) === label.id);
-    const inGroups = new Set(held.flatMap(repository => groupProjectIds(repository.id)));
+    const assigned = new Set(label.projectIds);
+    const nestedProjectIds = new Set(held.flatMap(repository => groupProjectIds(repository.id)).filter(id => assigned.has(id)));
     groups.push({ kind: "label", label, path: detached ? labelAncestors(label, labels) : [], depth: above.length, ancestors: above,
-      projects: rest.filter(project => label.projectIds.includes(project.id) && !inGroups.has(project.id)) });
+      projects: rest.filter(project => assigned.has(project.id) && !nestedProjectIds.has(project.id)), nestedProjectIds });
     for (const repository of held) placeRepository(repository, [...above, label.id]);
     for (const child of labels) if (child.parent === label.id && !(skipFavorites && child.favorite)) place(child, [...above, label.id], false, skipFavorites);
   };

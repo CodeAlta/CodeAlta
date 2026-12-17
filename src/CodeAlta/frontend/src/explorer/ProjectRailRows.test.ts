@@ -3,7 +3,9 @@ import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { WorkspaceProject, WorkspaceSession, WorkspaceSnapshot } from "#neoastra";
+import { LabelRailRow } from "../labels/LabelRailRow";
 import { locales, translate } from "../localization";
+import { RepositoryRailRow } from "../subprojects/RepositoryRailRow";
 import { sessionHierarchy } from "../sessionHierarchy";
 import { ShellLanguageContext } from "../shellLanguage";
 import { ExplorerSessions, sessionTwistKey } from "./ExplorerSessions";
@@ -280,25 +282,38 @@ test("a sub-project sharing a user label with its repository renders once with i
   const contoso = project("contoso", "contoso");
   const billing: WorkspaceProject = { ...project("billing", "Billing"), path: "/contoso/billing", parentId: "contoso", subPath: "billing", repositoryName: "contoso" };
   const web: WorkspaceProject = { ...project("web", "Web"), path: "/contoso/web", parentId: "contoso", subPath: "web", repositoryName: "contoso" };
-  const projects = [contoso, billing, web];
+  const tools: WorkspaceProject = { ...project("tools", "Tools"), path: "/contoso/tools", parentId: "contoso", subPath: "tools", repositoryName: "contoso" };
+  const projects = [contoso, billing, web, tools];
   const work = { id: "work", name: "Work", description: null, icon: null, color: null, order: 1, parent: null, favorite: false, space: null, projectIds: ["contoso", "billing", "web"] };
   const backend = { ...work, id: "contoso.backend", name: "Backend", projectIds: ["billing"], repository: "contoso" };
   const frontend = { ...work, id: "contoso.frontend", name: "Frontend", projectIds: ["web"], repository: "contoso" };
+  const labels = [work, backend, frontend];
+  const sources = new Map<string, string | null>();
   const html = renderToStaticMarkup(createElement(ProjectRailRows, {
-    projects, selectedId: null, onSelect: never, canRename: true, renameBusy: false, onRename: never,
-    tree: tree(["billing"]),
+    projects, selectedId: "web", onSelect: never, canRename: true, renameBusy: false, onRename: never,
+    tree: tree(["billing", "web"]), children: createElement("span", null, "selected Web sessions"),
     labels: {
-      groups: projectRailGroups(projects, 0, [work, backend, frontend]),
+      groups: projectRailGroups(projects, 0, labels),
       folded: () => false,
-      row: group => createElement("li", { className: "project-label-row", "data-depth": group.depth }, `title ${group.label.name}`),
+      row: group => group.repository
+        ? createElement(RepositoryRailRow, { group, folded: false, onFold: never })
+        : createElement(LabelRailRow, { group, labels, folded: false, onFold: never }),
       repository: value => value.repositoryName ?? null,
+      drag: (value, from) => { sources.set(value.id, from); return undefined; },
     },
   }));
   assert.equal(html.split('data-scope="billing"').length - 1, 1, "Billing is rendered once.");
   assert.equal(html.split("sessions of billing").length - 1, 1, "Billing sessions are rendered once.");
   assert.equal(html.split('data-scope="web"').length - 1, 1, "Web is rendered once.");
   assert.doesNotMatch(html, /project-repository-prefix/, "Sub-projects inside their repository group do not show a standalone repository prefix.");
-  assert.ok(html.indexOf("title Work") < html.indexOf("title contoso") && html.indexOf("title contoso") < html.indexOf("title Backend") && html.indexOf("title Backend") < html.indexOf('data-scope="billing"'), html);
+  assert.equal(html.split("selected Web sessions").length - 1, 1);
+  assert.doesNotMatch(html, /sessions of web/);
+  assert.match(html, /data-label="work".*data-label="repository:contoso".*data-label="contoso.backend".*data-scope="billing"/s);
+  assert.equal(sources.get("billing"), "work", "Dragging Billing out of Work can still remove Work, not the map label.");
+  assert.equal(sources.get("tools"), null, "Tools appears inside Work but does not have that label.");
+  assert.match(html, /data-label="work"[^>]*>.*?aria-label="3 projects"/s);
+  assert.match(html, /data-label="repository:contoso"[^>]*>.*?aria-label="4 projects"/s);
+  assert.doesNotMatch(html, /data-label-drop="contoso\./, "Map labels are read-only.");
 });
 
 test("a closed project shows its chevron only when it has something to show once opened", () => {

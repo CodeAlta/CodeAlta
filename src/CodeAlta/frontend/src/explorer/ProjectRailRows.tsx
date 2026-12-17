@@ -324,13 +324,17 @@ export function ProjectRailRows({ projects, favorites = 0, selectedId, onSelect,
       const parent = group.ancestors[group.ancestors.length - 1];
       below.set(parent, [...below.get(parent) ?? [], group]);
     }
-    const label = (group: RailLabelGroup): ReactNode => {
+    const label = (group: RailLabelGroup, home?: RailLabelGroup): ReactNode => {
       const inner = below.get(group.label.id) ?? [];
+      // A repository or map label is not a drag source. Only projects explicitly tagged with its user label can leave it.
+      const owner = group.label.repository ? home : group;
+      const from = (project: WorkspaceProject) => !group.label.repository ? group.label.id
+        : owner?.nestedProjectIds?.has(project.id) ? owner.label.id : null;
       return <Fragment key={`label:${group.label.id}`}>{shown.row(group)}{!shown.folded(group.label.id) && (group.projects.length > 0 || inner.length > 0)
         && <li className="project-label-branch" style={group.label.color ? { "--label-color": group.label.color } as CSSProperties : undefined}>
           <ul className="project-label-children">
-            {group.projects.map(project => row(project, `label:${group.label.id}`, group.label.repository ? null : group.label.id, !!group.label.repository))}
-            {inner.map(label)}
+            {group.projects.map(project => row(project, `label:${group.label.id}`, from(project), !!group.label.repository))}
+            {inner.map(child => label(child, owner))}
           </ul>
         </li>}</Fragment>;
     };

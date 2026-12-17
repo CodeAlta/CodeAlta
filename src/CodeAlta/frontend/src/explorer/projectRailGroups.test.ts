@@ -106,6 +106,21 @@ test("a nested repository and its sub-projects are not duplicated under a label 
   ]);
 });
 
+test("a favorite sub-label holds a nested repository when its outer repository is absent", () => {
+  const projects = nestedProjects().filter(value => value.id !== "platform");
+  const labels = [label("work", []), label("active", ["billing", "invoices", "checkout"], { parent: "work", favorite: true }), ...nestedLabels()];
+  assert.deepEqual(shape(projectRailGroups(projects, 0, labels, false)), [
+    "work/active@0:checkout", "repository:billing@1:billing", "billing.apps@2:invoices", "billing.libs@2:ledger", "other:solo",
+  ]);
+});
+
+test("a favorite sub-project keeps its favorite row and its place in the group, while artifacts stay inside their parent", () => {
+  const artifact = { ...sub("diagram", "contoso"), artifact: "declared" };
+  const projects = [sub("billing", "contoso"), project("contoso"), artifact];
+  const labels = [label("work", ["contoso", "billing", "diagram"], { favorite: true })];
+  assert.deepEqual(shape(projectRailGroups(projects, 1, labels)), ["favorites:billing", "work@0:", "repository:contoso@1:contoso,billing"]);
+});
+
 test("while filtered, a label holding a repository frame stays visible and lists matching sub-projects once", () => {
   const projects = [project("contoso"), sub("billing", "contoso"), sub("web", "contoso"), project("solo")];
   const snapshot = { configured: true, projects, sessions: [], projectsTruncated: false, sessionsTruncated: false, displayTextTruncated: false };
@@ -119,6 +134,9 @@ test("while filtered, a label holding a repository frame stays visible and lists
   assert.deepEqual(shape(projectRailGroups(listed, 0, labels, false)), [
     "work@0:", "repository:contoso@1:contoso", "contoso.backend@2:billing",
   ]);
+  const rootOnly = sidebarFilterView(snapshot, ["contoso"]);
+  const roots = projects.filter(value => rootOnly.projects.has(value.id) || rootOnly.frames?.has(value.id));
+  assert.deepEqual(shape(projectRailGroups(roots, 0, labels, false)), ["work@0:contoso"]);
 });
 
 test("a sub-project whose repository is not listed is a project like the others", () => {
