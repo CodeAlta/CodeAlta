@@ -110,6 +110,8 @@ internal sealed class MobilePush : IDisposable
         if (phones.Length == 0 || allowed?.Invoke() == false) return;
         // An archived session tells nothing: the phone reads it from a search only.
         if (await sessions.FindAsync(notice.SessionId, cancellationToken).ConfigureAwait(false) is not { } status || MobileSessions.IsArchived(status) || allowed?.Invoke() == false) return;
+        // As on the desktop, a sub-agent reports the end of its turn to its parent, not to the person; its questions still need them.
+        if (notice.Kind is "completed" or "failed" && MobileAlta.Text(status, "parentSessionId") is not null) return;
         var content = new JsonObject { ["sessionId"] = notice.SessionId, ["kind"] = notice.Kind };
         if (notice.MachineId is { } machineId) content["machineId"] = machineId;
         var payload = Encoding.UTF8.GetBytes(content.ToJsonString());

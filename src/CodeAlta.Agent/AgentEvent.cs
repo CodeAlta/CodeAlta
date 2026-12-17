@@ -908,6 +908,17 @@ public sealed record AgentErrorEvent : AgentEvent
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AgentFailureInfo? Failure { get; init; }
+
+    /// <summary>Gets whether the error is the end of a run that was stopped rather than a failure.</summary>
+    [JsonIgnore]
+    public bool IsCancellation
+        => Failure is not { Kind: not AgentFailureKind.Other }
+           && Exception is not OperationCanceledException { InnerException: TimeoutException }
+           && !string.Equals(ExceptionInfo?.InnerException?.Type, typeof(TimeoutException).FullName, StringComparison.Ordinal)
+           && (Exception is OperationCanceledException
+               || string.Equals(ExceptionInfo?.Type, typeof(OperationCanceledException).FullName, StringComparison.Ordinal)
+               || string.Equals(ExceptionInfo?.Type, typeof(TaskCanceledException).FullName, StringComparison.Ordinal)
+               || Message?.Contains("cancel", StringComparison.OrdinalIgnoreCase) == true);
 }
 
 /// <summary>What kind of failure ended a run, as the provider said it.</summary>
