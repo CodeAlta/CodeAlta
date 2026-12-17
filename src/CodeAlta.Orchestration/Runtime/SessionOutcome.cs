@@ -120,7 +120,7 @@ public sealed record SessionOutcome(
         var aborted = abort is not null && (finalAssistant is null || abort.Timestamp >= finalAssistant.Timestamp) ? abort : null;
         var status = isRunning ? SessionOutcomeStatus.Running
             : aborted is not null ? SessionOutcomeStatus.Cancelled
-            : endingError is not null ? IsCancellation(endingError) ? SessionOutcomeStatus.Cancelled : SessionOutcomeStatus.Failed
+            : endingError is not null ? endingError.IsCancellation ? SessionOutcomeStatus.Cancelled : SessionOutcomeStatus.Failed
             : finalAssistant is not null ? SessionOutcomeStatus.Completed
             : SessionOutcomeStatus.Unknown;
         var usageUpdates = events.OfType<AgentSessionUpdateEvent>().Where(static update => update.Usage is not null).ToArray();
@@ -181,19 +181,6 @@ public sealed record SessionOutcome(
         }
 
         return [];
-    }
-
-    /// <summary>Gets whether an error is the end of a run that was stopped rather than a failure.</summary>
-    /// <param name="error">The error.</param>
-    /// <returns><see langword="true"/> for a cancellation.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="error"/> is null.</exception>
-    public static bool IsCancellation(AgentErrorEvent error)
-    {
-        ArgumentNullException.ThrowIfNull(error);
-        return error.Exception is OperationCanceledException
-               || string.Equals(error.ExceptionInfo?.Type, typeof(OperationCanceledException).FullName, StringComparison.Ordinal)
-               || string.Equals(error.ExceptionInfo?.Type, typeof(TaskCanceledException).FullName, StringComparison.Ordinal)
-               || error.Message.Contains("cancel", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>Gets the reason an update event records for an abort (<see cref="SessionRuntimeService.AbortReasonDetail"/>).</summary>

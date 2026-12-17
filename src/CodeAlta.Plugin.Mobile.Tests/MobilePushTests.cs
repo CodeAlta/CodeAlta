@@ -46,6 +46,37 @@ public sealed class MobilePushTests
     }
 
     [TestMethod]
+    public void ARuntimeWithoutTurnActivities_NotifiesTheEndOfEachPromptOnce()
+    {
+        var events = new MobilePushEvents();
+        var provider = new ModelProviderId("test");
+        AgentEvent Prompt() => new AgentContentCompletedEvent(provider, "s1", DateTimeOffset.UtcNow, null, AgentContentKind.User, "u", null, "Write a poem");
+        AgentEvent Idle() => new AgentSessionUpdateEvent(provider, "s1", DateTimeOffset.UtcNow, null, AgentSessionUpdateKind.Idle, null);
+
+        events.Observe(Idle());
+        Assert.IsFalse(events.Reader.TryRead(out _), "An idle session that ran no prompt finished nothing.");
+        events.Observe(Prompt());
+        var ask = new PluginAskSummary("s1", "ask", "0", "pending", false);
+        events.Pending([ask], []);
+        Assert.IsFalse(events.Reader.TryRead(out _), "An ordinary ask waits for the end of the prompt's turn.");
+        events.Observe(Idle());
+        events.Observe(Idle());
+        Assert.AreEqual(new MobilePushNotice("s1", "completed"), Read(events));
+        Assert.IsFalse(events.Reader.TryRead(out _), "A second idle ends no other turn.");
+
+        events.Observe(Prompt());
+        events.Observe(new AgentErrorEvent(provider, "s1", DateTimeOffset.UtcNow, "The provider is unavailable.", new HttpRequestException("down")));
+        events.Observe(Idle());
+        Assert.AreEqual(new MobilePushNotice("s1", "failed"), Read(events));
+        Assert.IsFalse(events.Reader.TryRead(out _), "The idle after the error ends no other turn.");
+
+        events.Observe(Prompt());
+        events.Observe(new AgentErrorEvent(provider, "s1", DateTimeOffset.UtcNow, "Run cancelled before the assistant response completed.", new OperationCanceledException()));
+        events.Observe(Idle());
+        Assert.IsFalse(events.Reader.TryRead(out _), "A stopped run is no alert.");
+    }
+
+    [TestMethod]
     public void SubscriptionsCannotMakeTheHostCallArbitraryOrRedirectedEndpoints()
     {
         foreach (var endpoint in new[] { "http://fcm.googleapis.com/a", "https://127.0.0.1/a", "https://localhost/a", "https://fcm.googleapis.com.evil.test/a",
@@ -91,9 +122,18 @@ public sealed class MobilePushTests
         Assert.AreEqual("completed", (string?)decoded["kind"]);
         Assert.AreEqual(2, decoded.AsObject().Count, "No conversation, title or commands leave the computer.");
 
+        var child = FakeAlta.Status("c1", "p1", "personal");
+        child["parentSessionId"] = "s1";
+        alta.Answer("session status c1", child);
+        await restarted.SendAsync(new("c1", "completed"), sessions, default);
+        await restarted.SendAsync(new("c1", "failed"), sessions, default);
+        Assert.AreEqual(1, delivery.Requests.Count, "A sub-agent reports the end of its turn to its parent only.");
+        await restarted.SendAsync(new("c1", "answer"), sessions, default);
+        Assert.AreEqual(2, delivery.Requests.Count, "A sub-agent's question still needs the person.");
+
         await access.ResetAsync(default);
         await restarted.SendAsync(new("s1", "answer"), sessions, default);
-        Assert.AreEqual(1, delivery.Requests.Count, "Reset immediately revokes notifications, including saved subscriptions.");
+        Assert.AreEqual(2, delivery.Requests.Count, "Reset immediately revokes notifications, including saved subscriptions.");
     }
 
     [TestMethod]

@@ -3217,7 +3217,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         }
 
         return new(
-            SessionOutcome.IsCancellation(error) ? "cancelled" : "failed",
+            error.IsCancellation ? "cancelled" : "failed",
             error.Message,
             error.Timestamp,
             error.RunId?.Value,

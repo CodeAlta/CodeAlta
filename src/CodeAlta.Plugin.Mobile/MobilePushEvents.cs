@@ -40,17 +40,45 @@ internal sealed class MobilePushEvents
 
     internal void Observe(AgentEvent agentEvent)
     {
-        if (agentEvent is not AgentActivityEvent { Kind: AgentActivityKind.Turn } turn) return;
+        ArgumentNullException.ThrowIfNull(agentEvent);
+        var sessionId = agentEvent.SessionId;
+        if (string.IsNullOrEmpty(sessionId)) return;
         lock (_gate)
         {
-            if (turn.Phase is AgentActivityPhase.Started or AgentActivityPhase.Progressed) { _running.Add(turn.SessionId); return; }
-            if (turn.Phase is not (AgentActivityPhase.Completed or AgentActivityPhase.Failed or AgentActivityPhase.Canceled)) return;
-            _running.Remove(turn.SessionId);
-            if (turn.Phase == AgentActivityPhase.Canceled) return;
-            if (_turns.GetValueOrDefault(turn.SessionId) == turn.ActivityId) return;
-            _turns[turn.SessionId] = turn.ActivityId;
-            _notices.Writer.TryWrite(new(turn.SessionId, turn.Phase == AgentActivityPhase.Failed ? "failed" : "completed", Generation: _generation));
+            switch (agentEvent)
+            {
+                case AgentActivityEvent { Kind: AgentActivityKind.Turn } turn:
+                    if (turn.Phase is AgentActivityPhase.Started or AgentActivityPhase.Progressed) { _running.Add(sessionId); return; }
+                    if (turn.Phase is not (AgentActivityPhase.Completed or AgentActivityPhase.Failed or AgentActivityPhase.Canceled)) return;
+                    _running.Remove(sessionId);
+                    if (turn.Phase == AgentActivityPhase.Canceled) return;
+                    if (_turns.GetValueOrDefault(sessionId) == turn.ActivityId) return;
+                    _turns[sessionId] = turn.ActivityId;
+                    _notices.Writer.TryWrite(new(sessionId, turn.Phase == AgentActivityPhase.Failed ? "failed" : "completed", Generation: _generation));
+                    return;
+                // A session that tells no turn activity (every runtime now) starts its turn with the prompt, and ends it idle
+                // or on an error; a stopped run is no alert.
+                case AgentContentCompletedEvent { Kind: AgentContentKind.User }:
+                    _running.Add(sessionId);
+                    return;
+                case AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.Idle }:
+                    End(sessionId, "completed");
+                    return;
+                case AgentErrorEvent error:
+                    End(sessionId, error.IsCancellation ? null : "failed");
+                    return;
+                case AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.Shutdown }:
+                    _running.Remove(sessionId);
+                    return;
+            }
         }
+    }
+
+    // Once per turn seen running: the idle that follows an error, or follows a turn activity, ends nothing more.
+    private void End(string sessionId, string? kind)
+    {
+        if (!_running.Remove(sessionId) || kind is null) return;
+        _notices.Writer.TryWrite(new(sessionId, kind, Generation: _generation));
     }
 
     internal void Pending(IReadOnlyCollection<PluginAskSummary>? asks, IReadOnlyCollection<PluginPermissionSummary>? permissions)

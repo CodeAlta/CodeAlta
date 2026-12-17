@@ -36,7 +36,7 @@ When something keeps a phone from connecting, the Mobile tab says what it is and
 
 ## Notifications
 
-In the installed app, tap **⋯** at the top, then **Notifications**, and allow them. CodeAlta notifies you when a turn completes or fails, or a session needs your answer, review or permission, even while the app is in the background. Tap a notification to open that session. Tap **Notifications** again to turn them off. If you blocked them, allow notifications in the app's settings on your phone first. Notifications require a browser with Web Push support; on iPhone and iPad, open CodeAlta from the home screen.
+In the installed app, tap **⋯** at the top, then **Notifications**, and allow them. CodeAlta notifies you when a turn completes or fails (except a sub-agent's, which reports to its parent), or a session needs your answer, review or permission, even while the app is in the background. Tap a notification to open that session. Tap **Notifications** again to turn them off. If you blocked them, allow notifications in the app's settings on your phone first. Notifications require a browser with Web Push support; on iPhone and iPad, open CodeAlta from the home screen.
 
 The computer must stay on with CodeAlta Desktop and the Mobile plugin running, and be able to reach your browser's push service. Notification delivery follows your phone's notification and Focus settings. Push messages are encrypted and contain only a session identifier and the kind of notification, not your conversation or commands. **Reset access** also stops future notifications to disconnected phones.
 
