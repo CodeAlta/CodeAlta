@@ -54,6 +54,19 @@ public sealed class MxcSandboxBackend : ISandboxBackend
     private async Task<ISandboxProcess> SpawnAsync(SandboxPolicy policy, string commandLine, string? proxyEndpoint, ProtectedEntryHolds holds,
         CancellationToken cancellationToken)
     {
+        if (OperatingSystem.IsMacOS() && MxcRequests.CreateSeatbeltCustomJson(policy, commandLine, proxyEndpoint) is { } seatbeltJson)
+        {
+            try
+            {
+                var process = await Microsoft.Mxc.Sdk.V1.Dev.MxcContainer.SpawnJsonAsync(seatbeltJson, cancellationToken: cancellationToken).ConfigureAwait(false);
+                return new MxcSandboxProcess(process, holds, crashJob: null);
+            }
+            catch (MxcException exception)
+            {
+                throw new SandboxUnavailableException($"The sandbox did not start: {exception.Message}", exception);
+            }
+        }
+
         var request = MxcRequests.Create(policy, commandLine, proxyEndpoint, _listsVolumeRoots.Value);
         if (OperatingSystem.IsWindows())
         {

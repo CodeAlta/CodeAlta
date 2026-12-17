@@ -1,11 +1,12 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using CodeAlta.Core.IO;
 
 namespace CodeAlta.Sandbox;
 
 /// <summary>Builds the policy of a session from its profile, its folders and the computer.</summary>
-public static class SandboxPolicyBuilder
+public static partial class SandboxPolicyBuilder
 {
     // The entries of a working tree that other programs read as code or settings: git runs hooks and reads
     // commands from its configuration (core.fsmonitor, core.hooksPath, filters), CodeAlta builds plugins and starts
@@ -599,8 +600,16 @@ public static class SandboxPolicyBuilder
         ArgumentNullException.ThrowIfNull(launch);
         static string Resolve(string path) => RealPath(path) ?? throw new SandboxUnavailableException("A browser folder could not be resolved.");
         var install = Path.GetDirectoryName(Path.GetFullPath(launch.Executable))!;
-        // macOS keeps the frameworks beside MacOS in the app bundle.
-        if (platform == SandboxPlatform.MacOS && Path.GetFileName(install) == "MacOS") install = Path.GetDirectoryName(install)!;
+        // macOS keeps the frameworks beside MacOS in the app bundle, and NSBundle reads the .app directory itself.
+        if (platform == SandboxPlatform.MacOS && Path.GetFileName(install) == "MacOS")
+        {
+            install = Path.GetDirectoryName(install)!;
+            if (Path.GetFileName(install) == "Contents" && Path.GetDirectoryName(install) is { } bundle &&
+                Path.GetFileName(bundle) is { Length: > 4 } bundleName && bundleName.EndsWith(".app", StringComparison.OrdinalIgnoreCase))
+            {
+                install = bundle;
+            }
+        }
         var read = Distinct([install, .. host.ProgramFolders]);
         var write = new List<string> { launch.Profile, launch.Uploads };
         string? customTemp = null;
@@ -654,6 +663,8 @@ public static class SandboxPolicyBuilder
         {
             ["HOME"] = home, ["USERPROFILE"] = home, ["APPDATA"] = home, ["LOCALAPPDATA"] = home,
             ["TEMP"] = temp, ["TMP"] = temp, ["TMPDIR"] = temp, ["MOZ_CRASHREPORTER_DISABLE"] = "1",
+            // Keep Chromium's Crashpad database out of ~/Library/Application Support/... (which the sandbox denies).
+            ["BREAKPAD_DUMP_LOCATION"] = Path.Combine(home, "Crashpad"),
             ["DOTNET_EnableDiagnostics"] = "0",
         };
         if (platform == SandboxPlatform.Windows)
@@ -666,15 +677,70 @@ public static class SandboxPolicyBuilder
         else environment["PATH"] = "/usr/bin:/bin";
         if (Lookup(host.Environment, "DOTNET_ROOT") is { } dotnetRoot) environment["DOTNET_ROOT"] = dotnetRoot;
 
+        // Chromium on macOS registers `<BaseBundleID>.MachPortRendezvousServer.<pid>` with bootstrap_check_in
+        // and its helper processes look it up. BaseBundleID can be empty (`.MachPortRendezvousServer.<pid>`) or
+        // the app bundle's CFBundleIdentifier; allow both prefixes and nothing broader.
+        IReadOnlyList<string> seatbeltMachRegisters = [];
+        if (platform == SandboxPlatform.MacOS && !launch.Firefox)
+        {
+            var registers = new List<string> { ".MachPortRendezvousServer.*" };
+            if (ReadMacBundleIdentifier(install) is { } bundleId) registers.Add($"{bundleId}.MachPortRendezvousServer.*");
+            seatbeltMachRegisters = registers;
+        }
+
         return new SandboxPolicy
         {
             ProfileName = profile.Name, WorkingDirectory = home, ReadOnly = read, ReadWrite = Distinct(write), ExactGrants = true,
+            SeatbeltMachRegisters = seatbeltMachRegisters,
             Home = home, Temp = temp, Environment = environment, Denied = [], Protected = [],
             // Even "on" must not use the Windows direct-internet policy. The session proxy already
             // knows the effective hosts (including none or all), local ports and live reservations.
             Network = SandboxNetwork.Hosts, Hosts = profile.Network == SandboxNetwork.Off ? [] : profile.Hosts, LocalPorts = profile.LocalPorts,
             Outside = SandboxOutside.Never, McpServers = [],
         };
+    }
+
+    private const long MaxInfoPlistBytes = 256 * 1024;
+
+    [GeneratedRegex(@"<key>CFBundleIdentifier</key>\s*<string>([^<]+)</string>", RegexOptions.CultureInvariant)]
+    private static partial Regex PlistBundleIdentifier();
+
+    internal static string? ReadMacBundleIdentifier(string installDirectory)
+    {
+        var plist = Path.GetFileName(installDirectory) == "Contents"
+            ? Path.Combine(installDirectory, "Info.plist")
+            : installDirectory.EndsWith(".app", StringComparison.OrdinalIgnoreCase)
+                ? Path.Combine(installDirectory, "Contents", "Info.plist")
+                : null;
+        if (plist is null) return null;
+        try
+        {
+            var info = new FileInfo(plist);
+            if (!info.Exists || info.Length > MaxInfoPlistBytes) return null;
+            var match = PlistBundleIdentifier().Match(File.ReadAllText(plist));
+            if (!match.Success) return null;
+            var id = match.Groups[1].Value.Trim();
+            return IsSafeMacBundleIdentifier(id) ? id : null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    private static bool IsSafeMacBundleIdentifier(string id)
+    {
+        if (id.Length is 0 or > 255 || id[0] == '.' || id[^1] == '.' || id.Contains("..", StringComparison.Ordinal)) return false;
+        foreach (var ch in id)
+        {
+            if (!(char.IsAsciiLetterOrDigit(ch) || ch is '.' or '-' or '_')) return false;
+        }
+
+        // Never emit anything MXC reserves for process cleanup or denies via keychain/clipboard settings.
+        return !id.StartsWith("com.microsoft.mxc.run.", StringComparison.Ordinal)
+               && !id.Equals("com.apple.SecurityServer", StringComparison.Ordinal)
+               && !id.StartsWith("com.apple.securityd", StringComparison.Ordinal)
+               && !id.StartsWith("com.apple.pasteboard.", StringComparison.Ordinal);
     }
 
     private static string? Lookup(IReadOnlyDictionary<string, string> environment, string name)

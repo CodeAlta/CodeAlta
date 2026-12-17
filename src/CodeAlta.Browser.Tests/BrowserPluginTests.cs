@@ -230,8 +230,13 @@ public sealed class BrowserPluginTests
         Assert.IsNotNull(started);
         Assert.Contains("--remote-debugging-pipe", started.Arguments);
         Assert.Contains("--no-sandbox", started.Arguments);
+        Assert.Contains("--disable-crashpad-for-testing", started.Arguments);
+        Assert.Contains("--disable-crash-reporter", started.Arguments);
         Assert.DoesNotContain("--remote-debugging-port=0", started.Arguments);
-        Assert.DoesNotContain("--no-sandbox", ChromiumLauncher.Arguments(new BrowserLaunchOptions { Executable = "chrome", ProfileDirectory = folder.Path }));
+        var hostArguments = ChromiumLauncher.Arguments(new BrowserLaunchOptions { Executable = "chrome", ProfileDirectory = folder.Path });
+        Assert.DoesNotContain("--no-sandbox", hostArguments);
+        Assert.DoesNotContain("--disable-crashpad-for-testing", hostArguments);
+        Assert.DoesNotContain("--disable-crash-reporter", hostArguments);
         Assert.IsFalse(Directory.Exists(uploads));
         Assert.IsFalse(Directory.Exists(started.Profile));
         Assert.IsEmpty(pool.Running);

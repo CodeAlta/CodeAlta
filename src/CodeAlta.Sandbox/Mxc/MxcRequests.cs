@@ -1,3 +1,6 @@
+using System.Buffers;
+using System.Text;
+using System.Text.Json;
 using Microsoft.Mxc.Sdk.V1;
 
 namespace CodeAlta.Sandbox.Mxc;
@@ -16,7 +19,129 @@ internal static class MxcRequests
     private static readonly string[] SeatbeltMachServices =
         ["com.apple.system.opendirectoryd.libinfo", "com.apple.SecurityServer", "com.apple.trustd", "com.apple.trustd.agent"];
 
+    // Services allowed under mxc 1.1.0-alpha customMachLookups when keychainAccess is false: mxc rejects
+    // com.apple.SecurityServer there, and contained browsers use --use-mock-keychain rather than Keychain.
+    private static readonly string[] SeatbeltCustomMachLookups =
+        ["com.apple.system.opendirectoryd.libinfo", "com.apple.trustd", "com.apple.trustd.agent"];
+
     public static ContainerRequest Create(SandboxPolicy policy, string commandLine, string? proxyEndpoint, bool listsVolumeRoots = true)
+    {
+        var filesystem = BuildFilesystem(policy, out var containerFilesystem, listsVolumeRoots);
+
+        return new ContainerRequest(commandLine)
+        {
+            Containment = OperatingSystem.IsWindows() ? new Containment.ProcessContainer { Filesystem = containerFilesystem }
+                : OperatingSystem.IsMacOS() ? new Containment.Seatbelt { ExtraMachLookups = [.. SeatbeltMachServices] }
+                : new Containment.Bubblewrap(),
+            WorkingDirectory = policy.WorkingDirectory,
+            Environment = new Dictionary<string, string>(policy.Environment),
+            Filesystem = filesystem,
+            Network = Network(policy, proxyEndpoint),
+            // Disabled UI stops the processes of tools at start (win32k lockdown); the clipboard stays closed.
+            Ui = new UiPolicy { Disable = false, Clipboard = ClipboardPolicy.None, AllowInputInjection = false },
+        };
+    }
+
+    // mxc's typed V1 Seatbelt contract (1.0.0) only exposes exact extraMachLookups and has no mach-register field;
+    // customMachRegisters and prefix-matched customMachLookups require the 1.1.0-alpha one-shot JSON contract.
+    internal static string? CreateSeatbeltCustomJson(SandboxPolicy policy, string commandLine, string? proxyEndpoint)
+    {
+        if (policy.SeatbeltMachRegisters.Count == 0) return null;
+        var filesystem = BuildFilesystem(policy, out _, listsVolumeRoots: false, forMacSeatbelt: true);
+        var network = NonWindowsNetwork(policy, proxyEndpoint);
+
+        var buffer = new ArrayBufferWriter<byte>(2048);
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("version", "1.1.0-alpha");
+            writer.WriteString("containerId", $"codealta-{Guid.NewGuid():N}");
+            writer.WriteString("containment", "seatbelt");
+
+            writer.WriteStartObject("lifecycle");
+            writer.WriteBoolean("destroyOnExit", true);
+            writer.WriteBoolean("preservePolicy", false);
+            writer.WriteEndObject();
+
+            writer.WriteStartObject("process");
+            writer.WriteString("commandLine", commandLine);
+            writer.WriteString("cwd", policy.WorkingDirectory);
+            writer.WriteStartArray("env");
+            foreach (var (key, value) in policy.Environment)
+            {
+                if (string.IsNullOrEmpty(key) || key.Contains('=', StringComparison.Ordinal))
+                    throw new ArgumentException("Environment keys must be nonempty and must not contain '='.", nameof(policy));
+                writer.WriteStringValue(key + "=" + value);
+            }
+            writer.WriteEndArray();
+            writer.WriteEndObject();
+
+            writer.WriteStartObject("filesystem");
+            WriteStringArray(writer, "readwritePaths", filesystem.ReadwritePaths);
+            WriteStringArray(writer, "readonlyPaths", filesystem.ReadonlyPaths);
+            WriteStringArray(writer, "deniedPaths", filesystem.DeniedPaths);
+            writer.WriteEndObject();
+
+            writer.WriteStartObject("network");
+            if (network.Egress is { Default: { } egressDefault })
+            {
+                writer.WriteStartObject("egress");
+                writer.WriteString("default", FormatNetworkAction(egressDefault));
+                writer.WriteEndObject();
+            }
+            if (network.Ingress is not null)
+            {
+                writer.WriteStartObject("ingress");
+                if (network.Ingress.Default is { } ingressDefault) writer.WriteString("default", FormatNetworkAction(ingressDefault));
+                if (network.Ingress.HostLoopback is { } hostLoopback) writer.WriteString("hostLoopback", FormatNetworkAction(hostLoopback));
+                writer.WriteEndObject();
+            }
+            writer.WriteEndObject();
+
+            if (network.RuntimeConfig?.NetworkProxy is { } proxy)
+            {
+                writer.WriteStartObject("runtimeConfig");
+                writer.WriteString("networkProxy", proxy);
+                writer.WriteEndObject();
+            }
+
+            writer.WriteStartObject("ui");
+            writer.WriteBoolean("disable", false);
+            writer.WriteString("clipboard", "none");
+            writer.WriteBoolean("injection", false);
+            writer.WriteEndObject();
+
+            writer.WriteStartObject("seatbelt");
+            writer.WriteStartObject("customMachLookups");
+            writer.WriteString("default", "deny");
+            WriteStringArray(writer, "allow", SeatbeltCustomMachLookups.Concat(policy.SeatbeltMachRegisters).Distinct(StringComparer.Ordinal));
+            writer.WriteEndObject();
+
+            writer.WriteStartObject("customMachRegisters");
+            writer.WriteStartObject("global");
+            writer.WriteString("default", "deny");
+            WriteStringArray(writer, "allow", policy.SeatbeltMachRegisters.Distinct(StringComparer.Ordinal));
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+
+            writer.WriteEndObject();
+        }
+
+        return Encoding.UTF8.GetString(buffer.WrittenSpan);
+    }
+
+    private static void WriteStringArray(Utf8JsonWriter writer, string propertyName, IEnumerable<string> values)
+    {
+        writer.WriteStartArray(propertyName);
+        foreach (var value in values) writer.WriteStringValue(value);
+        writer.WriteEndArray();
+    }
+
+    private static string FormatNetworkAction(NetworkAction action) => action == NetworkAction.Allow ? "allow" : "deny";
+
+    private static FilesystemPolicy BuildFilesystem(SandboxPolicy policy, out ProcessContainerFilesystemPolicy? containerFilesystem,
+        bool listsVolumeRoots, bool forMacSeatbelt = false)
     {
         var filesystem = new FilesystemPolicy();
         foreach (var path in policy.ReadWrite) filesystem.ReadwritePaths.Add(path);
@@ -35,13 +160,13 @@ internal static class MxcRequests
         // Bubblewrap mounts each grant, and a mount point is neither moved nor removed: each folder above a protected
         // entry is mounted on itself, so that the sandbox cannot take the entry out of its path, nor put a new folder
         // in its place (Windows holds them open, see ProtectedEntryHolds).
-        if (OperatingSystem.IsLinux())
+        if (!forMacSeatbelt && OperatingSystem.IsLinux())
         {
             foreach (var folder in ProtectedEntryHolds.FoldersAbove(policy)) filesystem.ReadwritePaths.Add(folder);
         }
 
-        ProcessContainerFilesystemPolicy? containerFilesystem = null;
-        if (OperatingSystem.IsWindows() && !policy.ExactGrants)
+        containerFilesystem = null;
+        if (!forMacSeatbelt && OperatingSystem.IsWindows() && !policy.ExactGrants)
         {
             var volumeRoots = AddParentChain(filesystem, grantParents: true);
             if (listsVolumeRoots) containerFilesystem = new ProcessContainerFilesystemPolicy { EnumeratePaths = volumeRoots };
@@ -51,18 +176,7 @@ internal static class MxcRequests
         }
         else if (OperatingSystem.IsMacOS()) AddParentChain(filesystem, grantParents: false, policy.DataRoot, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
 
-        return new ContainerRequest(commandLine)
-        {
-            Containment = OperatingSystem.IsWindows() ? new Containment.ProcessContainer { Filesystem = containerFilesystem }
-                : OperatingSystem.IsMacOS() ? new Containment.Seatbelt { ExtraMachLookups = [.. SeatbeltMachServices] }
-                : new Containment.Bubblewrap(),
-            WorkingDirectory = policy.WorkingDirectory,
-            Environment = new Dictionary<string, string>(policy.Environment),
-            Filesystem = filesystem,
-            Network = Network(policy, proxyEndpoint),
-            // Disabled UI stops the processes of tools at start (win32k lockdown); the clipboard stays closed.
-            Ui = new UiPolicy { Disable = false, Clipboard = ClipboardPolicy.None, AllowInputInjection = false },
-        };
+        return filesystem;
     }
 
     // Tools resolve a path one folder at a time from the volume root (git, node) and fail on a folder that is not
@@ -199,7 +313,10 @@ internal static class MxcRequests
         Deny = [new NetworkRulePolicy { To = [.. LocalNetworks.Select(static cidr => new NetworkPeerPolicy(cidr))] }],
     };
 
-    private static NetworkPolicy Network(SandboxPolicy policy, string? proxyEndpoint) => OperatingSystem.IsWindows() ? WindowsNetwork(policy, proxyEndpoint) : policy.ThroughProxy
+    private static NetworkPolicy Network(SandboxPolicy policy, string? proxyEndpoint)
+        => OperatingSystem.IsWindows() ? WindowsNetwork(policy, proxyEndpoint) : NonWindowsNetwork(policy, proxyEndpoint);
+
+    private static NetworkPolicy NonWindowsNetwork(SandboxPolicy policy, string? proxyEndpoint) => policy.ThroughProxy
         // Nothing comes in, and the loopback of this computer stays closed: Seatbelt opens every port of this computer
         // for an allowed host loopback (only the port of the proxy is opened then), and Bubblewrap refuses ingress. A
         // network that is on goes through the proxy too, with every host (SandboxPolicy.ThroughProxy).

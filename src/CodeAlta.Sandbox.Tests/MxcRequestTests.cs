@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using System.Text.Json;
 using CodeAlta.Sandbox.Mxc;
 using Microsoft.Mxc.Sdk.V1;
 using Microsoft.Win32.SafeHandles;
@@ -464,6 +465,101 @@ public sealed class MxcRequestTests
         CollectionAssert.IsSubsetOf(new[] { "com.apple.SecurityServer", "com.apple.trustd.agent", "com.apple.system.opendirectoryd.libinfo" }, seatbelt.ExtraMachLookups,
             "TLS of .NET and the names of users and groups");
         Assert.IsFalse(seatbelt.KeychainAccess, "the keychains stay out of reach");
+    }
+
+    [TestMethod]
+    public async Task SeatbeltCustomJson_IsEmittedOnlyForBrowserPoliciesWithMachRegisters_AndMatchesMxcSchema()
+    {
+        using var temp = new TempTree();
+        var project = temp.Folder("project");
+        var normal = Policy(temp, project, SandboxNetwork.Off);
+        Assert.IsNull(MxcRequests.CreateSeatbeltCustomJson(normal, "sh", null), "normal session sandboxes must not emit custom mach-register JSON");
+
+        var runtime = temp.Folder("runtime");
+        var appBundle = temp.Folder("Google Chrome for Testing.app");
+        var contents = temp.Folder(Path.Combine("Google Chrome for Testing.app", "Contents"));
+        var macOsDir = temp.Folder(Path.Combine("Google Chrome for Testing.app", "Contents", "MacOS"));
+        var exe = Path.Combine(macOsDir, "Google Chrome for Testing");
+        File.WriteAllText(exe, "");
+        File.WriteAllText(Path.Combine(contents, "Info.plist"),
+            "<plist><dict><key>CFBundleIdentifier</key><string>com.google.chrome.for.testing</string></dict></plist>");
+
+        var profile = SandboxProfiles.Resolve("strict", []) with { Browser = "contained" };
+        var folders = new SandboxSessionFolders { WorkingDirectory = project };
+        var host = new SandboxHost
+        {
+            DataRoot = temp.Folder("data"),
+            HomeDirectory = temp.Folder("home"),
+            ProgramFolders = [runtime],
+            Environment = new Dictionary<string, string>(),
+        };
+        await using var macTemp = ContainedBrowserTemp.Create(OperatingSystem.IsWindows() ? temp.Folder("t") : null);
+        var launch = new Core.Processes.BrowserContainerLaunch(exe, [], false, temp.Folder("profile"), temp.Folder("uploads"), "127.0.0.1:43210")
+        {
+            TempDirectory = macTemp.DirectoryPath,
+        };
+        var macPolicy = SandboxPolicyBuilder.Browser(profile, folders, host, launch, SandboxPolicyBuilder.SandboxPlatform.MacOS);
+
+        var json = MxcRequests.CreateSeatbeltCustomJson(macPolicy, "relay", "http://127.0.0.1:43210");
+        Assert.IsNotNull(json);
+
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        Assert.AreEqual("1.1.0-alpha", root.GetProperty("version").GetString());
+        Assert.AreEqual("seatbelt", root.GetProperty("containment").GetString());
+        Assert.AreEqual("relay", root.GetProperty("process").GetProperty("commandLine").GetString());
+        Assert.AreEqual(launch.Profile, root.GetProperty("process").GetProperty("cwd").GetString());
+        Assert.AreEqual("http://127.0.0.1:43210", root.GetProperty("runtimeConfig").GetProperty("networkProxy").GetString());
+        Assert.AreEqual("deny", root.GetProperty("network").GetProperty("egress").GetProperty("default").GetString());
+        Assert.AreEqual("deny", root.GetProperty("network").GetProperty("ingress").GetProperty("default").GetString());
+        Assert.AreEqual("deny", root.GetProperty("network").GetProperty("ingress").GetProperty("hostLoopback").GetString());
+        Assert.IsFalse(root.GetProperty("ui").GetProperty("disable").GetBoolean());
+        Assert.AreEqual("none", root.GetProperty("ui").GetProperty("clipboard").GetString());
+        Assert.IsFalse(root.GetProperty("ui").GetProperty("injection").GetBoolean());
+
+        var readOnly = root.GetProperty("filesystem").GetProperty("readonlyPaths").EnumerateArray().Select(static e => e.GetString()).ToArray();
+        var readWrite = root.GetProperty("filesystem").GetProperty("readwritePaths").EnumerateArray().Select(static e => e.GetString()).ToArray();
+        CollectionAssert.Contains(readOnly, appBundle);
+        CollectionAssert.Contains(readWrite, launch.Profile);
+        CollectionAssert.Contains(readWrite, launch.Uploads);
+        CollectionAssert.Contains(readWrite, macTemp.DirectoryPath);
+
+        var seatbelt = root.GetProperty("seatbelt");
+        Assert.IsFalse(seatbelt.TryGetProperty("extraMachLookups", out _), "mxc rejects combining extraMachLookups with customMachLookups");
+        Assert.IsFalse(seatbelt.TryGetProperty("guiAccess", out _), "guiAccess must stay off");
+        Assert.IsFalse(seatbelt.TryGetProperty("keychainAccess", out _), "keychainAccess must stay off");
+        Assert.IsFalse(seatbelt.TryGetProperty("profileOverride", out _));
+
+        var customLookups = seatbelt.GetProperty("customMachLookups");
+        Assert.AreEqual("deny", customLookups.GetProperty("default").GetString());
+        var lookupAllow = customLookups.GetProperty("allow").EnumerateArray().Select(static e => e.GetString()).ToArray();
+        CollectionAssert.AreEquivalent(
+            new[]
+            {
+                "com.apple.system.opendirectoryd.libinfo",
+                "com.apple.trustd",
+                "com.apple.trustd.agent",
+                ".MachPortRendezvousServer.*",
+                "com.google.chrome.for.testing.MachPortRendezvousServer.*",
+            },
+            lookupAllow);
+        CollectionAssert.DoesNotContain(lookupAllow, "com.apple.SecurityServer", "mxc rejects SecurityServer in customMachLookups without keychainAccess");
+
+        var customRegisters = seatbelt.GetProperty("customMachRegisters");
+        Assert.IsFalse(customRegisters.TryGetProperty("local", out _));
+        var globalRegisters = customRegisters.GetProperty("global");
+        Assert.AreEqual("deny", globalRegisters.GetProperty("default").GetString());
+        var registerAllow = globalRegisters.GetProperty("allow").EnumerateArray().Select(static e => e.GetString()).ToArray();
+        CollectionAssert.AreEquivalent(
+            new[] { ".MachPortRendezvousServer.*", "com.google.chrome.for.testing.MachPortRendezvousServer.*" },
+            registerAllow);
+
+        // Verify the native mxc_ffi parser accepts our 1.1.0-alpha Seatbelt JSON contract without schema errors.
+        if (!OperatingSystem.IsMacOS())
+        {
+            var error = Assert.ThrowsExactly<MxcException>(() => Microsoft.Mxc.Sdk.V1.Dev.MxcContainer.SpawnJson(json));
+            Assert.AreNotEqual(ErrorCode.MalformedRequest, error.Code, error.Message);
+        }
     }
 
     private static string Junction(string link, string target)

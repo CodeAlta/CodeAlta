@@ -148,6 +148,10 @@ public sealed record SandboxPolicy
     // A browser has no build tools that walk up to the volume root. Never extend its grants to parents.
     internal bool ExactGrants { get; init; }
 
+    // Mach service global names or trailing-'*' prefixes that a macOS Seatbelt container may register and look up
+    // (such as Chromium's <bundleId>.MachPortRendezvousServer.<pid>). Always empty for normal session sandboxes.
+    internal IReadOnlyList<string> SeatbeltMachRegisters { get; init; } = [];
+
     /// <summary>Gets the folders and files never reached, also inside the others.</summary>
     public required IReadOnlyList<string> Denied { get; init; }
 

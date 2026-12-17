@@ -191,6 +191,82 @@ public sealed class SandboxPolicyBuilderTests
     }
 
     [TestMethod]
+    public async Task BrowserContainer_MacOSChromiumGetsScopedMachRendezvousRegistersAndCrashpadRedirect()
+    {
+        using var temp = new TempTree();
+        var project = temp.Folder("project");
+        var runtime = temp.Folder("runtime");
+        var appBundle = temp.Folder("Google Chrome for Testing.app");
+        var contents = temp.Folder(Path.Combine("Google Chrome for Testing.app", "Contents"));
+        var macOsDir = temp.Folder(Path.Combine("Google Chrome for Testing.app", "Contents", "MacOS"));
+        var exe = Path.Combine(macOsDir, "Google Chrome for Testing");
+        File.WriteAllText(exe, "");
+        File.WriteAllText(Path.Combine(contents, "Info.plist"),
+            """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+            <plist version="1.0">
+            <dict>
+                <key>CFBundleIdentifier</key>
+                <string>com.google.chrome.for.testing</string>
+            </dict>
+            </plist>
+            """);
+
+        var profile = SandboxProfiles.Resolve("strict", []) with { Browser = "contained" };
+        var folders = new SandboxSessionFolders { WorkingDirectory = project };
+        var host = new SandboxHost
+        {
+            DataRoot = temp.Folder("data"),
+            HomeDirectory = temp.Folder("home"),
+            ProgramFolders = [runtime],
+            Environment = new Dictionary<string, string>(),
+        };
+        await using var macTemp = ContainedBrowserTemp.Create(OperatingSystem.IsWindows() ? temp.Folder("t") : null);
+        var launch = new Core.Processes.BrowserContainerLaunch(exe, [], false, temp.Folder("profile"), temp.Folder("uploads"), "127.0.0.1:8080")
+        {
+            TempDirectory = macTemp.DirectoryPath,
+        };
+
+        var macChromium = SandboxPolicyBuilder.Browser(profile, folders, host, launch, SandboxPolicyBuilder.SandboxPlatform.MacOS);
+        CollectionAssert.Contains(macChromium.ReadOnly.ToArray(), appBundle, "macOS .app bundle root must be readable so NSBundle resolves CFBundleIdentifier");
+        CollectionAssert.AreEquivalent(
+            new[] { ".MachPortRendezvousServer.*", "com.google.chrome.for.testing.MachPortRendezvousServer.*" },
+            macChromium.SeatbeltMachRegisters.ToArray());
+        Assert.AreEqual(Path.Combine(launch.Profile, "Crashpad"), macChromium.Environment["BREAKPAD_DUMP_LOCATION"]);
+
+        // Without Info.plist, only the empty-bundle-id rendezvous prefix is allowed.
+        var unbundledDir = temp.Folder("unbundled");
+        var unbundledExe = Path.Combine(unbundledDir, "chrome");
+        File.WriteAllText(unbundledExe, "");
+        var unbundled = SandboxPolicyBuilder.Browser(profile, folders, host, launch with { Executable = unbundledExe }, SandboxPolicyBuilder.SandboxPlatform.MacOS);
+        CollectionAssert.AreEquivalent(new[] { ".MachPortRendezvousServer.*" }, unbundled.SeatbeltMachRegisters.ToArray());
+
+        // Malformed or MXC-reserved/setting-denied bundle IDs in Info.plist are ignored.
+        foreach (var badId in new[] { "com.microsoft.mxc.run.evil", "com.apple.SecurityServer", "com.apple.securityd.foo", "com.apple.pasteboard.1", "bad*id", ".leading", "a..b" })
+        {
+            File.WriteAllText(Path.Combine(contents, "Info.plist"), $"<plist><dict><key>CFBundleIdentifier</key><string>{badId}</string></dict></plist>");
+            var filtered = SandboxPolicyBuilder.Browser(profile, folders, host, launch, SandboxPolicyBuilder.SandboxPlatform.MacOS);
+            CollectionAssert.AreEquivalent(new[] { ".MachPortRendezvousServer.*" }, filtered.SeatbeltMachRegisters.ToArray(), badId);
+        }
+
+        // Firefox, Windows, Linux, and normal session sandboxes never receive Chromium Mach register rules.
+        var macFirefox = SandboxPolicyBuilder.Browser(profile, folders, host, launch with { Firefox = true }, SandboxPolicyBuilder.SandboxPlatform.MacOS);
+        Assert.IsEmpty(macFirefox.SeatbeltMachRegisters);
+
+        var windowsChromium = SandboxPolicyBuilder.Browser(profile, folders, host, launch with { TempDirectory = null }, SandboxPolicyBuilder.SandboxPlatform.Windows);
+        Assert.IsEmpty(windowsChromium.SeatbeltMachRegisters);
+        Assert.AreEqual(Path.Combine(launch.Profile, "Crashpad"), windowsChromium.Environment["BREAKPAD_DUMP_LOCATION"]);
+
+        var linuxChromium = SandboxPolicyBuilder.Browser(profile, folders, host, launch with { TempDirectory = null }, SandboxPolicyBuilder.SandboxPlatform.Linux);
+        Assert.IsEmpty(linuxChromium.SeatbeltMachRegisters);
+        Assert.AreEqual(Path.Combine(launch.Profile, "Crashpad"), linuxChromium.Environment["BREAKPAD_DUMP_LOCATION"]);
+
+        var normalSession = SandboxPolicyBuilder.Build(profile, folders, host, [], "s");
+        Assert.IsEmpty(normalSession.SeatbeltMachRegisters);
+    }
+
+    [TestMethod]
     public void TwoProfilesOfCodeAlta_NeverShareTheHomeOrTheCachesOfASandboxProfile()
     {
         using var temp = new TempTree();
