@@ -63,7 +63,9 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         var target = DesktopIntegration.EntryPath();
         if (!DesktopMacBundle.IsRunningFromBundle(Environment.ProcessPath, target)) return null;
         var change = DesktopIntegration.Ensure(options.IntegrationRoot ?? options.DataRoot, DesktopCommandLine.Version);
-        if (change.Written) DesktopMacBundle.Reexec(target!, args, change.IconChanged);
+        var livePath = change.Written ? null : DesktopMacBundle.LiveProcessPath();
+        if (DesktopMacBundle.NeedsReexec(change.Written, livePath, target!, File.Exists(DesktopMacBundle.ExecutablePath(target!))))
+            DesktopMacBundle.Reexec(target!, args, change.IconChanged);
         return change;
     }
 

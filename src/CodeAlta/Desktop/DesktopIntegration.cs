@@ -117,24 +117,13 @@ internal static class DesktopIntegration
             if (OperatingSystem.IsLinux()) current += "\n" + DotnetRoot();
             var target = EntryPath();
             if (target is null) return default;
-            MacBundle? macBundle = null;
-            if (bundleIcon is not null)
-            {
-                // The bundle starts the version this link names: each start of an installed version names its own.
-                var appLink = DesktopMacBundle.AppLink(dataRoot);
-                DesktopMacBundle.RefreshAppLink(appLink, AppContext.BaseDirectory);
-                var infoPlist = MacInfoPlist(DotnetRoot());
-                var script = MacLauncherScript(launcher, DotnetRoot());
-                var apphost = Path.Combine(AppContext.BaseDirectory, Path.GetFileName(launcher));
-                var host = DesktopMacBundle.HostPath(target, appLink) is { } hostPath && File.Exists(apphost)
-                    ? DesktopMacBundle.Host(File.ReadAllBytes(apphost), hostPath) : null;
-                macBundle = new(infoPlist, host, script);
-                // Not the version: an update leaves the bundle, and what the system allowed it, as they are.
-                current = DesktopMacBundle.Fingerprint(infoPlist, host, script, bundleIcon) + "\n" + start;
-            }
+            if (bundleIcon is not null && OperatingSystem.IsMacOS())
+                return EnsureMacBundle(dataRoot, target, stamp, launcher, start, bundleIcon);
+            Directory.CreateDirectory(folder);
+            using var held = DesktopMacBundle.TryAcquireRefreshLock(DesktopMacBundle.LockPath(dataRoot), DesktopMacBundle.DefaultLockTimeout);
+            if (held is null) return default;
             existed = File.Exists(target) || Directory.Exists(target);
             if (existed && File.Exists(stamp) && File.ReadAllText(stamp) == current) return default;
-            Directory.CreateDirectory(folder);
             if (OperatingSystem.IsWindows())
             {
                 var icon = CopyIcon(folder, "alta.ico");
@@ -143,10 +132,9 @@ internal static class DesktopIntegration
                 var pin = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData) is { Length: > 0 } data ? WindowsTaskbarPin(data) : null;
                 if (pin is not null && File.Exists(pin)) WriteWindowsShortcut(pin, start, icon);
             }
-            else if (macBundle is not null && OperatingSystem.IsMacOS()) iconChanged = WriteMacBundle(target, macBundle, Path.Combine(AppContext.BaseDirectory, bundleIcon!));
             else WriteLinuxEntry(target, launcher, CopyIcon(folder, "alta.png"));
             written = true;
-            File.WriteAllText(stamp, current);
+            CodeAlta.Core.IO.SafeFile.WriteAllText(stamp, current);
             if (LogManager.IsInitialized) LogManager.GetLogger("CodeAlta.Desktop").Info($"Desktop entry written: {target}");
             return new(!existed, existed && iconChanged) { Written = true };
         }
@@ -374,12 +362,39 @@ internal static class DesktopIntegration
     // What the macOS bundle is made of: its host is null when the script starts the tool instead.
     private sealed record MacBundle(string InfoPlist, byte[]? Host, string Script);
 
+    [SupportedOSPlatform("macos")]
+    private static DesktopEntryChange EnsureMacBundle(string dataRoot, string target, string stamp, string launcher, string start, string bundleIcon)
+    {
+        var appLink = DesktopMacBundle.AppLink(dataRoot);
+        var iconSource = Path.Combine(AppContext.BaseDirectory, bundleIcon);
+        MacBundle? macBundle = null;
+        return DesktopMacBundle.RefreshLocked(
+            DesktopMacBundle.LockPath(dataRoot),
+            DesktopMacBundle.DefaultLockTimeout,
+            stamp,
+            target,
+            prepareStamp: () =>
+            {
+                // The bundle starts the version this link names: each start of an installed version names its own.
+                DesktopMacBundle.RefreshAppLink(appLink, AppContext.BaseDirectory);
+                var infoPlist = MacInfoPlist(DotnetRoot());
+                var script = MacLauncherScript(launcher, DotnetRoot());
+                var apphost = Path.Combine(AppContext.BaseDirectory, Path.GetFileName(launcher));
+                var host = DesktopMacBundle.HostPath(target, appLink) is { } hostPath && File.Exists(apphost)
+                    ? DesktopMacBundle.Host(File.ReadAllBytes(apphost), hostPath) : null;
+                macBundle = new(infoPlist, host, script);
+                // Not the version: an update leaves the bundle, and what the system allowed it, as they are.
+                return DesktopMacBundle.Fingerprint(infoPlist, host, script, bundleIcon) + "\n" + start;
+            },
+            writeBundle: () => WriteMacBundle(target, macBundle!, iconSource));
+    }
+
     // Returns whether the bundle got another icon than it had.
     [SupportedOSPlatform("macos")]
     private static bool WriteMacBundle(string bundle, MacBundle content, string icon)
     {
         var iconChanged = File.Exists(icon) && Differs(icon, Path.Combine(bundle, "Contents", "Resources", "alta.icns"));
-        var hosted = DesktopMacBundle.Write(bundle, content.InfoPlist, content.Host, content.Script, icon);
+        var hosted = DesktopMacBundle.Write(bundle, content.InfoPlist, content.Host, content.Script, icon, cleanupStaleStaging: true);
         if (!hosted && content.Host is not null && LogManager.IsInitialized) LogManager.GetLogger("CodeAlta.Desktop").Warn("The bundle starts the tool through its script: its host could not be signed.");
         // The Finder and the Dock notice a changed bundle by its modification time.
         try { Directory.SetLastWriteTimeUtc(bundle, DateTime.UtcNow); }

@@ -2,8 +2,10 @@ using System.Collections;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Security;
 using System.Security.Cryptography;
 using System.Text;
+using CodeAlta.Core.IO;
 using CodeAlta.Core.Processes;
 using XenoAtom.Logging;
 
@@ -47,8 +49,92 @@ internal static class DesktopMacBundle
     // The SDK's host keeps the path of the application in a buffer of 1025 bytes, zero after the path.
     private const int HostPathCapacity = 1024;
 
+    // Prefix for temporary staging folders beside the bundle; unique per write to avoid collisions.
+    private const string StagingPrefix = ".CodeAlta-staging";
+
+    // PROC_PIDPATHINFO_MAXSIZE: 4 * MAXPATHLEN.
+    private const int MaximumProcessPathBytes = 4 * 1024;
+
+    /// <summary>How long a start waits for another process refreshing the desktop entry before skipping non-fatally.</summary>
+    internal static readonly TimeSpan DefaultLockTimeout = TimeSpan.FromSeconds(30);
+
     /// <summary>The link to the folder of the installed version that the bundle starts.</summary>
     internal static string AppLink(string dataRoot) => Path.Combine(dataRoot, "integration", "app");
+
+    /// <summary>The cross-process lock file that serializes desktop-entry and bundle refreshes for <paramref name="dataRoot"/>.</summary>
+    internal static string LockPath(string dataRoot) => Path.Combine(dataRoot, "integration", "integration.lock");
+
+    /// <summary>The executable path inside <paramref name="bundle"/>.</summary>
+    internal static string ExecutablePath(string bundle) => Path.Combine(bundle, "Contents", "MacOS", Executable);
+
+    /// <summary>
+    /// Acquires the cross-process lock that serializes desktop-entry and macOS bundle refreshes.
+    /// Returns null when another process holds the lock past <paramref name="timeout"/> or the lock cannot be opened.
+    /// </summary>
+    internal static FileStream? TryAcquireRefreshLock(string lockPath, TimeSpan timeout)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(lockPath);
+        try
+        {
+            if (Path.GetDirectoryName(lockPath) is { Length: > 0 } directory) Directory.CreateDirectory(directory);
+            return LockFile.Acquire(lockPath, timeout);
+        }
+        catch (Exception exception) when (exception is TimeoutException or IOException or UnauthorizedAccessException
+            or NotSupportedException or PlatformNotSupportedException)
+        {
+            if (LogManager.IsInitialized)
+                LogManager.GetLogger("CodeAlta.Desktop").Warn($"The desktop entry lock could not be acquired: {exception.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Runs a serialized macOS bundle refresh under <paramref name="lockPath"/>: prepares the stamp (including
+    /// updating the app link), re-checks <paramref name="stampPath"/> after acquiring the lock, and writes the
+    /// bundle only when it is missing or out of date.
+    /// </summary>
+    internal static DesktopIntegration.DesktopEntryChange RefreshLocked(
+        string lockPath,
+        TimeSpan lockTimeout,
+        string stampPath,
+        string bundle,
+        Func<string> prepareStamp,
+        Func<bool> writeBundle)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(lockPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(stampPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(bundle);
+        ArgumentNullException.ThrowIfNull(prepareStamp);
+        ArgumentNullException.ThrowIfNull(writeBundle);
+
+        using var held = TryAcquireRefreshLock(lockPath, lockTimeout);
+        if (held is null) return default;
+
+        var existed = false;
+        var iconChanged = false;
+        var written = false;
+        try
+        {
+            var current = prepareStamp();
+            existed = Directory.Exists(bundle);
+            var executableExists = existed && File.Exists(ExecutablePath(bundle));
+            if (executableExists && File.Exists(stampPath) && File.ReadAllText(stampPath) == current)
+                return default;
+
+            iconChanged = writeBundle();
+            written = true;
+            if (Path.GetDirectoryName(stampPath) is { Length: > 0 } stampDir) Directory.CreateDirectory(stampDir);
+            SafeFile.WriteAllText(stampPath, current);
+            if (LogManager.IsInitialized) LogManager.GetLogger("CodeAlta.Desktop").Info($"Desktop entry written: {bundle}");
+            return new(!existed, existed && iconChanged) { Written = true };
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException
+            or NotSupportedException or ArgumentException or PlatformNotSupportedException)
+        {
+            if (LogManager.IsInitialized) LogManager.GetLogger("CodeAlta.Desktop").Warn($"The desktop entry could not be written: {exception.Message}");
+            return written ? new(!existed, existed && iconChanged) { Written = true } : default;
+        }
+    }
 
     /// <summary>
     /// The host of the bundle: <paramref name="apphost"/>, the SDK's host of the installed version, with the
@@ -102,11 +188,19 @@ internal static class DesktopMacBundle
         var target = Path.TrimEndingDirectorySeparator(folder);
         if (new FileInfo(link).LinkTarget is { } existing && Path.TrimEndingDirectorySeparator(existing) == target) return false;
         Directory.CreateDirectory(Path.GetDirectoryName(link)!);
-        var next = link + ".new";
-        File.Delete(next);
-        File.CreateSymbolicLink(next, target);
-        if (rename(next, link) != 0) throw new IOException($"The link {link} could not be replaced (errno {Marshal.GetLastPInvokeError()}).");
-        return true;
+        var next = $"{link}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.CreateSymbolicLink(next, target);
+            if (rename(next, link) != 0) throw new IOException($"The link {link} could not be replaced (errno {Marshal.GetLastPInvokeError()}).");
+            return true;
+        }
+        catch
+        {
+            try { File.Delete(next); }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { /* Best-effort cleanup of temp link. */ }
+            throw;
+        }
     }
 
     /// <summary>What the bundle's content depends on: the stamp of the bundle, without the version of the tool.</summary>
@@ -126,14 +220,34 @@ internal static class DesktopMacBundle
         // On macOS let the file system resolve case: a case-sensitive volume can contain both names.
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         var fullProcess = Path.GetFullPath(processPath);
-        var fullExpected = Path.GetFullPath(Path.Combine(bundle, "Contents", "MacOS", Executable));
+        var fullExpected = Path.GetFullPath(ExecutablePath(bundle));
         if (string.Equals(fullProcess, fullExpected, comparison)) return true;
         // On macOS, Environment.ProcessPath is realpath-canonicalized while ~/Applications or /var may traverse a symlink.
         if (OperatingSystem.IsWindows()) return false;
-        return RealPath(fullProcess) is { } realProcess
-            && RealPath(fullExpected) is { } realExpected
+        return ResolvePath(fullProcess) is { } realProcess
+            && ResolvePath(fullExpected) is { } realExpected
             && realProcess == realExpected;
     }
+
+    /// <summary>
+    /// Queries macOS <c>proc_pidpath</c> for the current process's live executable path. Returns null when the
+    /// running binary has been unlinked (for example, replaced by a concurrent bundle refresh).
+    /// </summary>
+    [SupportedOSPlatform("macos")]
+    internal static string? LiveProcessPath()
+    {
+        var buffer = new byte[MaximumProcessPathBytes];
+        var length = proc_pidpath(Environment.ProcessId, buffer, (uint)buffer.Length);
+        return length > 0 && length <= buffer.Length ? Encoding.UTF8.GetString(buffer, 0, length) : null;
+    }
+
+    /// <summary>
+    /// Whether a process started from <paramref name="bundle"/> must <see cref="Reexec"/> after refreshing it:
+    /// true when this start wrote the bundle, or when a concurrent writer replaced the bundle so this process's
+    /// live executable (<paramref name="liveProcessPath"/>) no longer resolves to the current bundle on disk.
+    /// </summary>
+    internal static bool NeedsReexec(bool written, string? liveProcessPath, string bundle, bool bundleExecutableExists)
+        => bundleExecutableExists && (written || !IsRunningFromBundle(liveProcessPath, bundle));
 
     /// <summary>
     /// Writes the bundle: its contents are made and signed beside it, then take the place of the previous
@@ -146,45 +260,108 @@ internal static class DesktopMacBundle
     /// <returns>Whether the bundle's executable is the host; false for the script.</returns>
     [SupportedOSPlatform("macos")]
     internal static bool Write(string bundle, string infoPlist, byte[]? host, string script, string? icon)
+        => WriteCore(bundle, infoPlist, host, script, icon, Sign, Directory.Move, cleanupStaleStaging: false);
+
+    [SupportedOSPlatform("macos")]
+    internal static bool Write(string bundle, string infoPlist, byte[]? host, string script, string? icon, bool cleanupStaleStaging)
+        => WriteCore(bundle, infoPlist, host, script, icon, Sign, Directory.Move, cleanupStaleStaging);
+
+    internal static bool WriteCore(
+        string bundle,
+        string infoPlist,
+        byte[]? host,
+        string script,
+        string? icon,
+        Func<string, bool> sign,
+        Action<string, string> moveDirectory,
+        bool cleanupStaleStaging)
     {
-        var staging = Path.Combine(Path.GetDirectoryName(bundle)!, ".CodeAlta-staging");
-        if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
-        var staged = Path.Combine(staging, Path.GetFileName(bundle));
-        var contents = Path.Combine(staged, "Contents");
-        var executable = Path.Combine(contents, "MacOS", Executable);
-        Directory.CreateDirectory(Path.Combine(contents, "MacOS"));
-        Directory.CreateDirectory(Path.Combine(contents, "Resources"));
-        File.WriteAllText(Path.Combine(contents, "Info.plist"), infoPlist, new UTF8Encoding(false));
-        if (icon is not null && File.Exists(icon)) File.Copy(icon, Path.Combine(contents, "Resources", "alta.icns"));
-        var hosted = false;
-        if (host is not null)
+        ArgumentException.ThrowIfNullOrEmpty(bundle);
+        ArgumentNullException.ThrowIfNull(infoPlist);
+        ArgumentNullException.ThrowIfNull(script);
+        ArgumentNullException.ThrowIfNull(sign);
+        ArgumentNullException.ThrowIfNull(moveDirectory);
+
+        var trimmedBundle = Path.TrimEndingDirectorySeparator(bundle);
+        var parent = Path.GetDirectoryName(trimmedBundle)
+            ?? throw new ArgumentException($"The bundle path '{bundle}' has no parent directory.", nameof(bundle));
+        var bundleName = Path.GetFileName(trimmedBundle);
+        Directory.CreateDirectory(parent);
+
+        if (cleanupStaleStaging) CleanupStaleStagingDirectories(parent);
+
+        var staging = Path.Combine(parent, $"{StagingPrefix}-{Environment.ProcessId}-{Guid.NewGuid():N}");
+        var removeStaging = true;
+        try
         {
-            File.WriteAllBytes(executable, host);
-            SetExecutable(executable);
-            hosted = Sign(staged);
+            var staged = Path.Combine(staging, bundleName);
+            var contents = Path.Combine(staged, "Contents");
+            var executable = Path.Combine(contents, "MacOS", Executable);
+            Directory.CreateDirectory(Path.Combine(contents, "MacOS"));
+            Directory.CreateDirectory(Path.Combine(contents, "Resources"));
+            File.WriteAllText(Path.Combine(contents, "Info.plist"), infoPlist, new UTF8Encoding(false));
+            if (icon is not null && File.Exists(icon)) File.Copy(icon, Path.Combine(contents, "Resources", "alta.icns"));
+            var hosted = false;
+            if (host is not null)
+            {
+                File.WriteAllBytes(executable, host);
+                SetExecutable(executable);
+                hosted = sign(staged);
+            }
+            if (!hosted)
+            {
+                // What a failed signature left: a script needs none, and a bundle that does not match its own does not open.
+                if (Directory.Exists(Path.Combine(contents, "_CodeSignature"))) Directory.Delete(Path.Combine(contents, "_CodeSignature"), recursive: true);
+                File.Delete(executable);
+                File.WriteAllText(executable, script, new UTF8Encoding(false));
+                SetExecutable(executable);
+            }
+            Directory.CreateDirectory(trimmedBundle);
+            var current = Path.Combine(trimmedBundle, "Contents");
+            var previous = Path.Combine(staging, "previous");
+            if (Directory.Exists(current)) moveDirectory(current, previous);
+            try { moveDirectory(contents, current); }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // The bundle keeps what it had rather than nothing.
+                if (Directory.Exists(previous) && !Directory.Exists(current))
+                {
+                    try { moveDirectory(previous, current); }
+                    catch (Exception rollbackException) when (rollbackException is IOException or UnauthorizedAccessException)
+                    {
+                        // Leave staging intact so the previous bundle is not lost if rollback itself fails.
+                        removeStaging = false;
+                        if (LogManager.IsInitialized)
+                            LogManager.GetLogger("CodeAlta.Desktop").Warn($"The previous macOS bundle could not be restored: {rollbackException.Message}");
+                    }
+                }
+                throw;
+            }
+            return hosted;
         }
-        if (!hosted)
+        finally
         {
-            // What a failed signature left: a script needs none, and a bundle that does not match its own does not open.
-            if (Directory.Exists(Path.Combine(contents, "_CodeSignature"))) Directory.Delete(Path.Combine(contents, "_CodeSignature"), recursive: true);
-            File.Delete(executable);
-            File.WriteAllText(executable, script, new UTF8Encoding(false));
-            SetExecutable(executable);
+            if (removeStaging && Directory.Exists(staging))
+            {
+                try { Directory.Delete(staging, recursive: true); }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { /* Removed by the next serialized write. */ }
+            }
         }
-        Directory.CreateDirectory(bundle);
-        var current = Path.Combine(bundle, "Contents");
-        var previous = Path.Combine(staging, "previous");
-        if (Directory.Exists(current)) Directory.Move(current, previous);
-        try { Directory.Move(contents, current); }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+    }
+
+    private static void CleanupStaleStagingDirectories(string parent)
+    {
+        try
         {
-            // The bundle keeps what it had rather than nothing.
-            if (Directory.Exists(previous) && !Directory.Exists(current)) Directory.Move(previous, current);
-            throw;
+            foreach (var directory in Directory.EnumerateDirectories(parent, StagingPrefix + "*"))
+            {
+                var name = Path.GetFileName(directory);
+                if (name != StagingPrefix && !name.StartsWith(StagingPrefix + "-", StringComparison.Ordinal)) continue;
+                try { Directory.Delete(directory, recursive: true); }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { /* Best-effort cleanup. */ }
+            }
         }
-        try { Directory.Delete(staging, recursive: true); }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { /* Removed by the next write. */ }
-        return hosted;
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { /* Best-effort enumeration. */ }
     }
 
     /// <summary>
@@ -298,6 +475,27 @@ internal static class DesktopMacBundle
         finally { free(resolved); }
     }
 
+    private static string? ResolvePath(string path)
+    {
+        if (RealPath(path) is { } direct) return direct;
+        // While another process swaps CodeAlta.app/Contents, Contents/MacOS/CodeAlta momentarily
+        // does not exist even though the bundle folder (or its Applications parent) still does.
+        var suffix = new Stack<string>();
+        var current = Path.TrimEndingDirectorySeparator(path);
+        while (Path.GetDirectoryName(current) is { Length: > 0 } parent && parent != current)
+        {
+            suffix.Push(Path.GetFileName(current));
+            current = parent;
+            if (RealPath(current) is { } resolvedParent)
+            {
+                var result = resolvedParent;
+                while (suffix.Count > 0) result = Path.Combine(result, suffix.Pop());
+                return result;
+            }
+        }
+        return null;
+    }
+
     [DllImport("libc", SetLastError = true)]
     private static extern int rename([MarshalAs(UnmanagedType.LPUTF8Str)] string from, [MarshalAs(UnmanagedType.LPUTF8Str)] string to);
 
@@ -306,6 +504,9 @@ internal static class DesktopMacBundle
 
     [DllImport("libc")]
     private static extern void free(nint pointer);
+
+    [DllImport("libc", SetLastError = true)]
+    private static extern int proc_pidpath(int pid, [Out] byte[] buffer, uint bufferSize);
 
     // An array of strings takes LPStr only, which is UTF-8 outside Windows.
     [DllImport("libc", SetLastError = true)]
