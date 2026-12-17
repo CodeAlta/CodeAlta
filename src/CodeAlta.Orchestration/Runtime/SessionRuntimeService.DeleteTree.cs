@@ -55,11 +55,10 @@ public sealed partial class SessionRuntimeService
             var root = all.FirstOrDefault(metadata => string.Equals(metadata.SessionId, sessionId, StringComparison.OrdinalIgnoreCase));
             if (root?.WorkspacePath is not { Length: > 0 } workspacePath) return null;
             var projects = await _projectCatalog.LoadAsync(cancellationToken).ConfigureAwait(false);
-            if (TryCreateRecoverableSession(root, projects) is not { } session) return null;
+            if (TryCreateRecoverableSession(root, projects, resolveAgentPrompt: false) is not { } session) return null;
 
-            async Task<SessionTreeMember> MemberAsync(AgentSessionMetadata metadata, string? parent)
+            async Task<SessionTreeMember> MemberAsync(AgentSessionMetadata metadata, string? parent, SessionViewDescriptor? recovered)
             {
-                var recovered = TryCreateRecoverableSession(metadata, projects);
                 var title = recovered is null ? ListedTitle(metadata, null, null) : ListedTitle(metadata, recovered.Kind, ProjectOf(recovered, projects));
                 var archived = metadata.ViewState is { } state
                     ? state.Archived
@@ -67,9 +66,10 @@ public sealed partial class SessionRuntimeService
                 return new(metadata.SessionId, parent, title, archived, metadata.UpdatedAt, recovered?.ProjectRef);
             }
 
-            var members = new List<SessionTreeMember> { await MemberAsync(root, null).ConfigureAwait(false) };
+            var members = new List<SessionTreeMember> { await MemberAsync(root, null, session).ConfigureAwait(false) };
             foreach (var descendant in SessionLineage.Descendants(root.SessionId, all))
-                members.Add(await MemberAsync(descendant.Session, descendant.ParentSessionId).ConfigureAwait(false));
+                members.Add(await MemberAsync(descendant.Session, descendant.ParentSessionId,
+                    TryCreateRecoverableSession(descendant.Session, projects, resolveAgentPrompt: false)).ConfigureAwait(false));
             return new SessionTreeForDeletion(root.SessionId, session.ProjectRef, workspacePath, members);
         }, cancellationToken);
 
@@ -116,10 +116,11 @@ public sealed partial class SessionRuntimeService
             if (authorize is not null)
             {
                 var projects = await _projectCatalog.LoadAsync(CancellationToken.None).ConfigureAwait(false);
+                var knownPrompts = new KnownPromptNames(this);
                 foreach (var metadata in tree)
                 {
-                    if (TryCreateRecoverableSession(metadata, projects) is not { } session) return OwnedSessionTreeDeletion.Refused("not_authorized");
-                    if (metadata.ViewState is { } state) ApplyCachedSessionLocalState(session, state);
+                    if (TryCreateRecoverableSession(metadata, projects, knownPrompts) is not { } session) return OwnedSessionTreeDeletion.Refused("not_authorized");
+                    if (metadata.ViewState is { } state) ApplyCachedSessionLocalState(session, state, knownPrompts);
                     if (!await authorize(session).ConfigureAwait(false)) return OwnedSessionTreeDeletion.Refused("not_authorized");
                 }
             }
@@ -205,7 +206,7 @@ public sealed partial class SessionRuntimeService
     {
         if (metadata.WorkspacePath != workspacePath) return "session_missing";
         var projects = await _projectCatalog.LoadAsync(cancellationToken).ConfigureAwait(false);
-        var session = TryCreateRecoverableSession(metadata, projects);
+        var session = TryCreateRecoverableSession(metadata, projects, resolveAgentPrompt: false);
         if (session is null || session.SessionId != metadata.SessionId || session.ProjectRef != projectId
             || session.Kind != (projectId is null ? SessionViewKind.GlobalSession : SessionViewKind.ProjectSession))
             return "session_missing";

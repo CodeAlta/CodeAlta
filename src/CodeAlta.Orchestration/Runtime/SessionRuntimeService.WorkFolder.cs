@@ -91,7 +91,7 @@ public sealed partial class SessionRuntimeService
             var metadata = await store.GetSessionAsync(sessionId, token).ConfigureAwait(false);
             if (metadata is null || metadata.WorkspacePath != workspacePath) return "session_missing";
             var projects = await _projectCatalog.LoadAsync(token).ConfigureAwait(false);
-            var session = TryCreateRecoverableSession(metadata, projects);
+            var session = TryCreateRecoverableSession(metadata, projects, resolveAgentPrompt: false);
             if (session is null || session.Kind != SessionViewKind.ProjectSession || session.ProjectRef != projectId) return "session_missing";
             if (await store.GetSessionSummaryAsync(sessionId, token).ConfigureAwait(false) is not { } summary) return "session_missing";
 
@@ -281,7 +281,7 @@ public sealed partial class SessionRuntimeService
     {
         try
         {
-            if (await ResolveOwnedSessionAsync(sessionId, CancellationToken.None).ConfigureAwait(false) is not { } session) return;
+            if (await ResolveOwnedSessionAsync(sessionId, CancellationToken.None, resolveAgentPrompt: false).ConfigureAwait(false) is not { } session) return;
             using var details = JsonDocument.Parse(JsonSerializer.Serialize(new Dictionary<string, string> { [WorkFolderDetail] = folder }));
             await AppendSessionEventAsync(session, new AgentSessionUpdateEvent(new ModelProviderId(session.ResolvedProviderKey), sessionId,
                 DateTimeOffset.UtcNow, null, kind, message, details.RootElement.Clone()), CancellationToken.None).ConfigureAwait(false);

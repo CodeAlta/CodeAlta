@@ -78,7 +78,7 @@ public sealed partial class SessionRuntimeService
         var rows = await ListSessionRowsAsync(_sessionViewCatalog.JournalStore.CreateSessionStore()).ConfigureAwait(false);
         foreach (var row in rows.Where(row => row.ViewState?.SideForkOpened is > 0 && row.ForkedFrom?.SessionId == sourceId).OrderByDescending(row => row.UpdatedAt))
         {
-            var fork = await TryGetResumableSessionAsync(row.SessionId, token).ConfigureAwait(false);
+            var fork = await TryGetResumableSessionBodyAsync(row.SessionId, token, resolveAgentPrompt: false).ConfigureAwait(false);
             if (fork is not { Hidden: true }) continue;
             var turns = await ReadSessionTurnsAsync(row.SessionId, token).ConfigureAwait(false);
             if (turns is null) continue;
@@ -151,7 +151,7 @@ public sealed partial class SessionRuntimeService
     private async Task<SessionViewDescriptor> ChangeSideForkAsync(string sourceId, string forkId, SideAction action, CancellationToken token)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(forkId);
-        var fork = await TryGetResumableSessionAsync(forkId, token).ConfigureAwait(false);
+        var fork = await TryGetResumableSessionBodyAsync(forkId, token, resolveAgentPrompt: action != SideAction.Delete).ConfigureAwait(false);
         if (fork is null || fork.ForkedFrom?.SessionId != sourceId || fork.SideForkOpened is null || fork.Hidden == (action == SideAction.Unlink))
             throw new KeyNotFoundException("The side conversation is no longer available.");
         using var lease = HoldForWrite(forkId);

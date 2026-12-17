@@ -68,12 +68,13 @@ public sealed partial class SessionRuntimeService
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(match);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var knownPrompts = new KnownPromptNames(this);
         for (var current = session; current is not null;)
         {
             if (!seen.Add(current.SessionId) || seen.Count > SessionToolGuards.MaximumLineageDepth) throw new SessionLineageException(session.SessionId);
             if (match(current)) return true;
             if ((NormalizeOptionalText(current.ParentSessionId) ?? NormalizeOptionalText(current.CreatedBy?.SourceSessionId)) is not { } parent) return false;
-            current = await TryGetRecoverableSessionAsync(parent, cancellationToken).ConfigureAwait(false);
+            current = await TryGetRecoverableSessionBodyAsync(parent, cancellationToken, resolveAgentPrompt: true, knownPrompts).ConfigureAwait(false);
         }
 
         return false;
@@ -146,7 +147,7 @@ public sealed partial class SessionRuntimeService
             if (!seen.Add(current.SessionId) || seen.Count > SessionToolGuards.MaximumLineageDepth) throw new SessionLineageException(session.SessionId);
             if (current.CreatedBy is { } createdBy && match(createdBy)) return createdBy;
             if ((NormalizeOptionalText(current.ParentSessionId) ?? NormalizeOptionalText(current.CreatedBy?.SourceSessionId)) is not { } parent) return null;
-            current = await TryGetRecoverableSessionAsync(parent, cancellationToken).ConfigureAwait(false);
+            current = await TryGetRecoverableSessionBodyAsync(parent, cancellationToken, resolveAgentPrompt: false).ConfigureAwait(false);
         }
 
         return null;

@@ -74,12 +74,13 @@ public sealed partial class SessionRuntimeService
         // was, with what it started already in the target.
         var moved = new List<OwnedSessionMove>();
         var warnings = new List<string>();
+        var knownPrompts = new KnownPromptNames(this);
         for (var index = members.Count - 1; index >= 0; index--)
         {
             string status;
             try
             {
-                status = await MoveOneSessionAsync(members[index], projectId, workspacePath, source, target, ownerBusy, moved, warnings).ConfigureAwait(false);
+                status = await MoveOneSessionAsync(members[index], projectId, workspacePath, source, target, ownerBusy, moved, warnings, knownPrompts).ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
@@ -119,7 +120,7 @@ public sealed partial class SessionRuntimeService
             all.Add(metadata);
 
         bool InScope(AgentSessionMetadata metadata)
-            => metadata.WorkspacePath == workspacePath && TryCreateRecoverableSession(metadata, projects) is { } session
+            => metadata.WorkspacePath == workspacePath && TryCreateRecoverableSession(metadata, projects, resolveAgentPrompt: false) is { } session
                 && session.Kind == SessionViewKind.ProjectSession && session.ProjectRef == projectId;
 
         var root = all.FirstOrDefault(metadata => string.Equals(metadata.SessionId, sessionId, StringComparison.OrdinalIgnoreCase));
@@ -157,13 +158,13 @@ public sealed partial class SessionRuntimeService
         if ((await Permissions.ListAsync().ConfigureAwait(false)).Any(permission => permission.Handle.SessionId == sessionId)
             || (await Permissions.ListOwnedUserInputsAsync(sessionId, token).ConfigureAwait(false)).Entries.Count != 0) return "interaction_pending";
         // A session in the cloud is brought back where it started from: it does not move before that.
-        if (_cloudWork.ContainsKey(sessionId) || await ResolveOwnedSessionBodyAsync(sessionId, token).ConfigureAwait(false) is { } moving
+        if (_cloudWork.ContainsKey(sessionId) || await ResolveOwnedSessionBodyAsync(sessionId, token, resolveAgentPrompt: false).ConfigureAwait(false) is { } moving
             && await RunsInCloudAsync(moving, token).ConfigureAwait(false)) return "session_in_use";
         return null;
     }
 
     private async Task<string> MoveOneSessionAsync(string sessionId, string projectId, string workspacePath, ProjectDescriptor source,
-        ProjectDescriptor target, Func<string, bool> ownerBusy, List<OwnedSessionMove> moved, List<string> warnings)
+        ProjectDescriptor target, Func<string, bool> ownerBusy, List<OwnedSessionMove> moved, List<string> warnings, KnownPromptNames knownPrompts)
     {
         if (ownerBusy(sessionId)) return "busy";
         var actor = GetActorForWork(sessionId);
@@ -179,7 +180,7 @@ public sealed partial class SessionRuntimeService
             var metadata = await store.GetSessionAsync(sessionId, token).ConfigureAwait(false);
             if (metadata is null || metadata.WorkspacePath != workspacePath) return "session_missing";
             var projects = await _projectCatalog.LoadAsync(token).ConfigureAwait(false);
-            var session = TryCreateRecoverableSession(metadata, projects);
+            var session = TryCreateRecoverableSession(metadata, projects, resolveAgentPrompt: false);
             if (session is null || session.Kind != SessionViewKind.ProjectSession || session.ProjectRef != projectId) return "session_missing";
             var summary = await store.GetSessionSummaryAsync(sessionId, token).ConfigureAwait(false);
             if (summary is null) return "session_missing";
@@ -223,7 +224,7 @@ public sealed partial class SessionRuntimeService
             try
             {
                 PublishSessionLifecycleEvent(sessionId);
-                if (await ResolveOwnedSessionBodyAsync(sessionId, CancellationToken.None).ConfigureAwait(false) is { } changed)
+                if (await ResolveOwnedSessionBodyAsync(sessionId, CancellationToken.None, knownPrompts: knownPrompts).ConfigureAwait(false) is { } changed)
                     PublishSessionCatalogEvent(changed);
                 await _agentSessionCatalog.NotifySessionUpdatedAsync(sessionId, CancellationToken.None).ConfigureAwait(false);
             }
@@ -263,7 +264,7 @@ public sealed partial class SessionRuntimeService
         // A turn the retirement ended (one started from the phone, with Remote Control on) writes the summary its
         // session held, with the old folder, title and preview: what the move wrote is written again over it. Also
         // when its provider did not stop cleanly: the turn wrote before the provider was asked to stop.
-        if (retirement is not null) await RestoreMovedSummaryAsync(actor, done, written!, warnings).ConfigureAwait(false);
+        if (retirement is not null) await RestoreMovedSummaryAsync(actor, done, written!, warnings, knownPrompts).ConfigureAwait(false);
         if (!stopped) return "ok";
 
         if (providerState is not null && fromDirectory is not null && toDirectory is not null
@@ -287,7 +288,8 @@ public sealed partial class SessionRuntimeService
     // that was never named (null when the move kept them).
     private sealed record MovedSummaryFields(string? FromTitle, string? ToTitle, string? FromPreview, string? ToPreview);
 
-    private async Task RestoreMovedSummaryAsync(SessionActor actor, OwnedSessionMove done, MovedSummaryFields written, List<string> warnings)
+    private async Task RestoreMovedSummaryAsync(SessionActor actor, OwnedSessionMove done, MovedSummaryFields written, List<string> warnings,
+        KnownPromptNames? knownPrompts = null)
     {
         try
         {
@@ -306,7 +308,7 @@ public sealed partial class SessionRuntimeService
             if (!changed) return;
             // Whoever read the sessions meanwhile has what the ended turn wrote.
             await _agentSessionCatalog.NotifySessionUpdatedAsync(done.SessionId, CancellationToken.None).ConfigureAwait(false);
-            if (await ResolveOwnedSessionBodyAsync(done.SessionId, CancellationToken.None).ConfigureAwait(false) is { } session)
+            if (await ResolveOwnedSessionBodyAsync(done.SessionId, CancellationToken.None, knownPrompts: knownPrompts).ConfigureAwait(false) is { } session)
                 PublishSessionCatalogEvent(session);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)

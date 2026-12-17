@@ -1192,7 +1192,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         var metadata = await _sessionViewCatalog.JournalStore.CreateSessionStore().GetSessionAsync(sessionId, token).ConfigureAwait(false);
         if (metadata is null) return null;
         var projects = await _projectCatalog.LoadAsync(token).ConfigureAwait(false);
-        var session = TryCreateRecoverableSession(metadata, projects);
+        var session = TryCreateRecoverableSession(metadata, projects, resolveAgentPrompt: false);
         if (session is null) return null;
         var own = AgentSessionTitles.ParseMode((await ReadLatestLocalStateAsync(sessionId, session.CreatedAt, token).ConfigureAwait(false))?.TitleMode);
         return new SessionTitleState(sessionId, ListedTitle(metadata, session.Kind, ProjectOf(session, projects)),
@@ -1210,7 +1210,11 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     /// <param name="mode">The mode.</param>
     public void SaveSessionTitleMode(AgentSessionTitleMode mode) => _configStore.SaveGlobalSessionTitleMode(mode);
 
-    private async Task<SessionViewDescriptor?> ResolveOwnedSessionBodyAsync(string sessionId, CancellationToken cancellationToken, bool resolveAgentPrompt = true)
+    private async Task<SessionViewDescriptor?> ResolveOwnedSessionBodyAsync(
+        string sessionId,
+        CancellationToken cancellationToken,
+        bool resolveAgentPrompt = true,
+        KnownPromptNames? knownPrompts = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -1222,17 +1226,17 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         }
 
         var projects = await _projectCatalog.LoadAsync(cancellationToken).ConfigureAwait(false);
-        var knownPrompts = resolveAgentPrompt ? new KnownPromptNames(this) : null;
-        var session = TryCreateRecoverableSession(metadata, projects, knownPrompts, resolveAgentPrompt);
+        var resolvedPrompts = resolveAgentPrompt ? knownPrompts ?? new KnownPromptNames(this) : null;
+        var session = TryCreateRecoverableSession(metadata, projects, resolvedPrompts, resolveAgentPrompt);
         if (session is not null)
         {
             if (metadata.ViewState is not null)
             {
-                ApplyCachedSessionLocalState(session, metadata.ViewState, knownPrompts, resolveAgentPrompt);
+                ApplyCachedSessionLocalState(session, metadata.ViewState, resolvedPrompts, resolveAgentPrompt);
             }
             else
             {
-                await ApplyPersistedSessionLocalStateAsync(session, cancellationToken, knownPrompts, resolveAgentPrompt).ConfigureAwait(false);
+                await ApplyPersistedSessionLocalStateAsync(session, cancellationToken, resolvedPrompts, resolveAgentPrompt).ConfigureAwait(false);
             }
         }
         return session;
@@ -5262,7 +5266,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             foreach (var from in (string?[])[NormalizeOptionalText(current.ParentSessionId), NormalizeOptionalText(current.CreatedBy?.SourceSessionId)])
             {
                 if (from is null || seen.Contains(from)) continue;
-                if (await TryGetRecoverableSessionAsync(from, cancellationToken).ConfigureAwait(false) is { } found) next.Enqueue(found);
+                if (await TryGetRecoverableSessionBodyAsync(from, cancellationToken, resolveAgentPrompt: false).ConfigureAwait(false) is { } found) next.Enqueue(found);
             }
         }
 
@@ -6835,7 +6839,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     // The names of the prompts of each folder, read once for one listing of the sessions.
     private sealed class KnownPromptNames(SessionRuntimeService runtime)
     {
-        private readonly Dictionary<string, IReadOnlyList<AgentPromptDescriptor>> _names = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, IReadOnlyList<AgentPromptDescriptor>> _names = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
         public IReadOnlyList<AgentPromptDescriptor> Of(string? projectRoot, IReadOnlyList<string> inheritedRoots)
         {

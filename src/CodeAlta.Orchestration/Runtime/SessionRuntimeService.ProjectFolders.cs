@@ -29,11 +29,12 @@ public sealed partial class SessionRuntimeService
 
         var moved = new List<OwnedSessionMove>();
         var warnings = new List<string>();
+        var knownPrompts = new KnownPromptNames(this);
         foreach (var (metadata, project) in candidates)
         {
             try
             {
-                await FollowMovedProjectFolderAsync(metadata.SessionId, metadata.WorkspacePath!, project, ownerBusy, moved, warnings).ConfigureAwait(false);
+                await FollowMovedProjectFolderAsync(metadata.SessionId, metadata.WorkspacePath!, project, ownerBusy, moved, warnings, knownPrompts).ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
@@ -46,7 +47,7 @@ public sealed partial class SessionRuntimeService
     }
 
     private async Task FollowMovedProjectFolderAsync(string sessionId, string fromDirectory, ProjectDescriptor project, Func<string, bool> ownerBusy,
-        List<OwnedSessionMove> moved, List<string> warnings)
+        List<OwnedSessionMove> moved, List<string> warnings, KnownPromptNames knownPrompts)
     {
         // A session at work, or that another process runs, keeps its folder until it is idle here.
         if (ownerBusy(sessionId) || !TryHoldForWrite(sessionId, out var lease)) return;
@@ -92,7 +93,7 @@ public sealed partial class SessionRuntimeService
         try
         {
             PublishSessionLifecycleEvent(sessionId);
-            if (await ResolveOwnedSessionBodyAsync(sessionId, CancellationToken.None).ConfigureAwait(false) is { } changed)
+            if (await ResolveOwnedSessionBodyAsync(sessionId, CancellationToken.None, knownPrompts: knownPrompts).ConfigureAwait(false) is { } changed)
                 PublishSessionCatalogEvent(changed);
             await _agentSessionCatalog.NotifySessionUpdatedAsync(sessionId, CancellationToken.None).ConfigureAwait(false);
         }
@@ -120,7 +121,7 @@ public sealed partial class SessionRuntimeService
                 PublishSessionLifecycleEvent(sessionId);
             }
 
-            await RestoreMovedSummaryAsync(actor, done, written!, warnings).ConfigureAwait(false);
+            await RestoreMovedSummaryAsync(actor, done, written!, warnings, knownPrompts).ConfigureAwait(false);
             if (!stopped) return;
         }
 

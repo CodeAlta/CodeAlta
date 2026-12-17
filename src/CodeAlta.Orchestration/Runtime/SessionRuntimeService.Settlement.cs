@@ -685,7 +685,7 @@ public sealed partial class SessionRuntimeService
     {
         try
         {
-            var session = await ResolveOwnedSessionAsync(sessionId, CancellationToken.None).ConfigureAwait(false);
+            var session = await ResolveOwnedSessionAsync(sessionId, CancellationToken.None, resolveAgentPrompt: false).ConfigureAwait(false);
             if (session is null) return;
             using var details = JsonDocument.Parse(JsonSerializer.Serialize(new Dictionary<string, string> { [AbortReasonDetail] = reason }));
             await AppendSessionEventAsync(session, new AgentSessionUpdateEvent(new ModelProviderId(session.ResolvedProviderKey), sessionId, DateTimeOffset.UtcNow,

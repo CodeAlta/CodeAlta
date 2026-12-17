@@ -33,7 +33,11 @@ public sealed partial class SessionRuntimeService
     public Task<SessionViewDescriptor?> TryGetRecoverableSessionAsync(string sessionId, CancellationToken cancellationToken = default)
         => TryGetRecoverableSessionBodyAsync(sessionId, cancellationToken, resolveAgentPrompt: true);
 
-    private async Task<SessionViewDescriptor?> TryGetRecoverableSessionBodyAsync(string sessionId, CancellationToken cancellationToken, bool resolveAgentPrompt)
+    private async Task<SessionViewDescriptor?> TryGetRecoverableSessionBodyAsync(
+        string sessionId,
+        CancellationToken cancellationToken,
+        bool resolveAgentPrompt,
+        KnownPromptNames? knownPrompts = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         var metadata = await _sessionViewCatalog.JournalStore.CreateSessionStore()
@@ -45,14 +49,14 @@ public sealed partial class SessionRuntimeService
 
         // What ListRecoverableSessionsAsync does with each session it lists.
         var projects = await _projectCatalog.LoadAsync(cancellationToken).ConfigureAwait(false);
-        var knownPrompts = resolveAgentPrompt ? new KnownPromptNames(this) : null;
-        var session = TryCreateRecoverableSession(metadata, projects, knownPrompts, resolveAgentPrompt);
+        var resolvedPrompts = resolveAgentPrompt ? knownPrompts ?? new KnownPromptNames(this) : null;
+        var session = TryCreateRecoverableSession(metadata, projects, resolvedPrompts, resolveAgentPrompt);
         if (session is null)
         {
             return null;
         }
 
-        await ApplySessionLocalStateAsync(session, metadata, cancellationToken, knownPrompts, resolveAgentPrompt).ConfigureAwait(false);
+        await ApplySessionLocalStateAsync(session, metadata, cancellationToken, resolvedPrompts, resolveAgentPrompt).ConfigureAwait(false);
         return session;
     }
 
@@ -72,7 +76,14 @@ public sealed partial class SessionRuntimeService
     /// <exception cref="ArgumentException"><paramref name="sessionId"/> is blank.</exception>
     /// <exception cref="IOException">The journal or the catalog of the projects cannot be read.</exception>
     /// <exception cref="OperationCanceledException">The read is canceled.</exception>
-    public async Task<SessionViewDescriptor?> TryGetResumableSessionAsync(string sessionId, CancellationToken cancellationToken = default)
+    public Task<SessionViewDescriptor?> TryGetResumableSessionAsync(string sessionId, CancellationToken cancellationToken = default)
+        => TryGetResumableSessionBodyAsync(sessionId, cancellationToken, resolveAgentPrompt: true);
+
+    private async Task<SessionViewDescriptor?> TryGetResumableSessionBodyAsync(
+        string sessionId,
+        CancellationToken cancellationToken,
+        bool resolveAgentPrompt,
+        KnownPromptNames? knownPrompts = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         var metadata = await _sessionViewCatalog.JournalStore.CreateSessionStore()
@@ -83,14 +94,14 @@ public sealed partial class SessionRuntimeService
         }
 
         var projects = await _projectCatalog.LoadAsync(cancellationToken).ConfigureAwait(false);
-        var knownPrompts = new KnownPromptNames(this);
-        var session = TryCreateRecoverableSession(metadata, projects, knownPrompts);
+        var resolvedPrompts = resolveAgentPrompt ? knownPrompts ?? new KnownPromptNames(this) : null;
+        var session = TryCreateRecoverableSession(metadata, projects, resolvedPrompts, resolveAgentPrompt);
         if (session is null && !string.IsNullOrWhiteSpace(metadata.ProviderKey)
             && (metadata.Context?.Cwd ?? metadata.WorkspacePath) is { Length: > 0 } folder && Path.IsPathFullyQualified(folder))
         {
             await _projectCatalog.GetOrAddTransientAsync(folder, cancellationToken).ConfigureAwait(false);
             projects = await _projectCatalog.LoadAsync(cancellationToken).ConfigureAwait(false);
-            session = TryCreateRecoverableSession(metadata, projects, knownPrompts);
+            session = TryCreateRecoverableSession(metadata, projects, resolvedPrompts, resolveAgentPrompt);
         }
 
         if (session is null)
@@ -98,7 +109,7 @@ public sealed partial class SessionRuntimeService
             return null;
         }
 
-        await ApplySessionLocalStateAsync(session, metadata, cancellationToken, knownPrompts).ConfigureAwait(false);
+        await ApplySessionLocalStateAsync(session, metadata, cancellationToken, resolvedPrompts, resolveAgentPrompt).ConfigureAwait(false);
         return session;
     }
 

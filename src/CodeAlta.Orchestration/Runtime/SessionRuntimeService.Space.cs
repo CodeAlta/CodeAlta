@@ -54,9 +54,10 @@ public sealed partial class SessionRuntimeService
         // The sessions it started first and the session last, as a move to another project.
         var moved = new List<string>();
         var warnings = new List<string>();
+        var knownPrompts = new KnownPromptNames(this);
         for (var index = members.Count - 1; index >= 0; index--)
         {
-            var status = await MoveOneSessionToSpaceGuardedAsync(members[index], spaceId, ownerBusy, moved, warnings).ConfigureAwait(false);
+            var status = await MoveOneSessionToSpaceGuardedAsync(members[index], spaceId, ownerBusy, moved, warnings, knownPrompts).ConfigureAwait(false);
             if (status != "ok") return new(moved.Count == 0 ? status : "move_partial", moved, [], warnings);
         }
 
@@ -71,9 +72,10 @@ public sealed partial class SessionRuntimeService
         var moved = new List<string>();
         var skipped = new List<string>();
         var warnings = new List<string>();
+        var knownPrompts = new KnownPromptNames(this);
         foreach (var chat in chats)
         {
-            var status = await MoveOneSessionToSpaceGuardedAsync(chat, toSpaceId, ownerBusy, moved, warnings).ConfigureAwait(false);
+            var status = await MoveOneSessionToSpaceGuardedAsync(chat, toSpaceId, ownerBusy, moved, warnings, knownPrompts).ConfigureAwait(false);
             if (status != "ok") skipped.Add(chat);
         }
 
@@ -95,6 +97,7 @@ public sealed partial class SessionRuntimeService
         var skipped = new List<string>();
         var warnings = new List<string>();
         var done = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var knownPrompts = new KnownPromptNames(this);
         // A family is a session whose parent does not move, with the sessions below it that move too: the same unit
         // as a move to a space, so that a session and the sessions it started stay together.
         foreach (var root in candidates.Values.Where(session => session.ParentSessionId is null || !candidates.ContainsKey(session.ParentSessionId))
@@ -131,7 +134,7 @@ public sealed partial class SessionRuntimeService
             // The sessions it started first and the session last, as a move to a space.
             for (var index = members.Count - 1; index >= 0; index--)
             {
-                var status = await MoveOneSessionToSpaceGuardedAsync(members[index], toSpaceId, ownerBusy, moved, warnings).ConfigureAwait(false);
+                var status = await MoveOneSessionToSpaceGuardedAsync(members[index], toSpaceId, ownerBusy, moved, warnings, knownPrompts).ConfigureAwait(false);
                 if (status != "ok") skipped.Add(members[index]);
             }
         }
@@ -164,7 +167,7 @@ public sealed partial class SessionRuntimeService
         var sessions = new List<SessionViewDescriptor>();
         await foreach (var metadata in store.ListSessionsAsync(filter: null, cancellationToken: CancellationToken.None).ConfigureAwait(false))
         {
-            if (TryCreateRecoverableSession(metadata, projects) is { } session)
+            if (TryCreateRecoverableSession(metadata, projects, resolveAgentPrompt: false) is { } session)
             {
                 session.ParentSessionId ??= NormalizeOptionalText(metadata.ViewState?.ParentSessionId)
                     ?? (metadata.NoParent ? null : NormalizeOptionalText(metadata.CreatedBySessionId));
@@ -195,14 +198,15 @@ public sealed partial class SessionRuntimeService
         return members;
     }
 
-    private async Task<string> MoveOneSessionToSpaceGuardedAsync(string sessionId, string spaceId, Func<string, bool> ownerBusy, List<string> moved, List<string> warnings)
+    private async Task<string> MoveOneSessionToSpaceGuardedAsync(string sessionId, string spaceId, Func<string, bool> ownerBusy, List<string> moved, List<string> warnings,
+        KnownPromptNames knownPrompts)
     {
         // A session another process runs keeps its space.
         if (!TryHoldForWrite(sessionId, out var lease)) return "session_in_use";
         using var held = lease;
         try
         {
-            return await MoveOneSessionToSpaceAsync(sessionId, spaceId, ownerBusy, moved, warnings).ConfigureAwait(false);
+            return await MoveOneSessionToSpaceAsync(sessionId, spaceId, ownerBusy, moved, warnings, knownPrompts).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -218,7 +222,8 @@ public sealed partial class SessionRuntimeService
         }
     }
 
-    private async Task<string> MoveOneSessionToSpaceAsync(string sessionId, string spaceId, Func<string, bool> ownerBusy, List<string> moved, List<string> warnings)
+    private async Task<string> MoveOneSessionToSpaceAsync(string sessionId, string spaceId, Func<string, bool> ownerBusy, List<string> moved, List<string> warnings,
+        KnownPromptNames knownPrompts)
     {
         if (ownerBusy(sessionId)) return "busy";
         var actor = GetActorForWork(sessionId);
@@ -227,7 +232,7 @@ public sealed partial class SessionRuntimeService
         var status = await actor.QueryAsync(async token =>
         {
             if (await MoveRefusalAsync(sessionId, token).ConfigureAwait(false) is { } refusal) return refusal;
-            if (await ResolveOwnedSessionBodyAsync(sessionId, token).ConfigureAwait(false) is not { } session) return "session_missing";
+            if (await ResolveOwnedSessionBodyAsync(sessionId, token, resolveAgentPrompt: false).ConfigureAwait(false) is not { } session) return "session_missing";
             if (string.Equals(session.SpaceId, spaceId, StringComparison.Ordinal)) return "ok";
             var family = await RuntimeFamilyOfKeyWrittenAsFamilyAsync(
                 await _sessionViewCatalog.JournalStore.CreateSessionStore().GetSessionSummaryAsync(sessionId, token).ConfigureAwait(false), token).ConfigureAwait(false);
@@ -254,7 +259,7 @@ public sealed partial class SessionRuntimeService
             try
             {
                 PublishSessionLifecycleEvent(sessionId);
-                if (await ResolveOwnedSessionBodyAsync(sessionId, CancellationToken.None).ConfigureAwait(false) is { } session)
+                if (await ResolveOwnedSessionBodyAsync(sessionId, CancellationToken.None, knownPrompts: knownPrompts).ConfigureAwait(false) is { } session)
                     PublishSessionCatalogEvent(session);
                 await _agentSessionCatalog.NotifySessionUpdatedAsync(sessionId, CancellationToken.None).ConfigureAwait(false);
             }

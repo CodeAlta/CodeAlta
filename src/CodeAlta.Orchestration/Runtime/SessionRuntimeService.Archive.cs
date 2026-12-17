@@ -138,12 +138,13 @@ public sealed partial class SessionRuntimeService
 
         var hidden = stored.Where(session => session.Hidden).ToLookup(session => session.ForkedFrom?.SessionId);
         var changed = new List<string>();
+        var knownPrompts = new KnownPromptNames(this);
         foreach (var member in targets)
         {
             string status;
             try
             {
-                status = await SetOneSessionArchivedAsync(member, archived, ownerBusy, changed).ConfigureAwait(false);
+                status = await SetOneSessionArchivedAsync(member, archived, ownerBusy, changed, knownPrompts).ConfigureAwait(false);
                 if (archived && status == "ok")
                     foreach (var fork in hidden[member])
                         await TryDeleteSideForkAsync(member, fork.SessionId).ConfigureAwait(false);
@@ -170,12 +171,13 @@ public sealed partial class SessionRuntimeService
             || entry.BackgroundTasks.Any(static task => task.Outcome is null))) return "session_in_use";
         if ((await Permissions.ListAsync().ConfigureAwait(false)).Any(permission => permission.Handle.SessionId == sessionId)
             || (await Permissions.ListOwnedUserInputsAsync(sessionId, token).ConfigureAwait(false)).Entries.Count != 0) return "interaction_pending";
-        if (await ResolveOwnedSessionBodyAsync(sessionId, token).ConfigureAwait(false) is not { } session) return "session_missing";
+        if (await ResolveOwnedSessionBodyAsync(sessionId, token, resolveAgentPrompt: false).ConfigureAwait(false) is not { } session) return "session_missing";
         var local = await _sessionViewCatalog.JournalStore.ReadLatestStateAsync(sessionId, session.CreatedAt, token).ConfigureAwait(false);
         return local?.HasPendingQueuedPrompts() == true ? "queue_pending" : null;
     }
 
-    private async Task<string> SetOneSessionArchivedAsync(string sessionId, bool archived, Func<string, bool> ownerBusy, List<string> changed)
+    private async Task<string> SetOneSessionArchivedAsync(string sessionId, bool archived, Func<string, bool> ownerBusy, List<string> changed,
+        KnownPromptNames? knownPrompts = null)
     {
         if (archived && ownerBusy(sessionId)) return "session_in_use";
         if (!TryHoldForWrite(sessionId, out var lease)) return "session_in_use";
@@ -186,7 +188,7 @@ public sealed partial class SessionRuntimeService
         var status = await actor.QueryAsync(async token =>
         {
             if (archived && await ArchiveRefusalAsync(sessionId, token).ConfigureAwait(false) is { } refusal) return refusal;
-            if (await ResolveOwnedSessionBodyAsync(sessionId, token).ConfigureAwait(false) is not { } session) return "session_missing";
+            if (await ResolveOwnedSessionBodyAsync(sessionId, token, resolveAgentPrompt: false).ConfigureAwait(false) is not { } session) return "session_missing";
             if (session.Kind == SessionViewKind.ProjectSession && !string.IsNullOrWhiteSpace(session.ProjectRef)
                 && (await _projectCatalog.GetByIdAsync(session.ProjectRef, token).ConfigureAwait(false))?.Archived == true)
                 return "archived_project";
@@ -219,7 +221,7 @@ public sealed partial class SessionRuntimeService
             try
             {
                 PublishSessionLifecycleEvent(sessionId);
-                if (await ResolveOwnedSessionBodyAsync(sessionId, CancellationToken.None).ConfigureAwait(false) is { } session)
+                if (await ResolveOwnedSessionBodyAsync(sessionId, CancellationToken.None, knownPrompts: knownPrompts).ConfigureAwait(false) is { } session)
                     PublishSessionCatalogEvent(session);
                 await _agentSessionCatalog.NotifySessionUpdatedAsync(sessionId, CancellationToken.None).ConfigureAwait(false);
             }
