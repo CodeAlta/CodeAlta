@@ -66,6 +66,7 @@ internal static class MxcRequests
             writer.WriteStartObject("process");
             writer.WriteString("commandLine", commandLine);
             writer.WriteString("cwd", policy.WorkingDirectory);
+            writer.WriteNumber("timeout", 0);
             writer.WriteStartArray("env");
             foreach (var (key, value) in policy.Environment)
             {
@@ -174,7 +175,7 @@ internal static class MxcRequests
             // folders there (doc/sandbox.md).
             else filesystem.ReadwritePaths.AddRange(volumeRoots);
         }
-        else if (OperatingSystem.IsMacOS()) AddParentChain(filesystem, grantParents: false, policy.DataRoot, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+        else if (forMacSeatbelt || OperatingSystem.IsMacOS()) AddParentChain(filesystem, grantParents: false, policy.DataRoot, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
 
         return filesystem;
     }

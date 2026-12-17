@@ -235,6 +235,13 @@ public sealed class SandboxPolicyBuilderTests
             macChromium.SeatbeltMachRegisters.ToArray());
         Assert.AreEqual(Path.Combine(launch.Profile, "Crashpad"), macChromium.Environment["BREAKPAD_DUMP_LOCATION"]);
 
+        // The entire stepped-up grant, not just Contents, must be disjoint from projects and secrets.
+        var sibling = temp.Folder("Google Chrome for Testing.app/private");
+        Assert.ThrowsExactly<SandboxUnavailableException>(() => SandboxPolicyBuilder.Browser(profile, folders with { WorkingDirectory = sibling },
+            host, launch, SandboxPolicyBuilder.SandboxPlatform.MacOS));
+        Assert.ThrowsExactly<SandboxUnavailableException>(() => SandboxPolicyBuilder.Browser(profile, folders,
+            host with { SecretFolders = [sibling] }, launch, SandboxPolicyBuilder.SandboxPlatform.MacOS));
+
         // Without Info.plist, only the empty-bundle-id rendezvous prefix is allowed.
         var unbundledDir = temp.Folder("unbundled");
         var unbundledExe = Path.Combine(unbundledDir, "chrome");
@@ -243,7 +250,12 @@ public sealed class SandboxPolicyBuilderTests
         CollectionAssert.AreEquivalent(new[] { ".MachPortRendezvousServer.*" }, unbundled.SeatbeltMachRegisters.ToArray());
 
         // Malformed or MXC-reserved/setting-denied bundle IDs in Info.plist are ignored.
-        foreach (var badId in new[] { "com.microsoft.mxc.run.evil", "com.apple.SecurityServer", "com.apple.securityd.foo", "com.apple.pasteboard.1", "bad*id", ".leading", "a..b" })
+        string[] badIds =
+        [
+            "com.microsoft.mxc.run", "com.microsoft.mxc.run.evil", "com.apple.SecurityServer", "com.apple.securityd.foo",
+            "com.apple.pasteboard", "com.apple.pasteboard.1", "bad*id", "bad&#42;id", "bad_id", " bad.id ", ".leading", "a..b",
+        ];
+        foreach (var badId in badIds)
         {
             File.WriteAllText(Path.Combine(contents, "Info.plist"), $"<plist><dict><key>CFBundleIdentifier</key><string>{badId}</string></dict></plist>");
             var filtered = SandboxPolicyBuilder.Browser(profile, folders, host, launch, SandboxPolicyBuilder.SandboxPlatform.MacOS);
@@ -253,17 +265,86 @@ public sealed class SandboxPolicyBuilderTests
         // Firefox, Windows, Linux, and normal session sandboxes never receive Chromium Mach register rules.
         var macFirefox = SandboxPolicyBuilder.Browser(profile, folders, host, launch with { Firefox = true }, SandboxPolicyBuilder.SandboxPlatform.MacOS);
         Assert.IsEmpty(macFirefox.SeatbeltMachRegisters);
+        Assert.IsFalse(macFirefox.Environment.ContainsKey("BREAKPAD_DUMP_LOCATION"));
+        CollectionAssert.AreEquivalent(new[] { contents, runtime }, macFirefox.ReadOnly.ToArray());
 
         var windowsChromium = SandboxPolicyBuilder.Browser(profile, folders, host, launch with { TempDirectory = null }, SandboxPolicyBuilder.SandboxPlatform.Windows);
         Assert.IsEmpty(windowsChromium.SeatbeltMachRegisters);
-        Assert.AreEqual(Path.Combine(launch.Profile, "Crashpad"), windowsChromium.Environment["BREAKPAD_DUMP_LOCATION"]);
+        Assert.IsFalse(windowsChromium.Environment.ContainsKey("BREAKPAD_DUMP_LOCATION"));
+        CollectionAssert.AreEquivalent(new[] { macOsDir, runtime }, windowsChromium.ReadOnly.ToArray());
 
         var linuxChromium = SandboxPolicyBuilder.Browser(profile, folders, host, launch with { TempDirectory = null }, SandboxPolicyBuilder.SandboxPlatform.Linux);
         Assert.IsEmpty(linuxChromium.SeatbeltMachRegisters);
-        Assert.AreEqual(Path.Combine(launch.Profile, "Crashpad"), linuxChromium.Environment["BREAKPAD_DUMP_LOCATION"]);
+        Assert.IsFalse(linuxChromium.Environment.ContainsKey("BREAKPAD_DUMP_LOCATION"));
+        CollectionAssert.AreEquivalent(new[] { macOsDir, runtime }, linuxChromium.ReadOnly.ToArray());
 
         var normalSession = SandboxPolicyBuilder.Build(profile, folders, host, [], "s");
         Assert.IsEmpty(normalSession.SeatbeltMachRegisters);
+    }
+
+    [TestMethod]
+    public void MacBundleIdentifier_UsesOnlyAnUnambiguousTopLevelString()
+    {
+        using var temp = new TempTree();
+        var bundle = temp.Folder("Browser.app");
+        var plist = Path.Combine(temp.Folder("Browser.app/Contents"), "Info.plist");
+        const string fakeId = "<key>CFBundleIdentifier</key><string>fake.id</string>";
+        File.WriteAllText(plist, $"""
+            <plist><dict>
+              <!-- {fakeId} -->
+              <key>nested</key><dict>{fakeId}</dict>
+              <key>CFBundleIdentifier</key><!-- comment --><string>org&#46;chromium.Chromium</string>
+            </dict></plist>
+            """);
+        Assert.AreEqual("org.chromium.Chromium", SandboxPolicyBuilder.ReadMacBundleIdentifier(bundle));
+
+        foreach (var invalid in new[]
+        {
+            $"<plist><dict>{fakeId}{fakeId}</dict></plist>",
+            $"<plist><dict>{fakeId}</dict><!-- comment --><dict/></plist>",
+            $"<plist><dict>{fakeId}",
+            $"<plist><dict><key>nested</key><dict>{fakeId}</dict></dict></plist>",
+            "<!DOCTYPE plist [<!ENTITY alias 'fake.id'>]><plist><dict><key>CFBundleIdentifier</key><string>&alias;</string></dict></plist>",
+            $"<plist><dict>{fakeId}</dict></plist>" + new string(' ', 256 * 1024),
+        })
+        {
+            File.WriteAllText(plist, invalid);
+            Assert.IsNull(SandboxPolicyBuilder.ReadMacBundleIdentifier(bundle));
+        }
+    }
+
+    [TestMethod]
+    public void MacBrowser_RejectsRedirectedBundlesAndDoesNotReadLinkedMetadata()
+    {
+        TestLinks.RequireSymbolicLinks();
+        using var temp = new TempTree();
+        var profile = SandboxProfiles.Resolve("strict", []);
+        var folders = new SandboxSessionFolders { WorkingDirectory = temp.Folder("project") };
+        var host = new SandboxHost { DataRoot = temp.Folder("data"), HomeDirectory = temp.Folder("home"), Environment = new Dictionary<string, string>() };
+        var contents = temp.Folder("Browser.app/Contents");
+        var exe = Path.Combine(temp.Folder("Browser.app/Contents/MacOS"), "Browser");
+        File.WriteAllText(exe, "");
+        var launch = new Core.Processes.BrowserContainerLaunch(exe, [], false, temp.Folder("profile"), temp.Folder("uploads"), "127.0.0.1:8080");
+        var outside = Path.Combine(folders.WorkingDirectory, "Info.plist");
+        File.WriteAllText(outside, "<plist><dict><key>CFBundleIdentifier</key><string>outside.id</string></dict></plist>");
+        File.CreateSymbolicLink(Path.Combine(contents, "Info.plist"), outside);
+        var policy = SandboxPolicyBuilder.Browser(profile, folders, host, launch, SandboxPolicyBuilder.SandboxPlatform.MacOS);
+        CollectionAssert.AreEqual(new[] { ".MachPortRendezvousServer.*" }, policy.SeatbeltMachRegisters.ToArray());
+
+        var redirected = File.CreateSymbolicLink(Path.Combine(Path.GetDirectoryName(exe)!, "Alias"), outside);
+        Assert.ThrowsExactly<SandboxUnavailableException>(() => SandboxPolicyBuilder.Browser(profile, folders, host,
+            launch with { Executable = redirected.FullName }, SandboxPolicyBuilder.SandboxPlatform.MacOS));
+
+        var fake = temp.Folder("Fake.app");
+        File.WriteAllText(Path.Combine(temp.Folder("project/MacOS"), "Browser"), "");
+        Directory.CreateSymbolicLink(Path.Combine(fake, "Contents"), folders.WorkingDirectory);
+        Assert.ThrowsExactly<SandboxUnavailableException>(() => SandboxPolicyBuilder.Browser(profile, folders, host,
+            launch with { Executable = Path.Combine(fake, "Contents", "MacOS", "Browser") }, SandboxPolicyBuilder.SandboxPlatform.MacOS));
+
+        File.WriteAllText(Path.Combine(temp.Folder("unrelated/Contents/MacOS"), "Browser"), "");
+        var alias = Directory.CreateSymbolicLink(Path.Combine(temp.Root, "Alias.app"), temp.Folder("unrelated"));
+        Assert.ThrowsExactly<SandboxUnavailableException>(() => SandboxPolicyBuilder.Browser(profile, folders, host,
+            launch with { Executable = Path.Combine(alias.FullName, "Contents", "MacOS", "Browser") }, SandboxPolicyBuilder.SandboxPlatform.MacOS));
     }
 
     [TestMethod]

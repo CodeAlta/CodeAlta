@@ -500,14 +500,32 @@ public sealed class MxcRequestTests
         };
         var macPolicy = SandboxPolicyBuilder.Browser(profile, folders, host, launch, SandboxPolicyBuilder.SandboxPlatform.MacOS);
 
-        var json = MxcRequests.CreateSeatbeltCustomJson(macPolicy, "relay", "http://127.0.0.1:43210");
+        const string command = "\"/path to/rélay\" --arg=\"a\\b\"";
+        var denied = temp.Folder("not readable");
+        macPolicy = macPolicy with
+        {
+            Environment = new Dictionary<string, string>(macPolicy.Environment) { ["EXTRA"] = "a=b\"\\\n雪" },
+            Denied = [denied],
+        };
+        var json = MxcRequests.CreateSeatbeltCustomJson(macPolicy, command, "http://127.0.0.1:43210");
         Assert.IsNotNull(json);
 
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
         Assert.AreEqual("1.1.0-alpha", root.GetProperty("version").GetString());
         Assert.AreEqual("seatbelt", root.GetProperty("containment").GetString());
-        Assert.AreEqual("relay", root.GetProperty("process").GetProperty("commandLine").GetString());
+        var containerId = root.GetProperty("containerId").GetString();
+        Assert.IsNotNull(containerId);
+        StringAssert.StartsWith(containerId, "codealta-");
+        Assert.IsTrue(Guid.TryParseExact(containerId["codealta-".Length..], "N", out _));
+        Assert.IsTrue(root.GetProperty("lifecycle").GetProperty("destroyOnExit").GetBoolean());
+        Assert.IsFalse(root.GetProperty("lifecycle").GetProperty("preservePolicy").GetBoolean());
+        var process = root.GetProperty("process");
+        Assert.AreEqual(command, process.GetProperty("commandLine").GetString());
+        Assert.AreEqual(0, process.GetProperty("timeout").GetInt32());
+        Assert.IsFalse(process.TryGetProperty("inheritDefaultEnv", out _));
+        CollectionAssert.AreEquivalent(macPolicy.Environment.Select(pair => $"{pair.Key}={pair.Value}").ToArray(),
+            process.GetProperty("env").EnumerateArray().Select(static e => e.GetString()).ToArray());
         Assert.AreEqual(launch.Profile, root.GetProperty("process").GetProperty("cwd").GetString());
         Assert.AreEqual("http://127.0.0.1:43210", root.GetProperty("runtimeConfig").GetProperty("networkProxy").GetString());
         Assert.AreEqual("deny", root.GetProperty("network").GetProperty("egress").GetProperty("default").GetString());
@@ -519,10 +537,10 @@ public sealed class MxcRequestTests
 
         var readOnly = root.GetProperty("filesystem").GetProperty("readonlyPaths").EnumerateArray().Select(static e => e.GetString()).ToArray();
         var readWrite = root.GetProperty("filesystem").GetProperty("readwritePaths").EnumerateArray().Select(static e => e.GetString()).ToArray();
-        CollectionAssert.Contains(readOnly, appBundle);
-        CollectionAssert.Contains(readWrite, launch.Profile);
-        CollectionAssert.Contains(readWrite, launch.Uploads);
-        CollectionAssert.Contains(readWrite, macTemp.DirectoryPath);
+        CollectionAssert.AreEquivalent(new[] { appBundle, runtime }, readOnly);
+        CollectionAssert.AreEquivalent(new[] { launch.Profile, launch.Uploads, macTemp.DirectoryPath }, readWrite);
+        var deniedPaths = root.GetProperty("filesystem").GetProperty("deniedPaths").EnumerateArray().Select(static e => e.GetString()).ToArray();
+        CollectionAssert.Contains(deniedPaths, denied);
 
         var seatbelt = root.GetProperty("seatbelt");
         Assert.IsFalse(seatbelt.TryGetProperty("extraMachLookups", out _), "mxc rejects combining extraMachLookups with customMachLookups");
@@ -554,12 +572,23 @@ public sealed class MxcRequestTests
             new[] { ".MachPortRendezvousServer.*", "com.google.chrome.for.testing.MachPortRendezvousServer.*" },
             registerAllow);
 
-        // Verify the native mxc_ffi parser accepts our 1.1.0-alpha Seatbelt JSON contract without schema errors.
+        // Other platforms parse the wire format but cannot validate macOS-specific rules.
         if (!OperatingSystem.IsMacOS())
         {
             var error = Assert.ThrowsExactly<MxcException>(() => Microsoft.Mxc.Sdk.V1.Dev.MxcContainer.SpawnJson(json));
-            Assert.AreNotEqual(ErrorCode.MalformedRequest, error.Code, error.Message);
+            Assert.AreEqual(ErrorCode.UnsupportedContainment, error.Code, error.Message);
+            return;
         }
+
+        // Exercise the real Seatbelt validator and the JSON spawn path on supported Macs.
+        var backend = new MxcSandboxBackend();
+        if (!backend.GetAvailability().IsAvailable) return;
+        await using var child = await backend.StartAsync(macPolicy, "/usr/bin/printenv BREAKPAD_DUMP_LOCATION",
+            "http://127.0.0.1:43210", CancellationToken.None);
+        using var output = new StreamReader(child.StandardOutput);
+        var text = output.ReadToEndAsync();
+        Assert.AreEqual(0, await child.WaitForExitAsync(CancellationToken.None).WithinAsync(TestTime.Minutes(1)));
+        Assert.AreEqual(Path.Combine(launch.Profile, "Crashpad"), (await text).TrimEnd());
     }
 
     private static string Junction(string link, string target)

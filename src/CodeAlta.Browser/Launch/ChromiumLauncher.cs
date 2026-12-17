@@ -64,13 +64,19 @@ internal static class ChromiumLauncher
         return arguments;
     }
 
-    // Only the relay in a dedicated mxc container uses these switches. No TCP debugger,
-    // no inner namespace sandbox (mxc denies user namespaces and sets NoNewPrivs), and no Crashpad
-    // database under ~/Library/Application Support/... (which the sandbox denies and logs on stderr).
+    // Only the relay in a dedicated mxc container uses these switches. No TCP debugger and
+    // no inner namespace sandbox (mxc denies user namespaces and sets NoNewPrivs).
     internal static IReadOnlyList<string> ContainedArguments(BrowserLaunchOptions options)
-        => [.. Arguments(options).Where(static argument => argument != "--remote-debugging-port=0"),
-            "--remote-debugging-pipe", "--no-sandbox", "--disable-dev-shm-usage",
-            "--disable-crashpad-for-testing", "--disable-crash-reporter"];
+        => ContainedArguments(options, OperatingSystem.IsMacOS());
+
+    internal static IReadOnlyList<string> ContainedArguments(BrowserLaunchOptions options, bool isMacOS)
+    {
+        var arguments = Arguments(options).Where(static argument => argument != "--remote-debugging-port=0").ToList();
+        arguments.AddRange(["--remote-debugging-pipe", "--no-sandbox", "--disable-dev-shm-usage"]);
+        // Full Chrome and headless shell have different switches. Seatbelt denies the default crash database.
+        if (isMacOS) arguments.AddRange(["--disable-crashpad-for-testing", "--disable-crash-reporter"]);
+        return arguments;
+    }
 
     // Isolated contexts inherit the default profile's WebRTC policy and NetworkPredictionOptions
     // (2 = kDisabled). Never edit a kept profile or proceed if a fresh profile could not be seeded.

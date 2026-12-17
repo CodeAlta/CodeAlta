@@ -1,12 +1,13 @@
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.RegularExpressions;
+using System.Xml;
+using System.Xml.Linq;
 using CodeAlta.Core.IO;
 
 namespace CodeAlta.Sandbox;
 
 /// <summary>Builds the policy of a session from its profile, its folders and the computer.</summary>
-public static partial class SandboxPolicyBuilder
+public static class SandboxPolicyBuilder
 {
     // The entries of a working tree that other programs read as code or settings: git runs hooks and reads
     // commands from its configuration (core.fsmonitor, core.hooksPath, filters), CodeAlta builds plugins and starts
@@ -599,16 +600,25 @@ public static partial class SandboxPolicyBuilder
         ArgumentNullException.ThrowIfNull(host);
         ArgumentNullException.ThrowIfNull(launch);
         static string Resolve(string path) => RealPath(path) ?? throw new SandboxUnavailableException("A browser folder could not be resolved.");
-        var install = Path.GetDirectoryName(Path.GetFullPath(launch.Executable))!;
-        // macOS keeps the frameworks beside MacOS in the app bundle, and NSBundle reads the .app directory itself.
-        if (platform == SandboxPlatform.MacOS && Path.GetFileName(install) == "MacOS")
+        var executable = Path.GetFullPath(launch.Executable);
+        if (Path.GetFileName(executable).Length == 0) throw new SandboxUnavailableException("A browser executable is required.");
+        var install = Path.GetDirectoryName(executable)!;
+        var macChromium = platform == SandboxPlatform.MacOS && !launch.Firefox;
+        string? chromiumBundle = null;
+        // macOS keeps the frameworks beside MacOS. Only Chromium needs NSBundle to read the .app itself.
+        if (platform == SandboxPlatform.MacOS && Path.GetFileName(install) == "MacOS" &&
+            Path.GetDirectoryName(install) is { } contents && Path.GetFileName(contents) == "Contents")
         {
-            install = Path.GetDirectoryName(install)!;
-            if (Path.GetFileName(install) == "Contents" && Path.GetDirectoryName(install) is { } bundle &&
+            if (macChromium && Path.GetDirectoryName(contents) is { } bundle &&
                 Path.GetFileName(bundle) is { Length: > 4 } bundleName && bundleName.EndsWith(".app", StringComparison.OrdinalIgnoreCase))
             {
-                install = bundle;
+                // A link shaped like a bundle must not turn its target into a recursive grant.
+                if (!PathComparer.Equals(Resolve(install), PhysicalPath.NormalizeSystemRoot(install)) ||
+                    !File.Exists(executable) || new FileInfo(executable).LinkTarget is not null)
+                    throw new SandboxUnavailableException("The browser app bundle or executable is missing or redirected.");
+                chromiumBundle = bundle;
             }
+            install = chromiumBundle ?? contents;
         }
         var read = Distinct([install, .. host.ProgramFolders]);
         var write = new List<string> { launch.Profile, launch.Uploads };
@@ -663,8 +673,6 @@ public static partial class SandboxPolicyBuilder
         {
             ["HOME"] = home, ["USERPROFILE"] = home, ["APPDATA"] = home, ["LOCALAPPDATA"] = home,
             ["TEMP"] = temp, ["TMP"] = temp, ["TMPDIR"] = temp, ["MOZ_CRASHREPORTER_DISABLE"] = "1",
-            // Keep Chromium's Crashpad database out of ~/Library/Application Support/... (which the sandbox denies).
-            ["BREAKPAD_DUMP_LOCATION"] = Path.Combine(home, "Crashpad"),
             ["DOTNET_EnableDiagnostics"] = "0",
         };
         if (platform == SandboxPlatform.Windows)
@@ -681,10 +689,12 @@ public static partial class SandboxPolicyBuilder
         // and its helper processes look it up. BaseBundleID can be empty (`.MachPortRendezvousServer.<pid>`) or
         // the app bundle's CFBundleIdentifier; allow both prefixes and nothing broader.
         IReadOnlyList<string> seatbeltMachRegisters = [];
-        if (platform == SandboxPlatform.MacOS && !launch.Firefox)
+        if (macChromium)
         {
+            // Keep any Crashpad database out of the user's Library/Application Support.
+            environment["BREAKPAD_DUMP_LOCATION"] = Path.Combine(home, "Crashpad");
             var registers = new List<string> { ".MachPortRendezvousServer.*" };
-            if (ReadMacBundleIdentifier(install) is { } bundleId) registers.Add($"{bundleId}.MachPortRendezvousServer.*");
+            if (chromiumBundle is not null && ReadMacBundleIdentifier(chromiumBundle) is { } bundleId) registers.Add($"{bundleId}.MachPortRendezvousServer.*");
             seatbeltMachRegisters = registers;
         }
 
@@ -702,27 +712,37 @@ public static partial class SandboxPolicyBuilder
 
     private const long MaxInfoPlistBytes = 256 * 1024;
 
-    [GeneratedRegex(@"<key>CFBundleIdentifier</key>\s*<string>([^<]+)</string>", RegexOptions.CultureInvariant)]
-    private static partial Regex PlistBundleIdentifier();
-
-    internal static string? ReadMacBundleIdentifier(string installDirectory)
+    internal static string? ReadMacBundleIdentifier(string bundle)
     {
-        var plist = Path.GetFileName(installDirectory) == "Contents"
-            ? Path.Combine(installDirectory, "Info.plist")
-            : installDirectory.EndsWith(".app", StringComparison.OrdinalIgnoreCase)
-                ? Path.Combine(installDirectory, "Contents", "Info.plist")
-                : null;
-        if (plist is null) return null;
         try
         {
-            var info = new FileInfo(plist);
-            if (!info.Exists || info.Length > MaxInfoPlistBytes) return null;
-            var match = PlistBundleIdentifier().Match(File.ReadAllText(plist));
-            if (!match.Success) return null;
-            var id = match.Groups[1].Value.Trim();
-            return IsSafeMacBundleIdentifier(id) ? id : null;
+            // Open without following links (including Contents), and never block on a FIFO.
+            using var file = RegularFileHandles.OpenRegular(Path.Combine(bundle, "Contents", "Info.plist"), null, write: false);
+            if (file.Length is 0 or > MaxInfoPlistBytes) return null;
+            // Apple plists normally declare an external DTD. Do not fetch it or expand custom entities.
+            using var reader = XmlReader.Create(file, new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Ignore,
+                XmlResolver = null,
+                MaxCharactersInDocument = MaxInfoPlistBytes,
+            });
+            var root = XDocument.Load(reader).Root;
+            if (root is null || root.Name != "plist" || root.Elements().Take(2).ToArray() is not [var dict] || dict.Name != "dict") return null;
+
+            string? id = null;
+            using var entries = dict.Elements().GetEnumerator();
+            while (entries.MoveNext())
+            {
+                var key = entries.Current;
+                if (key.Name != "key" || key.HasElements || !entries.MoveNext()) return null;
+                if (key.Value != "CFBundleIdentifier") continue;
+                var value = entries.Current;
+                if (id is not null || value.Name != "string" || value.HasElements || !IsSafeMacBundleIdentifier(value.Value)) return null;
+                id = value.Value;
+            }
+            return id;
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or XmlException)
         {
             return null;
         }
@@ -733,11 +753,12 @@ public static partial class SandboxPolicyBuilder
         if (id.Length is 0 or > 255 || id[0] == '.' || id[^1] == '.' || id.Contains("..", StringComparison.Ordinal)) return false;
         foreach (var ch in id)
         {
-            if (!(char.IsAsciiLetterOrDigit(ch) || ch is '.' or '-' or '_')) return false;
+            if (!(char.IsAsciiLetterOrDigit(ch) || ch is '.' or '-')) return false;
         }
 
         // Never emit anything MXC reserves for process cleanup or denies via keychain/clipboard settings.
-        return !id.StartsWith("com.microsoft.mxc.run.", StringComparison.Ordinal)
+        return id is not ("com.microsoft.mxc.run" or "com.apple.pasteboard")
+               && !id.StartsWith("com.microsoft.mxc.run.", StringComparison.Ordinal)
                && !id.Equals("com.apple.SecurityServer", StringComparison.Ordinal)
                && !id.StartsWith("com.apple.securityd", StringComparison.Ordinal)
                && !id.StartsWith("com.apple.pasteboard.", StringComparison.Ordinal);
