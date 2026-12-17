@@ -120,8 +120,9 @@ export function SessionChildrenDialog({ title, deleting, read, activityKey, proj
     if (result.code !== "stale_epoch" && (result.code !== "busy" || result.deleted.length > 0)) void load();
   }
 
+  // A reread of the tree in flight does not hold the stop: the host stops what is active when it is asked.
   async function stopAll() {
-    if (!tree || !onStopSubAgents || stoppingBusy || loading || !stopCount) return;
+    if (!tree || !onStopSubAgents || stoppingBusy || !stopCount) return;
     setStoppingBusy(true);
     setStopError(null);
     setMessage(null);
@@ -192,8 +193,8 @@ export function SessionChildrenDialog({ title, deleting, read, activityKey, proj
         {tree && stopCount > 0 && onStopSubAgents && !error && !tree.root.machineId && <span className="session-children-stop">
           <Button intent="danger" variant="outlined" size="small" icon={<AppIcon name="stop" size={12} fill="currentColor" />}
             text={stopCount === 1 ? t("Stop sub-agent…") : t("Stop all sub-agents…")}
-            disabled={busy || stoppingBusy || loading} onClick={() => { setStopRootToo(tree.rootAtWork); setStopError(null); setStoppingConfirm(true); }} />
-          {stoppingConfirm && <ConfirmPopover always intent="danger" placement="top-end" busy={stoppingBusy || loading} error={stopError}
+            disabled={busy || stoppingBusy} onClick={() => { setStopRootToo(tree.rootAtWork); setStopError(null); setStoppingConfirm(true); }} />
+          {stoppingConfirm && <ConfirmPopover always intent="danger" placement="top-end" busy={stoppingBusy} error={stopError}
             title={stopCount === 1 ? t("Stop 1 sub-agent?") : t("Stop {count} sub-agents?", { count: stopCount })}
             subject={plainTitle(tree.root.title)}
             confirmLabel={stopCount === 1 && !(tree.rootAtWork && stopRootToo) ? t("Stop") : t("Stop all")}

@@ -8381,7 +8381,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       projects={catalog.current?.projects ?? []} sessions={catalog.current?.sessions ?? []} spaces={spacesState.spaces} canDelete={owned && !!mutation?.capability.canMutate()}
       checkWorktrees={checkDeletedWorktrees}
       onOpen={session => { setChildrenView(null); revealSession(session); }} onDelete={deleteChildrenTree}
-      onStopSubAgents={owned && !!mutation?.capability.canMutate() ? includeRoot => stopSubAgentsForSession(childrenView.id, includeRoot) : undefined}
+      onStopSubAgents={owned && !!mutation?.capability.canMutate() && !inCloud(catalog.current?.sessions.find(session => session.id === childrenView.id))
+        ? includeRoot => stopSubAgentsForSession(childrenView.id, includeRoot) : undefined}
       onClose={() => setChildrenView(null)} />}
     {sessionMoveDialog.dialog}
     {continuingClaudeCode && snapshot && <MoveSessionDialog title={continuingClaudeCode.title} projectId={null} continuing

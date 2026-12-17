@@ -261,6 +261,17 @@ test("the prompt surface keeps one row above and one below the editor at every w
     assert.equal(await evaluate("document.querySelector('.sub-agents-confirm strong').textContent"), "Stop 3 sub-agents?");
     assert.equal(await evaluate("document.querySelector('.sub-agents-confirm input[type=checkbox]')"), null, "Idle parent has no Also stop this session checkbox.");
     assert.equal(await wait("document.activeElement?.textContent?.trim()==='Cancel'"), true, "Cancel is focused by default.");
+    // Escape leaves the question for the list, with the focus back on the action; a second Escape closes the popover.
+    await press("Escape", 27);
+    assert.equal(await wait("!document.querySelector('.sub-agents-confirm') && !!document.querySelector('.sub-agents-footer button')"), true, "Escape goes back to the list.");
+    assert.equal(await wait("document.activeElement===document.querySelector('.sub-agents-footer button')"), true, "The Stop action takes the focus back.");
+    await press("Escape", 27);
+    assert.equal(await wait("!document.querySelector('.sub-agents-list')"), true, "Escape closes the list.");
+    assert.deepEqual(await evaluate("fixture.stopSubAgentCalls()"), []);
+    await evaluate("document.querySelector('.sub-agents-chip').click()");
+    assert.equal(await wait("!!document.querySelector('.sub-agents-footer button')"), true);
+    await evaluate("document.querySelector('.sub-agents-footer button').click()");
+    assert.equal(await wait("!!document.querySelector('.sub-agents-confirm')"), true);
     await evaluate("[...document.querySelectorAll('.sub-agents-confirm button')].find(b=>b.textContent.trim()==='Stop all').click()");
     assert.equal(await wait("!document.querySelector('.sub-agents-chip')"), true, "Chip hides once sub-agents stop.");
     assert.deepEqual(await evaluate("fixture.stopSubAgentCalls()"), [false]);
@@ -344,6 +355,36 @@ test("the prompt surface keeps one row above and one below the editor at every w
         }
       }
     }
+
+    // Folded into the `⋯` menu of the tiniest surface, the sub-agents keep the menu open while their popover is used,
+    // and their popover is placed against the chip in the menu, not against a menu that closed under it.
+    await theme("dark");
+    // The panes are drawn again: the chip sees the run the loop started.
+    await evaluate("fixture.subAgents(3, 1)");
+    await evaluate("document.querySelector('.prompt-surface-more-button').click()");
+    assert.equal(await wait("!!document.querySelector('.prompt-surface-more[open] .prompt-surface-folded .sub-agents-chip')"), true);
+    await evaluate("document.querySelector('.prompt-surface-folded .sub-agents-chip').click()");
+    assert.equal(await wait("!!document.querySelector('.sub-agents-footer button') && !!document.querySelector('.prompt-surface-more[open]')"), true, "the folded sub-agents open their popover and keep the menu");
+    // Measured once the popover has finished appearing: it no longer moves between two looks.
+    assert.equal(await wait("(()=>{const list=document.querySelector('.sub-agents-list');if(!list)return false;const rect=list.getBoundingClientRect();"
+      + "const key=[rect.left,rect.top,rect.width,rect.height].join();const same=window.__subAgentsRect===key;window.__subAgentsRect=key;"
+      + "return same&&!list.closest('.bp6-popover-enter, .bp6-popover-enter-active, .bp6-popover-appear, .bp6-popover-appear-active')})()"), true);
+    const folded = await evaluate(`(()=>{const list=document.querySelector('.sub-agents-list').getBoundingClientRect(),chip=document.querySelector('.prompt-surface-folded .sub-agents-chip').getBoundingClientRect();
+      return {inside:list.left>=0&&list.top>=0&&list.right<=innerWidth&&list.bottom<=innerHeight,beside:Math.abs(list.bottom-chip.top)<=24||Math.abs(list.top-chip.bottom)<=24||Math.abs(list.right-chip.left)<=24||Math.abs(list.left-chip.right)<=24}})()`);
+    assert.deepEqual(folded, { inside: true, beside: true }, "the popover of the folded sub-agents is placed against the chip");
+    await evaluate("document.querySelector('.sub-agents-footer button').click()");
+    assert.equal(await wait("!!document.querySelector('.sub-agents-confirm input[type=checkbox]')"), true);
+    // The session itself goes on: only its sub-agents stop.
+    await evaluate("document.querySelector('.sub-agents-confirm input[type=checkbox]').click()");
+    assert.equal(await wait("!document.querySelector('.sub-agents-confirm input[type=checkbox]').checked"), true);
+    await evaluate("[...document.querySelectorAll('.sub-agents-confirm button')].find(b=>b.textContent.trim()==='Stop all').click()");
+    const stoppedFolded = await wait("!document.querySelector('.sub-agents-chip') && !!document.querySelector('.prompt-surface-more[open]') && !!document.querySelector('[aria-label=\"Cancel observed run\"]')");
+    if (!stoppedFolded) assert.fail("the sub-agents stop, the menu stays, the session runs on: " + await evaluate("JSON.stringify({chip:!!document.querySelector('.sub-agents-chip'),menu:!!document.querySelector('.prompt-surface-more[open]'),"
+      + "stop:!!document.querySelector('[aria-label=\"Cancel observed run\"]'),confirm:!!document.querySelector('.sub-agents-confirm'),error:document.querySelector('.sub-agents-confirm .confirm-error')?.textContent??null,calls:fixture.stopSubAgentCalls()})"));
+    assert.deepEqual(await evaluate("fixture.stopSubAgentCalls()"), [false, true, false]);
+    await evaluate("document.body.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))");
+    assert.equal(await wait("!document.querySelector('.prompt-surface-more[open]')"), true);
+    await evaluate("fixture.subAgents(3, 1)");
 
     // A split view: two panes of a 1200-px window are narrow, and each keeps its rows.
     await size(1200); await theme("dark");

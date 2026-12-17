@@ -8,8 +8,9 @@ import { stopSubAgentsFailureMessage, type StopSubAgentsResult } from "../stopSu
 
 /**
  * The sub-agents at work under the session, below its prompt: how many, with a dot that says whether one waits for
- * the user, and on a click each of them, which opens it, plus an action to stop all active sub-agents (with a
- * lightweight confirmation). Nothing is shown while none works.
+ * the user, and on a click each of them, which opens it, plus an action to stop all active sub-agents, asked about in
+ * the same popover. Nothing is shown while none works. Folded into the `⋯` menu, the chip keeps the menu open while its
+ * popover is used.
  */
 export function SubAgentsChip({ sessions, parentRunning = false, onStopAll }: {
   sessions: readonly SubSessionAtWork[] | undefined;
@@ -27,14 +28,16 @@ export function SubAgentsChip({ sessions, parentRunning = false, onStopAll }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
+  const stopRef = useRef<HTMLButtonElement>(null);
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
     return () => { alive.current = false; };
   }, []);
+  // The question takes the focus on Cancel, so Enter leaves everything as it is; leaving it gives the focus back to
+  // the action it came from, so Escape then closes the popover.
   useEffect(() => {
-    if (!confirming) return;
-    const timer = setTimeout(() => cancelRef.current?.focus(), 0);
+    const timer = setTimeout(() => (confirming ? cancelRef : stopRef).current?.focus(), 0);
     return () => clearTimeout(timer);
   }, [confirming]);
   useEffect(() => {
@@ -108,7 +111,7 @@ export function SubAgentsChip({ sessions, parentRunning = false, onStopAll }: {
           </li>;
         })}</ul>
         {onStopAll && <footer className="sub-agents-footer">
-          <Button intent="danger" variant="outlined" size="small" icon={<AppIcon name="stop" size={12} fill="currentColor" />}
+          <Button ref={stopRef} intent="danger" variant="outlined" size="small" icon={<AppIcon name="stop" size={12} fill="currentColor" />}
             text={count === 1 ? t("Stop sub-agent…") : t("Stop all sub-agents…")} onClick={beginConfirm} />
         </footer>}
       </div>;
@@ -120,7 +123,7 @@ export function SubAgentsChip({ sessions, parentRunning = false, onStopAll }: {
       if (!next) { setConfirming(false); setError(null); }
     }}
     content={content} placement="top-end" popoverClassName="sub-agents-popover">
-    <Button variant="minimal" size="small" className="sub-agents-chip" data-waiting={waiting > 0 || undefined} aria-label={label} title={label}>
+    <Button variant="minimal" size="small" className="sub-agents-chip" data-waiting={waiting > 0 || undefined} data-keeps-menu aria-label={label} title={label}>
       <AppIcon name="subAgents" size={14} /><span className="sub-agents-dot" aria-hidden="true" /><span>{count}</span>
     </Button>
   </PopoverNext>;

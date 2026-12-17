@@ -72,7 +72,9 @@ export function MoreMenu({ attention, label, children }: {
       <div ref={menu} className="prompt-surface-more-menu" role="group" aria-label={name}
         style={place ? { right: place.right, top: place.top, bottom: place.bottom, maxHeight: place.maxHeight } : undefined}
         onClick={event => {
-          const button = event.target instanceof Element ? event.target.closest("button") : null;
+          // A click in the popover of a control reaches here through React, not through the page: it is a press in
+          // that popover, which leaves the menu as it is.
+          const button = event.target instanceof Element && !event.target.closest(".bp6-portal") ? event.target.closest("button") : null;
           if (button && !button.closest("[data-keeps-menu]")) close();
         }}>{children}</div>
     </details>

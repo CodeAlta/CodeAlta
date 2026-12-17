@@ -3751,7 +3751,6 @@ dialog.mcp-session-dialog[open] > .app-window > .app-window-body { padding: 0; }
 .sub-agents-open { cursor: pointer; }
 .sub-agents-open:hover, .sub-agents-open:focus-visible { color: var(--accent); outline: none; text-decoration: underline; }
 .sub-agents-footer { display: flex; justify-content: flex-end; margin-top: 6px; padding: 8px 6px 2px; border-top: 1px solid var(--line); }
-.sub-agents-confirm { width: min(320px, calc(100vw - 32px)); }
 .prompt-surface .history-controls .bp6-button:not(.composer-send-options) { min-width: 30px; min-height: 30px; }
 
 /* The `⋯` menu: always in the page, placed against the window when open. */
