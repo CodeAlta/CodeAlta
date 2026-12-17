@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
@@ -31,6 +32,14 @@ internal static class DesktopMacBundle
 
     /// <summary>Set for the process started again through the login shell, and inherited by what it starts.</summary>
     internal const string LoginVariable = "CODEALTA_LOGIN_ENVIRONMENT";
+
+    /// <summary>
+    /// Set across <see cref="Reexec"/> so a failed stamp write cannot loop. Only the same process, not
+    /// a child that inherited its environment, can consume it.
+    /// </summary>
+    internal const string ReexecVariable = "CODEALTA_BUNDLE_REEXEC";
+
+    internal static string ReexecMarker(bool iconChanged) => $"{Environment.ProcessId}:{(iconChanged ? "icon" : "1")}";
 
     // The managed application the host starts: alta.dll.
     private static readonly string AppFile = typeof(DesktopMacBundle).Assembly.GetName().Name + ".dll";
@@ -68,6 +77,17 @@ internal static class DesktopMacBundle
     /// </summary>
     internal static string? HostPath(string bundle, string appLink)
     {
+        bundle = Path.TrimEndingDirectorySeparator(bundle);
+        appLink = Path.TrimEndingDirectorySeparator(appLink);
+        // The host starts from its physical folder, which can be at another depth when Applications
+        // is a symlink. Resolve the link's parent, not the link: it must still select the installed version.
+        if (!OperatingSystem.IsWindows()
+            && Path.GetDirectoryName(bundle) is { } parent && RealPath(parent) is { } apps
+            && Path.GetDirectoryName(appLink) is { } folder && RealPath(folder) is { } integration)
+        {
+            bundle = RealPath(bundle) ?? Path.Combine(apps, Path.GetFileName(bundle));
+            appLink = Path.Combine(integration, Path.GetFileName(appLink));
+        }
         var relative = Path.GetRelativePath(Path.Combine(bundle, "Contents", "MacOS"), Path.Combine(appLink, AppFile));
         return Path.IsPathRooted(relative) ? null : relative;
     }
@@ -99,10 +119,29 @@ internal static class DesktopMacBundle
         return (host is null ? "script " : "host ") + Convert.ToHexStringLower(hash.GetHashAndReset());
     }
 
+    /// <summary>Whether <paramref name="processPath"/> is the executable inside <paramref name="bundle"/>.</summary>
+    internal static bool IsRunningFromBundle(string? processPath, string? bundle)
+    {
+        if (string.IsNullOrWhiteSpace(processPath) || string.IsNullOrWhiteSpace(bundle)) return false;
+        // On macOS let the file system resolve case: a case-sensitive volume can contain both names.
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var fullProcess = Path.GetFullPath(processPath);
+        var fullExpected = Path.GetFullPath(Path.Combine(bundle, "Contents", "MacOS", Executable));
+        if (string.Equals(fullProcess, fullExpected, comparison)) return true;
+        // On macOS, Environment.ProcessPath is realpath-canonicalized while ~/Applications or /var may traverse a symlink.
+        if (OperatingSystem.IsWindows()) return false;
+        return RealPath(fullProcess) is { } realProcess
+            && RealPath(fullExpected) is { } realExpected
+            && realProcess == realExpected;
+    }
+
     /// <summary>
     /// Writes the bundle: its contents are made and signed beside it, then take the place of the previous
     /// ones. The executable of a running application is never written over, and the bundle's folder stays the
-    /// one the Dock knows.
+    /// one the Dock knows. When the current process itself was started from this bundle's executable, callers
+    /// must re-exec the new executable (<see cref="Reexec"/>) before starting the application so macOS path
+    /// and code-signature lookups (<c>proc_pidpath</c>, <c>SecCodeCopyGuestWithAttributes</c>) do not fail on
+    /// the unlinked previous binary.
     /// </summary>
     /// <returns>Whether the bundle's executable is the host; false for the script.</returns>
     [SupportedOSPlatform("macos")]
@@ -164,19 +203,66 @@ internal static class DesktopMacBundle
         if (Environment.GetEnvironmentVariable("HOME") is { Length: > 0 } home && Directory.Exists(home)) Directory.SetCurrentDirectory(home);
         var shell = Environment.GetEnvironmentVariable("SHELL");
         if (!IsLoginShell(shell) || !File.Exists(shell)) return;
-        var environment = new List<string?>();
-        foreach (System.Collections.DictionaryEntry variable in Environment.GetEnvironmentVariables())
-            if (variable.Key is string name && name != LoginVariable) environment.Add(name + "=" + variable.Value);
-        environment.Add(LoginVariable + "=1");
-        environment.Add(null);
         // Returns only when the shell did not start: the application runs with the environment it has. Nothing
         // is logged yet at this point of the start.
-        execve(shell!, LoginShellArguments(shell!, executable!, args), [.. environment]);
+        execve(shell!, LoginShellArguments(shell!, executable!, args), EnvironmentWith(Environment.GetEnvironmentVariables(), LoginVariable, "1"));
     }
 
     /// <summary>The arguments of the login shell that becomes <paramref name="executable"/> again, ended by null.</summary>
     internal static string?[] LoginShellArguments(string shell, string executable, IReadOnlyList<string> args)
         => [shell, "-l", "-c", "exec \"$0\" \"$@\"", executable, .. args, null];
+
+    /// <summary>The arguments of <see cref="Reexec"/>, ended by null.</summary>
+    internal static string?[] ReexecArguments(string executable, IReadOnlyList<string> args)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(executable);
+        ArgumentNullException.ThrowIfNull(args);
+        return [executable, .. args, null];
+    }
+
+    /// <summary>
+    /// Replaces the current process in place with the executable of <paramref name="bundle"/> after it was
+    /// rewritten, keeping the same PID and Dock entry while restoring a valid on-disk binary and code signature.
+    /// Returns only when <c>execve</c> fails.
+    /// </summary>
+    [SupportedOSPlatform("macos")]
+    internal static void Reexec(string bundle, IReadOnlyList<string> args, bool iconChanged)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(bundle);
+        ArgumentNullException.ThrowIfNull(args);
+        var executable = Path.Combine(bundle, "Contents", "MacOS", Executable);
+        execve(executable, ReexecArguments(executable, args),
+            EnvironmentWith(Environment.GetEnvironmentVariables(), ReexecVariable, ReexecMarker(iconChanged)));
+    }
+
+    /// <summary>Copies <paramref name="environment"/> for <c>execve</c> with <paramref name="key"/> set to <paramref name="value"/>.</summary>
+    internal static string?[] EnvironmentWith(IDictionary environment, string key, string value)
+    {
+        ArgumentNullException.ThrowIfNull(environment);
+        ArgumentException.ThrowIfNullOrEmpty(key);
+        ArgumentNullException.ThrowIfNull(value);
+        var entries = new List<string?>(environment.Count + 2);
+        foreach (DictionaryEntry variable in environment)
+            if (variable.Key is string name && name != key) entries.Add(name + "=" + variable.Value);
+        entries.Add(key + "=" + value);
+        entries.Add(null);
+        return [.. entries];
+    }
+
+    /// <summary>
+    /// Reads and clears <see cref="ReexecVariable"/> from this process's environment.
+    /// </summary>
+    /// <param name="iconChanged">Whether the bundle rewrite that triggered the re-exec changed the bundle icon.</param>
+    /// <returns>Whether this process was started by <see cref="Reexec"/>.</returns>
+    internal static bool ConsumeReexec(out bool iconChanged)
+    {
+        var value = Environment.GetEnvironmentVariable(ReexecVariable);
+        iconChanged = false;
+        if (value is null) return false;
+        Environment.SetEnvironmentVariable(ReexecVariable, null);
+        iconChanged = value == ReexecMarker(iconChanged: true);
+        return iconChanged || value == ReexecMarker(iconChanged: false);
+    }
 
     /// <summary>Whether <paramref name="path"/> is the executable of a bundle written by <see cref="Write"/>.</summary>
     internal static bool IsBundleExecutable(string? path)
@@ -192,7 +278,7 @@ internal static class DesktopMacBundle
         var start = new ProcessStartInfo("/usr/bin/codesign", ["--force", "--sign", "-", bundle]);
         var run = ProcessRunner.Run(start, TimeSpan.FromSeconds(60));
         if (run.Succeeded) return true;
-        if (run.Status != ProcessRunStatus.TimedOut)
+        if (run.Status != ProcessRunStatus.TimedOut && LogManager.IsInitialized)
             LogManager.GetLogger("CodeAlta.Desktop").Warn($"The bundle could not be signed: {run.StartFailure ?? run.StandardError.Trim()}");
         return false;
     }
@@ -204,8 +290,22 @@ internal static class DesktopMacBundle
                 | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
     }
 
+    private static string? RealPath(string path)
+    {
+        var resolved = realpath(path, 0);
+        if (resolved == 0) return null;
+        try { return Marshal.PtrToStringUTF8(resolved); }
+        finally { free(resolved); }
+    }
+
     [DllImport("libc", SetLastError = true)]
     private static extern int rename([MarshalAs(UnmanagedType.LPUTF8Str)] string from, [MarshalAs(UnmanagedType.LPUTF8Str)] string to);
+
+    [DllImport("libc", SetLastError = true)]
+    private static extern nint realpath([MarshalAs(UnmanagedType.LPUTF8Str)] string path, nint resolvedPath);
+
+    [DllImport("libc")]
+    private static extern void free(nint pointer);
 
     // An array of strings takes LPStr only, which is UTF-8 outside Windows.
     [DllImport("libc", SetLastError = true)]

@@ -15,7 +15,7 @@ using XenoAtom.Logging;
 
 namespace CodeAlta.Desktop;
 
-internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLogCapture? logCapture)
+internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLogCapture? logCapture, DesktopIntegration.DesktopEntryChange? preAppliedEntry)
 {
     private CodeAltaSingleInstanceGuard? _lease;
     private Task<CodeAltaHost>? _hostCreation;
@@ -35,20 +35,36 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
     private readonly List<Task> _diagnosticWaits = [];
     internal int ExitCode { get; private set; } = 1;
 
-    internal static int Run(DesktopLaunchOptions options)
+    internal static int Run(DesktopLaunchOptions options, string[] args, DesktopIntegration.DesktopEntryChange? preAppliedEntry)
     {
         ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(args);
         // A profile in use is a running CodeAlta, possibly with its window closed. This start asks it to show
         // its window and ends there, before touching anything the running one holds (its log file, say).
         if (ProfileInUse(options)) return ActivateRunningInstance(options);
         if (options.ExitRunning) return 0; // None is running: there is nothing to exit.
         // A start from a terminal gives the prompt back: the application runs in a process of its own.
-        if (DesktopTerminalStart.TryHandOver(options, Console.Error) is { } handedOver) return handedOver;
+        // A bundle re-exec through its fallback script now looks like the terminal tool, but keeps its PID.
+        if (preAppliedEntry is null && DesktopTerminalStart.TryHandOver(options, Console.Error) is { } handedOver) return handedOver;
+        // On macOS, rewriting CodeAlta.app while this process runs from its executable unlinks the live binary,
+        // breaking proc_pidpath and SecCode lookups (such as 1Password CLI integration). Refresh the bundle
+        // before initializing logging, locks or UI, and re-exec the new binary in place when it changed.
+        preAppliedEntry ??= RefreshMacBundleBeforeStart(options, args);
         // The proxy of [network.proxy] before any HTTP client sends, and in the environment of every program started.
         options = options with { Network = CodeAltaNetwork.Start(options.CatalogRoot) };
         // The traces of the runs go to the OpenTelemetry collector the environment names, if any: the end sends the last ones.
         using var telemetry = CodeAltaTelemetry.StartFromEnvironment("alta");
-        return RunWithCapture(options, RunOwned);
+        return RunWithCapture(options, (launch, capture) => RunOwned(launch, capture, preAppliedEntry));
+    }
+
+    private static DesktopIntegration.DesktopEntryChange? RefreshMacBundleBeforeStart(DesktopLaunchOptions options, string[] args)
+    {
+        if (!OperatingSystem.IsMacOS() || options.Developer || options.Owned.Home is not null) return null;
+        var target = DesktopIntegration.EntryPath();
+        if (!DesktopMacBundle.IsRunningFromBundle(Environment.ProcessPath, target)) return null;
+        var change = DesktopIntegration.Ensure(options.IntegrationRoot ?? options.DataRoot, DesktopCommandLine.Version);
+        if (change.Written) DesktopMacBundle.Reexec(target!, args, change.IconChanged);
+        return change;
     }
 
     /// <summary>What the start-up screen says when the start failed: the reason, and where the log is.</summary>
@@ -313,10 +329,10 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         });
     }
 
-    private static int RunOwned(DesktopLaunchOptions options, DesktopLogCapture? capture)
+    private static int RunOwned(DesktopLaunchOptions options, DesktopLogCapture? capture, DesktopIntegration.DesktopEntryChange? preAppliedEntry)
     {
         DesktopThreadPool.Configure();
-        var desktop = new DesktopApplication(options, capture);
+        var desktop = new DesktopApplication(options, capture, preAppliedEntry);
         try
         {
             // Only the normal instance is the installed application; the developer instance and one on explicit
@@ -738,6 +754,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             shell.ApplyDeepLinks = enabled => DesktopProtocolRegistration.SyncForInstalledTool(enabled, integrationRoot);
         }
         var entry = !managesOsIntegration ? Task.FromResult(default(DesktopIntegration.DesktopEntryChange))
+            : preAppliedEntry is { } preApplied ? Task.FromResult(preApplied)
             : Task.Run(() =>
             {
                 var change = DesktopIntegration.Ensure(options.IntegrationRoot ?? options.DataRoot, DesktopCommandLine.Version);
