@@ -31,8 +31,8 @@ test("a native paste reads files by id in order and stops when the draft changes
   const files = [1, 2].map(n => ({ id: id(n), name: n + ".txt", size: 1 }));
   const read = async (request: { id: string }) => ({ status: "ok", mediaType: "text/plain", base64: btoa(request.id.slice(-1)) });
   const result = await readClipboardFiles(files, read, () => true);
-  assert.deepEqual(result.map(file => file.name), ["1.txt", "2.txt"]);
-  assert.deepEqual(await Promise.all(result.map(file => file.text())), ["1", "2"]);
+  assert.deepEqual(result.map(file => file.title), ["1.txt", "2.txt"]);
+  assert.deepEqual(result.map(file => atob(file.base64)), ["1", "2"]);
   let current = true;
   const stale = await readClipboardFiles(files, async request => {
     assert.equal(request.id, id(1));
@@ -40,6 +40,12 @@ test("a native paste reads files by id in order and stops when the draft changes
     return read(request);
   }, () => current);
   assert.deepEqual(stale, []);
+  current = true;
+  const duringConversion = await readClipboardFiles(files, read, () => current, 0, async file => {
+    current = false;
+    return { title: file.name, mediaType: file.type, base64: btoa("1") };
+  });
+  assert.deepEqual(duringConversion, []);
 });
 
 test("clipboard files outside attachment limits are not opened", async () => {
@@ -52,6 +58,28 @@ test("clipboard files outside attachment limits are not opened", async () => {
     ClipboardLimitError,
   );
   assert.equal(reads, 0);
+});
+
+test("a native paste budgets the converted PNG, not the source file, before reading the next file", async () => {
+  const items = [{ id: id(1), name: "shot.bmp", size: 8 }, { id: id(2), name: "notes.txt", size: 1 }];
+  const reads: string[] = [];
+  const read = async ({ id: key }: { id: string }) => {
+    reads.push(key);
+    return key === id(1) ? { status: "ok", mediaType: "image/bmp", base64: btoa("12345678") }
+      : { status: "ok", mediaType: "text/plain", base64: btoa("a") };
+  };
+  const normalize = async (file: File) => ({
+    title: file.name, mediaType: file.type === "image/bmp" ? "image/png" : file.type,
+    base64: file.type === "image/bmp" ? btoa("png") : btoa(await file.text()),
+  });
+  const result = await readClipboardFiles(items, read, () => true, attachmentLimits.totalBytes - 4, normalize);
+  assert.deepEqual(result.map(file => atob(file.base64)), ["png", "a"]);
+  reads.length = 0;
+  await assert.rejects(readClipboardFiles(items, read, () => true, attachmentLimits.totalBytes - 3, normalize), ClipboardLimitError);
+  assert.deepEqual(reads, [id(1)]);
+  const textOnly = await readClipboardFiles(items, read, () => true, attachmentLimits.totalBytes - 1,
+    async file => file.type === "image/bmp" ? null : normalize(file));
+  assert.deepEqual(textOnly.map(file => file.title), ["notes.txt"]);
 });
 
 test("an unreadable clipboard file does not report a folder AttachmentError", async () => {

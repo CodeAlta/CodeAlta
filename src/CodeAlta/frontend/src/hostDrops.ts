@@ -46,19 +46,20 @@ export class ClipboardLimitError extends Error {
   constructor() { super("Clipboard files exceed the prompt limit."); }
 }
 
-/** Read the host's single-use ids only for the draft that received the paste. */
+/** Normalize one file at a time: only its attached size counts, and a refused image takes no space. */
 export async function readClipboardFiles(
   items: readonly HostDroppedFile[],
   read: ReadDroppedFile,
   current: () => boolean,
   alreadyAttachedBytes = 0,
-): Promise<File[]> {
-  const files: File[] = [];
+  normalize: (file: File) => Promise<SessionPromptImage | null> = file => readAttachedFile(file, null),
+): Promise<SessionPromptImage[]> {
+  const files: SessionPromptImage[] = [];
   let left = Math.max(0, attachmentLimits.totalBytes - alreadyAttachedBytes);
   for (const item of items) {
     if (!current()) return [];
     if (item.size <= 0 || item.size > attachmentLimits.fileBytes) throw new AttachmentError(item.name);
-    if (item.size > left) throw new ClipboardLimitError();
+    if (left <= 0 || item.size > left && !imageName.test(item.name)) throw new ClipboardLimitError();
     let file: File;
     try {
       file = await readHostFile(item, read);
@@ -69,9 +70,12 @@ export async function readClipboardFiles(
     }
     if (!current()) return [];
     if (file.size <= 0 || file.size > attachmentLimits.fileBytes) throw new AttachmentError(item.name);
-    if (file.size > left) throw new ClipboardLimitError();
-    left -= file.size;
-    files.push(file);
+    const attachment = await normalize(file);
+    if (!current()) return [];
+    if (!attachment) continue;
+    left -= attachmentBytes([attachment]);
+    if (left < 0) throw new ClipboardLimitError();
+    files.push(attachment);
   }
   return files;
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button, HTMLSelect } from "@blueprintjs/core";
 import type { WorkspaceProject } from "#neoastra";
 import { AppIcon } from "../AppIcon";
@@ -144,9 +144,11 @@ export function ClaudeCodePreviewPane({ tab, epoch, spaceId = null, api, preview
   const imageKey = previewImageKey(epoch, tab.projectId, cliSessionId);
   const waiting = busy || importingElsewhere;
   const imageGeneration = useRef(0);
+  useLayoutEffect(() => { imageGeneration.current++; }, [imageKey, visible, waiting]);
   const images = useLocalDraftImages(imageDrafts, imageKey, () => {
     const generation = imageGeneration.current;
-    return epoch && !waiting ? () => imageGeneration.current === generation : null;
+    const revision = drafts.peek(scope)?.revision;
+    return epoch && visible && !waiting ? () => imageGeneration.current === generation && drafts.peek(scope)?.revision === revision : null;
   }, () => { imageGeneration.current++; }, locale);
   holdsMessage.current = () => !!(drafts.peek(scope)?.text ?? "").trim() || images.images.length > 0;
   const canSend = () => !!epoch && !waiting && !!target && holdsMessage.current();

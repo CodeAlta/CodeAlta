@@ -59,7 +59,7 @@ import { ComposerModelPicker } from "./ComposerModelPicker";
 import { adaptiveChoice, adaptiveLevelOf, adaptiveTier, composerAdaptiveEntry, composerTierEntries, tierChoice, tierLabel, tierOf, tierStore, useTiers } from "./modelTiers";
 import type { ModelTierChoiceItem } from "#neoastra";
 import { AdaptiveSetupDialog } from "./AdaptiveSetup";
-import { ClipboardLimitError, filePasteFailure, nativePaste, promptFilePaste } from "./promptFilePaste";
+import { ClipboardLimitError, filePasteFailure, promptFilePaste, readPromptFiles } from "./promptFilePaste";
 import { ComposerSurface, ComposerSelectionFields, ModelOptionFields, ReasoningSlider, SendSplitButton } from "./ComposerSurface";
 import { showToast } from "./appToaster";
 import { PermissionModeSelect } from "./PermissionModeSelect";
@@ -82,7 +82,7 @@ import { ActiveProviderStatus, type ActiveProviderState } from "./ActiveProvider
 import { ObservationStatus } from "./ObservationStatus";
 import type { UsageTarget } from "./sessionUsage";
 import { appendReferencedFiles, attachmentTarget, editReferencedFile } from "./attachmentReferences";
-import { allowsAttachments, AttachmentError, composerImageKey, attachmentBytes, attachmentLimits, imagePasteFailure, isImageAttachment, isImageFile, isLinkAttachment, linkAttachment, readComposerFile } from "./promptImages";
+import { allowsAttachments, AttachmentError, composerImageKey, attachmentBytes, attachmentLimits, imagePasteFailure, isImageAttachment, isLinkAttachment, linkAttachment } from "./promptImages";
 import { useShellLanguage } from "./shellLanguage";
 import type { ClipboardEvent } from "react";
 import { sendDiagnostics } from "./sendDiagnostics";
@@ -1621,7 +1621,6 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
   // a model that reads them; the other files go to any model.
   async function attachFiles(source: readonly File[] | "clipboard", origin: HTMLElement, pasted: boolean) {
     if (source !== "clipboard" && !source.length) return;
-    const revision = ++inputRevision.current;
     if (pending || invalidEpoch || !capability.canMutate()) {
       setImageNotice(t("Attachments are unavailable: the composer cannot be edited now.")); return;
     }
@@ -1630,29 +1629,18 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
     const target = attachmentTarget(attachmentInput());
     const selectionVersion = selectionRevision.current; const lifetime = inputLifetime;
     const signal = scope.current?.signal;
+    const finish = imageOwner.beginRead(imageKey);
+    if (!finish) { setImageNotice("An image read is still pending, or the eight-read limit has been reached."); return; }
+    const revision = ++inputRevision.current;
     const current = () => !signal?.aborted && inputRevision.current === revision && selectionRevision.current === selectionVersion
       && canAdmit() && origin.isConnected && !origin.closest("[inert]") && (!lifetime || lifetime.current()) && capability.canMutate()
       && imageOwner.get(imageKey) === original && !submissions.pending(sessionId);
-    if (!current()) return;
-    const finish = imageOwner.beginRead(imageKey);
-    if (!finish) { setImageNotice("An image read is still pending, or the eight-read limit has been reached."); return; }
     try {
-      const files = source === "clipboard" ? await nativePaste(current, attachmentBytes(original)) : source;
       if (!current()) return;
-      if (!files.length) { setImageNotice(t(filePasteFailure)); return; }
-      const refusedImages = imageCapability !== true && files.some(isImageFile);
-      const accepted = refusedImages ? files.filter(file => !isImageFile(file)) : files;
-      if (!accepted.length) {
-        setImageNotice("Image paste unavailable: choose an explicitly supported observed model and an editable composer."); return;
-      }
-      const added = [];
-      let total = attachmentBytes(original);
-      for (const file of accepted) {
-        const attachment = await readComposerFile(file, pasted);
-        if (!current()) return;
-        total += attachmentBytes([attachment]);
-        if (total > attachmentLimits.totalBytes) { setImageNotice(t("The attachments of a prompt are limited to {size} MB in all.", { size: attachmentLimits.totalBytes / 1024 / 1024 })); return; }
-        added.push(attachment);
+      const { added, refusedImages } = await readPromptFiles(source, current, attachmentBytes(original), pasted, imageCapability === true);
+      if (!current()) return;
+      if (!added.length) {
+        setImageNotice(refusedImages ? "Image paste unavailable: choose an explicitly supported observed model and an editable composer." : t(filePasteFailure)); return;
       }
       if (!appendReferencedFiles(imageOwner, imageKey, original, added, target)) {
         setImageNotice(t("Couldn't update the attachments. Check the draft and prompt length, then try again.")); return;

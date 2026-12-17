@@ -2,9 +2,9 @@ import { useRef, useState, useSyncExternalStore, type ClipboardEvent } from "rea
 import type { SessionPromptImage } from "#neoastra";
 import type { PromptInput } from "./PromptEditor";
 import { appendReferencedFiles, attachmentTarget, editReferencedFile } from "./attachmentReferences";
-import { AttachmentError, attachmentBytes, attachmentLimits, createImageDrafts, readComposerFile } from "./promptImages";
+import { AttachmentError, attachmentBytes, attachmentLimits, createImageDrafts } from "./promptImages";
 import { translate, type Locale, type MessageKey } from "./localization";
-import { ClipboardLimitError, filePasteFailure, nativePaste, promptFilePaste } from "./promptFilePaste";
+import { ClipboardLimitError, filePasteFailure, promptFilePaste, readPromptFiles } from "./promptFilePaste";
 import { PromptImageAttachments } from "./PromptImageAttachments";
 
 // App supplies positive owned-local-draft eligibility and a capture of its exact lifetime.
@@ -27,27 +27,18 @@ export function useLocalDraftImages(owner: ReturnType<typeof createImageDrafts>,
   // The files chosen, dropped or pasted: an image as a PNG, any other file as it is.
   async function attach(source: readonly File[] | "clipboard", origin: HTMLElement, pasted = false) {
     if (source !== "clipboard" && !source.length) return;
-    invalidate();
     const target = attachmentTarget(editor());
+    const finish = owner.beginRead(key);
+    if (!finish) { setNotice(true); return; }
+    invalidate();
     const current = capture();
     const original = owner.get(key);
     const valid = () => current?.() === true && origin.isConnected && !origin.closest("[inert]") && owner.get(key) === original;
-    if (!valid()) { setNotice(true); return; }
-    const finish = owner.beginRead(key);
-    if (!finish) { setNotice(true); return; }
     try {
-      const files = source === "clipboard" ? await nativePaste(valid, attachmentBytes(original)) : source;
+      if (!valid()) { setNotice(true); return; }
+      const { added } = await readPromptFiles(source, valid, attachmentBytes(original), pasted);
       if (!valid()) return;
-      if (!files.length) { setNotice(t(filePasteFailure)); return; }
-      const added = [];
-      let total = attachmentBytes(original);
-      for (const file of files) {
-        const attachment = await readComposerFile(file, pasted);
-        if (!valid()) return;
-        total += attachmentBytes([attachment]);
-        if (total > attachmentLimits.totalBytes) { setNotice(t("The attachments of a prompt are limited to {size} MB in all.", { size: attachmentLimits.totalBytes / 1024 / 1024 })); return; }
-        added.push(attachment);
-      }
+      if (!added.length) { setNotice(t(filePasteFailure)); return; }
       if (!appendReferencedFiles(owner, key, original, added, target)) {
         setNotice(t("Couldn't update the attachments. Check the draft and prompt length, then try again.")); return;
       }

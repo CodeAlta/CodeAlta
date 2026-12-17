@@ -1,5 +1,6 @@
 import type { ClipboardEvent } from "react";
-import { desktopShell } from "#neoastra";
+import { desktopShell, type SessionPromptImage } from "#neoastra";
+import { attachmentBytes, attachmentLimits, isImageFile, readComposerFile } from "./promptImages";
 import { ClipboardLimitError, needsFilePaste, readClipboardFiles } from "./hostDrops";
 
 export { ClipboardLimitError };
@@ -11,9 +12,30 @@ export function promptFilePaste(event: ClipboardEvent<HTMLElement>): File[] | "c
   return needsFilePaste(event.isTrusted, types, files.length, navigator.platform) ? "clipboard" : null;
 }
 
-export async function nativePaste(current: () => boolean, alreadyAttachedBytes = 0): Promise<File[]> {
-  const { files } = await desktopShell.pasteFiles({});
-  return readClipboardFiles(files, desktopShell.readDroppedFile, current, alreadyAttachedBytes);
+/** Prepare a single batch for the captured draft, preserving filenames from the file manager. */
+export async function readPromptFiles(source: readonly File[] | "clipboard", current: () => boolean,
+  alreadyAttachedBytes: number, pasted: boolean, allowImages = true) {
+  let refusedImages = false;
+  async function normalize(file: File) {
+    if (!allowImages && isImageFile(file)) { refusedImages = true; return null; }
+    return readComposerFile(file, pasted);
+  }
+  if (source === "clipboard") {
+    const { files } = await desktopShell.pasteFiles({});
+    const added = await readClipboardFiles(files, desktopShell.readDroppedFile, current, alreadyAttachedBytes, normalize);
+    return { added, refusedImages };
+  }
+  const added: SessionPromptImage[] = [];
+  let total = alreadyAttachedBytes;
+  for (const file of source) {
+    const attachment = await normalize(file);
+    if (!current()) break;
+    if (!attachment) continue;
+    total += attachmentBytes([attachment]);
+    if (total > attachmentLimits.totalBytes) throw new ClipboardLimitError();
+    added.push(attachment);
+  }
+  return { added, refusedImages };
 }
 
 export const filePasteFailure = "Could not paste files. Try dropping them on the prompt.";
