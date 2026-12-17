@@ -77,6 +77,80 @@ public sealed class MobilePushTests
     }
 
     [TestMethod]
+    public void NamedRuns_HandleOutOfOrderEvents_EarlyFailures_OverlappingQueuedRuns_AndTimeouts()
+    {
+        var events = new MobilePushEvents();
+        var provider = new ModelProviderId("test");
+        var ask = new PluginAskSummary("s1", "ask", "0", "pending", false);
+        AgentEvent Prompt(string runId) => new AgentContentCompletedEvent(provider, "s1", DateTimeOffset.UtcNow, new AgentRunId(runId), AgentContentKind.User, "u-" + runId, null, "Go");
+        AgentEvent Idle(string runId) => new AgentSessionUpdateEvent(provider, "s1", DateTimeOffset.UtcNow, new AgentRunId(runId), AgentSessionUpdateKind.Idle, null);
+
+        // Fast turn where Idle reaches the plugin before User: notifies once and does not leave the session stuck running.
+        events.Observe(Idle("run-1"));
+        events.Observe(Prompt("run-1"));
+        Assert.AreEqual(new MobilePushNotice("s1", "completed"), Read(events));
+        events.Pending([ask], []);
+        Assert.AreEqual(new MobilePushNotice("s1", "answer"), Read(events), "A late User event for an ended run must not suppress asks.");
+        events.Pending([], []);
+
+        // Fast cancellation where Error(OCE) reaches the plugin before User: no alert, not stuck running.
+        events.Observe(new AgentErrorEvent(provider, "s1", DateTimeOffset.UtcNow, "Run cancelled.", new OperationCanceledException(), new AgentRunId("run-2")));
+        events.Observe(Prompt("run-2"));
+        Assert.IsFalse(events.Reader.TryRead(out _));
+        events.Pending([ask], []);
+        Assert.AreEqual(new MobilePushNotice("s1", "answer"), Read(events));
+        events.Pending([], []);
+
+        // Early run failure before User is emitted, followed by a nameless runtime follow-up error: one failed alert.
+        events.Observe(new AgentErrorEvent(provider, "s1", DateTimeOffset.UtcNow, "The worktree no longer exists.", new InvalidOperationException("gone"), new AgentRunId("run-3")));
+        events.Observe(new AgentErrorEvent(provider, "s1", DateTimeOffset.UtcNow, "The worktree no longer exists.", new InvalidOperationException("gone")));
+        Assert.AreEqual(new MobilePushNotice("s1", "failed"), Read(events));
+        Assert.IsFalse(events.Reader.TryRead(out _), "Follow-up runtime error does not double-notify.");
+
+        // Out-of-order nameless follow-up error before the run's own error: still notifies failed once.
+        events.Observe(Prompt("run-4"));
+        events.Observe(new AgentErrorEvent(provider, "s1", DateTimeOffset.UtcNow, "Upstream failed.", new HttpRequestException("down")));
+        events.Observe(new AgentErrorEvent(provider, "s1", DateTimeOffset.UtcNow, "Upstream failed.", new HttpRequestException("down"), new AgentRunId("run-4")));
+        Assert.AreEqual(new MobilePushNotice("s1", "failed"), Read(events));
+        Assert.IsFalse(events.Reader.TryRead(out _));
+
+        // Next queued run starts before the previous run's Idle arrives: the previous Idle does not clear the new running state.
+        events.Observe(Prompt("run-5"));
+        events.Observe(Prompt("run-6"));
+        events.Observe(Idle("run-5"));
+        Assert.AreEqual(new MobilePushNotice("s1", "completed"), Read(events));
+        events.Pending([ask], []);
+        Assert.IsFalse(events.Reader.TryRead(out _), "run-6 is still running so its ordinary ask still waits.");
+        events.Observe(Idle("run-6"));
+        Assert.AreEqual(new MobilePushNotice("s1", "completed"), Read(events));
+        events.Pending([ask], []);
+        Assert.AreEqual(new MobilePushNotice("s1", "answer"), Read(events));
+        events.Pending([], []);
+
+        // HTTP timeout and classified provider failures whose text mentions "cancel" are failures, not user cancellations.
+        events.Observe(Prompt("run-7"));
+        events.Observe(new AgentErrorEvent(provider, "s1", DateTimeOffset.UtcNow,
+            "The request was canceled due to the configured HttpClient.Timeout of 100 seconds elapsing.",
+            new TaskCanceledException("timeout", new TimeoutException()), new AgentRunId("run-7")));
+        Assert.AreEqual(new MobilePushNotice("s1", "failed"), Read(events));
+
+        events.Observe(Prompt("run-8"));
+        events.Observe(new AgentErrorEvent(provider, "s1", DateTimeOffset.UtcNow,
+            "Your subscription has been cancelled.", (Exception?)null, new AgentRunId("run-8"))
+        {
+            Failure = new AgentFailureInfo(AgentFailureKind.QuotaExhausted),
+        });
+        Assert.AreEqual(new MobilePushNotice("s1", "failed"), Read(events));
+
+        // Shutdown clears active turn state without sending a completion alert.
+        events.Observe(Prompt("run-9"));
+        events.Observe(new AgentSessionUpdateEvent(provider, "s1", DateTimeOffset.UtcNow, null, AgentSessionUpdateKind.Shutdown, null));
+        Assert.IsFalse(events.Reader.TryRead(out _));
+        events.Pending([ask], []);
+        Assert.AreEqual(new MobilePushNotice("s1", "answer"), Read(events));
+    }
+
+    [TestMethod]
     public void SubscriptionsCannotMakeTheHostCallArbitraryOrRedirectedEndpoints()
     {
         foreach (var endpoint in new[] { "http://fcm.googleapis.com/a", "https://127.0.0.1/a", "https://localhost/a", "https://fcm.googleapis.com.evil.test/a",

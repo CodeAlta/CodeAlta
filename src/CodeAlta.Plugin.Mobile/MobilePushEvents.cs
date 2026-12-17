@@ -11,7 +11,8 @@ internal sealed class MobilePushEvents
 {
     private readonly Lock _gate = new();
     private readonly Dictionary<string, string> _turns = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _running = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string?> _running = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _endedRuns = new(StringComparer.Ordinal);
     private Dictionary<string, PluginAskSummary> _asks = new(StringComparer.Ordinal);
     private Dictionary<string, PluginPermissionSummary> _permissions = new(StringComparer.Ordinal);
     private int _generation;
@@ -30,6 +31,7 @@ internal sealed class MobilePushEvents
             _generation++;
             _turns.Clear();
             _running.Clear();
+            _endedRuns.Clear();
             _asks.Clear();
             _permissions.Clear();
         }
@@ -43,14 +45,20 @@ internal sealed class MobilePushEvents
         ArgumentNullException.ThrowIfNull(agentEvent);
         var sessionId = agentEvent.SessionId;
         if (string.IsNullOrEmpty(sessionId)) return;
+        var runId = agentEvent.RunId?.Value is { Length: > 0 } id ? id : null;
         lock (_gate)
         {
             switch (agentEvent)
             {
                 case AgentActivityEvent { Kind: AgentActivityKind.Turn } turn:
-                    if (turn.Phase is AgentActivityPhase.Started or AgentActivityPhase.Progressed) { _running.Add(sessionId); return; }
+                    if (turn.Phase is AgentActivityPhase.Started or AgentActivityPhase.Progressed)
+                    {
+                        MarkRunning(sessionId, runId);
+                        return;
+                    }
                     if (turn.Phase is not (AgentActivityPhase.Completed or AgentActivityPhase.Failed or AgentActivityPhase.Canceled)) return;
-                    _running.Remove(sessionId);
+                    ClearRunning(sessionId, runId, out var turnActiveRunId);
+                    if ((runId ?? turnActiveRunId) is { } endedTurnRunId) _endedRuns[sessionId] = endedTurnRunId;
                     if (turn.Phase == AgentActivityPhase.Canceled) return;
                     if (_turns.GetValueOrDefault(sessionId) == turn.ActivityId) return;
                     _turns[sessionId] = turn.ActivityId;
@@ -59,26 +67,59 @@ internal sealed class MobilePushEvents
                 // A session that tells no turn activity (every runtime now) starts its turn with the prompt, and ends it idle
                 // or on an error; a stopped run is no alert.
                 case AgentContentCompletedEvent { Kind: AgentContentKind.User }:
-                    _running.Add(sessionId);
+                    MarkRunning(sessionId, runId);
                     return;
                 case AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.Idle }:
-                    End(sessionId, "completed");
+                    End(sessionId, runId, "completed");
                     return;
                 case AgentErrorEvent error:
-                    End(sessionId, error.IsCancellation ? null : "failed");
+                    End(sessionId, runId, error.IsCancellation ? null : "failed");
                     return;
                 case AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.Shutdown }:
                     _running.Remove(sessionId);
+                    _turns.Remove(sessionId);
+                    _endedRuns.Remove(sessionId);
                     return;
             }
         }
     }
 
-    // Once per turn seen running: the idle that follows an error, or follows a turn activity, ends nothing more.
-    private void End(string sessionId, string? kind)
+    private void MarkRunning(string sessionId, string? runId)
     {
-        if (!_running.Remove(sessionId) || kind is null) return;
-        _notices.Writer.TryWrite(new(sessionId, kind, Generation: _generation));
+        // Events can reach plugins out of order: a prompt arriving after its own run already ended must not stick running.
+        if (runId is not null && _endedRuns.GetValueOrDefault(sessionId) == runId) return;
+        _running[sessionId] = runId;
+    }
+
+    // Once per turn: a named run ends once even when its prompt arrived out of order or failed before it was recorded;
+    // a nameless event ends only a turn seen running so an idle session or follow-up runtime error ends nothing more.
+    private void End(string sessionId, string? runId, string? kind)
+    {
+        var wasRunning = ClearRunning(sessionId, runId, out var activeRunId);
+        if (runId is not null)
+        {
+            if (_endedRuns.GetValueOrDefault(sessionId) == runId) return;
+            _endedRuns[sessionId] = runId;
+        }
+        else if (!wasRunning)
+        {
+            return;
+        }
+        else if (activeRunId is not null)
+        {
+            _endedRuns[sessionId] = activeRunId;
+        }
+
+        if (kind is not null) _notices.Writer.TryWrite(new(sessionId, kind, Generation: _generation));
+    }
+
+    private bool ClearRunning(string sessionId, string? runId, out string? activeRunId)
+    {
+        if (!_running.TryGetValue(sessionId, out activeRunId)) return false;
+        // A late end of a previous run must not clear the next run that already started.
+        if (runId is not null && activeRunId is not null && activeRunId != runId) return false;
+        _running.Remove(sessionId);
+        return true;
     }
 
     internal void Pending(IReadOnlyCollection<PluginAskSummary>? asks, IReadOnlyCollection<PluginPermissionSummary>? permissions)
@@ -87,7 +128,7 @@ internal sealed class MobilePushEvents
         {
             if (asks is not null)
             {
-                var ready = asks.Where(ask => ask.State == "pending" && (ask.Immediate || !_running.Contains(ask.SessionId)))
+                var ready = asks.Where(ask => ask.State == "pending" && (ask.Immediate || !_running.ContainsKey(ask.SessionId)))
                     .DistinctBy(static ask => ask.SessionId).ToDictionary(static ask => ask.SessionId, StringComparer.Ordinal);
                 foreach (var ask in ready.Values)
                     if (_asks.GetValueOrDefault(ask.SessionId) != ask)

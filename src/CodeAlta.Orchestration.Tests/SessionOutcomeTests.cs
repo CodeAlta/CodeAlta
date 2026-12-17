@@ -75,6 +75,24 @@ public sealed class SessionOutcomeTests
         var stopped = new AgentErrorEvent(Provider, "s", Start.AddSeconds(3), "The run was stopped.", new OperationCanceledException(), Run2);
         Assert.AreEqual(SessionOutcomeStatus.Cancelled, SessionOutcome.From([answered, stopped], isRunning: false).Status);
 
+        var httpTimeout = new AgentErrorEvent(Provider, "s", Start.AddSeconds(3),
+            "The request was canceled due to the configured HttpClient.Timeout of 100 seconds elapsing.",
+            new TaskCanceledException("timeout", new TimeoutException()), Run2);
+        Assert.IsFalse(httpTimeout.IsCancellation, "An HttpClient timeout is a failure, not a user cancellation.");
+        var deserializedTimeout = (AgentErrorEvent)JsonSerializer.Deserialize(
+            JsonSerializer.Serialize<AgentEvent>(httpTimeout, AgentJsonSerializerContext.Default.AgentEvent),
+            AgentJsonSerializerContext.Default.AgentEvent)!;
+        Assert.IsFalse(deserializedTimeout.IsCancellation, "A deserialized HttpClient timeout stays a failure.");
+        Assert.AreEqual(SessionOutcomeStatus.Failed, SessionOutcome.From([answered, httpTimeout], isRunning: false).Status);
+
+        var cancelledSubscription = new AgentErrorEvent(Provider, "s", Start.AddSeconds(3),
+            "Your subscription was cancelled.", (Exception?)null, Run2)
+        {
+            Failure = new AgentFailureInfo(AgentFailureKind.QuotaExhausted),
+        };
+        Assert.IsFalse(cancelledSubscription.IsCancellation, "A classified provider failure mentioning cancel is not a user cancellation.");
+        Assert.AreEqual(SessionOutcomeStatus.Failed, SessionOutcome.From([answered, cancelledSubscription], isRunning: false).Status);
+
         using var details = JsonDocument.Parse("""{"abortReason":"timeout"}""");
         var abort = new AgentSessionUpdateEvent(Provider, "s", Start.AddSeconds(4), null, AgentSessionUpdateKind.Warning, "The run was aborted: timeout.", details.RootElement.Clone());
         var aborted = SessionOutcome.From([answered, abort], isRunning: false);
