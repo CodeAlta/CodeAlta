@@ -368,7 +368,7 @@ public sealed class SandboxWorkerTests
         // Close protocol stdout while stderr and process exit are still pending (within the 1 s diagnostics drain window).
         fromWorker.Dispose();
         var watch = Stopwatch.StartNew();
-        while (!client.HasEnded && watch.Elapsed < TimeSpan.FromMilliseconds(500)) await Task.Delay(10);
+        while (!client.HasEnded && watch.Elapsed < TimeSpan.FromMilliseconds(500)) await Task.Delay(10); // not a limit
         Assert.IsTrue(client.HasEnded, "HasEnded must turn true immediately so SessionSandboxWorkers replaces the dead worker instead of reusing it");
 
         errWrite.Dispose();
