@@ -289,7 +289,7 @@ public sealed partial class SessionRuntimeService
     private sealed record MovedSummaryFields(string? FromTitle, string? ToTitle, string? FromPreview, string? ToPreview);
 
     private async Task RestoreMovedSummaryAsync(SessionActor actor, OwnedSessionMove done, MovedSummaryFields written, List<string> warnings,
-        KnownPromptNames? knownPrompts = null)
+        KnownPromptNames knownPrompts)
     {
         try
         {

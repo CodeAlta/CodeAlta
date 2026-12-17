@@ -583,7 +583,7 @@ public sealed partial class SessionRuntimeService
             .Select(static pair => pair.Key).ToList();
         foreach (var id in running)
         {
-            var session = await ResolveOwnedSessionBodyAsync(id, CancellationToken.None).ConfigureAwait(false);
+            var session = await ResolveOwnedSessionBodyAsync(id, CancellationToken.None, resolveAgentPrompt: false).ConfigureAwait(false);
             var where = session?.WorktreeDirectory ?? session?.WorkingDirectory;
             if (where is not null && string.Equals(Path.GetFullPath(where).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), target,
                     OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))

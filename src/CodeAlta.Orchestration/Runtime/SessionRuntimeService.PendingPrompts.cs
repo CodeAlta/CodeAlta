@@ -83,7 +83,7 @@ public sealed partial class SessionRuntimeService
         if (_disposed || string.IsNullOrWhiteSpace(sessionId)) return 0;
         try
         {
-            var session = await ResolveOwnedSessionAsync(sessionId, CancellationToken.None).ConfigureAwait(false);
+            var session = await ResolveOwnedSessionAsync(sessionId, CancellationToken.None, resolveAgentPrompt: false).ConfigureAwait(false);
             if (session is null) return 0;
             using var retentionWork = ClaimRetentionWork(session.SessionId, session.ParentSessionId, session.CreatedBy?.SourceSessionId);
             using var lease = HoldForWrite(session.SessionId);

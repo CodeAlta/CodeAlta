@@ -12,6 +12,50 @@ public sealed class SessionTreePromptCatalogScanTests
     private static readonly DateTimeOffset CreatedAt = new(2026, 12, 15, 10, 0, 0, TimeSpan.Zero);
 
     [TestMethod]
+    public async Task IsFolderAtWorkAsync_ChecksRunningSessionsWithoutDiscoveringPrompts()
+    {
+        await using var registry = new ModelProviderRegistry();
+        var provider = new ScriptedTurnProvider();
+        provider.Register(registry);
+        await using var f = await Fixture.CreateAsync(promptCount: 1, registry: registry);
+        var options = HeadlessTestRoot.Options(provider, f.ProjectA.ProjectPath);
+        var session = await f.Runtime.CreateProjectSessionAsync(f.ProjectA, options, "Running");
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        provider.Script(session.SessionId, ScriptedTurnProvider.WaitThenReply(release.Task, "Done", started));
+        var send = f.Runtime.SendAsync(session, options, new AgentSendOptions { Input = AgentInput.Text("work") });
+        try
+        {
+            await started.Task.WithinAsync(TestDeadlines.Hang);
+            f.ResetPromptScans();
+            Assert.IsTrue(await f.Runtime.IsFolderAtWorkAsync(f.ProjectA.ProjectPath, exceptSessionId: null));
+            Assert.IsFalse(await f.Runtime.IsFolderAtWorkAsync(f.ProjectB.ProjectPath, exceptSessionId: null));
+            Assert.AreEqual(0, f.PromptScans);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await send.WithinAsync(TestDeadlines.Hang);
+        }
+    }
+
+    [TestMethod]
+    public async Task StopSubAgentsAsync_ClearsStoredDescendantQueuesWithoutDiscoveringPrompts()
+    {
+        await using var f = await Fixture.CreateAsync(promptCount: 2);
+        await f.CreateProjectSessionAsync(f.ProjectA, "root", agentPromptId: "reviewer");
+        await f.CreateProjectSessionAsync(f.ProjectA, "child", parent: "root", agentPromptId: "prompt-01", queued: true);
+        await f.CreateProjectSessionAsync(f.ProjectB, "leaf", parent: "child", agentPromptId: "prompt-02", queued: true);
+
+        f.ResetPromptScans();
+        var stopped = await f.Runtime.StopSubAgentsAsync("root");
+
+        CollectionAssert.AreEquivalent(new[] { "child", "leaf" }, stopped.Stopped.ToArray());
+        Assert.AreEqual(2, stopped.ClearedQueuedPrompts);
+        Assert.AreEqual(0, f.PromptScans);
+    }
+
+    [TestMethod]
     public async Task SetSessionArchivedAsync_SharesPromptDiscoveryAcrossTree_AndSkipsUnrelatedSessions()
     {
         await using var f = await Fixture.CreateAsync(promptCount: 40);
@@ -72,6 +116,9 @@ public sealed class SessionTreePromptCatalogScanTests
         Assert.HasCount(4, movedFamily.Moved);
         Assert.AreEqual(1, f.PromptScans, "Moving a session family to another space should scan the project prompt catalog once.");
 
+        var familyEvents = await f.DrainCatalogEventsAsync(expectedCount: 4);
+        Assert.AreEqual("reviewer", familyEvents.Single(item => item.SessionId == "root").Session.AgentPromptId);
+
         f.ResetPromptScans();
         var movedProject = await f.Runtime.MoveOwnedProjectSessionsAsync(f.ProjectA.Id, workSpaceId, SpaceDescriptor.DefaultId, static _ => false);
 
@@ -79,16 +126,22 @@ public sealed class SessionTreePromptCatalogScanTests
         Assert.HasCount(4, movedProject.Moved);
         Assert.AreEqual(1, f.PromptScans, "Moving all project sessions between spaces should scan the project prompt catalog once.");
 
-        // Bulk chat space move across multiple global sessions.
+        var projectEvents = await f.DrainCatalogEventsAsync(expectedCount: 4);
+        Assert.AreEqual("reviewer", projectEvents.Single(item => item.SessionId == "root").Session.AgentPromptId);
+
+        // A project-only prompt is not available in a global chat.
         for (var i = 1; i <= 5; i++)
-            await f.CreateGlobalSessionAsync($"chat-{i}", spaceId: workSpaceId, agentPromptId: "default");
+            await f.CreateGlobalSessionAsync($"chat-{i}", spaceId: workSpaceId, agentPromptId: "REVIEWER");
 
         f.ResetPromptScans();
         var movedChats = await f.Runtime.MoveOwnedSpaceChatsAsync(workSpaceId, SpaceDescriptor.DefaultId, static _ => false);
 
         Assert.AreEqual("ok", movedChats.Status);
         Assert.HasCount(5, movedChats.Moved);
+        // Global metadata has no project root; local state resolves against the chat's working directory.
         Assert.IsLessThanOrEqualTo(2, f.PromptScans, "Moving 5 space chats should share prompt discovery instead of scanning per chat.");
+        var chatEvents = await f.DrainCatalogEventsAsync(expectedCount: 5);
+        foreach (var item in chatEvents) Assert.AreEqual("default", item.Session.AgentPromptId);
     }
 
     [TestMethod]
@@ -107,6 +160,10 @@ public sealed class SessionTreePromptCatalogScanTests
         await f.CreateProjectSessionAsync(f.ProjectA, "free-child-2", parent: "free-root", agentPromptId: "prompt-09");
 
         f.ResetPromptScans();
+        var tree = await f.Runtime.ListSessionTreeAsync("root");
+        CollectionAssert.AreEquivalent(new[] { "root", "child-1", "child-2", "grandchild-1", "grandchild-2" }, tree.ToArray());
+        Assert.AreEqual(0, f.PromptScans, "Listing a stored tree must not scan prompt catalogs.");
+
         var preview = await f.Runtime.ReadSessionTreeForDeletionAsync("root", CancellationToken.None);
 
         Assert.IsNotNull(preview);
@@ -189,11 +246,16 @@ public sealed class SessionTreePromptCatalogScanTests
         Assert.AreEqual("reviewer", observedPrompts["root"]);
 
         f.ResetPromptScans();
+        File.Delete(Path.Combine(f.ProjectB.ProjectPath, ".alta", "prompts", "agents", "reviewer.prompt.md"));
         var moved = await f.Runtime.MoveOwnedSessionAsync("root", f.ProjectA.Id, f.ProjectA.ProjectPath, f.ProjectB.Id, f.ProjectB.ProjectPath, static _ => false);
 
         Assert.AreEqual("ok", moved.Status);
         Assert.HasCount(4, moved.Moved);
         Assert.AreEqual(1, f.PromptScans, "Moving a 4-session tree to another project should scan the target project's prompt catalog once.");
+        var movedEvents = await f.DrainCatalogEventsAsync(expectedCount: 4);
+        Assert.AreEqual("default", movedEvents.Single(item => item.SessionId == "root").Session.AgentPromptId,
+            "The root's prompt is only available in the source project.");
+        Assert.AreEqual("prompt-03", movedEvents.Single(item => item.SessionId == "leaf").Session.AgentPromptId);
     }
 
     [TestMethod]
@@ -246,7 +308,7 @@ public sealed class SessionTreePromptCatalogScanTests
 
         public void ResetPromptScans() => _locator.Reset();
 
-        public static async Task<Fixture> CreateAsync(int promptCount, bool restrictDiscoveryToProjectA = false)
+        public static async Task<Fixture> CreateAsync(int promptCount, bool restrictDiscoveryToProjectA = false, ModelProviderRegistry? registry = null)
         {
             var temp = new TempDirectory();
             var app = Path.Combine(temp.Path, "app");
@@ -265,7 +327,7 @@ public sealed class SessionTreePromptCatalogScanTests
             SeedProjectPrompts(projectADir, promptCount);
             SeedProjectPrompts(projectBDir, promptCount);
 
-            var hub = new AgentHub(new ModelProviderRegistry(), temp.Path);
+            var hub = new AgentHub(registry ?? new ModelProviderRegistry(), globalRoot);
             var options = new CatalogOptions { GlobalRoot = globalRoot };
             var sessionViewCatalog = new SessionViewCatalog(options);
             var projects = new ProjectCatalog(options);
@@ -275,7 +337,7 @@ public sealed class SessionTreePromptCatalogScanTests
 
             var discoveryScope = new SessionDiscoveryScope(home, restrictDiscoveryToProjectA ? Path.Combine(temp.Path, "allowed") : temp.Path);
             var locator = new CountingPromptContentLocator(new FileSystemPromptContentLocator(app));
-            var templates = new AgentInstructionTemplateProvider(null, options, null, null, discoveryScope);
+            var templates = new AgentInstructionTemplateProvider(null, options, new FileSystemPromptContentLocator(app), null, discoveryScope);
             var runtime = new SessionRuntimeService(hub, new AgentSessionCatalog(sessionViewCatalog.JournalStore.CreateSessionStore()), projects,
                 sessionViewCatalog, templates, options)
             {
@@ -297,7 +359,7 @@ public sealed class SessionTreePromptCatalogScanTests
         }
 
         public async Task CreateProjectSessionAsync(ProjectDescriptor project, string id, string? parent = null,
-            string? agentPromptId = null, string? spaceId = null, AltaActorProvenance? createdBy = null)
+            string? agentPromptId = null, string? spaceId = null, AltaActorProvenance? createdBy = null, bool queued = false)
         {
             var session = new SessionViewDescriptor
             {
@@ -339,6 +401,7 @@ public sealed class SessionTreePromptCatalogScanTests
                 CreatedBy = createdBy,
                 AgentPromptId = agentPromptId,
             };
+            if (queued) local.QueuedPrompts.Add(new SessionViewQueuedPrompt { QueueItemId = "q1", Kind = "prompt", Prompt = "later", State = "queued" });
             await Journal.AppendStateAsync(session, local);
         }
 

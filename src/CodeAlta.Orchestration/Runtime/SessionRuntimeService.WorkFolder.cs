@@ -121,13 +121,14 @@ public sealed partial class SessionRuntimeService
 
         // The change is committed: the summary says where the session works. What follows never undoes it, and the
         // transition of the retired attachment is always removed, or the session could never be attached again.
+        var knownPrompts = new KnownPromptNames(this);
         var stopped = true;
         try
         {
             try
             {
                 PublishSessionLifecycleEvent(sessionId);
-                if (await ResolveOwnedSessionBodyAsync(sessionId, CancellationToken.None).ConfigureAwait(false) is { } changed)
+                if (await ResolveOwnedSessionBodyAsync(sessionId, CancellationToken.None, knownPrompts: knownPrompts).ConfigureAwait(false) is { } changed)
                     PublishSessionCatalogEvent(changed);
                 await _agentSessionCatalog.NotifySessionUpdatedAsync(sessionId, CancellationToken.None).ConfigureAwait(false);
             }
@@ -167,7 +168,7 @@ public sealed partial class SessionRuntimeService
         // again over it.
         if (retirement is not null)
             await RestoreMovedSummaryAsync(actor, new OwnedSessionMove(sessionId, projectId, workspacePath, worktree),
-                new MovedSummaryFields(null, null, null, null), warnings).ConfigureAwait(false);
+                new MovedSummaryFields(null, null, null, null), warnings, knownPrompts).ConfigureAwait(false);
         if (!stopped) return "ok";
 
         if (providerState is not null && fromDirectory is not null && toDirectory is not null && !SameFolder(fromDirectory, toDirectory))
