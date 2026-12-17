@@ -648,7 +648,8 @@ public sealed class BrowserPluginTests
         Assert.AreEqual(engine == BrowserEngine.Chromium, names.Contains("performance_start_trace"), "the Chromium tools come with Chromium only");
 
         var tools = plugin.CreateTools(plugin.SessionOf("s1")!);
-        var navigated = await CallAsync(tools, "s1", "navigate_page", $$"""{"type":"url","url":"{{site.Origin}}/form"}""");
+        var navTimeout = (int)TestTime.Seconds(15).TotalMilliseconds;
+        var navigated = await CallAsync(tools, "s1", "navigate_page", $$"""{"type":"url","url":"{{site.Origin}}/form","timeout":{{navTimeout}}}""");
         Assert.IsTrue(navigated.Success, navigated.Error);
         StringAssert.Contains(Text(navigated), "Sign in · Demo");
         var status = await RunAsync(plugin, folder, "s1", ["browser", "status"]);
@@ -696,7 +697,8 @@ public sealed class BrowserPluginTests
         Assert.AreEqual(0, exit, records[^1].ToString());
         Assert.AreEqual(id, records[^1].GetProperty("browser").GetString());
         var tools = plugin.CreateTools(plugin.SessionOf("ice")!);
-        var page = await CallAsync(tools, "ice", "navigate_page", $$"""{"type":"url","url":"{{site.Origin}}/form"}""");
+        var navTimeout = (int)TestTime.Seconds(15).TotalMilliseconds;
+        var page = await CallAsync(tools, "ice", "navigate_page", $$"""{"type":"url","url":"{{site.Origin}}/form","timeout":{{navTimeout}}}""");
         Assert.IsTrue(page.Success, page.Error);
         // No STUN server or remote peer: gathering local host candidates alone exposes direct UDP.
         const string gather = """
@@ -758,7 +760,8 @@ public sealed class BrowserPluginTests
         Assert.AreEqual("strict", records[^1].GetProperty("sandbox").GetString());
         var tools = plugin.CreateTools(plugin.SessionOf("s1")!);
 
-        var own = await CallAsync(tools, "s1", "navigate_page", $$"""{"type":"url","url":"{{allowed.Origin}}/form"}""");
+        var navTimeout = (int)TestTime.Seconds(15).TotalMilliseconds;
+        var own = await CallAsync(tools, "s1", "navigate_page", $$"""{"type":"url","url":"{{allowed.Origin}}/form","timeout":{{navTimeout}}}""");
         Assert.IsTrue(own.Success, own.Error);
         StringAssert.Contains(Text(own), "Sign in · Demo", "the local port of the profile is reached");
         Assert.AreEqual(1, proxies);

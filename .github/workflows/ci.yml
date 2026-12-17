@@ -112,9 +112,11 @@ jobs:
       - name: "Test"
         shell: pwsh
         # Use pwsh so elevated Windows runners do not inherit MSYS2 Git Bash's SeBackupPrivilege (which bypasses NTFS deny ACLs).
+        # Run one test assembly at a time (-m:1; each still runs its own MSTest parallel workers) so Firefox/Edge launches in
+        # CodeAlta.Browser.Tests do not starve against git/desktop/core test assemblies on the 4-vCPU Windows runner.
         # A test that hangs is named and its run stopped, instead of the job running out of time. The limits of the tests
         # are 4 times longer on CI (src/TestSupport/TestTime.cs): a stuck test can take minutes to fail by itself.
-        run: dotnet test src/CodeAlta.slnx -c Release --no-build --blame-hang-timeout 25m --blame-hang-dump-type none --filter "$env:TEST_FILTER"
+        run: dotnet test src/CodeAlta.slnx -c Release --no-build -m:1 --blame-hang-timeout 25m --blame-hang-dump-type none --filter "$env:TEST_FILTER"
 
   # The frontend tests import the generated contracts and @neoastra/client, not the built page.
   frontend-client:
