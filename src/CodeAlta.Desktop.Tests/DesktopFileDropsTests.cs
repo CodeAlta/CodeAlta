@@ -33,7 +33,7 @@ public sealed class DesktopFileDropsTests
             var service = new DesktopShellService { Drops = new(), Clipboard = clipboard };
             await clipboard.WriteAsync(NeoClipboardFormat.Text, System.Text.Encoding.UTF8.GetBytes(first), CancellationToken.None);
             Assert.IsEmpty((await service.PasteFilesAsync(new(), CancellationToken.None)).Files);
-            var paths = JsonSerializer.SerializeToUtf8Bytes(new[] { first, root, second });
+            var paths = JsonSerializer.SerializeToUtf8Bytes(new[] { first, root, "//remote.example/share/evil.txt", second });
             await clipboard.WriteAsync(NeoClipboardFormat.FileList, paths, CancellationToken.None);
             var files = (await service.PasteFilesAsync(new(), CancellationToken.None)).Files;
             CollectionAssert.AreEqual(new[] { "first file.txt", "second.txt" }, files.Select(file => file.Name).ToArray());
@@ -44,6 +44,42 @@ public sealed class DesktopFileDropsTests
         {
             Directory.Delete(root, recursive: true);
         }
+    }
+
+    [TestMethod]
+    public async Task Paste_RejectsMissingServicesMalformedPayloadsRemotePathsAndExcessItems()
+    {
+        Assert.IsEmpty((await new DesktopShellService().PasteFilesAsync(new(), CancellationToken.None)).Files);
+        Assert.IsEmpty((await new DesktopShellService { Clipboard = new NeoFakeClipboard() }.PasteFilesAsync(new(), CancellationToken.None)).Files);
+
+        var throwing = new StubClipboard(() => throw new InvalidOperationException("No GTK display"));
+        Assert.IsEmpty((await new DesktopShellService { Drops = new(), Clipboard = throwing }.PasteFilesAsync(new(), CancellationToken.None)).Files);
+
+        var malformed = new StubClipboard(() => NeoDesktopResult<byte[]>.Success("not-json"u8.ToArray()));
+        Assert.IsEmpty((await new DesktopShellService { Drops = new(), Clipboard = malformed }.PasteFilesAsync(new(), CancellationToken.None)).Files);
+
+        var nonLocal = new StubClipboard(() => NeoDesktopResult<byte[]>.Success(
+            JsonSerializer.SerializeToUtf8Bytes(new[] { "//remote/share/a.txt", "relative/b.txt", @"C:\temp\c.txt" })));
+        Assert.IsEmpty((await new DesktopShellService { Drops = new(), Clipboard = nonLocal }.PasteFilesAsync(new(), CancellationToken.None)).Files);
+
+        var tooMany = new StubClipboard(() => NeoDesktopResult<byte[]>.Success(
+            JsonSerializer.SerializeToUtf8Bytes(Enumerable.Range(0, DesktopFileDrops.MaximumPendingFiles + 1).Select(index => $"/tmp/{index}.txt").ToArray())));
+        Assert.IsEmpty((await new DesktopShellService { Drops = new(), Clipboard = tooMany }.PasteFilesAsync(new(), CancellationToken.None)).Files);
+
+        var wire = JsonSerializer.Serialize(new DesktopShellPasteFilesResponse([new("0123456789abcdef0123456789abcdef", "a.txt", 3)]),
+            DesktopJsonContext.Default.DesktopShellPasteFilesResponse);
+        StringAssert.Contains(wire, "\"files\":[{\"id\":\"0123456789abcdef0123456789abcdef\",\"name\":\"a.txt\",\"size\":3}]");
+    }
+
+    private sealed class StubClipboard(Func<NeoDesktopResult<byte[]>> read) : INeoClipboard
+    {
+        public NeoCapabilityInfo Support { get; } = new(NeoSupportLevel.Emulated, 1, 0, "Stub clipboard.");
+        public ValueTask<NeoDesktopResult<byte[]>> ReadAsync(NeoClipboardFormat format, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult(read());
+        public ValueTask<NeoDesktopStatus> WriteAsync(NeoClipboardFormat format, ReadOnlyMemory<byte> content, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult(NeoDesktopStatus.Unsupported);
+        public ValueTask<NeoDesktopStatus> ClearAsync(CancellationToken cancellationToken = default)
+            => ValueTask.FromResult(NeoDesktopStatus.Unsupported);
     }
 
     [TestMethod]

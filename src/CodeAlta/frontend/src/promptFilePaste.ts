@@ -1,6 +1,8 @@
 import type { ClipboardEvent } from "react";
 import { desktopShell } from "#neoastra";
-import { needsFilePaste, readClipboardFiles } from "./hostDrops";
+import { ClipboardLimitError, needsFilePaste, readClipboardFiles } from "./hostDrops";
+
+export { ClipboardLimitError };
 
 /** Capture browser files synchronously. Defer a native read until the composer has reserved the draft. */
 export function promptFilePaste(event: ClipboardEvent<HTMLElement>): File[] | "clipboard" | null {
@@ -9,9 +11,9 @@ export function promptFilePaste(event: ClipboardEvent<HTMLElement>): File[] | "c
   return needsFilePaste(event.isTrusted, types, files.length, navigator.platform) ? "clipboard" : null;
 }
 
-export async function nativePaste(current: () => boolean): Promise<File[]> {
+export async function nativePaste(current: () => boolean, alreadyAttachedBytes = 0): Promise<File[]> {
   const { files } = await desktopShell.pasteFiles({});
-  return readClipboardFiles(files, desktopShell.readDroppedFile, current);
+  return readClipboardFiles(files, desktopShell.readDroppedFile, current, alreadyAttachedBytes);
 }
 
 export const filePasteFailure = "Could not paste files. Try dropping them on the prompt.";

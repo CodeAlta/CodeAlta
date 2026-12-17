@@ -59,7 +59,7 @@ import { ComposerModelPicker } from "./ComposerModelPicker";
 import { adaptiveChoice, adaptiveLevelOf, adaptiveTier, composerAdaptiveEntry, composerTierEntries, tierChoice, tierLabel, tierOf, tierStore, useTiers } from "./modelTiers";
 import type { ModelTierChoiceItem } from "#neoastra";
 import { AdaptiveSetupDialog } from "./AdaptiveSetup";
-import { filePasteFailure, nativePaste, promptFilePaste } from "./promptFilePaste";
+import { ClipboardLimitError, filePasteFailure, nativePaste, promptFilePaste } from "./promptFilePaste";
 import { ComposerSurface, ComposerSelectionFields, ModelOptionFields, ReasoningSlider, SendSplitButton } from "./ComposerSurface";
 import { showToast } from "./appToaster";
 import { PermissionModeSelect } from "./PermissionModeSelect";
@@ -1637,7 +1637,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
     const finish = imageOwner.beginRead(imageKey);
     if (!finish) { setImageNotice("An image read is still pending, or the eight-read limit has been reached."); return; }
     try {
-      const files = source === "clipboard" ? await nativePaste(current) : source;
+      const files = source === "clipboard" ? await nativePaste(current, attachmentBytes(original)) : source;
       if (!current()) return;
       if (!files.length) { setImageNotice(t(filePasteFailure)); return; }
       const refusedImages = imageCapability !== true && files.some(isImageFile);
@@ -1660,10 +1660,12 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
       setImageNotice(refusedImages ? "Image input is unsupported or unknown for the current selection. Remove attachments or choose an observed supported model." : "");
     } catch (error) {
       if (!current()) return;
-      setImageNotice(error instanceof AttachmentError
-        ? error.unreadable ? t("Could not read {name}: a folder cannot be attached.", { name: error.message })
-          : t("Could not attach {name}: a file of 1 byte to {size} MB is required.", { name: error.message, size: attachmentLimits.fileBytes / 1024 / 1024 })
-        : t(source === "clipboard" ? filePasteFailure : imagePasteFailure));
+      setImageNotice(error instanceof ClipboardLimitError
+        ? t("The attachments of a prompt are limited to {size} MB in all.", { size: attachmentLimits.totalBytes / 1024 / 1024 })
+        : error instanceof AttachmentError
+          ? error.unreadable ? t("Could not read {name}: a folder cannot be attached.", { name: error.message })
+            : t("Could not attach {name}: a file of 1 byte to {size} MB is required.", { name: error.message, size: attachmentLimits.fileBytes / 1024 / 1024 })
+          : t(source === "clipboard" ? filePasteFailure : imagePasteFailure));
     }
     finally { finish(); }
   }

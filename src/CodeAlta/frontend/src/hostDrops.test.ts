@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { needsFilePaste, readClipboardFiles, deliverHostDrop, dropSurface, hostDropEvent, readHostDrop, slideHostDropEvent, type HostDropDetail, type SlideHostDropDetail } from "./hostDrops";
-import { attachmentLimits } from "./promptImages";
+import { ClipboardLimitError, needsFilePaste, readClipboardFiles, deliverHostDrop, dropSurface, hostDropEvent, readHostDrop, slideHostDropEvent, type HostDropDetail, type SlideHostDropDetail } from "./hostDrops";
+import { AttachmentError, attachmentLimits } from "./promptImages";
 
 const id = (n: number) => n.toString(16).padStart(32, "0");
 
@@ -45,9 +45,20 @@ test("a native paste reads files by id in order and stops when the draft changes
 test("clipboard files outside attachment limits are not opened", async () => {
   let reads = 0;
   for (const size of [0, attachmentLimits.fileBytes + 1]) {
-    await assert.rejects(readClipboardFiles([{ id: id(1), name: "file", size }], async () => { reads++; }, () => true));
+    await assert.rejects(readClipboardFiles([{ id: id(1), name: "file", size }], async () => { reads++; }, () => true), AttachmentError);
   }
+  await assert.rejects(
+    readClipboardFiles([{ id: id(1), name: "file.txt", size: 10 }], async () => { reads++; }, () => true, attachmentLimits.totalBytes - 5),
+    ClipboardLimitError,
+  );
   assert.equal(reads, 0);
+});
+
+test("an unreadable clipboard file does not report a folder AttachmentError", async () => {
+  await assert.rejects(
+    readClipboardFiles([{ id: id(1), name: "gone.txt", size: 4 }], async () => ({ status: "failed", name: "gone.txt" }), () => true),
+    error => error instanceof Error && !(error instanceof AttachmentError),
+  );
 });
 
 // A page of plain objects: a body with two panes, each with a transcript and a composer surface, and a dialog.

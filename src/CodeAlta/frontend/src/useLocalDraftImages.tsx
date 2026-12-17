@@ -4,7 +4,7 @@ import type { PromptInput } from "./PromptEditor";
 import { appendReferencedFiles, attachmentTarget, editReferencedFile } from "./attachmentReferences";
 import { AttachmentError, attachmentBytes, attachmentLimits, createImageDrafts, readComposerFile } from "./promptImages";
 import { translate, type Locale, type MessageKey } from "./localization";
-import { filePasteFailure, nativePaste, promptFilePaste } from "./promptFilePaste";
+import { ClipboardLimitError, filePasteFailure, nativePaste, promptFilePaste } from "./promptFilePaste";
 import { PromptImageAttachments } from "./PromptImageAttachments";
 
 // App supplies positive owned-local-draft eligibility and a capture of its exact lifetime.
@@ -36,7 +36,7 @@ export function useLocalDraftImages(owner: ReturnType<typeof createImageDrafts>,
     const finish = owner.beginRead(key);
     if (!finish) { setNotice(true); return; }
     try {
-      const files = source === "clipboard" ? await nativePaste(valid) : source;
+      const files = source === "clipboard" ? await nativePaste(valid, attachmentBytes(original)) : source;
       if (!valid()) return;
       if (!files.length) { setNotice(t(filePasteFailure)); return; }
       const added = [];
@@ -54,8 +54,10 @@ export function useLocalDraftImages(owner: ReturnType<typeof createImageDrafts>,
       invalidate(); setNotice(false);
     } catch (error) {
       if (!valid()) return;
-      setNotice(!(error instanceof AttachmentError) ? (source === "clipboard" ? t(filePasteFailure) : true) : error.unreadable ? t("Could not read {name}: a folder cannot be attached.", { name: error.message })
-        : t("Could not attach {name}: a file of 1 byte to {size} MB is required.", { name: error.message, size: attachmentLimits.fileBytes / 1024 / 1024 }));
+      setNotice(error instanceof ClipboardLimitError
+        ? t("The attachments of a prompt are limited to {size} MB in all.", { size: attachmentLimits.totalBytes / 1024 / 1024 })
+        : !(error instanceof AttachmentError) ? (source === "clipboard" ? t(filePasteFailure) : true) : error.unreadable ? t("Could not read {name}: a folder cannot be attached.", { name: error.message })
+          : t("Could not attach {name}: a file of 1 byte to {size} MB is required.", { name: error.message, size: attachmentLimits.fileBytes / 1024 / 1024 }));
     }
     finally { finish(); }
   }

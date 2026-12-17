@@ -273,15 +273,30 @@ internal sealed class DesktopShellService
     {
         ArgumentNullException.ThrowIfNull(request);
         if (Clipboard is null || Drops is null) return new([]);
-        var result = await Clipboard.ReadAsync(NeoClipboardFormat.FileList, cancellationToken).ConfigureAwait(false);
+        NeoDesktopResult<byte[]> result;
+        try
+        {
+            result = await Clipboard.ReadAsync(NeoClipboardFormat.FileList, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or ObjectDisposedException)
+        {
+            return new([]);
+        }
         if (result.Status != NeoDesktopStatus.Success || result.Value is not { Length: > 0 } bytes) return new([]);
-        using var document = JsonDocument.Parse(bytes);
-        var list = document.RootElement;
-        if (list.ValueKind != JsonValueKind.Array || list.GetArrayLength() > DesktopFileDrops.MaximumPendingFiles) return new([]);
-        // NeoAstra decodes remote file URIs as UNC paths. Accept only local absolute Linux paths.
-        var paths = list.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.String)
-            .Select(item => item.GetString()!).Where(path => path.StartsWith('/') && !path.StartsWith("//", StringComparison.Ordinal));
-        return new(Drops.Take(0, 0, paths)?.Files ?? []);
+        try
+        {
+            using var document = JsonDocument.Parse(bytes);
+            var list = document.RootElement;
+            if (list.ValueKind != JsonValueKind.Array || list.GetArrayLength() > DesktopFileDrops.MaximumPendingFiles) return new([]);
+            // NeoAstra decodes remote file URIs as UNC paths. Accept only local absolute Linux paths.
+            var paths = list.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.String)
+                .Select(item => item.GetString()!).Where(path => path.StartsWith('/') && !path.StartsWith("//", StringComparison.Ordinal));
+            return new(Drops.Take(0, 0, paths)?.Files ?? []);
+        }
+        catch (JsonException)
+        {
+            return new([]);
+        }
     }
 
     /// <summary>

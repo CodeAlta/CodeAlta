@@ -41,17 +41,35 @@ export function needsFilePaste(trusted: boolean, types: readonly string[], count
   return trusted && platform.startsWith("Linux") && count === 0 && types.length === 1 && types[0] === "text/uri-list";
 }
 
+/** Raised when pasted clipboard files would exceed the total attachment limit of a prompt. */
+export class ClipboardLimitError extends Error {
+  constructor() { super("Clipboard files exceed the prompt limit."); }
+}
+
 /** Read the host's single-use ids only for the draft that received the paste. */
-export async function readClipboardFiles(items: readonly HostDroppedFile[], read: ReadDroppedFile, current: () => boolean): Promise<File[]> {
+export async function readClipboardFiles(
+  items: readonly HostDroppedFile[],
+  read: ReadDroppedFile,
+  current: () => boolean,
+  alreadyAttachedBytes = 0,
+): Promise<File[]> {
   const files: File[] = [];
-  let left = attachmentLimits.totalBytes;
+  let left = Math.max(0, attachmentLimits.totalBytes - alreadyAttachedBytes);
   for (const item of items) {
     if (!current()) return [];
     if (item.size <= 0 || item.size > attachmentLimits.fileBytes) throw new AttachmentError(item.name);
-    if (item.size > left) throw new Error("Clipboard files exceed the prompt limit.");
-    const file = await readHostFile(item, read);
+    if (item.size > left) throw new ClipboardLimitError();
+    let file: File;
+    try {
+      file = await readHostFile(item, read);
+    } catch (error) {
+      // Folders are already excluded on the host; a failed read here is not a folder error.
+      if (error instanceof AttachmentError && error.unreadable) throw new Error(`Could not read clipboard file ${item.name}.`);
+      throw error;
+    }
     if (!current()) return [];
-    if (file.size > left) throw new Error("Clipboard files exceed the prompt limit.");
+    if (file.size <= 0 || file.size > attachmentLimits.fileBytes) throw new AttachmentError(item.name);
+    if (file.size > left) throw new ClipboardLimitError();
     left -= file.size;
     files.push(file);
   }
