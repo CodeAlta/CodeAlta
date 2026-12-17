@@ -726,9 +726,9 @@ public sealed class DesktopMacBundleTests
         {
             var bundle = Path.Combine(root, "Applications", "CodeAlta.app");
             var executable = DesktopMacBundle.ExecutablePath(bundle);
-            Directory.CreateDirectory(Path.GetDirectoryName(executable)!);
+            // Build and ad-hoc sign the initial bundle around /bin/cat so macOS arm64 executes the copied binary cleanly.
             // cat stays alive until we close its input. An echo confirms exec completed before the swap.
-            File.Copy("/bin/cat", executable);
+            DesktopMacBundle.Write(bundle, DesktopIntegration.MacInfoPlist(null), File.ReadAllBytes("/bin/cat"), "#!/bin/sh\n", icon: null);
             using var child = Process.Start(new ProcessStartInfo(executable)
             {
                 RedirectStandardInput = true,
@@ -748,8 +748,16 @@ public sealed class DesktopMacBundleTests
             }
             finally
             {
-                child.StandardInput.Close();
-                await child.WaitForExitAsync().WithinAsync(TestTime.Seconds(10));
+                try { child.StandardInput.Close(); } catch { }
+                try
+                {
+                    await child.WaitForExitAsync().WithinAsync(TestTime.Seconds(5));
+                }
+                catch (TimeoutException)
+                {
+                    try { child.Kill(entireProcessTree: true); } catch { }
+                    try { await child.WaitForExitAsync().WithinAsync(TestTime.Seconds(2)); } catch { }
+                }
             }
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
