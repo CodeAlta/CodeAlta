@@ -35,6 +35,38 @@ type ReadDroppedFile = (request: { id: string }) => Promise<unknown>;
 /** Makes a file the attachment it becomes in a prompt: an image as a PNG, any other file as it is (`readAttachedFile`). */
 export type NormalizeDroppedFile = (file: File) => Promise<SessionPromptImage>;
 
+// WebKitGTK reports Dolphin files as a URI list but withholds both the URIs and File objects.
+// Never intercept links with a text representation, ordinary text, screenshots or synthetic paste events.
+export function needsFilePaste(trusted: boolean, types: readonly string[], count: number, platform: string): boolean {
+  return trusted && platform.startsWith("Linux") && count === 0 && types.length === 1 && types[0] === "text/uri-list";
+}
+
+/** Read the host's single-use ids only for the draft that received the paste. */
+export async function readClipboardFiles(items: readonly HostDroppedFile[], read: ReadDroppedFile, current: () => boolean): Promise<File[]> {
+  const files: File[] = [];
+  let left = attachmentLimits.totalBytes;
+  for (const item of items) {
+    if (!current()) return [];
+    if (item.size <= 0 || item.size > attachmentLimits.fileBytes) throw new AttachmentError(item.name);
+    if (item.size > left) throw new Error("Clipboard files exceed the prompt limit.");
+    const file = await readHostFile(item, read);
+    if (!current()) return [];
+    if (file.size > left) throw new Error("Clipboard files exceed the prompt limit.");
+    left -= file.size;
+    files.push(file);
+  }
+  return files;
+}
+
+async function readHostFile(file: HostDroppedFile, read: ReadDroppedFile): Promise<File> {
+  const reply = await readReply(read, file.id);
+  if (reply.status === "too_large") throw new AttachmentError(file.name);
+  const bytes = reply.status === "ok" && typeof reply.base64 === "string" ? decode(reply.base64) : null;
+  if (!bytes) throw new AttachmentError(file.name, true);
+  const type = typeof reply.mediaType === "string" && reply.mediaType.length <= 128 ? reply.mediaType : "";
+  return new File([bytes], file.name, { type });
+}
+
 // The names of the images a prompt converts to PNG, by which a file may be smaller once attached than dropped.
 const imageName = /\.(?:png|jpe?g|webp|gif|bmp)$/iu;
 
@@ -116,14 +148,12 @@ export async function deliverHostDrop(drop: HostDrop, read: ReadDroppedFile, roo
   for (const file of drop.files) {
     if (file.size > attachmentLimits.fileBytes) { problems.push({ name: file.name, reason: "too_large" }); continue; }
     if (left <= 0 || file.size > left && !imageName.test(file.name)) { problems.push({ name: file.name, reason: "over_total" }); continue; }
-    const reply = await readReply(read, file.id);
-    if (reply.status === "too_large") { problems.push({ name: file.name, reason: "too_large" }); continue; }
-    const bytes = reply.status === "ok" && typeof reply.base64 === "string" ? decode(reply.base64) : null;
-    if (!bytes) { problems.push({ name: file.name, reason: "unreadable" }); continue; }
-    const type = typeof reply.mediaType === "string" && reply.mediaType.length <= 128 ? reply.mediaType : "";
-    const dropped = new File([bytes], file.name, { type });
+    let dropped: File;
     let attachment: SessionPromptImage;
-    try { attachment = await normalize(dropped); }
+    try {
+      dropped = await readHostFile(file, read);
+      attachment = await normalize(dropped);
+    }
     catch (error) {
       problems.push({ name: file.name, reason: error instanceof AttachmentError && !error.unreadable ? "too_large" : "unreadable" }); continue;
     }

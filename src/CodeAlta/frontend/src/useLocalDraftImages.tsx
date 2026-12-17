@@ -4,6 +4,7 @@ import type { PromptInput } from "./PromptEditor";
 import { appendReferencedFiles, attachmentTarget, editReferencedFile } from "./attachmentReferences";
 import { AttachmentError, attachmentBytes, attachmentLimits, createImageDrafts, readComposerFile } from "./promptImages";
 import { translate, type Locale, type MessageKey } from "./localization";
+import { filePasteFailure, nativePaste, promptFilePaste } from "./promptFilePaste";
 import { PromptImageAttachments } from "./PromptImageAttachments";
 
 // App supplies positive owned-local-draft eligibility and a capture of its exact lifetime.
@@ -18,22 +19,26 @@ export function useLocalDraftImages(owner: ReturnType<typeof createImageDrafts>,
   // What the last edit was refused for: true for the general refusal, or the message of a file that could not be attached.
   const [notice, setNotice] = useState<boolean | string>(false);
   function paste(event: ClipboardEvent<HTMLElement>) {
-    if (!event.clipboardData.files.length) return;
+    const source = promptFilePaste(event);
+    if (!source) return;
     event.preventDefault();
-    void attach(Array.from(event.clipboardData.files), event.currentTarget, true);
+    void attach(source, event.currentTarget, source !== "clipboard");
   }
   // The files chosen, dropped or pasted: an image as a PNG, any other file as it is.
-  async function attach(files: readonly File[], origin: HTMLElement, pasted = false) {
-    if (!files.length) return;
+  async function attach(source: readonly File[] | "clipboard", origin: HTMLElement, pasted = false) {
+    if (source !== "clipboard" && !source.length) return;
     invalidate();
     const target = attachmentTarget(editor());
     const current = capture();
     const original = owner.get(key);
-    const valid = () => current?.() && origin.isConnected && !origin.closest("[inert]") && owner.get(key) === original;
+    const valid = () => current?.() === true && origin.isConnected && !origin.closest("[inert]") && owner.get(key) === original;
     if (!valid()) { setNotice(true); return; }
     const finish = owner.beginRead(key);
     if (!finish) { setNotice(true); return; }
     try {
+      const files = source === "clipboard" ? await nativePaste(valid) : source;
+      if (!valid()) return;
+      if (!files.length) { setNotice(t(filePasteFailure)); return; }
       const added = [];
       let total = attachmentBytes(original);
       for (const file of files) {
@@ -49,7 +54,7 @@ export function useLocalDraftImages(owner: ReturnType<typeof createImageDrafts>,
       invalidate(); setNotice(false);
     } catch (error) {
       if (!valid()) return;
-      setNotice(!(error instanceof AttachmentError) ? true : error.unreadable ? t("Could not read {name}: a folder cannot be attached.", { name: error.message })
+      setNotice(!(error instanceof AttachmentError) ? (source === "clipboard" ? t(filePasteFailure) : true) : error.unreadable ? t("Could not read {name}: a folder cannot be attached.", { name: error.message })
         : t("Could not attach {name}: a file of 1 byte to {size} MB is required.", { name: error.message, size: attachmentLimits.fileBytes / 1024 / 1024 }));
     }
     finally { finish(); }

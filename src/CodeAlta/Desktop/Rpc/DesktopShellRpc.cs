@@ -1,5 +1,8 @@
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using System.Threading.Channels;
+using NeoAstra.Desktop;
+using NeoAstra.Desktop.Clipboard;
 using NeoAstra.Rpc;
 
 namespace CodeAlta.Desktop.Rpc;
@@ -259,8 +262,30 @@ internal sealed class DesktopShellService
                 _ => new("failed", null),
             };
 
+    internal INeoClipboard? Clipboard { get; init; }
+
     /// <summary>
-    /// Reads, once, a file dropped on the window that a <c>files-dropped</c> notice of <see cref="Watch"/> named: its
+    /// WebKitGTK exposes a file-manager paste as an empty URI list. Read only the native file-list format,
+    /// never paths supplied by the page. Return the same single-use ids as a drop, without folder paths.
+    /// </summary>
+    [NeoRpcMethod("pasteFiles")]
+    public async Task<DesktopShellPasteFilesResponse> PasteFilesAsync(DesktopShellRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (Clipboard is null || Drops is null) return new([]);
+        var result = await Clipboard.ReadAsync(NeoClipboardFormat.FileList, cancellationToken).ConfigureAwait(false);
+        if (result.Status != NeoDesktopStatus.Success || result.Value is not { Length: > 0 } bytes) return new([]);
+        using var document = JsonDocument.Parse(bytes);
+        var list = document.RootElement;
+        if (list.ValueKind != JsonValueKind.Array || list.GetArrayLength() > DesktopFileDrops.MaximumPendingFiles) return new([]);
+        // NeoAstra decodes remote file URIs as UNC paths. Accept only local absolute Linux paths.
+        var paths = list.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.String)
+            .Select(item => item.GetString()!).Where(path => path.StartsWith('/') && !path.StartsWith("//", StringComparison.Ordinal));
+        return new(Drops.Take(0, 0, paths)?.Files ?? []);
+    }
+
+    /// <summary>
+    /// Reads, once, a file named by a drop notice or a paste: its
     /// name, its media type and its content, as a file input gives them to the page. <c>not_found</c> for an id that is
     /// not, or no longer, one of a drop; <c>too_large</c> for a file larger than an attachment; <c>failed</c> for a file
     /// that cannot be read; <c>unavailable</c> without a shell.
@@ -360,7 +385,10 @@ internal sealed record DesktopShellPickFileRequest(string? Title, string? Kind, 
 /// <param name="Path">The full path of the chosen folder or file; null unless <c>ok</c>.</param>
 internal sealed record DesktopShellPickFolderResponse(string Status, string? Path);
 
-/// <param name="Id">The id of a dropped file, from a <c>files-dropped</c> notice.</param>
+/// <param name="Files">The files offered by the native clipboard, without their paths.</param>
+internal sealed record DesktopShellPasteFilesResponse(DesktopShellDroppedFile[] Files);
+
+/// <param name="Id">The id of a dropped or pasted file.</param>
 internal sealed record DesktopShellReadDroppedFileRequest(string? Id);
 
 /// <param name="Status"><c>ok</c>, <c>not_found</c>, <c>too_large</c>, <c>failed</c> or <c>unavailable</c>.</param>

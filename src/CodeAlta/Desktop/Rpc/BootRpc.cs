@@ -175,6 +175,7 @@ internal sealed record BootClosing(string? Step, int Seconds, bool CanForceExit)
 [JsonSerializable(typeof(DesktopShellPickFolderRequest))]
 [JsonSerializable(typeof(DesktopShellPickFileRequest))]
 [JsonSerializable(typeof(DesktopShellPickFolderResponse))]
+[JsonSerializable(typeof(DesktopShellPasteFilesResponse))]
 [JsonSerializable(typeof(DesktopShellReadDroppedFileRequest))]
 [JsonSerializable(typeof(DesktopShellDroppedFileResponse))]
 [JsonSerializable(typeof(DesktopShellPreferences))]

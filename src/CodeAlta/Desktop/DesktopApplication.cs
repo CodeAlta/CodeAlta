@@ -1707,6 +1707,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         {
             ForceExitHost = () => ForceExit(state.Closing, DescribeCurrentHost),
             Drops = state.FileDrops,
+            Clipboard = OperatingSystem.IsLinux() ? chrome.Services.Clipboard : null,
             ResolveDeepLinkFolder = state.DeepLinks.ResolveFolderConfirmationAsync,
         });
         // The windows: which one a page is, the tabs it holds, the tabs it moves or drags to another one.

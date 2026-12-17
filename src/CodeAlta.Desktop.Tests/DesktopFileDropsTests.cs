@@ -2,6 +2,7 @@ using System.Text.Json;
 using CodeAlta.Desktop.Rpc;
 using NeoAstra;
 using NeoAstra.Desktop;
+using NeoAstra.Desktop.Clipboard;
 using NeoAstra.Desktop.Dialogs;
 using NeoAstra.Desktop.DragDrop;
 
@@ -16,6 +17,34 @@ namespace CodeAlta.Desktop.Tests;
 public sealed class DesktopFileDropsTests
 {
     private static readonly NeoPluginOwner Owner = NeoPluginOwner.DocumentSession("document-1");
+
+    [TestMethod]
+    public async Task Paste_OnlyReadsTheNativeFileList_AndOffersFilesOnceWithoutPaths()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var root = Folder();
+        try
+        {
+            var first = Path.Combine(root, "first file.txt");
+            var second = Path.Combine(root, "second.txt");
+            await File.WriteAllTextAsync(first, "one");
+            await File.WriteAllTextAsync(second, "two");
+            var clipboard = new NeoFakeClipboard();
+            var service = new DesktopShellService { Drops = new(), Clipboard = clipboard };
+            await clipboard.WriteAsync(NeoClipboardFormat.Text, System.Text.Encoding.UTF8.GetBytes(first), CancellationToken.None);
+            Assert.IsEmpty((await service.PasteFilesAsync(new(), CancellationToken.None)).Files);
+            var paths = JsonSerializer.SerializeToUtf8Bytes(new[] { first, root, second });
+            await clipboard.WriteAsync(NeoClipboardFormat.FileList, paths, CancellationToken.None);
+            var files = (await service.PasteFilesAsync(new(), CancellationToken.None)).Files;
+            CollectionAssert.AreEqual(new[] { "first file.txt", "second.txt" }, files.Select(file => file.Name).ToArray());
+            Assert.AreEqual(Convert.ToBase64String("one"u8), (await service.Drops.ReadAsync(files[0].Id, CancellationToken.None)).Base64);
+            Assert.AreEqual("not_found", (await service.Drops.ReadAsync(files[0].Id, CancellationToken.None)).Status);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
 
     [TestMethod]
     public async Task Drop_TellsThePageOfItsView_TheFoldersByPath_AndTheFilesByAnIdReadOnce()

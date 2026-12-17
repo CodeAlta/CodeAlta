@@ -59,6 +59,7 @@ import { ComposerModelPicker } from "./ComposerModelPicker";
 import { adaptiveChoice, adaptiveLevelOf, adaptiveTier, composerAdaptiveEntry, composerTierEntries, tierChoice, tierLabel, tierOf, tierStore, useTiers } from "./modelTiers";
 import type { ModelTierChoiceItem } from "#neoastra";
 import { AdaptiveSetupDialog } from "./AdaptiveSetup";
+import { filePasteFailure, nativePaste, promptFilePaste } from "./promptFilePaste";
 import { ComposerSurface, ComposerSelectionFields, ModelOptionFields, ReasoningSlider, SendSplitButton } from "./ComposerSurface";
 import { showToast } from "./appToaster";
 import { PermissionModeSelect } from "./PermissionModeSelect";
@@ -1611,24 +1612,20 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
     pasteImages(event);
   }
   function pasteImages(event: ClipboardEvent<HTMLElement>) {
-    if (!event.clipboardData.files.length) return;
+    const source = promptFilePaste(event);
+    if (!source) return;
     event.preventDefault();
-    void attachFiles(Array.from(event.clipboardData.files), event.currentTarget, true);
+    void attachFiles(source, event.currentTarget, source !== "clipboard");
   }
   // Attaches the files the user chose, dropped or pasted: an image as a PNG, any other file as it is. Images wait for
   // a model that reads them; the other files go to any model.
-  async function attachFiles(files: readonly File[], origin: HTMLElement, pasted: boolean) {
-    if (!files.length) return;
+  async function attachFiles(source: readonly File[] | "clipboard", origin: HTMLElement, pasted: boolean) {
+    if (source !== "clipboard" && !source.length) return;
     const revision = ++inputRevision.current;
     if (pending || invalidEpoch || !capability.canMutate()) {
       setImageNotice(t("Attachments are unavailable: the composer cannot be edited now.")); return;
     }
     if (!acceptsFiles) { setImageNotice("Update CodeAlta on the other machine to send attachments."); return; }
-    const refusedImages = imageCapability !== true && files.some(isImageFile);
-    const accepted = refusedImages ? files.filter(file => !isImageFile(file)) : files;
-    if (!accepted.length) {
-      setImageNotice("Image paste unavailable: choose an explicitly supported observed model and an editable composer."); return;
-    }
     const original = imageOwner.get(imageKey);
     const target = attachmentTarget(attachmentInput());
     const selectionVersion = selectionRevision.current; const lifetime = inputLifetime;
@@ -1640,6 +1637,14 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
     const finish = imageOwner.beginRead(imageKey);
     if (!finish) { setImageNotice("An image read is still pending, or the eight-read limit has been reached."); return; }
     try {
+      const files = source === "clipboard" ? await nativePaste(current) : source;
+      if (!current()) return;
+      if (!files.length) { setImageNotice(t(filePasteFailure)); return; }
+      const refusedImages = imageCapability !== true && files.some(isImageFile);
+      const accepted = refusedImages ? files.filter(file => !isImageFile(file)) : files;
+      if (!accepted.length) {
+        setImageNotice("Image paste unavailable: choose an explicitly supported observed model and an editable composer."); return;
+      }
       const added = [];
       let total = attachmentBytes(original);
       for (const file of accepted) {
@@ -1658,7 +1663,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
       setImageNotice(error instanceof AttachmentError
         ? error.unreadable ? t("Could not read {name}: a folder cannot be attached.", { name: error.message })
           : t("Could not attach {name}: a file of 1 byte to {size} MB is required.", { name: error.message, size: attachmentLimits.fileBytes / 1024 / 1024 })
-        : t(imagePasteFailure));
+        : t(source === "clipboard" ? filePasteFailure : imagePasteFailure));
     }
     finally { finish(); }
   }
