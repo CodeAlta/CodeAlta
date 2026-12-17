@@ -103,7 +103,11 @@ internal static class DesktopUpdateInstaller
             script.Append("if [ -L ").Append(link).Append(" ] && target=$(/usr/bin/readlink ").Append(DesktopIntegration.ShellQuote(launcher)).Append("); then\n");
             // The paths of the script are the system's own, with `/` whatever system writes the script.
             script.Append("  case \"$target\" in /*) ;; *) target=").Append(DesktopIntegration.ShellQuote(UnixDirectory(launcher))).Append("/\"$target\" ;; esac\n");
-            script.Append("  /bin/ln -sfn \"$(/usr/bin/dirname \"$target\")\" ").Append(link).Append('\n');
+            // Like RefreshAppLink, replace the symlink in one rename. ln -f unlinks it first, leaving a gap
+            // for a concurrent launch. macOS mv -h replaces the link rather than moving into its target.
+            script.Append("  next=").Append(link).Append(".update.$$\n");
+            script.Append("  if /bin/ln -sh \"$(/usr/bin/dirname \"$target\")\" \"$next\"; then\n");
+            script.Append("    /bin/mv -fh \"$next\" ").Append(link).Append(" || /bin/rm -f \"$next\"\n  fi\n");
             script.Append("fi\n");
             // A bundle whose link names no application would start nothing.
             linked = "{ [ ! -L " + link + " ] || [ -e " + DesktopIntegration.ShellQuote(appLink.TrimEnd('/') + "/" + typeof(DesktopUpdateInstaller).Assembly.GetName().Name + ".dll") + " ]; }";

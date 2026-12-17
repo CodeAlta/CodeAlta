@@ -445,10 +445,12 @@ public sealed class DesktopAppUpdateTests
         // and a link that names no application leaves the launcher.
         StringAssert.Contains(unix, "if [ -L '/data/integration/app' ] && target=$(/usr/bin/readlink '/Users/me/.dotnet/tools/alta'); then\n"
             + "  case \"$target\" in /*) ;; *) target='/Users/me/.dotnet/tools'/\"$target\" ;; esac\n"
-            + "  /bin/ln -sfn \"$(/usr/bin/dirname \"$target\")\" '/data/integration/app'\nfi\n");
+            + "  next='/data/integration/app'.update.$$\n"
+            + "  if /bin/ln -sh \"$(/usr/bin/dirname \"$target\")\" \"$next\"; then\n"
+            + "    /bin/mv -fh \"$next\" '/data/integration/app' || /bin/rm -f \"$next\"\n  fi\nfi\n");
         StringAssert.Contains(unix, "if [ -d '/Users/me/Applications/CodeAlta.app' ] && { [ ! -L '/data/integration/app' ] || [ -e '/data/integration/app/alta.dll' ]; }"
             + " && /usr/bin/open '/Users/me/Applications/CodeAlta.app'; then exit 0; fi\n");
-        Assert.IsTrue(unix.IndexOf("echo $? > ", StringComparison.Ordinal) < unix.IndexOf("/bin/ln -sfn", StringComparison.Ordinal));
+        Assert.IsTrue(unix.IndexOf("echo $? > ", StringComparison.Ordinal) < unix.IndexOf("/bin/ln -sh", StringComparison.Ordinal));
         // On macOS the script is an application of its own, which ends what it started when it exits: it becomes the launcher.
         Assert.IsTrue(unix.EndsWith("\nexec '/Users/me/.dotnet/tools/alta' >/dev/null 2>&1\n", StringComparison.Ordinal));
         Assert.IsFalse(unix.Contains("nohup", StringComparison.Ordinal));
@@ -469,7 +471,7 @@ public sealed class DesktopAppUpdateTests
         StringAssert.Contains(unix, " && /usr/bin/open -n '/Users/me/Applications/CodeAlta.app' --args '--profile' '/Volumes/work/o'\\''b profile'; then exit 0; fi\n");
         Assert.IsTrue(unix.EndsWith("\nexec '/Users/me/.dotnet/tools/alta' '--profile' '/Volumes/work/o'\\''b profile' >/dev/null 2>&1\n", StringComparison.Ordinal));
         // The link of the bundle is the one of the computer, beside the data of the normal instance.
-        StringAssert.Contains(unix, "/bin/ln -sfn \"$(/usr/bin/dirname \"$target\")\" '/Users/me/Library/Application Support/CodeAlta/desktop/integration/app'\n");
+        StringAssert.Contains(unix, "/bin/mv -fh \"$next\" '/Users/me/Library/Application Support/CodeAlta/desktop/integration/app' || /bin/rm -f \"$next\"\n");
         var linux = CodeAlta.Desktop.DesktopUpdateInstaller.UnixScript(1, "/d", arguments, "/l", "/r", "/c", "/alta", null, null, macOS: false, relaunch);
         Assert.IsTrue(linux.EndsWith("\nnohup '/alta' '--profile' '/Volumes/work/o'\\''b profile' >/dev/null 2>&1 &\n", StringComparison.Ordinal));
         var windows = CodeAlta.Desktop.DesktopUpdateInstaller.WindowsScript(4242, @"C:\dotnet.exe", arguments, @"C:\l", @"C:\r", @"C:\c",
