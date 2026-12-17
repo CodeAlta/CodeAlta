@@ -1,4 +1,4 @@
-import { Button, Callout, Tag } from "@blueprintjs/core";
+import { Button, Callout, Checkbox, Tag } from "@blueprintjs/core";
 import { useEffect, useRef, useState } from "react";
 import type { WorkspaceProject, WorkspaceSession } from "#neoastra";
 import { ActivitySpinner } from "../ActivitySpinner";
@@ -10,6 +10,7 @@ import { plainTitle } from "../sessionTitle";
 import { useShellLanguage } from "../shellLanguage";
 import { SpaceIcon } from "../spaces/SpaceViews";
 import { sessionHome, type Space } from "../spaces/spaces";
+import { stopSubAgentsFailureMessage, type StopSubAgentsResult } from "../stopSubAgents";
 import { DeletedWorktreesChoice } from "../worktrees/DeletedWorktreesChoice";
 import { deletedSessionsWorktrees, type DeletedWorktree } from "../worktrees/worktrees";
 import { remoteChildren, sessionsAtWork, sessionTreeFailureMessages, treeDeletable, treeSessions, type SessionChildren, type SessionChildrenRead, type SessionTreeDeletion } from "./sessionChildren";
@@ -20,7 +21,7 @@ import { remoteChildren, sessionsAtWork, sessionTreeFailureMessages, treeDeletab
  * delete the session with all of them, asked about on its own. The worktrees they work in are kept, unless the question
  * is told to remove them too.
  */
-export function SessionChildrenDialog({ title, deleting, read, projects, sessions, spaces, canDelete, checkWorktrees, onOpen, onDelete, onClose }: {
+export function SessionChildrenDialog({ title, deleting, read, projects, sessions, spaces, canDelete, checkWorktrees, onOpen, onDelete, onStopSubAgents, onClose }: {
   /** The title of the session, shown until the host has read it. */
   title: string;
   /** The window comes from Delete: the session was not deleted because of its children. */
@@ -40,6 +41,8 @@ export function SessionChildrenDialog({ title, deleting, read, projects, session
   onOpen: (session: WorkspaceSession) => void;
   /** Deletes the tree, then removes the worktrees given, those the sessions that were deleted leave. */
   onDelete: (tree: SessionChildren, worktrees: readonly DeletedWorktree[]) => Promise<SessionTreeDeletion>;
+  /** Stops all active child sessions (and optionally the root session when `includeRoot` is true). */
+  onStopSubAgents?: (includeRoot: boolean) => Promise<StopSubAgentsResult>;
   onClose: () => void;
 }) {
   const { t } = useShellLanguage();
@@ -47,6 +50,10 @@ export function SessionChildrenDialog({ title, deleting, read, projects, session
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [confirming, setConfirming] = useState(false);
+  const [stoppingConfirm, setStoppingConfirm] = useState(false);
+  const [stopRootToo, setStopRootToo] = useState(false);
+  const [stoppingBusy, setStoppingBusy] = useState(false);
+  const [stopError, setStopError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [removingWorktrees, setRemovingWorktrees] = useState(false);
   // The worktrees as the host checked them for the question that is open; null while it checks, or without a check.
@@ -101,9 +108,26 @@ export function SessionChildrenDialog({ title, deleting, read, projects, session
     if (result.code !== "stale_epoch" && (result.code !== "busy" || result.deleted.length > 0)) void load();
   }
 
+  async function stopAll() {
+    if (!tree || !onStopSubAgents || stoppingBusy) return;
+    setStoppingBusy(true);
+    setStopError(null);
+    setMessage(null);
+    const result = await onStopSubAgents(tree.rootAtWork && stopRootToo);
+    if (!alive.current) return;
+    setStoppingBusy(false);
+    if (result.kind === "stopped") {
+      setStoppingConfirm(false);
+      void load();
+      return;
+    }
+    setStopError(t(stopSubAgentsFailureMessage(result.code)));
+  }
+
   const root = tree?.root;
   const atWork = tree ? sessionsAtWork(tree) : [];
-  const deletable = !!tree && canDelete && treeDeletable(tree) && !busy && !loading;
+  const childrenAtWork = tree ? tree.children.filter(child => child.atWork) : [];
+  const deletable = !!tree && canDelete && treeDeletable(tree) && !busy && !stoppingBusy && !loading;
   const found = tree ? deletedSessionsWorktrees(sessions, treeSessions(tree, sessions)) : [];
   const worktrees = checked ?? found;
   const projectName = (id: string) => projects.find(project => project.id === id)?.name ?? t("Project");
@@ -133,11 +157,11 @@ export function SessionChildrenDialog({ title, deleting, read, projects, session
   return <AppWindow storageKey="codealta.desktop.window.session-children.v1" className="session-children-dialog" titleId="session-children-title"
     title={<><AppIcon name="tree" size={14} /> {t("Child sessions of {title}", { title: root ? plainTitle(root.title) : title })}</>}
     preferredSize={viewport => ({ width: Math.min(640, viewport.width - 40), height: Math.min(480, viewport.height - 40) })} minimumSize={{ width: 380, height: 260 }}
-    keepOnOutsidePress={confirming || busy}
-    onClose={onClose} closeLabel={t("Close")} onCancel={event => { event.preventDefault(); if (!confirming) onClose(); }}
+    keepOnOutsidePress={confirming || stoppingConfirm || busy || stoppingBusy}
+    onClose={onClose} closeLabel={t("Close")} onCancel={event => { event.preventDefault(); if (!confirming && !stoppingConfirm) onClose(); }}
     onKeyDown={event => event.stopPropagation()}
     onOpened={() => document.getElementById("session-children-list")?.querySelector<HTMLButtonElement>("button")?.focus()}
-    headerActions={<span className="reference-status" role="status">{(loading || busy) && <ActivitySpinner size={12} />}
+    headerActions={<span className="reference-status" role="status">{(loading || busy || stoppingBusy) && <ActivitySpinner size={12} />}
       {tree && <span>{t("{direct} direct · {total} in all", { direct: tree.direct, total: tree.total })}</span>}</span>}>
     {deleting
       ? <Callout className="session-children-note" intent="warning" compact icon={null}>{t("Delete removes this session only, and not while it has child sessions: they would lose their parent. Delete it with all of them, or delete them first.")}</Callout>
@@ -153,19 +177,34 @@ export function SessionChildrenDialog({ title, deleting, read, projects, session
         {message ?? (atWork.length > 0 ? t("Wait for the sessions at work to finish.")
           : tree?.truncated ? t("Only the first {count} are shown.", { count: tree.children.length }) : "")}
       </span>
-      {tree && tree.total > 0 && <span className="session-children-delete">
-        <Button intent="danger" variant="outlined" size="small" icon={<AppIcon name="trash" size={14} />} text={t("Delete with all child sessions…")}
-          disabled={!deletable} onClick={() => void ask()} />
-        {confirming && <ConfirmPopover always intent="danger" busy={busy} title={t("Delete {count} sessions?", { count: tree.total + 1 })}
-          subject={plainTitle(tree.root.title)} confirmLabel={t("Delete all")}
-          detail={(tree.total === 1 ? t("This session and the session below it are deleted with their history. Projects and their files are kept.")
-            : t("This session and the {count} sessions below it are deleted with their history. Projects and their files are kept.", { count: tree.total }))
-            + (remoteChildren(tree).length > 0 ? " " + t("Other machines are asked first. Older versions keep their sessions. A refusal does not restore sessions already deleted.") : "")}
-          onConfirm={() => void remove()} onCancel={() => { checks.current++; setChecking(false); setConfirming(false); }}>
-          <DeletedWorktreesChoice worktrees={worktrees} checking={checking} removing={removingWorktrees} setRemoving={setRemovingWorktrees}
-            busy={busy} projectName={projectName} />
-        </ConfirmPopover>}
-      </span>}
+      <span className="session-children-actions">
+        {tree && childrenAtWork.length > 0 && onStopSubAgents && !tree.root.machineId && <span className="session-children-stop">
+          <Button intent="danger" variant="outlined" size="small" icon={<AppIcon name="stop" size={12} fill="currentColor" />}
+            text={childrenAtWork.length === 1 ? t("Stop sub-agent…") : t("Stop all sub-agents…")}
+            disabled={busy || stoppingBusy || loading} onClick={() => { setStopRootToo(tree.rootAtWork); setStopError(null); setStoppingConfirm(true); }} />
+          {stoppingConfirm && <ConfirmPopover always intent="danger" placement="top-end" busy={stoppingBusy} error={stopError}
+            title={childrenAtWork.length === 1 ? t("Stop 1 sub-agent?") : t("Stop {count} sub-agents?", { count: childrenAtWork.length })}
+            subject={plainTitle(tree.root.title)}
+            confirmLabel={childrenAtWork.length === 1 && !(tree.rootAtWork && stopRootToo) ? t("Stop") : t("Stop all")}
+            detail={childrenAtWork.length === 1 ? t("Stops this active sub-agent and clears its queued prompts.") : t("Stops all active sub-agents and clears their queued prompts.")}
+            onConfirm={() => void stopAll()} onCancel={() => { setStopError(null); setStoppingConfirm(false); }}>
+            {tree.rootAtWork && <Checkbox checked={stopRootToo} disabled={stoppingBusy} label={t("Also stop this session")} onChange={event => setStopRootToo(event.currentTarget.checked)} />}
+          </ConfirmPopover>}
+        </span>}
+        {tree && tree.total > 0 && <span className="session-children-delete">
+          <Button intent="danger" variant="outlined" size="small" icon={<AppIcon name="trash" size={14} />} text={t("Delete with all child sessions…")}
+            disabled={!deletable} onClick={() => void ask()} />
+          {confirming && <ConfirmPopover always intent="danger" busy={busy} title={t("Delete {count} sessions?", { count: tree.total + 1 })}
+            subject={plainTitle(tree.root.title)} confirmLabel={t("Delete all")}
+            detail={(tree.total === 1 ? t("This session and the session below it are deleted with their history. Projects and their files are kept.")
+              : t("This session and the {count} sessions below it are deleted with their history. Projects and their files are kept.", { count: tree.total }))
+              + (remoteChildren(tree).length > 0 ? " " + t("Other machines are asked first. Older versions keep their sessions. A refusal does not restore sessions already deleted.") : "")}
+            onConfirm={() => void remove()} onCancel={() => { checks.current++; setChecking(false); setConfirming(false); }}>
+            <DeletedWorktreesChoice worktrees={worktrees} checking={checking} removing={removingWorktrees} setRemoving={setRemovingWorktrees}
+              busy={busy} projectName={projectName} />
+          </ConfirmPopover>}
+        </span>}
+      </span>
     </footer>
   </AppWindow>;
 }

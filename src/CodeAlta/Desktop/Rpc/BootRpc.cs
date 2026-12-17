@@ -793,6 +793,8 @@ internal sealed record BootClosing(string? Step, int Seconds, bool CanForceExit)
 [JsonSerializable(typeof(SessionSteerRequest))]
 [JsonSerializable(typeof(SessionCompactRequest))]
 [JsonSerializable(typeof(SessionAbortRunRequest))]
+[JsonSerializable(typeof(SessionStopSubAgentsRequest))]
+[JsonSerializable(typeof(SessionStopSubAgentsResponse))]
 [JsonSerializable(typeof(SessionReceiptRequest))]
 [JsonSerializable(typeof(SessionAdmission))]
 [JsonSerializable(typeof(SessionReceiptPage))]

@@ -317,6 +317,16 @@ public interface IRemoteChildSessions
     /// <param name="cancellationToken">Cancels the wait.</param>
     /// <returns>The records of the machine, or the refusal; a refusal is a result, not an exception.</returns>
     Task<RemoteSessionReadResult> ReadAsync(RemoteSessionReadRequest request, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Stops active remote child sessions whose parent is one of <paramref name="localParentIds"/>.
+    /// </summary>
+    /// <param name="localParentIds">The local parent session ids whose remote children should stop.</param>
+    /// <param name="onTargeting">Optional callback invoked with targeted remote child session ids before sending abort requests.</param>
+    /// <param name="cancellationToken">Cancels waiting for remote machines.</param>
+    /// <returns>The remote child session ids that were targeted to stop.</returns>
+    Task<IReadOnlyList<string>> StopChildrenAsync(IReadOnlySet<string> localParentIds, Action<IReadOnlyCollection<string>>? onTargeting, CancellationToken cancellationToken)
+        => Task.FromResult<IReadOnlyList<string>>([]);
 }
 
 public sealed partial class SessionRuntimeService

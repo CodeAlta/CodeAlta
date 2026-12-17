@@ -356,7 +356,7 @@ export const sessionOperations = { observeReferences: (request: { text: string }
   send: (request: unknown) => { sends.push(request); return new Promise((_resolve, reject) => {
     sendFailures.push(() => reject(new Error("fixture transport uncertainty")));
   }); }, abort: unavailable, steer: unavailable,
-  compact: unavailable, abortRun: unavailable };
+  compact: unavailable, abortRun: unavailable, stopSubAgents: unavailable };
 export const sessionAsks = { answer: unavailable, cancel: unavailable };
 export const sessionNotes = { current: (request: unknown) => { notesCalls.push(request); return unavailable(); }, clear: unavailable };
 export const sideQuestion = { ask: unavailable, threads: unavailable };

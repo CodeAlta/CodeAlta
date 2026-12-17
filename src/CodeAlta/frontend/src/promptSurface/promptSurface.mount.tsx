@@ -138,6 +138,7 @@ let starts = 0;
 let changesShown = 0, editorsOpened = 0;
 // The external editor of a machine that has Visual Studio Code: what the window asks to open is recorded.
 const opened: string[] = [];
+const stopSubAgentCalls: boolean[] = [];
 const externalOpener = createExternalOpener({
   list: async () => ({ status: "ok", platform: "windows", chosen: null, customProgram: null, customArguments: null,
     editors: [{ id: "vscode", name: "Visual Studio Code", program: "Code.exe" }], current: { id: "vscode", name: "Visual Studio Code", program: "Code.exe" } }),
@@ -163,7 +164,13 @@ function Pane({ sessionId }: { sessionId: string }) {
         onOpenTerminal={() => { }} folderSwitch={{ running: run !== null, api: folderApi,
           onSwitch: async target => { folderSwitches.push(target); return { kind: "switched", worktreePath: target.kind === "worktree" ? target.folder : null, branch: null, warnings: [] }; } }} />,
     status: <ComposerStatus epoch={epoch} projectId={project.id} sessionId={sessionId} read={readStatus} readMcp={readMcp} allowBrowser={!state.draft} />,
-    subAgents: state.subAgents.length ? <SubAgentsChip sessions={state.subAgents} /> : undefined };
+    subAgents: state.subAgents.length ? <SubAgentsChip sessions={state.subAgents} parentRunning={run !== null} onStopAll={async includeRoot => {
+      stopSubAgentCalls.push(includeRoot);
+      const count = state.subAgents.length + (includeRoot ? 1 : 0);
+      if (includeRoot) run = null;
+      change({ subAgents: [] });
+      return { kind: "stopped", stoppedCount: count, clearedQueuedPrompts: 0, includeRoot };
+    }} /> : undefined };
   // The composer at the bottom of its pane, as in the window.
   return <div className="session-workspace" style={{ flex: "1 1 0", minWidth: 0, alignSelf: "stretch", display: "flex", flexDirection: "column", justifyContent: "flex-end" }}>
     <div className="composer-region"><ComposerChrome.Provider value={chrome}>
@@ -235,6 +242,8 @@ const fixture = {
   setBrowser(next: Record<string, unknown> | null) { browserState = next; window.dispatchEvent(new Event(pluginsChangedEvent)); },
   /** Browser command invocations made through the merged browser split button. */
   browserCalls: () => [...browserCalls],
+  /** Stop-all-sub-agents invocations recorded with their `includeRoot` flag. */
+  stopSubAgentCalls: () => [...stopSubAgentCalls],
 };
 Object.assign(window, { fixture });
 createRoot(document.getElementById("app")!).render(<StrictMode><Fixture /></StrictMode>);

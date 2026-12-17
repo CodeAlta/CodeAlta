@@ -104,6 +104,30 @@ internal sealed partial class SessionFallbackCoordinator
     }
 
     /// <summary>
+    /// Cancels any pending automatic resume for a session that is being stopped, without waking its parent.
+    /// </summary>
+    /// <param name="sessionId">The session.</param>
+    /// <returns><see langword="true"/> when a pending resume was cancelled.</returns>
+    internal async Task<bool> CancelResumeForAbortAsync(string sessionId)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId)) return false;
+        PendingResume? pending;
+        lock (_gate)
+        {
+            _resumesInARow.Remove(sessionId);
+            if (!_resumes.Remove(sessionId, out pending)) return false;
+            pending.Timer?.Dispose();
+        }
+
+        // Do not notify the parent of the prior failure when the user stopped this sub-agent tree.
+        pending.Held?.Replace();
+        await ForgetAsync(pending).ConfigureAwait(false);
+        await WriteResumeCardAsync(pending, AgentSessionUpdateKind.Info, "Automatic resume cancelled.", "cancelled")
+            .ConfigureAwait(false);
+        return true;
+    }
+
+    /// <summary>
     /// Resumes a session that waits for a resume at once, through its tier in order, whatever the limits CodeAlta knows
     /// of: the user may know better (credits bought, a limit reset earlier).
     /// </summary>

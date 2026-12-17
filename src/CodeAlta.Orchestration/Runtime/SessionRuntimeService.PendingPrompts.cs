@@ -76,6 +76,53 @@ public sealed partial class SessionRuntimeService
             .ConfigureAwait(false);
     }
 
+    // Cancels pending queued prompts on a session during a tree/sub-agent stop. When onlyParentNotifyFrom is set,
+    // only parent-notify prompts originating from those stopped child sessions are cancelled (user-queued prompts stay).
+    internal async Task<int> CancelQueuedPromptsForAbortAsync(string sessionId, IReadOnlySet<string>? onlyParentNotifyFrom = null)
+    {
+        if (_disposed || string.IsNullOrWhiteSpace(sessionId)) return 0;
+        var session = await ResolveOwnedSessionAsync(sessionId, CancellationToken.None).ConfigureAwait(false);
+        if (session is null) return 0;
+        try
+        {
+            using var retentionWork = ClaimRetentionWork(session.SessionId, session.ParentSessionId, session.CreatedBy?.SourceSessionId);
+            using var lease = HoldForWrite(session.SessionId);
+            var actor = GetActorForWork(session.SessionId);
+            return await actor.QueryAsync(
+                    async actorCancellationToken =>
+                    {
+                        var local = await ReadLatestLocalStateAsync(session.SessionId, session.CreatedAt, actorCancellationToken).ConfigureAwait(false);
+                        if (local?.QueuedPrompts is not { Count: > 0 }) return 0;
+                        var timestamp = DateTimeOffset.UtcNow;
+                        SessionViewQueuedPrompt? lastRemoved = null;
+                        var removed = 0;
+                        foreach (var item in local.QueuedPrompts)
+                        {
+                            if (!string.Equals(item.State, "queued", StringComparison.OrdinalIgnoreCase)) continue;
+                            if (onlyParentNotifyFrom is not null
+                                && (!string.Equals(item.Kind, SessionPromptProvenance.ParentNotifyKind, StringComparison.OrdinalIgnoreCase)
+                                    || item.SubmittedBy?.SourceSessionId is not { } source
+                                    || !onlyParentNotifyFrom.Contains(source)))
+                                continue;
+                            item.State = "canceled";
+                            item.DrainedAt = timestamp;
+                            lastRemoved = item;
+                            removed++;
+                        }
+                        if (removed == 0) return 0;
+                        await _sessionViewCatalog.JournalStore.AppendStateAsync(session, local, actorCancellationToken).ConfigureAwait(false);
+                        PublishQueueChanged(session.SessionId, local, lastRemoved!, timestamp, isEnqueued: false);
+                        return removed;
+                    },
+                    CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or ObjectDisposedException or IOException or UnauthorizedAccessException)
+        {
+            return 0;
+        }
+    }
+
     /// <summary>Takes back what was steered into the run of a session, while the run has not given it to the model.</summary>
     /// <param name="session">The session.</param>
     /// <param name="withdrawalId">The identifier given with the steering input.</param>

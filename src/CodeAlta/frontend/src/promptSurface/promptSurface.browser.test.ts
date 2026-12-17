@@ -250,6 +250,35 @@ test("the prompt surface keeps one row above and one below the editor at every w
     assert.deepEqual(await evaluate("fixture.browserCalls().map(call=>call.argument)"), [null, "chrome", "chrome"], "choosing the active browser names it exactly once");
 
     await evaluate("fixture.subAgents(3, 1)");
+    // While parent is idle with active sub-agents, no turn Stop button is shown, and SubAgentsChip offers Stop all sub-agents…
+    assert.equal(await wait("!!document.querySelector('.sub-agents-chip')"), true);
+    assert.equal(await evaluate("!!document.querySelector('[aria-label=\"Cancel observed run\"]')"), false, "Idle parent has no turn Stop button.");
+    await evaluate("document.querySelector('.sub-agents-chip').click()");
+    assert.equal(await wait("!!document.querySelector('.sub-agents-footer button')"), true);
+    assert.equal(await evaluate("document.querySelector('.sub-agents-footer button').textContent.trim()"), "Stop all sub-agents…");
+    await evaluate("document.querySelector('.sub-agents-footer button').click()");
+    assert.equal(await wait("!!document.querySelector('.sub-agents-confirm')"), true);
+    assert.equal(await evaluate("document.querySelector('.sub-agents-confirm strong').textContent"), "Stop 3 sub-agents?");
+    assert.equal(await evaluate("document.querySelector('.sub-agents-confirm input[type=checkbox]')"), null, "Idle parent has no Also stop this session checkbox.");
+    assert.equal(await wait("document.activeElement?.textContent?.trim()==='Cancel'"), true, "Cancel is focused by default.");
+    await evaluate("[...document.querySelectorAll('.sub-agents-confirm button')].find(b=>b.textContent.trim()==='Stop all').click()");
+    assert.equal(await wait("!document.querySelector('.sub-agents-chip')"), true, "Chip hides once sub-agents stop.");
+    assert.deepEqual(await evaluate("fixture.stopSubAgentCalls()"), [false]);
+
+    // While parent IS running with active sub-agents, confirmation offers 'Also stop this session' checked by default.
+    await evaluate("fixture.startRun(); fixture.subAgents(2, 0)");
+    assert.equal(await wait("!!document.querySelector('.sub-agents-chip') && !!document.querySelector('[aria-label=\"Cancel observed run\"]')"), true);
+    await evaluate("document.querySelector('.sub-agents-chip').click()");
+    assert.equal(await wait("!!document.querySelector('.sub-agents-footer button')"), true);
+    await evaluate("document.querySelector('.sub-agents-footer button').click()");
+    assert.equal(await wait("!!document.querySelector('.sub-agents-confirm input[type=checkbox]')"), true);
+    assert.equal(await evaluate("document.querySelector('.sub-agents-confirm input[type=checkbox]').checked"), true, "Also stop this session is checked by default while parent runs.");
+    await evaluate("[...document.querySelectorAll('.sub-agents-confirm button')].find(b=>b.textContent.trim()==='Stop all').click()");
+    assert.equal(await wait("!document.querySelector('.sub-agents-chip')"), true);
+    assert.deepEqual(await evaluate("fixture.stopSubAgentCalls()"), [false, true]);
+
+    await evaluate("fixture.idle(); fixture.subAgents(3, 1)");
+    assert.equal(await wait("!document.querySelector('[aria-label=\"Cancel observed run\"]') && !!document.querySelector('.sub-agents-chip')"), true);
 
     const widths = [[1600, "wide"], [1200, "wide"], [900, "medium"], [600, "narrow"], [420, "tiny"]] as const;
     for (const running of [false, true]) {

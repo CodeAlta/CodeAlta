@@ -29,6 +29,7 @@ internal sealed class SessionOperationsService
     private readonly Func<string, CancellationToken, Task<OwnedSelectionChoices?>>? _choices;
     private readonly Func<string, string, CancellationToken, Task<string>>? _stopBackgroundTask;
     private readonly Func<string, string, CancellationToken, Task<string>>? _withdrawSteer;
+    private readonly Func<string, bool, CancellationToken, Task<StopSubAgentsResult>>? _stopSubAgents;
     private readonly OwnedSessionCommandService? _commands;
     private readonly Func<string, Task<OwnedSharedConversationResult>>? _describeShared;
     private readonly Func<string, Task<OwnedSharedConversationResult>>? _releaseShared;
@@ -39,6 +40,8 @@ internal sealed class SessionOperationsService
 
     /// <summary>Told when the Remote Control of a session is turned on or off, with whether it is on.</summary>
     internal Action<string, bool>? RemoteControlChanged { get; init; }
+    /// <summary>Told after sub-agents of a session are stopped so session activity indicators refresh immediately.</summary>
+    internal Action? SubAgentsStopped { get; set; }
     internal SessionOperationsService(OwnedSessionCommandService commands, string epoch)
     {
         ArgumentNullException.ThrowIfNull(commands);
@@ -53,6 +56,7 @@ internal sealed class SessionOperationsService
         _choices = commands.GetObservedSelectionChoicesAsync;
         _stopBackgroundTask = commands.StopBackgroundTaskAsync;
         _withdrawSteer = commands.TryWithdrawSteerAsync;
+        _stopSubAgents = commands.StopSubAgentsAsync;
         _describeShared = commands.GetSharedConversationAsync;
         _releaseShared = commands.ReleaseSharedConversationAsync;
     }
@@ -772,6 +776,36 @@ internal sealed class SessionOperationsService
         }
     }
 
+    /// <summary>
+    /// Stops all active sub-agents (children, grandchildren, and deeper descendants) of a session, clearing their
+    /// queued prompts and suppressing automatic parent notifications from stopped descendants.
+    /// </summary>
+    [NeoRpcMethod("stopSubAgents")]
+    public async Task<SessionStopSubAgentsResponse> StopSubAgentsAsync(SessionStopSubAgentsRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        Func<string, bool, CancellationToken, Task<StopSubAgentsResult>>? stop;
+        lock (_gate)
+        {
+            var denied = CheckEpoch(request.ExpectedEpoch);
+            if (denied is not null) return new(denied, _epoch, request.SessionId, 0, 0);
+            if (!Identity(request.SessionId, 256)) return new("invalid_request", _epoch, request.SessionId, 0, 0);
+            if (_remote?.Invoke(request.SessionId) == true) return new("unavailable", _epoch, request.SessionId, 0, 0);
+            stop = _stopSubAgents;
+        }
+        if (stop is null) return new("unavailable", _epoch, request.SessionId, 0, 0);
+        try
+        {
+            var result = await stop(request.SessionId, request.IncludeRoot, cancellationToken).ConfigureAwait(false);
+            SubAgentsStopped?.Invoke();
+            return new("ok", _epoch, request.SessionId, result.Stopped.Count, result.ClearedQueuedPrompts);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (ObjectDisposedException) { return new("closed", _epoch, request.SessionId, 0, 0); }
+        catch (ArgumentException) { return new("invalid_request", _epoch, request.SessionId, 0, 0); }
+        catch (Exception) { return new("failed", _epoch, request.SessionId, 0, 0); }
+    }
+
     [NeoRpcMethod("receipts")]
     public SessionReceiptPage Receipts(SessionReceiptRequest request)
     {
@@ -1083,6 +1117,8 @@ internal sealed record SessionAbortRunRequest(string ExpectedEpoch, string Clien
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? MachineId { get; init; }
 }
+internal sealed record SessionStopSubAgentsRequest(string ExpectedEpoch, string SessionId, bool IncludeRoot = false);
+internal sealed record SessionStopSubAgentsResponse(string Status, string? Epoch, string SessionId, int StoppedCount, int ClearedQueuedPrompts);
 internal sealed record SessionReceiptRequest(string ExpectedEpoch, int Offset);
 internal sealed record SessionAdmission(string Status, string? Epoch, SessionReceiptView? Receipt);
 internal sealed record SessionReceiptPage(string Status, string? Epoch, SessionReceiptView[] Rows, int? Next);

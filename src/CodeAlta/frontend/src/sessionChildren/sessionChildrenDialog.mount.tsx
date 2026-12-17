@@ -23,8 +23,8 @@ const children: WorkspaceSessionChild[] = [
   { session: session("grandchild", "Write the tests", { spaceId: "personal" }), parentSessionId: "child", depth: 2, atWork: false },
   { session: session("second", "Summarize", { spaceId: "work" }), parentSessionId: "parent", depth: 1, atWork: false },
 ];
-const tree = (working = false): SessionChildren => ({
-  root: session("parent", "Plan the release", { spaceId: "work" }), rootAtWork: false,
+const tree = (working = false, rootAtWork = false): SessionChildren => ({
+  root: session("parent", "Plan the release", { spaceId: "work" }), rootAtWork,
   children: children.map(child => child.session.id === "grandchild" ? { ...child, atWork: working } : child),
   descendantIds: children.map(child => child.session.id), direct: 2, total: 3, truncated: false,
 });
@@ -33,8 +33,9 @@ const spaces = readSpaces([
   { id: "work", name: "Work", description: null, icon: null, color: null, isDefault: false, projectIds: [], file: null, agentPrompt: null, disabledTools: [], ownTiers: false, ownAdaptive: false, identityEmail: null, identityParts: [] },
   { id: "personal", name: "Personal", description: null, icon: null, color: null, isDefault: false, projectIds: ["p1"], file: null, agentPrompt: null, disabledTools: [], ownTiers: false, ownAdaptive: false, identityEmail: null, identityParts: [] },
 ]);
-const state = { reads: 0, deletes: [] as string[][], worktrees: [] as string[][], checked: [] as string[][], opened: [] as string[], closed: 0 };
+const state = { reads: 0, deletes: [] as string[][], worktrees: [] as string[][], checked: [] as string[][], stops: [] as boolean[], opened: [] as string[], closed: 0 };
 let working = false;
+let rootWorking = false;
 // Another session, outside the tree, works in the same worktree: one the window lists, or one only the host knows of.
 let shared = false;
 let hostShares = false;
@@ -48,7 +49,7 @@ function Fixture() {
   show = setShown;
   return <div className="ide-shell" style={{ display: "block", padding: 16 }}>
     {shown && <SessionChildrenDialog key={shown.revision} title="Plan the release" deleting={shown.deleting} canDelete
-      read={async () => { state.reads++; return { kind: "read", value: tree(working) }; }}
+      read={async () => { state.reads++; return { kind: "read", value: tree(working, rootWorking) }; }}
       projects={[{ id: "p1", name: "Parser", path: "/parser", archived: false }]} spaces={spaces}
       sessions={shared ? [session("outside", "Fix the lexer", { scopeKind: "project", projectId: "p1", workspacePath: "/parser", ...worktree })] : []}
       checkWorktrees={async (worktrees, deleted) => {
@@ -63,6 +64,12 @@ function Fixture() {
         state.worktrees.push(worktrees.map(item => item.path));
         return (answer ? { kind: "error", code: answer, deleted: [], blocking: null } : { kind: "deleted", deleted: [...value.descendantIds, value.root.id], kept: [] }) satisfies SessionTreeDeletion;
       }}
+      onStopSubAgents={async includeRoot => {
+        state.stops.push(includeRoot);
+        working = false;
+        if (includeRoot) rootWorking = false;
+        return { kind: "stopped", stoppedCount: includeRoot ? 2 : 1, clearedQueuedPrompts: 0, includeRoot };
+      }}
       onClose={() => { state.closed++; setShown(null); }} />}
   </div>;
 }
@@ -70,7 +77,7 @@ function Fixture() {
 // As the application does: a press outside a window dismisses it.
 dismissDialogsOnOutsidePress(document);
 Object.assign(window, { childrenFixture: { state,
-  show(deleting: boolean, atWork = false, sharedWorktree = false, sharedByHost = false) { working = atWork; shared = sharedWorktree; hostShares = sharedByHost; flushSync(() => show!({ deleting, revision: ++revision })); },
+  show(deleting: boolean, atWork = false, sharedWorktree = false, sharedByHost = false, rootAtWork = false) { working = atWork; rootWorking = rootAtWork; shared = sharedWorktree; hostShares = sharedByHost; flushSync(() => show!({ deleting, revision: ++revision })); },
   /** What the next deletion answers. */
   answer(code: string | null) { answer = code; },
 } });

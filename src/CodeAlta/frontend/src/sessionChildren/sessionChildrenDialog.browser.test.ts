@@ -118,13 +118,24 @@ test("the child sessions of a session show their tree across projects, chats and
     await evaluate(`[...${confirm}.querySelectorAll('button')].find(button=>button.textContent==='Cancel').click()`);
     assert.equal(await wait(`!${confirm}`), true);
 
-    // A session at work keeps the tree: the window says which, and does not offer the deletion.
-    await evaluate("childrenFixture.show(false, true)");
+    // A session at work keeps the tree: the window says which, offers to stop sub-agents, and unlocks deletion once stopped.
+    await evaluate("childrenFixture.show(false, true, false, false, false)");
     assert.equal(await wait(`${dialog} && ${rows}.length===4`), true);
     assert.match(await evaluate<string>(`${dialog}.querySelector('.session-children-note').textContent`), /Delete removes one session only/);
     assert.equal(await evaluate(`${rows}.filter(row=>row.querySelector('.session-children-work')).map(row=>row.querySelector('.session-children-title').textContent).join()`), "Write the tests");
     assert.equal(await evaluate(`${deleteButton}.disabled`), true);
     assert.equal(await evaluate(`${dialog}.querySelector('.session-children-status').textContent`), "Wait for the sessions at work to finish.");
+    const stopButton = `[...${dialog}.querySelectorAll('.session-children-stop button')].find(button=>button.textContent.includes('Stop'))`;
+    assert.equal(await evaluate(`!!${stopButton}`), true, "Stop sub-agent button is shown while a child is at work.");
+    await evaluate(`${stopButton}.click()`);
+    assert.equal(await wait(confirm), true);
+    assert.match(await evaluate<string>(`${confirm}.textContent`), /Stop 1 sub-agent\?/);
+    assert.equal(await evaluate(`${confirm}.querySelector('input[type=checkbox]')`), null, "Idle root has no 'Also stop this session' checkbox.");
+    const readsBeforeStop = await state<number>("reads");
+    await evaluate(`[...${confirm}.querySelectorAll('button')].find(button=>button.textContent==='Stop').click()`);
+    assert.equal(await wait(`childrenFixture.state.reads>${readsBeforeStop} && !${confirm}`), true);
+    assert.deepEqual(await state("stops"), [false]);
+    assert.equal(await evaluate(`${deleteButton}.disabled`), false, "Stopping the active child unlocks tree deletion.");
     // A row opens its session, wherever it is.
     await evaluate(`${rows}[1].click()`);
     assert.equal(await wait(`!${dialog}`), true);

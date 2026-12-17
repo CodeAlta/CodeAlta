@@ -142,6 +142,75 @@ internal sealed class DesktopRemoteChildren : IRemoteChildSessions, IAsyncDispos
     }
 
     /// <inheritdoc />
+    public async Task<IReadOnlyList<string>> StopChildrenAsync(IReadOnlySet<string> localParentIds, Action<IReadOnlyCollection<string>>? onTargeting, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(localParentIds);
+        if (localParentIds.Count == 0) return [];
+
+        var targets = new Dictionary<string, (RemoteSessionHost Host, Guid? ScriptOperationId)>(StringComparer.OrdinalIgnoreCase);
+        DesktopRemoteChild[] remembered;
+        lock (_gate) remembered = [.. _children];
+        foreach (var child in remembered)
+        {
+            if (!localParentIds.Contains(child.ParentSessionId)) continue;
+            var host = _fleet.Hosts.FirstOrDefault(candidate => string.Equals(candidate.MachineId, child.MachineId, StringComparison.Ordinal));
+            if (host is null) continue;
+            var scriptOp = _answers.TryGetValue(child.ChildSessionId, out var waiter) ? waiter.Operation : child.ScriptOperationId;
+            targets[child.ChildSessionId] = (host, scriptOp);
+        }
+
+        foreach (var host in _fleet.Hosts)
+        {
+            foreach (var session in host.Listing.Sessions)
+            {
+                if (session.ParentSessionId is not { } parent || !localParentIds.Contains(parent)) continue;
+                if (session.ParentMachineId is not null && session.ParentMachineId != _fleet.DeviceId) continue;
+                if (session.State is not ("working" or "waiting")) continue;
+                targets.TryAdd(session.Id, (host, _answers.TryGetValue(session.Id, out var waiter) ? waiter.Operation : null));
+            }
+        }
+
+        if (targets.Count == 0) return [];
+        onTargeting?.Invoke([.. targets.Keys]);
+
+        var stopped = new ConcurrentBag<string>();
+        await Task.WhenAll(targets.Select(async pair =>
+        {
+            var (childId, (host, scriptOp)) = pair;
+            using var grace = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            grace.CancelAfter(OnlineWait);
+            try
+            {
+                if (await OnlineAsync(host, grace.Token).ConfigureAwait(false) is not { } client) return;
+                if (scriptOp is { } operation)
+                {
+                    var result = await client.AbortAsync(new FleetAbortParams(childId) { ScriptOperationId = operation },
+                        Guid.NewGuid().ToString("N"), grace.Token).ConfigureAwait(false);
+                    if (result.Status is "accepted" or "replay") stopped.Add(childId);
+                    return;
+                }
+
+                var state = await client.GetSessionStateAsync(childId, grace.Token).ConfigureAwait(false);
+                if (state.RuntimeInstanceId is { } runtime && runtime != Guid.Empty
+                    && state.AttachmentGeneration is { } generation && generation > 0
+                    && !string.IsNullOrWhiteSpace(state.ActiveRunId))
+                {
+                    var result = await client.AbortAsync(new FleetAbortParams(childId, null, runtime, generation, state.ActiveRunId),
+                        Guid.NewGuid().ToString("N"), grace.Token).ConfigureAwait(false);
+                    if (result.Status is "accepted" or "replay") stopped.Add(childId);
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+            catch (Exception exception) when (exception is FleetException or IOException or OperationCanceledException or InvalidOperationException or TimeoutException)
+            {
+                // Best-effort per remote machine; do not fail local stop if a peer is offline.
+            }
+        })).ConfigureAwait(false);
+
+        return [.. stopped];
+    }
+
+    /// <inheritdoc />
     public async Task<RemoteChildResult> CreateAsync(RemoteChildRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);

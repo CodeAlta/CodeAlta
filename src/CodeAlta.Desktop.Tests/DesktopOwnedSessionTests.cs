@@ -158,6 +158,96 @@ public sealed class DesktopOwnedSessionTests
     });
 
     [TestMethod]
+    public Task StopSubAgentsRpc_ValidatesRequest_StopsActiveDescendants_AndNotifiesCallback() => RealFixture.RunAsync(async f =>
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        f.Host.ModelProviderRegistry.RegisterOrReplace(f.Provider.Descriptor, () => new AbortableRuntime(f.Provider, started));
+        var notified = 0;
+        var service = new SessionOperationsService(f.Host.Commands, "fixture-epoch") { SubAgentsStopped = () => notified++ };
+
+        // Validation guards
+        Assert.AreEqual("stale_epoch", (await f.Wait(service.StopSubAgentsAsync(new("other-epoch", f.SessionId), CancellationToken.None))).Status);
+        Assert.AreEqual("invalid_request", (await f.Wait(service.StopSubAgentsAsync(new("fixture-epoch", "  "), CancellationToken.None))).Status);
+
+        // Create a child session and start a run on it while parent is idle.
+        var project = (await f.Wait(f.Host.ProjectCatalog.LoadAsync(CancellationToken.None)))[0];
+        var execOptions = new SessionExecutionOptions
+        {
+            ProviderKey = "owned-fixture",
+            ProviderId = f.Provider.Descriptor.ProviderId,
+            Model = "fixture-model",
+            AgentPromptId = "default",
+            WorkingDirectory = project.ProjectPath,
+            ProjectRoots = [project.ProjectPath],
+            OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.Deny)),
+        };
+        var child = await f.Wait(f.Host.RuntimeService.CreateProjectSessionAsync(
+            project, execOptions, "Child", parentSessionId: f.SessionId, createdBy: null));
+        var childSend = f.Keep(f.Host.RuntimeService.SendAsync(child, execOptions, new AgentSendOptions { Input = AgentInput.Text("child work") }));
+        await f.Wait(started.Task);
+
+        // Stop all sub-agents via RPC
+        var reply = await f.Wait(service.StopSubAgentsAsync(new("fixture-epoch", f.SessionId, IncludeRoot: false), CancellationToken.None));
+        Assert.AreEqual("ok", reply.Status);
+        Assert.AreEqual("fixture-epoch", reply.Epoch);
+        Assert.AreEqual(f.SessionId, reply.SessionId);
+        Assert.AreEqual(1, reply.StoppedCount);
+        Assert.AreEqual(1, notified);
+
+        await f.Wait(childSend.ContinueWith(static _ => { }));
+        service.CloseAdmission();
+        Assert.AreEqual("closed", (await f.Wait(service.StopSubAgentsAsync(new("fixture-epoch", f.SessionId), CancellationToken.None))).Status);
+    });
+
+    private sealed class AbortableRuntime(FakeProvider provider, TaskCompletionSource started) : IModelProviderSessionRuntime
+    {
+        public ModelProviderDescriptor Descriptor => provider.Descriptor;
+        public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task StopAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task<ModelProviderProbeResult> ProbeAsync(CancellationToken cancellationToken = default) => throw new InvalidOperationException("No probes.");
+        public IModelProviderTurnExecutor CreateTurnExecutor() => throw new InvalidOperationException("No turn executor.");
+        public Task<IAgentSession> CreateSessionAsync(AgentSessionCreateOptions options, CancellationToken cancellationToken = default)
+            => Task.FromResult<IAgentSession>(new AbortableSession(provider, options.SessionId!, options.WorkingDirectory, started));
+        public Task<IAgentSession> ResumeSessionAsync(string sessionId, AgentSessionResumeOptions options, CancellationToken cancellationToken = default)
+            => Task.FromResult<IAgentSession>(new AbortableSession(provider, sessionId, options.WorkingDirectory, started));
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class AbortableSession(FakeProvider provider, string sessionId, string? cwd, TaskCompletionSource started) : IAgentSession
+    {
+        private Action<AgentEvent>? _handler;
+        private CancellationTokenSource? _turnCts;
+        public ModelProviderId ProviderId => provider.Descriptor.ProviderId;
+        public string SessionId => sessionId;
+        public string? WorkspacePath => cwd;
+        public async IAsyncEnumerable<AgentEvent> StreamEventsAsync([EnumeratorCancellation] CancellationToken cancellationToken = default) { await Task.CompletedTask; yield break; }
+        public IDisposable Subscribe(Action<AgentEvent> handler) { _handler = handler; return new Subscription(() => _handler = null); }
+        public async Task<AgentRunId> SendAsync(AgentSendOptions options, CancellationToken cancellationToken = default)
+        {
+            var runId = new AgentRunId("abortable-run");
+            _turnCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            _handler?.Invoke(new AgentSessionUpdateEvent(ProviderId, SessionId, DateTimeOffset.UtcNow, runId, AgentSessionUpdateKind.Started, "Running"));
+            started.TrySetResult();
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, _turnCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                _handler?.Invoke(new AgentErrorEvent(ProviderId, SessionId, DateTimeOffset.UtcNow, "Aborted", (Exception?)null, runId));
+                _handler?.Invoke(new AgentSessionUpdateEvent(ProviderId, SessionId, DateTimeOffset.UtcNow, runId, AgentSessionUpdateKind.Idle, "Idle"));
+            }
+            return runId;
+        }
+        public Task AbortAsync(CancellationToken cancellationToken = default) { _turnCts?.Cancel(); return Task.CompletedTask; }
+        public Task<AgentRunId> SteerAsync(AgentSteerOptions options, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task CompactAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<IReadOnlyList<AgentEvent>> GetHistoryAsync(CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<AgentEvent>>([]);
+        public ValueTask DisposeAsync() { _turnCts?.Dispose(); return ValueTask.CompletedTask; }
+        private sealed class Subscription(Action dispose) : IDisposable { public void Dispose() => dispose(); }
+    }
+
+    [TestMethod]
     public Task ModelOptions_AreNamedByTheChoices_AndSetForTheModelOfTheSession() => RealFixture.RunAsync(async f =>
     {
         f.Host.ModelProviderRegistry.RegisterOrReplace(f.Provider.Descriptor, () => new OptionsRuntime(f.Provider));

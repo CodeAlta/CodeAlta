@@ -1,4 +1,4 @@
-import { Button, Classes, FormGroup, HTMLSelect, InputGroup, Menu, MenuDivider, MenuItem, NonIdealState, PopoverNext, type ToastProps } from "@blueprintjs/core";
+import { Button, Checkbox, Classes, FormGroup, HTMLSelect, InputGroup, Menu, MenuDivider, MenuItem, NonIdealState, PopoverNext, type ToastProps } from "@blueprintjs/core";
 import { connect, onDiagnostic } from "@neoastra/client";
 import { rpcFailureCode } from "./rpcDiagnostics";
 import { Fragment, StrictMode, createContext, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ContextType, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent, type RefObject, type ReactNode } from "react";
@@ -27,6 +27,7 @@ import { EditMenu } from "./EditMenu";
 import { monacoEditTarget } from "./monaco/monacoEditMenu";
 import { RunningExitDialog } from "./RunningExitDialog";
 import { NewSessionPopover } from "./NewSessionPopover";
+import { ConfirmPopover } from "./ConfirmPopover";
 import { SessionStartProgress, type SessionStartStep } from "./SessionStartProgress";
 import { CloseWindowDialog } from "./CloseWindowDialog";
 import { closeBehavior, entryAddedGuide, entryAddedNotice, turnAlertMode, type CloseBehavior, type TurnAlertMode } from "./desktopShell";
@@ -351,6 +352,7 @@ import { createPluginEventsRead } from "./pluginEvents";
 import { ProjectContext } from "./ProjectContext";
 import { WorkspaceChip } from "./promptSurface/WorkspaceChip";
 import { SubAgentsChip } from "./promptSurface/SubAgentsChip";
+import { stopSessionSubAgents, stopSubAgentsFailureMessage, stopSubAgentsSuccessNotice, type StopSubAgentsResult } from "./stopSubAgents";
 import { reasoningShown } from "./promptSurface/promptSurface";
 import { WorktreeManager } from "./worktrees/WorktreeManager";
 import { OtherToolsSettings } from "./settings/OtherToolsSettings";
@@ -5780,8 +5782,71 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       busy={renamingBusy} disabled={!owned || renameLocked} error={renamingMessage ? workflowNotice(language.locale, renamingMessage) : null}
       onSubmit={title => void renameSessionRow(session, title)} onCancel={() => setRenamingId(null)} /> : sessionDeleteQuestion.render(session);
   }
+  const [stopSubAgentsConfirm, setStopSubAgentsConfirm] = useState<{ session: WorkspaceSession; stopParent: boolean; busy: boolean; error: string | null } | null>(null);
+  const stopSubAgentsForSession = useCallback(async (targetSessionId: string, includeRoot: boolean): Promise<StopSubAgentsResult> => {
+    const capability = mutation?.capability;
+    if (!owned || !capability?.canMutate() || !status?.hostEpoch) return { kind: "error", code: "unconfigured" };
+    const result = await stopSessionSubAgents(sessionOperations.stopSubAgents, status.hostEpoch, targetSessionId, includeRoot);
+    if (result.kind === "stopped") {
+      const notice = stopSubAgentsSuccessNotice(result);
+      showToast({
+        message: translate(shownLocale.current, notice.key, notice.parameters),
+        intent: notice.tone === "success" ? "success" : "primary",
+        icon: notice.tone === "success" ? "tick" : "info-sign",
+        timeout: 5000,
+      });
+      void spacesHub.refresh();
+    }
+    return result;
+  }, [mutation?.capability, owned, status?.hostEpoch, spacesHub]);
+
+  useEffect(() => {
+    if (!stopSubAgentsConfirm || stopSubAgentsConfirm.busy) return;
+    if (!workingBelow.get(stopSubAgentsConfirm.session.id)?.length) setStopSubAgentsConfirm(null);
+  }, [stopSubAgentsConfirm, workingBelow]);
+
+  function beginStopSubAgentsRow(row: WorkspaceSession) {
+    setRenamingId(null);
+    sessionDeleteQuestion.close();
+    const isRunning = cardFlagsOf(row, row.projectId).running;
+    setStopSubAgentsConfirm({ session: row, stopParent: isRunning, busy: false, error: null });
+  }
+
+  async function confirmStopSubAgentsRow() {
+    if (!stopSubAgentsConfirm || stopSubAgentsConfirm.busy) return;
+    const target = stopSubAgentsConfirm.session;
+    const isRunning = cardFlagsOf(target, target.projectId).running;
+    const includeRoot = isRunning && stopSubAgentsConfirm.stopParent;
+    setStopSubAgentsConfirm(current => current ? { ...current, busy: true, error: null } : null);
+    const result = await stopSubAgentsForSession(target.id, includeRoot);
+    if (!creationAlive.current) return;
+    if (result.kind === "stopped") {
+      setStopSubAgentsConfirm(null);
+      return;
+    }
+    setStopSubAgentsConfirm(current => current && current.session.id === target.id
+      ? { ...current, busy: false, error: translate(shownLocale.current, stopSubAgentsFailureMessage(result.code)) }
+      : current);
+  }
+
   function sessionRowQuestions(session: WorkspaceSession) {
+    const activeSubs = workingBelow.get(session.id);
+    const stopping = stopSubAgentsConfirm?.session.id === session.id ? stopSubAgentsConfirm : null;
+    const stopCount = activeSubs?.length ?? 0;
+    const stopRootRunning = stopping ? cardFlagsOf(session, session.projectId).running : false;
     return <>{!editOrigin.current?.command && sessionEditQuestion(session)}{sessionArchiveQuestion.render(session, "explorer")}
+      {stopping && <ConfirmPopover always intent="danger" busy={stopping.busy} error={stopping.error}
+        title={stopCount <= 1 ? t("Stop 1 sub-agent?") : t("Stop {count} sub-agents?", { count: stopCount })}
+        subject={plainTitle(session.title)}
+        confirmLabel={stopCount <= 1 && !(stopRootRunning && stopping.stopParent) ? t("Stop") : t("Stop all")}
+        detail={stopCount <= 1 ? t("Stops this active sub-agent and clears its queued prompts.") : t("Stops all active sub-agents and clears their queued prompts.")}
+        onConfirm={() => void confirmStopSubAgentsRow()} onCancel={() => setStopSubAgentsConfirm(null)}>
+        {stopRootRunning && <Checkbox checked={stopping.stopParent} disabled={stopping.busy} label={t("Also stop this session")}
+          onChange={event => {
+            const checked = event.currentTarget.checked;
+            setStopSubAgentsConfirm(current => current && current.session.id === session.id ? { ...current, stopParent: checked } : current);
+          }} />}
+      </ConfirmPopover>}
       {rowRemote?.id === session.id && rowRemote.hostEpoch && rowAccess(session, session.projectId, rowRemote)["remote-control"] &&
         <RowRemoteControl sessionId={session.id} epoch={rowRemote.hostEpoch} canMutate={() => rowAccess(session, session.projectId, rowRemote)["remote-control"]}
           onOpenLink={url => openCloudLink(url, session.id)} onClose={() => setRowRemote(null)} />}</>;
@@ -5862,10 +5927,19 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     ? [{ key: "review-changes", label: t("Review changes"), icon: "chat" as const, onSelect: () => reviewSessionChanges(session) }] : [];
   const sessionLineageEntries = (session: WorkspaceSession): SessionMenuEntry[] => {
     const parent = session.parentSessionId ? catalog.current?.sessions.find(value => value.id === session.parentSessionId && !value.archived) : undefined;
+    const activeSubs = workingBelow.get(session.id)?.length ?? 0;
     return [
       ...(session.forkKind === "side" && session.forkedFromSessionId && owned && !session.archived ? [{
         key: "independent", label: t("Make independent"), icon: "tree" as const,
         onSelect: () => void sideThreadHost(session.forkedFromSessionId!, "independent", session.id).catch(sideThreadFailed),
+      }] : []),
+      ...(activeSubs > 0 && owned && !session.archived && !session.machineId && !inCloud(session) ? [{
+        key: "stop-sub-agents",
+        label: activeSubs === 1 ? t("Stop sub-agent…") : t("Stop all sub-agents…"),
+        icon: "stop" as const,
+        danger: true,
+        endNode: <span className="muted-text">{activeSubs}</span>,
+        onSelect: () => beginStopSubAgentsRow(session),
       }] : []),
       ...(knownChildren(session.id) ? [{ key: "children", label: t("Child sessions…"), icon: "tree" as const, onSelect: () => showSessionChildren(session, false) }] : []),
       ...(parent ? [{ key: "parent", label: t("Open parent session"), icon: "arrowUp" as const, onSelect: () => revealSession(parent) }] : []),
@@ -7837,7 +7911,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                   sessionId={row.id} epoch={status.hostEpoch} projectId={tab.projectId} canAdmit={admitted}
                   submissions={submissions} steering={steering} compaction={compaction} abortRuns={abortRuns} queue={queue}
                   capability={mutation.capability} runtimeReader={owners.runtimeReader} permissionReviewer={null}
-                  draftIndicators={draftIndicators} selections={nextSendSelections} /> : <SessionWorkspace positionKey={sessionPositionKey(tab, row.createdAt, rewinds)} composerOwner={owners.composer} sideQuestions={sideQuestions} shellCommands={shellCommands} sessionSpaces={sessionSpaces} session={row} canAdmit={admitted} rewinds={rewinds} waitingSubSessions={waitingBelow.get(row.id)} subSessions={workingBelow.get(row.id)}
+                  draftIndicators={draftIndicators} selections={nextSendSelections} /> : <SessionWorkspace positionKey={sessionPositionKey(tab, row.createdAt, rewinds)} composerOwner={owners.composer} sideQuestions={sideQuestions} shellCommands={shellCommands} sessionSpaces={sessionSpaces} session={row} canAdmit={admitted} rewinds={rewinds} waitingSubSessions={waitingBelow.get(row.id)} subSessions={workingBelow.get(row.id)} onStopSubAgents={owned && !row.archived && !row.machineId && !inCloud(row) ? includeRoot => stopSubAgentsForSession(row.id, includeRoot) : undefined}
                 heldElsewhere={elsewhereSessions.get(row.id) ?? null}
                 archive={owned && !row.archived && !row.machineId ? { asks: archivableDescendants(catalog.current?.sessions ?? [], row.id).length > 0,
                   run: () => { protectNavigation([row.id], () => beginSessionArchive(row, "composer")); },
@@ -8306,7 +8380,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       read={() => readSessionChildren(workspace.sessionChildren, status?.hostEpoch, childrenView.id)}
       projects={catalog.current?.projects ?? []} sessions={catalog.current?.sessions ?? []} spaces={spacesState.spaces} canDelete={owned && !!mutation?.capability.canMutate()}
       checkWorktrees={checkDeletedWorktrees}
-      onOpen={session => { setChildrenView(null); revealSession(session); }} onDelete={deleteChildrenTree} onClose={() => setChildrenView(null)} />}
+      onOpen={session => { setChildrenView(null); revealSession(session); }} onDelete={deleteChildrenTree}
+      onStopSubAgents={owned && !!mutation?.capability.canMutate() ? includeRoot => stopSubAgentsForSession(childrenView.id, includeRoot) : undefined}
+      onClose={() => setChildrenView(null)} />}
     {sessionMoveDialog.dialog}
     {continuingClaudeCode && snapshot && <MoveSessionDialog title={continuingClaudeCode.title} projectId={null} continuing
       projects={snapshot.projects} busy={claudeCodeImporting !== null} onMove={project => void importClaudeCodeInto(continuingClaudeCode, project)}
@@ -8773,7 +8849,7 @@ function promptBackComposer(sessionId: string): PromptBackComposer {
 // The run of a session whose prompt was last given back to its composer: a prompt is given back once, whatever reads the window again.
 const unsentPromptKey = (sessionId: string) => `codealta.desktop.unsentPrompt.${sessionId}`;
 
-function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellCommands, canAdmit, remoteControlRequest = null, cloud = null, session, snapshot, selectedProjectId, preferredComposerHeight, onComposerHeight, infoTrigger: sharedInfoTrigger, infoLifetime, remindersTrigger: sharedRemindersTrigger, compactTrigger: sharedCompactTrigger, onOpenReminders, onOpenAttachments, onOpenHelp, onOpenCommands, onOpenDocumentation, readReminders, reminderActions, status, mutation, submissions, timelineImages, toolRecords, steering, compaction, abortRuns, queue, draftIndicators, askActions, display, scrollMemory, runtimeReader, permissionReviewer, heldReviewer, inputReviewer, configuration: configurationSnapshot, selections, timelineCommand, onOpenCatalog, visible = true, active = true, observing = true, notesHidden = false, notesMemory, onActivate, notesReader, activeReminderCount = null, autoSend = null, onRunActivity, automation, workCards, rewinds = 0, branch = null, bookmarks = null, lineage, waitingSubSessions, subSessions, archive = null, sessionSpaces = null, heldElsewhere = null }: {
+function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellCommands, canAdmit, remoteControlRequest = null, cloud = null, session, snapshot, selectedProjectId, preferredComposerHeight, onComposerHeight, infoTrigger: sharedInfoTrigger, infoLifetime, remindersTrigger: sharedRemindersTrigger, compactTrigger: sharedCompactTrigger, onOpenReminders, onOpenAttachments, onOpenHelp, onOpenCommands, onOpenDocumentation, readReminders, reminderActions, status, mutation, submissions, timelineImages, toolRecords, steering, compaction, abortRuns, queue, draftIndicators, askActions, display, scrollMemory, runtimeReader, permissionReviewer, heldReviewer, inputReviewer, configuration: configurationSnapshot, selections, timelineCommand, onOpenCatalog, visible = true, active = true, observing = true, notesHidden = false, notesMemory, onActivate, notesReader, activeReminderCount = null, autoSend = null, onRunActivity, automation, workCards, rewinds = 0, branch = null, bookmarks = null, lineage, waitingSubSessions, subSessions, onStopSubAgents, archive = null, sessionSpaces = null, heldElsewhere = null }: {
   sideQuestions: SideQuestions;
   shellCommands: ShellCommands;
   canAdmit: () => boolean;
@@ -8797,6 +8873,8 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
   waitingSubSessions?: readonly WaitingSubSession[];
   /** The sessions under this one at work: shown below its prompt. */
   subSessions?: readonly SubSessionAtWork[];
+  /** Stops all active sub-agents under this session (and optionally this session itself). */
+  onStopSubAgents?: (includeRoot: boolean) => Promise<StopSubAgentsResult>;
   /**
    * Archives the session, as its menu in the Explorer does; `asks` when it has child sessions, and `question` is that
    * question while it is asked from the composer. Null where it cannot be archived.
@@ -8988,7 +9066,9 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
   const hostReads = useContext(HostReadsContext);
   const createSubSessionReviewer = useMemo(() => () => hostReads ? createPermissionReviewer(hostReads.permissions, hostReads.resolvePermission)
     : createPermissionReviewer(sessionPermissions.list, sessionPermissions.resolve), [hostReads]);
-  const chrome = useMemo(() => subSessions?.length ? { ...sharedChrome, subAgents: <SubAgentsChip sessions={subSessions} /> } : sharedChrome, [sharedChrome, subSessions]);
+  const chrome = useMemo(() => subSessions?.length
+    ? { ...sharedChrome, subAgents: <SubAgentsChip sessions={subSessions} parentRunning={running === true} onStopAll={ownedSession ? onStopSubAgents : undefined} /> }
+    : sharedChrome, [sharedChrome, subSessions, running, ownedSession, onStopSubAgents]);
   const readPluginEvents = useMemo(() => pluginEpoch === null ? undefined
     : createPluginEventsRead(sessionPluginEvents.read, { epoch: pluginEpoch, sessionId: session.id, projectId: selectedProjectId }),
   [pluginEpoch, session.id, selectedProjectId]);

@@ -1370,6 +1370,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         // The space the window shows, and what a command asks of it. A catalog that never had spaces
         // gets its first ones before the page reads them.
         var spaceView = state.SpaceView = new DesktopSpaceView();
+        state.Operations.SubAgentsStopped = spaceView.NotifySessionsChanged;
         try { await host.SpaceCatalog.SeedAsync(); }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { /* The window then has the default space alone. */ }
         var editorView = state.EditorView = new DesktopEditorView();

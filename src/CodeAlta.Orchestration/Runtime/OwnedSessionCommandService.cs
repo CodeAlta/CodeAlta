@@ -211,6 +211,7 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
         runtime.OwnedWork = HasWork;
         runtime.OwnedSendActive = IsSendActive;
         runtime.CancelOwnedSend = CancelSend;
+        runtime.CancelFallbackResume = Fallback.CancelResumeForAbortAsync;
         if (runsQueuesOfDetachedSessions) runtime.AttachForQueue = AttachAsync;
     }
 
@@ -228,6 +229,25 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
 
         StartControl(operation);
         return operation.Receipt.Completion;
+    }
+
+    /// <summary>
+    /// Stops all active sub-agents (and optionally the parent session itself), clearing their queued prompts
+    /// and suppressing automatic parent notifications from stopped descendants.
+    /// </summary>
+    /// <param name="rootSessionId">The parent session.</param>
+    /// <param name="includeRoot">Whether to stop the parent session's active turn as well.</param>
+    /// <param name="cancellationToken">Cancels waiting for the stop to complete.</param>
+    /// <returns>What was stopped.</returns>
+    public Task<StopSubAgentsResult> StopSubAgentsAsync(string rootSessionId, bool includeRoot = false, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(rootSessionId);
+        lock (_gate)
+        {
+            if (_closed) throw new ObjectDisposedException(nameof(OwnedSessionCommandService));
+        }
+
+        return _runtime.StopSubAgentsAsync(rootSessionId, includeRoot, "stopped by user", cancellationToken);
     }
 
     // Awaited by a send once it is prepared, just before it reaches the runtime, with the token that cancels it: what a

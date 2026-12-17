@@ -154,6 +154,34 @@ public sealed class OwnedSessionAskService
         }
     }
 
+    /// <summary>Cancels all unclaimed pending asks for a session when the session is stopped as part of a tree stop.</summary>
+    /// <param name="sessionId">The session.</param>
+    /// <returns>How many pending asks were cancelled.</returns>
+    internal int CancelPendingForSession(string sessionId)
+    {
+        if (!OwnedSessionAskTool.Identity(sessionId)) return 0;
+        List<TaskCompletionSource<IReadOnlyList<AltaAskAnswer>?>>? scripts = null;
+        var cancelled = 0;
+        lock (_gate)
+        {
+            foreach (var queue in new[] { _immediateQueue, _queue })
+            {
+                foreach (var pending in queue.GetPending(sessionId).ToArray())
+                {
+                    if (!queue.TryRemove(sessionId, pending.AskId).Accepted) continue;
+                    cancelled++;
+                    if (_asks.Remove(pending.AskId, out var ask) && ask.Script is not null)
+                        (scripts ??= []).Add(ask.Script);
+                }
+            }
+        }
+        if (scripts is not null)
+        {
+            foreach (var script in scripts) script.TrySetCanceled();
+        }
+        return cancelled;
+    }
+
     /// <summary>Lists the sessions that wait for the user to answer a question, each once.</summary>
     /// <returns>The identifiers of those sessions; a reading that can be stale at once.</returns>
     public IReadOnlyList<string> ListWaitingSessions()

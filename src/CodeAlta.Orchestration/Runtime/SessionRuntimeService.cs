@@ -6080,6 +6080,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
 
     private async Task DeliverParentNotificationAsync(ParentNotificationWork notification)
     {
+        if (IsParentNotificationSuppressed(notification.SourceSessionId)) return;
         try
         {
             // The parent of a session an agent of another machine started runs there: its node keeps the answer for it.
@@ -6102,6 +6103,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     // Steers the parent's run, else queues the notification for its next turn. False when the parent is not found.
     private async Task<bool> DeliverParentNotificationCoreAsync(ParentNotificationWork notification)
     {
+        if (IsParentNotificationSuppressed(notification.SourceSessionId)) return true;
         {
             var parent = await TryResolveSessionForParentDeliveryAsync(notification.ParentSessionId, CancellationToken.None).ConfigureAwait(false);
             if (parent is null)
@@ -6156,6 +6158,9 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     private async Task QueueNotTakenSteerAsync(SessionViewDescriptor session, string prompt, string kind, AltaActorProvenance submittedBy,
         IReadOnlyList<SessionViewQueuedPromptImage>? images, string warnSessionId)
     {
+        if (string.Equals(kind, SessionPromptProvenance.ParentNotifyKind, StringComparison.OrdinalIgnoreCase)
+            && IsParentNotificationSuppressed(submittedBy.SourceSessionId))
+            return;
         BeginQueueDrainClaim(session.SessionId);
         try
         {
