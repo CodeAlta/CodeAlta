@@ -249,6 +249,12 @@ public sealed class DesktopMacBundleTests
             Assert.AreEqual(first, new DirectoryInfo(link).LinkTarget);
             Assert.IsFalse(File.Exists(link + ".new"));
             CollectionAssert.AreEqual(new[] { link }, Directory.GetFileSystemEntries(Path.GetDirectoryName(link)!));
+
+            Directory.Delete(link);
+            Directory.CreateDirectory(link);
+            Assert.Throws<IOException>(() => DesktopMacBundle.RefreshAppLink(link, first));
+            CollectionAssert.AreEqual(new[] { link }, Directory.GetFileSystemEntries(Path.GetDirectoryName(link)!),
+                "failed replacement must clean up its temporary symlink");
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
     }
@@ -271,7 +277,7 @@ public sealed class DesktopMacBundleTests
             Directory.CreateDirectory(Path.GetDirectoryName(stampPath)!);
             File.WriteAllText(stampPath, "old-stamp");
             var legacyStale = Path.Combine(apps, ".CodeAlta-staging");
-            var uniqueStale = Path.Combine(apps, ".CodeAlta-staging-99999-stale");
+            var uniqueStale = Path.Combine(apps, $".CodeAlta-staging-99999-{Guid.NewGuid():N}");
             Directory.CreateDirectory(legacyStale);
             Directory.CreateDirectory(uniqueStale);
 
@@ -285,7 +291,7 @@ public sealed class DesktopMacBundleTests
 
             var firstTask = Task.Run(() => DesktopMacBundle.RefreshLocked(
                 lockPath,
-                TimeSpan.FromSeconds(10),
+                TestTime.Seconds(10),
                 stampPath,
                 bundle,
                 prepareStamp: () =>
@@ -318,16 +324,20 @@ public sealed class DesktopMacBundleTests
             Assert.IsTrue(firstInSign.Wait(TestTime.Seconds(10)), "first writer did not reach sign");
             Assert.IsNotNull(firstStagingDir);
             Assert.IsTrue(Directory.Exists(firstStagingDir), "first writer's staging folder should exist while signing");
-            Assert.IsFalse(Directory.Exists(legacyStale), "stale legacy staging folder should be cleaned up under lock");
-            Assert.IsFalse(Directory.Exists(uniqueStale), "stale unique staging folder should be cleaned up under lock");
+            Assert.IsTrue(Directory.Exists(legacyStale), "staging cleanup must wait for a successful replacement");
+            Assert.IsTrue(Directory.Exists(uniqueStale));
 
             var secondPrepared = 0;
             var secondTask = Task.Run(() =>
             {
+                // Actually attempt the lock before releasing the first writer, independent of scheduling.
+                var blocked = DesktopMacBundle.RefreshLocked(lockPath, TimeSpan.Zero, stampPath, bundle,
+                    () => throw new AssertFailedException("concurrent prepare"), () => throw new AssertFailedException("concurrent write"));
+                Assert.IsTrue(blocked.Contended);
                 secondReady.Set();
                 return DesktopMacBundle.RefreshLocked(
                     lockPath,
-                    TimeSpan.FromSeconds(10),
+                    TestTime.Seconds(10),
                     stampPath,
                     bundle,
                     prepareStamp: () =>
@@ -344,12 +354,11 @@ public sealed class DesktopMacBundleTests
             });
 
             Assert.IsTrue(secondReady.Wait(TestTime.Seconds(10)));
-            Assert.IsFalse(LockFile.TryAcquire(lockPath, out _), "lock must stay held while first refresh is in progress");
             Assert.AreEqual(0, Volatile.Read(ref secondPrepared), "second refresh must wait for the lock before preparing/checking stamp");
             Assert.IsTrue(Directory.Exists(firstStagingDir), "second refresh must not delete first writer's staging folder");
 
             allowFirstToFinish.Set();
-            var changes = await Task.WhenAll(firstTask, secondTask);
+            var changes = await Task.WhenAll(firstTask, secondTask).WithinAsync(TestTime.Seconds(20));
 
             Assert.IsTrue(changes[0].Written, "first launch should write the bundle");
             Assert.IsFalse(changes[0].Added);
@@ -368,11 +377,11 @@ public sealed class DesktopMacBundleTests
             // - Launch 2 did not write, but its running binary was unlinked by Launch 1 (proc_pidpath returns null or staging/previous),
             //   so NeedsReexec still triggers re-exec and both processes end up on the live executable.
             var executableExists = File.Exists(executable);
-            Assert.IsTrue(DesktopMacBundle.NeedsReexec(changes[0].Written, liveProcessPath: null, bundle, executableExists));
-            Assert.IsTrue(DesktopMacBundle.NeedsReexec(changes[1].Written, liveProcessPath: null, bundle, executableExists));
+            Assert.IsTrue(DesktopMacBundle.NeedsReexec(changes[0], liveProcessPath: null, bundle, executableExists));
+            Assert.IsTrue(DesktopMacBundle.NeedsReexec(changes[1], liveProcessPath: null, bundle, executableExists));
             var staleMovedPath = Path.Combine(firstStagingDir!, "previous", "MacOS", DesktopMacBundle.Executable);
-            Assert.IsTrue(DesktopMacBundle.NeedsReexec(changes[1].Written, staleMovedPath, bundle, executableExists));
-            Assert.IsFalse(DesktopMacBundle.NeedsReexec(written: false, liveProcessPath: executable, bundle, executableExists));
+            Assert.IsTrue(DesktopMacBundle.NeedsReexec(changes[1], staleMovedPath, bundle, executableExists));
+            Assert.IsFalse(DesktopMacBundle.NeedsReexec(default, liveProcessPath: executable, bundle, executableExists));
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
     }
@@ -404,7 +413,7 @@ public sealed class DesktopMacBundleTests
 
             var firstTask = Task.Run(() => DesktopMacBundle.RefreshLocked(
                 lockPath,
-                TimeSpan.FromSeconds(10),
+                TestTime.Seconds(10),
                 stampPath,
                 bundle,
                 prepareStamp: () => "stamp-1",
@@ -434,33 +443,42 @@ public sealed class DesktopMacBundleTests
 
             Assert.IsTrue(firstInSign.Wait(TestTime.Seconds(10)));
 
-            var secondTask = Task.Run(() => DesktopMacBundle.RefreshLocked(
-                lockPath,
-                TimeSpan.FromSeconds(10),
-                stampPath,
-                bundle,
-                prepareStamp: () => "stamp-2",
-                writeBundle: () =>
-                {
-                    EnterWriter();
-                    try
+            using var secondReady = new ManualResetEventSlim();
+            var secondTask = Task.Run(() =>
+            {
+                var blocked = DesktopMacBundle.RefreshLocked(lockPath, TimeSpan.Zero, stampPath, bundle,
+                    () => "stamp-2", () => throw new AssertFailedException("concurrent write"));
+                Assert.IsTrue(blocked.Contended);
+                secondReady.Set();
+                return DesktopMacBundle.RefreshLocked(
+                    lockPath,
+                    TestTime.Seconds(10),
+                    stampPath,
+                    bundle,
+                    prepareStamp: () => "stamp-2",
+                    writeBundle: () =>
                     {
-                        DesktopMacBundle.WriteCore(
-                            bundle,
-                            "PLIST-2",
-                            Encoding.UTF8.GetBytes("HOST-2"),
-                            "#!/bin/sh\n",
-                            icon: null,
-                            sign: _ => true,
-                            Directory.Move,
-                            cleanupStaleStaging: true);
-                        return false;
-                    }
-                    finally { Interlocked.Decrement(ref activeWriters); }
-                }));
+                        EnterWriter();
+                        try
+                        {
+                            DesktopMacBundle.WriteCore(
+                                bundle,
+                                "PLIST-2",
+                                Encoding.UTF8.GetBytes("HOST-2"),
+                                "#!/bin/sh\n",
+                                icon: null,
+                                sign: _ => true,
+                                Directory.Move,
+                                cleanupStaleStaging: true);
+                            return false;
+                        }
+                        finally { Interlocked.Decrement(ref activeWriters); }
+                    });
+            });
 
+            Assert.IsTrue(secondReady.Wait(TestTime.Seconds(10)));
             allowFirstToFinish.Set();
-            var changes = await Task.WhenAll(firstTask, secondTask);
+            var changes = await Task.WhenAll(firstTask, secondTask).WithinAsync(TestTime.Seconds(20));
 
             Assert.AreEqual(1, maxConcurrentWriters, "writers must never overlap");
             Assert.IsTrue(changes[0].Written);
@@ -495,7 +513,7 @@ public sealed class DesktopMacBundleTests
             var targetContents = Path.Combine(bundle, "Contents");
             var change = DesktopMacBundle.RefreshLocked(
                 lockPath,
-                TimeSpan.FromSeconds(10),
+                TestTime.Seconds(10),
                 stampPath,
                 bundle,
                 prepareStamp: () => "new-stamp",
@@ -524,7 +542,7 @@ public sealed class DesktopMacBundleTests
             Assert.AreEqual("OLD-EXE", File.ReadAllText(DesktopMacBundle.ExecutablePath(bundle)));
             Assert.AreEqual("stay", File.ReadAllText(Path.Combine(bundle, "kept")));
             Assert.IsFalse(Directory.EnumerateDirectories(apps, ".CodeAlta-staging*").Any(), "staging directory should be removed after successful rollback");
-            Assert.IsFalse(DesktopMacBundle.NeedsReexec(change.Written, DesktopMacBundle.ExecutablePath(bundle), bundle, File.Exists(DesktopMacBundle.ExecutablePath(bundle))));
+            Assert.IsFalse(DesktopMacBundle.NeedsReexec(change, DesktopMacBundle.ExecutablePath(bundle), bundle, File.Exists(DesktopMacBundle.ExecutablePath(bundle))));
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
     }
@@ -558,7 +576,42 @@ public sealed class DesktopMacBundleTests
 
             var remainingStaging = Directory.GetDirectories(apps, ".CodeAlta-staging-*");
             Assert.HasCount(1, remainingStaging, "staging must be kept when rollback fails so the previous bundle is not lost");
-            Assert.AreEqual("OLD-EXE", File.ReadAllText(Path.Combine(remainingStaging[0], "previous", "MacOS", DesktopMacBundle.Executable)));
+            var backup = Path.Combine(remainingStaging[0], "previous", "MacOS", DesktopMacBundle.Executable);
+            Assert.AreEqual("OLD-EXE", File.ReadAllText(backup));
+
+            // A retry can itself fail before any replacement is available.
+            Assert.Throws<IOException>(() => DesktopMacBundle.WriteCore(bundle, "RETRY", [1], "#!/bin/sh\n", icon: null,
+                sign: _ => throw new IOException("signing failed"), Directory.Move, cleanupStaleStaging: true));
+            Assert.AreEqual("OLD-EXE", File.ReadAllText(backup));
+
+            var unrelated = Path.Combine(apps, ".CodeAlta-staging-my-files");
+            Directory.CreateDirectory(unrelated);
+            DesktopMacBundle.WriteCore(bundle, "RETRY", [1], "#!/bin/sh\n", icon: null, sign: _ => true, Directory.Move, cleanupStaleStaging: true);
+            Assert.IsFalse(Directory.Exists(remainingStaging[0]));
+            Assert.IsTrue(Directory.Exists(unrelated));
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+    }
+
+    [TestMethod]
+    public void RefreshLocked_ReportsTheCommittedReplacementEvenIfWritingTheStampFails()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "codealta-bundle-stamp-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var bundle = Path.Combine(root, "CodeAlta.app");
+            Directory.CreateDirectory(bundle);
+            var stamp = Directory.CreateDirectory(Path.Combine(root, "installed.txt")).FullName;
+            var change = DesktopMacBundle.RefreshLocked(DesktopMacBundle.LockPath(root), TimeSpan.Zero, stamp, bundle,
+                () => "new-stamp", () =>
+                {
+                    DesktopMacBundle.WriteCore(bundle, "PLIST", [1], "#!/bin/sh\n", null, _ => true, Directory.Move, cleanupStaleStaging: true);
+                    return true;
+                });
+            Assert.IsTrue(change.Written);
+            Assert.IsTrue(change.IconChanged);
+            Assert.IsTrue(File.Exists(DesktopMacBundle.ExecutablePath(bundle)));
+            Assert.IsTrue(Directory.Exists(stamp));
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
     }
@@ -580,7 +633,7 @@ public sealed class DesktopMacBundleTests
             var wrote = false;
             var change = DesktopMacBundle.RefreshLocked(
                 lockPath,
-                TimeSpan.FromMilliseconds(50),
+                TimeSpan.Zero,
                 stampPath,
                 bundle,
                 prepareStamp: () => { prepared = true; return "stamp"; },
@@ -588,6 +641,9 @@ public sealed class DesktopMacBundleTests
 
             Assert.IsFalse(change.Written);
             Assert.IsFalse(change.Added);
+            Assert.IsTrue(change.Contended);
+            Assert.IsTrue(DesktopMacBundle.NeedsReexec(change, DesktopMacBundle.ExecutablePath(bundle), bundle, bundleExecutableExists: true),
+                "a concurrent writer may already have replaced the binary at the same path");
             Assert.IsFalse(prepared);
             Assert.IsFalse(wrote);
         }
@@ -612,7 +668,7 @@ public sealed class DesktopMacBundleTests
                 sign: staged =>
                 {
                     stagingA = Path.GetDirectoryName(staged);
-                    barrier.SignalAndWait(TestTime.Seconds(10));
+                    Assert.IsTrue(barrier.SignalAndWait(TestTime.Seconds(10)));
                     Assert.IsTrue(Directory.Exists(stagingA));
                     return true;
                 },
@@ -624,14 +680,14 @@ public sealed class DesktopMacBundleTests
                 sign: staged =>
                 {
                     stagingB = Path.GetDirectoryName(staged);
-                    barrier.SignalAndWait(TestTime.Seconds(10));
+                    Assert.IsTrue(barrier.SignalAndWait(TestTime.Seconds(10)));
                     Assert.IsTrue(Directory.Exists(stagingB));
                     return true;
                 },
                 Directory.Move,
                 cleanupStaleStaging: false));
 
-            var results = await Task.WhenAll(taskA, taskB);
+            var results = await Task.WhenAll(taskA, taskB).WithinAsync(TestTime.Seconds(20));
             Assert.IsTrue(results[0] && results[1]);
             Assert.IsNotNull(stagingA);
             Assert.IsNotNull(stagingB);
@@ -646,14 +702,57 @@ public sealed class DesktopMacBundleTests
     {
         var bundle = Path.Combine(Path.GetTempPath(), "codealta-reexec", "CodeAlta.app");
         var executable = DesktopMacBundle.ExecutablePath(bundle);
+        var written = new DesktopIntegration.DesktopEntryChange { Written = true };
         var movedPrevious = Path.Combine(Path.GetTempPath(), "codealta-reexec", ".CodeAlta-staging-123", "previous", "MacOS", DesktopMacBundle.Executable);
 
-        Assert.IsTrue(DesktopMacBundle.NeedsReexec(written: true, liveProcessPath: executable, bundle, bundleExecutableExists: true));
-        Assert.IsFalse(DesktopMacBundle.NeedsReexec(written: true, liveProcessPath: executable, bundle, bundleExecutableExists: false));
-        Assert.IsTrue(DesktopMacBundle.NeedsReexec(written: false, liveProcessPath: null, bundle, bundleExecutableExists: true));
-        Assert.IsTrue(DesktopMacBundle.NeedsReexec(written: false, liveProcessPath: movedPrevious, bundle, bundleExecutableExists: true));
-        Assert.IsFalse(DesktopMacBundle.NeedsReexec(written: false, liveProcessPath: executable, bundle, bundleExecutableExists: true));
-        Assert.IsFalse(DesktopMacBundle.NeedsReexec(written: false, liveProcessPath: null, bundle, bundleExecutableExists: false));
+        Assert.IsTrue(DesktopMacBundle.NeedsReexec(written, liveProcessPath: executable, bundle, bundleExecutableExists: true));
+        Assert.IsFalse(DesktopMacBundle.NeedsReexec(written, liveProcessPath: executable, bundle, bundleExecutableExists: false));
+        Assert.IsTrue(DesktopMacBundle.NeedsReexec(default, liveProcessPath: null, bundle, bundleExecutableExists: true));
+        Assert.IsTrue(DesktopMacBundle.NeedsReexec(default, liveProcessPath: movedPrevious, bundle, bundleExecutableExists: true));
+        Assert.IsFalse(DesktopMacBundle.NeedsReexec(default, liveProcessPath: executable, bundle, bundleExecutableExists: true));
+        Assert.IsFalse(DesktopMacBundle.NeedsReexec(default, liveProcessPath: null, bundle, bundleExecutableExists: false));
+    }
+
+    [TestMethod]
+    public async Task LiveProcessPath_DetectsAReplacedBundleWhileTheOldExecutableStillRuns()
+    {
+        if (!OperatingSystem.IsMacOS())
+        {
+            Assert.Inconclusive("proc_pidpath and bundle exchange are macOS APIs.");
+            return;
+        }
+        var root = Path.Combine(Path.GetTempPath(), "codealta-live-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var bundle = Path.Combine(root, "Applications", "CodeAlta.app");
+            var executable = DesktopMacBundle.ExecutablePath(bundle);
+            Directory.CreateDirectory(Path.GetDirectoryName(executable)!);
+            // cat stays alive until we close its input. An echo confirms exec completed before the swap.
+            File.Copy("/bin/cat", executable);
+            using var child = Process.Start(new ProcessStartInfo(executable)
+            {
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                InheritedHandles = [],
+            })!;
+            try
+            {
+                child.StandardInput.WriteLine("ready");
+                child.StandardInput.Flush();
+                Assert.AreEqual("ready", await child.StandardOutput.ReadLineAsync().WithinAsync(TestTime.Seconds(10)));
+                Assert.IsTrue(DesktopMacBundle.IsRunningFromBundle(DesktopMacBundle.LiveProcessPath(child.Id), bundle));
+
+                DesktopMacBundle.Write(bundle, DesktopIntegration.MacInfoPlist(null), null, "#!/bin/sh\n", icon: null);
+                Assert.IsFalse(child.HasExited);
+                Assert.IsTrue(DesktopMacBundle.NeedsReexec(default, DesktopMacBundle.LiveProcessPath(child.Id), bundle, File.Exists(executable)));
+            }
+            finally
+            {
+                child.StandardInput.Close();
+                await child.WaitForExitAsync().WithinAsync(TestTime.Seconds(10));
+            }
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
     }
 
     [TestMethod]
@@ -685,7 +784,7 @@ public sealed class DesktopMacBundleTests
             // Its folder is the one the Dock knows: only its contents were replaced.
             Assert.IsTrue(File.Exists(Path.Combine(bundle, "kept")));
             Assert.IsFalse(Directory.EnumerateDirectories(Path.Combine(root, "Applications"), ".CodeAlta-staging*").Any());
-            Assert.IsFalse(string.IsNullOrEmpty(DesktopMacBundle.LiveProcessPath()));
+            Assert.IsFalse(string.IsNullOrEmpty(DesktopMacBundle.LiveProcessPath(Environment.ProcessId)));
             File.Delete(Path.Combine(bundle, "kept"));
             Assert.AreEqual(string.Empty, Run("/usr/bin/codesign", "--verify", "--strict", bundle).Trim());
             // The bundle's own executable starts the application, through the link.

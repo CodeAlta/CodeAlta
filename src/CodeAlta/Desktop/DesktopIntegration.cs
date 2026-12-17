@@ -35,6 +35,9 @@ internal static class DesktopIntegration
     {
         /// <summary>Whether the desktop entry was written or replaced during this start.</summary>
         internal bool Written { get; init; }
+
+        /// <summary>Another process held the bundle lock when this launch tried to refresh it.</summary>
+        internal bool Contended { get; init; }
     }
 
     /// <summary>The identity Windows groups the application's windows, its shortcut and its taskbar pin under.</summary>
@@ -120,7 +123,7 @@ internal static class DesktopIntegration
             if (bundleIcon is not null && OperatingSystem.IsMacOS())
                 return EnsureMacBundle(dataRoot, target, stamp, launcher, start, bundleIcon);
             Directory.CreateDirectory(folder);
-            using var held = DesktopMacBundle.TryAcquireRefreshLock(DesktopMacBundle.LockPath(dataRoot), DesktopMacBundle.DefaultLockTimeout);
+            using var held = DesktopMacBundle.TryAcquireRefreshLock(DesktopMacBundle.LockPath(dataRoot), DesktopMacBundle.DefaultLockTimeout, out _);
             if (held is null) return default;
             existed = File.Exists(target) || Directory.Exists(target);
             if (existed && File.Exists(stamp) && File.ReadAllText(stamp) == current) return default;
