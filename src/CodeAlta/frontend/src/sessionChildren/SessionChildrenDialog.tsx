@@ -13,7 +13,7 @@ import { sessionHome, type Space } from "../spaces/spaces";
 import { stopSubAgentsFailureMessage, type StopSubAgentsResult } from "../stopSubAgents";
 import { DeletedWorktreesChoice } from "../worktrees/DeletedWorktreesChoice";
 import { deletedSessionsWorktrees, type DeletedWorktree } from "../worktrees/worktrees";
-import { remoteChildren, sessionsAtWork, sessionTreeFailureMessages, treeDeletable, treeSessions, type SessionChildren, type SessionChildrenRead, type SessionTreeDeletion } from "./sessionChildren";
+import { remoteChildren, sessionTreeFailureMessages, treeDeletable, treeSessions, type SessionChildren, type SessionChildrenRead, type SessionTreeDeletion } from "./sessionChildren";
 
 /**
  * The sessions below a session, wherever they are: in other projects, in the chats, in other spaces. A row opens its
@@ -21,12 +21,14 @@ import { remoteChildren, sessionsAtWork, sessionTreeFailureMessages, treeDeletab
  * delete the session with all of them, asked about on its own. The worktrees they work in are kept, unless the question
  * is told to remove them too.
  */
-export function SessionChildrenDialog({ title, deleting, read, projects, sessions, spaces, canDelete, checkWorktrees, onOpen, onDelete, onStopSubAgents, onClose }: {
+export function SessionChildrenDialog({ title, deleting, read, activityKey, projects, sessions, spaces, canDelete, checkWorktrees, onOpen, onDelete, onStopSubAgents, onClose }: {
   /** The title of the session, shown until the host has read it. */
   title: string;
   /** The window comes from Delete: the session was not deleted because of its children. */
   deleting: boolean;
   read: () => Promise<SessionChildrenRead>;
+  /** Reread this tree when its live activity changes, including while confirming a stop. */
+  activityKey?: string;
   projects: readonly WorkspaceProject[];
   /** The sessions the window knows: a worktree one of them works in, outside the tree, is not removed with it. */
   sessions: readonly WorkspaceSession[];
@@ -70,14 +72,24 @@ export function SessionChildrenDialog({ title, deleting, read, projects, session
     const result = await readLatest.current();
     if (!alive.current || sequence !== reads.current) return;
     setLoading(false);
-    if (result.kind === "read") { setTree(result.value); setError(null); }
-    else setError(t(result.code === "session_missing" ? "This session no longer exists." : "The child sessions could not be read."));
+    if (result.kind === "read") {
+      setTree(result.value);
+      setError(null);
+      if (!result.value.rootAtWork) setStopRootToo(false);
+      if (!result.value.activeChildCount) setStoppingConfirm(false);
+    } else {
+      setStoppingConfirm(false);
+      setError(t(result.code === "session_missing" ? "This session no longer exists." : "The child sessions could not be read."));
+    }
   }
   useEffect(() => {
     alive.current = true;
-    void load();
     return () => { alive.current = false; };
   }, []);
+  // Never replace the tree the user is about to delete underneath the deletion confirmation.
+  useEffect(() => {
+    if (!confirming && !busy && !stoppingBusy) void load();
+  }, [activityKey]);
 
   async function ask() {
     if (!tree) return;
@@ -109,7 +121,7 @@ export function SessionChildrenDialog({ title, deleting, read, projects, session
   }
 
   async function stopAll() {
-    if (!tree || !onStopSubAgents || stoppingBusy) return;
+    if (!tree || !onStopSubAgents || stoppingBusy || loading || !stopCount) return;
     setStoppingBusy(true);
     setStopError(null);
     setMessage(null);
@@ -125,8 +137,7 @@ export function SessionChildrenDialog({ title, deleting, read, projects, session
   }
 
   const root = tree?.root;
-  const atWork = tree ? sessionsAtWork(tree) : [];
-  const childrenAtWork = tree ? tree.children.filter(child => child.atWork) : [];
+  const stopCount = tree?.activeChildCount ?? 0;
   const deletable = !!tree && canDelete && treeDeletable(tree) && !busy && !stoppingBusy && !loading;
   const found = tree ? deletedSessionsWorktrees(sessions, treeSessions(tree, sessions)) : [];
   const worktrees = checked ?? found;
@@ -174,19 +185,19 @@ export function SessionChildrenDialog({ title, deleting, read, projects, session
     </ul>}
     <footer className="session-children-footer">
       <span className="session-children-status" role="status">
-        {message ?? (atWork.length > 0 ? t("Wait for the sessions at work to finish.")
+        {message ?? (tree?.rootAtWork || stopCount > 0 ? t("Wait for the sessions at work to finish.")
           : tree?.truncated ? t("Only the first {count} are shown.", { count: tree.children.length }) : "")}
       </span>
       <span className="session-children-actions">
-        {tree && childrenAtWork.length > 0 && onStopSubAgents && !tree.root.machineId && <span className="session-children-stop">
+        {tree && stopCount > 0 && onStopSubAgents && !error && !tree.root.machineId && <span className="session-children-stop">
           <Button intent="danger" variant="outlined" size="small" icon={<AppIcon name="stop" size={12} fill="currentColor" />}
-            text={childrenAtWork.length === 1 ? t("Stop sub-agent…") : t("Stop all sub-agents…")}
+            text={stopCount === 1 ? t("Stop sub-agent…") : t("Stop all sub-agents…")}
             disabled={busy || stoppingBusy || loading} onClick={() => { setStopRootToo(tree.rootAtWork); setStopError(null); setStoppingConfirm(true); }} />
-          {stoppingConfirm && <ConfirmPopover always intent="danger" placement="top-end" busy={stoppingBusy} error={stopError}
-            title={childrenAtWork.length === 1 ? t("Stop 1 sub-agent?") : t("Stop {count} sub-agents?", { count: childrenAtWork.length })}
+          {stoppingConfirm && <ConfirmPopover always intent="danger" placement="top-end" busy={stoppingBusy || loading} error={stopError}
+            title={stopCount === 1 ? t("Stop 1 sub-agent?") : t("Stop {count} sub-agents?", { count: stopCount })}
             subject={plainTitle(tree.root.title)}
-            confirmLabel={childrenAtWork.length === 1 && !(tree.rootAtWork && stopRootToo) ? t("Stop") : t("Stop all")}
-            detail={childrenAtWork.length === 1 ? t("Stops this active sub-agent and clears its queued prompts.") : t("Stops all active sub-agents and clears their queued prompts.")}
+            confirmLabel={stopCount === 1 && !(tree.rootAtWork && stopRootToo) ? t("Stop") : t("Stop all")}
+            detail={stopCount === 1 ? t("Stops this active sub-agent and clears its queued prompts.") : t("Stops all active sub-agents and clears their queued prompts.")}
             onConfirm={() => void stopAll()} onCancel={() => { setStopError(null); setStoppingConfirm(false); }}>
             {tree.rootAtWork && <Checkbox checked={stopRootToo} disabled={stoppingBusy} label={t("Also stop this session")} onChange={event => setStopRootToo(event.currentTarget.checked)} />}
           </ConfirmPopover>}

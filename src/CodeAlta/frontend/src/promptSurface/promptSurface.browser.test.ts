@@ -277,6 +277,19 @@ test("the prompt surface keeps one row above and one below the editor at every w
     assert.equal(await wait("!document.querySelector('.sub-agents-chip')"), true);
     assert.deepEqual(await evaluate("fixture.stopSubAgentCalls()"), [false, true]);
 
+    // Completing a turn and its children while the user confirms must not leave a stale Stop action.
+    await evaluate("fixture.startRun(); fixture.subAgents(2, 0)");
+    assert.equal(await wait("!!document.querySelector('.sub-agents-chip')"), true);
+    await evaluate("document.querySelector('.sub-agents-chip').click()");
+    assert.equal(await wait("!!document.querySelector('.sub-agents-footer button')"), true);
+    await evaluate("document.querySelector('.sub-agents-footer button').click()");
+    assert.equal(await wait("!!document.querySelector('.sub-agents-confirm input')"), true);
+    await evaluate("fixture.idle(); fixture.subAgents(1, 0)");
+    assert.equal(await wait("document.querySelector('.sub-agents-confirm strong')?.textContent === 'Stop 1 sub-agent?' && !document.querySelector('.sub-agents-confirm input')"), true);
+    await evaluate("fixture.subAgents(0, 0)");
+    assert.equal(await wait("!document.querySelector('.sub-agents-confirm')"), true);
+    assert.deepEqual(await evaluate("fixture.stopSubAgentCalls()"), [false, true]);
+
     await evaluate("fixture.idle(); fixture.subAgents(3, 1)");
     assert.equal(await wait("!document.querySelector('[aria-label=\"Cancel observed run\"]') && !!document.querySelector('.sub-agents-chip')"), true);
 

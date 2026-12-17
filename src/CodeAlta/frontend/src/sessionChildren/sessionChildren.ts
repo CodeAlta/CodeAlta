@@ -19,6 +19,8 @@ export type SessionChildren = Readonly<{
   descendantIds: readonly string[];
   direct: number;
   total: number;
+  /** Includes descendants below the row limit. */
+  activeChildCount: number;
   /** Some descendants are not in `children`. */
   truncated: boolean;
 }>;
@@ -33,7 +35,7 @@ export async function readSessionChildren(invoke: ReadInvoke, epoch: string | nu
     if (!reply || reply.hostEpoch !== epoch || reply.sessionId !== sessionId) return { kind: "error", code: "read_failed" };
     if (reply.status !== "ok" || !reply.root) return { kind: "error", code: reply.status === "ok" ? "read_failed" : reply.status };
     return { kind: "read", value: { root: reply.root, rootAtWork: reply.rootAtWork, children: reply.children, descendantIds: reply.descendantIds,
-      direct: reply.directCount, total: reply.totalCount, truncated: reply.truncated } };
+      direct: reply.directCount, total: reply.totalCount, activeChildCount: reply.activeChildCount ?? 0, truncated: reply.truncated } };
   } catch { return { kind: "error", code: "read_failed" }; }
 }
 
@@ -71,7 +73,7 @@ export function remoteChildren(tree: SessionChildren): readonly WorkspaceSession
  * nothing goes on in any of them. A run is never stopped to delete its session.
  */
 export function treeDeletable(tree: SessionChildren): boolean {
-  return tree.total > 0 && tree.descendantIds.length === localDescendantCount(tree) && sessionsAtWork(tree).length === 0;
+  return tree.total > 0 && tree.descendantIds.length === localDescendantCount(tree) && !tree.activeChildCount && sessionsAtWork(tree).length === 0;
 }
 
 /**

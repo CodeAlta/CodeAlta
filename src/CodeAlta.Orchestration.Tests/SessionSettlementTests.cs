@@ -128,6 +128,10 @@ public sealed class SessionSettlementTests
         var child = await host.RuntimeService.CreateProjectSessionAsync(host.CurrentProject, options, "Child", parent.SessionId, createdBy: null);
         var grandchild = await host.RuntimeService.CreateProjectSessionAsync(host.CurrentProject, options, "Grandchild", child.SessionId, createdBy: null);
 
+        var independent = await host.RuntimeService.CreateProjectSessionAsync(host.CurrentProject, options, "Independent", parentSessionId: null,
+            createdBy: new AltaActorProvenance { Kind = "agent", SourceSessionId = parent.SessionId, NoParent = true });
+        CollectionAssert.DoesNotContain((await host.RuntimeService.ListSessionTreeAsync(parent.SessionId)).ToArray(), independent.SessionId);
+
         // Parent finishes its initial turn and is now IDLE. Completed child also finished earlier.
         provider.Script(parent.SessionId, ScriptedTurnProvider.Reply("Spawned sub-agents."), ScriptedTurnProvider.Reply("User follow-up answer."));
         provider.Script(completedChild.SessionId, ScriptedTurnProvider.Reply("Already done."));
@@ -170,6 +174,11 @@ public sealed class SessionSettlementTests
         await host.RuntimeService.SendAsync(parent, options, new AgentSendOptions { Input = AgentInput.Text("next user prompt") }).WithinAsync(Hang);
         await host.RuntimeService.WhenSettledAsync(parent.SessionId).WithinAsync(Hang);
         Assert.AreEqual(parentRequestsBefore + 1, provider.RequestsOf(parent.SessionId).Length);
+
+        Assert.IsNull(host.RuntimeService.GetAbortReason(completedChild.SessionId), "An already idle child must not acquire an abort hold.");
+
+        Assert.AreEqual("idle", await host.RuntimeService.DeliverHostPromptAsync(child.SessionId, "late script", AgentPromptProvenance.Workflow));
+        Assert.AreEqual(0, (await host.RuntimeService.GetQueuedPromptsAsync(child)).Count);
 
         // Manually sending a new prompt to a previously stopped child lifts its suppression and works normally.
         await host.RuntimeService.SendAsync(child, options, new AgentSendOptions { Input = AgentInput.Text("resume child") }).WithinAsync(Hang);
@@ -275,6 +284,121 @@ public sealed class SessionSettlementTests
         CollectionAssert.AreEquivalent(new[] { child.SessionId }, result.Stopped.ToArray());
         CollectionAssert.DoesNotContain(host.Commands.Asks.ListWaitingSessions().ToArray(), child.SessionId);
         await Assert.ThrowsExactlyAsync<TaskCanceledException>(() => askTask.WithinAsync(Hang));
+    }
+
+    [TestMethod]
+    public async Task StopSubAgents_CancelsSubmittingNotification_WithoutLosingParentInput()
+    {
+        await using var root = new HeadlessTestRoot();
+        var provider = new ScriptedTurnProvider();
+        var host = await root.CreateHostAsync(provider, readOnlyGlobalState: true);
+        var runtime = host.RuntimeService;
+        var options = HeadlessTestRoot.Options(provider, root.ProjectRoot);
+        var parent = await runtime.CreateProjectSessionAsync(host.CurrentProject, options, "Parent");
+        var child = await runtime.CreateProjectSessionAsync(host.CurrentProject, options, "Child", parent.SessionId, createdBy: null);
+        provider.Script(parent.SessionId, ScriptedTurnProvider.Reply("Ready."), ScriptedTurnProvider.Reply("Follow-up."));
+        await runtime.SendAsync(parent, options, new AgentSendOptions { Input = AgentInput.Text("start") }).WithinAsync(Hang);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        runtime.QueuedRunGate = (admission, token) =>
+        {
+            if (admission.Kind != SessionPromptProvenance.ParentNotifyKind) return Task.FromResult<string?>(null);
+            entered.TrySetResult();
+            return release.Task.WaitAsync(token);
+        };
+        var delivery = runtime.DeliverRemoteChildNotificationAsync(new(child.SessionId, null, "peer", parent.SessionId, "answer", "stale", "run", "message"));
+        try
+        {
+            await entered.Task.WithinAsync(Hang);
+            await runtime.QueuePromptAsync(parent, "my next prompt", "queue", null).WithinAsync(Hang);
+            var result = await runtime.StopSubAgentsAsync(parent.SessionId).WithinAsync(Hang);
+            Assert.AreEqual(1, result.ClearedQueuedPrompts);
+        }
+        finally { release.TrySetResult(null); }
+
+        await delivery.WithinAsync(Hang);
+        await runtime.WhenSettledAsync(parent.SessionId).WithinAsync(Hang);
+        var requests = provider.RequestsOf(parent.SessionId);
+        Assert.AreEqual(2, requests.Length);
+        StringAssert.Contains(TextOf(requests[1]), "my next prompt");
+        Assert.IsFalse(TextOf(requests[1]).Contains("stale", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    public async Task StopSubAgents_OverlappingStops_BeforeProviderStart_StopOnceAndPreserveParentQueue()
+    {
+        await using var root = new HeadlessTestRoot();
+        var provider = new ScriptedTurnProvider();
+        var host = await root.CreateHostAsync(provider, readOnlyGlobalState: true);
+        var runtime = host.RuntimeService;
+        var options = HeadlessTestRoot.Options(provider, root.ProjectRoot);
+        var parent = await runtime.CreateProjectSessionAsync(host.CurrentProject, options, "Parent");
+        var child = await runtime.CreateProjectSessionAsync(host.CurrentProject, options, "Child", parent.SessionId, createdBy: null);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        runtime.RunClaimed = id =>
+        {
+            if (id != child.SessionId) return Task.CompletedTask;
+            entered.TrySetResult();
+            return release.Task;
+        };
+        var parentStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        provider.Script(parent.SessionId, ScriptedTurnProvider.WaitThenReply(gate.Task, "never", parentStarted));
+        var parentSend = runtime.SendAsync(parent, options, new AgentSendOptions { Input = AgentInput.Text("parent work") });
+        await parentStarted.Task.WithinAsync(Hang);
+        await runtime.QueuePromptAsync(parent, "my prompt", "queue", null).WithinAsync(Hang);
+        var childSend = runtime.SendAsync(child, options, new AgentSendOptions { Input = AgentInput.Text("child work") });
+        await entered.Task.WithinAsync(Hang);
+        var first = runtime.StopSubAgentsAsync(parent.SessionId, includeRoot: true);
+        Task<StopSubAgentsResult> second;
+        try
+        {
+            await parentSend.ContinueWith(static _ => { }).WithinAsync(Hang);
+            second = runtime.StopSubAgentsAsync(parent.SessionId, includeRoot: true);
+        }
+        finally { release.TrySetResult(); }
+        var results = await Task.WhenAll(first, second).WithinAsync(Hang);
+        await Assert.ThrowsExactlyAsync<OperationCanceledException>(() => childSend.WithinAsync(Hang));
+        Assert.AreEqual(0, provider.RequestsOf(child.SessionId).Length);
+        Assert.AreEqual(0, results[1].Stopped.Count);
+        Assert.AreEqual("my prompt", (await runtime.GetQueuedPromptsAsync(parent)).Single().Prompt);
+        var history = await runtime.TryReadStoredHistoryAsync(child, null);
+        Assert.AreEqual(1, history!.OfType<AgentSessionUpdateEvent>().Count(static update => update.Details is { } details
+            && details.TryGetProperty(SessionRuntimeService.AbortReasonDetail, out _)));
+    }
+
+    [TestMethod]
+    public async Task StopSubAgents_CancelsChildAdmission_ButKeepsParentSubmissionForLater()
+    {
+        await using var root = new HeadlessTestRoot();
+        var provider = new ScriptedTurnProvider();
+        var host = await root.CreateHostAsync(provider, readOnlyGlobalState: true);
+        var runtime = host.RuntimeService;
+        var options = HeadlessTestRoot.Options(provider, root.ProjectRoot);
+        var parent = await runtime.CreateProjectSessionAsync(host.CurrentProject, options, "Parent");
+        var child = await runtime.CreateProjectSessionAsync(host.CurrentProject, options, "Child", parent.SessionId, createdBy: null);
+        var parentWaiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var childWaiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        runtime.QueuedRunGate = (admission, token) =>
+        {
+            (admission.SessionId == child.SessionId ? childWaiting : parentWaiting).TrySetResult();
+            return release.Task.WaitAsync(token);
+        };
+        try
+        {
+            await runtime.QueuePromptAsync(parent, "preserve", "queue", null).WithinAsync(Hang);
+            await runtime.QueuePromptAsync(child, "discard", "queue", null).WithinAsync(Hang);
+            await Task.WhenAll(parentWaiting.Task, childWaiting.Task).WithinAsync(Hang);
+            var result = await runtime.StopSubAgentsAsync(parent.SessionId, includeRoot: true).WithinAsync(Hang);
+            Assert.AreEqual(1, result.ClearedQueuedPrompts);
+            Assert.AreEqual("queued", (await runtime.GetQueuedPromptsAsync(parent)).Single().State);
+            Assert.AreEqual(0, (await runtime.GetQueuedPromptsAsync(child)).Count);
+            Assert.AreEqual(0, provider.RequestsOf(child.SessionId).Length);
+            Assert.AreEqual(0, provider.RequestsOf(parent.SessionId).Length);
+        }
+        finally { release.TrySetResult(null); }
     }
 
     private static string TextOf(AgentTurnRequest request)

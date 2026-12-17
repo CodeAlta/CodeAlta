@@ -37,6 +37,9 @@ export function SubAgentsChip({ sessions, parentRunning = false, onStopAll }: {
     const timer = setTimeout(() => cancelRef.current?.focus(), 0);
     return () => clearTimeout(timer);
   }, [confirming]);
+  useEffect(() => {
+    if (!parentRunning) setStopParent(false);
+  }, [parentRunning]);
   // If all sub-agents finished on their own while the popover was closed or idle, reset local state.
   useEffect(() => {
     if (!sessions?.length) {

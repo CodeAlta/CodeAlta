@@ -3,12 +3,11 @@ import type { MessageKey } from "./localization";
 
 type StopSubAgentsInvoke = (
   request: SessionStopSubAgentsRequest,
-  options: { timeoutMilliseconds: number },
 ) => Promise<SessionStopSubAgentsResponse>;
 
 /** Result of requesting that the host stop all active sub-agents of a session. */
 export type StopSubAgentsResult =
-  | Readonly<{ kind: "stopped"; stoppedCount: number; clearedQueuedPrompts: number; includeRoot: boolean }>
+  | Readonly<{ kind: "stopped"; stoppedCount: number; clearedQueuedPrompts: number; rootStopped: boolean }>
   | Readonly<{ kind: "error"; code: string }>;
 
 /**
@@ -23,11 +22,11 @@ export async function stopSessionSubAgents(
 ): Promise<StopSubAgentsResult> {
   if (!epoch) return { kind: "error", code: "unconfigured" };
   try {
-    const reply = await invoke({ expectedEpoch: epoch, sessionId, includeRoot }, { timeoutMilliseconds: 60_000 });
+    const reply = await invoke({ expectedEpoch: epoch, sessionId, includeRoot });
     if (!reply || reply.epoch !== epoch || reply.sessionId !== sessionId)
       return { kind: "error", code: reply?.status && reply.status !== "ok" ? reply.status : "failed" };
     if (reply.status !== "ok") return { kind: "error", code: reply.status };
-    return { kind: "stopped", stoppedCount: reply.stoppedCount, clearedQueuedPrompts: reply.clearedQueuedPrompts, includeRoot };
+    return { kind: "stopped", stoppedCount: reply.stoppedCount, clearedQueuedPrompts: reply.clearedQueuedPrompts, rootStopped: reply.rootStopped === true };
   } catch {
     return { kind: "error", code: "failed" };
   }
@@ -47,7 +46,7 @@ export function stopSubAgentsSuccessNotice(
   result: Extract<StopSubAgentsResult, { kind: "stopped" }>,
 ): Readonly<{ key: MessageKey; parameters?: Record<string, number>; tone: "success" | "info" }> {
   if (result.stoppedCount === 0) return { key: "No active sub-agents to stop.", tone: "info" };
-  if (result.includeRoot) {
+  if (result.rootStopped) {
     const children = Math.max(0, result.stoppedCount - 1);
     if (children === 0) return { key: "Stopped this session.", tone: "success" };
     if (children === 1) return { key: "Stopped this session and 1 sub-agent.", tone: "success" };

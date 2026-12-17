@@ -171,6 +171,7 @@ public sealed class WorkspaceSessionChildrenTests
             }, children.Children.Select(child => (child.Session.Id, child.ParentSessionId, child.Depth, child.Session.ScopeKind, child.Session.ProjectId,
                 child.Session.SpaceId)).ToArray());
             Assert.IsFalse(children.Children.Any(child => child.AtWork));
+            Assert.AreEqual(0, children.ActiveChildCount);
             CollectionAssert.AreEquivalent(children.Children.Select(child => child.Session.Id).ToArray(), children.DescendantIds.ToArray());
             Assert.AreEqual(children.TotalCount, JsonSerializer.Deserialize(JsonSerializer.Serialize(children, DesktopJsonContext.Default.WorkspaceSessionChildrenResponse),
                 DesktopJsonContext.Default.WorkspaceSessionChildrenResponse)!.TotalCount);
@@ -245,6 +246,7 @@ public sealed class WorkspaceSessionChildrenTests
             finally { execution.Close(); }
             var rpc = new WorkspaceService(host, Epoch);
             var children = await rpc.SessionChildrenAsync(new(Epoch, f.Parent.SessionId), CancellationToken.None);
+            Assert.AreEqual(1, children.ActiveChildCount);
             CollectionAssert.AreEqual(new[] { f.ChatGrandchild.SessionId }, children.Children.Where(child => child.AtWork).Select(child => child.Session.Id).ToArray());
 
             var refused = await rpc.DeleteSessionTreeAsync(new(Epoch, "global", null, f.Global, f.Parent.SessionId, children.Root!.Title, children.DescendantIds),

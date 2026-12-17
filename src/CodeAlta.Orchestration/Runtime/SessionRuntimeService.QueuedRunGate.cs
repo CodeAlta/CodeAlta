@@ -20,7 +20,7 @@ public sealed partial class SessionRuntimeService
     {
         try
         {
-            return await gate(new QueuedRunAdmission(sessionId, work.Prompt.QueueItemId, work.Prompt.Kind), work.Entry.Attachment.Cancellation.Token).ConfigureAwait(false);
+            return await gate(new QueuedRunAdmission(sessionId, work.Prompt.QueueItemId, work.Prompt.Kind), work.Cancellation.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {

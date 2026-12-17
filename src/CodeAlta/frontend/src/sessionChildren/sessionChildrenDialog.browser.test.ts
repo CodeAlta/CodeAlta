@@ -119,6 +119,14 @@ test("the child sessions of a session show their tree across projects, chats and
     assert.equal(await wait(`!${confirm}`), true);
 
     // A session at work keeps the tree: the window says which, offers to stop sub-agents, and unlocks deletion once stopped.
+    await evaluate("childrenFixture.show(false, true, false, false, true)");
+    assert.equal(await wait(`${dialog}?.querySelector('.session-children-stop button:not(:disabled)')`), true);
+    await evaluate(`${dialog}.querySelector('.session-children-stop button').click()`);
+    assert.equal(await wait(`${confirm}?.querySelector('input[type=checkbox]')?.checked`), true);
+    await evaluate("childrenFixture.finish()");
+    assert.equal(await wait(`!${confirm} && !${dialog}.querySelector('.session-children-stop')`), true);
+    assert.deepEqual(await state("stops"), []);
+
     await evaluate("childrenFixture.show(false, true, false, false, false)");
     assert.equal(await wait(`${dialog} && ${rows}.length===4`), true);
     assert.match(await evaluate<string>(`${dialog}.querySelector('.session-children-note').textContent`), /Delete removes one session only/);

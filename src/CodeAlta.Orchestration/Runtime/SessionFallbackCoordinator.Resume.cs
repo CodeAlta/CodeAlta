@@ -231,7 +231,7 @@ internal sealed partial class SessionFallbackCoordinator
         PendingResume? replaced;
         lock (_gate)
         {
-            if (_closing.IsCancellationRequested) return false;
+            if (_closing.IsCancellationRequested || _runtime.GetAbortReason(notice.SessionId) is not null) return false;
             _resumes.Remove(notice.SessionId, out replaced);
             _resumes[notice.SessionId] = pending;
         }
@@ -246,7 +246,14 @@ internal sealed partial class SessionFallbackCoordinator
         await WriteCardAsync(notice.SessionId, AgentSessionUpdateKind.Warning,
             $"{stopped} Resumes {When(record.ResumeAt)} with {pending.ProviderName}.",
             Details(notice, failure, from.Ref, to: null, writer => WriteResume(writer, pending))).ConfigureAwait(false);
-        if (ResumeStore is { } store) await store.SaveAsync(record, CancellationToken.None).ConfigureAwait(false);
+        if (ResumeStore is { } store)
+        {
+            await store.SaveAsync(record, CancellationToken.None).ConfigureAwait(false);
+            // Cancellation may have removed the record before the asynchronous save finished.
+            bool removed;
+            lock (_gate) removed = !_closing.IsCancellationRequested && _resumes.GetValueOrDefault(record.SessionId) != pending;
+            if (removed) await ForgetAsync(pending).ConfigureAwait(false);
+        }
         Arm(pending);
         return true;
     }

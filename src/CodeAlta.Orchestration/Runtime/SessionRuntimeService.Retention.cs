@@ -104,6 +104,7 @@ public sealed partial class SessionRuntimeService
             if (!result.Deleted) return result.Status;
             pass?.AddFreedBytes(result.FreedBytes);
             lock (_identityGate) _retiredSessionIds.Add(candidate.SessionId);
+            ForgetAbortState(candidate.SessionId);
             try { await _agentSessionCatalog.NotifySessionDeletedAsync(candidate.SessionId, CancellationToken.None).ConfigureAwait(false); }
             catch (Exception) { return "deleted_reconciliation_pending"; }
             if (receipt is not null)
@@ -186,6 +187,7 @@ public sealed partial class SessionRuntimeService
             if (journalDeleted)
             {
                 lock (_identityGate) _retiredSessionIds.Add(owner);
+                ForgetAbortState(owner);
                 try { await _agentSessionCatalog.NotifySessionDeletedAsync(owner, CancellationToken.None).ConfigureAwait(false); }
                 catch (Exception) { /* The catalog finds the journal gone on its next listing. */ }
             }

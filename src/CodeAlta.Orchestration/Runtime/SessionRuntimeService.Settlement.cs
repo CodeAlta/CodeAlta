@@ -38,7 +38,10 @@ public sealed partial class SessionRuntimeService
     private readonly Dictionary<string, long> _descendantAbortSequences = new(StringComparer.OrdinalIgnoreCase);
     // Descendants whose automatic parent notifications are suppressed after an explicit stop-sub-agents action,
     // until a fresh prompt starts a new run on that descendant.
-    private readonly ConcurrentDictionary<string, long> _suppressedParentNotifications = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _suppressedParentNotifications = new(StringComparer.OrdinalIgnoreCase);
+    // Overlapping stops share the same targets. Do not send duplicate aborts or let a fresh run lift a hold
+    // while the first stop still owns the queue and journal of that session.
+    private readonly Dictionary<string, Task> _stopping = new(StringComparer.OrdinalIgnoreCase);
     private long _abortSequence;
 
     // Cancels any pending automatic fallback resume for a session being stopped; set by the command owner.
@@ -141,7 +144,7 @@ public sealed partial class SessionRuntimeService
             {
                 if (known.Contains(entry.SessionId)) continue;
                 if (string.Equals(entry.ParentSessionId, tree[index], StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(entry.CreatedBy?.SourceSessionId, tree[index], StringComparison.OrdinalIgnoreCase))
+                    || (entry.CreatedBy?.NoParent != true && string.Equals(entry.CreatedBy?.SourceSessionId, tree[index], StringComparison.OrdinalIgnoreCase)))
                 {
                     known.Add(entry.SessionId);
                     tree.Add(entry.SessionId);
@@ -315,210 +318,244 @@ public sealed partial class SessionRuntimeService
         ArgumentException.ThrowIfNullOrWhiteSpace(reason);
         reason = reason.Trim();
 
-        var allDescendants = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var stoppedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var stoppedOrdered = new List<string>();
-        var clearedQueued = 0;
-
-        void MarkStopped(string id)
-        {
-            if (stoppedIds.Add(id)) stoppedOrdered.Add(id);
-        }
-
-        // First pass reads both live runtime entries and persisted lineage (catches grandchildren below a detached child).
-        // Subsequent passes catch any child/grandchild spawned milliseconds before its parent's abort took effect.
-        const int MaxPasses = 4;
-        for (var pass = 0; pass < MaxPasses; pass++)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            IReadOnlyList<string> tree;
-            if (pass == 0)
-            {
-                try
-                {
-                    tree = await ListSessionTreeAsync(rootSessionId, cancellationToken).ConfigureAwait(false);
-                }
-                catch (Exception exception) when (exception is ObjectDisposedException or InvalidOperationException or IOException or UnauthorizedAccessException)
-                {
-                    tree = GetSessionTree(rootSessionId);
-                }
-            }
-            else
-            {
-                tree = GetSessionTree(rootSessionId);
-            }
-
-            var newDescendants = new List<string>();
-            foreach (var id in tree)
-            {
-                if (string.Equals(id, rootSessionId, StringComparison.OrdinalIgnoreCase)) continue;
-                if (allDescendants.Add(id)) newDescendants.Add(id);
-            }
-
-            var passTargets = new List<string>();
-            if (pass == 0 && includeRoot) passTargets.Add(rootSessionId);
-            passTargets.AddRange(newDescendants);
-
-            if (passTargets.Count == 0)
-            {
-                if (pass > 0) break;
-                // No local descendants and root not included; still check remote children below.
-                break;
-            }
-
-            // Atomically record abort sequences, holds, and parent-notification suppression before sending any cancel signal
-            // so concurrent child sends, queue drains, and error/idle parent notifications are blocked immediately.
-            lock (_abortGate)
-            {
-                var sequence = ++_abortSequence;
-                if (includeRoot)
-                {
-                    _abortSequences[rootSessionId] = sequence;
-                    _abortHolds[rootSessionId] = reason;
-                }
-                else
-                {
-                    _descendantAbortSequences[rootSessionId] = sequence;
-                }
-
-                foreach (var id in newDescendants)
-                {
-                    _abortHolds[id] = reason;
-                    _abortSequences[id] = sequence;
-                    _suppressedParentNotifications[id] = sequence;
-                }
-            }
-
-            // Identify which targets actually have active work so we record aborts and report accurate counts.
-            var atWork = new List<(string SessionId, AgentRunId? RunId, AgentRunId? LastRunId)>();
-            var runningScriptSessions = new HashSet<string>(ScriptRuns?.ListSessionsWithRunningScripts() ?? [], StringComparer.OrdinalIgnoreCase);
-            foreach (var sessionId in passTargets)
-            {
-                var probe = await ProbeSessionAsync(sessionId, cancellationToken).ConfigureAwait(false);
-                var entry = _entries.TryGetValue(sessionId, out var found) ? found : null;
-                var hasBgTasks = entry is not null && !entry.IsTerminated && entry.BackgroundTasks.Any(static task => task.Outcome is null);
-                var hasJobs = Jobs.List(sessionId).Any(static job => job.State == CodeAlta.Orchestration.Jobs.SessionJobState.Running);
-                var hasScripts = runningScriptSessions.Contains(sessionId);
-                var hasSend = OwnedSendActive?.Invoke(sessionId) == true;
-                if (probe.Busy || hasBgTasks || hasJobs || hasScripts || hasSend)
-                {
-                    atWork.Add((sessionId, entry?.ActiveRunId, entry?.LastRunId));
-                    MarkStopped(sessionId);
-                }
-            }
-
-            // Start all cancellation operations in parallel before awaiting any of them.
-            var stops = new List<Task>();
-            var queueClearTasks = new List<(string SessionId, Task<int> Task)>();
-            var resumeTasks = new List<(string SessionId, Task<bool> Task)>();
-
-            foreach (var sessionId in passTargets)
-            {
-                var isRoot = string.Equals(sessionId, rootSessionId, StringComparison.OrdinalIgnoreCase);
-                stops.Add(CancelOwnedSendAsync(sessionId, reason));
-                stops.Add(AbortQuietlyAsync(sessionId));
-
-                foreach (var job in Jobs.List(sessionId).Where(static job => job.State == CodeAlta.Orchestration.Jobs.SessionJobState.Running))
-                    stops.Add(Jobs.CancelAsync(job.Id, byUser: false, CancellationToken.None));
-
-                if (ScriptRuns is { } scripts) stops.Add(scripts.StopAsync(sessionId));
-
-                if (_entries.TryGetValue(sessionId, out var entry) && !entry.IsTerminated)
-                {
-                    foreach (var task in entry.BackgroundTasks.Where(static task => task.Outcome is null))
-                        stops.Add(StopBackgroundTaskQuietlyAsync(sessionId, task.TaskId));
-                }
-
-                if (RunAsks is { } asks && asks.CancelPendingForSession(sessionId) > 0)
-                    MarkStopped(sessionId);
-
-                if (CancelFallbackResume is { } cancelResume)
-                    resumeTasks.Add((sessionId, cancelResume(sessionId)));
-
-                if (!isRoot)
-                    queueClearTasks.Add((sessionId, CancelQueuedPromptsForAbortAsync(sessionId, onlyParentNotifyFrom: null)));
-            }
-
-            // Clear any already-queued parent notifications on the root from stopped descendants (keep user prompts!).
-            if (allDescendants.Count > 0)
-                queueClearTasks.Add((rootSessionId, CancelQueuedPromptsForAbortAsync(rootSessionId, onlyParentNotifyFrom: allDescendants)));
-
-            var stopping = Task.WhenAll(stops);
-            if (cancellationToken.CanBeCanceled && !stopping.IsCompleted && IsScriptChildBusy(rootSessionId))
-                stopping = HoldDuringScriptAbortAsync(rootSessionId, stopping);
-            await stopping.WaitAsync(cancellationToken).ConfigureAwait(false);
-
-            foreach (var (sessionId, resumeTask) in resumeTasks)
-            {
-                if (await resumeTask.WaitAsync(cancellationToken).ConfigureAwait(false))
-                    MarkStopped(sessionId);
-            }
-
-            foreach (var (sessionId, clearTask) in queueClearTasks)
-            {
-                var cleared = await clearTask.WaitAsync(cancellationToken).ConfigureAwait(false);
-                if (cleared > 0)
-                {
-                    clearedQueued += cleared;
-                    if (!string.Equals(sessionId, rootSessionId, StringComparison.OrdinalIgnoreCase))
-                        MarkStopped(sessionId);
-                }
-            }
-
-            foreach (var (sessionId, runId, lastRunId) in atWork)
-            {
-                await WhenRunEndedAsync(sessionId, cancellationToken).ConfigureAwait(false);
-                await RecordAbortAsync(sessionId, reason, runId ?? RunStartedSince(sessionId, lastRunId)).ConfigureAwait(false);
-            }
-
-            // Re-clear any queued prompts that may have raced while runs were winding down.
-            foreach (var id in newDescendants)
-                clearedQueued += await CancelQueuedPromptsForAbortAsync(id, onlyParentNotifyFrom: null).ConfigureAwait(false);
-            if (allDescendants.Count > 0)
-                clearedQueued += await CancelQueuedPromptsForAbortAsync(rootSessionId, onlyParentNotifyFrom: allDescendants).ConfigureAwait(false);
-        }
-
-        // Stop any remote (Fleet) child sessions whose parent is the root or any stopped descendant.
-        if (RemoteChildren is { } remote)
-        {
-            var localParents = new HashSet<string>(allDescendants, StringComparer.OrdinalIgnoreCase) { rootSessionId };
-            try
-            {
-                var remoteStopped = await remote.StopChildrenAsync(localParents, SuppressParentNotifications, cancellationToken).ConfigureAwait(false);
-                if (remoteStopped.Count > 0)
-                {
-                    SuppressParentNotifications(remoteStopped);
-                    foreach (var remoteId in remoteStopped) MarkStopped(remoteId);
-                    var remoteSet = new HashSet<string>(remoteStopped, StringComparer.OrdinalIgnoreCase);
-                    clearedQueued += await CancelQueuedPromptsForAbortAsync(rootSessionId, onlyParentNotifyFrom: remoteSet).ConfigureAwait(false);
-                }
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-            catch (Exception)
-            {
-                // Best-effort remote stop; local descendants are already stopped.
-            }
-        }
-
-        PulseSettlement();
-        return new StopSubAgentsResult(stoppedOrdered, clearedQueued);
+        // Cancellation ends the caller's wait, not an admitted stop halfway through cancelling the tree.
+        return await AdmitAsync(() => StopSubAgentsCoreAsync(rootSessionId, includeRoot, reason), cancellationToken)
+            .WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    internal void SuppressParentNotifications(IEnumerable<string> sessionIds)
+    /// <summary>Stops one child a peer is authorized to drive, not any other session on this machine.</summary>
+    /// <param name="expected">The attachment and turn observed by the peer.</param>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <returns>What was stopped, empty if the observed turn changed.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="expected"/> is null.</exception>
+    /// <exception cref="ArgumentException">The session id is blank.</exception>
+    public Task<StopSubAgentsResult> StopChildSessionAsync(SessionRuntimeCurrentState expected, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(expected);
+        ArgumentException.ThrowIfNullOrWhiteSpace(expected.SessionId);
+        return AdmitAsync(() => StopSubAgentsCoreAsync(expected.SessionId, true, "stopped by user", expected), cancellationToken)
+            .WaitAsync(cancellationToken);
+    }
+
+    private async Task<StopSubAgentsResult> StopSubAgentsCoreAsync(string rootSessionId, bool includeRoot, string reason,
+        SessionRuntimeCurrentState? singleChild = null)
+    {
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var descendants = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var stopped = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var remoteTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var previousHolds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var cleared = 0;
+        try
+        {
+            while (true)
+            {
+                // Fence live sessions before the first catalog read can yield to a child delivery.
+                // Later passes include persisted lineage: a grandchild can be below a detached parent.
+                IReadOnlyList<string> tree = singleChild is not null ? [rootSessionId]
+                    : reserved.Count == 0 ? GetSessionTree(rootSessionId)
+                    : await ListSessionTreeAsync(rootSessionId).ConfigureAwait(false);
+                var targets = tree.Where(id => !reserved.Contains(id)).ToArray();
+                if (targets.Length == 0) break;
+
+                Task? overlap = null;
+                lock (_abortGate)
+                {
+                    foreach (var id in targets)
+                    {
+                        if (_stopping.TryGetValue(id, out overlap)) break;
+                    }
+                    if (overlap is null)
+                    {
+                        if (singleChild is not null)
+                        {
+                            var current = _entries.GetValueOrDefault(rootSessionId);
+                            if (singleChild.RuntimeInstanceId != _runtimeInstanceId
+                                || current?.Attachment.Ordinal != singleChild.Entry?.AttachmentGeneration
+                                || current?.ActiveRunId?.Value != singleChild.Entry?.ActiveRunId)
+                                return new StopSubAgentsResult([], 0);
+                        }
+                        var sequence = ++_abortSequence;
+                        if (singleChild is null) _descendantAbortSequences[rootSessionId] = sequence;
+                        foreach (var id in targets)
+                        {
+                            reserved.Add(id);
+                            _stopping[id] = done.Task;
+                            if (singleChild is not null || !string.Equals(id, rootSessionId, StringComparison.OrdinalIgnoreCase))
+                            {
+                                descendants.Add(id);
+                                _suppressedParentNotifications.Add(id);
+                            }
+                            else if (!includeRoot) continue;
+
+                            if (!_abortHolds.TryAdd(id, reason)) previousHolds.Add(id);
+                            _abortSequences[id] = sequence;
+                        }
+                    }
+                }
+                if (overlap is not null)
+                {
+                    await overlap.ConfigureAwait(false);
+                    continue;
+                }
+
+                // Start discovery on the peers before local cancellation can free slots or trigger a delivery.
+                var remote = StopRemoteAsync(new HashSet<string>(targets, StringComparer.OrdinalIgnoreCase));
+                var pass = targets.Where(id => includeRoot || descendants.Contains(id)).ToArray();
+                var scripts = new HashSet<string>(ScriptRuns?.ListSessionsWithRunningScripts() ?? [], StringComparer.OrdinalIgnoreCase);
+                var atWork = new List<(string SessionId, AgentRunId? RunId, AgentRunId? LastRunId)>();
+                foreach (var id in pass)
+                {
+                    // A child's retention claim also protects its ancestors. It is not work *of* those ancestors.
+                    var entry = _entries.GetValueOrDefault(id);
+                    if (entry is { IsTerminated: false } && (entry.HasActiveRun || entry.QueueDrainInProgress
+                            || entry.BackgroundTasks.Any(static task => task.Outcome is null))
+                        || _forwarding.HasSessionWork(id) || OwnedWork?.Invoke(id) == true
+                        || Jobs.HasUnsettled(id) || scripts.Contains(id))
+                    {
+                        atWork.Add((id, entry?.ActiveRunId, entry?.LastRunId));
+                        stopped.Add(id);
+                    }
+                }
+
+                // Launch every cancellation before joining any: a parent may itself be waiting on a child.
+                var stops = new List<Task>();
+                var resumes = new List<(string Id, Task<bool> Task)>();
+                var queues = new List<(string Id, Task<int> Task)>();
+                foreach (var id in pass)
+                {
+                    stops.Add(CancelOwnedSendAsync(id, reason));
+                    if (stopped.Contains(id) && _entries.ContainsKey(id)) stops.Add(AbortQuietlyAsync(id));
+                    foreach (var job in Jobs.List(id).Where(static job => job.State == CodeAlta.Orchestration.Jobs.SessionJobState.Running))
+                        stops.Add(Jobs.CancelAsync(job.Id, byUser: false, CancellationToken.None));
+                    if (ScriptRuns is { } runs) stops.Add(runs.StopAsync(id));
+                    if (_entries.TryGetValue(id, out var entry) && !entry.IsTerminated)
+                    {
+                        foreach (var task in entry.BackgroundTasks.Where(static task => task.Outcome is null))
+                            stops.Add(StopBackgroundTaskQuietlyAsync(id, task.TaskId));
+                    }
+                    if (RunAsks?.CancelPendingForSession(id) > 0) stopped.Add(id);
+                    if (CancelFallbackResume is { } cancelResume) resumes.Add((id, cancelResume(id)));
+                    if (descendants.Contains(id)) queues.Add((id, CancelQueuedPromptsForAbortAsync(id)));
+                }
+                if (singleChild is null && (includeRoot || descendants.Count > 0))
+                    queues.Add((rootSessionId, CancelQueuedPromptsForAbortAsync(rootSessionId, descendants, pauseSubmission: includeRoot)));
+
+                // Do not release the reservations on a failed operation while another one can still write.
+                stops.AddRange(resumes.Select(static pair => pair.Task));
+                stops.AddRange(queues.Select(static pair => pair.Task));
+                stops.Add(remote);
+                await Task.WhenAll(stops).ConfigureAwait(false);
+                foreach (var (id, task) in resumes)
+                    if (await task.ConfigureAwait(false)) stopped.Add(id);
+                foreach (var (id, task) in queues)
+                {
+                    var count = await task.ConfigureAwait(false);
+                    cleared += count;
+                    if (count > 0 && descendants.Contains(id)) stopped.Add(id);
+                }
+
+                foreach (var (id, runId, lastRunId) in atWork)
+                {
+                    await WhenRunEndedAsync(id, CancellationToken.None).ConfigureAwait(false);
+                    RunAsks?.CancelPendingForSession(id);
+                    await RecordAbortAsync(id, reason, runId ?? RunStartedSince(id, lastRunId)).ConfigureAwait(false);
+                }
+
+                foreach (var id in await remote.ConfigureAwait(false)) stopped.Add(id);
+            }
+
+            // Cover handoffs from a previous pass and remote deliveries queued before the abort.
+            foreach (var id in descendants)
+            {
+                var count = await CancelQueuedPromptsForAbortAsync(id).ConfigureAwait(false);
+                if (count > 0) stopped.Add(id);
+                cleared += count;
+            }
+            if (singleChild is null)
+            {
+                descendants.UnionWith(remoteTargets);
+                if (descendants.Count > 0)
+                    cleared += await CancelQueuedPromptsForAbortAsync(rootSessionId, descendants).ConfigureAwait(false);
+            }
+            return new StopSubAgentsResult([.. stopped], cleared);
+        }
+        finally
+        {
+            lock (_abortGate)
+            {
+                foreach (var id in reserved)
+                {
+                    _stopping.Remove(id);
+                    if (stopped.Contains(id) || previousHolds.Contains(id)) continue;
+                    if (includeRoot || descendants.Contains(id))
+                    {
+                        _abortHolds.TryRemove(id, out _);
+                        _suppressedParentNotifications.Remove(id);
+                    }
+                }
+                foreach (var id in remoteTargets)
+                    if (!reserved.Contains(id)) _suppressedParentNotifications.Remove(id);
+            }
+            done.TrySetResult();
+            PulseSettlement();
+        }
+
+        async Task<IReadOnlyList<string>> StopRemoteAsync(IReadOnlySet<string> parents)
+        {
+            if (singleChild is not null || RemoteChildren is not { } remote) return [];
+            try
+            {
+                return await remote.StopChildrenAsync(parents, ids =>
+                {
+                    lock (_abortGate)
+                    {
+                        remoteTargets.UnionWith(ids);
+                        _suppressedParentNotifications.UnionWith(ids);
+                    }
+                }, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                // Best-effort remote stop; local descendants must still be stopped.
+                return [];
+            }
+        }
+    }
+
+    private void ThrowIfStoppingChildren(string? parent, string? creator)
+    {
+        lock (_abortGate)
+            if ((parent is not null && _stopping.ContainsKey(parent)) || (creator is not null && _stopping.ContainsKey(creator)))
+                throw new InvalidOperationException("The session is stopping its sub-agents.");
+    }
+
+    private bool IsStoppedDelivery(string sessionId, long admitted)
+    {
+        lock (_abortGate) return _abortHolds.ContainsKey(sessionId) || _abortSequences.GetValueOrDefault(sessionId) > admitted;
+    }
+
+    private bool IsParentNotificationSuppressed(string? sourceSessionId, string parentSessionId, long admitted)
+    {
+        // Check the parent too: a remote delivery can be resolving its correlation, or a child not
+        // discovered yet can finish, before the stop has the full list of sources.
+        lock (_abortGate)
+            return _stopping.ContainsKey(parentSessionId) || _descendantAbortSequences.GetValueOrDefault(parentSessionId) > admitted
+                || (sourceSessionId is not null && (_suppressedParentNotifications.Contains(sourceSessionId)
+                    || _abortSequences.GetValueOrDefault(sourceSessionId) > admitted));
+    }
+
+    private void ForgetAbortState(string sessionId)
     {
         lock (_abortGate)
         {
-            var sequence = _abortSequence;
-            foreach (var sessionId in sessionIds)
-            {
-                if (!string.IsNullOrWhiteSpace(sessionId))
-                    _suppressedParentNotifications[sessionId] = sequence;
-            }
+            _abortSequences.Remove(sessionId);
+            _descendantAbortSequences.Remove(sessionId);
+            _abortHolds.TryRemove(sessionId, out _);
+            _suppressedParentNotifications.Remove(sessionId);
         }
     }
-
-    internal bool IsParentNotificationSuppressed(string? sourceSessionId)
-        => !string.IsNullOrWhiteSpace(sourceSessionId) && _suppressedParentNotifications.ContainsKey(sourceSessionId);
 
     private async Task StopBackgroundTaskQuietlyAsync(string sessionId, string taskId)
     {
@@ -553,8 +590,11 @@ public sealed partial class SessionRuntimeService
         lock (_abortGate)
         {
             if (_abortSequence != admittedSequence && AbortedSince(session, admittedSequence)) return false;
+            if ((_stopping.ContainsKey(session.SessionId) && _abortHolds.ContainsKey(session.SessionId))
+                || (session.ParentSessionId is { } parent && _stopping.ContainsKey(parent))
+                || (session.CreatedBy is { NoParent: false, SourceSessionId: { } creator } && _stopping.ContainsKey(creator))) return false;
             _abortHolds.TryRemove(session.SessionId, out _);
-            _suppressedParentNotifications.TryRemove(session.SessionId, out _);
+            _suppressedParentNotifications.Remove(session.SessionId);
             return true;
         }
     }
@@ -568,7 +608,10 @@ public sealed partial class SessionRuntimeService
             if (_abortHolds.ContainsKey(session.SessionId)) return true;
             if (_abortSequence != admittedSequence && AbortedSince(session, admittedSequence))
             {
-                _abortHolds.TryAdd(session.SessionId, "Aborted by ancestor.");
+                // Only an undiscovered child needs a hold here. An explicitly targeted session whose
+                // hold was lifted by a fresh send must not be stopped again by its old drain.
+                if (_abortSequences.GetValueOrDefault(session.SessionId) <= admittedSequence)
+                    _abortHolds.TryAdd(session.SessionId, "Aborted by ancestor.");
                 return true;
             }
 
@@ -578,7 +621,7 @@ public sealed partial class SessionRuntimeService
 
     private bool AbortedSince(SessionViewDescriptor session, long admittedSequence)
     {
-        var lineage = new Stack<string?>([session.SessionId, session.ParentSessionId, session.CreatedBy?.SourceSessionId]);
+        var lineage = new Stack<string?>([session.SessionId, session.ParentSessionId, session.CreatedBy?.NoParent == true ? null : session.CreatedBy?.SourceSessionId]);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         while (lineage.TryPop(out var sessionId))
         {
@@ -589,7 +632,7 @@ public sealed partial class SessionRuntimeService
                 return true;
             if (!_entries.TryGetValue(sessionId, out var entry)) continue;
             lineage.Push(entry.ParentSessionId);
-            lineage.Push(entry.CreatedBy?.SourceSessionId);
+            if (entry.CreatedBy?.NoParent != true) lineage.Push(entry.CreatedBy?.SourceSessionId);
         }
 
         return false;

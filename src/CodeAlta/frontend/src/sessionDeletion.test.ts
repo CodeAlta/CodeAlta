@@ -51,7 +51,7 @@ test("a truncated catalog confirms a deletion by asking the host whether that se
 
 test("the host says a session is absent only when it reads every session and finds none with that id", async () => {
   const replyFor = (status: string, overrides = {}) => async () => ({ status, hostEpoch: epoch, sessionId: "s1", root: null, rootAtWork: false,
-    children: [], descendantIds: [], directCount: 0, totalCount: 0, truncated: false, ...overrides });
+    children: [], descendantIds: [], directCount: 0, totalCount: 0, activeChildCount: 0, truncated: false, ...overrides });
   assert.equal(await hostSessionPresence(replyFor("session_missing"), epoch)("s1"), "absent");
   assert.equal(await hostSessionPresence(replyFor("ok", { root: snapshot.sessions[0] }), epoch)("s1"), "present");
   assert.equal(await hostSessionPresence(replyFor("read_failed"), epoch)("s1"), "unknown");

@@ -106,7 +106,9 @@ public sealed class SessionQueueOfDetachedSessionTests
 
     // Aborting a parent tree while a detached child is mid-attachment prevents the queued prompt from starting a turn.
     [TestMethod]
-    public async Task AbortingAParentWhileDetachedChildAttachesForQueue_StopsChildFromRunning()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task AbortingAParentWhileDetachedChildAttachesForQueue_StopsChildFromRunning(bool subAgentsOnly)
     {
         await using var root = new HeadlessTestRoot();
         var provider = new ScriptedTurnProvider();
@@ -138,7 +140,18 @@ public sealed class SessionQueueOfDetachedSessionTests
         {
             await host.RuntimeService.QueuePromptAsync(detachedChild, "must not run after parent abort", "queue", submittedBy: null);
             await attachEntered.Task.WithinAsync(Hang);
-            await host.RuntimeService.AbortTreeAsync(parent.SessionId, "cancelled").WithinAsync(Hang);
+            if (subAgentsOnly)
+            {
+                var result = await host.Commands.StopSubAgentsAsync(parent.SessionId).WithinAsync(Hang);
+                CollectionAssert.AreEquivalent(new[] { child.SessionId }, result.Stopped.ToArray());
+                Assert.AreEqual(1, result.ClearedQueuedPrompts);
+                Assert.AreEqual(0, (await host.RuntimeService.GetQueuedPromptsAsync(detachedChild)).Count);
+                Assert.IsNull(host.RuntimeService.GetAbortReason(parent.SessionId));
+                // A fresh direct send can finish before the stale attachment attempt returns.
+                await host.RuntimeService.SendAsync(detachedChild, HeadlessTestRoot.Options(provider, root.ProjectRoot),
+                    new AgentSendOptions { Input = AgentInput.Text("explicit continuation") }).WithinAsync(Hang);
+            }
+            else await host.RuntimeService.AbortTreeAsync(parent.SessionId, "cancelled").WithinAsync(Hang);
         }
         finally
         {
@@ -147,7 +160,8 @@ public sealed class SessionQueueOfDetachedSessionTests
         }
 
         await host.RuntimeService.WhenSettledAsync(child.SessionId).WithinAsync(Hang);
-        Assert.AreEqual(1, provider.RequestsOf(child.SessionId).Length, "aborted tree child must not invoke provider");
+        Assert.AreEqual(subAgentsOnly ? 2 : 1, provider.RequestsOf(child.SessionId).Length, "the cancelled item must not invoke the provider");
+        if (subAgentsOnly) Assert.IsNull(host.RuntimeService.GetAbortReason(child.SessionId), "the old drain must not restore the hold");
     }
 
     // Reattaching a detached session for its queue passes the resolved space filter and refreshed session options to SessionTools.

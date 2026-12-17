@@ -75,7 +75,7 @@ internal sealed partial class WorkspaceService
             var remote = children.Where(static child => child.Session.MachineId is not null).ToArray();
             return new("ok", _importEpoch, root.SessionId, rootRow, atWork.Contains(root.SessionId), children, complete ? ids : [],
                 descendants.Count(static descendant => descendant.Depth == 1) + remote.Count(static child => child.Depth == 1), descendants.Count + remote.Length,
-                children.Length - remote.Length < descendants.Count);
+                children.Length - remote.Length < descendants.Count, ids.Count(atWork.Contains) + remote.Count(static child => child.AtWork));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (ObjectDisposedException) { return Reply("closed"); }
@@ -163,8 +163,9 @@ internal sealed record WorkspaceSessionChildrenRequest(string ExpectedHostEpoch,
 /// <param name="DirectCount">The children of the session.</param>
 /// <param name="TotalCount">All its descendants.</param>
 /// <param name="Truncated">Some descendants are not in <paramref name="Children"/>.</param>
+/// <param name="ActiveChildCount">Descendants at work, including those below the row limit.</param>
 internal sealed record WorkspaceSessionChildrenResponse(string Status, string? HostEpoch, string? SessionId, WorkspaceSession? Root, bool RootAtWork,
-    IReadOnlyList<WorkspaceSessionChild> Children, IReadOnlyList<string> DescendantIds, int DirectCount, int TotalCount, bool Truncated);
+    IReadOnlyList<WorkspaceSessionChild> Children, IReadOnlyList<string> DescendantIds, int DirectCount, int TotalCount, bool Truncated, int ActiveChildCount = 0);
 
 /// <summary>A session below another one.</summary>
 /// <param name="Session">The session, as the lists show it.</param>

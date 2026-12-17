@@ -147,57 +147,74 @@ internal sealed class DesktopRemoteChildren : IRemoteChildSessions, IAsyncDispos
         ArgumentNullException.ThrowIfNull(localParentIds);
         if (localParentIds.Count == 0) return [];
 
-        var targets = new Dictionary<string, (RemoteSessionHost Host, Guid? ScriptOperationId)>(StringComparer.OrdinalIgnoreCase);
+        var targets = new Dictionary<string, (RemoteSessionHost Host, string Parent, Guid? ScriptOperationId)>(StringComparer.OrdinalIgnoreCase);
         DesktopRemoteChild[] remembered;
         lock (_gate) remembered = [.. _children];
-        foreach (var child in remembered)
-        {
-            if (!localParentIds.Contains(child.ParentSessionId)) continue;
-            var host = _fleet.Hosts.FirstOrDefault(candidate => string.Equals(candidate.MachineId, child.MachineId, StringComparison.Ordinal));
-            if (host is null) continue;
-            var scriptOp = _answers.TryGetValue(child.ChildSessionId, out var waiter) ? waiter.Operation : child.ScriptOperationId;
-            targets[child.ChildSessionId] = (host, scriptOp);
-        }
-
         foreach (var host in _fleet.Hosts)
         {
-            foreach (var session in host.Listing.Sessions)
+            // Keep the machine boundary: an id in another machine's listing is not a local parent.
+            var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var child in remembered)
             {
-                if (session.ParentSessionId is not { } parent || !localParentIds.Contains(parent)) continue;
-                if (session.ParentMachineId is not null && session.ParentMachineId != _fleet.DeviceId) continue;
-                if (session.State is not ("working" or "waiting")) continue;
-                targets.TryAdd(session.Id, (host, _answers.TryGetValue(session.Id, out var waiter) ? waiter.Operation : null));
+                if (child.MachineId != host.MachineId || !localParentIds.Contains(child.ParentSessionId)) continue;
+                known.Add(child.ChildSessionId);
+                targets[child.ChildSessionId] = (host, child.ParentSessionId, child.ScriptOperationId);
+            }
+
+            var listed = host.Listing.Sessions;
+            var changed = true;
+            while (changed)
+            {
+                changed = false;
+                foreach (var child in listed)
+                {
+                    if (child.ParentSessionId is not { } parent || known.Contains(child.Id)) continue;
+                    if (child.ParentMachineId is { } machine
+                        ? machine != _fleet.DeviceId || !localParentIds.Contains(parent)
+                        : !known.Contains(parent) && !localParentIds.Contains(parent)) continue;
+                    known.Add(child.Id);
+                    changed = true;
+                    // Walk through idle parents to their active children, including sends waiting for a seat.
+                    if (child.State is "working" or "waiting" || child.QueuedPosition is not null)
+                        targets.TryAdd(child.Id, (host, parent, null));
+                }
             }
         }
 
         if (targets.Count == 0) return [];
         onTargeting?.Invoke([.. targets.Keys]);
-
         var stopped = new ConcurrentBag<string>();
+        var stoppedRuns = new ConcurrentBag<string>();
         await Task.WhenAll(targets.Select(async pair =>
         {
-            var (childId, (host, scriptOp)) = pair;
+            var (childId, (host, parent, scriptOp)) = pair;
             using var grace = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             grace.CancelAfter(OnlineWait);
             try
             {
                 if (await OnlineAsync(host, grace.Token).ConfigureAwait(false) is not { } client) return;
-                if (scriptOp is { } operation)
+                _answers.TryGetValue(childId, out var waiter);
+                if ((waiter?.Operation ?? scriptOp) is { } operation)
                 {
-                    var result = await client.AbortAsync(new FleetAbortParams(childId) { ScriptOperationId = operation },
+                    var script = await client.AbortAsync(new FleetAbortParams(childId) { ScriptOperationId = operation },
                         Guid.NewGuid().ToString("N"), grace.Token).ConfigureAwait(false);
-                    if (result.Status is "accepted" or "replay") stopped.Add(childId);
-                    return;
+                    if (script.Status is "accepted" or "replay")
+                    {
+                        stopped.Add(childId);
+                        waiter?.Answer.TrySetResult(new RemoteChildAnswer("failed", null, "Stopped by user."));
+                        return;
+                    }
+                    // A finished script's operation is kept for late deliveries. The child may now run a direct prompt.
+                    if (waiter is not null || script.Status != "unknown_target") return;
                 }
 
                 var state = await client.GetSessionStateAsync(childId, grace.Token).ConfigureAwait(false);
-                if (state.RuntimeInstanceId is { } runtime && runtime != Guid.Empty
-                    && state.AttachmentGeneration is { } generation && generation > 0
-                    && !string.IsNullOrWhiteSpace(state.ActiveRunId))
+                var result = await client.AbortAsync(new FleetAbortParams(childId, null, state.RuntimeInstanceId, state.AttachmentGeneration, state.ActiveRunId)
+                    { ChildOf = parent }, Guid.NewGuid().ToString("N"), grace.Token).ConfigureAwait(false);
+                if (result.Status is "accepted" or "replay")
                 {
-                    var result = await client.AbortAsync(new FleetAbortParams(childId, null, runtime, generation, state.ActiveRunId),
-                        Guid.NewGuid().ToString("N"), grace.Token).ConfigureAwait(false);
-                    if (result.Status is "accepted" or "replay") stopped.Add(childId);
+                    stopped.Add(childId);
+                    if (state.ActiveRunId is { } runId) stoppedRuns.Add(StoppedRunKey(host.MachineId!, childId, runId));
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
@@ -207,6 +224,9 @@ internal sealed class DesktopRemoteChildren : IRemoteChildSessions, IAsyncDispos
             }
         })).ConfigureAwait(false);
 
+        // Old peers can send the cancellation after accepting the abort. Remember only that run
+        // in the bounded delivery receipts, never silence the child's future answers.
+        Receive([.. stoppedRuns]);
         return [.. stopped];
     }
 
@@ -497,7 +517,8 @@ internal sealed class DesktopRemoteChildren : IRemoteChildSessions, IAsyncDispos
                 foreach (var delivery in taken.Deliveries)
                 {
                     var key = ReceivedKey(machineId, delivery.Id);
-                    if (HasReceived(key) || received.Contains(key, StringComparer.Ordinal))
+                    if (HasReceived(key) || received.Contains(key, StringComparer.Ordinal)
+                        || (delivery.RunId is { } runId && HasReceived(StoppedRunKey(machineId, delivery.ChildSessionId, runId))))
                     {
                         // Delivered at an earlier round, whose acknowledgement did not reach the machine, or earlier in this one.
                         done.Add(delivery.Id);
@@ -603,6 +624,9 @@ internal sealed class DesktopRemoteChildren : IRemoteChildSessions, IAsyncDispos
     }
 
     private static string ReceivedKey(string machineId, string deliveryId) => machineId + "/" + deliveryId;
+
+    private static string StoppedRunKey(string machineId, string childId, string runId)
+        => $"stopped/{machineId}/{childId}/{runId}";
 
     private bool HasReceived(string key)
     {

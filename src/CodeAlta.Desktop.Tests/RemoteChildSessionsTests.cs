@@ -113,6 +113,51 @@ public sealed class RemoteChildSessionsTests
         Assert.AreEqual(("test-node", parent.SessionId), (report!.MachineName, report.ParentSessionId));
     }
 
+    [TestMethod]
+    public async Task StopSubAgents_ClearsRemoteQueue_AndAllowsTheNextAnswer()
+    {
+        var token = TestContext.CancellationToken;
+        await using var two = await TwoHosts.StartAsync(token);
+        var parent = await two.CreateParentAsync(token);
+        two.Node.Service.AgentSessions.WritePolicy(new FleetAgentPolicyInfo(["default"]));
+        var prompts = RecordPrompts(two.ParentProvider, 2);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        two.Node.Provider.Turns.Enqueue(ScriptedFleetProvider.WaitThenReply(release.Task, "never", entered));
+        var created = await two.Children.CreateAsync(Request(parent.SessionId, "First turn."), token);
+        Assert.AreEqual("created", created.Status, created.Message);
+        var childId = created.SessionId!;
+        await entered.Task.WithinAsync(Patience, token);
+        var runtime = two.Node.Host.RuntimeService;
+        var runId = (await runtime.GetCurrentStateAsync(childId, token)).Entry?.ActiveRunId;
+        Assert.IsNotNull(runId);
+        var child = await runtime.TryGetRecoverableSessionAsync(childId, token);
+        Assert.IsNotNull(child);
+        try
+        {
+            await runtime.QueuePromptAsync(child, "Must not run.", "queue", null, token);
+            var result = await two.Desktop.Commands.StopSubAgentsAsync(parent.SessionId, cancellationToken: token).WithinAsync(Patience, token);
+            CollectionAssert.AreEquivalent(new[] { childId }, result.Stopped.ToArray());
+            await runtime.WhenSettledAsync(childId, token).WithinAsync(Patience, token);
+            Assert.AreEqual(0, (await runtime.GetQueuedPromptsAsync(child, token)).Count);
+            Assert.AreEqual(1, two.Node.Provider.Prompts.Count);
+        }
+        finally { release.TrySetResult(); }
+
+        // A delivery already in the peer's outbox can arrive even after the abort was acknowledged.
+        await two.Node.Service.AgentSessions.EnqueueAsync(new RemoteParentNotification(childId, null, parent.SessionId, two.Fleet.DeviceId,
+            "error", "Late cancellation.", runId, "cancelled"));
+        await WaitForAsync(() => two.Node.Service.AgentSessions.Take(two.Fleet.DeviceId, 10).Count == 0, "late delivery acknowledged", token);
+        Assert.AreEqual(0, prompts.Count);
+        await WaitForAsync(() => two.Machine.Listing.Sessions.Any(session => session.Id == childId && session.State == "idle"), "idle child", token);
+        two.Node.Provider.Turns.Enqueue((_, _) => Task.FromResult(ScriptedFleetProvider.Answer("New answer.")));
+        var sent = await two.Children.SendAsync(new RemoteMessageRequest(parent.SessionId, childId, "Continue.", "send")
+            { SpaceId = "default", Floor = await two.Desktop.RuntimeService.GetFleetFloorAsync(parent.SessionId, token) }, token);
+        Assert.AreEqual("accepted", sent.Status, sent.Message);
+        await WaitForAsync(() => prompts.Any(prompt => prompt.Contains("New answer.", StringComparison.Ordinal)), "the next answer", token);
+        Assert.AreEqual(1, prompts.Count);
+    }
+
     // `--queue-if-busy` queues only while a turn of the session runs, as for a session of this computer: a prompt to an idle
     // session of another machine starts its turn, and the agent is told it was accepted.
     [TestMethod]

@@ -23,7 +23,7 @@ const reply = (changes: Partial<WorkspaceSessionChildrenResponse> = {}): Workspa
     { session: fixtureSession("grandchild"), parentSessionId: "child", depth: 2, atWork: false },
     { session: fixtureSession("second"), parentSessionId: "parent", depth: 1, atWork: false },
   ],
-  descendantIds: ["child", "grandchild", "second"], directCount: 2, totalCount: 3, truncated: false, ...changes,
+  descendantIds: ["child", "grandchild", "second"], directCount: 2, totalCount: 3, activeChildCount: 0, truncated: false, ...changes,
 });
 
 test("the child sessions are read from the host, which answers about the session asked", async () => {
@@ -56,6 +56,10 @@ test("a tree is deleted in one go only when the host listed it all and nothing i
   assert.equal(treeDeletable(working), false);
   assert.deepEqual(sessionsAtWork({ ...tree, rootAtWork: true }).map(session => session.id), ["parent"]);
   assert.equal(treeDeletable({ ...tree, rootAtWork: true }), false);
+  const truncated = await readSessionChildren(async () => reply({ truncated: true, activeChildCount: 2 }), epoch, "parent");
+  assert.equal(truncated.kind, "read");
+  assert.equal(truncated.value.activeChildCount, 2, "Count sessions at work even below the displayed rows.");
+  assert.equal(treeDeletable(truncated.value), false);
   // More descendants than the host gives the identities of: never a partial confirmation.
   assert.equal(treeDeletable({ ...tree, descendantIds: [] }), false);
   assert.equal(treeDeletable({ ...tree, children: [], descendantIds: [], direct: 0, total: 0 }), false);
@@ -159,7 +163,7 @@ test("every refusal is told in the words of the window, in every language", () =
 test("the sessions a tree deletion deletes include the descendants the window does not show, as far as it knows them", () => {
   const shown = fixtureSession("child");
   const tree: SessionChildren = { root: fixtureSession("parent"), rootAtWork: false, children: [{ session: shown, parentSessionId: "parent", depth: 1, atWork: false }],
-    descendantIds: ["child", "hidden", "unknown"], direct: 1, total: 3, truncated: true };
+    descendantIds: ["child", "hidden", "unknown"], direct: 1, total: 3, activeChildCount: 0, truncated: true };
   const listed = [fixtureSession("parent"), fixtureSession("hidden"), fixtureSession("outside")];
   // "unknown" is in no list the window has: it cannot be named, and "outside" is not part of the tree.
   assert.deepEqual(treeSessions(tree, listed).map(session => session.id), ["parent", "child", "hidden"]);

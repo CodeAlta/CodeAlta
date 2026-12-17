@@ -19,6 +19,7 @@ public sealed partial class SessionRuntimeService
     private void NotifySessionDeleted(string sessionId)
     {
         ForgetArtifactViewNote(sessionId);
+        ForgetAbortState(sessionId);
         try { SessionDeleted?.Invoke(sessionId); }
         catch (Exception) { /* The session is deleted whatever a listener does. */ }
     }

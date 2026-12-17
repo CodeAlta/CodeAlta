@@ -12,19 +12,19 @@ test("stopSessionSubAgents validates epoch, response identity, and error statuse
   const calls: unknown[] = [];
   const ok = await stopSessionSubAgents(async request => {
     calls.push(request);
-    return { status: "ok", epoch: "ep-1", sessionId: "parent-1", stoppedCount: 3, clearedQueuedPrompts: 2 };
+    return { status: "ok", epoch: "ep-1", sessionId: "parent-1", stoppedCount: 3, clearedQueuedPrompts: 2, rootStopped: true };
   }, "ep-1", "parent-1", true);
   assert.deepEqual(calls, [{ expectedEpoch: "ep-1", sessionId: "parent-1", includeRoot: true }]);
-  assert.deepEqual(ok, { kind: "stopped", stoppedCount: 3, clearedQueuedPrompts: 2, includeRoot: true });
+  assert.deepEqual(ok, { kind: "stopped", stoppedCount: 3, clearedQueuedPrompts: 2, rootStopped: true });
 
   const stale = await stopSessionSubAgents(
-    async () => ({ status: "stale_epoch", epoch: "ep-2", sessionId: "parent-1", stoppedCount: 0, clearedQueuedPrompts: 0 }),
+    async () => ({ status: "stale_epoch", epoch: "ep-2", sessionId: "parent-1", stoppedCount: 0, clearedQueuedPrompts: 0, rootStopped: false }),
     "ep-1", "parent-1", false,
   );
   assert.deepEqual(stale, { kind: "error", code: "stale_epoch" });
 
   const mismatched = await stopSessionSubAgents(
-    async () => ({ status: "ok", epoch: "ep-1", sessionId: "other-session", stoppedCount: 1, clearedQueuedPrompts: 0 }),
+    async () => ({ status: "ok", epoch: "ep-1", sessionId: "other-session", stoppedCount: 1, clearedQueuedPrompts: 0, rootStopped: false }),
     "ep-1", "parent-1", false,
   );
   assert.deepEqual(mismatched, { kind: "error", code: "failed" });
@@ -33,18 +33,26 @@ test("stopSessionSubAgents validates epoch, response identity, and error statuse
   assert.deepEqual(thrown, { kind: "error", code: "failed" });
 });
 
+test("a parent finishing before the stop does not take a child out of the reported count", async () => {
+  const result = await stopSessionSubAgents(async () => ({
+    status: "ok", epoch: "ep", sessionId: "parent", stoppedCount: 1, rootStopped: false, clearedQueuedPrompts: 0,
+  }), "ep", "parent", true);
+  assert.equal(result.kind, "stopped");
+  assert.equal(stopSubAgentsSuccessNotice(result).key, "Stopped 1 sub-agent.");
+});
+
 test("stopSubAgentsSuccessNotice and stopSubAgentsFailureMessage map every count and status", () => {
-  assert.deepEqual(stopSubAgentsSuccessNotice({ kind: "stopped", stoppedCount: 0, clearedQueuedPrompts: 0, includeRoot: false }),
+  assert.deepEqual(stopSubAgentsSuccessNotice({ kind: "stopped", stoppedCount: 0, clearedQueuedPrompts: 0, rootStopped: false }),
     { key: "No active sub-agents to stop.", tone: "info" });
-  assert.deepEqual(stopSubAgentsSuccessNotice({ kind: "stopped", stoppedCount: 1, clearedQueuedPrompts: 0, includeRoot: false }),
+  assert.deepEqual(stopSubAgentsSuccessNotice({ kind: "stopped", stoppedCount: 1, clearedQueuedPrompts: 0, rootStopped: false }),
     { key: "Stopped 1 sub-agent.", tone: "success" });
-  assert.deepEqual(stopSubAgentsSuccessNotice({ kind: "stopped", stoppedCount: 4, clearedQueuedPrompts: 2, includeRoot: false }),
+  assert.deepEqual(stopSubAgentsSuccessNotice({ kind: "stopped", stoppedCount: 4, clearedQueuedPrompts: 2, rootStopped: false }),
     { key: "Stopped {count} sub-agents.", parameters: { count: 4 }, tone: "success" });
-  assert.deepEqual(stopSubAgentsSuccessNotice({ kind: "stopped", stoppedCount: 1, clearedQueuedPrompts: 0, includeRoot: true }),
+  assert.deepEqual(stopSubAgentsSuccessNotice({ kind: "stopped", stoppedCount: 1, clearedQueuedPrompts: 0, rootStopped: true }),
     { key: "Stopped this session.", tone: "success" });
-  assert.deepEqual(stopSubAgentsSuccessNotice({ kind: "stopped", stoppedCount: 2, clearedQueuedPrompts: 0, includeRoot: true }),
+  assert.deepEqual(stopSubAgentsSuccessNotice({ kind: "stopped", stoppedCount: 2, clearedQueuedPrompts: 0, rootStopped: true }),
     { key: "Stopped this session and 1 sub-agent.", tone: "success" });
-  assert.deepEqual(stopSubAgentsSuccessNotice({ kind: "stopped", stoppedCount: 4, clearedQueuedPrompts: 0, includeRoot: true }),
+  assert.deepEqual(stopSubAgentsSuccessNotice({ kind: "stopped", stoppedCount: 4, clearedQueuedPrompts: 0, rootStopped: true }),
     { key: "Stopped this session and {count} sub-agents.", parameters: { count: 3 }, tone: "success" });
 
   assert.equal(stopSubAgentsFailureMessage("stale_epoch"), "The host changed. Reload before stopping sub-agents.");

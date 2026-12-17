@@ -1776,6 +1776,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         string? parentSessionId, AltaActorProvenance? createdBy, string? spaceId, string? requestedSessionId, CancellationToken cancellationToken)
     {
         using var lineage = ClaimRetentionWork(parentSessionId, createdBy?.SourceSessionId);
+        ThrowIfStoppingChildren(parentSessionId, createdBy?.NoParent == true ? null : createdBy?.SourceSessionId);
         ArgumentNullException.ThrowIfNull(options);
         ValidateDiscoveryPaths(null, options);
         var creationPrompt = await ResolveCreationPromptAsync(null, options, spaceId, cancellationToken).ConfigureAwait(false);
@@ -1967,6 +1968,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         CancellationToken cancellationToken)
     {
         using var lineage = ClaimRetentionWork(parentSessionId, createdBy?.SourceSessionId);
+        ThrowIfStoppingChildren(parentSessionId, createdBy?.NoParent == true ? null : createdBy?.SourceSessionId);
         ArgumentNullException.ThrowIfNull(project);
         ArgumentNullException.ThrowIfNull(options);
 
@@ -2968,6 +2970,11 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 // And the artifact the user has open beside it, when that differs from what it was told.
                 sendOptions = WithArtifactViewNote(session.SessionId, sendOptions, out var artifactViewNoted);
 
+                // The run can spend time preparing its context after claiming the attachment. An abort
+                // in that gap has no provider run to signal yet.
+                lock (_abortGate)
+                    if (_abortSequence != admittedAbortSequence && AbortedSince(session, admittedAbortSequence))
+                        throw new OperationCanceledException("The session was stopped before the run started.");
                 Task<AgentRunId>? runOriginal = null;
                 runInvocation.Launch(() => runOriginal = RunCapturedAsync(candidate, sendOptions, execution.Token));
                 if (await runInvocation.Outcome.ConfigureAwait(false) is { } runFailure) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(runFailure);
@@ -3296,17 +3303,22 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         AltaActorProvenance? submittedBy, IReadOnlyList<SessionViewQueuedPromptImage>? images)
     {
         ArgumentNullException.ThrowIfNull(session);
-        // Like an explicit send, a new prompt can resume a stopped script child. Host deliveries and a queue
+        // Like an explicit send, a fresh direct prompt resumes a stopped child. Host deliveries and a queue
         // admitted before the abort must not release its hold.
-        long? resume = null;
-        if (session.CreatedBy?.Kind == AltaActorProvenance.WorkflowKind && CanNotifyParent(session)
-            && IsDirectPrompt(session.SessionId, AgentSource(submittedBy), SessionPromptProvenance.Of(kind, submittedBy), kind))
+        var admitted = CaptureAbortSequence();
+        var resume = IsDirectPrompt(session.SessionId, AgentSource(submittedBy), SessionPromptProvenance.Of(kind, submittedBy), kind)
+            && ((session.CreatedBy?.Kind == AltaActorProvenance.WorkflowKind && CanNotifyParent(session))
+                || _abortHolds.ContainsKey(session.SessionId));
+        if (resume && IsScriptChildBusy(session.SessionId)) throw new InvalidOperationException(ScriptChildBusyMessage);
+        bool Stopped()
         {
-            if (IsScriptChildBusy(session.SessionId)) throw new InvalidOperationException(ScriptChildBusyMessage);
-            resume = CaptureAbortSequence();
+            lock (_abortGate)
+                return (_stopping.ContainsKey(session.SessionId) && _abortHolds.ContainsKey(session.SessionId))
+                    || (_abortSequence != admitted && AbortedSince(session, admitted));
         }
-        var item = await QueuePromptOwnedBodyAsync(session, prompt, kind, submittedBy, images, CancellationToken.None).ConfigureAwait(false);
-        if (resume is { } sequence) ClaimRunAfterAborts(session, sequence);
+        var item = await QueuePromptOwnedBodyAsync(session, prompt, kind, submittedBy, images, CancellationToken.None, Stopped).ConfigureAwait(false)
+            ?? throw new InvalidOperationException("The session was stopped before the prompt was queued.");
+        if (resume) ClaimRunAfterAborts(session, admitted);
         ScheduleQueueDrain(session.SessionId);
         return item;
     }
@@ -3322,8 +3334,9 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             CancellationToken.None).ConfigureAwait(false);
 
     // The images and files of a queued prompt are saved with the attachments of the session: the drain sends them with its text.
-    private async Task<SessionViewQueuedPrompt> QueuePromptOwnedBodyAsync(SessionViewDescriptor session, string prompt, string kind,
-        AltaActorProvenance? submittedBy, IReadOnlyList<SessionViewQueuedPromptImage>? images, CancellationToken cancellationToken)
+    private async Task<SessionViewQueuedPrompt?> QueuePromptOwnedBodyAsync(SessionViewDescriptor session, string prompt, string kind,
+        AltaActorProvenance? submittedBy, IReadOnlyList<SessionViewQueuedPromptImage>? images, CancellationToken cancellationToken,
+        Func<bool>? suppressed = null)
     {
         ArgumentNullException.ThrowIfNull(session);
         // Files alone are a prompt; text alone needs words.
@@ -3337,6 +3350,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         return await actor.QueryAsync(
                 async actorCancellationToken =>
                 {
+                    // The stop clears the queue on this same actor. Either it sees this write or this check sees the stop.
+                    if (suppressed?.Invoke() == true) return null;
                     var current = await _sessionViewCatalog.JournalStore.CreateSessionStore().GetSessionAsync(session.SessionId, actorCancellationToken).ConfigureAwait(false);
                     if (current is null || current.CreatedAt != session.CreatedAt)
                         throw new InvalidOperationException("The queued prompt's session generation no longer exists.");
@@ -3695,7 +3710,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     }
 
     private async Task<AgentRunId> SteerOwnedBodyAsync(SessionViewDescriptor session, SessionExecutionOptions options,
-        AgentSteerOptions steerOptions, CancellationToken cancellationToken)
+        AgentSteerOptions steerOptions, CancellationToken cancellationToken, Func<bool>? suppressed = null)
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(options);
@@ -3719,6 +3734,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             .ConfigureAwait(false);
 
         using var execution = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, handleUse!.Attachment.Cancellation.Token);
+        if (suppressed?.Invoke() == true) throw new OperationCanceledException("The notification was stopped.");
         return await SteerCapturedAsync(sessionHandleId, steerOptions, execution.Token).ConfigureAwait(false);
         }
         catch (Exception failure) when (OwnedProviderEventForwarding.HasRetention(failure))
@@ -5690,7 +5706,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             else
             {
                 // The run of a queued prompt (the result of a child session or of a background job) can ask, like a send.
-                var askExecution = CreateRunAskExecution(sessionId, work.Entry.Attachment.Cancellation.Token);
+                var askExecution = CreateRunAskExecution(sessionId, work.Cancellation.Token);
                 try
                 {
                     await RestoreArchivedForRunAsync(sessionId, work.Entry.CreatedAt).ConfigureAwait(false);
@@ -5704,7 +5720,11 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                     };
                     if (askExecution is not null) sendOptions = ComposeRunAsk(askExecution, work.Entry, sendOptions);
                     sendOptions = WithWorkFolderNote(sessionId, sendOptions, out var workFolderNoted);
-                    var runId = await RunCapturedAsync(work.Entry, sendOptions, work.Entry.Attachment.Cancellation.Token, work.Prompt.Kind)
+                    work.Cancellation.Token.ThrowIfCancellationRequested();
+                    if (IsQueueBlockedByAbort(work.Entry.ToDescriptor(), drainAbortSequence)
+                        || (work.Prompt.Kind == SessionPromptProvenance.ParentNotifyKind && IsParentNotificationSuppressed(work.Prompt.SubmittedBy?.SourceSessionId, sessionId, drainAbortSequence)))
+                        throw new OperationCanceledException("The queued prompt was stopped.");
+                    var runId = await RunCapturedAsync(work.Entry, sendOptions, work.Cancellation.Token, work.Prompt.Kind)
                         .ConfigureAwait(false);
                     WorkFolderNoted(sessionId, workFolderNoted);
                     await MarkQueuedPromptSubmittedAsync(work.Entry, work.Prompt.QueueItemId, runId, runStartedAt, DateTimeOffset.UtcNow).ConfigureAwait(false);
@@ -5728,6 +5748,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         }
         finally
         {
+            work.Cancellation.Dispose();
             work.Use.Dispose();
         }
 
@@ -5824,9 +5845,10 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                     item.LastError = null;
                     CopySessionMetadata(entry.ToDescriptor(), localState);
                     await _sessionViewCatalog.JournalStore.AppendStateAsync(entry.ToDescriptor(), localState, actorCancellationToken).ConfigureAwait(false);
-                    entry.BeginQueueDrain(item.QueueItemId);
+                    var drain = CancellationTokenSource.CreateLinkedTokenSource(entry.Attachment.Cancellation.Token);
+                    entry.BeginQueueDrain(item.QueueItemId, drain);
                     PublishQueueChanged(sessionId, localState, item, timestamp, isEnqueued: false);
-                    return new QueuedPromptDrainWork(CloneQueuedPrompt(item), entry, use);
+                    return new QueuedPromptDrainWork(CloneQueuedPrompt(item), entry, use, drain);
                     }
                     catch { use.Dispose(); throw; }
                 },
@@ -5977,6 +5999,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                             return false;
                         }
 
+                        // A stop cancelled this submission while admission or the provider call was outstanding.
+                        if (item.State is "canceled" or "queued") return false;
                         updateItem(item);
                         if (updateProvenance is not null)
                         {
@@ -6080,7 +6104,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
 
     private async Task DeliverParentNotificationAsync(ParentNotificationWork notification)
     {
-        if (IsParentNotificationSuppressed(notification.SourceSessionId)) return;
+        var admitted = CaptureAbortSequence();
+        if (IsParentNotificationSuppressed(notification.SourceSessionId, notification.ParentSessionId, admitted)) return;
         try
         {
             // The parent of a session an agent of another machine started runs there: its node keeps the answer for it.
@@ -6090,7 +6115,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 return;
             }
 
-            if (!await DeliverParentNotificationCoreAsync(notification).ConfigureAwait(false))
+            if (!await DeliverParentNotificationCoreAsync(notification, admitted).ConfigureAwait(false))
                 PublishParentNotificationWarning(notification.SourceSessionId, $"Parent session '{notification.ParentSessionId}' was not found for automatic child-session notification.");
         }
         catch (Exception ex) when (!OwnedProviderEventForwarding.HasRetention(ex)
@@ -6101,9 +6126,10 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     }
 
     // Steers the parent's run, else queues the notification for its next turn. False when the parent is not found.
-    private async Task<bool> DeliverParentNotificationCoreAsync(ParentNotificationWork notification)
+    private async Task<bool> DeliverParentNotificationCoreAsync(ParentNotificationWork notification, long admitted)
     {
-        if (IsParentNotificationSuppressed(notification.SourceSessionId)) return true;
+        bool Suppressed() => IsParentNotificationSuppressed(notification.SourceSessionId, notification.ParentSessionId, admitted);
+        if (Suppressed()) return true;
         {
             var parent = await TryResolveSessionForParentDeliveryAsync(notification.ParentSessionId, CancellationToken.None).ConfigureAwait(false);
             if (parent is null)
@@ -6134,21 +6160,23 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                                 Input = AgentInput.Text(prompt), SourceSessionId = AgentSource(submittedBy),
                                 Provenance = SessionPromptProvenance.Of(SessionPromptProvenance.ParentNotifyKind, submittedBy),
                                 NotTaken = () => _ = QueueNotTakenSteerAsync(parent, prompt, SessionPromptProvenance.ParentNotifyKind,
-                                    submittedBy, images: null, notification.SourceSessionId),
+                                    submittedBy, images: null, notification.SourceSessionId, Suppressed),
                             },
-                            CancellationToken.None)
+                            CancellationToken.None, Suppressed)
                         .ConfigureAwait(false);
                     await PersistPromptProvenanceAsync(parent, runId.Value, queued: false, SessionPromptProvenance.ParentNotifyKind, prompt, submittedBy, CancellationToken.None).ConfigureAwait(false);
                     return true;
                 }
                 catch (Exception ex) when (!OwnedProviderEventForwarding.HasRetention(ex))
                 {
+                    if (Suppressed()) return true;
                     PublishParentNotificationWarning(notification.SourceSessionId, $"Parent session '{notification.ParentSessionId}' could not be steered; queued the child-session notification instead. {ex.Message}");
                 }
             }
 
-            await QueuePromptOwnedBodyAsync(parent, prompt, SessionPromptProvenance.ParentNotifyKind, submittedBy, images: null, CancellationToken.None).ConfigureAwait(false);
-            await TryDrainNextQueuedPromptAsync(parent.SessionId).ConfigureAwait(false);
+            if (await QueuePromptOwnedBodyAsync(parent, prompt, SessionPromptProvenance.ParentNotifyKind, submittedBy, images: null,
+                    CancellationToken.None, Suppressed).ConfigureAwait(false) is not null)
+                await TryDrainNextQueuedPromptAsync(parent.SessionId).ConfigureAwait(false);
             return true;
         }
     }
@@ -6156,16 +6184,14 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     // A prompt the host steered into a run that ended without taking it (the run failed or was aborted) is queued, as for
     // a session without a run, rather than lost. Nobody waits for this work: a failure is told to warnSessionId.
     private async Task QueueNotTakenSteerAsync(SessionViewDescriptor session, string prompt, string kind, AltaActorProvenance submittedBy,
-        IReadOnlyList<SessionViewQueuedPromptImage>? images, string warnSessionId)
+        IReadOnlyList<SessionViewQueuedPromptImage>? images, string warnSessionId, Func<bool> suppressed)
     {
-        if (string.Equals(kind, SessionPromptProvenance.ParentNotifyKind, StringComparison.OrdinalIgnoreCase)
-            && IsParentNotificationSuppressed(submittedBy.SourceSessionId))
-            return;
+        if (suppressed()) return;
         BeginQueueDrainClaim(session.SessionId);
         try
         {
-            await QueuePromptOwnedBodyAsync(session, prompt, kind, submittedBy, images, CancellationToken.None).ConfigureAwait(false);
-            await TryDrainNextQueuedPromptAsync(session.SessionId).ConfigureAwait(false);
+            if (await QueuePromptOwnedBodyAsync(session, prompt, kind, submittedBy, images, CancellationToken.None, suppressed).ConfigureAwait(false) is not null)
+                await TryDrainNextQueuedPromptAsync(session.SessionId).ConfigureAwait(false);
         }
         catch (Exception ex) when (OwnedProviderEventForwarding.HasRetention(ex))
         {
@@ -7794,14 +7820,26 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         // The queued prompt the drain sends, until the run it starts shows its user message.
         private string? _drainedQueueItemId;
 
-        public void BeginQueueDrain(string queueItemId)
+        private CancellationTokenSource? _drainCancellation;
+
+        public void BeginQueueDrain(string queueItemId, CancellationTokenSource cancellation)
         {
+            _drainCancellation = cancellation;
             QueueDrainInProgress = true;
             _drainedQueueItemId = queueItemId;
         }
 
+        // A submission still waiting for a seat or budget has no provider run to abort.
+        public bool CancelSubmission(string queueItemId)
+        {
+            if (_drainedQueueItemId != queueItemId || _drainCancellation is not { } cancellation) return false;
+            _ = cancellation.CancelAsync();
+            return true;
+        }
+
         public void CompleteQueueDrain()
         {
+            _drainCancellation = null;
             QueueDrainInProgress = false;
             _drainedQueueItemId = null;
         }
@@ -7827,7 +7865,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     }
 
     private sealed record QueuedPromptDrainWork(SessionViewQueuedPrompt Prompt,
-        RuntimeSessionEntry Entry, OwnedProviderEventForwarding.Use Use);
+        RuntimeSessionEntry Entry, OwnedProviderEventForwarding.Use Use, CancellationTokenSource Cancellation);
 
     private sealed record ParentNotificationPayload(string Kind, string Body);
 

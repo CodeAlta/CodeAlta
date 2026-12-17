@@ -455,6 +455,28 @@ public sealed class SessionFallbackTests
     }
 
     [TestMethod]
+    public async Task StopSubAgents_CancelsResume_WithoutReleasingHeldFailure()
+    {
+        var clock = new ManualClock(DateTimeOffset.UtcNow);
+        await using var f = await Fixture.CreateAsync(ResumingTiers, clock: clock);
+        f.A.Outcomes.Enqueue(Outcome.Fail(new AgentFailureInfo(AgentFailureKind.QuotaExhausted)));
+        f.B.Outcomes.Enqueue(Outcome.Fail(new AgentFailureInfo(AgentFailureKind.QuotaExhausted)));
+        f.Send("do the work");
+        await f.NextSendAsync(f.A);
+        await f.NextSendAsync(f.B);
+        await f.WaitForResumeAsync();
+        await clock.WaitForTimersAsync(1);
+
+        var result = await f.Host.Commands.StopSubAgentsAsync(f.Parent.SessionId);
+        CollectionAssert.Contains(result.Stopped.ToArray(), f.Child.SessionId);
+        Assert.IsNull(f.Host.Commands.GetPendingResume(f.Child.SessionId));
+        clock.Advance(TimeSpan.FromHours(1));
+        Assert.AreEqual(0, clock.PendingTimerCount);
+        Assert.AreEqual(0, f.ParentProvider.SendCount);
+        Assert.AreEqual((1, 1), (f.A.SendCount, f.B.SendCount));
+    }
+
+    [TestMethod]
     public async Task CancelledResume_TellsTheParentOfTheFailure_AndNothingRunsLater()
     {
         var clock = new ManualClock(DateTimeOffset.UtcNow);

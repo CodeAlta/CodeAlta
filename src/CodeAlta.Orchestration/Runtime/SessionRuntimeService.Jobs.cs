@@ -98,6 +98,9 @@ public sealed partial class SessionRuntimeService
 
     private async Task<string> DeliverHostPromptClaimedBodyAsync(string sessionId, string prompt, string kind, IReadOnlyList<PromptImageAttachment> images, bool whenIdle)
     {
+        var admitted = CaptureAbortSequence();
+        bool Suppressed() => kind is JobPromptKind or AgentPromptProvenance.Workflow && IsStoppedDelivery(sessionId, admitted);
+        if (Suppressed()) return "idle";
         var session = await TryResolveSessionForParentDeliveryAsync(sessionId, CancellationToken.None).ConfigureAwait(false);
         if (session is null) return "missing_session";
         // A session another process runs gets nothing written in its journal from here.
@@ -137,9 +140,9 @@ public sealed partial class SessionRuntimeService
                     {
                         Input = input, Provenance = SessionPromptProvenance.Of(kind, submittedBy),
                         // A run that fails or is aborted before it takes the prompt hands it back: it waits its turn.
-                        NotTaken = () => _ = QueueNotTakenSteerAsync(session, prompt, kind, submittedBy, QueuedImages(), session.SessionId),
+                        NotTaken = () => _ = QueueNotTakenSteerAsync(session, prompt, kind, submittedBy, QueuedImages(), session.SessionId, Suppressed),
                     },
-                    CancellationToken.None).ConfigureAwait(false);
+                    CancellationToken.None, Suppressed).ConfigureAwait(false);
                 await PersistPromptProvenanceAsync(session, runId.Value, queued: false, kind, prompt, submittedBy, CancellationToken.None).ConfigureAwait(false);
                 return "steered";
             }
@@ -149,7 +152,8 @@ public sealed partial class SessionRuntimeService
             }
         }
 
-        await QueuePromptOwnedBodyAsync(session, prompt, kind, submittedBy, QueuedImages(), CancellationToken.None).ConfigureAwait(false);
+        if (await QueuePromptOwnedBodyAsync(session, prompt, kind, submittedBy, QueuedImages(), CancellationToken.None, Suppressed).ConfigureAwait(false) is null)
+            return "idle";
         await TryDrainNextQueuedPromptAsync(session.SessionId).ConfigureAwait(false);
         return "queued";
         }, session.ParentSessionId, session.CreatedBy?.SourceSessionId).ConfigureAwait(false);

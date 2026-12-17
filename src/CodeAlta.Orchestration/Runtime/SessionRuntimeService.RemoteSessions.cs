@@ -358,8 +358,10 @@ public sealed partial class SessionRuntimeService
     public async Task<bool> DeliverRemoteChildNotificationAsync(RemoteChildNotification notification)
     {
         ArgumentNullException.ThrowIfNull(notification);
+        var admitted = CaptureAbortSequence();
+        if (IsParentNotificationSuppressed(notification.ChildSessionId, notification.ParentSessionId, admitted)) return true;
         if (NormalizeOptionalText(notification.DeliveryId) is not { } deliveryId)
-            return await DeliverRemoteChildCoreAsync(notification, "remote-parent-" + Guid.NewGuid().ToString("N")).ConfigureAwait(false);
+            return await DeliverRemoteChildCoreAsync(notification, "remote-parent-" + Guid.NewGuid().ToString("N"), admitted).ConfigureAwait(false);
 
         // The correlation of the prompt is kept with the parent (its prompt provenance): a delivery given again after a
         // lost acknowledgement, or a restart, finds it there. The id comes from another machine: only its hash is written.
@@ -368,7 +370,7 @@ public sealed partial class SessionRuntimeService
         try
         {
             if (await HasPromptOfCorrelationAsync(notification.ParentSessionId, correlationId).ConfigureAwait(false)) return true;
-            return await DeliverRemoteChildCoreAsync(notification, correlationId).ConfigureAwait(false);
+            return await DeliverRemoteChildCoreAsync(notification, correlationId, admitted).ConfigureAwait(false);
         }
         finally
         {
@@ -386,7 +388,7 @@ public sealed partial class SessionRuntimeService
             || state?.QueuedPrompts?.Any(prompt => string.Equals(prompt.SubmittedBy?.CorrelationId, correlationId, StringComparison.Ordinal)) == true;
     }
 
-    private Task<bool> DeliverRemoteChildCoreAsync(RemoteChildNotification notification, string correlationId)
+    private Task<bool> DeliverRemoteChildCoreAsync(RemoteChildNotification notification, string correlationId, long admitted)
         => DeliverParentNotificationCoreAsync(new ParentNotificationWork(
             SourceSessionId: notification.ChildSessionId,
             SourceProjectId: notification.ChildProjectId,
@@ -397,7 +399,7 @@ public sealed partial class SessionRuntimeService
             RunId: notification.RunId,
             ContentId: notification.ContentId,
             CorrelationId: correlationId,
-            SourceMachineName: notification.MachineName));
+            SourceMachineName: notification.MachineName), admitted);
 
     /// <summary>
     /// Gets the permission mode a session runs in now, as a mode to compare with others (<see cref="Runtime.SessionPermissionModes.Rank"/>):

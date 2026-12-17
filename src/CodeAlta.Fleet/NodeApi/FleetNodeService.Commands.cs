@@ -357,6 +357,33 @@ public sealed partial class FleetNodeService
 
     private async Task<FleetCommandResult> AbortAsync(FleetNodeCall call, FleetAbortParams parameters, CancellationToken cancellationToken)
     {
+        if (parameters.ChildOf is { } parent && parameters.ScriptOperationId is null)
+        {
+            // Access.Drive and RequireOwnSession apply separately to every named child. A peer must
+            // never gain access to an unlisted, private or differently owned descendant through its parent.
+            return await Once(call, FleetNodeJsonContext.Default.FleetCommandResult, async () =>
+            {
+                var child = await RequireViewedSessionAsync(parameters.SessionId, cancellationToken).ConfigureAwait(false);
+                var lineage = _agents.Find(child.SessionId);
+                if (string.IsNullOrWhiteSpace(parent) || child.ParentSessionId != parent
+                    || (lineage is not null && (lineage.ParentDeviceId != call.Caller.DeviceId || lineage.ParentSessionId != parent))
+                    || _host.RuntimeService.IsScriptChildBusy(child.SessionId))
+                    return new FleetCommandResult("unknown_target");
+
+                var state = await _host.RuntimeService.GetCurrentStateAsync(child.SessionId, cancellationToken).ConfigureAwait(false);
+                if (parameters.RuntimeInstanceId != state.RuntimeInstanceId || parameters.AttachmentGeneration != state.Entry?.AttachmentGeneration
+                    || parameters.RunId != state.Entry?.ActiveRunId) return new FleetCommandResult("unknown_target");
+
+                // A session queue's admission is cancelled by the runtime, under its abort hold. Only
+                // sends waiting outside the session queue have to be removed from the seat queue here.
+                var removed = false;
+                foreach (var seat in Seats.Snapshot().Queue.Where(item => item.SessionId == child.SessionId && _seatHolds.ContainsKey(item.Id)))
+                    removed |= CancelSeat(call, new FleetSeatRef(seat.Id)).Status == "ok";
+                var result = await _host.RuntimeService.StopChildSessionAsync(state, cancellationToken).ConfigureAwait(false);
+                return new FleetCommandResult(removed || result.Stopped.Count > 0 ? "accepted" : "unknown_target");
+            }).ConfigureAwait(false);
+        }
+
         if (parameters.ScriptOperationId is not { } operation)
             return await AbortPersonAsync(RetryKey(call), parameters, cancellationToken).ConfigureAwait(false);
 

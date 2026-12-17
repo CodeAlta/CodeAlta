@@ -798,7 +798,8 @@ internal sealed class SessionOperationsService
         {
             var result = await stop(request.SessionId, request.IncludeRoot, cancellationToken).ConfigureAwait(false);
             SubAgentsStopped?.Invoke();
-            return new("ok", _epoch, request.SessionId, result.Stopped.Count, result.ClearedQueuedPrompts);
+            return new("ok", _epoch, request.SessionId, result.Stopped.Count, result.ClearedQueuedPrompts,
+                result.Stopped.Contains(request.SessionId, StringComparer.OrdinalIgnoreCase));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (ObjectDisposedException) { return new("closed", _epoch, request.SessionId, 0, 0); }
@@ -1118,7 +1119,7 @@ internal sealed record SessionAbortRunRequest(string ExpectedEpoch, string Clien
     public string? MachineId { get; init; }
 }
 internal sealed record SessionStopSubAgentsRequest(string ExpectedEpoch, string SessionId, bool IncludeRoot = false);
-internal sealed record SessionStopSubAgentsResponse(string Status, string? Epoch, string SessionId, int StoppedCount, int ClearedQueuedPrompts);
+internal sealed record SessionStopSubAgentsResponse(string Status, string? Epoch, string SessionId, int StoppedCount, int ClearedQueuedPrompts, bool RootStopped = false);
 internal sealed record SessionReceiptRequest(string ExpectedEpoch, int Offset);
 internal sealed record SessionAdmission(string Status, string? Epoch, SessionReceiptView? Receipt);
 internal sealed record SessionReceiptPage(string Status, string? Epoch, SessionReceiptView[] Rows, int? Next);

@@ -26,7 +26,7 @@ const children: WorkspaceSessionChild[] = [
 const tree = (working = false, rootAtWork = false): SessionChildren => ({
   root: session("parent", "Plan the release", { spaceId: "work" }), rootAtWork,
   children: children.map(child => child.session.id === "grandchild" ? { ...child, atWork: working } : child),
-  descendantIds: children.map(child => child.session.id), direct: 2, total: 3, truncated: false,
+  descendantIds: children.map(child => child.session.id), direct: 2, total: 3, activeChildCount: working ? 1 : 0, truncated: false,
 });
 const spaces = readSpaces([
   { id: "default", name: "Default", description: null, icon: null, color: null, isDefault: true, projectIds: [], file: null, agentPrompt: null, disabledTools: [], ownTiers: false, ownAdaptive: false, identityEmail: null, identityParts: [] },
@@ -48,7 +48,7 @@ function Fixture() {
   const [shown, setShown] = useState<{ deleting: boolean; revision: number } | null>(null);
   show = setShown;
   return <div className="ide-shell" style={{ display: "block", padding: 16 }}>
-    {shown && <SessionChildrenDialog key={shown.revision} title="Plan the release" deleting={shown.deleting} canDelete
+    {shown && <SessionChildrenDialog key={shown.revision} title="Plan the release" deleting={shown.deleting} canDelete activityKey={String(working) + String(rootWorking)}
       read={async () => { state.reads++; return { kind: "read", value: tree(working, rootWorking) }; }}
       projects={[{ id: "p1", name: "Parser", path: "/parser", archived: false }]} spaces={spaces}
       sessions={shared ? [session("outside", "Fix the lexer", { scopeKind: "project", projectId: "p1", workspacePath: "/parser", ...worktree })] : []}
@@ -68,7 +68,7 @@ function Fixture() {
         state.stops.push(includeRoot);
         working = false;
         if (includeRoot) rootWorking = false;
-        return { kind: "stopped", stoppedCount: includeRoot ? 2 : 1, clearedQueuedPrompts: 0, includeRoot };
+        return { kind: "stopped", stoppedCount: includeRoot ? 2 : 1, clearedQueuedPrompts: 0, rootStopped: includeRoot };
       }}
       onClose={() => { state.closed++; setShown(null); }} />}
   </div>;
@@ -78,6 +78,7 @@ function Fixture() {
 dismissDialogsOnOutsidePress(document);
 Object.assign(window, { childrenFixture: { state,
   show(deleting: boolean, atWork = false, sharedWorktree = false, sharedByHost = false, rootAtWork = false) { working = atWork; rootWorking = rootAtWork; shared = sharedWorktree; hostShares = sharedByHost; flushSync(() => show!({ deleting, revision: ++revision })); },
+  finish() { working = false; rootWorking = false; flushSync(() => show!({ deleting: false, revision })); },
   /** What the next deletion answers. */
   answer(code: string | null) { answer = code; },
 } });

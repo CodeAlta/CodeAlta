@@ -169,7 +169,7 @@ function Pane({ sessionId }: { sessionId: string }) {
       const count = state.subAgents.length + (includeRoot ? 1 : 0);
       if (includeRoot) run = null;
       change({ subAgents: [] });
-      return { kind: "stopped", stoppedCount: count, clearedQueuedPrompts: 0, includeRoot };
+      return { kind: "stopped", stoppedCount: count, clearedQueuedPrompts: 0, rootStopped: includeRoot };
     }} /> : undefined };
   // The composer at the bottom of its pane, as in the window.
   return <div className="session-workspace" style={{ flex: "1 1 0", minWidth: 0, alignSelf: "stretch", display: "flex", flexDirection: "column", justifyContent: "flex-end" }}>

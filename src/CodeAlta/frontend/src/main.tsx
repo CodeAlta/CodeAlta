@@ -5782,7 +5782,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       busy={renamingBusy} disabled={!owned || renameLocked} error={renamingMessage ? workflowNotice(language.locale, renamingMessage) : null}
       onSubmit={title => void renameSessionRow(session, title)} onCancel={() => setRenamingId(null)} /> : sessionDeleteQuestion.render(session);
   }
-  const [stopSubAgentsConfirm, setStopSubAgentsConfirm] = useState<{ session: WorkspaceSession; stopParent: boolean; busy: boolean; error: string | null } | null>(null);
+  const [stopSubAgentsConfirm, setStopSubAgentsConfirm] = useState<{ sessionId: string; stopParent: boolean; busy: boolean; error: string | null } | null>(null);
   const stopSubAgentsForSession = useCallback(async (targetSessionId: string, includeRoot: boolean): Promise<StopSubAgentsResult> => {
     const capability = mutation?.capability;
     if (!owned || !capability?.canMutate() || !status?.hostEpoch) return { kind: "error", code: "unconfigured" };
@@ -5802,49 +5802,48 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
 
   useEffect(() => {
     if (!stopSubAgentsConfirm || stopSubAgentsConfirm.busy) return;
-    if (!workingBelow.get(stopSubAgentsConfirm.session.id)?.length) setStopSubAgentsConfirm(null);
+    if (!workingBelow.get(stopSubAgentsConfirm.sessionId)?.length) setStopSubAgentsConfirm(null);
   }, [stopSubAgentsConfirm, workingBelow]);
 
   function beginStopSubAgentsRow(row: WorkspaceSession) {
     setRenamingId(null);
     sessionDeleteQuestion.close();
     const isRunning = cardFlagsOf(row, row.projectId).running;
-    setStopSubAgentsConfirm({ session: row, stopParent: isRunning, busy: false, error: null });
+    setStopSubAgentsConfirm({ sessionId: row.id, stopParent: isRunning, busy: false, error: null });
   }
 
-  async function confirmStopSubAgentsRow() {
-    if (!stopSubAgentsConfirm || stopSubAgentsConfirm.busy) return;
-    const target = stopSubAgentsConfirm.session;
+  async function confirmStopSubAgentsRow(target: WorkspaceSession) {
+    if (stopSubAgentsConfirm?.sessionId !== target.id || stopSubAgentsConfirm.busy || !workingBelow.get(target.id)?.length) return;
     const isRunning = cardFlagsOf(target, target.projectId).running;
     const includeRoot = isRunning && stopSubAgentsConfirm.stopParent;
-    setStopSubAgentsConfirm(current => current ? { ...current, busy: true, error: null } : null);
+    setStopSubAgentsConfirm(current => current?.sessionId === target.id ? { ...current, busy: true, error: null } : current);
     const result = await stopSubAgentsForSession(target.id, includeRoot);
     if (!creationAlive.current) return;
     if (result.kind === "stopped") {
-      setStopSubAgentsConfirm(null);
+      setStopSubAgentsConfirm(current => current?.sessionId === target.id ? null : current);
       return;
     }
-    setStopSubAgentsConfirm(current => current && current.session.id === target.id
+    setStopSubAgentsConfirm(current => current?.sessionId === target.id
       ? { ...current, busy: false, error: translate(shownLocale.current, stopSubAgentsFailureMessage(result.code)) }
       : current);
   }
 
   function sessionRowQuestions(session: WorkspaceSession) {
     const activeSubs = workingBelow.get(session.id);
-    const stopping = stopSubAgentsConfirm?.session.id === session.id ? stopSubAgentsConfirm : null;
+    const stopping = stopSubAgentsConfirm?.sessionId === session.id ? stopSubAgentsConfirm : null;
     const stopCount = activeSubs?.length ?? 0;
     const stopRootRunning = stopping ? cardFlagsOf(session, session.projectId).running : false;
     return <>{!editOrigin.current?.command && sessionEditQuestion(session)}{sessionArchiveQuestion.render(session, "explorer")}
-      {stopping && <ConfirmPopover always intent="danger" busy={stopping.busy} error={stopping.error}
+      {stopping && stopCount > 0 && <ConfirmPopover always intent="danger" busy={stopping.busy} error={stopping.error}
         title={stopCount <= 1 ? t("Stop 1 sub-agent?") : t("Stop {count} sub-agents?", { count: stopCount })}
         subject={plainTitle(session.title)}
         confirmLabel={stopCount <= 1 && !(stopRootRunning && stopping.stopParent) ? t("Stop") : t("Stop all")}
         detail={stopCount <= 1 ? t("Stops this active sub-agent and clears its queued prompts.") : t("Stops all active sub-agents and clears their queued prompts.")}
-        onConfirm={() => void confirmStopSubAgentsRow()} onCancel={() => setStopSubAgentsConfirm(null)}>
+        onConfirm={() => void confirmStopSubAgentsRow(session)} onCancel={() => setStopSubAgentsConfirm(null)}>
         {stopRootRunning && <Checkbox checked={stopping.stopParent} disabled={stopping.busy} label={t("Also stop this session")}
           onChange={event => {
             const checked = event.currentTarget.checked;
-            setStopSubAgentsConfirm(current => current && current.session.id === session.id ? { ...current, stopParent: checked } : current);
+            setStopSubAgentsConfirm(current => current?.sessionId === session.id ? { ...current, stopParent: checked } : current);
           }} />}
       </ConfirmPopover>}
       {rowRemote?.id === session.id && rowRemote.hostEpoch && rowAccess(session, session.projectId, rowRemote)["remote-control"] &&
@@ -8378,6 +8377,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     {spaceMoveDialog.dialog}
     {childrenView && <SessionChildrenDialog key={childrenView.id} title={childrenView.title} deleting={childrenView.deleting}
       read={() => readSessionChildren(workspace.sessionChildren, status?.hostEpoch, childrenView.id)}
+      activityKey={JSON.stringify([spacesActivityById.get(childrenView.id)?.running, workingBelow.get(childrenView.id)?.map(child => child.sessionId)])}
       projects={catalog.current?.projects ?? []} sessions={catalog.current?.sessions ?? []} spaces={spacesState.spaces} canDelete={owned && !!mutation?.capability.canMutate()}
       checkWorktrees={checkDeletedWorktrees}
       onOpen={session => { setChildrenView(null); revealSession(session); }} onDelete={deleteChildrenTree}
@@ -9067,8 +9067,8 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
   const createSubSessionReviewer = useMemo(() => () => hostReads ? createPermissionReviewer(hostReads.permissions, hostReads.resolvePermission)
     : createPermissionReviewer(sessionPermissions.list, sessionPermissions.resolve), [hostReads]);
   const chrome = useMemo(() => subSessions?.length
-    ? { ...sharedChrome, subAgents: <SubAgentsChip sessions={subSessions} parentRunning={running === true} onStopAll={ownedSession ? onStopSubAgents : undefined} /> }
-    : sharedChrome, [sharedChrome, subSessions, running, ownedSession, onStopSubAgents]);
+    ? { ...sharedChrome, subAgents: <SubAgentsChip key={session.id} sessions={subSessions} parentRunning={running === true} onStopAll={ownedSession ? onStopSubAgents : undefined} /> }
+    : sharedChrome, [sharedChrome, subSessions, running, ownedSession, onStopSubAgents, session.id]);
   const readPluginEvents = useMemo(() => pluginEpoch === null ? undefined
     : createPluginEventsRead(sessionPluginEvents.read, { epoch: pluginEpoch, sessionId: session.id, projectId: selectedProjectId }),
   [pluginEpoch, session.id, selectedProjectId]);

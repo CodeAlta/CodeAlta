@@ -186,12 +186,13 @@ public sealed class DesktopOwnedSessionTests
         var childSend = f.Keep(f.Host.RuntimeService.SendAsync(child, execOptions, new AgentSendOptions { Input = AgentInput.Text("child work") }));
         await f.Wait(started.Task);
 
-        // Stop all sub-agents via RPC
-        var reply = await f.Wait(service.StopSubAgentsAsync(new("fixture-epoch", f.SessionId, IncludeRoot: false), CancellationToken.None));
+        // The parent finished between confirmation and RPC. The child's retention claim is not a parent run.
+        var reply = await f.Wait(service.StopSubAgentsAsync(new("fixture-epoch", f.SessionId, IncludeRoot: true), CancellationToken.None));
         Assert.AreEqual("ok", reply.Status);
         Assert.AreEqual("fixture-epoch", reply.Epoch);
         Assert.AreEqual(f.SessionId, reply.SessionId);
         Assert.AreEqual(1, reply.StoppedCount);
+        Assert.IsFalse(reply.RootStopped);
         Assert.AreEqual(1, notified);
 
         await f.Wait(childSend.ContinueWith(static _ => { }));

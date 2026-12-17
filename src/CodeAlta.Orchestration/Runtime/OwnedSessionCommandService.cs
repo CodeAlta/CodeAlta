@@ -636,6 +636,10 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
                     && (previous.Send.Images ?? []).SequenceEqual(sent.Images ?? [])) is { } known)
                 return known;
             if (_closed || _retained) return new(OwnedSessionCommandAdmissionKind.Closed);
+            // A timer may already have taken a resume when Stop removes the pending ones. Under the
+            // command gate, either Stop will find this send or the continuation sees its hold.
+            if (request.Provenance == AgentPromptProvenance.ModelFallback && _runtime.GetAbortReason(request.SessionId) is not null)
+                return new(OwnedSessionCommandAdmissionKind.Busy);
             if (Reserved(request.SessionId)) return new(OwnedSessionCommandAdmissionKind.Busy);
             if (!HasRoom()) return new(OwnedSessionCommandAdmissionKind.Capacity);
             if (request.Images is { Count: > 0 })

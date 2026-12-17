@@ -78,13 +78,13 @@ public sealed partial class SessionRuntimeService
 
     // Cancels pending queued prompts on a session during a tree/sub-agent stop. When onlyParentNotifyFrom is set,
     // only parent-notify prompts originating from those stopped child sessions are cancelled (user-queued prompts stay).
-    internal async Task<int> CancelQueuedPromptsForAbortAsync(string sessionId, IReadOnlySet<string>? onlyParentNotifyFrom = null)
+    private async Task<int> CancelQueuedPromptsForAbortAsync(string sessionId, IReadOnlySet<string>? onlyParentNotifyFrom = null, bool pauseSubmission = false)
     {
         if (_disposed || string.IsNullOrWhiteSpace(sessionId)) return 0;
-        var session = await ResolveOwnedSessionAsync(sessionId, CancellationToken.None).ConfigureAwait(false);
-        if (session is null) return 0;
         try
         {
+            var session = await ResolveOwnedSessionAsync(sessionId, CancellationToken.None).ConfigureAwait(false);
+            if (session is null) return 0;
             using var retentionWork = ClaimRetentionWork(session.SessionId, session.ParentSessionId, session.CreatedBy?.SourceSessionId);
             using var lease = HoldForWrite(session.SessionId);
             var actor = GetActorForWork(session.SessionId);
@@ -95,23 +95,38 @@ public sealed partial class SessionRuntimeService
                         if (local?.QueuedPrompts is not { Count: > 0 }) return 0;
                         var timestamp = DateTimeOffset.UtcNow;
                         SessionViewQueuedPrompt? lastRemoved = null;
+                        SessionViewQueuedPrompt? paused = null;
                         var removed = 0;
                         foreach (var item in local.QueuedPrompts)
                         {
-                            if (!string.Equals(item.State, "queued", StringComparison.OrdinalIgnoreCase)) continue;
-                            if (onlyParentNotifyFrom is not null
-                                && (!string.Equals(item.Kind, SessionPromptProvenance.ParentNotifyKind, StringComparison.OrdinalIgnoreCase)
-                                    || item.SubmittedBy?.SourceSessionId is not { } source
-                                    || !onlyParentNotifyFrom.Contains(source)))
-                                continue;
+                            if (!SessionViewQueuedPrompt.IsPendingState(item.State)) continue;
+                            var remove = onlyParentNotifyFrom is null
+                                || (string.Equals(item.Kind, SessionPromptProvenance.ParentNotifyKind, StringComparison.OrdinalIgnoreCase)
+                                    && item.SubmittedBy?.SourceSessionId is { } source && onlyParentNotifyFrom.Contains(source));
+                            if (!remove && !pauseSubmission) continue;
+                            if (item.State == "submitting" && _entries.TryGetValue(sessionId, out var entry))
+                            {
+                                // Do not touch the live parent's turn. If stopping it too, put any user input still
+                                // waiting at admission back in the queue, where the hold keeps it for later.
+                                if (onlyParentNotifyFrom is not null && entry.HasActiveRun) continue;
+                                if (entry.CancelSubmission(item.QueueItemId) && !remove)
+                                {
+                                    item.State = "queued";
+                                    item.SubmittingRuntime = null;
+                                    item.DrainedAt = null;
+                                    paused = item;
+                                }
+                            }
+                            if (!remove) continue;
                             item.State = "canceled";
                             item.DrainedAt = timestamp;
                             lastRemoved = item;
                             removed++;
                         }
-                        if (removed == 0) return 0;
+                        if (!local.HasPendingQueuedPrompts()) ClearDeferredQueueDrain(sessionId);
+                        if (lastRemoved is null && paused is null) return 0;
                         await _sessionViewCatalog.JournalStore.AppendStateAsync(session, local, actorCancellationToken).ConfigureAwait(false);
-                        PublishQueueChanged(session.SessionId, local, lastRemoved!, timestamp, isEnqueued: false);
+                        PublishQueueChanged(session.SessionId, local, lastRemoved ?? paused!, timestamp, isEnqueued: lastRemoved is null);
                         return removed;
                     },
                     CancellationToken.None)

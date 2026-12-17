@@ -876,6 +876,9 @@ public sealed record FleetSteerParams(string SessionId, string Text, Guid Runtim
 /// <param name="RunId">The run the caller saw.</param>
 public sealed record FleetAbortParams(string SessionId, Guid? OperationId = null, Guid? RuntimeInstanceId = null, long? AttachmentGeneration = null, string? RunId = null)
 {
+    /// <summary>Gets the expected parent for a stop of this child including its queue. Absent for an ordinary turn abort.</summary>
+    public string? ChildOf { get; init; }
+
     /// <summary>Gets the operation from the receipt of a script child's creation. Only the device that started it can stop it this way.</summary>
     public Guid? ScriptOperationId { get; init; }
 }

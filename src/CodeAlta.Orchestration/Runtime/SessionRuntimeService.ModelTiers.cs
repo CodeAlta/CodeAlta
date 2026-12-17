@@ -110,7 +110,7 @@ public sealed partial class SessionRuntimeService
         // permanent session fallback or attribute the failure to the session's healthy base model.
         if (entry.IsTemporaryRun(error.RunId))
             return null;
-        if (RunFailureFallback is not { } fallback || entry.IsTerminated || error.RunId is null
+        if (_abortHolds.ContainsKey(sessionId) || RunFailureFallback is not { } fallback || entry.IsTerminated || error.RunId is null
             || error.Failure is not { Kind: CodeAlta.Agent.AgentFailureKind.QuotaExhausted or CodeAlta.Agent.AgentFailureKind.RateLimited or CodeAlta.Agent.AgentFailureKind.Unavailable or CodeAlta.Agent.AgentFailureKind.ModelUnavailable })
             return null;
         try
@@ -235,6 +235,7 @@ public sealed partial class SessionRuntimeService
     {
         private readonly SessionRuntimeService _runtime;
         private readonly IReadOnlyList<ParentNotificationWork> _notifications;
+        private readonly long _admitted;
         private int _settled;
 
         internal HeldRunFailure(SessionRuntimeService runtime, string sessionId, IReadOnlyList<ParentNotificationWork> notifications)
@@ -242,6 +243,7 @@ public sealed partial class SessionRuntimeService
             _runtime = runtime;
             SessionId = sessionId;
             _notifications = notifications;
+            _admitted = runtime.CaptureAbortSequence();
         }
 
         /// <summary>Gets the session.</summary>
@@ -256,7 +258,7 @@ public sealed partial class SessionRuntimeService
         /// <summary>The fallback did not happen: the parent is told of the failure and the queue drains.</summary>
         public async Task ReleaseAsync()
         {
-            if (Interlocked.Exchange(ref _settled, 1) != 0) return;
+            if (Interlocked.Exchange(ref _settled, 1) != 0 || _runtime.IsStoppedDelivery(SessionId, _admitted)) return;
             foreach (var notification in _notifications)
             {
                 await _runtime.DeliverParentNotificationAsync(notification).ConfigureAwait(false);
