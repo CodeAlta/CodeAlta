@@ -359,7 +359,7 @@ public sealed partial class SessionRuntimeService
         return await AdmitAsync(
                 () => GetActorForWork(sessionId).QueryAsync(async token =>
                 {
-                    var session = await ResolveOwnedSessionBodyAsync(sessionId, token).ConfigureAwait(false);
+                    var session = await ResolveOwnedSessionBodyAsync(sessionId, token, resolveAgentPrompt: false).ConfigureAwait(false);
                     if (session is null) return ((ModelTier?)null, false);
                     var local = await ReadLatestLocalStateAsync(sessionId, session.CreatedAt, token).ConfigureAwait(false);
                     var tier = await ResolveRecordedTierAsync(session, local?.Tier, token).ConfigureAwait(false);
@@ -381,7 +381,7 @@ public sealed partial class SessionRuntimeService
         return await AdmitAsync(
                 () => GetActorForWork(sessionId).QueryAsync(async token =>
                 {
-                    var session = await ResolveOwnedSessionBodyAsync(sessionId, token).ConfigureAwait(false);
+                    var session = await ResolveOwnedSessionBodyAsync(sessionId, token, resolveAgentPrompt: false).ConfigureAwait(false);
                     if (session is null) return (AdaptiveLevel?)null;
                     var local = await ReadLatestLocalStateAsync(sessionId, session.CreatedAt, token).ConfigureAwait(false);
                     return local?.Adaptive == true ? AdaptiveLevels.Parse(local.AdaptiveLevel) : null;
@@ -399,7 +399,7 @@ public sealed partial class SessionRuntimeService
     // Runs on the actor of the session.
     private async ValueTask<ModelTier?> ReadSessionTierAsync(string sessionId, CancellationToken token)
     {
-        var session = await ResolveOwnedSessionBodyAsync(sessionId, token).ConfigureAwait(false);
+        var session = await ResolveOwnedSessionBodyAsync(sessionId, token, resolveAgentPrompt: false).ConfigureAwait(false);
         if (session is null) return null;
         var local = await ReadLatestLocalStateAsync(sessionId, session.CreatedAt, token).ConfigureAwait(false);
         return await ResolveRecordedTierAsync(session, local?.Tier, token).ConfigureAwait(false);

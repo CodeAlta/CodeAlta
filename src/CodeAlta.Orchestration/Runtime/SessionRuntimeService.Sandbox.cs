@@ -144,7 +144,7 @@ public sealed partial class SessionRuntimeService
         {
             subject = SandboxSubject.Of(entry);
         }
-        else if (await ResolveOwnedSessionAsync(sessionId, cancellationToken).ConfigureAwait(false) is { } session)
+        else if (await ResolveOwnedSessionAsync(sessionId, cancellationToken, resolveAgentPrompt: false).ConfigureAwait(false) is { } session)
         {
             subject = SandboxSubject.Of(session);
         }

@@ -61,12 +61,41 @@ public sealed record OtherToolFolders(OtherToolFolder Claude, OtherToolFolder Co
         bool copilotSkills = true, bool copilotAgents = true, bool copilotInstructions = true, bool copilotMcp = true, bool sharedSkills = true,
         string? claudeFolder = null, string? copilotFolder = null, OtherToolEnvironment? environment = null)
     {
-        return new(Select(home, ".claude", claudeFolder, environment?.Claude, new(null, claudeSkills, claudeAgents, claudeInstructions)),
-            Select(home, ".copilot", copilotFolder, environment?.Copilot, new(null, copilotSkills, copilotAgents, copilotInstructions, copilotMcp)),
-            Select(home, ".agents", null, null, new(null, sharedSkills)));
+        var resolvedHome = new ResolvedHome(home);
+        return new(Select(home, ".claude", claudeFolder, environment?.Claude, new(null, claudeSkills, claudeAgents, claudeInstructions), ref resolvedHome),
+            Select(home, ".copilot", copilotFolder, environment?.Copilot, new(null, copilotSkills, copilotAgents, copilotInstructions, copilotMcp), ref resolvedHome),
+            Select(home, ".agents", null, null, new(null, sharedSkills), ref resolvedHome));
     }
 
-    private static OtherToolFolder Select(string? home, string name, string? setting, string? variable, OtherToolFolder tool)
+    private struct ResolvedHome(string? home)
+    {
+        private bool _resolved;
+        private string? _realHome;
+        private string? _realAlta;
+        private Exception? _error;
+
+        public (string RealHome, string RealAlta) Get()
+        {
+            if (!_resolved)
+            {
+                _resolved = true;
+                try
+                {
+                    _realHome = Path.TrimEndingDirectorySeparator(PhysicalPath.Resolve(home!));
+                    _realAlta = Path.TrimEndingDirectorySeparator(PhysicalPath.ResolveChild(_realHome, ".alta", out _));
+                }
+                catch (Exception ex) when (ex is IOException or ArgumentException or NotSupportedException or UnauthorizedAccessException)
+                {
+                    _error = ex;
+                }
+            }
+
+            if (_error is not null) throw _error;
+            return (_realHome!, _realAlta!);
+        }
+    }
+
+    private static OtherToolFolder Select(string? home, string name, string? setting, string? variable, OtherToolFolder tool, ref ResolvedHome resolvedHome)
     {
         if (string.IsNullOrWhiteSpace(home)) return tool;
         var origin = !string.IsNullOrWhiteSpace(setting) ? OtherToolFolderOrigin.Setting
@@ -84,12 +113,26 @@ public sealed record OtherToolFolders(OtherToolFolder Claude, OtherToolFolder Co
             if (!Path.IsPathFullyQualified(path)) return tool with { Error = "Use an absolute path." };
             path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
             var comparison = OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
-            tool = tool with { Folder = path, IsDefaultFolder = path.Equals(Path.Combine(home, name), comparison) };
+            var isDefaultFolder = path.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(home, name))), comparison);
+            tool = tool with { Folder = path, IsDefaultFolder = isDefaultFolder };
             if (File.Exists(path)) return tool with { Error = "This is a file, not a folder." };
-            var real = Path.TrimEndingDirectorySeparator(PhysicalPath.Resolve(path));
-            if (Path.GetPathRoot(real) == real) return tool with { Error = "Choose a folder below the disk root." };
-            if (real.Equals(PhysicalPath.Resolve(home), comparison)) return tool with { Error = "Choose a folder other than your home folder." };
-            if (real.Equals(PhysicalPath.Resolve(Path.Combine(home, ".alta")), comparison)) return tool with { Error = "Choose a folder other than ~/.alta." };
+            string real;
+            string realHome;
+            string realAlta;
+            if (isDefaultFolder)
+            {
+                (realHome, realAlta) = resolvedHome.Get();
+                real = Path.TrimEndingDirectorySeparator(PhysicalPath.ResolveChild(realHome, name, out _));
+                if (Path.GetPathRoot(real) == real) return tool with { Error = "Choose a folder below the disk root." };
+            }
+            else
+            {
+                real = Path.TrimEndingDirectorySeparator(PhysicalPath.Resolve(path));
+                if (Path.GetPathRoot(real) == real) return tool with { Error = "Choose a folder below the disk root." };
+                (realHome, realAlta) = resolvedHome.Get();
+            }
+            if (real.Equals(realHome, comparison)) return tool with { Error = "Choose a folder other than your home folder." };
+            if (real.Equals(realAlta, comparison)) return tool with { Error = "Choose a folder other than ~/.alta." };
             return tool;
         }
         catch (Exception ex) when (ex is IOException or ArgumentException or NotSupportedException or UnauthorizedAccessException)

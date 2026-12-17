@@ -76,7 +76,7 @@ public sealed partial class SessionRuntimeService
             foreach (var origin in (string?[])[current.ParentSessionId, current.CreatedBy?.SourceSessionId, current.ForkedFrom?.SessionId])
             {
                 if (NormalizeOptionalText(origin) is not { } id || !seen.Add(id)) continue;
-                if (await TryGetRecoverableSessionAsync(id, cancellationToken).ConfigureAwait(false) is { } found) pending.Enqueue(found);
+                if (await TryGetRecoverableSessionBodyAsync(id, cancellationToken, resolveAgentPrompt: false).ConfigureAwait(false) is { } found) pending.Enqueue(found);
             }
         }
 

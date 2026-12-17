@@ -600,7 +600,7 @@ public sealed partial class SessionRuntimeService
     {
         // An attached session has a conversation here: a session in the cloud is never attached.
         if (string.IsNullOrWhiteSpace(sessionId) || _entries.ContainsKey(sessionId)) return false;
-        return await ResolveOwnedSessionBodyAsync(sessionId, CancellationToken.None).ConfigureAwait(false) is { } session
+        return await ResolveOwnedSessionBodyAsync(sessionId, CancellationToken.None, resolveAgentPrompt: false).ConfigureAwait(false) is { } session
                && await RunsInCloudAsync(session, CancellationToken.None).ConfigureAwait(false);
     }
 

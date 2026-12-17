@@ -52,7 +52,7 @@ public sealed partial class SessionRuntimeService
     public async Task<bool> IsSessionProviderInSpaceAsync(string sessionId, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
-        var session = await ResolveOwnedSessionAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        var session = await ResolveOwnedSessionAsync(sessionId, cancellationToken, resolveAgentPrompt: false).ConfigureAwait(false);
         if (session is null) return true;
         var space = await ResolveSpaceIdAsync(session.SpaceId, session.ProjectRef, cancellationToken).ConfigureAwait(false);
         return IsProviderInSpace(session.ResolvedProviderKey, space);
@@ -69,7 +69,7 @@ public sealed partial class SessionRuntimeService
     public async Task<SessionSpaceProviders?> GetSessionSpaceProvidersAsync(string sessionId, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
-        var session = await ResolveOwnedSessionAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        var session = await ResolveOwnedSessionAsync(sessionId, cancellationToken, resolveAgentPrompt: false).ConfigureAwait(false);
         if (session is null) return null;
         var space = await ResolveSpaceIdAsync(session.SpaceId, session.ProjectRef, cancellationToken).ConfigureAwait(false);
         var assignments = LoadSpaceAssignments();

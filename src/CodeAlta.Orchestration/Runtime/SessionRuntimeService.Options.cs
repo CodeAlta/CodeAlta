@@ -39,7 +39,7 @@ public sealed partial class SessionRuntimeService
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         if (_entries.TryGetValue(sessionId, out var entry) && !entry.IsTerminated) return entry.Options;
-        var session = await ResolveOwnedSessionAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        var session = await ResolveOwnedSessionAsync(sessionId, cancellationToken, resolveAgentPrompt: false).ConfigureAwait(false);
         return AgentSessionOptions.Of(session?.Options);
     }
 

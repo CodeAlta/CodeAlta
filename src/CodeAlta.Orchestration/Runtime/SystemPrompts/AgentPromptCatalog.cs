@@ -548,10 +548,11 @@ public sealed class AgentPromptCatalog
             .SelectMany(id => linear.Chains(id))
             .Concat(applied)
             .ToArray();
-        var body = JoinPromptBodies(composed.Select(static prompt => prompt.Body));
+        var body = composed.Length == 1 ? top.Body.Trim() : JoinPromptBodies(composed.Select(static prompt => prompt.Body));
         var displayName = LastNonBlank(applied.Select(static prompt => prompt.DisplayName)) ?? top.PromptName;
         var description = LastNonBlank(applied.Select(static prompt => prompt.Description));
         var systemPromptName = LastNonBlank(composed.Select(static prompt => prompt.SystemPromptName)) ?? DefaultPromptName;
+        var contentHash = composed.Length == 1 && string.Equals(body, top.Body, StringComparison.Ordinal) ? top.ContentHash : HashText(body);
         return new AgentPromptDescriptor(
             PromptName: top.PromptName,
             DisplayName: displayName,
@@ -561,7 +562,7 @@ public sealed class AgentPromptCatalog
             SourceKind: top.SourceKind,
             Precedence: top.Precedence,
             SourcePath: top.SourcePath,
-            ContentHash: HashText(body),
+            ContentHash: contentHash,
             Mode: top.Mode,
             IsShadowed: false,
             ShadowedByPath: null)

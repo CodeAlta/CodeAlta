@@ -980,7 +980,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         // An attached session has what it was created with: it never changes while it runs.
         if (_entries.TryGetValue(sessionId, out var entry) && !entry.IsTerminated)
             return new(entry.SpaceId, entry.ProjectId) { SessionKind = entry.SessionKind, ParentSessionId = NormalizeOptionalText(entry.ParentSessionId) };
-        var session = await ResolveOwnedSessionAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        var session = await ResolveOwnedSessionAsync(sessionId, cancellationToken, resolveAgentPrompt: false).ConfigureAwait(false);
         return session is null ? null : new(session.SpaceId, session.ProjectRef) { SessionKind = session.SessionKind, ParentSessionId = NormalizeOptionalText(session.ParentSessionId) };
     }
 
@@ -1022,8 +1022,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             : SessionProcessEnvironment.WithMarkers(identity.Environment, session.SessionId, session.ResolvedProviderKey, session.ModelId, session.ReasoningEffort);
     }
 
-    internal async Task<SessionViewDescriptor?> ResolveOwnedSessionAsync(string sessionId, CancellationToken cancellationToken)
-        => await AdmitAsync(() => ResolveOwnedSessionBodyAsync(sessionId, cancellationToken), cancellationToken).WaitAsync(cancellationToken).ConfigureAwait(false);
+    internal async Task<SessionViewDescriptor?> ResolveOwnedSessionAsync(string sessionId, CancellationToken cancellationToken, bool resolveAgentPrompt = true)
+        => await AdmitAsync(() => ResolveOwnedSessionBodyAsync(sessionId, cancellationToken, resolveAgentPrompt), cancellationToken).WaitAsync(cancellationToken).ConfigureAwait(false);
 
     internal Task<bool> RenameOwnedSessionAsync(string sessionId, string? projectId, string workspacePath, string title)
         => AdmitAsync(() => GetActorForWork(sessionId).QueryAsync(async token =>
@@ -1032,7 +1032,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             var metadata = await store.GetSessionAsync(sessionId, token).ConfigureAwait(false);
             if (metadata is null) return false;
             var projects = await _projectCatalog.LoadAsync(token).ConfigureAwait(false);
-            var session = TryCreateRecoverableSession(metadata, projects);
+            var session = TryCreateRecoverableSession(metadata, projects, resolveAgentPrompt: false);
             if (session is null || session.Kind != (projectId is null ? SessionViewKind.GlobalSession : SessionViewKind.ProjectSession)
                 || session.ProjectRef != projectId || session.WorkingDirectory != workspacePath) return false;
             using var lease = HoldForWrite(sessionId);
@@ -1210,7 +1210,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     /// <param name="mode">The mode.</param>
     public void SaveSessionTitleMode(AgentSessionTitleMode mode) => _configStore.SaveGlobalSessionTitleMode(mode);
 
-    private async Task<SessionViewDescriptor?> ResolveOwnedSessionBodyAsync(string sessionId, CancellationToken cancellationToken)
+    private async Task<SessionViewDescriptor?> ResolveOwnedSessionBodyAsync(string sessionId, CancellationToken cancellationToken, bool resolveAgentPrompt = true)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -1222,16 +1222,17 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         }
 
         var projects = await _projectCatalog.LoadAsync(cancellationToken).ConfigureAwait(false);
-        var session = TryCreateRecoverableSession(metadata, projects);
+        var knownPrompts = resolveAgentPrompt ? new KnownPromptNames(this) : null;
+        var session = TryCreateRecoverableSession(metadata, projects, knownPrompts, resolveAgentPrompt);
         if (session is not null)
         {
             if (metadata.ViewState is not null)
             {
-                ApplyCachedSessionLocalState(session, metadata.ViewState);
+                ApplyCachedSessionLocalState(session, metadata.ViewState, knownPrompts, resolveAgentPrompt);
             }
             else
             {
-                await ApplyPersistedSessionLocalStateAsync(session, cancellationToken).ConfigureAwait(false);
+                await ApplyPersistedSessionLocalStateAsync(session, cancellationToken, knownPrompts, resolveAgentPrompt).ConfigureAwait(false);
             }
         }
         return session;
@@ -1317,7 +1318,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     private async Task ApplyPersistedSessionLocalStateAsync(
         SessionViewDescriptor session,
         CancellationToken cancellationToken,
-        KnownPromptNames? knownPrompts = null)
+        KnownPromptNames? knownPrompts = null,
+        bool resolveAgentPrompt = true)
     {
         cancellationToken.ThrowIfCancellationRequested();
         SessionViewLocalState? localState;
@@ -1341,10 +1343,10 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             return;
         }
 
-        ApplyPersistedSessionLocalState(session, localState, knownPrompts);
+        ApplyPersistedSessionLocalState(session, localState, knownPrompts, resolveAgentPrompt);
     }
 
-    private void ApplyPersistedSessionLocalState(SessionViewDescriptor session, SessionViewLocalState localState, KnownPromptNames? knownPrompts = null)
+    private void ApplyPersistedSessionLocalState(SessionViewDescriptor session, SessionViewLocalState localState, KnownPromptNames? knownPrompts = null, bool resolveAgentPrompt = true)
     {
         if (localState.Archived)
         {
@@ -1379,7 +1381,9 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
 
         if (!string.IsNullOrWhiteSpace(localState.AgentPromptId))
         {
-            session.AgentPromptId = ResolveKnownAgentPromptId(localState.AgentPromptId, session.WorkingDirectory, session.ProjectRef, session.SessionKind, knownPrompts);
+            session.AgentPromptId = resolveAgentPrompt
+                ? ResolveKnownAgentPromptId(localState.AgentPromptId, session.WorkingDirectory, session.ProjectRef, session.SessionKind, knownPrompts)
+                : SkipAgentPromptResolution(localState.AgentPromptId, session.WorkingDirectory);
         }
 
         if (localState.MessageCount is { } messageCount)
@@ -1400,7 +1404,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         }
     }
 
-    private void ApplyCachedSessionLocalState(SessionViewDescriptor session, AgentSessionViewStateMetadata localState, KnownPromptNames? knownPrompts = null)
+    private void ApplyCachedSessionLocalState(SessionViewDescriptor session, AgentSessionViewStateMetadata localState, KnownPromptNames? knownPrompts = null, bool resolveAgentPrompt = true)
     {
         var viewState = new SessionViewLocalState
         {
@@ -1420,7 +1424,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             ParentSessionId = localState.ParentSessionId,
             CreatedBy = DeserializeCachedCreatedBy(localState.CreatedByJson),
         };
-        ApplyPersistedSessionLocalState(session, viewState, knownPrompts);
+        ApplyPersistedSessionLocalState(session, viewState, knownPrompts, resolveAgentPrompt);
         session.Cloud = localState.Cloud;
         session.CachedViewState = localState;
     }
@@ -6260,11 +6264,12 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             .GetSessionAsync(sessionId, cancellationToken).ConfigureAwait(false);
         if (metadata is null) return null;
         var projects = await _projectCatalog.LoadAsync(cancellationToken).ConfigureAwait(false);
-        var session = TryCreateRecoverableSession(metadata, projects);
+        var knownPrompts = new KnownPromptNames(this);
+        var session = TryCreateRecoverableSession(metadata, projects, knownPrompts);
         if (session is not null)
         {
-            if (metadata.ViewState is not null) ApplyCachedSessionLocalState(session, metadata.ViewState);
-            else await ApplyPersistedSessionLocalStateAsync(session, cancellationToken).ConfigureAwait(false);
+            if (metadata.ViewState is not null) ApplyCachedSessionLocalState(session, metadata.ViewState, knownPrompts);
+            else await ApplyPersistedSessionLocalStateAsync(session, cancellationToken, knownPrompts).ConfigureAwait(false);
         }
         return session;
     }
@@ -6643,7 +6648,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     private SessionViewDescriptor? TryCreateRecoverableSession(
         AgentSessionMetadata session,
         IReadOnlyList<ProjectDescriptor> projects,
-        KnownPromptNames? knownPrompts = null)
+        KnownPromptNames? knownPrompts = null,
+        bool resolveAgentPrompt = true)
     {
         if (string.IsNullOrWhiteSpace(session.ProviderKey))
         {
@@ -6683,7 +6689,9 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 LatestSummary = session.Summary,
                 ModelId = session.ModelId,
                 ReasoningEffort = session.ReasoningEffort,
-                AgentPromptId = ResolveKnownAgentPromptId(session.AgentPromptId, projectRoot: null, projectId: null, session.ViewState?.SessionKind, knownPrompts),
+                AgentPromptId = resolveAgentPrompt
+                    ? ResolveKnownAgentPromptId(session.AgentPromptId, projectRoot: null, projectId: null, session.ViewState?.SessionKind, knownPrompts)
+                    : SkipAgentPromptResolution(session.AgentPromptId, projectRoot: null),
                 SessionKind = session.ViewState?.SessionKind,
             };
         }
@@ -6720,7 +6728,9 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             LatestSummary = session.Summary,
             ModelId = session.ModelId,
             ReasoningEffort = session.ReasoningEffort,
-            AgentPromptId = ResolveKnownAgentPromptId(session.AgentPromptId, project.ProjectPath, project.Id, session.ViewState?.SessionKind, knownPrompts),
+            AgentPromptId = resolveAgentPrompt
+                ? ResolveKnownAgentPromptId(session.AgentPromptId, project.ProjectPath, project.Id, session.ViewState?.SessionKind, knownPrompts)
+                : SkipAgentPromptResolution(session.AgentPromptId, project.ProjectPath),
             SessionKind = session.ViewState?.SessionKind,
         };
     }
@@ -6794,6 +6804,12 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     /// <exception cref="InvalidDataException">The global configuration cannot be parsed.</exception>
     /// <exception cref="IOException">The global configuration cannot be read.</exception>
     internal SpaceFilter LoadSpaceFilter(string spaceId) => SpaceFilter.Load(_configStore, spaceId);
+
+    private string? SkipAgentPromptResolution(string? promptId, string? projectRoot)
+    {
+        ValidateDiscoveryProjectRoot(projectRoot);
+        return NormalizeOptionalText(promptId);
+    }
 
     // The prompt of a session as its folder knows it, else the default one. The folders a sub-project inherits its prompts
     // from are those the catalog last found for its project.
