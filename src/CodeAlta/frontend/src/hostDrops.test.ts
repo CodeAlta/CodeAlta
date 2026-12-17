@@ -20,7 +20,8 @@ test("only a trusted Linux URI-only paste needs the native clipboard", () => {
   const uri = ["text/uri-list"];
   assert.equal(needsFilePaste(true, uri, 0, "Linux x86_64"), true);
   assert.equal(needsFilePaste(false, uri, 0, "Linux"), false);
-  assert.equal(needsFilePaste(true, uri, 0, "Win32"), false);
+  for (const platform of ["Win32", "MacIntel"])
+    assert.equal(needsFilePaste(true, uri, 0, platform), false);
   assert.equal(needsFilePaste(true, uri, 1, "Linux"), false);
   for (const types of [["Files"], ["text/plain"], ["text/plain", ...uri], ["text/html", ...uri], []])
     assert.equal(needsFilePaste(true, types, 0, "Linux"), false);

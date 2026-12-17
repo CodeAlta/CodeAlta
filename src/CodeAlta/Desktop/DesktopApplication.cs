@@ -1707,6 +1707,8 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         {
             ForceExitHost = () => ForceExit(state.Closing, DescribeCurrentHost),
             Drops = state.FileDrops,
+            // Only WebKitGTK needs the file-list fallback (both Wayland and X11). Keep native clipboard
+            // reads unavailable to the page on platforms where the paste event already carries the files.
             Clipboard = OperatingSystem.IsLinux() ? chrome.Services.Clipboard : null,
             ResolveDeepLinkFolder = state.DeepLinks.ResolveFolderConfirmationAsync,
         });
