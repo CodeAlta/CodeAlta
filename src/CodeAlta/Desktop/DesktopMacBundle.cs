@@ -34,12 +34,12 @@ internal static class DesktopMacBundle
     internal const string LoginVariable = "CODEALTA_LOGIN_ENVIRONMENT";
 
     /// <summary>
-    /// Set across <see cref="Reexec"/> after the running bundle is rewritten, and cleared immediately by
-    /// <see cref="ConsumeReexec"/> so child processes never inherit it and a failed stamp write cannot loop.
+    /// Set across <see cref="Reexec"/> so a failed stamp write cannot loop. Only the same process, not
+    /// a child that inherited its environment, can consume it.
     /// </summary>
     internal const string ReexecVariable = "CODEALTA_BUNDLE_REEXEC";
 
-    private const string ReexecWithIconValue = "icon";
+    internal static string ReexecMarker(bool iconChanged) => $"{Environment.ProcessId}:{(iconChanged ? "icon" : "1")}";
 
     // The managed application the host starts: alta.dll.
     private static readonly string AppFile = typeof(DesktopMacBundle).Assembly.GetName().Name + ".dll";
@@ -77,6 +77,17 @@ internal static class DesktopMacBundle
     /// </summary>
     internal static string? HostPath(string bundle, string appLink)
     {
+        bundle = Path.TrimEndingDirectorySeparator(bundle);
+        appLink = Path.TrimEndingDirectorySeparator(appLink);
+        // The host starts from its physical folder, which can be at another depth when Applications
+        // is a symlink. Resolve the link's parent, not the link: it must still select the installed version.
+        if (!OperatingSystem.IsWindows()
+            && Path.GetDirectoryName(bundle) is { } parent && RealPath(parent) is { } apps
+            && Path.GetDirectoryName(appLink) is { } folder && RealPath(folder) is { } integration)
+        {
+            bundle = RealPath(bundle) ?? Path.Combine(apps, Path.GetFileName(bundle));
+            appLink = Path.Combine(integration, Path.GetFileName(appLink));
+        }
         var relative = Path.GetRelativePath(Path.Combine(bundle, "Contents", "MacOS"), Path.Combine(appLink, AppFile));
         return Path.IsPathRooted(relative) ? null : relative;
     }
@@ -112,8 +123,8 @@ internal static class DesktopMacBundle
     internal static bool IsRunningFromBundle(string? processPath, string? bundle)
     {
         if (string.IsNullOrWhiteSpace(processPath) || string.IsNullOrWhiteSpace(bundle)) return false;
-        var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
-            ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        // On macOS let the file system resolve case: a case-sensitive volume can contain both names.
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         var fullProcess = Path.GetFullPath(processPath);
         var fullExpected = Path.GetFullPath(Path.Combine(bundle, "Contents", "MacOS", Executable));
         if (string.Equals(fullProcess, fullExpected, comparison)) return true;
@@ -121,7 +132,7 @@ internal static class DesktopMacBundle
         if (OperatingSystem.IsWindows()) return false;
         return RealPath(fullProcess) is { } realProcess
             && RealPath(fullExpected) is { } realExpected
-            && string.Equals(realProcess, realExpected, comparison);
+            && realProcess == realExpected;
     }
 
     /// <summary>
@@ -221,7 +232,7 @@ internal static class DesktopMacBundle
         ArgumentNullException.ThrowIfNull(args);
         var executable = Path.Combine(bundle, "Contents", "MacOS", Executable);
         execve(executable, ReexecArguments(executable, args),
-            EnvironmentWith(Environment.GetEnvironmentVariables(), ReexecVariable, iconChanged ? ReexecWithIconValue : "1"));
+            EnvironmentWith(Environment.GetEnvironmentVariables(), ReexecVariable, ReexecMarker(iconChanged)));
     }
 
     /// <summary>Copies <paramref name="environment"/> for <c>execve</c> with <paramref name="key"/> set to <paramref name="value"/>.</summary>
@@ -246,15 +257,11 @@ internal static class DesktopMacBundle
     internal static bool ConsumeReexec(out bool iconChanged)
     {
         var value = Environment.GetEnvironmentVariable(ReexecVariable);
-        if (string.IsNullOrEmpty(value))
-        {
-            if (value is not null) Environment.SetEnvironmentVariable(ReexecVariable, null);
-            iconChanged = false;
-            return false;
-        }
+        iconChanged = false;
+        if (value is null) return false;
         Environment.SetEnvironmentVariable(ReexecVariable, null);
-        iconChanged = string.Equals(value, ReexecWithIconValue, StringComparison.Ordinal);
-        return true;
+        iconChanged = value == ReexecMarker(iconChanged: true);
+        return iconChanged || value == ReexecMarker(iconChanged: false);
     }
 
     /// <summary>Whether <paramref name="path"/> is the executable of a bundle written by <see cref="Write"/>.</summary>

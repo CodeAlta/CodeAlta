@@ -98,16 +98,59 @@ public sealed class DesktopMacBundleTests
         var root = Path.Combine(Path.GetTempPath(), "codealta-running-link-" + Guid.NewGuid().ToString("N"));
         try
         {
-            var realApps = Path.Combine(root, "real-apps");
+            var realApps = Path.Combine(root, "other", "real-apps");
             var linkApps = Path.Combine(root, "link-apps");
             var realBundle = Path.Combine(realApps, "CodeAlta.app");
             var realExecutable = Path.Combine(realBundle, "Contents", "MacOS", DesktopMacBundle.Executable);
+            Directory.CreateDirectory(realApps);
+            Directory.CreateSymbolicLink(linkApps, realApps);
+            var linkedBundle = Path.Combine(linkApps, "CodeAlta.app");
+
+            // The host resolves its own path before following the relative path embedded in it.
+            var link = DesktopMacBundle.AppLink(Path.Combine(root, "data"));
+            var version = Path.Combine(root, "store");
+            Directory.CreateDirectory(version);
+            DesktopMacBundle.RefreshAppLink(link, version);
+            var relative = DesktopMacBundle.HostPath(linkedBundle, link);
+            Assert.IsNotNull(relative);
+            Assert.AreEqual(Path.Combine(link, "alta.dll"), Path.GetFullPath(relative, Path.GetDirectoryName(realExecutable)!));
+
             Directory.CreateDirectory(Path.GetDirectoryName(realExecutable)!);
             File.WriteAllText(realExecutable, string.Empty);
-            Directory.CreateSymbolicLink(linkApps, realApps);
-
-            var linkedBundle = Path.Combine(linkApps, "CodeAlta.app");
             Assert.IsTrue(DesktopMacBundle.IsRunningFromBundle(realExecutable, linkedBundle));
+            Assert.AreEqual(relative, DesktopMacBundle.HostPath(linkedBundle, link), "a rewrite keeps the same target");
+            var otherBundle = Path.Combine(realApps, "codealta.app");
+            if (!Directory.Exists(otherBundle))
+            {
+                var otherExecutable = Path.Combine(otherBundle, "Contents", "MacOS", DesktopMacBundle.Executable);
+                Directory.CreateDirectory(Path.GetDirectoryName(otherExecutable)!);
+                File.WriteAllText(otherExecutable, string.Empty);
+                Assert.IsFalse(DesktopMacBundle.IsRunningFromBundle(otherExecutable, realBundle));
+            }
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+    }
+
+    [TestMethod]
+    public void LauncherScript_ReexecKeepsTheWorkingDirectoryAndArguments()
+    {
+        if (OperatingSystem.IsWindows()) Assert.Inconclusive("The bundle fallback runs under /bin/sh.");
+        var root = Path.Combine(Path.GetTempPath(), "codealta-script-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(root);
+            var script = Path.Combine(root, "launcher");
+            File.WriteAllText(script, DesktopIntegration.MacLauncherScript("/bin/sh", null));
+            // Stand in for the tool with a shell that reports its argument and whether it is still in the starting folder.
+            var start = new ProcessStartInfo("/bin/sh", ["-c", $"export {DesktopMacBundle.ReexecVariable}=$$:icon; exec /bin/sh \"$@\"",
+                "start", script, "-c", "test -f launcher && printf '%s' \"$1\"", "tool", "my profile"])
+            {
+                WorkingDirectory = root, RedirectStandardOutput = true, RedirectStandardError = true, InheritedHandles = [],
+            };
+            start.Environment["HOME"] = "/";
+            start.Environment["SHELL"] = "";
+            var result = Process.RunAndCaptureText(start, TestTime.Seconds(10));
+            Assert.AreEqual("my profile", result.StandardOutput, result.StandardError);
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
     }
@@ -154,13 +197,18 @@ public sealed class DesktopMacBundleTests
             Assert.IsFalse(iconChanged);
             Assert.IsNull(Environment.GetEnvironmentVariable(DesktopMacBundle.ReexecVariable));
 
-            Environment.SetEnvironmentVariable(DesktopMacBundle.ReexecVariable, "1");
+            Environment.SetEnvironmentVariable(DesktopMacBundle.ReexecVariable, $"{Environment.ProcessId + 1}:icon");
+            Assert.IsFalse(DesktopMacBundle.ConsumeReexec(out iconChanged));
+            Assert.IsFalse(iconChanged);
+            Assert.IsNull(Environment.GetEnvironmentVariable(DesktopMacBundle.ReexecVariable));
+
+            Environment.SetEnvironmentVariable(DesktopMacBundle.ReexecVariable, DesktopMacBundle.ReexecMarker(iconChanged: false));
             Assert.IsTrue(DesktopMacBundle.ConsumeReexec(out iconChanged));
             Assert.IsFalse(iconChanged);
             Assert.IsNull(Environment.GetEnvironmentVariable(DesktopMacBundle.ReexecVariable));
             Assert.IsFalse(DesktopMacBundle.ConsumeReexec(out _));
 
-            Environment.SetEnvironmentVariable(DesktopMacBundle.ReexecVariable, "icon");
+            Environment.SetEnvironmentVariable(DesktopMacBundle.ReexecVariable, DesktopMacBundle.ReexecMarker(iconChanged: true));
             Assert.IsTrue(DesktopMacBundle.ConsumeReexec(out iconChanged));
             Assert.IsTrue(iconChanged);
             Assert.IsNull(Environment.GetEnvironmentVariable(DesktopMacBundle.ReexecVariable));

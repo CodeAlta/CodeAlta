@@ -271,6 +271,9 @@ internal static class DesktopIntegration
         script.Append("fi\n");
         if (!string.IsNullOrWhiteSpace(dotnetRoot))
             script.Append("[ -n \"$DOTNET_ROOT\" ] || [ ! -d ").Append(ShellQuote(dotnetRoot)).Append(" ] || export DOTNET_ROOT=").Append(ShellQuote(dotnetRoot)).Append('\n');
+        // A host replaced by this script has already entered the login shell. Keep its working
+        // directory too: a relative --profile or project must mean the same thing after exec.
+        script.Append("case \"$").Append(DesktopMacBundle.ReexecVariable).Append("\" in \"$$\":1|\"$$\":icon) exec \"$TOOL\" \"$@\" ;; esac\n");
         // The Finder starts applications in the root folder, which is nobody's project.
         script.Append("cd \"$HOME\" 2>/dev/null\n");
         // Only shells that read this syntax; any other starts the tool with the environment it was given.
