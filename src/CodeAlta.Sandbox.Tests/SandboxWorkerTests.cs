@@ -255,7 +255,7 @@ public sealed class SandboxWorkerTests
             SandboxWorkerClient.StartAsync(backend, policy, "worker", null,
                 new SandboxWorkerInit("s1", "openrouter", project, [project], null, null, false), CancellationToken.None).WithinAsync(Deadline));
 
-        StringAssert.Contains(error.Message, "Worker exited with code 150.");
+        StringAssert.Contains(error.Message, CodeAlta.Core.Processes.BrowserRelayDiagnostics.FormatExitStatus("Worker", 150));
         StringAssert.Contains(error.Message, "You must install or update .NET");
     }
 
