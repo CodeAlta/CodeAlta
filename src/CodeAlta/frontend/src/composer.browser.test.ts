@@ -487,13 +487,15 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
       await evaluate("document.querySelector('#expand-session-prompt').click()");
       assert.equal(await wait("!!document.activeElement?.closest('.expanded-prompt-dialog .prompt-editor')"), true);
       await key("Home", "Home", 36);
-      await evaluate(`(async()=>{
+      // A repeated paste while the image is decoding must neither cancel the first read nor attach twice.
+      assert.equal(await evaluate(`(async()=>{
         const data = new DataTransfer(), canvas = document.createElement('canvas');
         canvas.width = canvas.height = 1;
         data.items.add(new File([await new Promise(r=>canvas.toBlob(r))], 'diagram.png', {type:'image/png'}));
         data.items.add(new File(['plan'], 'diagram.pdf', {type:'application/pdf'}));
-        document.activeElement.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
-      })()`);
+        const paste = () => document.activeElement.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
+        return !paste() && !paste();
+      })()`), true, "both paste events are cancelled synchronously");
       assert.equal(await promptIs("`diagram` `diagram-2` Compare `notes` later"), true);
       const click = (selector: string) => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
       await click('.prompt-image-thumbnail[aria-label="diagram.png"]');

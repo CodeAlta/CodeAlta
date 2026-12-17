@@ -165,6 +165,8 @@ export const desktopShell = Object.freeze({
   resolveDeepLinkFolder: async () => ({ status: "unavailable", message: null }),
   hide: async () => ({ status: "unavailable" }), exit: async () => ({ status: "unavailable" }), watch: unavailable,
   pickFolder: async () => ({ status: "unavailable", path: null }), revealEntry: async () => ({ status: "unavailable" }),
+  pasteFiles: async () => ({ files: [] }),
+  readDroppedFile: async () => ({ status: "unavailable", name: null, mediaType: null, base64: null }),
 });
 export const providerLogin = unavailableService("status", "login", "logout");
 export const providerUsage = unavailableService("read");

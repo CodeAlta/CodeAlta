@@ -2,8 +2,9 @@ import { useRef, useState, useSyncExternalStore, type ClipboardEvent } from "rea
 import type { SessionPromptImage } from "#neoastra";
 import type { PromptInput } from "./PromptEditor";
 import { appendReferencedFiles, attachmentTarget, editReferencedFile } from "./attachmentReferences";
-import { AttachmentError, attachmentBytes, attachmentLimits, createImageDrafts, readComposerFile } from "./promptImages";
+import { AttachmentError, attachmentBytes, attachmentLimits, createImageDrafts } from "./promptImages";
 import { translate, type Locale, type MessageKey } from "./localization";
+import { ClipboardLimitError, filePasteFailure, promptFilePaste, readPromptFiles } from "./promptFilePaste";
 import { PromptImageAttachments } from "./PromptImageAttachments";
 
 // App supplies positive owned-local-draft eligibility and a capture of its exact lifetime.
@@ -18,39 +19,36 @@ export function useLocalDraftImages(owner: ReturnType<typeof createImageDrafts>,
   // What the last edit was refused for: true for the general refusal, or the message of a file that could not be attached.
   const [notice, setNotice] = useState<boolean | string>(false);
   function paste(event: ClipboardEvent<HTMLElement>) {
-    if (!event.clipboardData.files.length) return;
+    const source = promptFilePaste(event);
+    if (!source) return;
     event.preventDefault();
-    void attach(Array.from(event.clipboardData.files), event.currentTarget, true);
+    void attach(source, event.currentTarget, source !== "clipboard");
   }
   // The files chosen, dropped or pasted: an image as a PNG, any other file as it is.
-  async function attach(files: readonly File[], origin: HTMLElement, pasted = false) {
-    if (!files.length) return;
-    invalidate();
+  async function attach(source: readonly File[] | "clipboard", origin: HTMLElement, pasted = false) {
+    if (source !== "clipboard" && !source.length) return;
     const target = attachmentTarget(editor());
-    const current = capture();
-    const original = owner.get(key);
-    const valid = () => current?.() && origin.isConnected && !origin.closest("[inert]") && owner.get(key) === original;
-    if (!valid()) { setNotice(true); return; }
     const finish = owner.beginRead(key);
     if (!finish) { setNotice(true); return; }
+    invalidate();
+    const current = capture();
+    const original = owner.get(key);
+    const valid = () => current?.() === true && origin.isConnected && !origin.closest("[inert]") && owner.get(key) === original;
     try {
-      const added = [];
-      let total = attachmentBytes(original);
-      for (const file of files) {
-        const attachment = await readComposerFile(file, pasted);
-        if (!valid()) return;
-        total += attachmentBytes([attachment]);
-        if (total > attachmentLimits.totalBytes) { setNotice(t("The attachments of a prompt are limited to {size} MB in all.", { size: attachmentLimits.totalBytes / 1024 / 1024 })); return; }
-        added.push(attachment);
-      }
+      if (!valid()) { setNotice(true); return; }
+      const { added } = await readPromptFiles(source, valid, attachmentBytes(original), pasted);
+      if (!valid()) return;
+      if (!added.length) { setNotice(t(filePasteFailure)); return; }
       if (!appendReferencedFiles(owner, key, original, added, target)) {
         setNotice(t("Couldn't update the attachments. Check the draft and prompt length, then try again.")); return;
       }
       invalidate(); setNotice(false);
     } catch (error) {
       if (!valid()) return;
-      setNotice(!(error instanceof AttachmentError) ? true : error.unreadable ? t("Could not read {name}: a folder cannot be attached.", { name: error.message })
-        : t("Could not attach {name}: a file of 1 byte to {size} MB is required.", { name: error.message, size: attachmentLimits.fileBytes / 1024 / 1024 }));
+      setNotice(error instanceof ClipboardLimitError
+        ? t("The attachments of a prompt are limited to {size} MB in all.", { size: attachmentLimits.totalBytes / 1024 / 1024 })
+        : !(error instanceof AttachmentError) ? (source === "clipboard" ? t(filePasteFailure) : true) : error.unreadable ? t("Could not read {name}: a folder cannot be attached.", { name: error.message })
+          : t("Could not attach {name}: a file of 1 byte to {size} MB is required.", { name: error.message, size: attachmentLimits.fileBytes / 1024 / 1024 }));
     }
     finally { finish(); }
   }
