@@ -258,9 +258,12 @@ export function projectRailGroups(projects: readonly WorkspaceProject[], favorit
   const place = (label: Label, above: readonly string[], detached: boolean, skipFavorites: boolean) => {
     if (placed.has(label.id) || above.length >= labels.length) return;
     placed.add(label.id);
+    // Repositories held by this label already list themselves and their sub-projects (nested maps included) in their groups.
+    const held = repositories.filter(repository => !nested(repository) && home.get(repository.id) === label.id);
+    const inGroups = new Set(held.flatMap(repository => groupProjectIds(repository.id)));
     groups.push({ kind: "label", label, path: detached ? labelAncestors(label, labels) : [], depth: above.length, ancestors: above,
-      projects: rest.filter(project => label.projectIds.includes(project.id) && home.get(project.id) !== label.id) });
-    for (const repository of repositories) if (!nested(repository) && home.get(repository.id) === label.id) placeRepository(repository, [...above, label.id]);
+      projects: rest.filter(project => label.projectIds.includes(project.id) && !inGroups.has(project.id)) });
+    for (const repository of held) placeRepository(repository, [...above, label.id]);
     for (const child of labels) if (child.parent === label.id && !(skipFavorites && child.favorite)) place(child, [...above, label.id], false, skipFavorites);
   };
   // A favorite label under a favorite one stays in it.

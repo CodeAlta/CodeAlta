@@ -62,10 +62,63 @@ test("a repository with sub-projects is a group: its own row first, its labels o
   assert.deepEqual(backend.ancestors, ["repository:contoso"], "The labels of a map are listed in the group of their repository.");
 });
 
-test("a repository goes under the first label of the user it has, and its sub-projects keep the labels of the user", () => {
-  const projects = [project("contoso"), sub("billing", "contoso"), project("solo")];
-  const labels = [label("work", ["contoso", "billing"]), label("contoso.backend", ["billing"], { repository: "contoso" })];
-  assert.deepEqual(shape(projectRailGroups(projects, 0, labels)), ["work@0:billing", "repository:contoso@1:contoso", "contoso.backend@2:billing", "other:solo"]);
+test("a repository goes under the first label of the user it has; its sub-projects are not duplicated there, and keep other labels of the user", () => {
+  const projects = [project("contoso"), sub("billing", "contoso"), sub("web", "contoso"), sub("tools", "contoso"), project("solo")];
+  const labels = [
+    label("work", ["contoso", "billing", "web", "tools"]),
+    label("client", ["contoso", "billing"]),
+    label("urgent", ["billing"]),
+    label("contoso.backend", ["billing"], { repository: "contoso" }),
+    label("contoso.frontend", ["web"], { repository: "contoso" }),
+  ];
+  assert.deepEqual(shape(projectRailGroups(projects, 0, labels)), [
+    "work@0:", "repository:contoso@1:contoso,tools", "contoso.backend@2:billing", "contoso.frontend@2:web",
+    "client@0:contoso,billing", "urgent@0:billing", "other:solo",
+  ]);
+});
+
+test("a sub-project sharing a label with its repository stays under that label when its repository is not listed or not held there", () => {
+  const work = label("work", ["contoso", "billing"]);
+  const backend = label("contoso.backend", ["billing"], { repository: "contoso" });
+  // Without the repository listed, the sub-project is shown directly under the shared label.
+  assert.deepEqual(shape(projectRailGroups([sub("billing", "contoso")], 0, [work, backend], false)), ["work@0:billing"]);
+  // When the repository does not carry the label, its group stays at the top and the sub-project still appears under the label.
+  assert.deepEqual(shape(projectRailGroups([project("contoso"), sub("billing", "contoso")], 0, [label("work", ["billing"]), backend])), [
+    "repository:contoso@0:contoso", "contoso.backend@1:billing", "work@0:billing",
+  ]);
+  // A sub-label of the holding label still lists a sub-project explicitly tagged with that sub-label.
+  const active = label("active", ["billing"], { parent: "work" });
+  assert.deepEqual(shape(projectRailGroups([project("contoso"), sub("billing", "contoso")], 0, [work, active, backend])), [
+    "work@0:", "repository:contoso@1:contoso", "contoso.backend@2:billing", "active@1:billing",
+  ]);
+  // A favorite repository still holds its group under its label, so its sub-projects are not duplicated there.
+  assert.deepEqual(shape(projectRailGroups([project("contoso"), sub("billing", "contoso")], 1, [work, backend])), [
+    "favorites:contoso", "work@0:", "repository:contoso@1:contoso", "contoso.backend@2:billing",
+  ]);
+});
+
+test("a nested repository and its sub-projects are not duplicated under a label shared with their outer repository", () => {
+  const work = label("work", ["platform", "billing", "checkout", "invoices", "ledger"]);
+  const urgent = label("urgent", ["invoices"]);
+  assert.deepEqual(shape(projectRailGroups(nestedProjects(), 0, [work, urgent, ...nestedLabels()])), [
+    "work@0:", "repository:platform@1:platform", "platform.repos@2:checkout", "repository:billing@3:billing",
+    "billing.apps@4:invoices", "billing.libs@4:ledger", "urgent@0:invoices", "other:solo",
+  ]);
+});
+
+test("while filtered, a label holding a repository frame stays visible and lists matching sub-projects once", () => {
+  const projects = [project("contoso"), sub("billing", "contoso"), sub("web", "contoso"), project("solo")];
+  const snapshot = { configured: true, projects, sessions: [], projectsTruncated: false, sessionsTruncated: false, displayTextTruncated: false };
+  const view = sidebarFilterView(snapshot, ["billing"]);
+  const listed = projects.filter(value => view.projects.has(value.id) || view.frames?.has(value.id));
+  const labels = [
+    label("work", ["contoso", "billing", "web"]),
+    label("contoso.backend", ["billing"], { repository: "contoso" }),
+    label("contoso.frontend", ["web"], { repository: "contoso" }),
+  ];
+  assert.deepEqual(shape(projectRailGroups(listed, 0, labels, false)), [
+    "work@0:", "repository:contoso@1:contoso", "contoso.backend@2:billing",
+  ]);
 });
 
 test("a sub-project whose repository is not listed is a project like the others", () => {

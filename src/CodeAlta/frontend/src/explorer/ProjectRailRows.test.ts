@@ -276,6 +276,31 @@ test("grouped under labels, a label is a branch with its projects and its sub-la
   assert.match(folded, /<li class="project-session-branch" hidden="">.*kept/);
 });
 
+test("a sub-project sharing a user label with its repository renders once with its sessions inside the repository group", () => {
+  const contoso = project("contoso", "contoso");
+  const billing: WorkspaceProject = { ...project("billing", "Billing"), path: "/contoso/billing", parentId: "contoso", subPath: "billing", repositoryName: "contoso" };
+  const web: WorkspaceProject = { ...project("web", "Web"), path: "/contoso/web", parentId: "contoso", subPath: "web", repositoryName: "contoso" };
+  const projects = [contoso, billing, web];
+  const work = { id: "work", name: "Work", description: null, icon: null, color: null, order: 1, parent: null, favorite: false, space: null, projectIds: ["contoso", "billing", "web"] };
+  const backend = { ...work, id: "contoso.backend", name: "Backend", projectIds: ["billing"], repository: "contoso" };
+  const frontend = { ...work, id: "contoso.frontend", name: "Frontend", projectIds: ["web"], repository: "contoso" };
+  const html = renderToStaticMarkup(createElement(ProjectRailRows, {
+    projects, selectedId: null, onSelect: never, canRename: true, renameBusy: false, onRename: never,
+    tree: tree(["billing"]),
+    labels: {
+      groups: projectRailGroups(projects, 0, [work, backend, frontend]),
+      folded: () => false,
+      row: group => createElement("li", { className: "project-label-row", "data-depth": group.depth }, `title ${group.label.name}`),
+      repository: value => value.repositoryName ?? null,
+    },
+  }));
+  assert.equal(html.split('data-scope="billing"').length - 1, 1, "Billing is rendered once.");
+  assert.equal(html.split("sessions of billing").length - 1, 1, "Billing sessions are rendered once.");
+  assert.equal(html.split('data-scope="web"').length - 1, 1, "Web is rendered once.");
+  assert.doesNotMatch(html, /project-repository-prefix/, "Sub-projects inside their repository group do not show a standalone repository prefix.");
+  assert.ok(html.indexOf("title Work") < html.indexOf("title contoso") && html.indexOf("title contoso") < html.indexOf("title Backend") && html.indexOf("title Backend") < html.indexOf('data-scope="billing"'), html);
+});
+
 test("a closed project shows its chevron only when it has something to show once opened", () => {
   const render = (expanded: readonly (string | null)[]) => rows(renderToStaticMarkup(createElement(ProjectRailRows, {
     projects: [project("a", "Alpha"), project("b", "Beta")], selectedId: null, onSelect: never, canRename: false, renameBusy: false, onRename: never,
