@@ -70,7 +70,7 @@ public static class SandboxHostDiscovery
             HomeDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             Environment = environment,
             ToolFolders = ToolFolders(environment),
-            ProgramFolders = ProgramFolders(),
+            ProgramFolders = ProgramFolders(environment),
             SecretFolders = [.. secretFolders],
         };
     }
@@ -184,28 +184,26 @@ public static class SandboxHostDiscovery
     }
 
     // CodeAlta's own folder, which holds the worker, and the .NET runtime it runs on.
-    private static IReadOnlyList<string> ProgramFolders()
+    private static IReadOnlyList<string> ProgramFolders(Dictionary<string, string> environment)
         => ProgramFolders(
             AppContext.BaseDirectory,
             Environment.ProcessPath,
             RuntimeEnvironment.GetRuntimeDirectory(),
-            Environment.GetEnvironmentVariable("DOTNET_ROOT"),
+            environment,
             [
                 OperatingSystem.IsWindows() ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "dotnet") : null,
                 OperatingSystem.IsMacOS() ? "/usr/local/share/dotnet" : null,
                 OperatingSystem.IsLinux() ? "/usr/share/dotnet" : null,
                 OperatingSystem.IsLinux() ? "/usr/lib/dotnet" : null,
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".dotnet"),
-            ],
-            Directory.Exists);
+            ]);
 
     internal static IReadOnlyList<string> ProgramFolders(
         string baseDirectory,
         string? processPath,
         string? runtimeDirectory,
-        string? dotnetRootEnv,
-        IEnumerable<string?> fallbackDotnetRoots,
-        Func<string, bool> directoryExists)
+        Dictionary<string, string> environment,
+        IEnumerable<string?> fallbackDotnetRoots)
     {
         var folders = new List<string> { Path.TrimEndingDirectorySeparator(Path.GetFullPath(baseDirectory)) };
         var runtimeRoot = DotnetRootOf(runtimeDirectory);
@@ -213,19 +211,31 @@ public static class SandboxHostDiscovery
             && Path.GetFileNameWithoutExtension(processPath).Equals("dotnet", StringComparison.OrdinalIgnoreCase)
             ? Path.GetDirectoryName(processPath)
             : null;
-        // Always grant the actual .NET installation hosting this process (for example ~/.dotnet or Homebrew, even when
-        // /usr/local/share/dotnet also exists from an older SDK), plus an explicit DOTNET_ROOT if it differs.
-        foreach (var primary in new[] { runtimeRoot, processFolder, dotnetRootEnv })
+        static bool IsInstallation(string? path) => !string.IsNullOrWhiteSpace(path) && Path.IsPathFullyQualified(path)
+            && Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(path)) is not null
+            && Directory.Exists(Path.Combine(path, "shared", "Microsoft.NETCore.App"));
+
+        // An apphost needs to find the runtime too. A desktop launch may have found it through an
+        // architecture-specific variable that the sandbox doesn't inherit. Avoid granting a second,
+        // linked spelling of the same installation: the contained browser rejects linked grants.
+        environment.TryGetValue("DOTNET_ROOT", out var explicitRoot);
+        if (IsInstallation(runtimeRoot))
         {
-            if (!string.IsNullOrWhiteSpace(primary) && directoryExists(Path.Combine(primary, "shared")))
-                folders.Add(Path.TrimEndingDirectorySeparator(Path.GetFullPath(primary)));
+            folders.Add(runtimeRoot!);
+            if (string.IsNullOrWhiteSpace(explicitRoot) ||
+                (Path.IsPathFullyQualified(explicitRoot) && SandboxPolicyBuilder.RealPath(explicitRoot) is { } target
+                 && SandboxPolicyBuilder.PathComparer.Equals(runtimeRoot, target)))
+                environment["DOTNET_ROOT"] = explicitRoot = runtimeRoot!;
         }
 
-        if (folders.Count == 1)
+        // A separate installation explicitly selected for tools remains available.
+        foreach (var root in new[] { processFolder, explicitRoot })
         {
-            var fallback = fallbackDotnetRoots.FirstOrDefault(folder => !string.IsNullOrWhiteSpace(folder) && directoryExists(Path.Combine(folder, "shared")));
-            if (fallback is not null) folders.Add(Path.TrimEndingDirectorySeparator(Path.GetFullPath(fallback)));
+            if (IsInstallation(root)) folders.Add(Path.TrimEndingDirectorySeparator(Path.GetFullPath(root!)));
         }
+
+        if (folders.Count == 1 && fallbackDotnetRoots.FirstOrDefault(IsInstallation) is { } fallback)
+            folders.Add(Path.TrimEndingDirectorySeparator(Path.GetFullPath(fallback)));
 
         return [.. folders.Distinct(SandboxPolicyBuilder.PathComparer)];
     }

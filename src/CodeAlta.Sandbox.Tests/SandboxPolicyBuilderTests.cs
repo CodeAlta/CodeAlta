@@ -1092,6 +1092,17 @@ public sealed class SandboxPolicyBuilderTests
     }
 
     [TestMethod]
+    public void IsInside_DistinguishesParentTraversalFromChildNamesStartingWithTwoDots()
+    {
+        using var temp = new TempTree();
+        var root = temp.Folder("app");
+        Assert.IsTrue(SandboxPolicyBuilder.IsInside(root, root));
+        Assert.IsTrue(SandboxPolicyBuilder.IsInside(root, Path.Combine(root, "..tools", "alta")));
+        Assert.IsFalse(SandboxPolicyBuilder.IsInside(root, temp.Root));
+        Assert.IsFalse(SandboxPolicyBuilder.IsInside(root, Path.Combine(root, "..", "app2", "alta")));
+    }
+
+    [TestMethod]
     public void ProgramFolders_IncludesRunningRuntimeRootEvenWhenOlderFallbackInstallExists()
     {
         using var temp = new TempTree();
@@ -1103,28 +1114,54 @@ public sealed class SandboxPolicyBuilderTests
         var explicitRoot = temp.Folder("brew/dotnet");
         temp.Folder("brew/dotnet/shared/Microsoft.NETCore.App/11.0.0");
 
+        var environment = new Dictionary<string, string>();
         var withoutEnv = SandboxHostDiscovery.ProgramFolders(
             appDir,
             Path.Combine(appDir, "alta"),
             userRuntime,
-            dotnetRootEnv: null,
-            [systemDotnet, userDotnet],
-            Directory.Exists);
+            environment,
+            [systemDotnet, userDotnet]);
+        Assert.AreEqual(userDotnet, environment["DOTNET_ROOT"]);
 
         CollectionAssert.Contains(withoutEnv.ToList(), appDir);
         CollectionAssert.Contains(withoutEnv.ToList(), userDotnet);
         CollectionAssert.DoesNotContain(withoutEnv.ToList(), systemDotnet);
 
+        environment["DOTNET_ROOT"] = explicitRoot;
         var withEnv = SandboxHostDiscovery.ProgramFolders(
             appDir,
             Path.Combine(appDir, "alta"),
             userRuntime,
-            dotnetRootEnv: explicitRoot,
-            [systemDotnet],
-            Directory.Exists);
+            environment,
+            [systemDotnet]);
+        Assert.AreEqual(explicitRoot, environment["DOTNET_ROOT"]);
 
         CollectionAssert.Contains(withEnv.ToList(), userDotnet);
         CollectionAssert.Contains(withEnv.ToList(), explicitRoot);
+    }
+
+    [TestMethod]
+    public void ProgramFolders_AliasOfRunningRuntimeDoesNotBreakContainedBrowser()
+    {
+        TestLinks.RequireSymbolicLinks();
+        using var temp = new TempTree();
+        var app = temp.Folder("app");
+        var root = temp.Folder("dotnet");
+        var runtime = temp.Folder("dotnet/shared/Microsoft.NETCore.App/11.0.0");
+        var alias = Directory.CreateSymbolicLink(Path.Combine(temp.Root, "alias"), root);
+        var environment = new Dictionary<string, string> { ["DOTNET_ROOT"] = alias.FullName };
+        var programs = SandboxHostDiscovery.ProgramFolders(app, Path.Combine(root, "dotnet"), runtime, environment, []);
+        var host = new SandboxHost
+        {
+            DataRoot = temp.Folder("data"), HomeDirectory = temp.Folder("home"), ProgramFolders = programs, Environment = environment,
+        };
+        var policy = SandboxPolicyBuilder.Browser(SandboxProfiles.Resolve("strict", []),
+            new SandboxSessionFolders { WorkingDirectory = temp.Folder("project") }, host,
+            new Core.Processes.BrowserContainerLaunch(Path.Combine(temp.Folder("browser"), "chrome"), [], false,
+                temp.Folder("profile"), temp.Folder("uploads"), "127.0.0.1:8080"), SandboxPolicyBuilder.SandboxPlatform.Linux);
+        Assert.AreEqual(root, policy.Environment["DOTNET_ROOT"]);
+        Assert.Contains(root, policy.ReadOnly);
+        Assert.DoesNotContain(alias.FullName, policy.ReadOnly);
     }
 
     private static SandboxPolicy Build(TempTree temp, ResolvedSandboxProfile profile, string workingDirectory, Dictionary<string, string>? session = null,

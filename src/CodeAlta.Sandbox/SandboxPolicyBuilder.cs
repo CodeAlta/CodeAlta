@@ -799,6 +799,8 @@ public static class SandboxPolicyBuilder
     internal static bool IsInside(string root, string path)
     {
         var relative = Path.GetRelativePath(root, path);
-        return relative == "." || (!relative.StartsWith("..", StringComparison.Ordinal) && !Path.IsPathRooted(relative));
+        // Only a complete ".." segment leaves the grant; "..tools" is a child like any other.
+        return !Path.IsPathRooted(relative) && (!relative.StartsWith("..", StringComparison.Ordinal)
+            || (relative.Length > 2 && relative[2] != Path.DirectorySeparatorChar && relative[2] != Path.AltDirectorySeparatorChar));
     }
 }

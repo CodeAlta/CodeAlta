@@ -260,6 +260,35 @@ public sealed class SandboxWorkerTests
     }
 
     [TestMethod]
+    public async Task SandboxWorkerClient_CancelDuringInitWrite_StopsTheWorkerAndPreservesCancellation()
+    {
+        using var temp = new TempTree();
+        var project = temp.Folder("project");
+        var policy = SandboxPolicyBuilder.Build(SandboxProfiles.Resolve("strict", []),
+            new SandboxSessionFolders { WorkingDirectory = project },
+            new SandboxHost { DataRoot = temp.Folder("data"), HomeDirectory = temp.Folder("home"), Environment = new Dictionary<string, string>() },
+            [], "s1");
+        using var cancel = new CancellationTokenSource();
+        using var stdin = new CancelOnWrite(cancel);
+        var exit = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var backend = new FakeSandboxBackend(new FakeSandboxProcess(stdin, Stream.Null, Stream.Null, exit));
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            SandboxWorkerClient.StartAsync(backend, policy, "worker", null,
+                new SandboxWorkerInit("s1", "openrouter", project, [project], null, null, false), cancel.Token).WithinAsync(Deadline));
+        Assert.IsTrue(exit.Task.IsCompletedSuccessfully, "cancellation must end the process to release a synchronous write");
+    }
+
+    private sealed class CancelOnWrite(CancellationTokenSource cancel) : MemoryStream
+    {
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            cancel.Cancel();
+            throw new IOException("Broken pipe");
+        }
+    }
+
+    [TestMethod]
     public async Task SandboxWorkerClient_InvokeAsync_ReportsStderrAndExitCodeWhenWorkerCrashesMidSession()
     {
         using var temp = new TempTree();

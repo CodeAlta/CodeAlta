@@ -47,7 +47,8 @@ public sealed class SandboxWorkerClient : IAsyncDisposable
     private readonly ConcurrentDictionary<long, Call> _calls = new();
     private readonly ConcurrentDictionary<long, TaskCompletionSource<SandboxWorkerMessage>> _files = new();
     private readonly ConcurrentDictionary<long, SandboxedProcess> _processes = new();
-    private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource<string?> _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly CancellationToken _closingToken;
     private readonly CancellationTokenSource _closing = new();
     private int _disposed;
     private readonly Task _reading;
@@ -56,13 +57,14 @@ public sealed class SandboxWorkerClient : IAsyncDisposable
 
     private SandboxWorkerClient(SandboxWorkerChannel channel, ISandboxProcess? process)
     {
+        _closingToken = _closing.Token;
         _channel = channel;
         _process = process;
         if (process is not null)
         {
             _stderr = new BrowserRelay.StderrTail(BrowserRelay.MaxStderrTailBytes);
-            _draining = _stderr.DrainAsync(process.StandardError, CancellationToken.None);
-            _exit = ObserveExitAsync(process);
+            _draining = _stderr.DrainAsync(process.StandardError, _closingToken);
+            _exit = BrowserRelay.ObserveExitAsync(process, _closingToken);
         }
 
         _reading = Task.Run(ReadAsync);
@@ -128,11 +130,18 @@ public sealed class SandboxWorkerClient : IAsyncDisposable
         _files[id] = reply;
         try
         {
-            if (HasEnded) throw new IOException("The session worker ended.");
-            await _channel.WriteAsync(new SandboxWorkerMessage
+            if (Volatile.Read(ref _ended) is { } ended) throw new IOException(ended);
+            try
             {
-                Type = SandboxWorkerMessageTypes.BrowserFile, Id = id, Text = path, Folder = root, Bytes = bytes,
-            }, cancellationToken).ConfigureAwait(false);
+                await _channel.WriteAsync(new SandboxWorkerMessage
+                {
+                    Type = SandboxWorkerMessageTypes.BrowserFile, Id = id, Text = path, Folder = root, Bytes = bytes,
+                }, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is IOException or ObjectDisposedException or NotSupportedException)
+            {
+                throw new IOException(await WriteFailedAsync(exception).ConfigureAwait(false), exception);
+            }
             var result = await reply.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
             if (result.Error is { } error) throw new IOException(error);
             return result.Bytes ?? [];
@@ -153,14 +162,14 @@ public sealed class SandboxWorkerClient : IAsyncDisposable
         var id = Interlocked.Increment(ref _nextId);
         var call = new Call(invocation, host);
         _calls[id] = call;
-        // The worker may have ended between the check and the registration, after End completed the calls it had.
-        if (Volatile.Read(ref _ended) is { } late) call.Result.TrySetResult(Failure(invocation.ToolName, late));
         try
         {
+            // End may have run between the first check and registration. Don't write to a dead worker.
+            if (Volatile.Read(ref _ended) is { } late) return Failure(invocation.ToolName, late);
             await _channel.WriteAsync(new SandboxWorkerMessage
             {
                 Type = SandboxWorkerMessageTypes.Invoke, Id = id, Tool = invocation.ToolName, ToolCallId = invocation.ToolCallId, Arguments = invocation.Arguments,
-            }, _closing.Token).ConfigureAwait(false);
+            }, _closingToken).ConfigureAwait(false);
             await using var cancel = cancellationToken.Register(() => _ = WriteQuietlyAsync(new SandboxWorkerMessage { Type = SandboxWorkerMessageTypes.Cancel, Id = id }));
             try
             {
@@ -171,7 +180,7 @@ public sealed class SandboxWorkerClient : IAsyncDisposable
                 // Told to stop, the worker has a while to say so; one that does not answer is ended, with what it runs.
                 try
                 {
-                    return await call.Result.Task.WaitAsync(CancelGrace, _closing.Token).ConfigureAwait(false);
+                    return await call.Result.Task.WaitAsync(CancelGrace, _closingToken).ConfigureAwait(false);
                 }
                 catch (TimeoutException)
                 {
@@ -180,11 +189,9 @@ public sealed class SandboxWorkerClient : IAsyncDisposable
                 }
             }
         }
-        catch (Exception exception) when (exception is IOException or ObjectDisposedException or OperationCanceledException)
+        catch (Exception exception) when (exception is IOException or ObjectDisposedException or NotSupportedException or OperationCanceledException)
         {
-            if (Volatile.Read(ref _ended) is null && _process is not null && Volatile.Read(ref _disposed) == 0 && !_closing.IsCancellationRequested)
-                End(await FormatEndedReasonAsync($"The worker of the sandbox stopped: {exception.Message}").ConfigureAwait(false));
-            return Failure(invocation.ToolName, Volatile.Read(ref _ended) ?? exception.Message);
+            return Failure(invocation.ToolName, await WriteFailedAsync(exception).ConfigureAwait(false));
         }
         finally
         {
@@ -256,8 +263,29 @@ public sealed class SandboxWorkerClient : IAsyncDisposable
 
     private async Task InitializeAsync(SandboxWorkerInit init, CancellationToken cancellationToken)
     {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(60));
         try
         {
+            await SendInitAsync(init, timeout.Token).ConfigureAwait(false);
+            timeout.Token.ThrowIfCancellationRequested();
+            var failure = await _ready.Task.WaitAsync(timeout.Token).ConfigureAwait(false);
+            if (failure is not null) throw new SandboxUnavailableException(failure);
+        }
+        catch (OperationCanceledException exception) when (timeout.IsCancellationRequested)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new SandboxUnavailableException("The worker of the sandbox did not answer.", exception);
+        }
+    }
+
+    private async Task SendInitAsync(SandboxWorkerInit init, CancellationToken cancellationToken)
+    {
+        try
+        {
+            // Once the first frame starts, a synchronous pipe write cannot be cancelled. Ending the
+            // worker closes its read end even when it never starts reading the initialization message.
+            using var abort = _process is null ? default : cancellationToken.Register(_process.Kill);
             await _channel.WriteAsync(new SandboxWorkerMessage
             {
                 Type = SandboxWorkerMessageTypes.Init,
@@ -272,20 +300,12 @@ public sealed class SandboxWorkerClient : IAsyncDisposable
                 CommandGuard = init.CommandGuard,
             }, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception exception) when (!cancellationToken.IsCancellationRequested && exception is IOException or ObjectDisposedException)
+        catch (Exception exception) when (exception is IOException or ObjectDisposedException or NotSupportedException)
         {
-            var reason = await FormatEndedReasonAsync("The worker of the sandbox ended.").ConfigureAwait(false);
-            End(reason);
-            throw new SandboxUnavailableException(Volatile.Read(ref _ended) ?? reason, exception);
-        }
-
-        try
-        {
-            await _ready.Task.WaitAsync(TimeSpan.FromSeconds(60), cancellationToken).ConfigureAwait(false);
-        }
-        catch (TimeoutException exception)
-        {
-            throw new SandboxUnavailableException("The worker of the sandbox did not answer.", exception);
+            cancellationToken.ThrowIfCancellationRequested();
+            var reason = await WriteFailedAsync(exception).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new SandboxUnavailableException(reason, exception);
         }
     }
 
@@ -315,7 +335,7 @@ public sealed class SandboxWorkerClient : IAsyncDisposable
                 break;
             case SandboxWorkerMessageTypes.Ready:
                 WorkerProcessId = message.ProcessId;
-                _ready.TrySetResult();
+                _ready.TrySetResult(null);
                 break;
             case SandboxWorkerMessageTypes.Result when _calls.TryGetValue(message.Id, out var call):
                 var result = message.Payload?.Deserialize(AgentJsonSerializerContext.Default.AgentToolResult)
@@ -357,7 +377,7 @@ public sealed class SandboxWorkerClient : IAsyncDisposable
             var call = FindCall(request.InteractionId);
             decision = call is null
                 ? AgentPermissionDecision.DeniedUnattended("no call of the sandbox of this session waits for this request")
-                : await call.Host.Permission(request with { ProviderId = call.Invocation.ProviderId, SessionId = call.Invocation.SessionId }, _closing.Token).ConfigureAwait(false);
+                : await call.Host.Permission(request with { ProviderId = call.Invocation.ProviderId, SessionId = call.Invocation.SessionId }, _closingToken).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is InvalidDataException or JsonException or OperationCanceledException)
         {
@@ -378,7 +398,7 @@ public sealed class SandboxWorkerClient : IAsyncDisposable
         try
         {
             if (_calls.Values.FirstOrDefault(static call => call.Host.CommandGuard is not null) is { Host.CommandGuard: { } guard })
-                refusal = await guard(message.Command ?? string.Empty, message.Folder ?? string.Empty, _closing.Token).ConfigureAwait(false);
+                refusal = await guard(message.Command ?? string.Empty, message.Folder ?? string.Empty, _closingToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -395,8 +415,8 @@ public sealed class SandboxWorkerClient : IAsyncDisposable
     private void End(string reason)
     {
         if (Interlocked.CompareExchange(ref _ended, reason, null) is not null) return;
-        _ready.TrySetException(new SandboxUnavailableException(reason));
-        foreach (var file in _files.Values) file.TrySetException(new IOException(reason));
+        _ready.TrySetResult(reason);
+        foreach (var file in _files.Values) file.TrySetResult(new SandboxWorkerMessage { Type = SandboxWorkerMessageTypes.BrowserFile, Error = reason });
         foreach (var call in _calls.Values) call.Result.TrySetResult(Failure(call.Invocation.ToolName, reason));
         foreach (var process in _processes.Values)
         {
@@ -411,20 +431,28 @@ public sealed class SandboxWorkerClient : IAsyncDisposable
     {
         try
         {
-            await _channel.WriteAsync(message, _closing.Token).ConfigureAwait(false);
+            await _channel.WriteAsync(message, _closingToken).ConfigureAwait(false);
         }
-        catch (Exception exception) when (exception is IOException or ObjectDisposedException or OperationCanceledException)
+        catch (Exception exception) when (exception is IOException or ObjectDisposedException or NotSupportedException or OperationCanceledException)
         {
-            End(await FormatEndedReasonAsync(exception.Message).ConfigureAwait(false));
+            await WriteFailedAsync(exception).ConfigureAwait(false);
         }
+    }
+
+    private async Task<string> WriteFailedAsync(Exception exception)
+    {
+        if (Volatile.Read(ref _ended) is { } ended) return ended;
+        var reason = await FormatEndedReasonAsync($"The worker of the sandbox stopped: {exception.Message}").ConfigureAwait(false);
+        End(reason);
+        return Volatile.Read(ref _ended) ?? reason;
     }
 
     private async Task<string> FormatEndedReasonAsync(string summary)
     {
-        if (_process is null || Volatile.Read(ref _disposed) != 0 || _closing.IsCancellationRequested) return summary;
+        if (_process is null || Volatile.Read(ref _disposed) != 0 || _closingToken.IsCancellationRequested) return summary;
         try
         {
-            await Task.WhenAll(_draining!, _exit!).WaitAsync(DiagnosticsWait, _closing.Token).ConfigureAwait(false);
+            await Task.WhenAll(_draining!, _exit!).WaitAsync(DiagnosticsWait, _closingToken).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
@@ -443,18 +471,6 @@ public sealed class SandboxWorkerClient : IAsyncDisposable
         if (status is not null) return $"{summary} {status}";
         if (!string.IsNullOrEmpty(stderr)) return $"{summary}\n{stderr}";
         return summary;
-    }
-
-    private static async Task<int?> ObserveExitAsync(ISandboxProcess process)
-    {
-        try
-        {
-            return await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
-        }
-        catch (Exception exception) when (exception is not OutOfMemoryException)
-        {
-            return null;
-        }
     }
 
     private static AgentToolResult Failure(string tool, string reason) => new(false, [], $"{tool} did not run: {reason}");

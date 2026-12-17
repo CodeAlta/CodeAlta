@@ -388,11 +388,11 @@ public static class BrowserRelay
         }
     }
 
-    private static async Task<int?> ObserveExitAsync(ISandboxProcess process)
+    internal static async Task<int?> ObserveExitAsync(ISandboxProcess process, CancellationToken cancellationToken = default)
     {
         try
         {
-            return await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
+            return await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {

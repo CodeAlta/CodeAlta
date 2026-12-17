@@ -465,17 +465,25 @@ public sealed class MxcRequestTests
         var integration = temp.Folder("home/.alta/integration");
         var scratchpad = temp.Folder("home/.alta/scratchpad/sandbox/s1");
         var baseDir = temp.Folder("home/.dotnet/tools/.store/codealta/5.2.0/codealta.osx-arm64/5.2.0/tools/net11.0/osx-arm64");
-        var apphost = Path.Combine(baseDir, "alta");
+        var apphost = Path.Combine(baseDir, OperatingSystem.IsWindows() ? "alta.exe" : "alta");
         File.WriteAllText(apphost, "");
         var dataRoot = temp.Folder("home/Library/Caches/CodeAlta/sandbox");
         var tempDir = temp.Folder("home/Library/Caches/CodeAlta/sandbox/sessions/s1/temp");
 
         var filesystem = new FilesystemPolicy();
-        filesystem.ReadwritePaths.Add(project);
-        filesystem.ReadwritePaths.Add(scratchpad);
         filesystem.ReadwritePaths.Add(tempDir);
         filesystem.ReadonlyPaths.Add(baseDir);
 
+        // A check confined to DataRoot used to miss both denies. Its scratchpad alone must reproduce them.
+        MxcRequests.AddParentChain(filesystem, grantParents: false, unchained: dataRoot, within: home);
+        Assert.IsEmpty(filesystem.DeniedPaths);
+        filesystem.ReadwritePaths.Add(scratchpad);
+        MxcRequests.AddParentChain(filesystem, grantParents: false, unchained: dataRoot, within: home);
+        CollectionAssert.Contains(filesystem.DeniedPaths, applications);
+        CollectionAssert.Contains(filesystem.DeniedPaths, integration);
+
+        filesystem.DeniedPaths.Clear();
+        filesystem.ReadwritePaths.Add(project);
         MxcRequests.AddParentChain(filesystem, grantParents: false, unchained: dataRoot, within: home);
 
         // Both paths a macOS CodeAlta.app bundle apphost depends on are denied in a real session.
@@ -483,12 +491,9 @@ public sealed class MxcRequestTests
         CollectionAssert.Contains(filesystem.DeniedPaths, integration);
 
         // Resolving the worker executable picks the unpatched apphost inside baseDir, which stays reachable.
-        var isWindows = OperatingSystem.IsWindows();
-        var expectedApphost = Path.Combine(baseDir, isWindows ? "alta.exe" : "alta");
-        if (isWindows) File.WriteAllText(expectedApphost, "");
-        var command = SandboxCommandLine.ForWorker(bundleExe, baseDir, "alta", null, isWindows, File.Exists);
-        Assert.AreEqual(SandboxCommandLine.Create(expectedApphost, [Worker.SandboxWorker.Option]), command);
-        Assert.IsFalse(filesystem.DeniedPaths.Any(denied => SandboxPolicyBuilder.IsInside(denied, expectedApphost)),
+        var command = SandboxCommandLine.ForWorker(bundleExe, baseDir, "alta", null);
+        Assert.AreEqual(SandboxCommandLine.Create(apphost, [Worker.SandboxWorker.Option]), command);
+        Assert.IsFalse(filesystem.DeniedPaths.Any(denied => SandboxPolicyBuilder.IsInside(denied, apphost)),
             "the resolved worker apphost must not fall under any denied parent-chain entry");
     }
 

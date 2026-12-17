@@ -29,102 +29,39 @@ public static class SandboxCommandLine
     /// </remarks>
     public static string ForCurrentProcess()
     {
+        var processPath = Environment.ProcessPath;
         var entry = Assembly.GetEntryAssembly();
-#pragma warning disable IL3000 // Read only when the process runs under the dotnet host, which is never a single-file app.
-        var entryLocation = entry?.Location;
+#pragma warning disable IL3000 // Only the dotnet host needs the location; it cannot host a single-file app.
+        var location = IsDotnet(processPath) ? entry?.Location : null;
 #pragma warning restore IL3000
-        return ForWorker(
-            Environment.ProcessPath,
-            AppContext.BaseDirectory,
-            entry?.GetName().Name,
-            entryLocation,
-            OperatingSystem.IsWindows(),
-            File.Exists);
+        return ForWorker(processPath, AppContext.BaseDirectory, entry?.GetName().Name, location);
     }
 
-    internal static string ForWorker(
-        string? processPath,
-        string baseDirectory,
-        string? entryAssemblyName,
-        string? entryAssemblyLocation,
-        bool isWindows,
-        Func<string, bool> fileExists)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(baseDirectory);
-        ArgumentNullException.ThrowIfNull(fileExists);
-        var trimmedBase = TrimEndingSeparator(baseDirectory, isWindows);
-        var trimmedProcess = string.IsNullOrWhiteSpace(processPath) ? null : TrimEndingSeparator(processPath, isWindows);
+    private static bool IsDotnet(string? path)
+        => OperatingSystem.IsWindows()
+            ? string.Equals(Path.GetFileNameWithoutExtension(path), "dotnet", StringComparison.OrdinalIgnoreCase)
+            : Path.GetFileName(path) == "dotnet";
 
-        if (trimmedProcess is not null && IsDotnetExecutable(trimmedProcess, isWindows))
+    internal static string ForWorker(string? processPath, string baseDirectory, string? entryAssemblyName, string? entryAssemblyLocation)
+    {
+        if (IsDotnet(processPath))
         {
-            var assembly = !string.IsNullOrWhiteSpace(entryAssemblyLocation) && fileExists(entryAssemblyLocation)
-                ? entryAssemblyLocation
-                : !string.IsNullOrWhiteSpace(entryAssemblyName)
-                  && CombinePath(trimmedBase, entryAssemblyName + ".dll", isWindows) is var candidateDll
-                  && fileExists(candidateDll)
-                    ? candidateDll
-                    : null;
-            if (assembly is not null)
-                return Format(trimmedProcess, [assembly, Worker.SandboxWorker.Option], isWindows);
+            var assembly = File.Exists(entryAssemblyLocation) ? entryAssemblyLocation
+                : string.IsNullOrEmpty(entryAssemblyName) ? null : Path.Combine(baseDirectory, entryAssemblyName + ".dll");
+            if (!File.Exists(assembly)) throw new SandboxUnavailableException("The entry assembly of the sandbox worker could not be found.");
+            return Create(processPath!, [assembly, Worker.SandboxWorker.Option]);
         }
 
-        if (trimmedProcess is null || !IsInsideDirectory(trimmedBase, trimmedProcess, isWindows))
+        if (!string.IsNullOrEmpty(entryAssemblyName) &&
+            (string.IsNullOrWhiteSpace(processPath) || !SandboxPolicyBuilder.IsInside(baseDirectory, processPath)))
         {
-            if (!string.IsNullOrWhiteSpace(entryAssemblyName))
-            {
-                var apphost = CombinePath(trimmedBase, isWindows ? entryAssemblyName + ".exe" : entryAssemblyName, isWindows);
-                if (fileExists(apphost))
-                    return Format(apphost, [Worker.SandboxWorker.Option], isWindows);
-            }
+            var apphost = Path.Combine(baseDirectory, OperatingSystem.IsWindows() ? entryAssemblyName + ".exe" : entryAssemblyName);
+            if (File.Exists(apphost)) processPath = apphost;
         }
 
-        if (trimmedProcess is not null)
-            return Format(trimmedProcess, [Worker.SandboxWorker.Option], isWindows);
-
-        throw new InvalidOperationException("The executable path of the sandbox worker could not be determined.");
-    }
-
-    private static string Format(string executable, IEnumerable<string> arguments, bool isWindows)
-        => isWindows ? CreateForWindows(executable, arguments) : CreateForShell(executable, arguments);
-
-    private static string TrimEndingSeparator(string path, bool isWindows)
-    {
-        var trimmed = path;
-        while (trimmed.Length > 1 && (trimmed[^1] == '/' || (isWindows && trimmed[^1] == '\\')))
-        {
-            if (isWindows && trimmed.Length == 3 && trimmed[1] == ':') break;
-            trimmed = trimmed[..^1];
-        }
-
-        return trimmed;
-    }
-
-    private static string CombinePath(string directory, string fileName, bool isWindows)
-    {
-        var separator = isWindows ? '\\' : '/';
-        return directory.EndsWith(separator) || (isWindows && directory.EndsWith('/'))
-            ? directory + fileName
-            : directory + separator + fileName;
-    }
-
-    private static bool IsDotnetExecutable(string path, bool isWindows)
-    {
-        var lastSeparator = isWindows ? path.LastIndexOfAny(['\\', '/']) : path.LastIndexOf('/');
-        var fileName = lastSeparator >= 0 ? path[(lastSeparator + 1)..] : path;
-        return isWindows
-            ? fileName.Equals("dotnet.exe", StringComparison.OrdinalIgnoreCase) || fileName.Equals("dotnet", StringComparison.OrdinalIgnoreCase)
-            : fileName.Equals("dotnet", StringComparison.Ordinal);
-    }
-
-    private static bool IsInsideDirectory(string directory, string path, bool isWindows)
-    {
-        var comparison = isWindows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        var normalizedDir = isWindows ? directory.Replace('/', '\\') : directory;
-        var normalizedPath = isWindows ? path.Replace('/', '\\') : path;
-        var separator = isWindows ? '\\' : '/';
-        if (!normalizedPath.StartsWith(normalizedDir, comparison)) return false;
-        if (normalizedPath.Length == normalizedDir.Length) return true;
-        return normalizedDir.EndsWith(separator) || normalizedPath[normalizedDir.Length] == separator;
+        if (string.IsNullOrWhiteSpace(processPath))
+            throw new SandboxUnavailableException("The executable path of the sandbox worker could not be determined.");
+        return Create(processPath, [Worker.SandboxWorker.Option]);
     }
 
     /// <summary>Writes a command line for <c>CreateProcess</c>.</summary>

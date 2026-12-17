@@ -903,10 +903,22 @@ public sealed class SessionSandboxTests
     {
         var backend = new InProcessBackend { Available = false };
         await using var f = await Fixture.CreateAsync(backend);
+        string? checkScratchpad = null;
         async Task<List<SandboxCheckStep>> CheckAsync(string profile)
         {
             var steps = new List<SandboxCheckStep>();
-            await foreach (var step in f.Runtime.CheckSandboxAsync(profile).WithCancellation(CancellationToken.None)) steps.Add(step);
+            await foreach (var step in f.Runtime.CheckSandboxAsync(profile).WithCancellation(CancellationToken.None))
+            {
+                steps.Add(step);
+                if (step is { Id: "start", Passed: true })
+                {
+                    // This in-process backend doesn't prepare the policy folders. Exercise cleanup of a nonempty one.
+                    checkScratchpad = backend.Starts.Single().ReadWrite.Single(path =>
+                        Path.GetDirectoryName(path) == Path.Combine(f.Runtime.ScratchpadRoot, "sandbox"));
+                    Directory.CreateDirectory(checkScratchpad);
+                    File.WriteAllText(Path.Combine(checkScratchpad, "note.md"), "check");
+                }
+            }
             return steps;
         }
 
@@ -926,7 +938,6 @@ public sealed class SessionSandboxTests
         Assert.IsTrue(steps.Take(4).All(static step => step.Passed), string.Join("\n", steps));
         Assert.HasCount(1, backend.Starts);
         Assert.AreEqual("strict", backend.Starts[0].ProfileName);
-        var checkScratchpad = backend.Starts[0].ReadWrite.SingleOrDefault(path => path.StartsWith(Path.Combine(f.Runtime.ScratchpadRoot, "sandbox"), StringComparison.OrdinalIgnoreCase));
         Assert.IsNotNull(checkScratchpad, "the sandbox check exercises a scratchpad under the CodeAlta root, like real sessions");
         Assert.IsFalse(Directory.Exists(checkScratchpad), "the check cleans up its temporary scratchpad");
     }
