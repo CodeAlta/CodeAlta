@@ -71,6 +71,12 @@ internal sealed record AutomationStart(string? SessionId, string? Problem, Task<
 {
     /// <summary>The guard of the session of a run of an automation with autonomy; null for one without.</summary>
     public AutomationRunGuard? Guard { get; init; }
+
+    /// <summary>
+    /// Whether the run did not start for a reason of the moment (the start was cancelled, the application is closing, or the host
+    /// has no capacity for its prompt), rather than one that holds until the automation or the machine changes.
+    /// </summary>
+    public bool Transient { get; init; }
 }
 
 /// <summary>
@@ -563,7 +569,7 @@ internal sealed class AutomationRunner : IAutomationRunner
             // The agent the automation names, else the one its space starts its new sessions with; one the space does
             // not have is refused, as for any session of that space.
             var drafts = await _host.Commands.GetDraftPromptsAsync(project is null ? null : new(project.Id, project.ProjectPath), spaceId, cancellationToken).ConfigureAwait(false);
-            if (drafts is null) return Refuse("The application is closing.");
+            if (drafts is null) return Refuse("The application is closing.", transient: true);
             var agent = definition.Agent ?? drafts.DefaultPromptId;
             if (agent is null || !drafts.Prompts.Any(candidate => candidate.Id == agent)) return Refuse($"There is no agent prompt '{agent}' in the space '{spaceId}'.");
             // The permission mode is one the provider offers a new session, checked before the session exists.
@@ -579,7 +585,7 @@ internal sealed class AutomationRunner : IAutomationRunner
             // the kill switch that came meanwhile reaches the run before anything is created.
             if (_gate?.Check(entry, provider, spaceId) is { } stopped) return Refuse(stopped);
             // The host keeps a bounded number of pending commands: a prompt that would be refused starts no session.
-            if (!_host.Commands.HasCapacity) return Refuse(NoCapacity);
+            if (!_host.Commands.HasCapacity) return Refuse(NoCapacity, transient: true);
             // The tools the policy turns off are off from the creation of the session, as for a session started from another device.
             string? limitedId = null;
             if (limits.ToolsOff is { Count: > 0 } off)
@@ -675,8 +681,8 @@ internal sealed class AutomationRunner : IAutomationRunner
                     _live.TryRemove(new KeyValuePair<string, AutomationRunGuard>(runId, guard));
                 }
 
-                return new(sessionId, admission.Kind == OwnedSessionCommandAdmissionKind.Capacity ? NoCapacity
-                    : $"The prompt was not accepted ({admission.Kind.ToString().ToLowerInvariant()}).", null);
+                return admission.Kind == OwnedSessionCommandAdmissionKind.Capacity ? new(sessionId, NoCapacity, null) { Transient = true }
+                    : new(sessionId, $"The prompt was not accepted ({admission.Kind.ToString().ToLowerInvariant()}).", null);
             }
 
             // The run started: its session at work holds the seat from now on, and the reservation of the run goes.
@@ -690,7 +696,7 @@ internal sealed class AutomationRunner : IAutomationRunner
         }
         catch (OperationCanceledException)
         {
-            return new(sessionId, "The run was cancelled before it started.", null);
+            return new(sessionId, "The run was cancelled before it started.", null) { Transient = true };
         }
         catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or KeyNotFoundException or IOException
             or UnauthorizedAccessException or ObjectDisposedException or NotSupportedException)
@@ -704,7 +710,16 @@ internal sealed class AutomationRunner : IAutomationRunner
         }
 
         static string MissingSpace(string id) => $"The configured space '{id}' does not exist on this machine.";
-        static AutomationStart Refuse(string problem) => new(null, problem, null);
+        static AutomationStart Refuse(string problem, bool transient = false) => new(null, problem, null) { Transient = transient };
+    }
+
+    /// <summary>The environment of the commands of the runs of an automation: the identity of the space its runs go to, with the CLI profiles of its project.</summary>
+    internal async Task<CodeAlta.Agent.AgentProcessEnvironment> EnvironmentAsync(AutomationEntry entry, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        var project = entry.ProjectId is { } projectId ? await _host.ProjectCatalog.GetByIdAsync(projectId, cancellationToken).ConfigureAwait(false) : null;
+        var spaceId = entry.Definition.Space ?? SpaceCatalog.ResolveSessionSpace(null, project, await _host.SpaceCatalog.LoadAsync(cancellationToken).ConfigureAwait(false));
+        return (await _host.Identities.ResolveAsync(spaceId, project?.Id, cancellationToken).ConfigureAwait(false)).Environment;
     }
 
     // Gives the session of a run the label of the automation (its own, else one of its name), which the first run that

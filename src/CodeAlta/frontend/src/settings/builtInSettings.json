@@ -126,6 +126,10 @@
     { "id": "general.external_editor", "page": "general", "section": "External editor", "label": "Editor",
       "help": "Used by Open in… and /external_editor. The code editor of CodeAlta stays the one that opens files.", "keywords": ["vs code", "visual studio", "rider", "open in", "program", "arguments", "custom editor", "executable"],
       "kind": "complex", "owner": "host", "agents": "readWrite", "writable": false },
+    { "id": "instance.id", "page": "general", "section": "This instance", "label": "Instance ID",
+      "help": "The name this CodeAlta uses when automations take issues shared with other instances: a to z, 0 to 9 and -, up to 40 characters. It is public: everyone who can see the repository sees it in its labels and git refs.",
+      "keywords": ["worker", "automations", "identity", "name", "label", "git ref", "claim", "machine"],
+      "kind": "text", "owner": "host", "agents": "read" },
 
     { "id": "windows.restore_at_startup", "page": "windows", "section": "Windows", "label": "Restore windows at startup",
       "help": "The windows that were open when CodeAlta ended come back where they were, with their tabs.", "keywords": ["reopen", "session restore"],

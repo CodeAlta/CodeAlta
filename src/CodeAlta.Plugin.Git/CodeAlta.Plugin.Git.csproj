@@ -13,6 +13,8 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="CodeAlta.Tests" />
+    <!-- The GitHub issues the automations take as shared work (GitHubIssueWork). -->
+    <InternalsVisibleTo Include="CodeAlta.Automations" />
     <InternalsVisibleTo Include="CodeAlta.Desktop.Tests" />
   </ItemGroup>
 

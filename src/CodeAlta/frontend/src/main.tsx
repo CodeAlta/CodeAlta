@@ -4680,6 +4680,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   // The controls of the settings read their value again when the page changes one, or someone else changed one.
   const [settingsChanges, setSettingsChanges] = useState(0);
   const settingsRevision = useMemo(() => ({ windowSettings, settingsChanges }), [windowSettings, settingsChanges]);
+  const instanceSetting = settingEntries.find(entry => entry.id === "instance.id" && entry.available);
   // The pages of the plugins in Settings: their settings canvases, and a page for the settings of a plugin that has none.
   const allPluginPages = useMemo(() => [...pluginPages, ...typedSettingsPages(settingEntries)], [pluginPages, settingEntries]);
   const searchablePluginPages = useMemo<readonly SearchablePluginPage[]>(() =>
@@ -8206,7 +8207,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
           ? { on: shellPreferences.deepLinks, blockedByPolicy: shellPreferences.deepLinksBlockedByPolicy === true, policyServer: shellPreferences.deepLinksPolicyServer ?? null, set: setDeepLinks }
           : null}
         turnAlerts={owned && typeof shellPreferences?.turnAlerts === "string" ? { mode: turnAlertMode(shellPreferences.turnAlerts), platform: shellPreferences.platform, set: setTurnAlerts } : null}
-        externalEditor={owned ? { api: externalEditorSettings, onChanged: externalOpener.accept } : null} />
+        externalEditor={owned ? { api: externalEditorSettings, onChanged: externalOpener.accept } : null}
+        instance={owned && instanceSetting ? { entry: instanceSetting, source: settingValues, revision: settingsRevision } : null} />
       : settingsSection === "permissions" ? <PermissionSettings confirms={{ ...confirms, set: setConfirm }} tools={owned && status?.hostEpoch ? { epoch: status.hostEpoch, api: globalConfig } : null}
         managed={owned && status?.hostEpoch ? { epoch: status.hostEpoch, api: managedPolicy } : null}
         permissions={owned && shellPreferences ? { review: shellPreferences.reviewPermissions, set: setReviewPermissions,

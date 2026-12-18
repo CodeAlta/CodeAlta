@@ -68,6 +68,15 @@ internal sealed class FakeAutomationRunner : IAutomationRunner
 
     internal string? Refuse { get; set; }
 
+    /// <summary>Gets or sets whether a refusal is for a reason of the moment, as a cancelled start or no capacity.</summary>
+    internal bool Transient { get; set; }
+
+    /// <summary>Gets or sets what starting a run throws, after the start is recorded; null for nothing.</summary>
+    internal Exception? Fault { get; set; }
+
+    /// <summary>Gets or sets what happens while a run starts, before it is refused or started, such as the user pausing.</summary>
+    internal Action? BeforeStart { get; set; }
+
     /// <summary>Gets or sets who answers the approvals of a run with autonomy; null gives its runs no guard.</summary>
     internal Func<CodeAlta.Agent.AgentPermissionRequest, CancellationToken, Task<CodeAlta.Agent.AgentPermissionDecision>>? Ask { get; set; }
 
@@ -84,7 +93,9 @@ internal sealed class FakeAutomationRunner : IAutomationRunner
         Starts.Add(start);
         _pending.Enqueue(start);
         _signal.Release();
-        if (Refuse is { } problem) return Task.FromResult(new AutomationStart(null, problem, null));
+        BeforeStart?.Invoke();
+        if (Fault is { } fault) return Task.FromException<AutomationStart>(fault);
+        if (Refuse is { } problem) return Task.FromResult(new AutomationStart(null, problem, null) { Transient = Transient });
         var guard = Ask is { } ask && entry.Definition.Autonomy is not null ? Guard = new AutomationRunGuard(entry, new AutomationCallBreaker(), ask, TimeProvider.System, false) : null;
         return Task.FromResult(new AutomationStart("session-" + Starts.Count, null, start.Completion) { Guard = guard });
     }

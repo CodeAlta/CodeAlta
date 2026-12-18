@@ -101,13 +101,13 @@ export function TriggerRow({ hub, trigger, chat, disabled, onChange, onRemove, c
         onChange={event => set({ event: event.target.value, ...(event.target.value === "labeled" ? {} : { label: null }) })}>
         <option value="opened">{t("is opened")}</option><option value="updated">{t("receives commits")}</option><option value="labeled">{t("is labeled")}</option>
       </HTMLSelect>}
-      {trigger.type === "issue" && <HTMLSelect value={trigger.event === "labeled" ? "labeled" : "opened"} disabled={disabled} aria-label={t("Event")}
-        onChange={event => set({ event: event.target.value, ...(event.target.value === "labeled" ? {} : { label: null }) })}>
-        <option value="opened">{t("is opened")}</option><option value="labeled">{t("is labeled")}</option>
+      {trigger.type === "issue" && <HTMLSelect value={trigger.event === "labeled" || trigger.event === "ready" ? trigger.event : "opened"} disabled={disabled} aria-label={t("Event")}
+        onChange={event => set({ event: event.target.value, label: null })}>
+        <option value="opened">{t("is opened")}</option><option value="labeled">{t("is labeled")}</option><option value="ready">{t("is ready for an agent")}</option>
       </HTMLSelect>}
-      {(trigger.type === "issue" || trigger.type === "pull_request") && trigger.event === "labeled" &&
-        <InputGroup className="automation-label-filter" value={trigger.label ?? ""} disabled={disabled} spellCheck={false} maxLength={maximumLabelLength}
-          aria-label={t("Label")} placeholder={trigger.type === "pull_request" ? "review" : "triage"} onChange={event => set({ label: event.target.value })} />}
+      {(trigger.type === "issue" || trigger.type === "pull_request") && (trigger.event === "labeled" || trigger.event === "ready") &&
+        <InputGroup className="automation-label-filter" value={trigger.label ?? ""} disabled={disabled} spellCheck={false} maxLength={maximumLabelLength} aria-label={t("Label")}
+          placeholder={trigger.event === "ready" ? "ready-for-agent" : trigger.type === "pull_request" ? "review" : "triage"} onChange={event => set({ label: event.target.value })} />}
       {trigger.type === "jira" && <HTMLSelect value={trigger.event === "updated" ? "updated" : "created"} disabled={disabled} aria-label={t("Event")} onChange={event => set({ event: event.target.value })}>
         <option value="created">{t("is created")}</option><option value="updated">{t("is updated")}</option>
       </HTMLSelect>}

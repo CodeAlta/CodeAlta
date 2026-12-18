@@ -77,6 +77,14 @@ internal sealed class DesktopAltaAutomations(AutomationService automations, Proj
         return [.. waiting.OrderByDescending(static run => run.Since)];
     }
 
+    /// <inheritdoc />
+    public async Task<AltaAutomationChange> FinishWorkAsync(string runId, bool succeeded, CancellationToken cancellationToken)
+    {
+        if (!IsName(runId)) return new("not_found");
+        var (status, message) = await automations.FinishWorkAsync(runId.Trim(), succeeded).ConfigureAwait(false);
+        return new(status, runId.Trim(), message);
+    }
+
     private static bool IsName(string? text) => text is { Length: > 0 and <= 256 } && !text.Any(char.IsControl);
 
     /// <inheritdoc />
@@ -173,7 +181,7 @@ internal sealed class DesktopAltaAutomations(AutomationService automations, Proj
 /// <summary>
 /// A trigger on one line, as the <c>alta automation</c> commands show and take it: <c>daily@09:00,17:30</c>,
 /// <c>hourly@15</c>, <c>hourly@15/2</c>, <c>weekly@mon,thu@08:30</c>, <c>cron@0 9 * * 1-5</c>, <c>issue@opened</c>,
-/// <c>issue@labeled:bug</c>, <c>pull_request@updated</c>, <c>pull_request@labeled:review</c>, the repository ones with
+/// <c>issue@labeled:bug</c>, <c>issue@ready</c>, <c>pull_request@updated</c>, <c>pull_request@labeled:review</c>, the repository ones with
 /// <c>+anyone</c> for items of any author, <c>jira@created</c>, <c>jira@updated</c>,
 /// <c>command@gh run watch 123 --exit-status</c>. What follows <c>command@</c> is the command, whatever it holds;
 /// the folder a command trigger names is not part of this form.

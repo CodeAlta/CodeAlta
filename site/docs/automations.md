@@ -97,7 +97,7 @@ tier = "quick"
 | Daily | Every day, at one or more times. |
 | Weekly | On the days and at the times you choose. |
 | Cron | When a cron expression matches, for example `0 9 * * 1-5`. |
-| Issue | When an issue is opened or labeled in the repository of the project. |
+| Issue | When an issue is opened or labeled in the repository of the project, or, on GitHub, GitLab and Azure Boards, [waits for a worker](#take-ready-issues). |
 | Pull request | When a pull request is opened, receives commits or is labeled. |
 | Jira issue | When an issue of the Jira project is created, or when it is updated. A project with [several Jira projects](plugins/jira.md#several-jira-projects) watches all of them. |
 | Command | When a command that CodeAlta keeps running ends with success. |
@@ -121,6 +121,39 @@ An automation can have several triggers. Times are read on the clock of your com
 - For an existing item, CodeAlta starts a run when it sees the label present after seeing it absent. The first page of results sets the baseline, and an older item that first appears with the label becomes part of that baseline. To trigger another run, leave the label off until a poll observes the removal, then apply it again. Choose one machine for label triggers.
 - A script declaring an `event` parameter as an object receives structured JSON. Repository events include `kind`, `event`, `repository`, `number`, `title`, `author`, `url` and `labels`, plus `label` for labeled triggers and `head` for pull requests. Jira events include `kind`, `event`, `location`, `id`, `title`, `type`, `status`, `author`, `url` and `labels`. These triggers pass text to string and untyped event parameters.
 - The **Jira issue** trigger needs the [Jira plugin](plugins/jira.md) turned on for the project.
+
+#### Take ready issues
+
+Choose **is ready for an agent** on an issue trigger to make the automation a worker. Each free place of the automation (`max_runs`) takes one waiting issue of GitHub, GitLab or Azure Boards and starts a run for it. In TOML write `{ type = "issue", event = "ready", label = "ready-for-agent" }`. With `alta automation create`, use `--trigger issue@ready` or `issue@ready:my-label`. The label is optional and defaults to `ready-for-agent`. It cannot be `agent-working`, `agent-done` or `agent-failed`, and it cannot start with `alta-`.
+
+- It works for a repository on github.com, on gitlab.com, on a self-managed GitLab or on Azure DevOps Services, signed in with the account of the space or the project of the automation.
+- On GitHub, the token needs read and write access to **Issues** for the labels and to **Contents** for the claim, a git ref under `refs/alta/claims/issues/<number>`.
+- On GitLab, the token needs write access to issues and project labels. A self-managed GitLab must answer at the root of `https://<host>/`, on HTTPS port 443 and without a path for the instance. Projects in subgroups work. If the host name does not start with `gitlab.`, set `GITLAB_HOST` in the space. [Sign in to that host](plugins/git.md#self-managed-gitlab) with `glab` or set both `GITLAB_HOST` and `GITLAB_TOKEN` in the same space.
+- By default, only issues of trusted authors are taken. On GitLab these are members of the project with Developer access or more, also through its groups.
+- On GitLab, the ready label cannot be `Any` or `None`, which GitLab reads as any label and no label.
+- On Azure Boards, the automation takes the open work items of the whole project, across all its repositories, and the ready label is a tag. The state and the assignee are never changed. The same author rule applies, and anyone who could create the work item counts as trusted.
+- On Azure Boards, set `AZURE_DEVOPS_EXT_PAT` in the space or the project as a secret reference, for example `${secret:ACME_AZURE_PAT}`. The worker does not fall back to `az`. Besides a token with **Work Items** read and write, the account needs the project permissions **Edit work items in this node** and **Create tag definition**.
+- Use a dedicated secret limited to that project for the token. [Ask before use](secrets/readme.md#ask-before-use) cannot be confirmed in an unattended run, and commands in the same project can read the variable once it is set.
+- Several computers can work on the same issues. Each one runs CodeAlta Desktop with the automation locally, and the claim makes sure only one of them takes an issue. No fleet pool is needed.
+- Each look reads the 30 oldest open issues with the label. On GitHub, pull requests count among them, while GitLab keeps a separate list of issues. Issues with an assignee or the label `agent-working` are skipped, and so are those of authors the author filter excludes. If none of the first 30 items qualify, newer issues wait until the list changes.
+- A taken issue gets `agent-working` and `alta-<id>` of the instance, and loses its ready label. On GitLab the claim is a temporary project label `alta-claim-issue-<iid>`, never a label of the issue. On Azure Boards the claim is a temporary tag `alta-claim <holder> <run>`, and all labels are tags. The run keeps its place after its turn ends, until it is completed or failed. A run that cannot start, for example because no model provider is enabled, fails its issue with `agent-failed`, so the next look takes a newer issue. If the start is cancelled or CodeAlta has no room for another run at that moment, or if the automations are paused or the automation changes before the run starts, the issue gets its ready label back instead. If CodeAlta closes meanwhile, the issue may keep its claim and `agent-working`, and you clean it up as described below.
+
+Find the run ID in the first prompt of the session. Either you or the session can finish the run by issuing one of these commands once.
+
+```text
+alta automation work complete <run-id>
+alta automation work fail <run-id>
+```
+
+CodeAlta adds `agent-done` or `agent-failed` (as tags on Azure Boards), removes the working labels, releases the claim and frees the slot. If the provider does not answer when CodeAlta first reads the claim, nothing is changed and the run keeps its slot: run the same command again. If the provider does not confirm a change during completion, CodeAlta marks the run as failed and reports the issue number. Check the issue and its claim before trying again.
+
+To clean up a claim an interrupted run left behind, first stop every worker. Then delete the claim of the provider.
+
+- GitHub. Delete `refs/alta/claims/issues/<number>`, for example with `gh api -X DELETE 'repos/OWNER/REPO/git/refs/alta/claims/issues/<number>'`. A running worker could lose a valid claim, because GitHub cannot delete a ref only when it still holds the expected claim.
+- GitLab. Delete the project label `alta-claim-issue-<iid>` after checking in its description that it names the run you mean to clear. Never delete a label of the same name that belongs to a group.
+- Azure Boards. Remove the tag `alta-claim <holder> <run>` from the work item after checking that it names that run.
+
+Then remove `agent-working` and the `alta-<id>` label from the issue, and add the ready label again only if you want another attempt.
 
 ### Commands
 

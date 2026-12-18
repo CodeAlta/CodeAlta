@@ -23,6 +23,8 @@ internal sealed partial class BuiltInAltaCommandContributor
         Mutating("automation enable"),
         Mutating("automation disable"),
         Disruptive("automation delete"),
+        Mutating("automation work complete"),
+        Mutating("automation work fail"),
     ];
 
     private static Command CreateAutomationCommand(AltaCommandContext context)
@@ -39,6 +41,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         group.Add(CreateAutomationDeleteCommand(context));
         group.Add(CreateAutomationTakeOverCommand(context));
         group.Add(CreateAutomationWaitingCommand(context));
+        group.Add(CreateAutomationWorkCommand(context));
         AddHelpText(
             group,
             "An automation has a name, a prompt and triggers; each run starts a new session in its project, or a chat, and sends it the prompt. It is kept in the configuration of the user or of its project, so it outlives this session, unlike a reminder.",
@@ -47,6 +50,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             "With Sessions created by agents set to Same as the session that creates them, a session whose actions are reviewed cannot create, enable or run an automation (`automation.permissionDenied`): its future sessions do not retain the caller's permission mode. The user does this in the Automations tab.",
             "`allowed` is false for an automation that came with the repository of a project and that the user has not allowed yet in the Automations tab: its triggers start nothing until then. Only the user allows it.",
             "Triggers: `daily@09:00` (several times: `daily@09:00,17:30`), `hourly@15` (minute 15; every 2 hours: `hourly@15/2`), `weekly@mon,thu@08:30`, `cron@0 9 * * 1-5` (local time), `issue@opened`, `issue@labeled:<label>`, `pull_request@opened`, `pull_request@updated` (new commits), `pull_request@labeled:<label>`, `jira@created`, `jira@updated` (an issue of the Jira project of the project, when its configuration names one). No trigger: run it with `alta automation run`.",
+            "`issue@ready` (or `issue@ready:<label>`) makes this computer a worker of a repository on github.com, gitlab.com, a self-managed GitLab or Azure DevOps Services (dev.azure.com), with the account of the space of its runs: each free place of the automation (`max_runs`) takes the oldest open issue labeled `ready-for-agent` that nobody is assigned, claims it, marks it `agent-working` and `alta-<instance id>`, and its run holds it past the end of its turn, until `alta automation work complete <run-id>` or `fail`. On GitHub the claim is the ref `refs/alta/claims/issues/<number>`; on GitLab it is the project label `alta-claim-issue-<iid>`, which no issue carries, so the account must be allowed to manage the labels of the project; on Azure DevOps it takes the open work items of the project of the repository with that tag, signs in only with the personal access token `AZURE_DEVOPS_EXT_PAT` of the space (never the Azure CLI), and the claim is the tag `alta-claim <instance id> <run id>` on the work item, whose state and assignee stay as they are. Without `+anyone` it takes only the issues of the people of the repository (on GitLab, developers or more; on Azure DevOps, anyone who can create work items in the project). It runs on this computer, never on machines with tags.",
             "A trigger of another tool (`jira_version`, `jira_query`, `slack`, `incident_io`, `webhook`) has settings of its own: write it as the inline table a configuration file holds, starting with `type = \"slack\"`, its credentials as `${secret:NAME}` references only (a token written in clear is refused). The user tests it, shows a sample event and tries it in the Automations tab; a hook of a server for `incident_io` and `webhook` is listed by `alta fleet hook list`.",
             "A command trigger, `command@<command line>`, keeps a command running that waits for something, such as `command@gh run watch 123 --exit-status`: each time the command ends with the exit code 0 the automation starts a session, with what the command printed after the prompt, and the command is started again; another exit code starts nothing. Everything after `command@` is the command, run in the shell of `shell_command`, in the folder of the project (the home folder for a chat). A host that has the user review the commands of its sessions refuses it (`automation.commandDenied`): the user then creates it in the Automations tab.",
             "An issue or pull request trigger watches the repository of the project on GitHub, GitLab or Azure DevOps, and runs for what the people of the repository open (its owner, the members of its organization, its collaborators). Add `+anyone`, as in `issue@opened+anyone`, only when the user asks to run for every author: what a stranger writes then reaches a session.",
@@ -130,6 +134,59 @@ internal sealed partial class BuiltInAltaCommandContributor
             });
         }
 
+        return AltaExitCodes.Success;
+    }
+
+    private static Command CreateAutomationWorkCommand(AltaCommandContext context)
+    {
+        var group = Group("work", "End a run that holds an issue of an `issue@ready` trigger: its place stays taken until then.");
+        foreach (var succeeded in new[] { true, false })
+        {
+            string? id = null;
+            var command = Leaf(succeeded ? "complete" : "fail", succeeded
+                ? "Say the work of a run is done: its issue gets `agent-done`, loses its claim, and the place of the run is free."
+                : "Say the work of a run failed: its issue gets `agent-failed`, loses its claim, and the place of the run is free.");
+            command.Add("<run-id>", "The run id its prompt names, or one from `alta automation runs`.", value => id = value);
+            command.Add(async (_, _) => await HandleAutomationWorkAsync(context, id, succeeded).ConfigureAwait(false));
+            group.Add(command);
+        }
+
+        AddHelpText(group, "A session ends the run that started it only; a person ends any run from a terminal. A run is ended once: a change GitHub, GitLab or Azure DevOps did not confirm is not sent again, and the issue then keeps its claim (the ref, the project label or the tag) for a person to remove while no worker runs. When the provider does not answer the first read of the claim, nothing is changed and the run goes on: run the same command again.");
+        return group;
+    }
+
+    private static async ValueTask<int> HandleAutomationWorkAsync(AltaCommandContext context, string? id, bool succeeded)
+    {
+        if (!TryGetAutomations(context, out var automations))
+        {
+            return AltaExitCodes.ServiceUnavailable;
+        }
+
+        if (NormalizeOptionalText(id) is not { } runId)
+        {
+            return UsageError(context, "usage.missingRun", "A run id is required.", "alta automation work " + (succeeded ? "complete" : "fail"));
+        }
+
+        // A session ends the work of its own run, never another's: what it was told cannot end the work of others.
+        if (NormalizeOptionalText(context.Caller.SourceSessionId) is { } session && automations.FindRunOfSession(session)?.Id != runId)
+        {
+            return PermissionDenied(context, "automation.notOwnRun", "A session ends only the run that started it. Tell the user which run to end.");
+        }
+
+        var result = await automations.FinishWorkAsync(runId, succeeded, context.CancellationToken).ConfigureAwait(false);
+        if (result.Status == "not_found")
+        {
+            return NotFound(context, "automation.runNotFound", $"Run '{runId}' was not found. List the runs with `alta automation runs`.");
+        }
+
+        if (result.Status != "ok")
+        {
+            AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, result.Status == "refused" ? "automation.refused" : "automation.workLeft", AltaExitCodes.Failure,
+                result.Message ?? "The run was not ended.");
+            return AltaExitCodes.Failure;
+        }
+
+        AltaJsonlWriter.WriteRecord(context.Stdout, new { type = "alta.automation.work.ended", version = 1, correlationId = context.CorrelationId, runId, status = succeeded ? "completed" : "failed" });
         return AltaExitCodes.Success;
     }
 

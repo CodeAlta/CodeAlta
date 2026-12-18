@@ -97,6 +97,10 @@ public sealed class CodeAltaConfigDocument
     [JsonPropertyName("external_writing")]
     public CodeAltaExternalWritingSettingsDocument? ExternalWriting { get; set; }
 
+    /// <summary>Gets or sets who this instance of CodeAlta is to the others that share a repository. Read from the user's file only.</summary>
+    [JsonPropertyName("instance")]
+    public CodeAltaInstanceSettingsDocument? Instance { get; set; }
+
     /// <summary>Gets or sets the choices for speech to prompt. Read from the user's file only.</summary>
     [JsonPropertyName("speech")]
     public CodeAltaSpeechSettingsDocument? Speech { get; set; }
@@ -359,6 +363,17 @@ public sealed class CodeAltaCommitSettingsDocument
     /// </summary>
     [JsonPropertyName("co_author_trailer")]
     public string? CoAuthorTrailer { get; set; }
+}
+
+/// <summary>Represents who this instance of CodeAlta is to the others that share a repository (<c>[instance]</c>).</summary>
+public sealed class CodeAltaInstanceSettingsDocument
+{
+    /// <summary>
+    /// Gets or sets the id of the instance (see <see cref="InstanceIds"/>), shown in the labels and git refs of the
+    /// repositories it takes work from; made up the first time it is read when absent.
+    /// </summary>
+    [JsonPropertyName("id")]
+    public string? Id { get; set; }
 }
 
 /// <summary>Represents what agents are told about the texts they write in an external system on the user's behalf.</summary>

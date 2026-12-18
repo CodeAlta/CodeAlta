@@ -423,9 +423,32 @@ public sealed partial class AltaLiveToolTests
             });
     }
 
+    [TestMethod]
+    public async Task AutomationWork_ASessionEndsItsOwnRunOnly_APersonAnyRun()
+    {
+        var automations = new FakeAutomations();
+        automations.StartedSessions.Add("session-a");
+        var dispatcher = CreateDispatcher(new AltaServiceCollection().Add<IAltaAutomations>(automations));
+
+        Assert.AreEqual(AltaExitCodes.PolicyDenied, (await dispatcher.InvokeAsync(["automation", "work", "complete", "run-other"], caller: FleetAgent)).ExitCode);
+        Assert.AreEqual(AltaExitCodes.PolicyDenied, (await dispatcher.InvokeAsync(["automation", "work", "fail", "run-here"], caller: FleetAgent with { SourceSessionId = "child-of-a" })).ExitCode);
+        var own = await dispatcher.InvokeAsync(["automation", "work", "complete", "run-here"], caller: FleetAgent);
+        Assert.AreEqual(AltaExitCodes.Success, own.ExitCode, own.Stderr);
+        Assert.AreEqual(AltaExitCodes.Success, (await dispatcher.InvokeAsync(["automation", "work", "fail", "run-other"], caller: AltaCallerIdentity.Cli)).ExitCode);
+        CollectionAssert.AreEqual(new[] { ("run-here", true), ("run-other", false) }, automations.Finished);
+    }
+
     private sealed class FakeAutomations : IAltaAutomations
     {
         public List<string> Ran { get; } = [];
+
+        public List<(string RunId, bool Succeeded)> Finished { get; } = [];
+
+        public Task<AltaAutomationChange> FinishWorkAsync(string runId, bool succeeded, CancellationToken cancellationToken)
+        {
+            Finished.Add((runId, succeeded));
+            return Task.FromResult(new AltaAutomationChange("ok", runId));
+        }
 
         public HashSet<string> StartedSessions { get; } = [];
 

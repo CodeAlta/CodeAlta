@@ -69,6 +69,7 @@ internal static class CodeAltaConfigDocumentCopy
             ExternalWriting = document.ExternalWriting is { } external
                 ? new CodeAltaExternalWritingSettingsDocument { Attribution = external.Attribution, Instruction = external.Instruction }
                 : null,
+            Instance = document.Instance is { } instance ? new CodeAltaInstanceSettingsDocument { Id = instance.Id } : null,
             Speech = document.Speech is { } speech
                 ? new CodeAltaSpeechSettingsDocument { Enabled = speech.Enabled, Model = speech.Model, Send = speech.Send }
                 : null,

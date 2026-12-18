@@ -441,6 +441,43 @@ public sealed class DesktopSettingsTests
     }
 
     [TestMethod]
+    public async Task TheInstanceId_IsMadeUpOnFirstRead_ChangedByTheUserAlone_AndCheckedWithItsReason()
+    {
+        using var fixture = Fixture.Create();
+        var made = (await fixture.Settings.GetAsync("instance.id", null, CancellationToken.None)).Value!.Value.GetString()!;
+        StringAssert.StartsWith(made, InstanceIds.GeneratedPrefix);
+        Assert.AreEqual(made, (await fixture.Settings.GetAsync("instance.id", null, CancellationToken.None)).Value!.Value.GetString());
+        StringAssert.Contains(File.ReadAllText(fixture.ConfigPath), $"id = \"{made}\"");
+
+        // It is public in the repositories it works in: agents read it, only the user changes it.
+        Assert.AreEqual(AltaSettingStatus.ReadOnly, (await fixture.Settings.SetAsync("instance.id", Value("\"agent-pick\""), null, Agent, CancellationToken.None)).Status);
+        var set = await fixture.Settings.SetAsync("instance.id", Value("\" Lab-Mac \""), null, AltaSettingOrigin.Window, CancellationToken.None);
+        Assert.AreEqual(AltaSettingStatus.Ok, set.Status, set.Message);
+        Assert.AreEqual("lab-mac", (await fixture.Settings.GetAsync("instance.id", null, CancellationToken.None)).Value!.Value.GetString());
+
+        var refused = await fixture.Settings.SetAsync("instance.id", Value("\"lab mac\""), null, AltaSettingOrigin.Window, CancellationToken.None);
+        Assert.AreEqual(AltaSettingStatus.Invalid, refused.Status);
+        StringAssert.Contains(refused.Message, "only the letters a to z");
+        Assert.AreEqual(AltaSettingStatus.Invalid, (await fixture.Settings.SetAsync("instance.id", null, null, AltaSettingOrigin.Window, CancellationToken.None)).Status);
+        Assert.AreEqual("lab-mac", new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = Path.GetDirectoryName(fixture.ConfigPath)! }).LoadGlobalInstanceId());
+    }
+
+    [TestMethod]
+    public async Task AnInstanceIdThatIsNotValid_ReadsAsWritten_AndAValidOneReplacesIt()
+    {
+        using var fixture = Fixture.Create();
+        File.WriteAllText(fixture.ConfigPath, "[instance]\nid = \"not valid!\"\n");
+        var read = await fixture.Settings.GetAsync("instance.id", null, CancellationToken.None);
+        Assert.AreEqual(AltaSettingStatus.Ok, read.Status, read.Message);
+        Assert.AreEqual("not valid!", read.Value!.Value.GetString());
+        StringAssert.Contains(File.ReadAllText(fixture.ConfigPath), "not valid!", "Reading it replaces nothing.");
+
+        var set = await fixture.Settings.SetAsync("instance.id", Value("\"lab-mac\""), null, AltaSettingOrigin.Window, CancellationToken.None);
+        Assert.AreEqual(AltaSettingStatus.Ok, set.Status, set.Message);
+        Assert.AreEqual("lab-mac", (await fixture.Settings.GetAsync("instance.id", null, CancellationToken.None)).Value!.Value.GetString());
+    }
+
+    [TestMethod]
     public async Task ASettingThePageKeeps_IsReadFromWhatThePageReported_AndChangedByThePage()
     {
         using var fixture = Fixture.Create();
@@ -632,6 +669,7 @@ public sealed class DesktopSettingsTests
             var bindings = DesktopSettingBindings.Create(new DesktopSettingSources
             {
                 Config = store, WorkItems = new WorkItemService(new CodeAltaConfigStore(options), Path.Combine(root, "state")),
+                Instance = new InstanceIdentity(new CodeAltaConfigStore(options)),
             });
             return new Fixture(root, DesktopSettingsCatalog.Load(), bindings, options.ConfigPath);
         }

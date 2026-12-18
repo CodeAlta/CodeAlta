@@ -222,7 +222,7 @@ public sealed class AutomationHostTests
         await using var fixture = await Fixture.CreateAsync();
         var input = Input("Track an issue") with { Triggers = [new("issue", 0, 1, [], [], null, "updated", "trusted", null, null)] };
 
-        Assert.AreEqual(("refused", "An issue trigger starts when an issue is opened or labeled."), Outcome(await fixture.Rpc.SaveAsync(new(Epoch, input, null), default)));
+        Assert.AreEqual(("refused", "An issue trigger starts when an issue is opened, labeled or ready."), Outcome(await fixture.Rpc.SaveAsync(new(Epoch, input, null), default)));
         Assert.AreEqual(0, fixture.Service.Snapshot.Entries.Count);
     }
 
@@ -931,7 +931,7 @@ public sealed class AutomationHostTests
                  {
                      "daily@09:00", "daily@09:00,17:30", "hourly@15", "hourly@0/6", "weekly@mon,thu@08:30", "weekly@sun@00:00,12:00", "cron@0 9 * * 1-5",
                      "issue@opened", "issue@opened+anyone", "issue@labeled:create-plan", "issue@labeled:create Plan", "issue@labeled:type:bug+anyone",
-                     "pull_request@opened", "pull_request@updated", "pull_request@updated+anyone", "pull_request@labeled:review", "pull_request@labeled:review+anyone",
+                     "issue@ready", "issue@ready:queued+anyone", "pull_request@opened", "pull_request@updated", "pull_request@updated+anyone", "pull_request@labeled:review", "pull_request@labeled:review+anyone",
                  })
         {
             Assert.IsTrue(AutomationTriggerText.TryParse(text, out var trigger, out var problem), text + ": " + problem);
@@ -960,7 +960,7 @@ public sealed class AutomationHostTests
                  {
                      "", "sometimes", "daily", "daily@25:00", "daily@noon", "hourly@60", "hourly@x", "hourly@1/2/3", "hourly@0/13", "weekly@mon", "weekly@funday@09:00",
                      "weekly@mon@", "cron@* * *", "cron@61 * * * *", "issue@closed", "issue@updated", "issue@labeled", "issue@labeled:", "issue@opened:bug",
-                     "pull_request@merged", "pull_request@labeled", "pull_request@updated:review",
+                     "pull_request@ready", "issue@ready:agent-done", "issue@ready:Alta-w1", "issue@ready:a,b", "issue@ready:..", "pull_request@merged", "pull_request@labeled", "pull_request@updated:review",
                  })
         {
             Assert.IsFalse(AutomationTriggerText.TryParse(wrong, out var trigger, out var problem), wrong);

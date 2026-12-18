@@ -97,8 +97,8 @@ public sealed class GitIssueLookup
     /// <remarks>
     /// <list type="bullet">
     /// <item>GitHub: <c>GITHUB_TOKEN</c>, then <c>GH_TOKEN</c>, then <c>gh auth token</c>.</item>
-    /// <item>GitLab: <c>GITLAB_TOKEN</c> or <c>GITLAB_ACCESS_TOKEN</c> for glab's default host only
-    /// (<c>GITLAB_HOST</c>, else gitlab.com), then <c>glab config get token --host</c> for the
+    /// <item>GitLab: <c>GITLAB_TOKEN</c> or <c>GITLAB_ACCESS_TOKEN</c> for glab's default host of the same variables only
+    /// (<c>GITLAB_HOST</c>, else gitlab.com): those of the session first, then those of the application; then <c>glab config get token --host</c> for the
     /// repository's host. A token is never sent to another host than the one it was issued for.</item>
     /// <item>Azure DevOps: <c>AZURE_DEVOPS_EXT_PAT</c>, then <c>az account get-access-token</c>.</item>
     /// <item>Bitbucket: <c>BITBUCKET_ACCESS_TOKEN</c> or <c>BITBUCKET_TOKEN</c> (an access token), else
@@ -130,11 +130,10 @@ public sealed class GitIssueLookup
         {
             case GitRemoteProvider.GitLab:
             {
-                var defaultHost = GitRemoteUrl.ReadGitLabHostsFromEnvironment().FirstOrDefault() ?? GitRemoteUrl.GitLabHost;
-                var token = string.Equals(repository.Host, defaultHost, StringComparison.OrdinalIgnoreCase)
-                    ? ReadEnvironment(environment, "GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN")
-                    : null;
-                token ??= await GitCommandLine.TryReadTokenAsync("glab", ["config", "get", "token", "--host", repository.Host], TimeSpan.FromSeconds(5), cancellationToken, environment).ConfigureAwait(false);
+                var token = SelectGitLabToken(repository.Host, environment is null ? null : environment.Get, Environment.GetEnvironmentVariable);
+                // glab answers the token of its variables for any host: they are emptied, so that it answers the token of this host.
+                token ??= await GitCommandLine.TryReadTokenAsync("glab", ["config", "get", "token", "--host", repository.Host], TimeSpan.FromSeconds(5), cancellationToken,
+                    new AgentProcessEnvironment([.. environment?.Variables ?? [], .. GitLabTokenVariables.Select(static name => new KeyValuePair<string, string>(name, string.Empty))])).ConfigureAwait(false);
                 return GitRemoteCredential.TryBearer(token);
             }
 
@@ -717,6 +716,22 @@ public sealed class GitIssueLookup
         return client;
     }
 
+    // The variables glab reads a token from, whatever the host.
+    private static readonly string[] GitLabTokenVariables = ["GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN"];
+
+    // The GitLab token of the variables for a host, without glab. A token goes only to the default host of the same
+    // variables: the session's to the host it names, the application's to the host the application names, each else to gitlab.com.
+    internal static string? SelectGitLabToken(string host, Func<string, string?>? session, Func<string, string?> process)
+        => (session is null ? null : ReadGitLabToken(session, host)) ?? ReadGitLabToken(process, host);
+
+    // The GitLab token of one set of variables when their default host (GITLAB_HOST, else gitlab.com) is the host asked.
+    private static string? ReadGitLabToken(Func<string, string?> read, string host)
+    {
+        var token = new[] { read("GITLAB_TOKEN"), read("GITLAB_ACCESS_TOKEN") }.FirstOrDefault(static value => !string.IsNullOrWhiteSpace(value))?.Trim();
+        var defaultHost = GitRemoteUrl.ReadGitLabHosts(read).FirstOrDefault() ?? GitRemoteUrl.GitLabHost;
+        return token is not null && string.Equals(host, defaultHost, StringComparison.OrdinalIgnoreCase) ? token : null;
+    }
+
     // A variable of the session is over the one of the application, as for the processes the session starts.
     private static string? ReadEnvironment(AgentProcessEnvironment? environment, params ReadOnlySpan<string> variables)
     {
@@ -748,6 +763,17 @@ public sealed class GitIssueLookup
         }
 
         return normalized;
+    }
+
+    /// <summary>
+    /// Detects the hosted repository of a folder like <see cref="DetectRepositoryAsync(string, CancellationToken)"/>, with the
+    /// self-managed GitLab hosts a session names (<see cref="GitRemoteUrl.ReadGitLabHosts"/>) beside the ones of the application.
+    /// </summary>
+    internal static ValueTask<GitRepositoryReference?> DetectRepositoryAsync(string? directory, AgentProcessEnvironment environment, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(environment);
+        return DetectRepositoryAsync(directory, ReadGitRemoteUrlsAsync,
+            [.. GitRemoteUrl.ReadGitLabHosts(environment.Get).Union(GitRemoteUrl.ReadGitLabHostsFromEnvironment(), StringComparer.OrdinalIgnoreCase)], cancellationToken);
     }
 
     private static async ValueTask<GitRepositoryReference?> DetectRepositoryAsync(
