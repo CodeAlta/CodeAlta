@@ -51,6 +51,7 @@ The prompt's **Stop** button stops only the session in front of you. To stop eve
 - CodeAlta stops every descendant session (including sub-agents of sub-agents and sessions running on other machines through [Fleet](../fleet/readme.md)), cancels their queued prompts, background jobs, running scripts and pending questions, and does not wake the parent session with their results.
 - When the parent session is also working, the confirmation offers **Also stop this session** (checked by default) so you can stop the whole tree in one step or stop only the sub-agents.
 - **Stop all sub-agents…** is also in the session menu of the Explorer and in the **Child sessions…** window.
+- An agent (or a Code Mode script) can do the same with `alta session abort --sub-agents` for its own sub-agents, or `alta session abort <session-id> --sub-agents [--include-self]` for another session in its space.
 
 <figure class="alta-figure my-4" style="max-width: 36rem;">
   <img src="{{site.basepath}}/img/alta-desktop-sub-agents-stop.webp" alt="The Sub-agents at work popover above the prompt chip, listing three active sub-agents and the Stop all sub-agents button" loading="lazy">

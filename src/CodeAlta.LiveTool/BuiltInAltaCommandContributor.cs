@@ -1493,10 +1493,25 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
     {
         string? sessionId = null;
         string? reason = null;
-        var command = Leaf("abort", "Abort active work in a session.");
-        command.Add("<session-id>", "CodeAlta session id.", value => sessionId = value);
+        var subAgents = false;
+        var includeSelf = false;
+        var command = Leaf("abort", "Abort active work in a session, or stop all active sub-agents below it.");
+        command.Add("<session-id>?", "CodeAlta session id. With --sub-agents, defaults to the calling agent session when omitted.", value => sessionId = value);
+        command.Add("sub-agents", "Stop all active descendant sub-agents (children, grandchildren, and remote Fleet children), clearing their queued prompts, jobs, scripts, and pending asks without waking the target session.", value => subAgents = value is not null);
+        command.Add("include-self", "With --sub-agents: also stop the target session itself.", value => includeSelf = value is not null);
         command.Add("reason=", "Abort reason for diagnostics.", value => reason = value);
-        command.Add(async (_, _) => await HandleSessionAbortAsync(context, sessionId, reason).ConfigureAwait(false));
+        command.Add(async (_, _) => await HandleSessionAbortAsync(context, sessionId, reason, subAgents, includeSelf).ConfigureAwait(false));
+        AddHelpText(
+            command,
+            "Without `--sub-agents`, `<session-id>` is required and aborts only that session.",
+            "With `--sub-agents`, CodeAlta stops every active descendant below `<session-id>` (defaulting to the calling session when omitted),",
+            "cancels their queued prompts, background jobs, running scripts, and pending questions, and suppresses automatic parent notifications",
+            "so stopping them does not wake or steer the target session.",
+            "Add `--include-self` with `--sub-agents` to stop the target session itself alongside its sub-agents.",
+            "Examples:",
+            "  `alta session abort <session-id>`",
+            "  `alta session abort --sub-agents`",
+            "  `alta session abort <session-id> --sub-agents --include-self --reason \"cancelling run\"`");
         return command;
     }
 
@@ -4760,41 +4775,140 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         return AltaExitCodes.Success;
     }
 
-    private static async ValueTask<int> HandleSessionAbortAsync(AltaCommandContext context, string? sessionId, string? reason)
+    private static async ValueTask<int> HandleSessionAbortAsync(AltaCommandContext context, string? sessionId, string? reason, bool subAgents = false, bool includeSelf = false)
     {
-        context.ClaimSessionWork(sessionId);
-        if (string.IsNullOrWhiteSpace(sessionId))
+        const string CommandPath = "alta session abort";
+        if (includeSelf && !subAgents)
         {
-            return UsageError(context, "usage.missingSession", "Session id is required.", "alta session abort");
+            return UsageError(context, "usage.includeSelfWithoutSubAgents", "--include-self is used with --sub-agents. To abort a single session, run `alta session abort <session-id>`.", CommandPath);
         }
 
+        var targetSessionId = subAgents ? FirstNonEmpty(sessionId, context.Caller.SourceSessionId) : NormalizeOptionalText(sessionId);
+        if (targetSessionId is null)
+        {
+            return UsageError(context, "usage.missingSession", subAgents ? "Session id is required outside a session caller." : "Session id is required.", CommandPath);
+        }
+
+        context.ClaimSessionWork(targetSessionId);
         if (!context.TryGetRequired<SessionRuntimeService>(nameof(SessionRuntimeService), out var runtime))
         {
             return AltaExitCodes.ServiceUnavailable;
         }
 
-        var info = await ResolveSessionInfoAsync(context, sessionId).ConfigureAwait(false);
+        if (await RefuseOutsideGuardAsync(context, targetSessionId).ConfigureAwait(false) is { } unguarded)
+        {
+            return unguarded;
+        }
+
+        var info = await ResolveSessionInfoAsync(context, targetSessionId, includeChildren: subAgents).ConfigureAwait(false);
         if (info.ExitCode != AltaExitCodes.Success)
         {
             return info.ExitCode;
         }
 
+        var resolvedId = info.Info!.Session.SessionId;
+        if (await RefuseSessionOfOtherSpaceAsync(context, resolvedId, "aborts").ConfigureAwait(false) is { } otherSpace)
+        {
+            return otherSpace;
+        }
+
+        if (!subAgents)
+        {
+            try
+            {
+                await runtime.AbortAsync(resolvedId, context.CancellationToken).ConfigureAwait(false);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return Unsupported(context, "session.abortUnsupported", ex.Message);
+            }
+
+            AltaJsonlWriter.WriteRecord(context.Stdout, new
+            {
+                type = "alta.session.aborted",
+                version = 1,
+                correlationId = context.CorrelationId,
+                sessionId = resolvedId,
+                reason,
+                abortedBy = CreateProvenance(context),
+            });
+            return AltaExitCodes.Success;
+        }
+
+        var treeIds = await runtime.ListSessionTreeAsync(resolvedId, context.CancellationToken).ConfigureAwait(false);
+        var descendantIds = new HashSet<string>(treeIds.Skip(1), StringComparer.OrdinalIgnoreCase);
+        var infoById = new Dictionary<string, SessionViewDescriptor>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in info.Infos)
+        {
+            infoById.TryAdd(entry.Session.SessionId, entry.Session);
+        }
+
+        foreach (var child in GetChildren(info.Infos, info.Info!, recursive: true))
+        {
+            descendantIds.Add(child.Session.SessionId);
+        }
+
+        if (includeSelf && IsTargetingCallingAgentSession(context, resolvedId))
+        {
+            return Unsupported(context, "session.selfAbortTree",
+                "A running agent session cannot pass --include-self on itself. Omit --include-self to stop its sub-agents without deadlocking its own run.");
+        }
+
+        if (NormalizeOptionalText(context.Caller.SourceSessionId) is { } callerId
+            && descendantIds.Contains(callerId))
+        {
+            return Unsupported(context, "session.selfAbortTree",
+                "A running agent session cannot run --sub-agents on an ancestor session that includes itself.");
+        }
+
+        foreach (var descendantId in descendantIds)
+        {
+            if (await RefuseSessionOfOtherSpaceAsync(context, descendantId, "aborts").ConfigureAwait(false) is { } childOtherSpace)
+            {
+                return childOtherSpace;
+            }
+
+            if (await RefuseOutsideGuardAsync(context, descendantId).ConfigureAwait(false) is { } childUnguarded)
+            {
+                return childUnguarded;
+            }
+
+            var descriptor = infoById.GetValueOrDefault(descendantId)
+                ?? await runtime.TryGetActiveSessionDescriptorAsync(descendantId, context.CancellationToken).ConfigureAwait(false)
+                ?? await runtime.TryGetRecoverableSessionAsync(descendantId, context.CancellationToken).ConfigureAwait(false);
+            if (descriptor is not null
+                && await RefuseOtherSessionToSandboxAsync(context, descriptor).ConfigureAwait(false) is { } childOutsideSandbox)
+            {
+                return childOutsideSandbox;
+            }
+        }
+
+        var normalizedReason = NormalizeOptionalText(reason);
+        var effectiveReason = normalizedReason ?? (IsAgentCaller(context) ? $"stopped by session {context.Caller.SourceSessionId}" : "stopped by user");
+        StopSubAgentsResult stopped;
         try
         {
-            await runtime.AbortAsync(sessionId, context.CancellationToken).ConfigureAwait(false);
+            stopped = await runtime.StopSubAgentsAsync(resolvedId, includeRoot: includeSelf, reason: effectiveReason, cancellationToken: context.CancellationToken).ConfigureAwait(false);
         }
         catch (InvalidOperationException ex)
         {
             return Unsupported(context, "session.abortUnsupported", ex.Message);
         }
 
+        var rootStopped = includeSelf && stopped.Stopped.Contains(resolvedId, StringComparer.OrdinalIgnoreCase);
         AltaJsonlWriter.WriteRecord(context.Stdout, new
         {
             type = "alta.session.aborted",
             version = 1,
             correlationId = context.CorrelationId,
-            sessionId,
-            reason,
+            sessionId = resolvedId,
+            subAgents = true,
+            includeSelf,
+            stoppedSessionIds = stopped.Stopped,
+            stoppedCount = stopped.Stopped.Count,
+            clearedQueuedPrompts = stopped.ClearedQueuedPrompts,
+            rootStopped,
+            reason = normalizedReason,
             abortedBy = CreateProvenance(context),
         });
         return AltaExitCodes.Success;

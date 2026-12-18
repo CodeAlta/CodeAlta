@@ -5095,6 +5095,128 @@ public sealed partial class AltaLiveToolTests
     }
 
     [TestMethod]
+    public async Task SessionAbort_SubAgents_StopsDescendantsWithoutWakingParent_AndSupportsIncludeSelfAndGuards()
+    {
+        using var root = TempDirectory.Create();
+        await using var fixture = await BranchFixture.CreateAsync(root).ConfigureAwait(false);
+        var parent = await fixture.CreateSessionAsync("Root").ConfigureAwait(false);
+        await fixture.SendAsync(parent.SessionId, "initial").ConfigureAwait(false);
+
+        var childResult = await fixture.Dispatcher.InvokeAsync(
+            ["session", "create", "--project", fixture.Host.CurrentProject.Id, "--title", "Child"],
+            caller: fixture.Agent(parent.SessionId)).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Success, childResult.ExitCode, childResult.Transcript);
+        var childId = BranchRecords(childResult, "alta.session.created").Single().GetProperty("sessionId").GetString()!;
+
+        var grandchildResult = await fixture.Dispatcher.InvokeAsync(
+            ["session", "create", "--project", fixture.Host.CurrentProject.Id, "--title", "Grandchild"],
+            caller: fixture.Agent(childId)).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Success, grandchildResult.ExitCode, grandchildResult.Transcript);
+        var grandchildId = BranchRecords(grandchildResult, "alta.session.created").Single().GetProperty("sessionId").GetString()!;
+
+        // Hold active turns on child and grandchild and queue a follow-up prompt on the child.
+        fixture.Provider.Hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var childSend = await fixture.Dispatcher.InvokeAsync(
+            ["session", "send", childId, "--message", "work child", "--no-wait"],
+            caller: fixture.Agent(parent.SessionId)).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Success, childSend.ExitCode, childSend.Transcript);
+        var grandchildSend = await fixture.Dispatcher.InvokeAsync(
+            ["session", "send", grandchildId, "--message", "work grandchild", "--no-wait"],
+            caller: fixture.Agent(childId)).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Success, grandchildSend.ExitCode, grandchildSend.Transcript);
+
+        var deadline = DateTimeOffset.UtcNow + TestTime.Seconds(10);
+        while (!await fixture.Host.RuntimeService.HasActiveRunAsync(await fixture.ListedAsync(childId).ConfigureAwait(false), CancellationToken.None).ConfigureAwait(false)
+            || !await fixture.Host.RuntimeService.HasActiveRunAsync(await fixture.ListedAsync(grandchildId).ConfigureAwait(false), CancellationToken.None).ConfigureAwait(false))
+        {
+            Assert.IsTrue(DateTimeOffset.UtcNow < deadline, "Child and grandchild did not become active.");
+            await Task.Delay(10).ConfigureAwait(false);
+        }
+
+        var queued = await fixture.Dispatcher.InvokeAsync(
+            ["session", "queue", childId, "--message", "queued after child"],
+            caller: fixture.Agent(parent.SessionId)).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Success, queued.ExitCode, queued.Transcript);
+
+        var parentRequestsBefore = fixture.Provider.Requests.Count(request => request.SessionId == parent.SessionId);
+
+        // An agent-created fork without a parent still joins its creator's live tree via CreatedBy.SourceSessionId:
+        // self-deadlock checks must cover that creator link too.
+        var siblingForkResult = await fixture.Dispatcher.InvokeAsync(
+            ["session", "fork", parent.SessionId, "--message", "sibling work", "--no-wait"],
+            caller: fixture.Agent(parent.SessionId)).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Success, siblingForkResult.ExitCode, siblingForkResult.Transcript);
+        var siblingForkId = BranchRecords(siblingForkResult, "alta.session.forked").Single().GetProperty("sessionId").GetString()!;
+        deadline = DateTimeOffset.UtcNow + TestTime.Seconds(10);
+        while (!await fixture.Host.RuntimeService.HasActiveRunAsync(await fixture.ListedAsync(siblingForkId).ConfigureAwait(false), CancellationToken.None).ConfigureAwait(false))
+        {
+            Assert.IsTrue(DateTimeOffset.UtcNow < deadline, "Sibling fork did not become active.");
+            await Task.Delay(10).ConfigureAwait(false);
+        }
+
+        // Self-deadlock guards before stopping (root --include-self, direct child, and creator-linked sibling fork).
+        await fixture.AssertRefusedAsync(["session", "abort", "--sub-agents", "--include-self"], fixture.Agent(parent.SessionId), AltaExitCodes.Unsupported, "session.selfAbortTree").ConfigureAwait(false);
+        await fixture.AssertRefusedAsync(["session", "abort", parent.SessionId, "--sub-agents"], fixture.Agent(childId), AltaExitCodes.Unsupported, "session.selfAbortTree").ConfigureAwait(false);
+        await fixture.AssertRefusedAsync(["session", "abort", parent.SessionId, "--sub-agents"], fixture.Agent(siblingForkId), AltaExitCodes.Unsupported, "session.selfAbortTree").ConfigureAwait(false);
+
+        // Parent agent stops all its own active sub-agents (omitting <session-id>, defaulting to calling session).
+        var stopSubAgents = await fixture.Dispatcher.InvokeAsync(
+            ["session", "abort", "--sub-agents", "--reason", "pivot approach"],
+            caller: fixture.Agent(parent.SessionId)).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Success, stopSubAgents.ExitCode, stopSubAgents.Transcript);
+        var abortedRecord = BranchRecords(stopSubAgents, "alta.session.aborted").Single();
+        Assert.AreEqual(parent.SessionId, abortedRecord.GetProperty("sessionId").GetString());
+        Assert.IsTrue(abortedRecord.GetProperty("subAgents").GetBoolean());
+        Assert.IsFalse(abortedRecord.GetProperty("includeSelf").GetBoolean());
+        Assert.IsFalse(abortedRecord.GetProperty("rootStopped").GetBoolean());
+        Assert.AreEqual("pivot approach", abortedRecord.GetProperty("reason").GetString());
+        var stoppedIds = abortedRecord.GetProperty("stoppedSessionIds").EnumerateArray().Select(static item => item.GetString()!).ToArray();
+        CollectionAssert.Contains(stoppedIds, childId);
+        CollectionAssert.Contains(stoppedIds, grandchildId);
+        CollectionAssert.DoesNotContain(stoppedIds, parent.SessionId);
+        Assert.AreEqual(stoppedIds.Length, abortedRecord.GetProperty("stoppedCount").GetInt32());
+        Assert.IsTrue(abortedRecord.GetProperty("clearedQueuedPrompts").GetInt32() >= 1);
+        Assert.AreEqual(parentRequestsBefore, fixture.Provider.Requests.Count(request => request.SessionId == parent.SessionId),
+            "Stopping sub-agents must not wake the parent session with their results.");
+
+        // CLI caller with `--sub-agents --include-self` stops both the running root and its running child.
+        var parentRun = await fixture.Dispatcher.InvokeAsync(
+            ["session", "send", parent.SessionId, "--message", "root active", "--no-wait"],
+            caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Success, parentRun.ExitCode, parentRun.Transcript);
+        var childRunAgain = await fixture.Dispatcher.InvokeAsync(
+            ["session", "send", childId, "--message", "child active again", "--no-wait"],
+            caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Success, childRunAgain.ExitCode, childRunAgain.Transcript);
+        deadline = DateTimeOffset.UtcNow + TestTime.Seconds(10);
+        while (!await fixture.Host.RuntimeService.HasActiveRunAsync(await fixture.ListedAsync(parent.SessionId).ConfigureAwait(false), CancellationToken.None).ConfigureAwait(false)
+            || !await fixture.Host.RuntimeService.HasActiveRunAsync(await fixture.ListedAsync(childId).ConfigureAwait(false), CancellationToken.None).ConfigureAwait(false))
+        {
+            Assert.IsTrue(DateTimeOffset.UtcNow < deadline, "Parent and child did not become active.");
+            await Task.Delay(10).ConfigureAwait(false);
+        }
+
+        var stopAll = await fixture.Dispatcher.InvokeAsync(
+            ["session", "abort", parent.SessionId, "--sub-agents", "--include-self", "--reason", "stop tree"],
+            caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Success, stopAll.ExitCode, stopAll.Transcript);
+        var stopAllRecord = BranchRecords(stopAll, "alta.session.aborted").Single();
+        Assert.IsTrue(stopAllRecord.GetProperty("subAgents").GetBoolean());
+        Assert.IsTrue(stopAllRecord.GetProperty("includeSelf").GetBoolean());
+        Assert.IsTrue(stopAllRecord.GetProperty("rootStopped").GetBoolean());
+        var allStoppedIds = stopAllRecord.GetProperty("stoppedSessionIds").EnumerateArray().Select(static item => item.GetString()!).ToArray();
+        CollectionAssert.Contains(allStoppedIds, parent.SessionId);
+        CollectionAssert.Contains(allStoppedIds, childId);
+
+        // Usage error validation.
+        await fixture.AssertRefusedAsync(["session", "abort"], AltaCallerIdentity.Cli, AltaExitCodes.Usage, "usage.missingSession").ConfigureAwait(false);
+        await fixture.AssertRefusedAsync(["session", "abort", "--sub-agents"], AltaCallerIdentity.Cli, AltaExitCodes.Usage, "usage.missingSession").ConfigureAwait(false);
+        await fixture.AssertRefusedAsync(["session", "abort", parent.SessionId, "--include-self"], AltaCallerIdentity.Cli, AltaExitCodes.Usage, "usage.includeSelfWithoutSubAgents").ConfigureAwait(false);
+
+        fixture.Provider.Hold.TrySetResult();
+    }
+
+    [TestMethod]
     public async Task SessionFork_WorksWhereItsSourceWorks_OrInAWorktreeOfItsOwn()
     {
         using var root = TempDirectory.Create();

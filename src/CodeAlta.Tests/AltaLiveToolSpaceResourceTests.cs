@@ -254,6 +254,8 @@ public sealed partial class AltaLiveToolTests
         var personalAgent = Agent(personal);
 
         fixture.AssertRefused(await fixture.Dispatcher.InvokeAsync(["session", "fork", Id(business)], caller: personalAgent).ConfigureAwait(false), "space.notOwnSpace");
+        fixture.AssertRefused(await fixture.Dispatcher.InvokeAsync(["session", "abort", Id(business)], caller: personalAgent).ConfigureAwait(false), "space.notOwnSpace");
+        fixture.AssertRefused(await fixture.Dispatcher.InvokeAsync(["session", "abort", Id(business), "--sub-agents"], caller: personalAgent).ConfigureAwait(false), "space.notOwnSpace");
         foreach (var verb in new[] { "send", "queue", "message" })
         {
             fixture.AssertRefused(await fixture.Dispatcher.InvokeAsync(["session", verb, Id(business), "--message", "hello"], caller: personalAgent).ConfigureAwait(false), "space.notOwnSpace");
@@ -292,10 +294,13 @@ public sealed partial class AltaLiveToolTests
         AssertAllowed(await fixture.Dispatcher.InvokeAsync(["session", "queue", Id(child), "--message", "hello"], caller: parentAgent).ConfigureAwait(false));
         AssertAllowed(await fixture.Dispatcher.InvokeAsync(["reminder", "create", "--session", Id(grandchild), "--duration", "00:10:00", "--content", "check"], caller: parentAgent).ConfigureAwait(false));
         AssertAllowed(await fixture.Dispatcher.InvokeAsync(["session", "fork", Id(child)], caller: parentAgent).ConfigureAwait(false));
+        AssertAllowed(await fixture.Dispatcher.InvokeAsync(["session", "abort", "--sub-agents"], caller: parentAgent).ConfigureAwait(false));
         AssertAllowed(await fixture.Dispatcher.InvokeAsync(["session", "archive", Id(grandchild)], caller: parentAgent).ConfigureAwait(false));
 
         // A session of the old space that it did not create stays out of its reach, and a child does not reach its parent.
         fixture.AssertRefused(await fixture.Dispatcher.InvokeAsync(["session", "queue", Id(unrelated), "--message", "hello"], caller: parentAgent).ConfigureAwait(false), "space.notOwnSpace");
+        fixture.AssertRefused(await fixture.Dispatcher.InvokeAsync(["session", "abort", Id(unrelated)], caller: parentAgent).ConfigureAwait(false), "space.notOwnSpace");
+        fixture.AssertRefused(await fixture.Dispatcher.InvokeAsync(["session", "abort", Id(unrelated), "--sub-agents"], caller: parentAgent).ConfigureAwait(false), "space.notOwnSpace");
         fixture.AssertRefused(await fixture.Dispatcher.InvokeAsync(["session", "archive", Id(unrelated)], caller: parentAgent).ConfigureAwait(false), "space.notOwnSpace");
         fixture.AssertRefused(await fixture.Dispatcher.InvokeAsync(["session", "queue", Id(parent), "--message", "hello"], caller: Agent(child)).ConfigureAwait(false), "space.notOwnSpace");
     }
@@ -335,10 +340,12 @@ public sealed partial class AltaLiveToolTests
         AssertAllowed(await fixture.Dispatcher.InvokeAsync(["session", "queue", Id(child), "--message", "hello"], caller: agent).ConfigureAwait(false));
         AssertAllowed(await fixture.Dispatcher.InvokeAsync(["session", "queue", Id(creator), "--message", "later"], caller: agent).ConfigureAwait(false));
         AssertAllowed(await fixture.Dispatcher.InvokeAsync(["session", "fork", Id(child)], caller: agent).ConfigureAwait(false));
+        AssertAllowed(await fixture.Dispatcher.InvokeAsync(["session", "abort", "--sub-agents"], caller: agent).ConfigureAwait(false));
         foreach (var arguments in new[]
         {
             new[] { "session", "queue", Id(unrelated), "--message", "hello" }, ["session", "send", Id(unrelated), "--message", "hello"], ["session", "message", Id(unrelated), "--message", "hello"],
             ["session", "fork", Id(unrelated)], ["session", "create", "--global", "--parent", Id(unrelated)],
+            ["session", "abort", Id(unrelated)], ["session", "abort", Id(unrelated), "--sub-agents"],
             ["reminder", "create", "--session", Id(unrelated), "--duration", "00:10:00", "--content", "check"],
         })
         {
