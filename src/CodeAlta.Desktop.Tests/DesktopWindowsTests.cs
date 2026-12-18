@@ -268,4 +268,143 @@ public sealed class DesktopWindowsTests
         Assert.IsNull(protection.TryReserveRetirement("restored-in-a-window"));
         using (var other = protection.TryReserveRetirement("other")) Assert.IsNotNull(other);
     }
+
+    [TestMethod]
+    public async Task ListingWindows_DoesNotDeadlockWithUnreadObserve_WhenNativeQueryReentersFocusChanged()
+    {
+        // Reproduces the AB-BA deadlock between the UI thread and DesktopTurnAlerts.RefreshAsync:
+        // Thread 1 (UI): DesktopWindows.List -> native window query (e.g. IsOnCurrentVirtualDesktop COM call on STA)
+        //   pumps WM_SETFOCUS -> FocusChanged -> RaiseViewChanged -> DesktopUnreadSessions.Look (needs unread._gate).
+        // Thread 2 (worker): DesktopUnreadSessions.Observe (holds unread._gate) -> DesktopWindows.SessionsInView (needs windows._gate).
+        var root = Path.Combine(Path.GetTempPath(), "codealta-windows-deadlock-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(root);
+            using var observeHoldingUnreadGate = new ManualResetEventSlim();
+            using var listInNativeQuery = new ManualResetEventSlim();
+            DesktopWindows? windows = null;
+            var gateWasHeldDuringEnrich = true;
+            var gateWasHeldDuringDisplays = true;
+
+            windows = new DesktopWindows(
+                root,
+                new DesktopWindowsFile(),
+                readDisplays: () =>
+                {
+                    gateWasHeldDuringDisplays = windows!.IsGateHeldByCurrentThread;
+                    return [];
+                },
+                enrichWindow: info =>
+                {
+                    gateWasHeldDuringEnrich = windows!.IsGateHeldByCurrentThread;
+                    listInNativeQuery.Set();
+                    Assert.IsTrue(observeHoldingUnreadGate.Wait(TestTime.Seconds(10)));
+                    // Simulate Windows COM STA pumping WM_SETFOCUS reentrantly during IsOnCurrentVirtualDesktop.
+                    windows.SimulateFocusChangedForTest(DesktopWindows.MainId, focused: true);
+                    return info with { OnCurrentDesktop = true, VirtualDesktopId = "desktop-1" };
+                });
+
+            windows.AttachForTest(DesktopWindows.MainId, focused: false, shown: ["session:s1"]);
+
+            var inViewCalled = 0;
+            var unread = new DesktopUnreadSessions(() =>
+            {
+                if (Interlocked.Increment(ref inViewCalled) == 1)
+                {
+                    observeHoldingUnreadGate.Set();
+                    Assert.IsTrue(listInNativeQuery.Wait(TestTime.Seconds(10)));
+                }
+
+                return windows.SessionsInView();
+            });
+            windows.ViewChanged += unread.Look;
+
+            var observeTask = Task.Run(() => unread.Observe([new DesktopTurnAlert("s1", "Session 1", DesktopTurnAlertKind.Done, null)]));
+            var listTask = Task.Run(() => windows.ListAsync());
+
+            var listed = await listTask.WithinAsync(TestTime.Seconds(10));
+            await observeTask.WithinAsync(TestTime.Seconds(10));
+
+            Assert.IsFalse(gateWasHeldDuringDisplays, "Displays query must not run while holding DesktopWindows._gate.");
+            Assert.IsFalse(gateWasHeldDuringEnrich, "Window geometry query must not run while holding DesktopWindows._gate.");
+            Assert.AreEqual("desktop-1", listed.Single().VirtualDesktopId);
+            Assert.IsEmpty(unread.Sessions, "Re-entrant focus change must clear the unread mark once s1 is in view.");
+
+            await windows.DisposeAsync();
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task CurrentSnapshotSetIdentityAndClose_ReleaseGateBeforeNativeWindowQueries()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "codealta-windows-locks-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(root);
+            DesktopWindows? windows = null;
+            var displaysCalls = 0;
+            var enrichCalls = 0;
+            var virtualDesktopCalls = 0;
+            var anyGateHeld = false;
+
+            windows = new DesktopWindows(
+                root,
+                new DesktopWindowsFile(),
+                readDisplays: () =>
+                {
+                    displaysCalls++;
+                    if (windows!.IsGateHeldByCurrentThread) anyGateHeld = true;
+                    return [];
+                },
+                enrichWindow: info =>
+                {
+                    enrichCalls++;
+                    if (windows!.IsGateHeldByCurrentThread) anyGateHeld = true;
+                    windows.SimulateFocusChangedForTest(info.Id, focused: true);
+                    return info with { OnCurrentDesktop = true, VirtualDesktopId = "vd-1" };
+                },
+                readVirtualDesktopId: id =>
+                {
+                    virtualDesktopCalls++;
+                    if (windows!.IsGateHeldByCurrentThread) anyGateHeld = true;
+                    windows.SimulateFocusChangedForTest(DesktopWindows.MainId, focused: true);
+                    return "vd-closed-" + id;
+                });
+
+            var unread = new DesktopUnreadSessions(windows.SessionsInView);
+            windows.ViewChanged += unread.Look;
+            windows.AttachForTest(DesktopWindows.MainId, focused: false, shown: ["session:s1"]);
+            windows.AttachForTest("sec12345", focused: false, shown: ["session:s2"], saved: true);
+
+            var current = windows.Current(DesktopWindows.MainLabel);
+            Assert.IsNotNull(current);
+            Assert.AreEqual("vd-1", current.Value.Window.VirtualDesktopId);
+
+            var snapshot = windows.Snapshot();
+            Assert.HasCount(2, snapshot);
+            Assert.IsTrue(snapshot.All(static item => item.VirtualDesktopId == "vd-1"));
+
+            var updated = await windows.SetIdentityAsync("sec12345", new DesktopWindowIdentityChange { Name = "Reviews", PinnedDisplayId = "disp-1" }).WithinAsync(TestTime.Seconds(10));
+            Assert.IsNotNull(updated);
+            Assert.AreEqual("Reviews", updated.Name);
+            Assert.AreEqual("vd-1", updated.VirtualDesktopId);
+
+            windows.SimulateCloseForTest("sec12345");
+
+            Assert.IsFalse(anyGateHeld, "DesktopWindows._gate must never be held across native display, geometry, or virtual desktop queries.");
+            Assert.IsGreaterThanOrEqualTo(1, displaysCalls);
+            Assert.IsGreaterThanOrEqualTo(4, enrichCalls);
+            Assert.AreEqual(1, virtualDesktopCalls);
+
+            await windows.DisposeAsync();
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
 }
