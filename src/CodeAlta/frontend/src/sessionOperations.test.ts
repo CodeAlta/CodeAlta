@@ -122,6 +122,7 @@ test("a Send or a steering prompt a plugin answered itself says so in the compos
 });
 test("hasPendingSend matches only an unsettled Send receipt for this epoch and session", () => {
   assert.equal(hasPendingSend("epoch", "session", page(row())), true);
+  assert.equal(hasPendingSend("epoch", "SeSSion", page({ ...row(), sessionId: "SESSION" })), true);
   assert.equal(hasPendingSend("epoch", "session", undefined), false);
   assert.equal(hasPendingSend("epoch", "session", page()), false);
   assert.equal(hasPendingSend("other", "session", page(row())), false);

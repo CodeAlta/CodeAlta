@@ -366,8 +366,8 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
   const [stopFailure, setStopFailure] = useState<StopFailure | null>(null);
   const [submittedStop, setSubmittedStop] = useState<string | null>(null);
   const [message, setMessage] = useState("Ready to send to this owned session.");
-  const [page, setPage] = useState<SessionReceiptPage>();
-  const [submittedThinking, setSubmittedThinking] = useState<{ key: string; runId: string | null } | null>(null);
+  const [page, setPage] = useState<SessionReceiptPage & { revision: number }>();
+  const [submittedThinking, setSubmittedThinking] = useState<{ key: string; runId: string | null; afterRead?: number } | null>(null);
   const [submittedCompact, setSubmittedCompact] = useState<CompactionWatch | null>(null);
   const [runtimeState, setRuntimeState] = useState<RuntimeState>();
   const observedProvider = runtimeState?.kind === "ready" ? runtimeState.snapshot.entry?.providerKey : undefined;
@@ -539,7 +539,11 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
   useEffect(() => {
     if (!submittedThinking) return;
     const receipt = page?.rows.find(row => row.sessionId === sessionId && row.clientRequestId === submittedThinking.key && row.kind === "Send");
-    if (invalidEpoch || receipt?.state === "terminal") {
+    // A short run can end between observations and its terminal receipt fall off the first page.
+    // The host lists pending rows first: only a fresh page covering them all can rule out this Send.
+    const noLongerListed = !receipt && submittedThinking.afterRead !== undefined && page?.epoch === epoch
+      && page.revision > submittedThinking.afterRead && (page.next === null || page.rows.some(row => row.state === "terminal"));
+    if (invalidEpoch || receipt?.state === "terminal" || noLongerListed) {
       if (receipt && !invalidEpoch) settlePluginOutcome(receipt);
       setSubmittedThinking(null); return;
     }
@@ -547,7 +551,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
     const runId = runtimeState.snapshot.entry?.activeRunId ?? null;
     if (runId && !submittedThinking.runId) setSubmittedThinking({ ...submittedThinking, runId });
     else if (!runId && submittedThinking.runId) setSubmittedThinking(null);
-  }, [page, runtimeState, invalidEpoch, sessionId, submittedThinking]);
+  }, [page, runtimeState, invalidEpoch, epoch, sessionId, submittedThinking]);
   const composerBusy = !invalidEpoch && (!!retainedSend?.inFlight || !!submittedThinking || runActive);
   useEffect(() => {
     if (!submittedCompact) return;
@@ -687,6 +691,12 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
       if (!panelSignal.aborted) setRetryTick(value => value + 1);
     }, 1300);
   }
+  function settleThinking(key: string, result: SubmissionResult) {
+    const pending = (result.status === "accepted" || result.status === "replay") && result.receipt?.state === "pending";
+    // The next poll can join another pane's read started before admission. Only a later absence counts.
+    const afterRead = receiptRevision.current + 1;
+    setSubmittedThinking(current => current?.key !== key ? current : pending ? { ...current, afterRead } : null);
+  }
   // The outcome of a queued prompt's Send. Its request does not belong to this panel: the row is settled even
   // when the tab was closed meanwhile.
   // A retry (a retained request) captures nothing: what is shown now may have come after the first attempt.
@@ -697,7 +707,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
     return (result: SubmissionResult) => {
       observeEpoch(result);
       const accepted = result.status === "accepted" || result.status === "replay";
-      if (!accepted || result.receipt?.state === "terminal") setSubmittedThinking(current => current?.key === key ? null : current);
+      settleThinking(key, result);
       if (accepted) {
         selections.sent(epoch, sessionId, request.selection); queue.sent(id); promptAccepted.current(answeredSuggestions.accepted(key));
         if (result.receipt) settlePluginOutcome(result.receipt);
@@ -740,8 +750,10 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
     if (item.kind === "Queue") {
       const retained = submissions.pending(sessionId);
       if (retained?.request.clientRequestId !== item.request.clientRequestId) queue.sent(item.id);
-      else if (!retained.inFlight && capability.canSubmit(retained.request))
+      else if (!retained.inFlight && capability.canSubmit(retained.request) && queue.claim(item, item.request)) {
+        setSubmittedThinking({ key: retained.request.clientRequestId, runId: null });
         void submissions.submit(retained.request, queue.signal, capability, settleQueued(item.id, retained.request), "whenAccepted");
+      }
     } else {
       const retained = steering.pending(sessionId);
       if (retained?.request.clientRequestId !== item.request.clientRequestId) queue.sent(item.id);
@@ -755,7 +767,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
   useEffect(() => {
     if (invalidEpoch || !canAdmit() || !scope.current || scope.current.signal.aborted || runtimeState?.kind !== "ready") return;
     const target = runtimeState.snapshot;
-    if (target.status !== "ok" || target.hostEpoch !== epoch) return;
+    if (target.status !== "ok" || target.hostEpoch !== epoch || target.sessionId !== sessionId) return;
     const entry = target.entry;
     const runId = entry?.activeRunId ?? null;
     queue.observeRun(epoch, sessionId, runId, liveTexts ?? []);
@@ -933,8 +945,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
     if (!retained) answeredSuggestions.capture(request.clientRequestId, latestSuggestion.current);
     void submissions.submit(request, signal, capability, result => {
       observeEpoch(result);
-      if (!["accepted", "replay"].includes(result.status) || result.receipt?.state === "terminal")
-        setSubmittedThinking(current => current?.key === request.clientRequestId ? null : current);
+      settleThinking(request.clientRequestId, result);
       if (["accepted", "replay"].includes(result.status) && result.receipt) {
         settlePluginOutcome(result.receipt);
         if (remote && result.receipt.outcome === "Failed" && result.receipt.message) return;
@@ -1205,7 +1216,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
       observeEpoch(result);
       setReceiptUnavailable(result.status !== "ok");
       if (result.status !== "ok") return; // Keep the last receipts; a missed read is not settlement.
-      setPage(result);
+      setPage({ ...result, revision });
       queue.reconcile(result);
       const recoveringImages = !!submissions.pending(sessionId)?.request.images?.length;
       const recovered = submissions.reconcile(sessionId, result, capability);

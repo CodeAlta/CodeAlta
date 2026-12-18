@@ -102,10 +102,14 @@ export function pluginPromptOutcome(row: Pick<SessionReceiptView, "kind" | "stat
   return null;
 }
 
+// The host's active Send slot is case-insensitive, unlike correlation of an exact request or Abort.
+const sessionKey = (sessionId: string) => sessionId.toLowerCase();
+
 /** Whether a receipt page still shows an unsettled Send for this session in the current epoch. */
 export function hasPendingSend(epoch: string, sessionId: string, page: SessionReceiptPage | undefined): boolean {
-  return page?.status === "ok" && page.epoch === epoch
-    && page.rows.some(row => row.kind === "Send" && row.sessionId === sessionId && row.state === "pending");
+  if (page?.status !== "ok" || page.epoch !== epoch) return false;
+  const key = sessionKey(sessionId);
+  return page.rows.some(row => row.kind === "Send" && row.state === "pending" && sessionKey(row.sessionId) === key);
 }
 
 /** The key of the timeline echo a Send shows while the host has not reported its message yet. */
@@ -199,7 +203,6 @@ export function createOwnedSubmissions(invokeSend: (request: SessionSendRequest,
   // Window-owned display echoes only; never used as admission or execution authority.
   const outgoing = new Map<string, OutgoingMessage>();
   const change = createOwnerChangeSignal();
-  const sessionKey = (sessionId: string) => sessionId.toLowerCase();
   // What outgoing() last answered for a session: the same array is given again while its rows are the same,
   // so the timeline that takes it is not rendered again on every render of its panel.
   const shownOutgoing = new Map<string, readonly OutgoingMessage[]>();
