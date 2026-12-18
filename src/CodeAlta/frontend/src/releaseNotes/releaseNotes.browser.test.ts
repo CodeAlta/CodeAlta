@@ -32,6 +32,44 @@ test("the release notes say a newer version is out, show its notes, and update t
   }, options);
 });
 
+test("Escape or a press beside the window closes the release notes for their host, while a nested viewer closes alone", { skip: !edge, timeout: testLimit(90_000) }, async () => {
+  await withCanvas(async page => {
+    await page.until(`${title} === '4.0.0'`, "the notes");
+    // The browser alone would close the dialog and leave the window open for its host, which could not show it again.
+    await page.key("Escape", 27);
+    await page.until(`!document.querySelector('.release-notes-dialog')`, "the window closed by its host");
+    await page.evaluate(`releaseNotesFixture.reopen()`);
+    await page.until(`document.querySelector('dialog.release-notes-dialog')?.open === true && ${title} === '4.0.0'`, "the notes shown again");
+    // A press beside the window closes it through its host too.
+    const clickOutside = async () => {
+      await page.command("Input.dispatchMouseEvent", { type: "mouseMoved", x: 10, y: 10 });
+      await page.command("Input.dispatchMouseEvent", { type: "mousePressed", x: 10, y: 10, button: "left", buttons: 1, clickCount: 1 });
+      await page.command("Input.dispatchMouseEvent", { type: "mouseReleased", x: 10, y: 10, button: "left", buttons: 0, clickCount: 1 });
+    };
+    // With the version picker open, either gesture dismisses just the picker.
+    for (const dismiss of [() => page.key("Escape", 27), clickOutside]) {
+      await page.click(".release-notes-version");
+      await page.until(`document.activeElement?.matches('.release-notes-versions input')`, "the version picker focused");
+      await dismiss();
+      await page.until(`!document.querySelector('.release-notes-versions')`, "the version picker closed");
+      assert.equal(await page.evaluate(`document.querySelector('dialog.release-notes-dialog')?.open`), true, "the notes stay open");
+    }
+    await clickOutside();
+    await page.until(`!document.querySelector('.release-notes-dialog')`, "the window closed by a press beside it");
+    await page.evaluate(`releaseNotesFixture.reopen()`);
+    await page.until(`document.querySelector('dialog.release-notes-dialog')?.open === true && ${title} === '4.0.0'`, "the notes shown again after an outside press");
+    // Cancelling a nested dialog inside the release notes (a picture opened from them) must close only that viewer.
+    await page.clickText(".release-notes-running .bp6-button", "What's new");
+    await page.until(`!!document.querySelector('.release-notes-article img[src^="data:image/"]')`, "the picture in the notes");
+    await page.click(".release-notes-article img");
+    await page.until(`document.querySelector('dialog.timeline-image-dialog')?.open === true`, "the nested image viewer");
+    await clickOutside();
+    await page.until(`!document.querySelector('dialog.timeline-image-dialog')`, "the nested image viewer closed");
+    assert.equal(await page.evaluate(`document.querySelector('dialog.release-notes-dialog')?.open === true`), true, "the release notes stay open when their nested viewer is cancelled");
+    assert.deepEqual(page.problems, []);
+  }, options);
+});
+
 test("a version is found by typing it, and the notes can stay closed at startup", { skip: !edge, timeout: testLimit(90_000) }, async () => {
   await withCanvas(async page => {
     await page.until(`${title} === '4.0.0'`, "the notes");

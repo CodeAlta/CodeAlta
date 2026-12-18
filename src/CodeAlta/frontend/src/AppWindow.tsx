@@ -100,33 +100,63 @@ export function AppWindowSurface({ storageKey, title, titleId, preferredSize, mi
   </Rnd>;
 }
 
+function showWindow(layer: HTMLDialogElement, restoreFocus?: Element | null) {
+  if (!layer.isConnected || layer.open) return;
+  layer.showModal();
+  if (restoreFocus instanceof HTMLElement && layer.contains(restoreFocus)) restoreFocus.focus({ preventScroll: true });
+  // The dialog focuses its first control: not a size of the window, which Enter would change, but its close button.
+  if (document.activeElement instanceof HTMLElement && document.activeElement.closest(".app-window-size"))
+    layer.querySelector<HTMLElement>(".app-window-close")?.focus();
+}
+
 /**
  * A modal desktop-style window: a native modal dialog covers the viewport and hosts one movable,
  * resizable surface. Blueprint overlays opened inside it are portaled into the dialog so they stay
- * in the top layer. A press beside the window dismisses it as Escape does (`onCancel`).
+ * in the top layer. A press beside the window dismisses it as Escape does (`onCancel`): without an `onCancel` of its
+ * own, the window is closed as by its close button.
+ *
+ * The dialog is open as long as the window is there. A dialog the browser closed alone would leave the window hidden
+ * but still open for its host, which refuses what it does not allow behind an open window: so the cancel is handled,
+ * and a dialog the browser closes all the same (an Escape it does not let the page cancel, such as a second one with
+ * no press between) is opened again, unless the host closed the window meanwhile.
  */
 export function AppWindow({ storageKey, title, titleId, className, preferredSize, minimumSize = { width: 480, height: 320 },
-  onClose, closeLabel, headerActions, onOpened, keepOnOutsidePress = false, children, ...dialog }: Omit<SurfaceProps, "closeRef" | "titleId"> & {
+  onClose, closeLabel, headerActions, onOpened, keepOnOutsidePress = false, onCancel, children, ...dialog }: Omit<SurfaceProps, "closeRef" | "titleId"> & {
   titleId: string; className?: string;
   /** Called once, after the content is mounted inside the open dialog (for initial focus). */
   onOpened?: () => void;
   /** The window asks something, or holds what is being typed: a press beside it leaves it open. */
   keepOnOutsidePress?: boolean;
-} & Omit<DialogHTMLAttributes<HTMLDialogElement>, "title" | "className" | "children">) {
+} & Omit<DialogHTMLAttributes<HTMLDialogElement>, "title" | "className" | "children" | "onClose">) {
   const [layer, setLayer] = useState<HTMLDialogElement | null>(null);
   useLayoutEffect(() => {
     if (!layer) return;
-    layer.showModal();
-    // The dialog focuses its first control: not a size of the window, which Enter would change, but its close button.
-    if (document.activeElement instanceof HTMLElement && document.activeElement.closest(".app-window-size"))
-      layer.querySelector<HTMLElement>(".app-window-close")?.focus();
+    showWindow(layer);
     return () => { if (layer.open) layer.close(); };
   }, [layer]);
+  const [closedAlone, setClosedAlone] = useState(0);
+  const focusBeforeClose = useRef<Element | null>(null);
+  useLayoutEffect(() => {
+    if (layer && closedAlone > 0) showWindow(layer, focusBeforeClose.current);
+    focusBeforeClose.current = null;
+  }, [layer, closedAlone]);
   const opened = useRef(false);
   const mounted = !!layer;
   useLayoutEffect(() => { if (mounted && !opened.current) { opened.current = true; onOpened?.(); } }, [mounted]);
   return <dialog ref={setLayer} className={`app-window-layer${className ? ` ${className}` : ""}`} aria-modal="true" aria-labelledby={titleId}
-    {...(keepOnOutsidePress ? keptOnOutsidePress : null)} {...dialog}>
+    {...(keepOnOutsidePress ? keptOnOutsidePress : null)} {...dialog}
+    onCancel={event => {
+      // React propagates cancel up the component tree from nested dialogs; this window only handles its own dialog.
+      if (event.target !== event.currentTarget) return;
+      // A forced close would move focus from an unsaved field to Close on reopen, where Enter discards the edits.
+      if (!event.cancelable) focusBeforeClose.current = document.activeElement;
+      if (onCancel) onCancel(event);
+      else { event.preventDefault(); onClose(); }
+    }}
+    onClose={event => {
+      // Effect replay in StrictMode can reopen the dialog before cleanup's queued close event arrives.
+      if (event.target === event.currentTarget && !event.currentTarget.open) setClosedAlone(count => count + 1);
+    }}>
     {layer && <PortalProvider portalContainer={layer}>
       <AppWindowSurface storageKey={storageKey} title={title} titleId={titleId} preferredSize={preferredSize} minimumSize={minimumSize}
         onClose={onClose} closeLabel={closeLabel} headerActions={headerActions}>{children}</AppWindowSurface>
