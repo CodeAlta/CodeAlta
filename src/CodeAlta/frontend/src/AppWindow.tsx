@@ -101,6 +101,7 @@ export function AppWindowSurface({ storageKey, title, titleId, preferredSize, mi
 }
 
 function showWindow(layer: HTMLDialogElement) {
+  if (!layer.isConnected || layer.open) return;
   layer.showModal();
   // The dialog focuses its first control: not a size of the window, which Enter would change, but its close button.
   if (document.activeElement instanceof HTMLElement && document.activeElement.closest(".app-window-size"))
@@ -125,7 +126,7 @@ export function AppWindow({ storageKey, title, titleId, className, preferredSize
   onOpened?: () => void;
   /** The window asks something, or holds what is being typed: a press beside it leaves it open. */
   keepOnOutsidePress?: boolean;
-} & Omit<DialogHTMLAttributes<HTMLDialogElement>, "title" | "className" | "children">) {
+} & Omit<DialogHTMLAttributes<HTMLDialogElement>, "title" | "className" | "children" | "onClose">) {
   const [layer, setLayer] = useState<HTMLDialogElement | null>(null);
   useLayoutEffect(() => {
     if (!layer) return;
@@ -138,8 +139,17 @@ export function AppWindow({ storageKey, title, titleId, className, preferredSize
   const mounted = !!layer;
   useLayoutEffect(() => { if (mounted && !opened.current) { opened.current = true; onOpened?.(); } }, [mounted]);
   return <dialog ref={setLayer} className={`app-window-layer${className ? ` ${className}` : ""}`} aria-modal="true" aria-labelledby={titleId}
-    {...(keepOnOutsidePress ? keptOnOutsidePress : null)} {...dialog} onCancel={onCancel ?? (event => { event.preventDefault(); onClose(); })}
-    onClose={event => { if (event.target === event.currentTarget) setClosedAlone(count => count + 1); }}>
+    {...(keepOnOutsidePress ? keptOnOutsidePress : null)} {...dialog}
+    onCancel={event => {
+      // React propagates cancel up the component tree from nested dialogs; this window only handles its own dialog.
+      if (event.target !== event.currentTarget) return;
+      if (onCancel) onCancel(event);
+      else { event.preventDefault(); onClose(); }
+    }}
+    onClose={event => {
+      // Effect replay in StrictMode can reopen the dialog before cleanup's queued close event arrives.
+      if (event.target === event.currentTarget && !event.currentTarget.open) setClosedAlone(count => count + 1);
+    }}>
     {layer && <PortalProvider portalContainer={layer}>
       <AppWindowSurface storageKey={storageKey} title={title} titleId={titleId} preferredSize={preferredSize} minimumSize={minimumSize}
         onClose={onClose} closeLabel={closeLabel} headerActions={headerActions}>{children}</AppWindowSurface>

@@ -3,10 +3,12 @@
 import { StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { MarkdownLinksContext } from "../MarkdownContent";
+import { dismissDialogsOnOutsidePress } from "../modalDialogs";
 import { ShellLanguageContext } from "../shellLanguage";
 import { ReleaseNotesDialog, type ReleaseNotesApi } from "./ReleaseNotesDialog";
 
 document.documentElement.classList.add("bp6-dark");
+dismissDialogsOnOutsidePress(document);
 
 const notes: Record<string, string> = {
   "4.1.0": "## ✨ The 4.1.0 tour\n\n**Side questions everywhere.** Ask the model of any session a question about it, from a button beside the microphone, without adding anything to its conversation.\n\n"
