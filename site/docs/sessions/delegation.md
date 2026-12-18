@@ -44,6 +44,19 @@ In CodeAlta Desktop:
   <figcaption class="small text-secondary mt-2">The sub-agents of a session under it in the sidebar, <strong>Show more…</strong> for the fifth, and their answers as agent messages.</figcaption>
 </figure>
 
+### Stopping sub-agents
+
+The prompt's **Stop** button stops only the session in front of you. To stop every active sub-agent below it — whether the parent session is working or idle — click the sub-agents chip below the prompt and choose **Stop all sub-agents…**.
+
+- CodeAlta stops every descendant session (including sub-agents of sub-agents and sessions running on other machines through [Fleet](../fleet/readme.md)), cancels their queued prompts, background jobs, running scripts and pending questions, and does not wake the parent session with their results.
+- When the parent session is also working, the confirmation offers **Also stop this session** (checked by default) so you can stop the whole tree in one step or stop only the sub-agents.
+- **Stop all sub-agents…** is also in the session menu of the Explorer and in the **Child sessions…** window.
+
+<figure class="alta-figure my-4" style="max-width: 36rem;">
+  <img src="{{site.basepath}}/img/alta-desktop-sub-agents-stop.webp" alt="The Sub-agents at work popover above the prompt chip, listing three active sub-agents and the Stop all sub-agents button" loading="lazy">
+  <figcaption class="small text-secondary mt-2">Click the sub-agents chip below the prompt to open active sub-agents or stop them all.</figcaption>
+</figure>
+
 ## Child sessions
 
 A child session can be in another project, in the chats, or in another space than its parent: an agent of a chat can start sessions in projects. Such a child is listed at the top of its own project, and the Explorer of CodeAlta Desktop links it to its parent. CodeAlta keeps who started each session, also after a restart.
@@ -56,12 +69,13 @@ A child session can be in another project, in the chats, or in another space tha
 - **Child sessions…** in the menu of a session lists every session below it, wherever it is: the tree, the number of direct and of all children, the project or chat and the space of each, and the ones at work. Click one to open it.
 - **Open parent session** in the menu of a child session opens the session that started it.
 - **Delete** deletes one session only, and never one with child sessions: it shows the child sessions instead.
+- **Stop all sub-agents…**, in that window, stops every descendant session at work so you can cancel a run or delete the tree.
 - **Delete with all child sessions…**, in that list, deletes the session and every session below it, after a confirmation. Nothing is deleted while one of them is at work. Projects and their files are kept. An agent deletes archived sessions the same way, after you agree on a card (see [Archive a session](readme.md#archive-a-session)).
 - The confirmation names the [worktrees](../worktrees.md) these sessions work in, each once. They are kept, unless you tick **Also remove the worktree** (**Also remove the N worktrees** for several); a worktree that another session works in stays.
 
 <figure class="alta-figure my-4">
-  <img src="{{site.basepath}}/img/alta-desktop-child-sessions.webp" alt="The Child sessions window of a session with five sub-agents: the tree of its child sessions with their project and space, the ones at work, and Delete with all child sessions" loading="lazy">
-  <figcaption class="small text-secondary mt-2"><strong>Child sessions…</strong> lists every session below a session, wherever it is.</figcaption>
+  <img src="{{site.basepath}}/img/alta-desktop-child-sessions.webp" alt="The Child sessions window of a session with three active sub-agents: the tree of its child sessions with their At work status, project and space, Stop all sub-agents, and Delete with all child sessions" loading="lazy">
+  <figcaption class="small text-secondary mt-2"><strong>Child sessions…</strong> lists every session below a session, wherever it is, and lets you stop active sub-agents or delete the whole tree.</figcaption>
 </figure>
 
 ## Delegate work

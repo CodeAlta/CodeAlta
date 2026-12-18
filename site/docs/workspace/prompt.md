@@ -83,7 +83,7 @@ Click the project or the branch for the **Workspace** popover: switch the branch
 ## Below the editor
 
 - **The Agent chip**, on the left: the agent prompt, the provider and model, the reasoning effort, a shield for the [permission mode](#permission-modes), and an eye when [review before commit](../reviews.md#review-before-commit) is on. Click it to change them (see [Agent and model](#agent-and-model)).
-- On the right: the sub-agents at work (click for the list), the context ring with the tokens used and the window size (click for [context usage](#context-usage)), the prompt cache timer, a warning when the sign-in of the provider ends soon, the **⋯** menu, Stop, the [microphone](../speech.md) and Send.
+- On the right: the sub-agents at work (click to open or [stop them](../sessions/delegation.md#stopping-sub-agents)), the context ring with the tokens used and the window size (click for [context usage](#context-usage)), the prompt cache timer, a warning when the sign-in of the provider ends soon, the **⋯** menu, Stop, the [microphone](../speech.md) and Send.
 
 The **⋯** menu holds **Session info** (a report of the session for troubleshooting or handoff), **Reminders**, [Attachments…](#attachments-of-a-session), [Remote Control](#remote-control), **Compact the conversation**, **Archive**, **Expand prompt editor**, **Insert equation**, **New artifact**, **N active providers** and, while the session works, **Steer the running turn** and **Enqueue for the next turn**. A number or a dot on **⋯** says something inside needs you.
 
