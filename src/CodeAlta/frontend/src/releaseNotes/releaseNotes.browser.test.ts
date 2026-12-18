@@ -32,6 +32,18 @@ test("the release notes say a newer version is out, show its notes, and update t
   }, options);
 });
 
+test("Escape closes the release notes for their host, and they open again", { skip: !edge, timeout: testLimit(90_000) }, async () => {
+  await withCanvas(async page => {
+    await page.until(`${title} === '4.0.0'`, "the notes");
+    // The browser alone would close the dialog and leave the window open for its host, which could not show it again.
+    await page.key("Escape", 27);
+    await page.until(`!document.querySelector('.release-notes-dialog')`, "the window closed by its host");
+    await page.evaluate(`releaseNotesFixture.reopen()`);
+    await page.until(`document.querySelector('dialog.release-notes-dialog')?.open === true && ${title} === '4.0.0'`, "the notes shown again");
+    assert.deepEqual(page.problems, []);
+  }, options);
+});
+
 test("a version is found by typing it, and the notes can stay closed at startup", { skip: !edge, timeout: testLimit(90_000) }, async () => {
   await withCanvas(async page => {
     await page.until(`${title} === '4.0.0'`, "the notes");

@@ -112,6 +112,21 @@ test("the window of the sub-projects shows each entry, hides one, edits one, add
     // A shown one is found in the Explorer from its row.
     assert.equal(await click(".subprojects-installed .subprojects-row:nth-child(2) .subprojects-row-main"), true);
     assert.equal((await calls()).includes("project id-notes"), true);
+
+    // Escape closes the window through its host, which then knows it is closed: the browser alone would only hide it.
+    // This page had no real press, so the browser does not let it cancel the Escape and closes the dialog all the
+    // same, as it does for a second Escape in the application: the window, which this host keeps, is shown again.
+    const escape = async () => {
+      await command("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await command("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    };
+    const shown = `document.querySelector("dialog.subprojects-dialog")?.open === true`;
+    await escape();
+    assert.equal(await until(`window.calls.includes("close")`), true, "Escape asks the host to close the window.");
+    assert.equal(await until(shown), true, "The window that its host keeps is not left hidden.");
+    await escape();
+    assert.equal(await until(`window.calls.filter(call => call === "close").length === 2`), true, "Each Escape asks the host again.");
+    assert.equal(await until(shown), true, "The window that its host keeps is not left hidden.");
   } finally {
     // Edge's launcher can exit while the browser it started goes on: the browser itself is asked to close.
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ id: 9999, method: "Browser.close" }));
