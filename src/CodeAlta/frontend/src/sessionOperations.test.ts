@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { captureSubmission, captureSubmissionAbort, createMutationCapability, createOwnedSubmissions, noOutgoing, outgoingKey, pluginPromptOutcome, refreshSubmissions, sendAvailable } from "./sessionOperations";
+import { captureSubmission, captureSubmissionAbort, createMutationCapability, createOwnedSubmissions, hasPendingSend, noOutgoing, outgoingKey, pluginPromptOutcome, refreshSubmissions, sendAvailable } from "./sessionOperations";
 import { translate } from "./localization";
 import type { SessionAdmission, SessionAbortRequest, SessionReceiptPage, SessionReceiptView, SessionSendRequest } from "#neoastra";
 import { testLimit } from "./testTime";
@@ -119,6 +119,16 @@ test("a Send or a steering prompt a plugin answered itself says so in the compos
   await read({ ...settled("plugin_handled", "Opened the ticket."), runId: "run" });
   await read(settled("plugin_handled", "x".repeat(257)));
   assert.deepEqual(pages.map(value => value.status), ["ok", "invalid_response", "invalid_response"]);
+});
+test("hasPendingSend matches only an unsettled Send receipt for this epoch and session", () => {
+  assert.equal(hasPendingSend("epoch", "session", page(row())), true);
+  assert.equal(hasPendingSend("epoch", "session", undefined), false);
+  assert.equal(hasPendingSend("epoch", "session", page()), false);
+  assert.equal(hasPendingSend("other", "session", page(row())), false);
+  assert.equal(hasPendingSend("epoch", "other", page(row())), false);
+  assert.equal(hasPendingSend("epoch", "session", { ...page(row()), status: "read_failed" }), false);
+  assert.equal(hasPendingSend("epoch", "session", page({ ...row(), kind: "Steer" }, { ...row(), kind: "Compact" }, abortRow())), false);
+  assert.equal(hasPendingSend("epoch", "session", page({ ...row(), state: "terminal", outcome: "Completed" })), false);
 });
 const control = "abcdefab-1234-5678-9abc-abcdefabcdee";
 function row(): SessionReceiptView {

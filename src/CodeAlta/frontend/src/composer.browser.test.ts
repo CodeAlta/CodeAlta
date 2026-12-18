@@ -975,10 +975,26 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
     await evaluate("window.beforeRead = window.fixtureReceiptReads");
     assert.equal(await wait("window.fixtureReceiptReads >= window.beforeRead + 2"), true);
     assert.equal((await sends()).filter(text => text === "refused").length, 1, "no retries while the previous Send is pending");
-    await evaluate("fixture.sendMode('accept'); window.fixtureReceiptRows = []");
+    await evaluate("fixture.sendMode('accept'); Object.assign(window.fixtureReceiptRows[0], {state:'terminal', outcome:'Completed'})");
     assert.equal(await wait("fixture.rows().length===0 && fixture.sendCalls.at(-1).text==='refused' && fixture.echoes().includes('accepted:refused')"), true);
     assert.equal((await sends()).filter(text => text === "refused").length, 2);
-    await evaluate("fixture.finishRun()");
+
+    // A prompt already queued during a run also waits without any premature attempt until the Send receipt settles.
+    await write("after pending"); await enter();
+    assert.equal(await wait("fixture.rows()[0]==='Queue:waiting:1:after pending' && promptText()===''"), true);
+    await evaluate(`window.fixtureReceiptRows = [{kind:'Send', state:'pending',
+      operationId:crypto.randomUUID(), targetOperationId:null, outcome:null, code:null, runId:null,
+      sessionId:fixture.sendCalls.at(-1).sessionId, clientRequestId:fixture.sendCalls.at(-1).clientRequestId}];
+      window.beforeRead = window.fixtureReceiptReads`);
+    assert.equal(await wait("window.fixtureReceiptReads > window.beforeRead"), true);
+    await evaluate("fixture.finishRun(); window.beforeRead = window.fixtureReceiptReads");
+    assert.equal(await wait("window.fixtureReceiptReads >= window.beforeRead + 2"), true);
+    assert.equal((await sends()).filter(text => text === "after pending").length, 0, "queued prompt waits while the previous Send is pending");
+    assert.deepEqual(await rows(), ["Queue:waiting:1:after pending"]);
+    await evaluate("Object.assign(window.fixtureReceiptRows[0], {state:'terminal', outcome:'Completed'})");
+    assert.equal(await wait("fixture.rows().length===0 && fixture.sendCalls.at(-1).text==='after pending' && fixture.echoes().includes('accepted:after pending')"), true);
+    assert.equal((await sends()).filter(text => text === "after pending").length, 1);
+    await evaluate("window.fixtureReceiptRows = []; fixture.finishRun()");
     assert.equal(await wait(idle), true);
 
     // A run the host starts from its own queue (the answer of a child session) drains for as long as it runs:

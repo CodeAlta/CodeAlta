@@ -102,6 +102,12 @@ export function pluginPromptOutcome(row: Pick<SessionReceiptView, "kind" | "stat
   return null;
 }
 
+/** Whether a receipt page still shows an unsettled Send for this session in the current epoch. */
+export function hasPendingSend(epoch: string, sessionId: string, page: SessionReceiptPage | undefined): boolean {
+  return page?.status === "ok" && page.epoch === epoch
+    && page.rows.some(row => row.kind === "Send" && row.sessionId === sessionId && row.state === "pending");
+}
+
 /** The key of the timeline echo a Send shows while the host has not reported its message yet. */
 export function outgoingKey(request: Pick<SessionSendRequest, "expectedEpoch" | "sessionId" | "clientRequestId">): string {
   return JSON.stringify([request.expectedEpoch, request.sessionId, request.clientRequestId]);

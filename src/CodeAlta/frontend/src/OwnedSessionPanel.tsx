@@ -24,7 +24,7 @@ import { desktopShell, markdownLinks, modelCatalog, toolCalls, sessionOperations
 import { SessionOptionsFields } from "./sessionSettings/SessionOptionsFields";
 import { changedSessionOptions, sessionContextSize, sessionFastMode, sessionFastModeFellBack, sessionOptionsOf } from "./sessionSettings/sessionOptions";
 import { activateSessionModels } from "./activateSessionModels";
-import { captureSubmission, captureSubmissionAbort, createMutationCapability, outgoingKey, pluginPromptOutcome, refreshSubmissions, sendAvailable, type PluginPromptOutcome, type SubmissionResult, type createOwnedSubmissions } from "./sessionOperations";
+import { captureSubmission, captureSubmissionAbort, createMutationCapability, hasPendingSend, outgoingKey, pluginPromptOutcome, refreshSubmissions, sendAvailable, type PluginPromptOutcome, type SubmissionResult, type createOwnedSubmissions } from "./sessionOperations";
 import { captureSteering, type createSteeringSubmissions } from "./sessionSteering";
 import { captureCompaction, compactControlBlock, compactControlBlockMessages, compactionAdmissionFailure, hasPendingCompaction, watchCompaction, watchedCompactionFailure,
   type CompactionFailure, type CompactionWatch, type createCompactionSubmissions } from "./sessionCompaction";
@@ -283,6 +283,8 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
   const [selectionOpenRequest, setSelectionOpenRequest] = useState(0);
   const [retryTick, setRetryTick] = useState(0);
   const holdUntil = useRef(0);
+  const retryTimer = useRef<number | undefined>(undefined);
+  useSyncExternalStore(submissions.subscribe, submissions.getSnapshot);
   const steeringRevision = useSyncExternalStore(steering.subscribe, steering.getSnapshot);
   const [choices, setChoices] = useState<SessionChoicesResponse>();
   const [selection, setSelection] = useState<SessionSelection | null>(null);
@@ -425,6 +427,9 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
   useEffect(() => {
     const controller = new AbortController();
     scope.current = controller;
+    holdUntil.current = 0;
+    window.clearTimeout(retryTimer.current);
+    retryTimer.current = undefined;
     owner.restore();
     restoredText.current = latestText.current = owner.get().text;
     setSteerText(steering.pending(sessionId)?.request.text ?? "");
@@ -443,7 +448,13 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
     setMessage(submissions.pending(sessionId) || submissions.aborts(sessionId).length
       ? "Retained Send/Abort intent exists. Refresh receipts manually or retry the exact request after its original waiter settles."
       : "Ready to send to this owned session.");
-    return () => { controller.abort(); scope.current = null; };
+    return () => {
+      controller.abort();
+      scope.current = null;
+      holdUntil.current = 0;
+      window.clearTimeout(retryTimer.current);
+      retryTimer.current = undefined;
+    };
   }, [sessionId, epoch, submissions, steering, compaction, abortRuns, queue, runtimeReader, capability]);
 
   const firstRuntime = useRef<Promise<void> | null>(null);
@@ -667,15 +678,21 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
     if (row.kind === "Send") submissions.acknowledgeOutgoing([outgoingKey({ expectedEpoch: epoch, sessionId, clientRequestId: row.clientRequestId })]);
     return true;
   }
-  function retryLater() {
-    holdUntil.current = Date.now() + 1200;
-    window.setTimeout(() => setRetryTick(value => value + 1), 1300);
+  function retryLater(panelSignal = scope.current?.signal) {
+    if (!panelSignal || panelSignal.aborted) return;
+    holdUntil.current = performance.now() + 1200;
+    window.clearTimeout(retryTimer.current);
+    retryTimer.current = window.setTimeout(() => {
+      retryTimer.current = undefined;
+      if (!panelSignal.aborted) setRetryTick(value => value + 1);
+    }, 1300);
   }
   // The outcome of a queued prompt's Send. Its request does not belong to this panel: the row is settled even
   // when the tab was closed meanwhile.
   // A retry (a retained request) captures nothing: what is shown now may have come after the first attempt.
   function settleQueued(id: string, request: Readonly<{ clientRequestId: string; selection?: SessionSelection | null }>, fresh = false) {
     const key = request.clientRequestId;
+    const panelSignal = scope.current?.signal;
     if (fresh) answeredSuggestions.capture(key, latestSuggestion.current);
     return (result: SubmissionResult) => {
       observeEpoch(result);
@@ -687,11 +704,12 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
       }
       else if (result.status === "uncertain" || result.status === "stale_epoch") queue.uncertain(id, "reason" in result && result.reason ? result.reason : result.status);
       // The session was working after all: the prompt keeps its place and leaves at the next idle moment.
-      else if (result.status === "busy" || result.status === "capacity") { queue.release(id); retryLater(); }
+      else if (result.status === "busy" || result.status === "capacity") { queue.release(id); retryLater(panelSignal); }
       else queue.fail(id, result.status);
     };
   }
   function settleSteering(id: string, runId: string) {
+    const panelSignal = scope.current?.signal;
     return (result: SubmissionResult) => {
       observeEpoch(result);
       if (result.status === "accepted" || result.status === "replay") {
@@ -699,7 +717,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
         else queue.sent(id, result.receipt);
       }
       else if (result.status === "uncertain") queue.uncertain(id, "uncertain");
-      else if (result.status === "busy") { queue.release(id); retryLater(); }
+      else if (result.status === "busy") { queue.release(id); retryLater(panelSignal); }
       // A request the host no longer keeps the receipt of was delivered earlier: it is not sent a second time.
       else if (result.status === "closed" || result.status === "stale_epoch" || result.status === "expired") queue.fail(id, result.status);
       // The turn cannot be steered: the prompt is sent as the next one instead.
@@ -732,8 +750,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
     }
   }
   // A run can disappear before the host releases its Send slot. Its receipt settles with the slot.
-  const sendPending = page?.status === "ok" && page.rows.some(row =>
-    row.sessionId === sessionId && row.kind === "Send" && row.state === "pending");
+  const sendPending = hasPendingSend(epoch, sessionId, page);
   const liveTexts = liveConnected ? currentLive.snapshot?.session?.text : undefined;
   useEffect(() => {
     if (invalidEpoch || !canAdmit() || !scope.current || scope.current.signal.aborted || runtimeState?.kind !== "ready") return;
@@ -743,9 +760,9 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
     const runId = entry?.activeRunId ?? null;
     queue.observeRun(epoch, sessionId, runId, liveTexts ?? []);
     // A pending next-turn agent prompt is consumed by Send, not a reason to hold an idle queue.
-    const idle = !composerBusy && !retainedSend && !runId && (!entry || target.coordinatorTransitionInProgress === false
+    const idle = !composerBusy && !retainedSend && !submissions.pending(sessionId) && !runId && (!entry || target.coordinatorTransitionInProgress === false
       && !entry.queueDrainInProgress && !entry.isRetiring);
-    if (Date.now() < holdUntil.current) return;
+    if (performance.now() < holdUntil.current) return;
     const steerItem = staged.find(item => item.kind === "Steer" && item.state === "waiting");
     if (steerItem && !steering.pending(sessionId) && !staged.some(item => item.kind === "Steer" && (item.state === "sending" || item.state === "uncertain"))) {
       if (steerItem.images && loadingChoices) return;
@@ -911,11 +928,13 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
     setSendFailure("");
     setPluginOutcome(null);
     setCompactFailure(null);
+    const panelSignal = scope.current?.signal;
     // Only a new request: a retained one may be retried after the run it started already suggested something new.
     if (!retained) answeredSuggestions.capture(request.clientRequestId, latestSuggestion.current);
     void submissions.submit(request, signal, capability, result => {
       observeEpoch(result);
-      if (!["accepted", "replay"].includes(result.status) || result.receipt?.state === "terminal") setSubmittedThinking(null);
+      if (!["accepted", "replay"].includes(result.status) || result.receipt?.state === "terminal")
+        setSubmittedThinking(current => current?.key === request.clientRequestId ? null : current);
       if (["accepted", "replay"].includes(result.status) && result.receipt) {
         settlePluginOutcome(result.receipt);
         if (remote && result.receipt.outcome === "Failed" && result.receipt.message) return;
@@ -928,7 +947,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
       // without a failed message in the timeline.
       if (result.status === "busy" && !retained && canAdmit() && !signal.aborted
         && queue.add("Queue", epoch, sessionId, request.text, request.images?.length ? request.images : null)) {
-        retryLater();
+        retryLater(panelSignal);
         submissions.acknowledgeOutgoing([outgoingKey(request)]);
         clearAccepted();
         return;
@@ -1070,6 +1089,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
   // What a plugin asks of this composer: the shell names the session, or none for the focused pane.
   async function submitPlugin(request: PluginComposerRequest): Promise<boolean | null> {
     const lifetime = mutationSignal();
+    const panelSignal = scope.current?.signal;
     if (!lifetime || lifetime.aborted || request.signal?.aborted || !canAdmit() || !capability.canMutate()) return false;
     const signal = request.signal ? AbortSignal.any([lifetime, request.signal]) : lifetime;
     // A queued prompt is the queue's, not this composer's: it outlives the pane (a closed tab, another space shown), and
@@ -1132,6 +1152,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
       // Preserve ordinary Send's busy-race behavior, but still await actual downstream admission of
       // the deferred Send. A Close by the one who asked, after the refusal, conclusively prevents the new attempt.
       if (becameBusy && !queued.aborted && canAdmit() && capability.canMutate()) {
+        retryLater(panelSignal);
         submissions.acknowledgeOutgoing([outgoingKey(command)]);
         return await queue.admit(epoch, sessionId, value, queued, chosen);
       }
