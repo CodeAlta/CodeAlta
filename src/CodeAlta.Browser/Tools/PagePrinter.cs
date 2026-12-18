@@ -104,72 +104,56 @@ public static class PagePrinter
     private const string Settled = """
         (async () => {
           const frame = () => new Promise(done => { requestAnimationFrame(() => done()); setTimeout(done, 250); });
-          const deadline = Date.now() + 3500;
-          const collectImages = (root, out, seen, state) => {
-            if (!root || seen.has(root)) return;
-            seen.add(root);
-            let nodes;
-            try { nodes = root.querySelectorAll('*'); } catch { return; }
-            for (const el of nodes) {
-              if (el.tagName === 'IMG') {
-                out.push(el);
-              } else if (el.tagName === 'IFRAME') {
-                if (el.loading === 'lazy') {
+          const deadline = performance.now() + 3500;
+          const remaining = () => Math.max(0, deadline - performance.now());
+          const bounded = (promise, limit = remaining()) => Promise.race([
+            promise, new Promise(done => setTimeout(done, limit)),
+          ]);
+          const loaded = el => new Promise(done => {
+            el.addEventListener('load', done, { once: true });
+            el.addEventListener('error', done, { once: true });
+          });
+          const collect = (root, state) => {
+            for (const el of root.querySelectorAll('*')) {
+              if (el.tagName === 'IMG' || el.tagName === 'IFRAME') {
+                const lazy = el.loading === 'lazy';
+                if (lazy) {
                   el.loading = 'eager';
-                  state.eagerized = true;
+                  state.changed = true;
                 }
-                try {
-                  if (el.contentDocument) collectImages(el.contentDocument, out, seen, state);
-                } catch { }
+                if (el.tagName === 'IMG') {
+                  state.images.push(el);
+                  if (!el.complete) state.pending.push(loaded(el));
+                } else {
+                  // A newly eager frame can still point at its initial, already complete about:blank.
+                  const doc = el.contentDocument;
+                  if (doc) {
+                    if (doc.readyState !== 'complete' || (lazy && doc.URL === 'about:blank' && el.src && el.src !== 'about:blank'))
+                      state.pending.push(loaded(el));
+                    else collect(doc, state);
+                  }
+                }
               }
-              if (el.shadowRoot) collectImages(el.shadowRoot, out, seen, state);
+              if (el.shadowRoot) collect(el.shadowRoot, state);
             }
           };
-          const allImages = (state) => {
-            const out = [];
-            collectImages(document, out, new Set(), state);
-            return out;
-          };
-          try { await document.fonts.ready; } catch { }
+          try { await bounded(document.fonts.ready); } catch { }
           try {
-            for (let pass = 0; pass < 6 && Date.now() < deadline; pass++) {
-              const state = { eagerized: false };
-              const imgs = allImages(state);
-              for (const img of imgs) {
-                if (img.loading === 'lazy') {
-                  img.loading = 'eager';
-                  state.eagerized = true;
-                }
-              }
-              const pendingImgs = imgs.filter(img => !img.complete);
-              if (pendingImgs.length > 0) {
-                const remaining = deadline - Date.now();
-                if (remaining <= 0) break;
-                await Promise.race([
-                  Promise.all(pendingImgs.map(img => new Promise(res => {
-                    if (img.complete) { res(); return; }
-                    img.addEventListener('load', res, { once: true });
-                    img.addEventListener('error', res, { once: true });
-                  }))),
-                  new Promise(res => setTimeout(res, remaining)),
-                ]);
-                await frame();
-                continue;
-              }
-              if (state.eagerized || pass === 0) {
-                await frame();
-                continue;
-              }
-              break;
+            // Give load handlers and chained animation frames a chance to insert another batch.
+            let images = [];
+            for (let quiet = 0; quiet < 3 && remaining() > 0;) {
+              const state = { images: [], pending: [], changed: false };
+              collect(document, state);
+              images = state.images;
+              quiet = state.changed || state.pending.length ? 0 : quiet + 1;
+              if (state.pending.length) await bounded(Promise.all(state.pending));
+              if (quiet < 3 && remaining() > 0) await frame();
             }
-            const decoded = allImages({ eagerized: false })
-              .filter(img => img.complete && img.naturalWidth > 0 && typeof img.decode === 'function')
-              .map(img => img.decode().catch(() => { }));
-            if (decoded.length > 0 && Date.now() < deadline) {
-              await Promise.race([
-                Promise.all(decoded),
-                new Promise(res => setTimeout(res, Math.min(500, Math.max(0, deadline - Date.now())))),
-              ]);
+            if (remaining() > 0) {
+              const decoded = images
+                .filter(img => img.complete && img.naturalWidth > 0 && typeof img.decode === 'function')
+                .map(img => img.decode().catch(() => { }));
+              if (decoded.length) await bounded(Promise.all(decoded), Math.min(500, remaining()));
             }
           } catch { }
           if (typeof window.__codealtaFreezeShadersAsync === 'function') {
@@ -751,6 +735,15 @@ public static class PagePrinter
         settling.CancelAfter(Settling);
         try
         {
+            // The load event does not wait for fetch/XHR. Give a page still fetching its image list
+            // part of the settling budget, without waiting forever for a long-polling endpoint.
+            var until = Environment.TickCount64 + 1000;
+            while (Environment.TickCount64 < until && page.Log.Requests(includePreserved: false)
+                .Any(static request => !request.Finished && request.ResourceType is "fetch" or "xhr"))
+            {
+                await Task.Delay(20, settling.Token).ConfigureAwait(false);
+            }
+
             await page.EvaluateAsync(Settled, isFunction: false, [], settling.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -875,7 +868,7 @@ public static class PagePrinter
     }
 
     // Loopback proxy that serves a local artifact's files under a secret prefix (/<secret>/page/...) and refuses every other request.
-    private sealed class SealedSiteHost : IAsyncDisposable
+    internal sealed class SealedSiteHost : IAsyncDisposable
     {
         private const int MaximumClients = 64;
         private static readonly TimeSpan ClientTime = TimeSpan.FromSeconds(15);
@@ -908,7 +901,48 @@ public static class PagePrinter
             => string.Equals(url.Scheme, "http", StringComparison.OrdinalIgnoreCase)
                && string.Equals(url.Host, "127.0.0.1", StringComparison.Ordinal)
                && url.Port == Port
+               && url.UserInfo.Length == 0
                && url.AbsolutePath.StartsWith(_pagePrefix, StringComparison.Ordinal);
+
+        // Accept the two forms Chromium uses, but never let the target and Host disagree about the origin.
+        private string? RequestPath(ReadOnlySpan<byte> request, out bool head, out string? accept)
+        {
+            head = false;
+            accept = null;
+            var end = request.IndexOf("\r\n\r\n"u8);
+            if (end < 0) return null;
+            var lines = Encoding.ASCII.GetString(request[..end]).Split("\r\n");
+            var first = lines[0].Split(' ');
+            if (first.Length != 3 || first[0] is not ("GET" or "HEAD") || first[2] is not ("HTTP/1.1" or "HTTP/1.0"))
+                return null;
+
+            var authority = $"127.0.0.1:{Port}";
+            var hasHost = false;
+            for (var i = 1; i < lines.Length; i++)
+            {
+                var line = lines[i].AsSpan();
+                var colon = line.IndexOf(':');
+                if (colon <= 0 || line.ContainsAny('\r', '\n', '\0') || line[..colon].ContainsAny(' ', '\t')) return null;
+                var name = line[..colon];
+                var value = line[(colon + 1)..].Trim(" \t");
+                if (name.Equals("Host", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (hasHost || !value.SequenceEqual(authority)) return null;
+                    hasHost = true;
+                }
+                else if (name.Equals("Upgrade", StringComparison.OrdinalIgnoreCase)) return null;
+                else if (name.Equals("Accept", StringComparison.OrdinalIgnoreCase)) accept = value.ToString();
+            }
+
+            var target = first[1];
+            if (!hasHost || target.AsSpan().ContainsAny('\\', '\r', '\n')) return null;
+            if (target.StartsWith('/')) target = $"http://{authority}{target}";
+            if (!target.StartsWith($"http://{authority}/", StringComparison.OrdinalIgnoreCase)
+                || !Uri.TryCreate(target, UriKind.Absolute, out var url) || !IsAllowed(url)) return null;
+
+            head = first[0] == "HEAD";
+            return url.AbsolutePath[_pagePrefix.Length..];
+        }
 
         private async Task ServeAsync()
         {
@@ -959,61 +993,13 @@ public static class PagePrinter
                         read += count;
                     }
 
-                    var raw = Encoding.ASCII.GetString(buffer, 0, read);
-                    var headerLines = raw.Split("\r\n");
-                    var requestLine = headerLines.Length > 0 ? headerLines[0].Split(' ') : [];
-                    string? accept = null;
-                    string? hostHeader = null;
-                    for (var i = 1; i < headerLines.Length; i++)
-                    {
-                        if (headerLines[i].Length == 0) break;
-                        if (headerLines[i].StartsWith("Accept:", StringComparison.OrdinalIgnoreCase))
-                            accept = headerLines[i]["Accept:".Length..].Trim();
-                        else if (headerLines[i].StartsWith("Host:", StringComparison.OrdinalIgnoreCase))
-                            hostHeader = headerLines[i]["Host:".Length..].Trim();
-                    }
-
-                    var status = 403;
-                    var contentType = "text/plain; charset=utf-8";
-                    byte[] body = [];
-                    var contentLength = 0;
-                    var isHead = requestLine.Length == 3 && requestLine[0] == "HEAD";
-                    if (requestLine.Length == 3 && (requestLine[0] == "GET" || isHead))
-                    {
-                        string? path = null;
-                        var reqTarget = requestLine[1];
-                        if (reqTarget.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
-                        {
-                            if (Uri.TryCreate(reqTarget, UriKind.Absolute, out var parsed)
-                                && string.Equals(parsed.Scheme, "http", StringComparison.OrdinalIgnoreCase)
-                                && string.Equals(parsed.Host, "127.0.0.1", StringComparison.Ordinal)
-                                && parsed.Port == Port)
-                            {
-                                path = parsed.AbsolutePath;
-                            }
-                        }
-                        else if (reqTarget.StartsWith('/')
-                            && (hostHeader is null || string.Equals(hostHeader, $"127.0.0.1:{Port}", StringComparison.Ordinal)))
-                        {
-                            path = reqTarget;
-                            var queryIndex = path.IndexOfAny(['?', '#']);
-                            if (queryIndex >= 0) path = path[..queryIndex];
-                        }
-
-                        if (path is not null && path.StartsWith(_pagePrefix, StringComparison.Ordinal))
-                        {
-                            var relative = path[_pagePrefix.Length..];
-                            var resolved = _resolve(_viewPrefix, relative, accept);
-                            status = resolved.Status;
-                            if (!string.IsNullOrWhiteSpace(resolved.ContentType) && !resolved.ContentType.AsSpan().ContainsAny('\r', '\n'))
-                                contentType = resolved.ContentType;
-                            if (resolved.Body is { } bytes)
-                            {
-                                contentLength = bytes.Length;
-                                if (!isHead) body = bytes;
-                            }
-                        }
-                    }
+                    var relative = RequestPath(buffer.AsSpan(0, read), out var isHead, out var accept);
+                    var resolved = relative is null ? null : _resolve(_viewPrefix, relative, accept);
+                    var status = resolved?.Status ?? 403;
+                    var contentType = resolved?.ContentType;
+                    if (string.IsNullOrWhiteSpace(contentType) || contentType.AsSpan().ContainsAny('\r', '\n'))
+                        contentType = "text/plain; charset=utf-8";
+                    var body = resolved?.Body ?? [];
 
                     var statusText = status switch
                     {
@@ -1022,7 +1008,7 @@ public static class PagePrinter
                         500 => "500 Internal Server Error",
                         _ => "403 Forbidden",
                     };
-                    var head = $"HTTP/1.1 {statusText}\r\nContent-Type: {contentType}\r\nContent-Length: {contentLength}\r\nCache-Control: no-store\r\n"
+                    var head = $"HTTP/1.1 {statusText}\r\nContent-Type: {contentType}\r\nContent-Length: {body.Length}\r\nCache-Control: no-store\r\n"
                         + "X-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n";
                     await stream.WriteAsync(Encoding.ASCII.GetBytes(head), time.Token).ConfigureAwait(false);
                     if (!isHead && body.Length > 0) await stream.WriteAsync(body, time.Token).ConfigureAwait(false);
