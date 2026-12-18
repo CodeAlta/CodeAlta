@@ -4,6 +4,7 @@ using AngleSharp.Dom;
 using AngleSharp.Html.Dom;
 using AngleSharp.Html.Parser;
 using CodeAlta.Artifacts;
+using CodeAlta.Artifacts.Export;
 
 namespace CodeAlta.Plugin.Artifacts;
 
@@ -213,7 +214,7 @@ internal static class SingleHtmlDocument
 
         foreach (var element in document.QuerySelectorAll("img[srcset], source[srcset]"))
         {
-            element.SetAttribute("srcset", string.Join(", ", Candidates(element.GetAttribute("srcset") ?? string.Empty).Select(candidate =>
+            element.SetAttribute("srcset", string.Join(", ", ArtifactFlowHtmlHelper.SrcsetCandidates(element.GetAttribute("srcset") ?? string.Empty).Select(candidate =>
                 work.Local(directory, candidate.Address, "An image of the web is not written into the document.") is { } path && work.File(path, candidate.Address) is { } data
                     ? candidate.Descriptor.Length > 0 ? $"{data} {candidate.Descriptor}" : data
                     : candidate.Descriptor.Length > 0 ? $"{candidate.Address} {candidate.Descriptor}" : candidate.Address)));
@@ -356,43 +357,6 @@ internal static class SingleHtmlDocument
         }
 
         return false;
-    }
-
-    /// <summary>
-    /// Reads the candidates of a <c>srcset</c>: each an address, which holds no white space, then what says when it is
-    /// used. An address may hold commas (data); a comma ends a candidate only after its address.
-    /// </summary>
-    internal static IReadOnlyList<(string Address, string Descriptor)> Candidates(string value)
-    {
-        var candidates = new List<(string, string)>();
-        var index = 0;
-        while (index < value.Length && candidates.Count < 64)
-        {
-            while (index < value.Length && (char.IsWhiteSpace(value[index]) || value[index] == ',')) index++;
-            var start = index;
-            while (index < value.Length && !char.IsWhiteSpace(value[index])) index++;
-            if (index == start) break;
-            var address = value[start..index];
-            // An address that ends with commas has no descriptor: the commas end the candidate.
-            if (address.EndsWith(','))
-            {
-                candidates.Add((address.TrimEnd(','), string.Empty));
-                continue;
-            }
-
-            var descriptor = index;
-            var depth = 0;
-            while (index < value.Length && (value[index] != ',' || depth > 0))
-            {
-                if (value[index] == '(') depth++;
-                else if (value[index] == ')' && depth > 0) depth--;
-                index++;
-            }
-
-            candidates.Add((address, value[descriptor..index].Trim()));
-        }
-
-        return candidates;
     }
 
     private sealed class Work(string folder, long budget, CancellationToken cancellationToken)

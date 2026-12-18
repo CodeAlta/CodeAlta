@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Text;
 using CodeAlta.Artifacts;
+using CodeAlta.Artifacts.Export;
 using CodeAlta.Browser.Tools;
 using CodeAlta.Plugin.Artifacts;
 using CodeAlta.Plugin.Slides;
@@ -344,7 +345,7 @@ public sealed class UnifiedDocumentExportTests
         Assert.AreEqual(0, pdfResult.Losses.Count);
         Assert.AreEqual(0, pngResult.Losses.Count);
         var pdfBytes = File.ReadAllBytes(pdfOut);
-        Assert.IsGreaterThan(2000, pdfBytes.Length);
+        StringAssert.Contains(Encoding.Latin1.GetString(pdfBytes), "/Subtype /Image");
         StringAssert.StartsWith(Encoding.ASCII.GetString(pdfBytes, 0, 5), "%PDF-");
 
         using var bitmap = SkiaSharp.SKBitmap.Decode(File.ReadAllBytes(pngOut));
@@ -352,6 +353,66 @@ public sealed class UnifiedDocumentExportTests
         Assert.IsTrue(bitmap.Height >= 1920, $"Expected full-page height >= 1920, got {bitmap.Height}.");
         var pixel = bitmap.GetPixel(40, 1860);
         Assert.IsTrue(pixel.Green >= 250 && pixel.Green - pixel.Red >= 100 && pixel.Green - pixel.Blue >= 100, $"Expected dynamically loaded lazy image to paint green at (40,1860), got {pixel}.");
+    }
+
+    [TestMethod]
+    public async Task FlowAssets_InspectNestedCssAndResponsiveImages_WithoutReadingPrivateFiles()
+    {
+        var folder = Path.Combine(_root, "nested");
+        await CreateService().CreateAsync(new() { Folder = folder, Type = PageArtifactType.TypeId, Title = "Nested page" }, CancellationToken.None);
+        Directory.CreateDirectory(Path.Combine(folder, "sub", "css"));
+        Directory.CreateDirectory(Path.Combine(folder, "plugin"));
+        File.WriteAllText(Path.Combine(folder, "plugin", "secret.txt"), "PRIVATE", Utf8);
+        File.WriteAllText(Path.Combine(folder, "sub", "image 1.png"), "image", Utf8);
+        File.WriteAllText(Path.Combine(folder, "sub", "missing.png"), "wrong directory", Utf8);
+        File.WriteAllText(Path.Combine(folder, "sub", "css", "style sheet.css"), """
+            /* url(ignored.png) */
+            body { background: url('../image%201.png?v=1#test') }
+            div { background: url(missing.png) }
+            """, Utf8);
+        File.WriteAllText(Path.Combine(folder, "root.css"), "p { background: url(plugin/secret.txt) }", Utf8);
+        const string html = """
+            <link rel="stylesheet" href="css/style%20sheet.css?v=1">
+            <link rel="stylesheet" href="../root.css">
+            <div style="background: url('inline.png')"></div>
+            <picture><source srcset="https://example.com/image.png 1x, image%201.png 2x">
+              <img srcset="data:image/png;base64,AA,BB 1x, absent.png 2x" src="absent.png"></picture>
+            """;
+        File.WriteAllText(Path.Combine(folder, "sub", "index.html"), html, Utf8);
+        var (bundle, _) = ArtifactFlowHtmlHelper.BuildSelfContainedHtml(folder, "sub/index.html", null, CancellationToken.None);
+        var text = Utf8.GetString(bundle.Span);
+        Assert.IsFalse(text.Contains(Convert.ToBase64String("PRIVATE"u8), StringComparison.Ordinal));
+        Assert.IsFalse(text.Contains(Convert.ToBase64String("wrong directory"u8), StringComparison.Ordinal));
+        StringAssert.Contains(text, Convert.ToBase64String("image"u8));
+
+        var problems = ArtifactFlowHtmlHelper.InspectStaticProblems(folder, "sub/index.html", html, CancellationToken.None);
+        CollectionAssert.AreEquivalent(new[]
+        {
+            ("export.missing", (string?)"missing.png"),
+            ("export.missing", "plugin/secret.txt"),
+            ("export.missing", "inline.png"),
+            ("export.external", "https://example.com/image.png"),
+            ("export.missing", "absent.png"),
+        }, problems.Select(static p => (p.Code, p.Path)).ToArray());
+    }
+
+    [TestMethod]
+    public async Task SealedSite_LibraryRoutesKeepHostAndCarriedFilesSeparate()
+    {
+        var folder = Path.Combine(_root, "libraries");
+        await CreateService().CreateAsync(new() { Folder = folder, Type = PageArtifactType.TypeId, Title = "Libraries" }, CancellationToken.None);
+        var host = Path.Combine(_root, "host");
+        Directory.CreateDirectory(Path.Combine(host, "charts@2"));
+        Directory.CreateDirectory(Path.Combine(folder, "vendor", "charts@2"));
+        File.WriteAllText(Path.Combine(host, "charts@2", "main.js"), "host", Utf8);
+        File.WriteAllText(Path.Combine(host, "charts@2", "extra.js"), "extra", Utf8);
+        File.WriteAllText(Path.Combine(folder, "vendor", "charts@2", "main.js"), "carried", Utf8);
+
+        SealedSiteResponse Resolve(string path) => ArtifactFlowHtmlHelper.ResolveSiteFile(folder, host, path);
+        CollectionAssert.AreEqual("host"u8.ToArray(), Resolve("_codealta/host/charts%402/main.js").Body);
+        CollectionAssert.AreEqual("carried"u8.ToArray(), Resolve("_codealta/lib/charts@2/main.js").Body);
+        Assert.AreEqual(404, Resolve("_codealta/lib/charts@2/extra.js").Status);
+        Assert.AreEqual(404, Resolve("_codealta/host/charts@2/%2e%2e/charts@2/main.js").Status);
     }
 
     [TestMethod]
@@ -368,6 +429,8 @@ public sealed class UnifiedDocumentExportTests
         File.WriteAllBytes(Path.Combine(folder, "img", "my swatch.png"), greenPng);
         File.WriteAllText(Path.Combine(folder, "plugin", "secret.txt"), "NO_PLUGIN", Utf8);
         File.WriteAllText(Path.Combine(folder, "review", "comments.jsonl"), """{"body":"NO_REVIEW"}""", Utf8);
+        File.WriteAllText(Path.Combine(folder, ".source.json"), "{}", Utf8);
+        File.WriteAllText(Path.Combine(folder, "private.key"), "PRIVATE", Utf8);
         File.WriteAllText(Path.Combine(folder, ".env"), "SECRET=1", Utf8);
         File.WriteAllText(Path.Combine(_root, "outside.txt"), "NO_OUTSIDE", Utf8);
 
@@ -377,6 +440,10 @@ public sealed class UnifiedDocumentExportTests
                      "plugin/secret.txt",
                      "PLUGIN/secret.txt",
                      "plugin%2fsecret.txt",
+                     "plugin%5Csecret.txt",
+                     "plugin%252fsecret.txt",
+                     "%2esource.json",
+                     "private.key",
                      "review/comments.jsonl",
                      "review%2fcomments.jsonl",
                      ".env",
@@ -386,16 +453,18 @@ public sealed class UnifiedDocumentExportTests
                      "%ZZinvalid",
                  })
         {
-            var resp = CodeAlta.Artifacts.Export.ArtifactFlowHtmlHelper.ResolveSiteFile(folder, vendorRoot: null, blocked);
+            var resp = ArtifactFlowHtmlHelper.ResolveSiteFile(folder, vendorRoot: null, blocked);
             Assert.AreEqual(404, resp.Status, $"ResolveSiteFile must refuse `{blocked}`.");
         }
 
-        var okResp = CodeAlta.Artifacts.Export.ArtifactFlowHtmlHelper.ResolveSiteFile(folder, vendorRoot: null, "img/my%20swatch.png");
+        var okResp = ArtifactFlowHtmlHelper.ResolveSiteFile(folder, vendorRoot: null, "img/my%20swatch.png");
         Assert.AreEqual(200, okResp.Status);
         Assert.AreEqual("image/png", okResp.ContentType);
 
-        // Remove forbidden `.env` before calling ArtifactService.ExportAsync, which independently refuses forbidden files.
+        // Remove forbidden files before calling ArtifactService.ExportAsync, which independently refuses them.
         File.Delete(Path.Combine(folder, ".env"));
+        File.Delete(Path.Combine(folder, ".source.json"));
+        File.Delete(Path.Combine(folder, "private.key"));
 
         // Verify static diagnostics handle encoded names, deduplication, comments, UNC, root-relative, and inline styles.
         var diagHtml = """
@@ -411,7 +480,7 @@ public sealed class UnifiedDocumentExportTests
               <div style="background-image: url('https://cdn.example/inline.png')"></div>
             </body></html>
             """;
-        var problems = CodeAlta.Artifacts.Export.ArtifactFlowHtmlHelper.InspectStaticProblems(folder, "index.html", diagHtml, CancellationToken.None);
+        var problems = ArtifactFlowHtmlHelper.InspectStaticProblems(folder, "index.html", diagHtml, CancellationToken.None);
         CollectionAssert.AreEquivalent(
             new[]
             {
@@ -426,9 +495,10 @@ public sealed class UnifiedDocumentExportTests
         if (!PagePrinter.IsAvailable) return;
 
         // Verify Markdown PDF export resolves local percent-encoded images and reports external images without false missing errors.
-        File.WriteAllText(Path.Combine(folder, "index.md"), "# Visual Brief\n\n![Swatch](img/my%20swatch.png)\n\n![Remote](https://example.com/remote.png)\n", Utf8);
+        Directory.CreateDirectory(Path.Combine(folder, "sub"));
+        File.WriteAllText(Path.Combine(folder, "sub", "my report.md"), "# Visual Brief\n\n![Swatch](../img/my%20swatch.png?v=2)\n\n![Remote](https://example.com/remote.png)\n", Utf8);
         var manifestPath = Path.Combine(folder, ArtifactManifest.FileName);
-        var manifestJson = File.ReadAllText(manifestPath, Utf8).Replace("\"index.html\"", "\"index.md\"", StringComparison.Ordinal);
+        var manifestJson = File.ReadAllText(manifestPath, Utf8).Replace("\"index.html\"", "\"sub/my report.md\"", StringComparison.Ordinal);
         File.WriteAllText(manifestPath, manifestJson, Utf8);
 
         var mdPdfOut = Path.Combine(_root, "md-visual.pdf");
@@ -437,7 +507,7 @@ public sealed class UnifiedDocumentExportTests
             new[] { ("export.external", (string?)"https://example.com/remote.png") },
             mdResult.Losses.Select(static l => (l.Code, l.Path)).ToArray());
         var mdPdfBytes = File.ReadAllBytes(mdPdfOut);
-        Assert.IsGreaterThan(2000, mdPdfBytes.Length);
+        StringAssert.Contains(Encoding.Latin1.GetString(mdPdfBytes), "/Subtype /Image");
         StringAssert.StartsWith(Encoding.ASCII.GetString(mdPdfBytes, 0, 5), "%PDF-");
     }
 

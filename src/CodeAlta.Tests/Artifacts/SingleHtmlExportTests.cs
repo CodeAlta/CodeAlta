@@ -2,6 +2,7 @@ using System.Text;
 using AngleSharp.Dom;
 using AngleSharp.Html.Parser;
 using CodeAlta.Artifacts;
+using CodeAlta.Artifacts.Export;
 using CodeAlta.Plugin.Artifacts;
 using CodeAlta.Plugins.Abstractions;
 
@@ -298,10 +299,10 @@ public sealed class SingleHtmlExportTests
     [TestMethod]
     public void TheCandidatesOfASet_AreReadOneByOne_WhateverTheirAddressesHold()
     {
-        CollectionAssert.AreEqual(new[] { ("a.png", "1x"), ("b.png", "2x") }, SingleHtmlDocument.Candidates("a.png 1x, b.png 2x").ToArray());
+        CollectionAssert.AreEqual(new[] { ("a.png", "1x"), ("b.png", "2x") }, ArtifactFlowHtmlHelper.SrcsetCandidates("a.png 1x, b.png 2x").ToArray());
         CollectionAssert.AreEqual(new[] { ("data:image/png;base64,AA,BB", "480w"), ("c.png", string.Empty), ("d.png", string.Empty) },
-            SingleHtmlDocument.Candidates(" data:image/png;base64,AA,BB\t480w ,c.png,\n d.png ").ToArray());
-        Assert.AreEqual(0, SingleHtmlDocument.Candidates(" , ,").Count);
+            ArtifactFlowHtmlHelper.SrcsetCandidates(" data:image/png;base64,AA,BB\t480w ,c.png,\n d.png ").ToArray());
+        Assert.AreEqual(0, ArtifactFlowHtmlHelper.SrcsetCandidates(" , ,").Count);
         // An address is read from the folder it is named in, and never leaves the artifact.
         Assert.AreEqual("img/dot.png", SingleHtmlDocument.Combine("pages", "../img/dot.png?v=2#x"));
         Assert.AreEqual("img/a b.png", SingleHtmlDocument.Combine("", "/img/a%20b.png"));
