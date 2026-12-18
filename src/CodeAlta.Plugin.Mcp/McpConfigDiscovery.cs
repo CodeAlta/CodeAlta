@@ -188,8 +188,9 @@ internal sealed class McpConfigDiscovery
                 Servers = servers,
             };
         }
-        catch (Exception ex) when (ex is JsonException or InvalidDataException or IOException)
+        catch (Exception ex) when (ex is JsonException or InvalidDataException or IOException or UnauthorizedAccessException or ArgumentException)
         {
+            // JsonObject throws ArgumentException when a property is repeated.
             return new McpConfigSource
             {
                 Scope = scope,

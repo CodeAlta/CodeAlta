@@ -59,6 +59,8 @@ internal sealed record McpServerPolicyOptions
 
     public bool? Required { get; init; }
 
+    public bool? Activate { get; init; }
+
     public string? DirectExposure { get; init; }
 
     public IReadOnlyList<string> DirectTools { get; init; } = [];
@@ -232,6 +234,7 @@ internal sealed class McpPolicyLoader
                 Enabled = disabledBy is not null ? false : enabled ?? existing.Enabled,
                 DisabledByRepository = disabledBy,
                 Required = GetBool(table, "required") ?? existing.Required,
+                Activate = GetBool(table, "activate") ?? existing.Activate,
                 DirectExposure = GetString(table, "direct_exposure") ?? existing.DirectExposure,
                 DirectTools = GetStringArray(table, "direct_tools") ?? existing.DirectTools,
                 AllowedTools = GetStringArray(table, "allowed_tools") ?? existing.AllowedTools,

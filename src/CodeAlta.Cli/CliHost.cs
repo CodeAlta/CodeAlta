@@ -51,6 +51,13 @@ internal sealed record CliHostRequest
     /// <summary>Gets the mode of Code Mode of the sessions (<c>off</c>, <c>on</c>, <c>only</c>), or null for <c>[code_mode]</c> of the configuration.</summary>
     public string? CodeMode { get; init; }
 
+    /// <summary>Gets the MCP servers explicitly activated for every session of this run (<c>--activate-mcp</c>).</summary>
+    public IReadOnlyList<string> ActivatedMcpServers { get; init; } = [];
+
+    // A run knows the session's actual folder, sandbox and space only after opening it. ACP also checks
+    // requirements at host startup, before any client has requested a session.
+    public bool ChecksMcpInSession { get; init; }
+
     /// <summary>
     /// Gets whether the host checks, once started, that the plugins and the MCP servers the configuration marks required
     /// started (<c>run</c> and <c>acp</c>); a failure is a <see cref="CliStartupException"/>.
@@ -444,8 +451,28 @@ internal sealed class CliHost : IAsyncDisposable
             // The global root of the other modes is <home>/.alta.
             UserHomeDirectory = request.Storage.Mode == CliStorageMode.Profile ? null : Path.GetDirectoryName(globalRoot),
             ResolveCopilotFolder = () => store.CopilotMcpFolder(Path.GetDirectoryName(globalRoot)),
+            ActivatedServers = request.ActivatedMcpServers,
         };
     }
+
+    public async Task CheckSessionServersAsync(HeadlessSession session, CancellationToken cancellationToken)
+    {
+        if (Mcp is null) return;
+        var runtime = Host.RuntimeService;
+        var allowed = await runtime.GetSandboxMcpServersAsync(session.SessionId, cancellationToken).ConfigureAwait(false);
+        var spaceId = await runtime.GetSessionSpaceIdAsync(session.SessionId, cancellationToken).ConfigureAwait(false);
+        var failures = await Mcp.CheckSessionServersAsync(session.SessionId, session.Descriptor.WorkingDirectory, spaceId, allowed, cancellationToken).ConfigureAwait(false);
+        if (failures.Count > 0)
+        {
+            throw new CliStartupException(string.Join(Environment.NewLine, failures.Select(failure =>
+                $"{ServerRequirement(Request, failure.Server)} did not start ({failure.Code}): {failure.Message}")));
+        }
+    }
+
+    private static string ServerRequirement(CliHostRequest request, string key)
+        => request.ActivatedMcpServers.Contains(key, StringComparer.Ordinal)
+            ? $"The MCP server '{key}' requested by --activate-mcp"
+            : $"The required MCP server '{key}'";
 
     // [plugins.<id>] required = true and [plugins.mcp.servers.<key>] required = true: the run does not go on with fewer of
     // them than it was set up with. --no-plugins and --no-mcp turn the check off with what they turn off.
@@ -493,7 +520,7 @@ internal sealed class CliHost : IAsyncDisposable
             problems.Add($"The required plugin '{id}' did not start: {diagnostic?.Message ?? "it is not installed, it is turned off, or it is not made for the command line."}");
         }
 
-        if (request.StartMcp)
+        if (request.StartMcp && (!request.ChecksMcpInSession || mcp is null))
         {
             if (mcp is not null)
             {
@@ -516,7 +543,10 @@ internal sealed class CliHost : IAsyncDisposable
                     required = [];
                 }
 
-                foreach (var key in required) problems.Add($"The required MCP server '{key}' did not start: the MCP plugin is not running.");
+                foreach (var key in required.Union(request.ActivatedMcpServers, StringComparer.Ordinal).Order(StringComparer.Ordinal))
+                {
+                    problems.Add($"{ServerRequirement(request, key)} did not start: the MCP plugin is not running.");
+                }
             }
         }
 

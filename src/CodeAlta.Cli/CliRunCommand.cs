@@ -36,7 +36,7 @@ internal sealed class CliRunCommand(CliStreams streams, CliOutput output, CliEnv
             return Invalid(jsonl, $"'{codeMode}' is not a mode of Code Mode: use on, only or off.");
         }
 
-        if (!TryReadRequest(options, out var request, out var timeout, out var schema, out var error)) return Invalid(jsonl, error!);
+        if (!TryReadRequest(options, out var request, out var activatedMcp, out var timeout, out var schema, out var error)) return Invalid(jsonl, error!);
         if (!CliPromptFeatures.TryResolve(CliPromptFeatures.RunDefaults, options.Ephemeral, options.EnableFeatures, options.DisableFeatures,
                 out var disabledFeatures, out error)) return Invalid(jsonl, error!);
         var (prompt, promptError) = await CliPrompt.ReadAsync(options.Prompt, streams, processToken).ConfigureAwait(false);
@@ -62,9 +62,11 @@ internal sealed class CliRunCommand(CliStreams streams, CliOutput output, CliEnv
                 StartMcp = !options.NoMcp,
                 ListsSkills = !options.NoSkills,
                 CodeMode = options.CodeMode,
+                ActivatedMcpServers = activatedMcp!,
                 Offline = options.Offline,
                 InteractiveVault = options.InteractiveVault,
                 ChecksRequired = true,
+                ChecksMcpInSession = true,
                 DisabledPromptFeatures = disabledFeatures,
             }, environment, processToken).ConfigureAwait(false);
             environment.HostCreated?.Invoke(host.Host);
@@ -135,6 +137,7 @@ internal sealed class CliRunCommand(CliStreams streams, CliOutput output, CliEnv
             return code;
         }
 
+        await host.CheckSessionServersAsync(session, processToken).ConfigureAwait(false);
         if (host.Storage.WritesMarkers)
         {
             var created = new CliSessionMarkers(host.Host.CatalogOptions, host.Host.RuntimeService, session.SessionId);
@@ -327,9 +330,10 @@ internal sealed class CliRunCommand(CliStreams streams, CliOutput output, CliEnv
     }
 
     // What the options ask for, checked before anything is started.
-    private bool TryReadRequest(CliRunOptions options, out HeadlessSessionRequest? request, out TimeSpan? timeout, out JsonElement? schema, out string? error)
+    private bool TryReadRequest(CliRunOptions options, out HeadlessSessionRequest? request, out IReadOnlyList<string>? activatedMcp, out TimeSpan? timeout, out JsonElement? schema, out string? error)
     {
         request = null;
+        activatedMcp = null;
         timeout = null;
         schema = null;
         ModelTier? tier = null;
@@ -388,6 +392,28 @@ internal sealed class CliRunCommand(CliStreams streams, CliOutput output, CliEnv
             patterns.Add(pattern);
         }
 
+        var servers = new List<string>();
+        foreach (var raw in options.ActivateMcp)
+        {
+            var entries = raw.Split(',', StringSplitOptions.TrimEntries);
+            if (entries.Any(string.IsNullOrWhiteSpace))
+            {
+                error = $"--activate-mcp '{raw}': give one or more MCP server keys separated by commas.";
+                return false;
+            }
+
+            foreach (var entry in entries)
+            {
+                if (!servers.Contains(entry, StringComparer.Ordinal)) servers.Add(entry);
+            }
+        }
+
+        if (servers.Count > 0 && (options.NoMcp || options.NoPlugins))
+        {
+            error = "--activate-mcp cannot be used with --no-mcp or --no-plugins.";
+            return false;
+        }
+
         if (options.OutputSchema is { } schemaPath)
         {
             var (loaded, schemaError) = CliStructuredOutput.Load(Path.GetFullPath(schemaPath, environment.CurrentDirectory));
@@ -416,6 +442,7 @@ internal sealed class CliRunCommand(CliStreams streams, CliOutput output, CliEnv
             Sandbox = options.Sandbox,
             SessionOptions = options.NoSubSessions ? new AgentSessionOptions { SubSessions = false } : null,
         };
+        activatedMcp = servers;
         error = null;
         return true;
     }

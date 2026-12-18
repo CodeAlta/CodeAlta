@@ -1,4 +1,6 @@
 using System.Text.Json;
+using CodeAlta.Agent;
+using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog;
 
 namespace CodeAlta.Cli.Tests;
@@ -33,7 +35,7 @@ public sealed class CliRequiredTests
     public async Task RequiredMcpServer_ThatCannotStart_StopsTheRunWithExitCode2()
     {
         using var root = new CliTestRoot();
-        // A server of the profile that never starts: the run checks the required ones before its session.
+        // A server of the profile that never starts: the run checks the required ones before the first turn.
         Directory.CreateDirectory(root.Profile);
         File.WriteAllText(Path.Combine(root.Profile, "mcp.json"), """{ "mcpServers": { "docs": { "command": "codealta-no-such-command" } } }""");
         var provider = new FakeProvider();
@@ -188,6 +190,223 @@ public sealed class CliRequiredTests
         Assert.AreEqual(CliExitCodes.Completed, run.ExitCode, run.Stderr);
         Assert.IsTrue(CliTestRoot.Files(profile).Any(static file => file.StartsWith("cache/mcp/tools/", StringComparison.Ordinal)), string.Join(", ", CliTestRoot.Files(profile)));
         Assert.IsFalse(Directory.Exists(Path.Combine(root.Profile, "cache")), "Nothing is cached in ~/.alta.");
+    }
+
+    [TestMethod]
+    public async Task DirectExposureAndRequired_WorkWithoutCodeMode_AndAcrossParallelFreshFolders()
+    {
+        using var root = new CliTestRoot();
+        var tinyServer = Path.Combine(AppContext.BaseDirectory, "CodeAlta.Tests.TinyMcpServer.dll");
+        var folderA = Directory.CreateDirectory(Path.Combine(root.Root, "proj-a")).FullName;
+        var folderB = Directory.CreateDirectory(Path.Combine(root.Root, "proj-b")).FullName;
+        var mcpJson = JsonSerializer.Serialize(new { mcpServers = new { probe = new { command = "dotnet", args = new[] { tinyServer } } } });
+        File.WriteAllText(Path.Combine(folderA, ".mcp.json"), mcpJson);
+        File.WriteAllText(Path.Combine(folderB, ".mcp.json"), mcpJson);
+
+        // Exact Issue #678 scenario: --code-mode=off, --disable-tools alta,web, direct_exposure="all", required=true, discover_in_prompt=false.
+        var providerA = new FakeProvider();
+        providerA.Turns.Enqueue(FakeProvider.CallTool("mcp__probe__echo", """{"text":"from-a"}"""));
+        providerA.Turns.Enqueue((request, _, _) =>
+        {
+            var toolResult = request.Conversation.SelectMany(static m => m.Parts).OfType<AgentMessagePart.ToolResult>().Single();
+            var value = string.Concat(toolResult.Result.Items.OfType<AgentToolResultItem.Text>().Select(static t => t.Value));
+            return Task.FromResult(FakeProvider.Answer(value));
+        });
+
+        var runA = await root.RunWithEnvironmentAsync(
+            root.Environment(providerA) with { CurrentDirectory = folderA, PluginEnvironment = null },
+            [
+                "run", "--isolated", "--no-skills", "--no-sub-sessions", "--disable-tools", "alta,web",
+                "--code-mode=off",
+                "-c", "plugins.mcp.servers.probe.direct_exposure=\"all\"",
+                "-c", "plugins.mcp.servers.probe.required=true",
+                "-c", "plugins.mcp.discover_in_prompt=false",
+                "get secret",
+            ]);
+        Assert.AreEqual(CliExitCodes.Completed, runA.ExitCode, runA.Stderr);
+        Assert.AreEqual("echo:from-a", runA.Stdout.Trim());
+        var firstTurnA = providerA.Requests.First();
+        Assert.IsTrue(firstTurnA.Tools.Any(static t => t.Spec.Name == "mcp__probe__echo" && t.Spec.Exposure == AgentToolExposure.Direct && !t.Spec.Deferred));
+        Assert.IsFalse(firstTurnA.Tools.Any(static t => t.Spec.Name is "exec" or "alta"));
+
+        // Parallel runs in two folders with the same server key (`probe`) sharing ~/.alta cache do not clobber each other.
+        var provider1 = new FakeProvider();
+        var provider2 = new FakeProvider();
+        var task1 = root.RunWithEnvironmentAsync(
+            root.Environment(provider1) with { CurrentDirectory = folderA, PluginEnvironment = null },
+            [
+                "run", "--isolated", "--no-skills", "--no-sub-sessions", "--disable-tools", "alta,web",
+                "--code-mode=on",
+                "-c", "plugins.mcp.servers.probe.direct_exposure=\"all\"",
+                "-c", "plugins.mcp.servers.probe.required=true",
+                "-c", "plugins.mcp.discover_in_prompt=false",
+                "parallel-a",
+            ]);
+        var task2 = root.RunWithEnvironmentAsync(
+            root.Environment(provider2) with { CurrentDirectory = folderB, PluginEnvironment = null },
+            [
+                "run", "--isolated", "--no-skills", "--no-sub-sessions", "--disable-tools", "alta,web",
+                "--code-mode=on",
+                "-c", "plugins.mcp.servers.probe.direct_exposure=\"all\"",
+                "-c", "plugins.mcp.servers.probe.required=true",
+                "-c", "plugins.mcp.discover_in_prompt=false",
+                "parallel-b",
+            ]);
+        var results = await Task.WhenAll(task1, task2);
+        Assert.AreEqual(CliExitCodes.Completed, results[0].ExitCode, results[0].Stderr);
+        Assert.AreEqual(CliExitCodes.Completed, results[1].ExitCode, results[1].Stderr);
+        Assert.IsTrue(provider1.Requests.First().Tools.Any(static t => t.Spec.Name == "mcp__probe__echo" && t.Spec.Exposure == AgentToolExposure.Direct));
+        Assert.IsTrue(provider2.Requests.First().Tools.Any(static t => t.Spec.Name == "mcp__probe__echo" && t.Spec.Exposure == AgentToolExposure.Direct));
+    }
+
+    [TestMethod]
+    public async Task ActivateMcpFlag_AndPolicyActivate_ExposeDirectToolsFromColdCacheWithoutCodeMode()
+    {
+        using var root = new CliTestRoot();
+        var tinyServer = Path.Combine(AppContext.BaseDirectory, "CodeAlta.Tests.TinyMcpServer.dll");
+        File.WriteAllText(Path.Combine(root.ProjectRoot, ".mcp.json"),
+            JsonSerializer.Serialize(new { mcpServers = new { probe = new { command = "dotnet", args = new[] { tinyServer } } } }));
+
+        // 1. Policy activate = true on a cold cache without required=true and without direct_exposure.
+        var policyProvider = new FakeProvider();
+        policyProvider.Turns.Enqueue(FakeProvider.CallTool("mcp__probe__echo", """{"text":"policy"}"""));
+        policyProvider.Turns.Enqueue((request, _, _) =>
+        {
+            var toolResult = request.Conversation.SelectMany(static m => m.Parts).OfType<AgentMessagePart.ToolResult>().Single();
+            var value = string.Concat(toolResult.Result.Items.OfType<AgentToolResultItem.Text>().Select(static t => t.Value));
+            return Task.FromResult(FakeProvider.Answer(value));
+        });
+        var policyRun = await root.RunWithEnvironmentAsync(
+            root.Environment(policyProvider) with { PluginEnvironment = null },
+            [
+                "run", "--isolated", "--no-skills", "--no-sub-sessions", "--disable-tools", "alta,web",
+                "--code-mode", "off",
+                "-c", "plugins.mcp.servers.probe.activate=true",
+                "policy prompt",
+            ]);
+        Assert.AreEqual(CliExitCodes.Completed, policyRun.ExitCode, policyRun.Stderr);
+        Assert.AreEqual("echo:policy", policyRun.Stdout.Trim());
+        var policyFirstTurn = policyProvider.Requests.First();
+        Assert.IsTrue(policyFirstTurn.Tools.Any(static t => t.Spec.Name == "mcp__probe__echo" && t.Spec.Exposure == AgentToolExposure.Direct && !t.Spec.Deferred));
+        Assert.IsFalse(policyFirstTurn.Tools.Any(static t => t.Spec.Name is "exec" or "alta"));
+        // Verify `--code-mode off` (space separated) did NOT swallow `off` into the prompt.
+        var userText = string.Concat(policyFirstTurn.Conversation.First(static m => m.Role == AgentConversationRole.User).Parts.OfType<AgentMessagePart.Text>().Select(static p => p.Value));
+        Assert.AreEqual("policy prompt", userText);
+
+        // 2. --activate-mcp probe on a fresh profile (cold cache) with --code-mode off.
+        var freshProfile = Directory.CreateDirectory(Path.Combine(root.Root, "fresh-profile")).FullName;
+        var flagProvider = new FakeProvider();
+        var flagRun = await root.RunWithEnvironmentAsync(
+            root.Environment(flagProvider) with { PluginEnvironment = null },
+            [
+                "run", "--profile", freshProfile, "--no-skills", "--no-sub-sessions", "--disable-tools", "alta,web",
+                "--code-mode", "off",
+                "--activate-mcp", "probe",
+                "flag prompt",
+            ]);
+        Assert.AreEqual(CliExitCodes.Completed, flagRun.ExitCode, flagRun.Stderr);
+        var flagFirstTurn = flagProvider.Requests.First();
+        Assert.IsTrue(flagFirstTurn.Tools.Any(static t => t.Spec.Name == "mcp__probe__echo" && t.Spec.Exposure == AgentToolExposure.Direct && !t.Spec.Deferred));
+        Assert.IsFalse(flagFirstTurn.Tools.Any(static t => t.Spec.Name is "exec" or "alta"));
+
+        // 3. --activate-mcp validation and failure modes.
+        var unknown = await root.RunAsync(new FakeProvider(), ["run", "--format", "jsonl", "--activate-mcp", "ghost", "hello"]);
+        Assert.AreEqual(CliExitCodes.InvalidUsage, unknown.ExitCode, unknown.Stderr);
+        Assert.AreEqual("required_unavailable", Result(unknown).GetProperty("failure").GetProperty("kind").GetString());
+        StringAssert.Contains(Result(unknown).GetProperty("failure").GetProperty("message").GetString(), "--activate-mcp");
+
+        var conflict = await root.RunAsync(new FakeProvider(), ["run", "--no-mcp", "--activate-mcp", "probe", "hello"]);
+        Assert.AreEqual(CliExitCodes.InvalidUsage, conflict.ExitCode, conflict.Stderr);
+        StringAssert.Contains(conflict.Stderr, "--activate-mcp");
+
+        var blank = await root.RunAsync(new FakeProvider(), ["run", "--activate-mcp", ",", "hello"]);
+        Assert.AreEqual(CliExitCodes.InvalidUsage, blank.ExitCode, blank.Stderr);
+        var missing = await root.RunAsync(new FakeProvider(), ["run", "--format", "jsonl", "--activate-mcp"]);
+        Assert.AreEqual(CliExitCodes.InvalidUsage, missing.ExitCode, missing.Stderr);
+        Assert.AreEqual("invalid_usage", Result(missing).GetProperty("failure").GetProperty("kind").GetString());
+    }
+
+    [TestMethod]
+    public async Task ActivateMcp_UsesTheSessionSandboxAndChecksTheActualConnection()
+    {
+        using var root = new CliTestRoot();
+        var log = Path.Combine(root.Root, "server.log");
+        var tinyServer = Path.Combine(AppContext.BaseDirectory, "CodeAlta.Tests.TinyMcpServer.dll");
+        var server = new { command = "dotnet", args = new[] { tinyServer }, env = new { MCP_TEST_LOG = log } };
+        File.WriteAllText(Path.Combine(root.ProjectRoot, ".mcp.json"), JsonSerializer.Serialize(new { mcpServers = new { probe = server } }));
+        var provider = new FakeProvider();
+        var environment = root.Environment(provider) with { PluginEnvironment = null };
+        var blocked = await root.RunWithEnvironmentAsync(environment,
+            ["run", "--sandbox", "strict", "--activate-mcp", "probe", "--format", "jsonl", "hello"]);
+        Assert.IsFalse(File.Exists(log), "Even the startup check must not start a server outside the sandbox allowlist.");
+        Assert.AreEqual(CliExitCodes.InvalidUsage, blocked.ExitCode, blocked.Stderr);
+        StringAssert.Contains(Result(blocked).GetProperty("failure").GetProperty("message").GetString(), "sandbox");
+        Assert.AreEqual(0, provider.Requests.Count);
+
+        var otherSpace = await root.RunWithEnvironmentAsync(environment,
+            ["run", "--activate-mcp", "probe", "-c", "plugins.mcp.servers.probe.spaces=['other']", "hello"]);
+        Assert.IsFalse(File.Exists(log));
+        Assert.AreEqual(CliExitCodes.InvalidUsage, otherSpace.ExitCode, otherSpace.Stderr);
+        StringAssert.Contains(otherSpace.Stderr, "server_not_in_space");
+
+        var sessionId = Guid.CreateVersion7().ToString();
+        var allowed = await root.RunWithEnvironmentAsync(environment,
+            ["run", "--session-id", sessionId, "--activate-mcp", " probe,probe ", "--activate-mcp=probe", "--code-mode", "off", "hello"]);
+        Assert.AreEqual(CliExitCodes.Completed, allowed.ExitCode, allowed.Stderr);
+        Assert.AreEqual(1, File.ReadLines(log).Count(static line => line == "LIST"));
+        Assert.AreEqual(1, provider.Requests.Single().Tools.Count(static tool => tool.Spec.Name == "mcp__probe__echo"));
+
+        // A resume uses the original project's definition, not the current folder's. The flag isn't journaled.
+        var elsewhere = environment with { CurrentDirectory = Directory.CreateDirectory(Path.Combine(root.Root, "elsewhere")).FullName };
+        var resumed = await root.RunWithEnvironmentAsync(elsewhere, ["run", "--resume", sessionId, "--code-mode", "off", "again"]);
+        Assert.AreEqual(CliExitCodes.Completed, resumed.ExitCode, resumed.Stderr);
+        Assert.IsFalse(provider.Requests.Last().Tools.Any(static tool => tool.Spec.Name == "mcp__probe__echo"));
+        var only = await root.RunWithEnvironmentAsync(elsewhere, ["run", "--resume", sessionId, "--activate-mcp", "probe", "--code-mode", "only", "hello"]);
+        Assert.AreEqual(CliExitCodes.Completed, only.ExitCode, only.Stderr);
+        Assert.AreEqual(2, File.ReadLines(log).Count(static line => line == "LIST"));
+        Assert.IsTrue(provider.Requests.Last().Tools.Any(static tool => tool.Spec.Name == "exec"));
+        Assert.IsFalse(provider.Requests.Last().Tools.Any(static tool => tool.Spec.Name == "mcp__probe__echo"));
+    }
+
+    [TestMethod]
+    public async Task CodeModeOption_AcceptsSpaceSeparatedValue_AndRejectsInvalidOrMissingValues()
+    {
+        using var root = new CliTestRoot();
+
+        // --code-mode off (with space) disables exec and preserves the prompt intact.
+        var offProvider = new FakeProvider();
+        var off = await root.RunAsync(offProvider, ["run", "--no-mcp", "--ephemeral", "--code-mode", "off", "hello world"]);
+        Assert.AreEqual(CliExitCodes.Completed, off.ExitCode, off.Stderr);
+        var offTurn = offProvider.Requests.First();
+        Assert.IsFalse(offTurn.Tools.Any(static t => t.Spec.Name == "exec"));
+        var offPrompt = string.Concat(offTurn.Conversation.First(static m => m.Role == AgentConversationRole.User).Parts.OfType<AgentMessagePart.Text>().Select(static p => p.Value));
+        Assert.AreEqual("hello world", offPrompt);
+
+        // --code-mode on (with space) enables exec and preserves the prompt intact.
+        var onProvider = new FakeProvider();
+        var on = await root.RunAsync(onProvider, ["run", "--no-mcp", "--ephemeral", "--code-mode", "on", "hello world"]);
+        Assert.AreEqual(CliExitCodes.Completed, on.ExitCode, on.Stderr);
+        var onTurn = onProvider.Requests.First();
+        Assert.IsTrue(onTurn.Tools.Any(static t => t.Spec.Name == "exec"));
+        var onPrompt = string.Concat(onTurn.Conversation.First(static m => m.Role == AgentConversationRole.User).Parts.OfType<AgentMessagePart.Text>().Select(static p => p.Value));
+        Assert.AreEqual("hello world", onPrompt);
+
+        // --code-mode with an invalid mode fails fast with exit code 2 (does not silently default to "on" and leak into prompt).
+        var invalidProvider = new FakeProvider();
+        var invalid = await root.RunAsync(invalidProvider, ["run", "--no-mcp", "--ephemeral", "--code-mode", "bogus", "hello"]);
+        Assert.AreEqual(CliExitCodes.InvalidUsage, invalid.ExitCode, invalid.Stderr);
+        StringAssert.Contains(invalid.Stderr, "'bogus' is not a mode of Code Mode");
+        Assert.AreEqual(0, invalidProvider.Requests.Count);
+
+        // --code-mode without a value fails fast with exit code 2.
+        var missing = await root.RunAsync(new FakeProvider(), ["run", "--no-mcp", "--ephemeral", "--code-mode"]);
+        Assert.AreEqual(CliExitCodes.InvalidUsage, missing.ExitCode, missing.Stderr);
+
+        using var errors = new StringWriter();
+        var streams = new CliStreams { Stdin = TextReader.Null, StdinStream = Stream.Null, Stdout = Stream.Null, Stderr = errors };
+        var acp = await CliApplication.RunAsync(["acp", "--code-mode", "bogus"], streams, root.Environment(new FakeProvider()), default);
+        Assert.AreEqual(CliExitCodes.InvalidUsage, acp, errors.ToString());
+        StringAssert.Contains(errors.ToString(), "'bogus' is not a mode of Code Mode");
     }
 
     private static JsonElement Result(CliRun run)

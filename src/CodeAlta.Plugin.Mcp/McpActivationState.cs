@@ -13,7 +13,7 @@ internal sealed class McpActivationState
         lock (_syncRoot)
         {
             return _scopes.TryGetValue(scopeKey, out var state)
-                ? state.ActiveServers.OrderBy(static server => server, StringComparer.Ordinal).ToArray()
+                ? state.ActiveServers.Union(state.AutomaticServers, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray()
                 : [];
         }
     }
@@ -32,13 +32,14 @@ internal sealed class McpActivationState
     }
 
     // The servers the session uses: those active as a whole and those with a tool activated.
-    public IReadOnlyList<string> GetUsedServers(string scopeKey)
+    public IReadOnlyList<string> GetUsedServers(string scopeKey, bool includeAutomatic = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(scopeKey);
         lock (_syncRoot)
         {
             return _scopes.TryGetValue(scopeKey, out var state)
-                ? state.ActiveServers.Concat(state.ActiveTools.Select(static tool => tool.Server)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray()
+                ? state.ActiveServers.Concat(state.ActiveTools.Select(static tool => tool.Server))
+                    .Union(includeAutomatic ? state.AutomaticServers : [], StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray()
                 : [];
         }
     }
@@ -229,6 +230,7 @@ internal sealed class McpActivationState
             }
 
             changed |= state.ActiveServers.RemoveWhere(server => !keep(server)) > 0;
+            changed |= state.AutomaticServers.RemoveWhere(server => !keep(server)) > 0;
             changed |= state.ActiveTools.RemoveWhere(tool => !keep(tool.Server)) > 0;
             changed |= state.UsedTools.RemoveWhere(tool => !keep(tool.Server)) > 0;
             changed |= state.EagerTools.RemoveWhere(tool => !keep(tool.Server)) > 0;
@@ -244,16 +246,30 @@ internal sealed class McpActivationState
         }
     }
 
-    public void UpdateToolCounts(string scopeKey, IReadOnlyDictionary<string, int> counts)
+    public void UpdateToolCounts(string scopeKey, IReadOnlyDictionary<string, int> counts, IReadOnlySet<string>? automatic = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(scopeKey);
         ArgumentNullException.ThrowIfNull(counts);
         var changed = false;
         lock (_syncRoot)
         {
-            var state = GetOrCreateScope(scopeKey);
-            foreach (var serverKey in state.ActiveServers.Concat(state.ActiveTools.Select(static tool => tool.Server)).Distinct(StringComparer.Ordinal))
+            if (!_scopes.TryGetValue(scopeKey, out var state) && counts.Count == 0) return;
+            state ??= GetOrCreateScope(scopeKey);
+            // Automatic activations describe this run only. Never restore them as explicit loads.
+            if (automatic is not null && (automatic.Count > 0 || state.AutomaticServers.Count > 0))
             {
+                var next = counts.Keys.Where(automatic.Contains).ToHashSet(StringComparer.Ordinal);
+                if (!state.AutomaticServers.SetEquals(next))
+                {
+                    foreach (var key in state.AutomaticServers) state.ToolCounts.Remove(key);
+                    state.AutomaticServers = next;
+                    changed = true;
+                }
+            }
+
+            foreach (var serverKey in state.ActiveServers.Concat(state.ActiveTools.Select(static tool => tool.Server)).Concat(state.AutomaticServers).Distinct(StringComparer.Ordinal))
+            {
+                if (automatic is null && state.AutomaticServers.Contains(serverKey)) continue;
                 var count = counts.TryGetValue(serverKey, out var value) ? value : 0;
                 if (!state.ToolCounts.TryGetValue(serverKey, out var previous) || previous != count)
                 {
@@ -351,6 +367,8 @@ internal sealed class McpActivationState
     private sealed class McpActivationScopeState
     {
         public HashSet<string> ActiveServers { get; } = new(StringComparer.Ordinal);
+
+        public HashSet<string> AutomaticServers { get; set; } = new(StringComparer.Ordinal);
 
         public HashSet<(string Server, string Tool)> ActiveTools { get; } = [];
 

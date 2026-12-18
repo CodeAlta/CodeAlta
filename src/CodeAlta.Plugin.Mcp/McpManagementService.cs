@@ -388,6 +388,9 @@ public sealed record McpManagementServerSnapshot
     /// <summary>Gets whether the server is required by policy.</summary>
     public bool? PolicyRequired { get; init; }
 
+    /// <summary>Gets whether the server is activated from session start by policy.</summary>
+    public bool? PolicyActivate { get; init; }
+
     /// <summary>Gets the server direct exposure policy.</summary>
     public string? DirectExposure { get; init; }
 
@@ -1670,6 +1673,7 @@ public sealed class McpManagementService
             OAuthTokenExpiresAt = oauthStatus.ExpiresAt,
             PolicyEnabled = policyEnabled,
             PolicyRequired = serverPolicy?.Required,
+            PolicyActivate = serverPolicy?.Activate,
             DirectExposure = serverPolicy?.DirectExposure ?? policy.DirectExposure,
             DirectTools = serverPolicy?.DirectTools ?? [],
             AllowedTools = serverPolicy?.AllowedTools ?? [],
@@ -1719,6 +1723,7 @@ public sealed class McpManagementService
             OAuthTokenExpiresAt = oauthStatus.ExpiresAt,
             PolicyEnabled = serverPolicy?.Enabled ?? policy.Enabled,
             PolicyRequired = serverPolicy?.Required,
+            PolicyActivate = serverPolicy?.Activate,
             DirectExposure = serverPolicy?.DirectExposure ?? policy.DirectExposure,
             DirectTools = serverPolicy?.DirectTools ?? [],
             AllowedTools = serverPolicy?.AllowedTools ?? [],

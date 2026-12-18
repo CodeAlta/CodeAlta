@@ -35,7 +35,7 @@ code_mode = "off"
 code_mode = "off"
 ```
 
-A session takes the change with its next prompt. It applies to the sessions of the window, to the sessions agents create, and to CodeAlta TUI. With `altacli`, `--code-mode=on|only|off` sets the mode of every session of `run` and `acp`, whatever the file says; without it, the settings decide (on by default).
+A session takes the change with its next prompt. It applies to the sessions of the window, to the sessions agents create, and to CodeAlta TUI. With `altacli`, `--code-mode on|only|off` (or `--code-mode=on|only|off`) sets the mode of every session of `run` and `acp`, whatever the file says; without it, the settings decide (on by default).
 
 Agents of Claude Code get `exec` through CodeAlta's MCP server, beside `alta`. They and the [ACP agents](../model-providers/acp-agents.md) keep their own tools, so **Only** works as **On** for them.
 

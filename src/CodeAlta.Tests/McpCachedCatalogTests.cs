@@ -305,6 +305,51 @@ public sealed partial class McpRuntimeServiceTests
         CollectionAssert.AreEquivalent(new[] { "find_callers", "get_diagnostics" }, compound.Select(static tool => tool.Name).ToArray());
     }
 
+    [TestMethod]
+    public void ToolListCache_IsolatesDifferentFingerprintsForSameServerKey_AndReadsLegacyCacheFiles()
+    {
+        using var folderA = TempDirectory.Create();
+        using var folderB = TempDirectory.Create();
+        var cache = new McpToolListCache(McpToolListCache.FolderOf(_home.Path));
+        var defA = new McpServerDefinition
+        {
+            Key = "probe", Transport = McpTransportKind.Stdio, Command = "node", Args = ["server.mjs"], Cwd = folderA.Path,
+            SourcePath = Path.Combine(folderA.Path, ".mcp.json"), SourceScope = McpConfigScope.Project, SourceFlavor = McpConfigFlavor.Claude,
+        };
+        var defB = defA with { Cwd = folderB.Path, SourcePath = Path.Combine(folderB.Path, ".mcp.json") };
+
+        cache.Write(defA, [CatalogTool("probe", "secret_a")]);
+        cache.Write(defB, [CatalogTool("probe", "secret_b")]);
+
+        // Both definitions keep their own cache entry under the same shared cache folder.
+        var listA = cache.Read("probe", McpToolListCache.Fingerprint(defA));
+        var listB = cache.Read("probe", McpToolListCache.Fingerprint(defB));
+        Assert.IsNotNull(listA);
+        Assert.IsNotNull(listB);
+        Assert.AreEqual("secret_a", listA.Tools.Single().Name);
+        Assert.AreEqual("secret_b", listB.Tools.Single().Name);
+
+        // Legacy filename (<name>-<serverHash>.json without fingerprint suffix) remains readable when its fingerprint matches.
+        var legacyDef = defA with { Key = "legacy", Cwd = null };
+        var legacyFp = McpToolListCache.Fingerprint(legacyDef);
+        var legacyHash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes("legacy")))[..8];
+        var legacyList = new McpCachedToolList("legacy", legacyFp, DateTimeOffset.UtcNow,
+            [new McpCachedTool("ping", "mcp__legacy__ping", null, null, [], "0", true)]);
+        File.WriteAllBytes(Path.Combine(cache.Folder, $"legacy-{legacyHash}.json"),
+            JsonSerializer.SerializeToUtf8Bytes(legacyList, McpToolListCacheJsonContext.Default.McpCachedToolList));
+        var readLegacy = cache.Read("legacy", legacyFp);
+        Assert.IsNotNull(readLegacy);
+        Assert.AreEqual("ping", readLegacy.Tools.Single().Name);
+        var stamp = cache.Stamp();
+        cache.Write(legacyDef, [CatalogTool("legacy", "fresh")]);
+        Assert.AreNotEqual(stamp, cache.Stamp());
+        Assert.AreEqual("fresh", cache.Read("legacy", legacyFp)!.Tools.Single().Name);
+
+        var longKey = new string('x', 240) + "/..";
+        cache.Write(defA with { Key = longKey }, [CatalogTool(longKey, "ping")]);
+        Assert.IsNotNull(cache.Read(longKey, McpToolListCache.Fingerprint(defA)));
+    }
+
     private (McpToolListCache Cache, Dictionary<string, McpServerDefinition> Definitions) CreateCatalog(string project, params string[] keys)
     {
         var path = McpConfigDiscovery.GetProjectConfigPath(project);

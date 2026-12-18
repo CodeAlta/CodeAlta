@@ -242,7 +242,7 @@ public sealed partial class McpRuntimeServiceTests
         }
 
         var uncached = new McpCachedServer(longName, McpCachedServerStatus.Uncached);
-        var directory = McpServerDirectory.Format(new([longName], [uncached], true, 1), [], DirectoryContext(project.Path, null));
+        var directory = McpServerDirectory.Format(new([longName], [uncached], new McpPolicyOptions { PromptMaxServers = 1 }, new HashSet<string>()), [], DirectoryContext(project.Path, null));
         StringAssert.Contains(directory, "…` (not yet cached)");
         Assert.IsTrue(utf8.GetByteCount(directory.Split('\n')[1]) <= 250);
     }

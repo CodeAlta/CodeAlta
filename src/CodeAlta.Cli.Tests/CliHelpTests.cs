@@ -51,7 +51,7 @@ public sealed class CliHelpTests
             "--output-last-message", "--output-schema", "a mismatch is exit 7",
             // Options.
             "-m, --model=MODEL", "--tier=TIER", "--reasoning=EFFORT", "persistent", "--prompt-id=ID", "--resume=ID", "--session-id=ID", "--timeout=DURATION",
-            "--format=FORMAT", "-q, --quiet", "--disable-tools=PATTERNS", "`web` = webget, web_search, web_fetch", "--no-mcp", "--no-plugins", "--no-skills",
+            "--format=FORMAT", "-q, --quiet", "--disable-tools=PATTERNS", "`web` = webget, web_search, web_fetch", "--no-mcp", "--activate-mcp=SERVERS", "--no-plugins", "--no-skills", "--code-mode=MODE",
             "Examples:",
         }.Concat(StorageAndConfig))
         {
@@ -68,7 +68,7 @@ public sealed class CliHelpTests
         Assert.IsTrue(positions.All(static position => position >= 0) && positions.SequenceEqual(positions.Order()), string.Join(", ", positions));
         AssertExitCodes(help, CliExitCodes.Completed, CliExitCodes.Failed, CliExitCodes.InvalidUsage, CliExitCodes.Aborted, CliExitCodes.Timeout,
             CliExitCodes.SessionInUse, CliExitCodes.ProviderNotReady, CliExitCodes.InvalidOutput);
-        AssertConcise(help, maximumLines: 164, maximumCharacters: 10000);
+        AssertConcise(help, maximumLines: 165, maximumCharacters: 10000);
     }
 
     [TestMethod]

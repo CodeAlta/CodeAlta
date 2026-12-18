@@ -18,10 +18,9 @@ public sealed partial class McpRuntimeServiceTests
         // The project lists another space for the server: only the global configuration assigns spaces.
         WriteProjectPolicy(project.Path, """
             [plugins.mcp]
-            direct_exposure = "allowlist"
+            direct_exposure = "none"
 
             [plugins.mcp.servers.tiny]
-            direct_tools = ["echo"]
             allowed_tools = ["echo"]
             spaces = ["personal"]
             """);

@@ -217,11 +217,11 @@ tool_timeout_ms = 30000
 | `startup_timeout_ms` | `30000` | Time for a server to start and list its tools. |
 | `tool_timeout_ms` | `60000` | Time for one tool call. |
 | `max_tool_output_chars` | `120000` | Output budget of a tool call before truncation. |
-| `discover_in_prompt` | `true` | Lists visible servers with compact capability summaries in the prompt. |
+| `discover_in_prompt` | `true` | Lists visible servers with compact capability summaries in the prompt. `false` also omits instructions from servers loaded automatically, unless the session explicitly activated them. |
 | `prompt_max_servers` | `10` | Most servers listed in the prompt. |
 | `prompt_max_tools` | `20` | Shown in the policy; the prompt lists servers with representative tool names, not full schemas. |
-| `direct_exposure` | `"auto"` | Which cached tools stay loaded directly instead of being discovered on demand (in Code Mode `exec` or via native tool search). `"all"`, `"none"`, or `"allowlist"`/`"auto"` for `direct_tools` (else `allowed_tools`). |
-| `direct_tool_threshold` | `40` | Most cached MCP tools that stay loaded directly. |
+| `direct_exposure` | `"auto"` | Which cached tools stay loaded directly (whether Code Mode is on or off) instead of being discovered on demand. `"all"`, `"none"`, or `"allowlist"`/`"auto"` for `direct_tools` (else `allowed_tools`). |
+| `direct_tool_threshold` | `40` | Most cached MCP tools that stay loaded directly across servers. Servers started with `activate` or `--activate-mcp` do not count toward this limit. |
 
 {.table}
 | Server key | Effect |
@@ -231,7 +231,8 @@ tool_timeout_ms = 30000
 | `disabled_tools` | Tools to turn off. The list of a project replaces the global one. The tool switches of the [MCP Servers page](#mcp-servers-page) write it. |
 | `disabled_skills` | [Server skills](#skills-of-mcp-servers) not offered, by address or name. |
 | `startup_timeout_ms`, `tool_timeout_ms` | Per-server timeouts. |
-| `direct_exposure`, `direct_tools` | Per-server tool loading for models that load tools on demand. |
+| `direct_exposure`, `direct_tools` | Per-server direct tool loading from the cached tool list. |
+| `activate` | `true`: starts the server from the first turn in every session allowed to use it. Its enabled tools are available even with Code Mode off and no prior listing. Add `required = true` to make `altacli` stop if startup fails. |
 | `spaces` | The [spaces](../spaces.md#what-a-space-has) whose sessions can use the server; absent for all. Global `config.toml` only. Other spaces get `server_not_in_space`. |
 | `required` | `true`: [`altacli run` and `altacli acp`](../command-line.md#configuration) start the server first and stop with exit code 2 when it does not start. The apps ignore it. |
 

@@ -404,7 +404,7 @@ public sealed class CliAcpTests
         provider.Turns.Enqueue(FakeProvider.CallTool("mcp__tiny__echo", """{"text":"hi"}"""));
         provider.Turns.Enqueue(FakeProvider.Reply("Echoed."));
         // The server is started with dotnet, found on the PATH of the process.
-        await using var acp = await AcpHarness.StartAsync(root, root.Environment(provider) with { PluginEnvironment = null }, plugins: true);
+        await using var acp = await AcpHarness.StartAsync(root, root.Environment(provider) with { PluginEnvironment = null }, plugins: true, "--code-mode", "off");
         Assert.IsTrue(acp.Client.InitializeResponse.AgentCapabilities.McpCapabilities.Http);
         Assert.IsTrue(acp.Client.InitializeResponse.AgentCapabilities.McpCapabilities.Sse);
         var server = new McpServerStdio
@@ -421,6 +421,7 @@ public sealed class CliAcpTests
         Assert.AreEqual("end_turn", response.StopReason.Value.GetString());
         CollectionAssert.Contains(provider.Requests.First().Tools.Select(static tool => tool.Spec.Name).ToArray(), "mcp__tiny__echo",
             "The session has the tools of its server from its first prompt.");
+        Assert.IsFalse(provider.Requests.First().Tools.Any(static tool => tool.Spec.Name == "exec"));
         StringAssert.Contains(File.ReadAllText(log), "CALL echo");
         var call = acp.Updates(sessionId).First(static update => Kind(update) == "tool_call");
         StringAssert.StartsWith(call.GetProperty("title").GetString(), "mcp__tiny__echo");

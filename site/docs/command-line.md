@@ -45,6 +45,10 @@ Nobody is there to answer, so every tool runs without asking, and the agents are
 
 `--disable-tools PATTERN` turns tools off (`web` turns off every tool that reaches the web, `mcp__*` the tools of MCP servers), for the session of the run and the sub-agents it starts; `--no-mcp`, `--no-plugins` and `--no-skills` start none of them. Only the [plugins](plugins/readme.md) made for the command line run there: Git, Jira, MCP and ACP among the built-in ones.
 
+Use `altacli run --activate-mcp docs,git --code-mode off "…"` to give the agent the enabled tools of those [MCP servers](plugins/mcp.md) directly from its first turn. You can repeat `--activate-mcp`. The run exits with code 2 if a server cannot start or the session's sandbox or space rules it out. The option applies to this run and its sub-agents, not to a later run that resumes the session.
+
+`--code-mode on|only|off` (or `--code-mode=on|only|off`) overrides [Code Mode](sessions/code-mode.md). In **Only** mode the agent calls MCP tools through `exec` instead.
+
 ### What the agent is asked to do
 
 A run uses the same [agent prompt](prompts.md) as CodeAlta Desktop, without the parts that only matter to somebody who watches the session. Each part has a name:
@@ -125,7 +129,7 @@ api_key_env = "ANTHROPIC_API_KEY"'
 altacli run --ephemeral "Fix the failing test"
 ```
 
-A run that must not go on with less than it was set up with marks what it needs as required: `required = true` in `[plugins.<id>]` for a plugin, in `[plugins.mcp.servers.<key>]` for an [MCP server](plugins/mcp.md). `altacli run` and `altacli acp` then start the required MCP servers before the session, and stop with exit code 2, naming what did not start and why. `altacli acp` checks the folder of each session it opens too, and refuses one whose project requires what does not start (error `required_unavailable`). `--no-plugins` and `--no-mcp` turn the check off with what they turn off.
+A run that must not go on with less than it was set up with marks what it needs as required: `required = true` in `[plugins.<id>]` for a plugin, in `[plugins.mcp.servers.<key>]` for an [MCP server](plugins/mcp.md). `altacli run` checks the required MCP servers before the first turn, using the session’s connections. `altacli acp` checks them at startup. Both stop with exit code 2, naming what did not start and why. `altacli acp` checks the folder of each session it opens too, and refuses one whose project requires what does not start (error `required_unavailable`). `--no-plugins` and `--no-mcp` turn the check off with what they turn off.
 
 The commands an agent runs get `CODEALTA_SESSION_ID`, `CODEALTA_MODEL` and `AI_AGENT=codealta` in their environment, in the apps too.
 

@@ -45,8 +45,12 @@ public sealed partial class McpRuntimeServiceTests
         CollectionAssert.AreEqual(tools.Select(static tool => tool.Spec.Name).ToArray(), (await plugin.OnBeforeAgentRunAsync(Run(defers: true)))!.AdditionalTools.Select(static tool => tool.Spec.Name).ToArray(),
             "The same tools in the same order from one run to the next.");
 
-        // A provider that does not defer tools is offered none of them.
-        Assert.IsNull(await plugin.OnBeforeAgentRunAsync(Run(defers: false)));
+        // Without native deferral or Code Mode, only explicitly direct tools stay loaded; the rest are omitted.
+        var plain = await plugin.OnBeforeAgentRunAsync(Run(defers: false));
+        Assert.IsNotNull(plain);
+        CollectionAssert.AreEqual(new[] { "mcp__tiny__echo" }, plain.AdditionalTools.Select(static tool => tool.Spec.Name).ToArray());
+        Assert.IsFalse(plain.AdditionalTools.Single().Spec.Deferred);
+        Assert.AreEqual(AgentToolExposure.Direct, plain.AdditionalTools.Single().Spec.Exposure);
 
         // A tool of the list starts its server at its first call.
         using var arguments = JsonDocument.Parse("""{"text":"hi"}""");
@@ -90,5 +94,54 @@ public sealed partial class McpRuntimeServiceTests
         // The default (auto) keeps only the tools of direct_tools.
         var auto = await ListAsync("[plugins.mcp.servers.tiny]\ndirect_tools = [\"echo\"]\n");
         CollectionAssert.AreEqual(new[] { "echo" }, auto.Loaded.Select(static tool => tool.Name).ToArray());
+    }
+
+    [TestMethod]
+    public async Task DirectExposure_WithoutCodeModeOrNativeDeferral_ExposesOnlyPolicyLoadedTools()
+    {
+        using var project = TempDirectory.Create();
+        WriteTinyServerConfig(project.Path, "tiny", logPath: null, extraEnv: WithInstructions());
+        await using (var service = new McpRuntimeService(_home.Path))
+            await service.SearchToolsAsync(new McpRuntimeRequest { ProjectDirectory = project.Path }, "tiny", null, CancellationToken.None);
+
+        await using var plugin = new McpPlugin(createPresentation: null, _home.Path);
+        PluginBeforeAgentRunContext PlainRun() => new()
+        {
+            Plugin = CreatePluginDescriptor(), Services = NoopPluginServices.Create(), ProjectPath = project.Path, SessionId = "session",
+            ProviderDefersTools = false, HasCodeMode = false,
+        };
+
+        // Default policy (auto, no direct_tools) keeps lazy loading intact: nothing offered up front.
+        Assert.IsNull(await plugin.OnBeforeAgentRunAsync(PlainRun()));
+
+        // direct_exposure = "all" exposes all enabled model-visible cached tools directly without Code Mode.
+        WriteProjectPolicy(project.Path, "[plugins.mcp.servers.tiny]\ndirect_exposure = \"all\"\n");
+        var all = await plugin.OnBeforeAgentRunAsync(PlainRun());
+        Assert.IsNotNull(all);
+        Assert.IsTrue(all.AdditionalTools.Count > 1);
+        Assert.IsTrue(all.AdditionalTools.All(static tool => tool.Spec is { Exposure: AgentToolExposure.Direct, Deferred: false }));
+        Assert.IsNotEmpty(all.TemporaryPromptContributions);
+
+        // Directory prompt labels a fully loaded server as Loaded even when Code Mode is off.
+        var directory = await plugin.GetSystemPromptContributions().First().Content(new PluginSystemPromptContext
+        {
+            Plugin = CreatePluginDescriptor(), Services = NoopPluginServices.Create(), ProjectPath = project.Path, SessionId = "session",
+            IsRun = true, HasCodeMode = false, ProviderDefersTools = false,
+        }, CancellationToken.None);
+        StringAssert.Contains(directory, "- Loaded: `tiny`");
+
+        WriteProjectPolicy(project.Path, "[plugins.mcp.servers.tiny]\ndirect_tools = ['echo']\n");
+        StringAssert.Contains(await DirectoryAsync(plugin, project.Path, code: false), "- Partly loaded: `tiny`");
+
+        // discover_in_prompt = false omits server instructions while still offering direct tools.
+        WriteProjectPolicy(project.Path, "[plugins.mcp]\ndiscover_in_prompt = false\n[plugins.mcp.servers.tiny]\ndirect_exposure = \"all\"\n");
+        var quiet = await plugin.OnBeforeAgentRunAsync(PlainRun());
+        Assert.IsNotNull(quiet);
+        Assert.IsTrue(quiet.AdditionalTools.Count > 1);
+        Assert.IsEmpty(quiet.TemporaryPromptContributions);
+
+        // direct_exposure = "none" suppresses direct tools even when direct_tools is listed.
+        WriteProjectPolicy(project.Path, "[plugins.mcp]\ndirect_exposure = \"none\"\n[plugins.mcp.servers.tiny]\ndirect_tools = [\"echo\"]\n");
+        Assert.IsNull(await plugin.OnBeforeAgentRunAsync(PlainRun()));
     }
 }

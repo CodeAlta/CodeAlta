@@ -52,9 +52,15 @@ public sealed record McpPluginOptions
 
     /// <summary>Gets the optional host resolver for the user's Copilot MCP folder.</summary>
     public Func<string?>? ResolveCopilotFolder { get; init; }
+
+    /// <summary>
+    /// Gets the keys of MCP servers the host activates for every session from its first run (for example <c>altacli run --activate-mcp</c>),
+    /// in addition to servers with <c>[plugins.mcp.servers.&lt;key&gt;] activate = true</c> in policy.
+    /// </summary>
+    public IReadOnlyList<string> ActivatedServers { get; init; } = [];
 }
 
-/// <summary>A server the policy marks required that could not start (<see cref="McpPlugin.CheckRequiredServersAsync"/>).</summary>
+/// <summary>A server the policy marks required that could not start (<see cref="McpPlugin.CheckRequiredServersAsync(string?, CancellationToken)"/>).</summary>
 /// <param name="Server">The key of the server.</param>
 /// <param name="Code">Why: <c>server_not_found</c>, <c>server_disabled</c>, <c>server_startup_timeout</c>, <c>server_unavailable</c>...</param>
 /// <param name="Message">What failed, for a person.</param>

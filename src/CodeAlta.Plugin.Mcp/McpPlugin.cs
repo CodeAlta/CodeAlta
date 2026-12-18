@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Text;
 using System.Text.Json;
 using CodeAlta.Agent;
@@ -20,6 +21,8 @@ public sealed partial class McpPlugin : PluginBase
     // The approvals and the files read of the skills of the servers, for a host that loads them.
     private readonly McpSkillServices? _skills;
     private readonly McpHome _home;
+    // Servers the host asked to activate for every session from its first run (for example altacli run --activate-mcp).
+    private readonly IReadOnlyList<string> _activatedServers;
 
     /// <summary>Initializes an MCP backend without terminal presentation.</summary>
     public McpPlugin()
@@ -56,6 +59,11 @@ public sealed partial class McpPlugin : PluginBase
         ShowsApps = options.ShowsApps;
         LoadsSkills = options.LoadsSkills;
         ReadOnlyConfiguration = options.ReadOnlyConfiguration;
+        _activatedServers = options.ActivatedServers
+            .Where(static key => !string.IsNullOrWhiteSpace(key))
+            .Select(static key => key.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
         // What the servers are given of the secrets of the store is masked by the host from then on.
         _connections = new McpSessionConnections(_configCache, options.ShowsApps, options.LoadsSkills) { SecretIssued = MaskSecret, BoundSecrets = BoundSecretsOfHost };
         // What the presentation saves through it is read again at once by the runtime and the prompt.
@@ -161,7 +169,7 @@ public sealed partial class McpPlugin : PluginBase
                 var activationScope = ResolveActivationScopeKey(context, projectPath);
                 return new PluginRenderResult
                 {
-                    Text = CreateStatusLabel(snapshot, _activationState.GetToolCounts(activationScope), _activationState.GetUsedServers(activationScope)),
+                    Text = CreateStatusLabel(snapshot, _activationState.GetToolCounts(activationScope), _activationState.GetUsedServers(activationScope, includeAutomatic: true)),
                 };
             },
         };
@@ -410,33 +418,24 @@ public sealed partial class McpPlugin : PluginBase
 
         // What the session loaded is in its journal: a resumed session, or one of another run of the application, gets it again.
         RestoreLoadedTools(activationScope, context.LoadedTools);
-        // A sandboxed session uses only the servers of its profile: the others run outside its sandbox. It keeps the
-        // others it activated, which come back when it is no longer sandboxed.
-        IReadOnlyList<string> usedServers = context.SandboxMcpServers is { } sandboxServers
-            ? _activationState.GetUsedServers(activationScope).Where(server => sandboxServers.Contains(server, StringComparer.Ordinal)).ToArray()
-            : _activationState.GetUsedServers(activationScope);
-        if (usedServers.Count == 0)
+        // Use the same policy, space and sandbox filters for startup as for the directory. A failed
+        // read must neither start a server nor erase the session's explicit activations.
+        var catalog = await ReadCatalogAsync(context.SessionId, projectPath, context.SpaceId, context.SandboxMcpServers, cancellationToken).ConfigureAwait(false);
+        if (catalog is null) return null;
+        // Keep explicit activations when temporarily sandboxed. Disabled servers still go through the
+        // live listing so it closes any kept connection and reports the policy change to the session.
+        if (context.SpaceId is { } spaceId)
+            _activationState.RetainServers(activationScope, key => catalog.Policy.IsServerInSpace(key, spaceId));
+        var sessionServers = _activationState.GetUsedServers(activationScope)
+            .Where(key => context.SandboxMcpServers is null || context.SandboxMcpServers.Contains(key, StringComparer.Ordinal)).ToArray();
+        var autoActivated = catalog.AutoActivatedServers;
+        var usedServers = sessionServers.Union(autoActivated, StringComparer.Ordinal).ToArray();
+        if (usedServers.Length == 0)
         {
-            var cachedOnly = await CreateCachedToolsAsync(context, projectPath, [], cancellationToken).ConfigureAwait(false);
+            var cachedOnly = CreateCachedTools(context, projectPath, [], catalog);
+            _activationState.UpdateToolCounts(activationScope, ReadOnlyDictionary<string, int>.Empty, autoActivated);
             _activationState.SetEagerTools(activationScope, cachedOnly.EagerTools);
             return CachedToolsResult(cachedOnly);
-        }
-
-        // A server activated before it left the space of the session is dropped, and forgotten by the session.
-        if (context.SpaceId is { } spaceId)
-        {
-            var policy = LoadPolicy(projectPath);
-            if (usedServers.Any(server => !policy.IsServerInSpace(server, spaceId)))
-            {
-                _activationState.RetainServers(activationScope, server => policy.IsServerInSpace(server, spaceId));
-                usedServers = [.. usedServers.Where(server => policy.IsServerInSpace(server, spaceId))];
-                if (usedServers.Count == 0)
-                {
-                    var cachedOnly = await CreateCachedToolsAsync(context, projectPath, [], cancellationToken).ConfigureAwait(false);
-                    _activationState.SetEagerTools(activationScope, cachedOnly.EagerTools);
-                    return CachedToolsResult(cachedOnly);
-                }
-            }
         }
 
         // The servers are started as the session's own commands are: with the identity of its space.
@@ -446,15 +445,23 @@ public sealed partial class McpPlugin : PluginBase
             new McpRuntimeRequest { ProjectDirectory = projectPath, Home = _home, SpaceId = context.SpaceId, Environment = environment },
             usedServers,
             cancellationToken).ConfigureAwait(false);
-        // A server activated as a whole gives all its tools; another only the tools the session loaded.
-        var direct = listed with { Tools = listed.Tools.Where(tool => _activationState.IsActive(activationScope, tool.Server, tool.Name) && usedServers.Contains(tool.Server, StringComparer.Ordinal)).ToArray() };
+        var direct = listed with
+        {
+            Tools = listed.Tools.Where(tool => autoActivated.Contains(tool.Server) || _activationState.IsActive(activationScope, tool.Server, tool.Name)).ToArray(),
+        };
         _activationState.UpdateToolCounts(
             activationScope,
             direct.Tools
                 .GroupBy(static tool => tool.Server, StringComparer.Ordinal)
-                .ToDictionary(static group => group.Key, static group => group.Count(), StringComparer.Ordinal));
+                .ToDictionary(static group => group.Key, static group => group.Count(), StringComparer.Ordinal),
+            autoActivated);
         var activeTools = direct.Tools.Select(tool => CreateAgentTool(tool, projectPath, _home, _connections, context.SpaceId, SessionEnvironmentAsync, groupDescription: null, RecordUsedTool)).ToArray();
-        var cached = await CreateCachedToolsAsync(context, projectPath, activeTools, cancellationToken).ConfigureAwait(false);
+        // Listing an individually activated tool also makes the other tools of its server discoverable.
+        if (sessionServers.Length > 0)
+        {
+            catalog = await ReadCatalogAsync(context.SessionId, projectPath, context.SpaceId, context.SandboxMcpServers, cancellationToken).ConfigureAwait(false) ?? catalog;
+        }
+        var cached = CreateCachedTools(context, projectPath, activeTools, catalog);
         _activationState.SetEagerTools(activationScope, cached.EagerTools);
         if (direct.Tools.Count == 0 && direct.Diagnostics.Count == 0)
         {
@@ -466,7 +473,8 @@ public sealed partial class McpPlugin : PluginBase
         var instructions = new Dictionary<string, string>(cached.Instructions, StringComparer.Ordinal);
         foreach (var (server, text) in direct.Instructions)
         {
-            if (direct.Tools.Any(tool => string.Equals(tool.Server, server, StringComparison.Ordinal)))
+            if ((catalog.Policy.DiscoverInPrompt || sessionServers.Contains(server, StringComparer.Ordinal))
+                && direct.Tools.Any(tool => string.Equals(tool.Server, server, StringComparison.Ordinal)))
             {
                 instructions[server] = text;
             }
@@ -505,27 +513,22 @@ public sealed partial class McpPlugin : PluginBase
         return await runtime.ListToolsForServersAsync(request, servers, cancellationToken).ConfigureAwait(false);
     }
 
-    // Explicit activations come first. The remaining tools cost no schemas up front unless the policy keeps them
-    // loaded: providers with native search defer them, other providers can use them only from a script.
-    private async ValueTask<CachedRunTools> CreateCachedToolsAsync(PluginBeforeAgentRunContext context, string? projectPath, IReadOnlyList<AgentToolDefinition> activeTools,
-        CancellationToken cancellationToken)
+    // Explicit activations come first. Policy-loaded tools (direct_exposure = "all" or direct_tools) are offered
+    // directly regardless of Code Mode; the remaining tools cost no schemas up front and are offered only to providers
+    // with native search (deferred) or Code Mode scripts.
+    private CachedRunTools CreateCachedTools(PluginBeforeAgentRunContext context, string? projectPath, IReadOnlyList<AgentToolDefinition> activeTools,
+        McpCachedCatalog catalog)
     {
-        if (!context.ProviderDefersTools && !context.HasCodeMode)
-        {
-            return CachedRunTools.None;
-        }
-
-        var catalog = await ReadCatalogAsync(context.SessionId, projectPath, context.SpaceId, context.SandboxMcpServers, cancellationToken).ConfigureAwait(false);
-        if (catalog is null) return CachedRunTools.None;
-
         var active = activeTools.Select(static tool => tool.Spec.Name).ToHashSet(StringComparer.Ordinal);
         var loaded = new List<AgentToolDefinition>();
         var eagerTools = new List<(string Server, string Tool)>();
         var onDemand = new List<AgentToolDefinition>();
         var instructions = new Dictionary<string, string>(StringComparer.Ordinal);
+        var offersOnDemand = context.ProviderDefersTools || context.HasCodeMode;
         foreach (var server in catalog.VisibleServers)
         {
-            if (server.EligibleToolCount == 0) continue;
+            // Do not fall back to stale schemas if the live listing failed or changed.
+            if (server.EligibleToolCount == 0 || catalog.AutoActivatedServers.Contains(server.ServerKey)) continue;
             var groupDescription = McpServerDirectory.NamespaceDescription(server);
             var offered = false;
             foreach (var tool in server.Loaded)
@@ -536,23 +539,26 @@ public sealed partial class McpPlugin : PluginBase
                 offered = true;
             }
 
-            foreach (var tool in server.Deferred)
+            if (offersOnDemand)
             {
-                if (active.Contains(tool.Alias)) continue;
-                var definition = CreateAgentTool(tool, projectPath, _home, _connections, context.SpaceId, SessionEnvironmentAsync, groupDescription, RecordUsedTool);
-                onDemand.Add(definition with
+                foreach (var tool in server.Deferred)
                 {
-                    Spec = definition.Spec with
+                    if (active.Contains(tool.Alias)) continue;
+                    var definition = CreateAgentTool(tool, projectPath, _home, _connections, context.SpaceId, SessionEnvironmentAsync, groupDescription, RecordUsedTool);
+                    onDemand.Add(definition with
                     {
-                        Deferred = context.ProviderDefersTools,
-                        Exposure = context.ProviderDefersTools ? AgentToolExposure.Direct : AgentToolExposure.Scripts,
-                    },
-                });
-                offered |= context.ProviderDefersTools;
+                        Spec = definition.Spec with
+                        {
+                            Deferred = context.ProviderDefersTools,
+                            Exposure = context.ProviderDefersTools ? AgentToolExposure.Direct : AgentToolExposure.Scripts,
+                        },
+                    });
+                    offered |= context.ProviderDefersTools;
+                }
             }
 
             // A script-only server gives its instructions on demand in codemode.help and codemode.describe, not in every prompt.
-            if (offered && catalog.DiscoverInPrompt && server.Instructions is { } text) instructions.Add(server.ServerKey, text);
+            if (offered && catalog.Policy.DiscoverInPrompt && server.Instructions is { } text) instructions.Add(server.ServerKey, text);
         }
 
         return new CachedRunTools([.. loaded, .. onDemand], instructions, eagerTools);
@@ -570,10 +576,7 @@ public sealed partial class McpPlugin : PluginBase
     private sealed record CachedRunTools(
         IReadOnlyList<AgentToolDefinition> Tools,
         IReadOnlyDictionary<string, string> Instructions,
-        IReadOnlyList<(string Server, string Tool)> EagerTools)
-    {
-        public static CachedRunTools None { get; } = new([], McpServerInstructions.None, []);
-    }
+        IReadOnlyList<(string Server, string Tool)> EagerTools);
 
     private void RestoreLoadedTools(string activationScope, IReadOnlyList<string> loadedTools)
     {
@@ -597,13 +600,14 @@ public sealed partial class McpPlugin : PluginBase
         var catalog = await ReadCatalogAsync(context.SessionId, projectPath, context.SpaceId, context.SandboxMcpServers, cancellationToken).ConfigureAwait(false);
         if (catalog is null) return null;
 
-        // A sandbox hides servers temporarily. Forget only servers that left the configuration or the session's space.
         var activationScope = ResolveActivationScopeKey(context, projectPath);
+        // A sandbox hides servers temporarily. Forget only servers that left the configuration or the session's space.
         var configuredKeys = catalog.ConfiguredServerKeys.ToHashSet(StringComparer.Ordinal);
         _activationState.RetainServers(activationScope, configuredKeys.Contains);
-        if (!catalog.DiscoverInPrompt || catalog.VisibleServers.Count == 0) return null;
+        if (!catalog.Policy.DiscoverInPrompt || catalog.VisibleServers.Count == 0) return null;
 
-        return McpServerDirectory.Format(catalog, _activationState.GetUsedServers(activationScope), context);
+        var active = _activationState.GetUsedServers(activationScope).Union(catalog.AutoActivatedServers, StringComparer.Ordinal);
+        return McpServerDirectory.Format(catalog, [.. active], context);
     }
 
     /// <summary>Reads the session's MCP directory for script discovery without starting any server.</summary>
@@ -629,7 +633,7 @@ public sealed partial class McpPlugin : PluginBase
         await using var runtime = _connections.CreateRuntime(_home);
         try
         {
-            return runtime.GetCachedCatalog(new McpRuntimeRequest { ProjectDirectory = projectPath, SpaceId = spaceId, Environment = environment }, sandboxMcpServers);
+            return runtime.GetCachedCatalog(new McpRuntimeRequest { ProjectDirectory = projectPath, SpaceId = spaceId, Environment = environment }, sandboxMcpServers, _activatedServers);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or Tomlyn.TomlException)
         {

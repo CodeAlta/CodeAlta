@@ -40,7 +40,7 @@ internal class CliCommonOptions
     // --interactive-vault: someone is there to answer a vault, which a run may then ask to unlock (CliVaults).
     public bool InteractiveVault { get; set; }
 
-    // --code-mode[=on|only|off]: the mode of Code Mode of every session, whatever the configuration says; null for the configuration (on by default).
+    // --code-mode=on|only|off (or --code-mode on|only|off): the mode of Code Mode of every session, whatever the configuration says; null for the configuration (on by default).
     public string? CodeMode { get; set; }
 
     // The sandbox profile of the sessions of run and acp, or `off`; null for what the settings decide.
@@ -89,6 +89,8 @@ internal sealed class CliRunOptions : CliCommonOptions
     public string? Timeout { get; set; }
 
     public List<string> DisableTools { get; } = [];
+
+    public List<string> ActivateMcp { get; } = [];
 }
 
 /// <summary>The options of <c>altacli acp</c>: the common ones, and what its new sessions start with.</summary>

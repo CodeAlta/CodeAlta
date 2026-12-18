@@ -56,7 +56,7 @@ internal static class McpServerDirectory
         const string omitted = "\n- … (more servers)";
         var builder = new StringBuilder(heading);
         var remaining = DirectoryBytes - Encoding.UTF8.GetByteCount(heading) - Encoding.UTF8.GetByteCount(guidance);
-        var maxServers = Math.Max(1, catalog.PromptMaxServers);
+        var maxServers = Math.Max(1, catalog.Policy.PromptMaxServers);
         var shown = 0;
         // The catalog is ordered by key. Keep active servers first when the directory has to omit some.
         var active = activeServers.ToHashSet(StringComparer.Ordinal);
@@ -112,8 +112,10 @@ internal static class McpServerDirectory
     private static string ServerLine(McpCachedServer server, bool active, bool exec, bool deferred)
     {
         var label = active ? "Active"
-            : server.Status != McpCachedServerStatus.Cached || !exec && !deferred ? "Inactive"
+            : server.Status != McpCachedServerStatus.Cached ? "Inactive"
             : server.Deferred.Count == 0 ? "Loaded"
+            : !exec && !deferred && server.Loaded.Count > 0 ? "Partly loaded"
+            : !exec && !deferred ? "Inactive"
             : deferred ? "Deferred" : "Available in `exec`";
         // Leave room for the closing code span and cache status even for an unusually long server key.
         var key = Limit(McpPlugin.OneLine(server.ServerKey, ServerBytes), ServerBytes / 2);

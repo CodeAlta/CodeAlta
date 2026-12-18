@@ -141,8 +141,8 @@ internal sealed record McpCachedServer(string ServerKey, McpCachedServerStatus S
 internal sealed record McpCachedCatalog(
     IReadOnlyList<string> ConfiguredServerKeys,
     IReadOnlyList<McpCachedServer> VisibleServers,
-    bool DiscoverInPrompt,
-    int PromptMaxServers);
+    McpPolicyOptions Policy,
+    IReadOnlySet<string> AutoActivatedServers);
 
 // The tools of the servers as CodeAlta last listed them, for a provider that defers tools: those the policy keeps loaded and
 // those that are deferred.
@@ -875,7 +875,7 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
         {
             loaded.AddRange(server.Loaded);
             deferred.AddRange(server.Deferred);
-            if (catalog.DiscoverInPrompt && server.Instructions is { } text)
+            if (catalog.Policy.DiscoverInPrompt && server.Instructions is { } text)
             {
                 (instructions ??= new Dictionary<string, string>(StringComparer.Ordinal))[server.ServerKey] = text;
             }
@@ -888,7 +888,8 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
     /// The enabled servers of the space and the tools visible to this run, without starting a server. A null sandbox
     /// list permits every server, an empty one none. Only visible tools share the budget for staying loaded.
     /// </summary>
-    internal McpCachedCatalog GetCachedCatalog(McpRuntimeRequest request, IReadOnlyCollection<string>? sandboxMcpServers = null)
+    internal McpCachedCatalog GetCachedCatalog(McpRuntimeRequest request, IReadOnlyCollection<string>? sandboxMcpServers = null,
+        IReadOnlyCollection<string>? hostActivations = null)
     {
         const int RepresentativeToolLimit = 6;
         ArgumentNullException.ThrowIfNull(request);
@@ -896,6 +897,7 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
         var policy = context.Policy;
         var configured = new List<string>();
         var visible = new List<McpCachedServer>();
+        var automatic = new HashSet<string>(StringComparer.Ordinal);
         var cache = new McpToolListCache(McpToolListCache.FolderOf(context.Request.Home));
         var remaining = Math.Max(0, policy.DirectToolThreshold);
         foreach (var effective in context.Config.EffectiveServers.OrderBy(static server => server.Definition.Key, StringComparer.Ordinal))
@@ -904,6 +906,10 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
             if (!policy.IsServerInSpace(key, context.Request.SpaceId) || !IsServerEnabled(policy, key, out var serverPolicy)) continue;
             configured.Add(key);
             if (sandboxMcpServers is not null && !sandboxMcpServers.Contains(key, StringComparer.Ordinal)) continue;
+
+            // A whole server loaded on its own connection never spends the budget for other cached tools.
+            var activate = serverPolicy?.Activate == true || hostActivations?.Contains(key, StringComparer.Ordinal) == true;
+            if (activate) automatic.Add(key);
 
             // Unlike a search, the directory cannot refresh a list. An unchanged list keeps its original ListedAt.
             if (cache.Read(key, McpToolListCache.Fingerprint(effective.Definition)) is not { } list)
@@ -922,10 +928,10 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
                 eligibleNames.Add(tool.Name);
                 hasUiTools |= tool.UiResourceUri is not null;
                 var runtimeTool = HydrateCachedTool(list, tool, schema, disabledReason: null);
-                if (remaining > 0 && StaysLoaded(policy, serverPolicy, tool.Name))
+                if (activate || remaining > 0 && StaysLoaded(policy, serverPolicy, tool.Name))
                 {
                     loaded.Add(runtimeTool);
-                    remaining--;
+                    if (!activate) remaining--;
                 }
                 else deferred.Add(runtimeTool);
             }
@@ -945,7 +951,7 @@ internal sealed partial class McpRuntimeService : IAsyncDisposable
             });
         }
 
-        return new McpCachedCatalog(configured, visible, policy.DiscoverInPrompt, policy.PromptMaxServers);
+        return new McpCachedCatalog(configured, visible, policy, automatic);
     }
 
     // Spread representative names deterministically across the sorted catalog so a large server does not show only its first alphabetically prefixed tools.

@@ -131,7 +131,7 @@ internal static class CliCommandLine
             { "verbose", "Warnings and the log on stderr too", v => run.Verbose = v is not null },
             _,
         };
-        AddTools(runCommand, run, run.DisableTools);
+        AddTools(runCommand, run, run.DisableTools, run.ActivateMcp);
         AddFeatures(runCommand, run,
             "  Off by default: scratchpad, memory, notes, tasks, review, reminders, ask,",
             "  mode-handoff; also session-title with --ephemeral.");
@@ -450,7 +450,7 @@ internal static class CliCommandLine
     }
 
     // The tools and the plugins of the sessions: run and acp.
-    private static void AddTools(Command command, CliCommonOptions options, List<string> disabledTools)
+    private static void AddTools(Command command, CliCommonOptions options, List<string> disabledTools, List<string>? activateMcp = null)
     {
         command.Add("Tools and plugins:");
         command.Add("  --disable-tools: tool names without case, `*` for any characters, comma");
@@ -460,9 +460,11 @@ internal static class CliCommandLine
         command.Add("offline", "Do not refresh the catalog of models.dev", v => options.Offline = v is not null);
         command.Add("disable-tools=", "Turn off the tools of {PATTERNS}; repeatable", v => disabledTools.Add(v!));
         command.Add("no-mcp", "Start no MCP server", v => options.NoMcp = v is not null);
+        if (activateMcp is not null)
+            command.Add("activate-mcp=", "Start MCP {SERVERS} (comma list; repeatable)", v => activateMcp.Add(v!));
         command.Add("no-plugins", "Start no plugin (nor MCP)", v => options.NoPlugins = v is not null);
         command.Add("no-skills", "List and offer no skill to the agents", v => options.NoSkills = v is not null);
-        command.Add("code-mode:", "Code Mode {MODE} on|only|off over the settings", v => options.CodeMode = v ?? "on");
+        command.Add("code-mode=", "Code Mode {MODE} on|only|off over the settings", v => options.CodeMode = v);
         command.Add("sandbox=", "Run the tools in the sandbox {PROFILE} (or off)", v => options.Sandbox = v);
         command.Add("no-sub-sessions", "Start no session of its own (sub-agents, agent())", v => options.NoSubSessions = v is not null);
         command.Add(_);

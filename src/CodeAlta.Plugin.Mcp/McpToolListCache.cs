@@ -134,7 +134,13 @@ public sealed class McpToolListCache
     public McpCachedToolList? Read(string server, string fingerprint)
     {
         ArgumentException.ThrowIfNullOrEmpty(server);
-        var path = PathOf(server);
+        if (fingerprint is not { Length: 32 } || !fingerprint.All(char.IsAsciiHexDigit)) return null;
+        return ReadAt(PathOf(server, fingerprint), server, fingerprint)
+            ?? ReadAt(PathOf(server, fingerprint: null), server, fingerprint);
+    }
+
+    private static McpCachedToolList? ReadAt(string path, string server, string fingerprint)
+    {
         try
         {
             // A list that is being replaced is read once it is: a read in that gap would make a listed server look unlisted.
@@ -187,9 +193,9 @@ public sealed class McpToolListCache
             Variant = variant, ServerVersion = tools.FirstOrDefault()?.ServerVersion, ServerTitle = serverTitle, ServerDescription = serverDescription,
             Instructions = instructions, InstructionsScope = instructionsScope,
         };
-        var path = PathOf(definition.Key);
+        var path = PathOf(definition.Key, list.Fingerprint);
         // A list with the same tools is not written again: its time would only wake the readers for nothing.
-        if (Read(definition.Key, list.Fingerprint) is { } previous && previous.Variant == variant && previous.ServerVersion == list.ServerVersion
+        if (ReadAt(path, definition.Key, list.Fingerprint) is { } previous && previous.Variant == variant && previous.ServerVersion == list.ServerVersion
             && previous.ServerTitle == serverTitle && previous.ServerDescription == serverDescription
             && previous.Instructions == instructions && previous.InstructionsScope == instructionsScope
             && previous.Tools.SequenceEqual(list.Tools, ToolComparer.Instance)) return;
@@ -200,13 +206,17 @@ public sealed class McpToolListCache
     /// <summary>Gets the variant of a start: a hash of its whole key, so that no value of it is kept.</summary>
     internal static string VariantOf(string startKey) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(startKey)))[..32];
 
-    private string PathOf(string server)
+    private string PathOf(string server, string? fingerprint)
     {
-        var name = new StringBuilder(server.Length);
-        foreach (var character in server) name.Append(char.IsAsciiLetterOrDigit(character) || character is '-' or '_' or '.' ? character : '_');
-        // Two keys that differ only by characters left out still have files of their own.
+        // Leave space in a 255-character component for both hashes and SafeFile's staged suffix.
+        // Legacy names used the full key and allowed dots (including Windows device names like CON.x).
+        var legacy = fingerprint is null;
+        var length = legacy ? server.Length : Math.Min(server.Length, 160);
+        var name = new StringBuilder(length);
+        foreach (var c in server.AsSpan(0, length))
+            name.Append(char.IsAsciiLetterOrDigit(c) || c is '-' or '_' || legacy && c == '.' ? c : '_');
         var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(server)))[..8];
-        return Path.Combine(Folder, $"{name}-{hash}.json");
+        return Path.Combine(Folder, fingerprint is null ? $"{name}-{hash}.json" : $"{name}-{hash}-{fingerprint[..12]}.json");
     }
 
     private static IReadOnlyList<McpCachedArgument> ArgumentsOf(JsonElement schema)

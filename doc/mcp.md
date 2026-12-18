@@ -44,7 +44,7 @@ Exposure is progressive across every provider, so a session pays in context only
    state (250 UTF-8 bytes per server, 4,096 total), without connecting to any server. OpenAI Responses namespaces use the
    same short summaries. Temporary sandbox restrictions hide disallowed servers without clearing session activations.
 2. **Script-only tools in Code Mode (`AgentToolExposure.Scripts`):** when Code Mode (`exec`) is on and the provider does
-   not defer tools natively, cached model-visible MCP tools are offered only to scripts (`mcp.<server>.<tool>`), adding
+   not defer tools natively, cached tools not loaded directly are offered only to scripts (`mcp.<server>.<tool>`), adding
    zero JSON schemas to the model's top-level tool list by default. `codemode.search` (identifier-aware BM25F) ranks tools using
    the server title and description, never its instructions. `codemode.describe` includes up to 2,048 UTF-8 bytes of instructions
    and points to `codemode.help({ path: "mcp.<server>" })` for the longer text and tool list. The server connects on
@@ -63,17 +63,23 @@ Exposure is progressive across every provider, so a session pays in context only
    (`anyOf`, `oneOf`, `allOf`), which the Anthropic API and Copilot refuse and Claude Code may skip, is merged into one
    object that keeps every argument (`AgentToolRootChoices`) by the Anthropic, Copilot and Claude Code providers only.
 
-**Deferred tools.** A provider that supports native tool search (see [providers](providers.md)) is offered the tools of
-every enabled, visible server of the space from the unified cached catalog (`McpRuntimeService.GetCachedCatalog`),
-without starting any server: `direct_exposure`, `direct_tools` and `direct_tool_threshold` (evaluated after sandbox
-filtering) decide which stay loaded, and the rest are deferred and grouped by server. A deferred tool connects its
-server on first call. A server CodeAlta never listed stays marked uncached until listed.
+**Eager and deferred tools.** Cached tools marked direct by `direct_exposure`, `direct_tools` and `direct_tool_threshold`
+(evaluated after sandbox filtering) are offered directly even without Code Mode. Providers with native tool search
+(see [providers](providers.md)) also receive the remaining cached tools as deferred tools grouped by server.
+Code Mode's `only` filter still applies to the model's tool list.
+
+**Automatic activation.** The cached catalog selects whole servers from policy or the host after applying space,
+sandbox and enablement rules, whether or not a listing exists. They are listed on the session's connections, outside
+the budget for cached tools. `altacli run` checks required and requested servers on those same connections before
+the first turn. Automatic activations belong to the run, not the journal: a resume re-evaluates them.
 
 **The tool-list cache** (`McpToolListCache`, `~/.alta/cache/mcp/tools/`) keeps each listing (tools, input/output
-schemas, read-only hints, visibility, UI resource URIs, and server metadata) under the fingerprint of
-the definition and a variant of its start. It keeps the names of variables and headers, never their values. Search,
-the prompt directory, Code Mode discovery, and deferred tools read it without starting servers. The server title,
-description and instructions also require a matching definition file and, for stdio, process identity.
+schemas, read-only hints, visibility, UI resource URIs, and server metadata) in a file keyed by server and definition
+fingerprint, with a variant of its start. Keeping distinct fingerprints in separate files lets parallel runs in
+different folders with the same server key cache independently without overwriting each other. It keeps the names of
+variables and headers, never their values. Search, the prompt directory, Code Mode discovery, and cached tool loading
+read it without starting servers. The server title, description and instructions also require a matching definition file
+and, for stdio, process identity.
 
 ## Runtime
 
