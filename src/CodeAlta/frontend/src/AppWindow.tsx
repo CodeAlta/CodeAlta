@@ -100,9 +100,10 @@ export function AppWindowSurface({ storageKey, title, titleId, preferredSize, mi
   </Rnd>;
 }
 
-function showWindow(layer: HTMLDialogElement) {
+function showWindow(layer: HTMLDialogElement, restoreFocus?: Element | null) {
   if (!layer.isConnected || layer.open) return;
   layer.showModal();
+  if (restoreFocus instanceof HTMLElement && layer.contains(restoreFocus)) restoreFocus.focus({ preventScroll: true });
   // The dialog focuses its first control: not a size of the window, which Enter would change, but its close button.
   if (document.activeElement instanceof HTMLElement && document.activeElement.closest(".app-window-size"))
     layer.querySelector<HTMLElement>(".app-window-close")?.focus();
@@ -134,7 +135,11 @@ export function AppWindow({ storageKey, title, titleId, className, preferredSize
     return () => { if (layer.open) layer.close(); };
   }, [layer]);
   const [closedAlone, setClosedAlone] = useState(0);
-  useLayoutEffect(() => { if (layer && closedAlone > 0 && !layer.open) showWindow(layer); }, [layer, closedAlone]);
+  const focusBeforeClose = useRef<Element | null>(null);
+  useLayoutEffect(() => {
+    if (layer && closedAlone > 0) showWindow(layer, focusBeforeClose.current);
+    focusBeforeClose.current = null;
+  }, [layer, closedAlone]);
   const opened = useRef(false);
   const mounted = !!layer;
   useLayoutEffect(() => { if (mounted && !opened.current) { opened.current = true; onOpened?.(); } }, [mounted]);
@@ -143,6 +148,8 @@ export function AppWindow({ storageKey, title, titleId, className, preferredSize
     onCancel={event => {
       // React propagates cancel up the component tree from nested dialogs; this window only handles its own dialog.
       if (event.target !== event.currentTarget) return;
+      // A forced close would move focus from an unsaved field to Close on reopen, where Enter discards the edits.
+      if (!event.cancelable) focusBeforeClose.current = document.activeElement;
       if (onCancel) onCancel(event);
       else { event.preventDefault(); onClose(); }
     }}

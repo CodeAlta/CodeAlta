@@ -320,6 +320,16 @@ test("the window of the views keeps what is edited while the tab renders again",
     for (let index = 0; index < 3; index++) await page.evaluate(`issuesFixture.rerender()`);
     await page.evaluate(`new Promise(resolve => setTimeout(resolve, 300))`);
     assert.equal(await page.evaluate(`issuesFixture.state.viewReads`), reads, "the views are not read again");
+
+    // The dirty view refuses Escape. Even a second Escape, which can force the native dialog shut,
+    // should leave the keyboard in the field, not on Close where Enter would discard the edits.
+    const name = `document.querySelector('.issue-views-window input[aria-label="Name of Type"]')`;
+    await page.evaluate(`${name}.focus()`);
+    assert.equal(await page.evaluate(`document.activeElement === ${name}`), true);
+    await page.key("Escape", 27);
+    await page.key("Escape", 27);
+    await page.until(`document.querySelector('dialog.issue-views-window')?.open`, "the unsaved view still open");
+    assert.equal(await page.evaluate(`document.activeElement === ${name}`), true, "the field keeps focus");
     assert.equal(await page.evaluate(`document.querySelector('.issue-views-window input[aria-label="List by Type"]')?.checked`), false, "what was edited is still there");
     assert.equal(await page.evaluate(`issuesFixture.state.saved.length`), 0);
     assert.deepEqual(page.problems, []);

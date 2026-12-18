@@ -46,6 +46,14 @@ test("Escape or a press beside the window closes the release notes for their hos
       await page.command("Input.dispatchMouseEvent", { type: "mousePressed", x: 10, y: 10, button: "left", buttons: 1, clickCount: 1 });
       await page.command("Input.dispatchMouseEvent", { type: "mouseReleased", x: 10, y: 10, button: "left", buttons: 0, clickCount: 1 });
     };
+    // With the version picker open, either gesture dismisses just the picker.
+    for (const dismiss of [() => page.key("Escape", 27), clickOutside]) {
+      await page.click(".release-notes-version");
+      await page.until(`document.activeElement?.matches('.release-notes-versions input')`, "the version picker focused");
+      await dismiss();
+      await page.until(`!document.querySelector('.release-notes-versions')`, "the version picker closed");
+      assert.equal(await page.evaluate(`document.querySelector('dialog.release-notes-dialog')?.open`), true, "the notes stay open");
+    }
     await clickOutside();
     await page.until(`!document.querySelector('.release-notes-dialog')`, "the window closed by a press beside it");
     await page.evaluate(`releaseNotesFixture.reopen()`);
