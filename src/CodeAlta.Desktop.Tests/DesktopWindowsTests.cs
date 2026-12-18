@@ -277,12 +277,12 @@ public sealed class DesktopWindowsTests
         //   pumps WM_SETFOCUS -> FocusChanged -> RaiseViewChanged -> DesktopUnreadSessions.Look (needs unread._gate).
         // Thread 2 (worker): DesktopUnreadSessions.Observe (holds unread._gate) -> DesktopWindows.SessionsInView (needs windows._gate).
         var root = Path.Combine(Path.GetTempPath(), "codealta-windows-deadlock-" + Guid.NewGuid().ToString("N"));
+        DesktopWindows? windows = null;
         try
         {
             Directory.CreateDirectory(root);
             using var observeHoldingUnreadGate = new ManualResetEventSlim();
             using var listInNativeQuery = new ManualResetEventSlim();
-            DesktopWindows? windows = null;
             var gateWasHeldDuringEnrich = true;
             var gateWasHeldDuringDisplays = true;
 
@@ -329,11 +329,10 @@ public sealed class DesktopWindowsTests
             Assert.IsFalse(gateWasHeldDuringEnrich, "Window geometry query must not run while holding DesktopWindows._gate.");
             Assert.AreEqual("desktop-1", listed.Single().VirtualDesktopId);
             Assert.IsEmpty(unread.Sessions, "Re-entrant focus change must clear the unread mark once s1 is in view.");
-
-            await windows.DisposeAsync();
         }
         finally
         {
+            if (windows is not null) await windows.DisposeAsync();
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
     }
@@ -342,10 +341,10 @@ public sealed class DesktopWindowsTests
     public async Task CurrentSnapshotSetIdentityAndClose_ReleaseGateBeforeNativeWindowQueries()
     {
         var root = Path.Combine(Path.GetTempPath(), "codealta-windows-locks-" + Guid.NewGuid().ToString("N"));
+        DesktopWindows? windows = null;
         try
         {
             Directory.CreateDirectory(root);
-            DesktopWindows? windows = null;
             var displaysCalls = 0;
             var enrichCalls = 0;
             var virtualDesktopCalls = 0;
@@ -395,15 +394,19 @@ public sealed class DesktopWindowsTests
 
             windows.SimulateCloseForTest("sec12345");
 
+            var afterClose = await windows.ListAsync().WithinAsync(TestTime.Seconds(10));
+            var closedWindow = afterClose.Single(static item => item.Id == "sec12345");
+            Assert.IsFalse(closedWindow.Open);
+            Assert.AreEqual("vd-closed-sec12345", closedWindow.VirtualDesktopId);
+
             Assert.IsFalse(anyGateHeld, "DesktopWindows._gate must never be held across native display, geometry, or virtual desktop queries.");
             Assert.IsGreaterThanOrEqualTo(1, displaysCalls);
             Assert.IsGreaterThanOrEqualTo(4, enrichCalls);
             Assert.AreEqual(1, virtualDesktopCalls);
-
-            await windows.DisposeAsync();
         }
         finally
         {
+            if (windows is not null) await windows.DisposeAsync();
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
     }

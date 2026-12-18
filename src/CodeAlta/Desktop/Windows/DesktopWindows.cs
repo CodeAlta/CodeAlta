@@ -206,14 +206,16 @@ internal sealed class DesktopWindows : IAsyncDisposable
     internal void SimulateFocusChangedForTest(string id, bool focused)
     {
         Entry? entry;
+        bool isClosed;
         lock (_gate)
         {
             entry = Find(id);
             if (entry is null) return;
             entry.SimulatedFocused = focused;
+            isClosed = !entry.IsWindowOpen;
         }
 
-        OnWindowFocusChanged(entry, focused, !entry.IsWindowOpen);
+        OnWindowFocusChanged(entry, focused, isClosed);
     }
 
     /// <summary>For headless tests: invokes the same close handler that <see cref="NeoWindow.Closed"/> runs.</summary>
@@ -1206,12 +1208,17 @@ internal sealed class DesktopWindows : IAsyncDisposable
         if (_gate.IsHeldByCurrentThread)
         {
             // Never invoke external listeners (such as DesktopUnreadSessions.Look) while _gate is held on this thread.
-            EnqueueOnWindowThread(() => OnWindowFocusChanged(entry, entry.IsWindowFocused, !entry.IsWindowOpen));
+            EnqueueOnWindowThread(() => OnWindowFocusChanged(entry, isFocused: true, isClosed: false));
             return;
         }
 
         bool changed;
-        lock (_gate) { changed = _focused != entry.Id; _focused = entry.Id; }
+        lock (_gate)
+        {
+            if (entry.Closed || !entry.IsWindowOpen || !entry.IsWindowFocused) return;
+            changed = _focused != entry.Id;
+            _focused = entry.Id;
+        }
         if (changed) RaiseChanged();
         RaiseViewChanged();
     }
