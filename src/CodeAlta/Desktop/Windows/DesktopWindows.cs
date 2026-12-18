@@ -93,6 +93,7 @@ internal sealed class DesktopWindows : IAsyncDisposable
     private readonly Func<IReadOnlyList<NeoDisplay>> _readDisplays;
     private readonly Func<DesktopWindowInfo, NeoWindow?, DesktopWindowInfo> _enrichWindow;
     private readonly Func<string, NeoWindow?, string?> _readVirtualDesktopId;
+    private readonly Action<Action>? _enqueueForTest;
     private readonly DesktopWindowsFile _file;
     // The windows that were open at the last exit and open again at this start, as the file had them.
     private readonly DesktopWindowRecord[] _restoring;
@@ -135,7 +136,8 @@ internal sealed class DesktopWindows : IAsyncDisposable
         DesktopWindowsFile file,
         Func<IReadOnlyList<NeoDisplay>>? readDisplays = null,
         Func<DesktopWindowInfo, DesktopWindowInfo>? enrichWindow = null,
-        Func<string, string?>? readVirtualDesktopId = null)
+        Func<string, string?>? readVirtualDesktopId = null,
+        Action<Action>? enqueue = null)
         : this(
             application: null,
             dataRoot,
@@ -145,6 +147,7 @@ internal sealed class DesktopWindows : IAsyncDisposable
             (info, _) => enrichWindow is not null ? enrichWindow(info) : info,
             (id, _) => readVirtualDesktopId?.Invoke(id))
     {
+        _enqueueForTest = enqueue;
     }
 
     private DesktopWindows(
@@ -203,7 +206,7 @@ internal sealed class DesktopWindows : IAsyncDisposable
     }
 
     /// <summary>For headless tests: invokes the same focus handler that <see cref="NeoWindow.FocusChanged"/> runs.</summary>
-    internal void SimulateFocusChangedForTest(string id, bool focused)
+    internal void SimulateFocusChangedForTest(string id, bool focused, bool underGate = false)
     {
         Entry? entry;
         bool isClosed;
@@ -213,6 +216,11 @@ internal sealed class DesktopWindows : IAsyncDisposable
             if (entry is null) return;
             entry.SimulatedFocused = focused;
             isClosed = !entry.IsWindowOpen;
+            if (underGate)
+            {
+                OnWindowFocusChanged(entry, focused, isClosed);
+                return;
+            }
         }
 
         OnWindowFocusChanged(entry, focused, isClosed);
@@ -589,18 +597,16 @@ internal sealed class DesktopWindows : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(request);
         return OnWindowThreadAsync(async () =>
         {
-            Entry? existingEntry = null;
-            NeoWindow? existingWindow = null;
+            Entry? entry = null;
             DesktopWindowRecord? record = null;
             lock (_gate)
             {
-                if (_services is null || _exiting || _disposed) return null;
+                if (_exiting || _disposed || (_application is not null && _services is null)) return null;
                 if (request.SavedId is { } id)
                 {
-                    if (Find(id) is { Window: { IsClosed: false } running } open)
+                    if (Find(id) is { IsWindowOpen: true } open)
                     {
-                        existingEntry = open;
-                        existingWindow = running;
+                        entry = open;
                     }
                     else if (_file.Windows.FirstOrDefault(value => value.Id == id && value.Saved) is { } saved)
                     {
@@ -618,22 +624,25 @@ internal sealed class DesktopWindows : IAsyncDisposable
                 }
             }
 
-            if (existingEntry is not null && existingWindow is not null)
+            if (entry is not null)
             {
-                Activate(existingEntry, existingWindow);
-                DesktopWindowInfo existingInfo;
-                NeoWindow? currentWindow;
-                lock (_gate) (existingInfo, currentWindow) = SnapshotInfoLocked(existingEntry, null);
-                return existingInfo.Open ? _enrichWindow(existingInfo, currentWindow) : existingInfo;
+                if (entry.Window is { } running) Activate(entry, running);
+            }
+            else
+            {
+                entry = await OpenEntryAsync(record!, request.ScreenPoint, activate: true, queued: [.. request.Tabs.Select(static payload => new WindowsEvent("open", null, payload))]).ConfigureAwait(true);
+                if (entry is null) return null;
+                if (request.DisplayId is { } display && entry.Window is { IsClosed: false } window) MoveTo(window, display);
             }
 
-            var entry = await OpenEntryAsync(record!, request.ScreenPoint, activate: true, queued: [.. request.Tabs.Select(static payload => new WindowsEvent("open", null, payload))]).ConfigureAwait(true);
-            if (entry is null) return null;
-            if (request.DisplayId is { } display && entry.Window is { } window) MoveTo(window, display);
-            DesktopWindowInfo openedInfo;
+            // Activation and the desktop query can both pump a close. The caller may move tabs to
+            // this window on success, so do not return a snapshot of a window that already closed.
+            DesktopWindowInfo info;
             NeoWindow? openedWindow;
-            lock (_gate) (openedInfo, openedWindow) = SnapshotInfoLocked(entry, null);
-            return openedInfo.Open ? _enrichWindow(openedInfo, openedWindow) : openedInfo;
+            lock (_gate) (info, openedWindow) = SnapshotInfoLocked(entry, null);
+            if (!info.Open) return null;
+            var opened = _enrichWindow(info, openedWindow);
+            lock (_gate) return entry.IsWindowOpen && !entry.Closed ? opened : null;
         });
     }
 
@@ -926,12 +935,13 @@ internal sealed class DesktopWindows : IAsyncDisposable
                 await Task.Delay(TimeSpan.FromMilliseconds(80)).ConfigureAwait(true);
                 DesktopWindowReveal.Reveal(window);
             }
+            if (window.IsClosed) return null;
             // The virtual desktop it was on, while that desktop is there; the current one otherwise.
-            if (record.VirtualDesktopId is { } desktop && window.VirtualDesktopId != desktop) _ = window.MoveToVirtualDesktop(desktop);
+            if (record.VirtualDesktopId is { } desktop && window.VirtualDesktopId != desktop && !window.IsClosed) _ = window.MoveToVirtualDesktop(desktop);
             entry.Opened = true;
             if (activate) Activate(entry, window);
             RaiseChanged();
-            return entry;
+            return window.IsClosed ? null : entry;
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -953,23 +963,33 @@ internal sealed class DesktopWindows : IAsyncDisposable
 
     private void CloseNow(Entry entry)
     {
-        lock (_gate) entry.CloseAllowed = true;
-        if (entry.Window is { IsClosed: false } window) window.Close();
-        else OnClosed(entry);
+        // NeoAstra rejects desktop queries by the time Closed fires. Read before requesting the close,
+        // outside _gate: the COM call can pump another close request for this same window.
+        bool capture;
+        lock (_gate)
+        {
+            if (entry.Closed || entry.Closing) return;
+            entry.Closing = true;
+            capture = entry.IsWindowOpen && (entry.Record.Saved || _exiting);
+        }
+
+        try
+        {
+            var desktop = capture ? _readVirtualDesktopId(entry.Id, entry.Window) : null;
+            lock (_gate)
+            {
+                if (entry.Closed) return;
+                if (desktop is not null) entry.Record.VirtualDesktopId = desktop;
+                entry.CloseAllowed = true;
+            }
+            if (entry.Window is { IsClosed: false } window) window.Close();
+            else OnClosed(entry);
+        }
+        finally { lock (_gate) entry.Closing = false; }
     }
 
     private void OnClosed(Entry entry)
     {
-        NeoWindow? window;
-        lock (_gate)
-        {
-            if (entry.Closed) return;
-            window = entry.Window;
-        }
-
-        // Read virtual desktop outside _gate: COM queries on Windows STA pump window messages reentrantly.
-        var virtualDesktopId = _readVirtualDesktopId(entry.Id, window);
-
         bool forget;
         lock (_gate)
         {
@@ -980,7 +1000,6 @@ internal sealed class DesktopWindows : IAsyncDisposable
             _entries.Remove(entry);
             foreach (var tab in entry.Record.Tabs) if (_owners.TryGetValue(tab, out var owner) && owner == entry.Id) _owners.Remove(tab);
             if (_focused == entry.Id) _focused = MainId;
-            entry.Record.VirtualDesktopId = virtualDesktopId ?? entry.Record.VirtualDesktopId;
             // A window that is closed while the application runs is kept only when it is saved; at the exit every open one is kept.
             forget = !_exiting && !entry.Record.Saved;
             if (!_exiting)
@@ -1438,6 +1457,7 @@ internal sealed class DesktopWindows : IAsyncDisposable
         try
         {
             if (_application is not null) _application.Dispatcher.Post(action);
+            else if (_enqueueForTest is not null) _enqueueForTest(action);
             else _ = Task.Run(action);
         }
         catch (ObjectDisposedException) { /* The application is ending. */ }
@@ -1615,6 +1635,7 @@ internal sealed class DesktopWindows : IAsyncDisposable
         internal string[] Shown { get; set; } = [];
         internal string? ShownSpace { get; set; }
         internal bool HadTabs { get; set; }
+        internal bool Closing { get; set; }
         internal bool CloseAllowed { get; set; }
         internal bool Opened { get; set; }
         internal bool Closed { get; set; }

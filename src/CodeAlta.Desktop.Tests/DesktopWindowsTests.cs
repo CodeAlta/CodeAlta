@@ -298,6 +298,8 @@ public sealed class DesktopWindowsTests
                 {
                     gateWasHeldDuringEnrich = windows!.IsGateHeldByCurrentThread;
                     listInNativeQuery.Set();
+                    // Do not deliberately deadlock both workers on regression: cleanup needs the same lock.
+                    if (gateWasHeldDuringEnrich) return info;
                     Assert.IsTrue(observeHoldingUnreadGate.Wait(TestTime.Seconds(10)));
                     // Simulate Windows COM STA pumping WM_SETFOCUS reentrantly during IsOnCurrentVirtualDesktop.
                     windows.SimulateFocusChangedForTest(DesktopWindows.MainId, focused: true);
@@ -328,7 +330,113 @@ public sealed class DesktopWindowsTests
             Assert.IsFalse(gateWasHeldDuringDisplays, "Displays query must not run while holding DesktopWindows._gate.");
             Assert.IsFalse(gateWasHeldDuringEnrich, "Window geometry query must not run while holding DesktopWindows._gate.");
             Assert.AreEqual("desktop-1", listed.Single().VirtualDesktopId);
+            Assert.AreEqual(2, inViewCalled, "Both Observe and the re-entrant Look must read the view.");
             Assert.IsEmpty(unread.Sessions, "Re-entrant focus change must clear the unread mark once s1 is in view.");
+        }
+        finally
+        {
+            if (windows is not null) await windows.DisposeAsync();
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task DeferredFocus_NotifiesOutsideTheGateUnlessTheWindowLostFocusOrClosed()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "codealta-windows-focus-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var pending = new Queue<Action>();
+            await using var windows = new DesktopWindows(root, new DesktopWindowsFile(), enqueue: pending.Enqueue);
+            windows.AttachForTest("main", focused: false, shown: []);
+            windows.AttachForTest("sec", focused: false, shown: ["session:s1"]);
+            var views = new List<string>();
+            var gateHeld = false;
+            windows.ViewChanged += () =>
+            {
+                gateHeld |= windows.IsGateHeldByCurrentThread;
+                views.Add(windows.FocusedLabel);
+            };
+
+            windows.SimulateFocusChangedForTest("sec", focused: true, underGate: true);
+            Assert.IsEmpty(views);
+            pending.Dequeue()();
+            CollectionAssert.AreEqual(new[] { "window-sec" }, views);
+
+            windows.SimulateFocusChangedForTest("main", focused: true, underGate: true);
+            windows.SimulateFocusChangedForTest("main", focused: false);
+            pending.Dequeue()();
+            Assert.AreEqual("window-sec", windows.FocusedLabel);
+
+            windows.SimulateFocusChangedForTest("sec", focused: true, underGate: true);
+            windows.SimulateCloseForTest("sec");
+            pending.Dequeue()();
+            Assert.AreEqual("main", windows.FocusedLabel);
+            Assert.HasCount(1, views);
+            Assert.IsFalse(gateHeld);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task OpeningASavedWindow_DoesNotReturnAWindowClosedDuringTheNativeQuery()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "codealta-windows-open-" + Guid.NewGuid().ToString("N"));
+        DesktopWindows? windows = null;
+        try
+        {
+            var close = false;
+            windows = new DesktopWindows(root, new DesktopWindowsFile(), enrichWindow: info =>
+            {
+                Assert.IsFalse(windows!.IsGateHeldByCurrentThread);
+                if (close) windows.SimulateCloseForTest(info.Id);
+                return info;
+            });
+            windows.AttachForTest("sec", focused: true, shown: ["session:s1"], saved: true);
+            var request = new DesktopWindowOpening { SavedId = "sec" };
+            Assert.IsNotNull(await windows.OpenAsync(request).WithinAsync(TestTime.Seconds(10)));
+
+            close = true;
+            Assert.IsNull(await windows.OpenAsync(request).WithinAsync(TestTime.Seconds(10)));
+            Assert.IsFalse(windows.Snapshot().Single().Open);
+        }
+        finally
+        {
+            if (windows is not null) await windows.DisposeAsync();
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task ClosingAWindow_ReadsItsDesktopOnceEvenIfTheQueryPumpsAnotherClose()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "codealta-windows-close-" + Guid.NewGuid().ToString("N"));
+        DesktopWindows? windows = null;
+        try
+        {
+            var reads = 0;
+            windows = new DesktopWindows(root, new DesktopWindowsFile(), readVirtualDesktopId: id =>
+            {
+                if (++reads != 1) return null;
+                windows!.CloseFromPage(DesktopWindows.LabelOf(id));
+                return "desktop-1";
+            });
+            windows.AttachForTest("sec", focused: true, shown: ["session:s1"], saved: true);
+
+            Assert.IsTrue(windows.CloseFromPage("window-sec"));
+            Assert.AreEqual(1, reads);
+            var closed = windows.Snapshot().Single();
+            Assert.IsFalse(closed.Open);
+            Assert.AreEqual("desktop-1", closed.VirtualDesktopId);
+
+            // A native Closed event without a preceding page close is too late to query the window.
+            windows.AttachForTest("sec", focused: true, shown: ["session:s1"], saved: true);
+            windows.SimulateCloseForTest("sec");
+            Assert.AreEqual(1, reads);
+            Assert.AreEqual("desktop-1", windows.Snapshot().Single().VirtualDesktopId);
         }
         finally
         {
@@ -392,7 +500,7 @@ public sealed class DesktopWindowsTests
             Assert.AreEqual("Reviews", updated.Name);
             Assert.AreEqual("vd-1", updated.VirtualDesktopId);
 
-            windows.SimulateCloseForTest("sec12345");
+            Assert.IsTrue(windows.CloseFromPage("window-sec12345"));
 
             var afterClose = await windows.ListAsync().WithinAsync(TestTime.Seconds(10));
             var closedWindow = afterClose.Single(static item => item.Id == "sec12345");
