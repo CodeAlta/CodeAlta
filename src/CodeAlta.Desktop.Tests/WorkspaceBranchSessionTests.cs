@@ -300,6 +300,90 @@ public sealed class WorkspaceBranchSessionTests
         await rpc.CloseImportsAsync();
     }
 
+    [TestMethod]
+    public async Task Fork_OpenAsChild_NestsUnderSource_WithoutNotifyingParent_AndHandlesEdgeCases()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var sessionId = await fixture.CreateSessionAsync("Review");
+        foreach (var prompt in new[] { "one", "two" }) await fixture.SendAsync(sessionId, prompt);
+        var rpc = new WorkspaceService(fixture.Host, Epoch);
+        var project = fixture.Host.CurrentProject;
+        var sourceRequest = fixture.Provider.Requests.Last(request => request.SessionId == sessionId);
+        var sourceRequestCountBefore = fixture.Provider.Requests.Count(request => request.SessionId == sessionId);
+
+        // Open as child on a project session.
+        var childRequest = new WorkspaceForkSessionRequest(Epoch, "project", project.Id, project.ProjectPath, sessionId, null, null, OpenAsChild: true);
+        Assert.AreEqual(childRequest, JsonSerializer.Deserialize(JsonSerializer.Serialize(childRequest, DesktopJsonContext.Default.WorkspaceForkSessionRequest),
+            DesktopJsonContext.Default.WorkspaceForkSessionRequest));
+        var forked = await rpc.ForkSessionAsync(childRequest, CancellationToken.None);
+        Assert.AreEqual("ok", forked.Status);
+        Assert.AreEqual(2, forked.TurnCount);
+        var childId = forked.ForkSessionId!;
+
+        var snapshot = await rpc.SnapshotAsync(new(), CancellationToken.None);
+        var childRow = snapshot.Sessions.Single(session => session.Id == childId);
+        Assert.AreEqual(sessionId, childRow.ParentSessionId, "Open as child nests the fork under its source.");
+        Assert.AreEqual(sessionId, childRow.ForkedFromSessionId);
+        Assert.AreEqual("fork", childRow.ForkKind);
+
+        // Sending in the user-forked child keeps source instructions/prompt cache and never auto-notifies or wakes the parent.
+        await fixture.SendAsync(childId, "explore angle A");
+        var forkTurnRequest = fixture.Provider.Requests.Last(request => request.SessionId == childId);
+        Assert.AreEqual(sessionId, forkTurnRequest.PromptCacheKey);
+        Assert.IsFalse(forkTurnRequest.IsChildSession, "A user-forked child keeps interactive provider turn behavior (e.g. persistent-mode budget guidance).");
+        Assert.AreEqual(AgentInstructionText.Compose(sourceRequest), AgentInstructionText.Compose(forkTurnRequest),
+            "A user-forked child keeps the instructions of its source so it stays interactive and reuses the prompt cache.");
+        Assert.DoesNotContain("auto-forwards", forkTurnRequest.SessionInstructions ?? string.Empty);
+        Assert.DoesNotContain("Parent session:", forkTurnRequest.SessionInstructions ?? string.Empty);
+        var memoryCandidates = await fixture.Host.RuntimeService.ListRecentRootSessionsForMemoryAsync(CancellationToken.None);
+        Assert.IsTrue(memoryCandidates.Any(candidate => candidate.Session.SessionId == childId),
+            "A user-forked child remains eligible for automatic memory extraction.");
+        CollectionAssert.AreEqual(new[] { "one", "two", "explore angle A" }, fixture.UserTexts(childId));
+        Assert.AreEqual(sourceRequestCountBefore, fixture.Provider.Requests.Count(request => request.SessionId == sessionId),
+            "The original session must not be woken up by a user-forked child.");
+        var sourceDescriptor = await fixture.Host.RuntimeService.ResolveOwnedSessionAsync(sessionId, CancellationToken.None);
+        var sourceLocal = await fixture.Host.SessionViewCatalog.JournalStore.ReadLatestStateAsync(sessionId, sourceDescriptor!.CreatedAt, CancellationToken.None);
+        Assert.IsFalse(sourceLocal?.HasPendingQueuedPrompts() == true, "No automatic parent notification is queued on the original session.");
+
+        // Detaching and resolving again keeps both ParentSessionId and user provenance.
+        Assert.IsTrue(await fixture.Host.RuntimeService.DetachRuntimeSessionAsync(childId));
+        var reloadedChild = await fixture.Host.RuntimeService.ResolveOwnedSessionAsync(childId, CancellationToken.None);
+        Assert.IsNotNull(reloadedChild);
+        Assert.AreEqual(sessionId, reloadedChild.ParentSessionId);
+        Assert.AreEqual(CodeAlta.Catalog.AltaActorProvenance.UserKind, reloadedChild.CreatedBy?.Kind);
+        Assert.IsFalse(SessionRuntimeService.CanNotifyParent(reloadedChild));
+        Assert.IsFalse(SessionRuntimeService.IsNonUserDrivenSession(reloadedChild));
+
+        // Edge case: forking a child session as a child creates a grandchild.
+        var grandchild = await rpc.ForkSessionAsync(
+            new(Epoch, "project", project.Id, project.ProjectPath, childId, null, "Grandchild", OpenAsChild: true), CancellationToken.None);
+        Assert.AreEqual("ok", grandchild.Status);
+        var afterGrandchild = await rpc.SnapshotAsync(new(), CancellationToken.None);
+        Assert.AreEqual(childId, afterGrandchild.Sessions.Single(session => session.Id == grandchild.ForkSessionId).ParentSessionId);
+
+        // Edge case: forking a session with SubSessions = false as a child succeeds for the user and preserves SubSessions = false.
+        Assert.AreEqual("ok", (await fixture.Host.Commands.SetSessionOptionsAsync(childId, new AgentSessionOptions { SubSessions = false })).Status);
+        var leafFork = await rpc.ForkSessionAsync(
+            new(Epoch, "project", project.Id, project.ProjectPath, childId, null, "Leaf child", OpenAsChild: true), CancellationToken.None);
+        Assert.AreEqual("ok", leafFork.Status);
+        Assert.AreEqual(childId, (await fixture.Host.RuntimeService.ResolveOwnedSessionAsync(leafFork.ForkSessionId!, CancellationToken.None))!.ParentSessionId);
+        Assert.IsFalse((await fixture.Host.RuntimeService.GetSessionOptionsAsync(leafFork.ForkSessionId!)).SubSessions);
+
+        // Edge case: global (chat) session opened as a child nests under the chat session.
+        var chatId = (await fixture.Host.Commands.CreateDraftSessionAsync(null, fixture.Provider.Descriptor, "Global chat")).SessionId;
+        await fixture.SendAsync(chatId, "hello chat");
+        var chatFork = await rpc.ForkSessionAsync(
+            new(Epoch, "global", null, fixture.Host.CatalogOptions.GlobalRoot, chatId, null, null, OpenAsChild: true), CancellationToken.None);
+        Assert.AreEqual("ok", chatFork.Status);
+        var chatSnapshot = await rpc.SnapshotAsync(new(), CancellationToken.None);
+        var chatChildRow = chatSnapshot.Sessions.Single(session => session.Id == chatFork.ForkSessionId);
+        Assert.AreEqual(chatId, chatChildRow.ParentSessionId);
+        Assert.AreEqual("global", chatChildRow.ScopeKind);
+
+        await rpc.CloseSessionsAsync();
+        await rpc.CloseImportsAsync();
+    }
+
     private sealed class Fixture : IAsyncDisposable
     {
         private Fixture(string root, CodeAltaHost host, RecordingProvider provider)

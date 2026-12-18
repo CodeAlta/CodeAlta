@@ -31,12 +31,16 @@ test("a fork sends the exact session, scope and point once and returns what the 
   const capability = createMutationCapability(epoch);
   const result = await branch.fork(epoch, project, "s1", "run-4", capability);
   assert.deepEqual(result, { kind: "forked", target: project, sourceId: "s1", id: "f1", title: "Session (fork)", turnCount: 3, prompt: "fix it", promptTruncated: false });
-  assert.deepEqual(calls[0], { expectedHostEpoch: epoch, ...project, sessionId: "s1", beforeRunId: "run-4", title: null });
+  assert.deepEqual(calls[0], { expectedHostEpoch: epoch, ...project, sessionId: "s1", beforeRunId: "run-4", title: null, openAsChild: false });
   // The end of the session has no turn to stop before; a chat has no project.
   const whole = await branch.fork(epoch, global, "s1", null, capability);
-  assert.deepEqual(calls[1], { expectedHostEpoch: epoch, scope: "global", projectId: null, projectPath: global.projectPath, sessionId: "s1", beforeRunId: null, title: null });
+  assert.deepEqual(calls[1], { expectedHostEpoch: epoch, scope: "global", projectId: null, projectPath: global.projectPath, sessionId: "s1", beforeRunId: null, title: null, openAsChild: false });
   assert.deepEqual(whole, { kind: "forked", target: global, sourceId: "s1", id: "g2", title: "Session (fork)", turnCount: 5, prompt: null, promptTruncated: false });
-  assert.equal(calls.length, 2);
+  // Opening as a child forwards the flag to the host.
+  const child = await branch.fork(epoch, project, "s1", "run-4", capability, true);
+  assert.equal(child.kind, "forked");
+  assert.deepEqual(calls[2], { expectedHostEpoch: epoch, ...project, sessionId: "s1", beforeRunId: "run-4", title: null, openAsChild: true });
+  assert.equal(calls.length, 3);
   assert.equal(branch.busy(), false);
 });
 

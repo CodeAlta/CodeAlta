@@ -5014,6 +5014,11 @@ public sealed partial class AltaLiveToolTests
             (["session", "fork", session.SessionId, "--worktree", "--no-worktree"], AltaExitCodes.Usage, "usage.worktreeConflict"),
             (["session", "fork", session.SessionId, "--base", "main"], AltaExitCodes.Usage, "usage.invalidBase"),
             (["session", "fork", session.SessionId, "--worktree", "--base=--force"], AltaExitCodes.Usage, "usage.invalidBase"),
+            (["session", "fork", session.SessionId, "--as-child", "--parent", coordinator.SessionId], AltaExitCodes.Usage, "usage.parentConflict"),
+            (["session", "fork", session.SessionId, "--message", "hi", "--stdin"], AltaExitCodes.Usage, "usage.messageConflict"),
+            (["session", "fork", session.SessionId, "--no-wait"], AltaExitCodes.Usage, "usage.noWaitWithoutMessage"),
+            (["session", "fork", session.SessionId, "--message", "   "], AltaExitCodes.Usage, "usage.missingMessage"),
+            (["session", "fork", session.SessionId, "--stdin"], AltaExitCodes.Usage, "usage.missingMessage"),
             (["session", "fork", "no-such-session"], AltaExitCodes.NotFound, "session.notFound"),
             (["session", "fork", session.SessionId, "--before", "9"], AltaExitCodes.NotFound, "session.turnNotFound"),
             (["session", "fork", session.SessionId, "--before", "0"], AltaExitCodes.NotFound, "session.turnNotFound"),
@@ -5029,6 +5034,64 @@ public sealed partial class AltaLiveToolTests
         }
 
         Assert.AreEqual(forks, await fixture.CountSessionsAsync().ConfigureAwait(false), "A refused fork creates no session.");
+    }
+
+    [TestMethod]
+    public async Task SessionFork_AsChildAndImmediateMessage_WorkForCliAndAgents()
+    {
+        using var root = TempDirectory.Create();
+        await using var fixture = await BranchFixture.CreateAsync(root).ConfigureAwait(false);
+        var session = await fixture.CreateSessionAsync("Review").ConfigureAwait(false);
+        foreach (var prompt in new[] { "one", "two", "three" })
+        {
+            await fixture.SendAsync(session.SessionId, prompt).ConfigureAwait(false);
+        }
+
+        // `--as-child` nests the fork under the source session.
+        var asChild = await fixture.Dispatcher.InvokeAsync(
+            ["session", "fork", session.SessionId, "--before", "2", "--as-child"],
+            caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Success, asChild.ExitCode, asChild.Transcript);
+        var asChildRecord = BranchRecords(asChild, "alta.session.forked").Single();
+        var asChildId = asChildRecord.GetProperty("sessionId").GetString()!;
+        Assert.AreEqual(session.SessionId, asChildRecord.GetProperty("parentSessionId").GetString());
+        Assert.AreEqual(session.SessionId, (await fixture.ListedAsync(asChildId).ConfigureAwait(false)).ParentSessionId);
+
+        // `--message` sends the first prompt immediately after creating the fork.
+        var forkAndSend = await fixture.Dispatcher.InvokeAsync(
+            ["session", "fork", session.SessionId, "--before", "3", "--as-child", "--message", "try branch B"],
+            caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Success, forkAndSend.ExitCode, forkAndSend.Transcript);
+        var forkAndSendRecord = BranchRecords(forkAndSend, "alta.session.forked").Single();
+        var forkAndSendId = forkAndSendRecord.GetProperty("sessionId").GetString()!;
+        Assert.AreEqual(session.SessionId, forkAndSendRecord.GetProperty("parentSessionId").GetString());
+        Assert.AreEqual(forkAndSendId, BranchRecords(forkAndSend, "alta.session.submitted").Single().GetProperty("sessionId").GetString());
+        await fixture.WaitIdleAsync(forkAndSendId).ConfigureAwait(false);
+        CollectionAssert.AreEqual(new[] { "one", "two", "try branch B" }, fixture.LastUserTexts(forkAndSendId));
+
+        // `--stdin` with `--no-wait` creates the fork and hands over the first prompt from stdin.
+        var forkStdin = await fixture.Dispatcher.InvokeAsync(
+            ["session", "fork", session.SessionId, "--before", "2", "--stdin", "--no-wait"],
+            stdin: "prompt from stdin",
+            caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Success, forkStdin.ExitCode, forkStdin.Transcript);
+        var forkStdinId = BranchRecords(forkStdin, "alta.session.forked").Single().GetProperty("sessionId").GetString()!;
+        Assert.AreEqual(forkStdinId, BranchRecords(forkStdin, "alta.session.submitted").Single().GetProperty("sessionId").GetString());
+        await fixture.WaitIdleAsync(forkStdinId).ConfigureAwait(false);
+        CollectionAssert.AreEqual(new[] { "one", "prompt from stdin" }, fixture.LastUserTexts(forkStdinId));
+
+        // An agent forking itself with `--as-child --message` creates a sub-agent reporting to itself and yields immediately.
+        var selfFork = await fixture.Dispatcher.InvokeAsync(
+            ["session", "fork", "--before", "2", "--as-child", "--message", "investigate in child"],
+            caller: fixture.Agent(session.SessionId)).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Success, selfFork.ExitCode, selfFork.Transcript);
+        var selfForkRecord = BranchRecords(selfFork, "alta.session.forked").Single();
+        var selfForkId = selfForkRecord.GetProperty("sessionId").GetString()!;
+        Assert.AreEqual(session.SessionId, selfForkRecord.GetProperty("parentSessionId").GetString());
+        var selfSubmitted = BranchRecords(selfFork, "alta.session.submitted").Single();
+        Assert.AreEqual(selfForkId, selfSubmitted.GetProperty("sessionId").GetString());
+        Assert.IsTrue(selfSubmitted.GetProperty("notificationExpected").GetBoolean());
+        await fixture.WaitIdleAsync(selfForkId).ConfigureAwait(false);
     }
 
     [TestMethod]

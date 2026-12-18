@@ -587,7 +587,7 @@ type SessionBookmarkHost = Readonly<{ hub: BookmarksHub; reveals: RevealRequests
  * two changes, which the window of the application carries through (the new session, its tab, the prompt).
  */
 type SessionBranchHost = Readonly<{ requests: BranchRequests;
-  fork: (session: WorkspaceSession, projectId: string | null, beforeRunId: string | null, initialPrompt?: string | null) => Promise<ForkResult>;
+  fork: (session: WorkspaceSession, projectId: string | null, beforeRunId: string | null, initialPrompt?: string | null, openAsChild?: boolean) => Promise<ForkResult>;
   rewind: (session: WorkspaceSession, projectId: string | null, beforeRunId: string, keepRemovedTurns: boolean) => Promise<RewindResult> }>;
 
 const demoMode = import.meta.env.VITE_DEMO_MODE === "true";
@@ -6910,12 +6910,12 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     if (view === "workspace" && owned && currentProjectWritable() && selection) branchHost.requests.open(selection.sessionId, mode);
   }
   // A fork: the new session is listed, given either the optional initial prompt (to send at once) or the prompt of the turn it stops before as its draft, and opened in a tab.
-  async function forkSessionOfPane(row: WorkspaceSession, paneProjectId: string | null, beforeRunId: string | null, open = true, initialPrompt: string | null = null): Promise<ForkResult> {
+  async function forkSessionOfPane(row: WorkspaceSession, paneProjectId: string | null, beforeRunId: string | null, open = true, initialPrompt: string | null = null, openAsChild = false): Promise<ForkResult> {
     const epoch = status?.hostEpoch ?? undefined;
     const target = branchTarget(currentSnapshot.current, row, paneProjectId);
     if (!target) return { kind: "error", code: "scope_missing" };
     const request = open ? branchHost.requests.forSession(row.id) : null;
-    const result = await sessionBranch.fork(epoch, target, row.id, beforeRunId, mutation?.capability);
+    const result = await sessionBranch.fork(epoch, target, row.id, beforeRunId, mutation?.capability, openAsChild);
     if (request && result.kind === "forked") branchHost.requests.close(request);
     if (result.kind === "forked" && creationAlive.current) void showFork(result, epoch!, row.title, open, initialPrompt);
     return result;
@@ -6950,6 +6950,16 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       });
     }
     publishWorkspaceState({ kind: "ready", snapshot: fresh });
+    if (fork.parentSessionId) {
+      const ancestors = ancestorChainOf(fresh.sessions, fork.id);
+      if (ancestors.length > 0) {
+        setProjectTree(current => {
+          let next = expandCardAncestors(current, ancestors);
+          for (const ancestorId of ancestors) next = setCollapsed(next, ancestorId, false);
+          return next;
+        });
+      }
+    }
     if (open || customPrompt) {
       keptSession.current = fork.id;
       // Only arm the send after navigation is admitted. A superseded opening must leave just the saved draft.
@@ -6994,7 +7004,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     else showToast({ message: say("The session was rewound, but the list of sessions could not be read. Refresh the sessions to see it as it is now."), intent: "warning", icon: "warning-sign", timeout: 12_000 });
   }
   branchActions.current = {
-    fork: (row, paneProjectId, beforeRunId, initialPrompt) => forkSessionOfPane(row, paneProjectId, beforeRunId, true, initialPrompt ?? null),
+    fork: (row, paneProjectId, beforeRunId, initialPrompt, openAsChild) => forkSessionOfPane(row, paneProjectId, beforeRunId, true, initialPrompt ?? null, openAsChild ?? false),
     rewind: rewindSessionOfPane,
   };
 
@@ -8460,7 +8470,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     {backgroundDialog?.action === "fork" && dialogRow && rowAccess(dialogRow, backgroundDialog.projectId, backgroundDialog).fork &&
       <SessionBranchDialog key={dialogRow.id} title={plainTitle(dialogRow.title)} request={{ sessionId: dialogRow.id, mode: "fork", promptOffset: null }}
         host={{ readTurns: (before, signal) => readSessionTurns(workspaceApi.sessionTurns, backgroundDialog.hostEpoch!, dialogRow.id, before, signal),
-          fork: (before, initialPrompt) => forkSessionOfPane(dialogRow, backgroundDialog.projectId, before, false, initialPrompt ?? null) }}
+          fork: (before, initialPrompt, openAsChild) => forkSessionOfPane(dialogRow, backgroundDialog.projectId, before, false, initialPrompt ?? null, openAsChild ?? false) }}
         facts={{ canMutate: true }} onClose={() => setBackgroundDialog(null)} />}
     {backgroundDialog?.action === "continue" && backgroundDialog.hostEpoch && snapshot && dialogRow && inCloud(dialogRow)
       && rowAccess(dialogRow, backgroundDialog.projectId, backgroundDialog).open && owned && mutation?.capability.canMutate() &&
@@ -9098,7 +9108,7 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
   const branchEpoch = branch && ownedSession && !demoMode ? status!.hostEpoch! : null;
   const branchDialogHost = useMemo<BranchDialogHost | null>(() => branch && branchEpoch ? {
     readTurns: (beforeTurn, signal) => readSessionTurns(workspaceApi.sessionTurns, branchEpoch, session.id, beforeTurn, signal),
-    fork: (beforeRunId, initialPrompt) => branch.fork(session, selectedProjectId, beforeRunId, initialPrompt ?? null),
+    fork: (beforeRunId, initialPrompt, openAsChild) => branch.fork(session, selectedProjectId, beforeRunId, initialPrompt ?? null, openAsChild ?? false),
     rewind: (beforeRunId, keepRemovedTurns) => branch.rewind(session, selectedProjectId, beforeRunId, keepRemovedTurns),
   } : null, [branch, branchEpoch, session, selectedProjectId]);
   // A request for a session that cannot be changed here is dropped.

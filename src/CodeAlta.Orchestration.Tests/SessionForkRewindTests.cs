@@ -433,6 +433,28 @@ public sealed class SessionForkRewindTests
         // In the instructions of the session alone: what comes before them stays the one of its source.
         StringAssert.Contains(childRequest.SessionInstructions, agent.SessionId);
         Assert.AreEqual(sourceRequest.DeveloperInstructions, childRequest.DeveloperInstructions);
+        Assert.IsTrue(childRequest.IsChildSession, "An agent-created sub-agent fork is a child session at the provider layer.");
+
+        // A user-created child fork nests under its source without agent-delegation instructions or automatic parent notifications.
+        var userChild = await host.RuntimeService.ForkSessionAsync(new SessionForkRequest
+        {
+            SessionId = source.SessionId,
+            ParentSessionId = source.SessionId,
+            CreatedBy = new AltaActorProvenance { Kind = AltaActorProvenance.UserKind, CreatedAt = DateTimeOffset.UtcNow },
+        });
+        Assert.AreEqual("ok", userChild.Status);
+        var listedUserChild = await ListedAsync(host, userChild.Session!.SessionId);
+        Assert.AreEqual(source.SessionId, listedUserChild.ParentSessionId);
+        Assert.IsFalse(SessionRuntimeService.CanNotifyParent(listedUserChild));
+        Assert.IsFalse(SessionRuntimeService.IsNonUserDrivenSession(listedUserChild));
+        await SendAsync(host, listedUserChild, options, "two");
+        var userChildRequest = provider.Requests.Last(request => request.SessionId == userChild.Session.SessionId);
+        Assert.IsFalse(userChildRequest.IsChildSession, "A user-created child fork keeps interactive provider turn behavior.");
+        Assert.AreEqual(AgentInstructionText.Compose(sourceRequest), AgentInstructionText.Compose(userChildRequest),
+            "A user-created child fork keeps the instructions of its source.");
+        var memoryEligible = await host.RuntimeService.ListRecentRootSessionsForMemoryAsync(CancellationToken.None);
+        Assert.IsTrue(memoryEligible.Any(item => item.Session.SessionId == userChild.Session.SessionId));
+        Assert.IsFalse(memoryEligible.Any(item => item.Session.SessionId == child.Session.SessionId));
     }
 
     [TestMethod]

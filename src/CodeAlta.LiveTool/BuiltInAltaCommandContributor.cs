@@ -1519,7 +1519,11 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         command.Add("before=", "The fork stops before this turn: a turn number or a run id from `alta session turns`.", value => options.Before = value);
         command.Add("after=", "The fork keeps the turns up to this one, included: a turn number or a run id.", value => options.After = value);
         command.Add("title=", "Title of the fork. Defaults to the title of the session followed by `(fork)`.", value => options.Title = value);
-        command.Add("parent=", "Make the fork a sub-agent of this session, which changes its instructions.", value => options.ParentSessionId = value);
+        command.Add("parent=", "Make the fork a child of this session. Cannot be combined with --as-child.", value => options.ParentSessionId = value);
+        command.Add("as-child", "Make the fork a child of the session being forked (shorthand for `--parent <session-id>`). Cannot be combined with --parent.", value => options.AsChild = value is not null);
+        command.Add("message=", "Optional first prompt to send immediately in the new fork.", value => options.Message = value);
+        command.Add("stdin", "Read the optional first prompt for the new fork from stdin.", value => options.UseStdin = value is not null);
+        command.Add("no-wait", "With --message or --stdin: return once the first prompt is handed over, not when its turn ends.", value => options.NoWait = value is not null);
         command.Add("worktree", "Create a git worktree for the fork: a checkout of its own, on a new branch `alta/<name>`.", value => options.Worktree = value is not null);
         command.Add("base=", "Branch or commit a new worktree starts from. Defaults to the commit the project folder is on.", value => options.WorktreeBase = value);
         command.Add("no-worktree", "Work in the project folder, also when the session works in a worktree.", value => options.NoWorktree = value is not null);
@@ -1529,17 +1533,18 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             "The session is left as it is and may be running:",
             "a turn in progress is not part of the fork.",
             "Without `--before` or `--after` the fork has every complete turn.",
-            "The fork is a stored session: nothing runs in it until it is sent a prompt,",
+            "Without `--message` or `--stdin`, the fork is a stored session: nothing runs in it until it is sent a prompt,",
             "with `alta session send <fork-id> --stdin`.",
-            "A fork has no parent unless `--parent` names one, also when an agent forks.",
-            "A parent makes the fork a sub-agent, with other instructions than its session:",
-            "its first request then no longer reads the prompt cache of that session.",
+            "With `--message` or `--stdin`, the prompt is sent immediately in the new fork (add `--no-wait` to return once handed over).",
+            "A fork has no parent unless `--parent` or `--as-child` sets one, also when an agent forks.",
+            "When an agent gives a fork a parent (`--parent` or `--as-child`), it becomes a sub-agent reporting back to that parent.",
             "The fork works where the session works: its worktree, or the project folder.",
             "`--worktree` gives it a worktree of its own, which starts from a commit,",
             "and `--no-worktree` sends it to the project folder.",
             "Files are not copied or restored: the fork sees the folder as it is now.",
             "Examples:",
             "  `alta session fork` forks the calling session at its last complete turn",
+            "  `alta session fork --as-child --message \"Try the alternative approach\"`",
             "  `alta session fork <session-id> --before 4 --title \"Other approach\"`",
             "  `alta session fork <session-id> --after <run-id> --worktree`");
         return command;
@@ -3701,8 +3706,44 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             return UsageError(context, "usage.invalidBase", "--base names the branch or commit a new worktree starts from: use it with --worktree.", CommandPath);
         }
 
-        context.ClaimSessionWork(sessionId);
         var parentSessionId = NormalizeOptionalText(options.ParentSessionId);
+        if (options.AsChild && parentSessionId is not null)
+        {
+            return UsageError(context, "usage.parentConflict", "Use either --parent or --as-child, not both.", CommandPath);
+        }
+
+        if (options.Message is not null && options.UseStdin)
+        {
+            return UsageError(context, "usage.messageConflict", "Use either --message or --stdin, not both.", CommandPath);
+        }
+
+        if (options.NoWait && options.Message is null && !options.UseStdin)
+        {
+            return UsageError(context, "usage.noWaitWithoutMessage", "--no-wait applies only when sending a first prompt with --message or --stdin.", CommandPath);
+        }
+
+        string? initialPrompt = null;
+        if (options.Message is not null)
+        {
+            if (string.IsNullOrWhiteSpace(options.Message))
+            {
+                return UsageError(context, "usage.missingMessage", "Prompt text cannot be empty when --message is provided.", CommandPath);
+            }
+
+            initialPrompt = options.Message;
+        }
+        else if (options.UseStdin)
+        {
+            var stdinPrompt = await context.Stdin.ReadToEndAsync(context.CancellationToken).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(stdinPrompt))
+            {
+                return UsageError(context, "usage.missingMessage", "Prompt text from --stdin cannot be empty.", CommandPath);
+            }
+
+            initialPrompt = stdinPrompt;
+        }
+
+        context.ClaimSessionWork(sessionId);
         if (parentSessionId is not null) context.ClaimSessionWork(parentSessionId);
         if (!context.TryGetRequired<SessionRuntimeService>(nameof(SessionRuntimeService), out var runtime))
         {
@@ -3733,6 +3774,24 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             return wider;
         }
 
+        if (initialPrompt is not null)
+        {
+            if (await RefuseOutsideGuardAsync(context, source.SessionId).ConfigureAwait(false) is { } unguarded)
+            {
+                return unguarded;
+            }
+
+            if (!runtime.AcceptsPromptFrom(context.Caller.SourceSessionId, source))
+            {
+                return PromptDenied(context);
+            }
+
+            if (await RefuseWiderToolsAsync(context, runtime => runtime.GetFewestDisabledToolsAsync(source, null, context.CancellationToken), "the fork").ConfigureAwait(false) is { } widerSend)
+            {
+                return widerSend;
+            }
+        }
+
         var point = ResolveTurnPoint(context, snapshot.Turns.Turns, source.SessionId, before, after);
         if (point.ExitCode != AltaExitCodes.Success)
         {
@@ -3746,8 +3805,17 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             return BranchRefused(context, "turn_running", source.SessionId, "forked", asked);
         }
 
-        if (parentSessionId is not null)
+        if (options.AsChild)
         {
+            parentSessionId = source.SessionId;
+        }
+        else if (parentSessionId is not null)
+        {
+            if (await RefuseSessionOfOtherSpaceAsync(context, parentSessionId, "attaches a fork to").ConfigureAwait(false) is { } parentOtherSpace)
+            {
+                return parentOtherSpace;
+            }
+
             // A parent is a session of the host, attached or stored.
             var parent = await runtime.TryGetActiveSessionDescriptorAsync(parentSessionId, context.CancellationToken).ConfigureAwait(false)
                 ?? (await LoadSessionInfosAsync(context).ConfigureAwait(false) is { } infos ? FindSession(infos, parentSessionId)?.Session : null);
@@ -3845,6 +3913,15 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             excludedRunningTurn = next is not null && (point.BeforeRunId is null || string.Equals(next.RunId, snapshot.ActiveRunId, StringComparison.Ordinal)),
             forkedBy,
         });
+        if (initialPrompt is not null)
+        {
+            return await HandleSessionSendAsync(
+                context,
+                fork.SessionId,
+                new PromptOptions { Message = initialPrompt, NoWait = options.NoWait },
+                PromptDispatchKind.Send).ConfigureAwait(false);
+        }
+
         return AltaExitCodes.Success;
     }
 
@@ -8622,6 +8699,14 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         public string? Title { get; set; }
 
         public string? ParentSessionId { get; set; }
+
+        public bool AsChild { get; set; }
+
+        public string? Message { get; set; }
+
+        public bool UseStdin { get; set; }
+
+        public bool NoWait { get; set; }
 
         public bool Worktree { get; set; }
 

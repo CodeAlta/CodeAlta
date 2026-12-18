@@ -2946,7 +2946,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             SystemMessage = systemMessage,
             DeveloperInstructions = developerInstructions,
             SessionInstructions = sessionInstructions,
-            IsChildSession = _options.ParentSessionId is not null,
+            IsChildSession = _options.IsDelegatedChild ?? (_options.ParentSessionId is not null),
             ReasoningEffort = EffectiveEffort(modelInfo, effectiveEffort),
             ContextSize = effectiveContextSize,
             FastMode = effectiveFastMode,

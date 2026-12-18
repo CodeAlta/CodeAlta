@@ -10,7 +10,7 @@ import type { ForkResult, RewindResult } from "./sessionBranchRpc";
 
 type Shown = { mode: BranchMode; promptOffset: string | null; facts: BranchFacts; keep: boolean; initialPrompt?: string | null; revision: number };
 const idle: BranchFacts = { canMutate: true, running: false, question: false, background: 0 };
-const state = { reads: [] as (number | null)[], forks: [] as (string | null)[], forkPrompts: [] as (string | null)[], rewinds: [] as [string, boolean][], closed: 0, points: [] as (string | null)[],
+const state = { reads: [] as (number | null)[], forks: [] as (string | null)[], forkPrompts: [] as (string | null)[], forkChildren: [] as boolean[], rewinds: [] as [string, boolean][], closed: 0, points: [] as (string | null)[],
   keeps: [] as boolean[] };
 let turns: BranchTurn[] = [];
 let activeRunId: string | null = null;
@@ -25,9 +25,10 @@ const host: BranchDialogHost = {
     const end = beforeTurn === null ? turns.length : turns.findIndex(turn => turn.number === beforeTurn);
     return { kind: "ok", turns: turns.slice(Math.max(0, end - 100), end), total: turns.length, activeRunId };
   },
-  async fork(beforeRunId, initialPrompt = null): Promise<ForkResult> {
+  async fork(beforeRunId, initialPrompt = null, openAsChild = false): Promise<ForkResult> {
     state.forks.push(beforeRunId);
     state.forkPrompts.push(initialPrompt ?? null);
+    state.forkChildren.push(openAsChild);
     await held();
     return answer.status ? { kind: "error", code: answer.status }
       : { kind: "forked", target: { scope: "global", projectPath: "/chats" }, sourceId: "session", id: "fork", title: "Session (fork)", turnCount: 1, prompt: null, promptTruncated: false };

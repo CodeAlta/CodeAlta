@@ -76,14 +76,18 @@ export const workspace = {
   sessionTurns: async (request: WorkspaceSessionTurnsRequest) => ({ status: "ok", hostEpoch: request.expectedHostEpoch, sessionId: request.sessionId, total: 0, turns: [], activeRunId: null }),
   forkSession: async (request: WorkspaceForkSessionRequest) => {
     state.forks.push(request);
-    return { ...request, hostEpoch: request.expectedHostEpoch, status: "ok", title: "Test fork", forkSessionId: "forked", turnCount: 0, prompt: null, promptTruncated: false };
+    const id = state.forks.length === 1 ? "forked" : `forked-${state.forks.length}`;
+    const title = state.forks.length === 1 ? "Test fork" : `Test fork ${state.forks.length}`;
+    return { ...request, hostEpoch: request.expectedHostEpoch, status: "ok", title, forkSessionId: id, turnCount: 0, prompt: null, promptTruncated: false };
   },
   snapshot: async (): Promise<WorkspaceSnapshot> => {
     const snapshot = await baseWorkspace.snapshot();
     const title = localStorage.getItem("remoteFixtureTitle") ?? "Remote work";
     const remote = { ...snapshot.sessions[0], id: "remote", title, fullTitle: title, machineId: "test-machine", machineName: "Test machine", remoteState: "idle" };
-    return { ...snapshot, sessions: [...snapshot.sessions, remote,
-      ...(state.forks.length ? [{ ...snapshot.sessions[0], id: "forked", title: "Test fork", fullTitle: "Test fork", providerKey: "fork-provider" }] : []), ...["chat-1", "chat-2"].map(id => ({ ...snapshot.sessions[0],
+    const forks = state.forks.map((request, index) => ({ ...snapshot.sessions[0], id: index === 0 ? "forked" : `forked-${index + 1}`,
+      title: index === 0 ? "Test fork" : `Test fork ${index + 1}`, fullTitle: index === 0 ? "Test fork" : `Test fork ${index + 1}`,
+      providerKey: "fork-provider", parentSessionId: request.openAsChild ? request.sessionId : null }));
+    return { ...snapshot, sessions: [...snapshot.sessions, remote, ...forks, ...["chat-1", "chat-2"].map(id => ({ ...snapshot.sessions[0],
       id, title: id, fullTitle: id, scopeKind: "global", projectId: null, workspacePath: "/fixture/global" }))] };
   },
 };

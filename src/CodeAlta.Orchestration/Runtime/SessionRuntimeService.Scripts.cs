@@ -100,9 +100,19 @@ public sealed partial class SessionRuntimeService
     /// <summary>The refusal of a prompt that would interfere with a script or its cancellation.</summary>
     public const string ScriptChildBusyMessage = "A script still owns this session. Continue it directly after the script closes it or finishes stopping it.";
 
-    /// <summary>Whether a direct prompt can report back to this session's parent. A review critic never does.</summary>
+    /// <summary>
+    /// Whether an actor provenance represents a user-driven action (for example a fork opened as a child in the UI),
+    /// rather than an agent, workflow, automation, or external tool.
+    /// </summary>
+    internal static bool IsUserCreatedActor(AltaActorProvenance? createdBy)
+        => createdBy is not null
+            && string.IsNullOrWhiteSpace(createdBy.SourceSessionId)
+            && string.IsNullOrWhiteSpace(createdBy.AutomationId)
+            && (createdBy.OnBehalfOfUser || string.Equals(createdBy.Kind, AltaActorProvenance.UserKind, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Whether a direct prompt can report back to this session's parent. A review critic or user-created child never does.</summary>
     /// <param name="session">The session taking the prompt.</param>
-    /// <returns>True for an ordinary child or a script child continued directly.</returns>
+    /// <returns>True for an ordinary sub-agent child or a script child continued directly.</returns>
     public static bool CanNotifyParent(SessionViewDescriptor session)
     {
         ArgumentNullException.ThrowIfNull(session);
@@ -111,7 +121,8 @@ public sealed partial class SessionRuntimeService
 
     private static bool CanNotifyParent(string? parentSessionId, AltaActorProvenance? createdBy)
         => !string.IsNullOrWhiteSpace(parentSessionId)
-            && createdBy is not { Kind: AltaActorProvenance.WorkflowKind, PromptProvenance: AgentPromptProvenance.AdaptiveReview };
+            && createdBy is not { Kind: AltaActorProvenance.WorkflowKind, PromptProvenance: AgentPromptProvenance.AdaptiveReview }
+            && !IsUserCreatedActor(createdBy);
 
     // The host queues the answers of grandchildren under AgentSession too. Unlike a direct message, those
     // prompts, jobs, reminders and model fallbacks inherit the recipient; they never change it.

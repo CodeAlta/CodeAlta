@@ -22,7 +22,7 @@ const maximumSearchPages = 30;
 /** What the window asks for: the turns of its session, a fork, a rewind. */
 export type BranchDialogHost = Readonly<{
   readTurns: (beforeTurn: number | null, signal: AbortSignal) => Promise<TurnsRead>;
-  fork: (beforeRunId: string | null, initialPrompt?: string | null) => Promise<ForkResult>;
+  fork: (beforeRunId: string | null, initialPrompt?: string | null, openAsChild?: boolean) => Promise<ForkResult>;
   rewind?: (beforeRunId: string, keepRemovedTurns: boolean) => Promise<RewindResult>;
 }>;
 
@@ -72,12 +72,13 @@ function turnActivity(t: Translate, turn: BranchTurn): string[] {
 const stateLabel = (status: string): MessageKey | null => status === "failed" ? "Failed" : status === "unfinished" ? "Unfinished" : status === "running" ? "Running" : null;
 
 /** The lines that say what a fork at a point does. */
-function forkLines(t: Translate, point: BranchTurn | null, total: number, runningTurn: number | null, hasPrompt: boolean): { text: string; warning?: boolean }[] {
+function forkLines(t: Translate, point: BranchTurn | null, total: number, runningTurn: number | null, hasPrompt: boolean, openAsChild: boolean): { text: string; warning?: boolean }[] {
   const { kept } = forkConsequence(point, total, runningTurn);
   const lines: { text: string; warning?: boolean }[] = [];
   if (point) {
     lines.push({ text: kept === 0 ? t("A new session starts empty: no turn is before this one.")
       : kept === 1 ? t("A new session starts with turn 1 of this session.") : t("A new session starts with turns 1 to {last} of this session.", { last: kept }) });
+    if (openAsChild) lines.push({ text: t("The new session opens as a child of this session.") });
     lines.push({ text: t("This session is not changed.") });
     lines.push({ text: hasPrompt ? t("Your prompt is sent immediately in the new session.")
       : turnSender(point) === "you" ? t("The prompt of turn {number} is put in the composer of the new session, for you to edit and send.", { number: point.number })
@@ -86,6 +87,7 @@ function forkLines(t: Translate, point: BranchTurn | null, total: number, runnin
     lines.push({ text: kept === 0 ? t("A new session starts empty: this session has no finished turn yet.")
       : kept === 1 ? t("A new session starts with the one turn of this session.") : t("A new session starts with all {count} turns of this session.", { count: kept }) });
     if (runningTurn !== null) lines.push({ text: t("The turn that is running now is not copied.") });
+    if (openAsChild) lines.push({ text: t("The new session opens as a child of this session.") });
     lines.push({ text: t("This session is not changed.") });
     lines.push({ text: hasPrompt ? t("Your prompt is sent immediately in the new session.") : t("The composer of the new session starts empty.") });
   }
@@ -139,6 +141,7 @@ export function SessionBranchDialog({ title, request, host, facts, keepRemovedTu
   const [query, setQuery] = useState("");
   const [onlyMine, setOnlyMine] = useState(true);
   const [keep, setKeep] = useState(keepRemovedTurns ?? true);
+  const [openAsChild, setOpenAsChild] = useState(false);
   const [forkPrompt, setForkPrompt] = useState(request.initialPrompt ?? "");
   const [loaded, setLoaded] = useState<{ turns: readonly BranchTurn[]; total: number; activeRunId: string | null } | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -252,7 +255,7 @@ export function SessionBranchDialog({ title, request, host, facts, keepRemovedTu
     const initialPrompt = mode === "fork" && editorValue.trim() ? editorValue : null;
     const fromPromptEditor = !!promptEditor.current?.contains(document.activeElement);
     setBusy(mode); setFailure(null);
-    const result = mode === "fork" ? await hostRef.current.fork(point?.runId ?? null, initialPrompt) : await rewind!(point!.runId, keep);
+    const result = mode === "fork" ? await hostRef.current.fork(point?.runId ?? null, initialPrompt, openAsChild) : await rewind!(point!.runId, keep);
     if (!alive.current) return;
     setBusy(null);
     if (result.kind !== "error") { onClose(); return; }
@@ -269,7 +272,7 @@ export function SessionBranchDialog({ title, request, host, facts, keepRemovedTu
   const hasForkPrompt = mode === "fork" && !!forkPrompt.trim();
   const status = loadError ? null : !loaded ? t("Loading turns…") : turnCountText(t, total);
   const actionLabel = mode === "fork" ? t(hasForkPrompt ? "Fork and send" : "Fork") : !keep && point ? t("Rewind and delete") : t("Rewind");
-  const lines = !loaded || !row || row.kind === "more" ? [] : mode === "fork" ? forkLines(t, point, total, runningTurn, hasForkPrompt)
+  const lines = !loaded || !row || row.kind === "more" ? [] : mode === "fork" ? forkLines(t, point, total, runningTurn, hasForkPrompt, openAsChild)
     : point ? rewindLines(t, point, total, keep, title, "draft" in facts && facts.draft === true) : [];
   const activity = point ? turnActivity(t, point) : [];
   const pointState = point ? stateLabel(point.status) : null;
@@ -417,6 +420,8 @@ export function SessionBranchDialog({ title, request, host, facts, keepRemovedTu
         />
       </div>}
       <div className="branch-actions">
+        {mode === "fork" && <Checkbox className="branch-open-as-child" checked={openAsChild} disabled={!!busy || !facts.canMutate || uncertain} label={t("Open as child")}
+          onChange={event => setOpenAsChild(event.currentTarget.checked)} />}
         {mode === "rewind" && <Checkbox className="branch-keep" checked={keep} disabled={!!busy} label={t("Keep the removed turns in a separate session")}
           onChange={event => chooseKeep(event.currentTarget.checked)} />}
         <span className="branch-outcome">

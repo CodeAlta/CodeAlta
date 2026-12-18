@@ -5,6 +5,9 @@ namespace CodeAlta.Catalog;
 /// </summary>
 public sealed record AltaActorProvenance
 {
+    /// <summary>The <see cref="Kind"/> of a user-driven action, such as a fork opened as a child in the UI.</summary>
+    public const string UserKind = "user";
+
     /// <summary>The <see cref="Kind"/> of an automation: a session it starts names it in <see cref="AutomationId"/>.</summary>
     public const string AutomationKind = "automation";
 

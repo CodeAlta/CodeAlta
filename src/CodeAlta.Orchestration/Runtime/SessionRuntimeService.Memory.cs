@@ -68,6 +68,7 @@ public sealed partial class SessionRuntimeService
     internal static bool IsNonUserDrivenSession(SessionViewDescriptor session)
     {
         if (session.Kind == SessionViewKind.InternalSession) return true;
+        if (IsUserCreatedActor(session.CreatedBy)) return false;
         if (!string.IsNullOrWhiteSpace(session.ParentSessionId)) return true;
         if (session.CreatedBy is { } creator)
         {
@@ -748,7 +749,7 @@ public sealed partial class SessionRuntimeService
         var results = new List<(SessionViewDescriptor, ProjectDescriptor?)>();
         foreach (var session in all.OrderByDescending(static s => s.LastActiveAt).Take(25))
         {
-            if (!string.IsNullOrWhiteSpace(session.ParentSessionId) || !string.IsNullOrWhiteSpace(session.CreatedBy?.SourceSessionId))
+            if (IsNonUserDrivenSession(session))
             {
                 continue;
             }

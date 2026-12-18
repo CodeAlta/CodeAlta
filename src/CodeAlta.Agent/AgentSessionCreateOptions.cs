@@ -19,6 +19,12 @@ public class AgentSessionCreateOptions
     public string? ParentSessionId { get; init; }
 
     /// <summary>
+    /// Gets or initializes whether this session is a delegated child session (sub-agent) for provider-level turn behavior
+    /// such as persistent-mode budget guidance. When <see langword="null"/>, defaults to <see cref="ParentSessionId"/> being set.
+    /// </summary>
+    public bool? IsDelegatedChild { get; init; }
+
+    /// <summary>
     /// Gets or initializes the session that directly created this session, when different from <see cref="ParentSessionId" />.
     /// </summary>
     public string? CreatedBySessionId { get; init; }

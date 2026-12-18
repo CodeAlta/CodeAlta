@@ -235,7 +235,7 @@ The last two turns of the review session went the wrong way. Rewind it to before
 
 The agent finds the turn with `alta session turns`, by its number or its run id, then runs:
 
-- `alta session fork [<session-id>] [--before <turn> | --after <turn>]`: a new session with the turns up to that point, beside its source. The source may be running; the turn in progress is left out, so a session can fork itself. `--parent <session-id>` makes the fork a sub-agent, and `--worktree` gives it its own git worktree, so two attempts do not write the same files.
+- `alta session fork [<session-id>] [--before <turn> | --after <turn>]`: a new session with the turns up to that point, beside its source. The source may be running; the turn in progress is left out, so a session can fork itself. `--parent <session-id>` or `--as-child` makes the fork a child session, `--message` or `--stdin` sends its first prompt immediately (with `--no-wait` to return once handed over), and `--worktree` gives it its own git worktree, so two attempts do not write the same files.
 - `alta session rewind <session-id> (--before <turn> | --after <turn>)`: removes that turn and all later ones. The session must be idle, and cannot rewind itself. The session as it was is kept as "… (before rewind)", unless the agent passes `--discard`.
 
 > [!WARNING]

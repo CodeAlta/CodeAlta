@@ -118,17 +118,30 @@ public sealed partial class SessionRuntimeService
             return state;
         }
 
-        return summary is not null && RestoresPromptSuggestions(summary.ParentSessionId)
-            && AgentPromptSuggestionEvent.Normalize(summary.PromptSuggestion) is { } text
+        if (summary is null || AgentPromptSuggestionEvent.Normalize(summary.PromptSuggestion) is not { } text)
+        {
+            return state;
+        }
+
+        AltaActorProvenance? createdBy = null;
+        if (!string.IsNullOrWhiteSpace(summary.ParentSessionId))
+        {
+            var metadata = await _sessionViewCatalog.JournalStore.CreateSessionStore().GetSessionAsync(state.SessionId, token).ConfigureAwait(false);
+            createdBy = DeserializeCachedCreatedBy(metadata?.ViewState?.CreatedByJson);
+        }
+
+        return RestoresPromptSuggestions(summary.ParentSessionId, createdBy)
             ? state with { PromptSuggestion = text, PromptSuggestionRunId = summary.PromptSuggestionRunId?.Value }
             : state;
     }
 
     // Whether a suggestion a session keeps is offered again: as the session would be asked for one now (see the
-    // PromptSuggestions options of an attachment), in a host that shows them, for a session without parent, while the
-    // user wants them.
-    private bool RestoresPromptSuggestions(string? parentSessionId)
-        => ShowsPromptSuggestions && string.IsNullOrWhiteSpace(parentSessionId) && _configStore.LoadGlobalPromptSuggestions();
+    // PromptSuggestions options of an attachment), in a host that shows them, for a session without parent or a
+    // user-created child session, while the user wants them.
+    private bool RestoresPromptSuggestions(string? parentSessionId, AltaActorProvenance? createdBy = null)
+        => ShowsPromptSuggestions
+            && (string.IsNullOrWhiteSpace(parentSessionId) || IsUserCreatedActor(createdBy))
+            && _configStore.LoadGlobalPromptSuggestions();
 
     // The project the header of a project session names, as the runtime binds the session (by its folder) and the lists
     // show it: the one it records, or, when that is no project of the catalog, the project of the catalog in its folder

@@ -93,14 +93,14 @@ export function createSessionBranch(invokeFork: InvokeFork, invokeRewind: Invoke
     busy: () => active,
     /** Forks a session before the turn of `beforeRunId`, or at its end when it is null. */
     async fork(epoch: string | undefined, target: BranchTarget, sessionId: string, beforeRunId: string | null,
-      capability: Capability | undefined): Promise<ForkResult> {
+      capability: Capability | undefined, openAsChild = false): Promise<ForkResult> {
       const refused = refusal(epoch, target, sessionId, capability);
       if (refused) return { kind: "error", code: refused };
       if (beforeRunId !== null && !valid(beforeRunId, 256)) return { kind: "error", code: "invalid_scope" };
       active = true;
       const kept = frozen(target);
       const request: WorkspaceForkSessionRequest = { expectedHostEpoch: epoch!, scope: kept.scope, projectId: kept.scope === "project" ? kept.projectId : null,
-        projectPath: kept.projectPath, sessionId, beforeRunId, title: null };
+        projectPath: kept.projectPath, sessionId, beforeRunId, title: null, openAsChild };
       try {
         const response = await invokeFork(request, { timeoutMilliseconds: 120_000 });
         const code = unconfirmed(response, request, capability!, "fork_unconfirmed");

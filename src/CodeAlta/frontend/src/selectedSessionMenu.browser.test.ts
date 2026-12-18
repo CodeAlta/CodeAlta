@@ -157,8 +157,19 @@ test("the selected-scope Explorer menu reads plugins below App's provider and ac
     await until("!!document.querySelector('.branch-act:not(:disabled)')", "fork without a source tab");
     await evaluate("document.querySelector('.branch-act').click()");
     await until(`!!${row("forked")} && !document.querySelector('.session-branch-dialog')`, "fork created in background");
-    assert.deepEqual(await evaluate("selectedMenuFixture.state.forks.map(r=>[r.sessionId,r.projectId])"), [["two", "project"]]);
+    assert.deepEqual(await evaluate("selectedMenuFixture.state.forks.map(r=>[r.sessionId,r.projectId,r.openAsChild])"), [["two", "project", false]]);
     assert.deepEqual(await evaluate(selection), projectSelection);
+    // Checking Open as child nests the fork directly under its source row in the Explorer.
+    await openMenu("two");
+    await evaluate(`${entries}.find(item=>item.textContent.startsWith("Fork…")).click()`);
+    await until("!!document.querySelector('.branch-open-as-child input') && !!document.querySelector('.branch-act:not(:disabled)')", "fork dialog with Open as child");
+    await evaluate("document.querySelector('.branch-open-as-child input').click()");
+    await until("document.querySelector('.branch-open-as-child input').checked === true", "Open as child checked");
+    await evaluate("document.querySelector('.branch-act').click()");
+    await until(`!!${row("forked-2")} && !document.querySelector('.session-branch-dialog')`, "child fork created and visible under its parent");
+    assert.deepEqual(await evaluate("selectedMenuFixture.state.forks.map(r=>[r.sessionId,r.projectId,r.openAsChild])"), [["two", "project", false], ["two", "project", true]]);
+    assert.equal(await evaluate(`parseFloat(getComputedStyle(${row("forked-2")}.firstElementChild).paddingLeft) > parseFloat(getComputedStyle(${row("two")}.firstElementChild).paddingLeft)`), true, "child fork is indented under its source");
+    assert.equal(await evaluate(`${row("two")}.firstElementChild.getAttribute('aria-expanded')`), "true", "source row is expanded to show the child fork");
     await openMenu("forked");
     await evaluate(`${entries}.find(item=>item.textContent.startsWith("Remote Control")).click()`);
     await until("!!document.querySelector('[data-remote-control-on]')", "Remote Control beside the unopened row");

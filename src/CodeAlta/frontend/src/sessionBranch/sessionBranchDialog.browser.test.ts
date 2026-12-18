@@ -108,8 +108,8 @@ test("the window of a fork or a rewind lists the points of a session, says what 
     assert.equal(await evaluate(`${dialog}.querySelector('.reference-status').textContent`), "5 turns");
     assert.match(await evaluate<string>(consequence), /Turn 5, the last one, is removed from this session\.\nThe session then ends after turn 4\.\nThe prompt of turn 5 is put back in the composer, for you to edit and send\.\nFiles changed by this turn are not restored\.\nThe session as it is now is kept in a separate session, named after this one and marked “before rewind”\./);
     assert.equal(await evaluate(`${act}.textContent + '|' + ${act}.disabled + '|' + ${dialog}.querySelector('.branch-keep input').checked`), "Rewind|false|true");
-    // Rewind mode NEVER shows the Fork prompt editor.
-    assert.equal(await evaluate(`!${dialog}.querySelector('.branch-fork-prompt') && !${dialog}.querySelector('.branch-fork-editor')`), true);
+    // Rewind mode NEVER shows the Fork prompt editor or Open as child checkbox.
+    assert.equal(await evaluate(`!${dialog}.querySelector('.branch-fork-prompt') && !${dialog}.querySelector('.branch-fork-editor') && !${dialog}.querySelector('.branch-open-as-child')`), true);
     assert.deepEqual(await reads(), [null]);
 
     // The arrows move the selection, and the preview says the numbers of the turn that is selected.
@@ -134,9 +134,9 @@ test("the window of a fork or a rewind lists the points of a session, says what 
     // Tab in the filter switches to Fork: the end of the session is where a fork starts from.
     await press("Tab");
     assert.equal(await wait(`${mode}==='fork'`), true);
-    // Fork mode shows the optional Monaco Markdown prompt editor.
+    // Fork mode shows the optional Monaco Markdown prompt editor and the Open as child checkbox (unchecked by default).
     assert.equal(await wait(`!!${dialog}.querySelector('.branch-fork-prompt') && !!${dialog}.querySelector('.branch-fork-editor .monaco-editor')`), true);
-    assert.equal(await evaluate(`${dialog}.querySelector('[role=radio][aria-checked=true]').textContent + '|' + ${act}.textContent + '|' + ${act}.disabled + '|' + !${dialog}.querySelector('.branch-keep')`), "Fork|Fork|false|true");
+    assert.equal(await evaluate(`${dialog}.querySelector('[role=radio][aria-checked=true]').textContent + '|' + ${act}.textContent + '|' + ${act}.disabled + '|' + !${dialog}.querySelector('.branch-keep') + '|' + ${dialog}.querySelector('.branch-open-as-child input').checked`), "Fork|Fork|false|true|false");
     assert.match(await evaluate<string>(consequence), /A new session starts with all 5 turns of this session\.\nThis session is not changed\.\nThe composer of the new session starts empty\./);
     assert.equal(await evaluate(`document.activeElement===${dialog}.querySelector('input[type=search]')`), true, "Tab keeps the focus in the filter.");
     // Back to Rewind from the end of the session: the last turn is selected instead.
@@ -221,7 +221,41 @@ test("the window of a fork or a rewind lists the points of a session, says what 
     assert.equal(await wait(`!${dialog}`), true);
     assert.deepEqual(await state("forks"), ["run-2"]);
     assert.deepEqual(await state("forkPrompts"), [null]);
+    assert.equal(await evaluate("branchFixture.state.forkChildren.at(-1)"), false);
     assert.equal(await state("closed"), 3);
+
+    // Open as child checkbox: updates summary, survives Fork/Rewind switch, submits openAsChild=true, and resets on reopen.
+    await evaluate("branchFixture.state.forks.length=0; branchFixture.state.forkPrompts.length=0; branchFixture.state.forkChildren.length=0; branchFixture.show('fork')");
+    assert.equal(await wait(`${dialog} && ${dialog}.querySelector('.branch-open-as-child input')?.checked === false`), true);
+    assert.doesNotMatch(await evaluate<string>(consequence), /opens as a child/);
+    await evaluate(`${dialog}.querySelector('.branch-open-as-child input').click()`);
+    assert.equal(await wait(`${dialog}.querySelector('.branch-open-as-child input').checked === true`), true);
+    assert.match(await evaluate<string>(consequence), /The new session opens as a child of this session\./);
+    // Switching to Rewind hides Open as child; switching back to Fork keeps it checked.
+    await evaluate(`${dialog}.querySelector('[role=radio][data-mode=rewind]').click()`);
+    assert.equal(await wait(`${mode}==='rewind' && !${dialog}.querySelector('.branch-open-as-child')`), true);
+    await evaluate(`${dialog}.querySelector('[role=radio][data-mode=fork]').click()`);
+    assert.equal(await wait(`${mode}==='fork' && ${dialog}.querySelector('.branch-open-as-child input')?.checked === true`), true);
+    await evaluate(`${dialog}.querySelector('input[type=search]').focus()`);
+    await press("Enter");
+    assert.equal(await wait(`!${dialog}`), true);
+    assert.deepEqual(await state("forks"), ["run-5"]);
+    assert.deepEqual(await state("forkPrompts"), [null]);
+    assert.deepEqual(await state("forkChildren"), [true]);
+
+    // Reopening the dialog resets Open as child back to unchecked, and works together with an initial prompt (/fork <prompt>).
+    await evaluate("branchFixture.state.forks.length=0; branchFixture.state.forkPrompts.length=0; branchFixture.state.forkChildren.length=0; branchFixture.show('fork', null, {}, true, 'Inspect child branch')");
+    assert.equal(await wait(`${dialog} && ${dialog}.querySelector('.branch-open-as-child input')?.checked === false`), true);
+    await evaluate(`${dialog}.querySelector('.branch-open-as-child input').click()`);
+    assert.equal(await wait(`${dialog}.querySelector('.branch-open-as-child input').checked === true`), true);
+    assert.equal(await evaluate(`${act}.textContent`), "Fork and send");
+    assert.match(await evaluate<string>(consequence), /The new session opens as a child of this session\.[\s\S]*Your prompt is sent immediately in the new session\./);
+    await evaluate(`${dialog}.querySelector('input[type=search]').focus()`);
+    await press("Enter");
+    assert.equal(await wait(`!${dialog}`), true);
+    assert.deepEqual(await state("forks"), [null]);
+    assert.deepEqual(await state("forkPrompts"), ["Inspect child branch"]);
+    assert.deepEqual(await state("forkChildren"), [true]);
 
     // Optional Fork prompt editor: multiline Markdown, arrow keys & Enter behave naturally, Ctrl+Enter forks & sends, Rewind hides it.
     await evaluate("branchFixture.state.forks.length=0; branchFixture.state.forkPrompts.length=0; branchFixture.show('fork')");
@@ -372,7 +406,7 @@ test("the window of a fork or a rewind lists the points of a session, says what 
     assert.equal(await evaluate(`${dialog}.querySelector('.branch-preview').getBoundingClientRect().bottom <= ${dialog}.querySelector('.branch-fork-prompt').getBoundingClientRect().top + 1`), true, "the stacked preview does not overlap a tall editor");
     for (const theme of ["dark", "light"]) {
       await evaluate(`document.documentElement.dataset.theme=${JSON.stringify(theme)}; document.body.classList.toggle('bp6-dark', ${theme === "dark"})`);
-      assert.equal(await evaluate(`[...${dialog}.querySelectorAll('.app-window-body,.branch-panes,.branch-list,.branch-preview,.branch-fork-prompt')].every(part=>part.scrollWidth<=part.clientWidth+1) && ${dialog}.querySelector('.app-window').getBoundingClientRect().right<=innerWidth`), true);
+      assert.equal(await evaluate(`[...${dialog}.querySelectorAll('.app-window-body,.branch-panes,.branch-list,.branch-preview,.branch-fork-prompt,.branch-actions')].every(part=>part.scrollWidth<=part.clientWidth+1) && ${dialog}.querySelector('.app-window').getBoundingClientRect().right<=innerWidth`), true);
     }
     await evaluate(`${dialog}.querySelector('.branch-fork-editor').focus()`);
     await press("Escape");

@@ -45,7 +45,7 @@ public sealed class WorkspaceSessionReplyTests
             await RepeatAsync(Inline(new WorkspaceService(reads, catalog, Epoch, delete) { CatalogReplyOptions = TaskCreationOptions.None }), "delete", "ok",
                 rpc => rpc.DeleteSessionAsync(new(Epoch, "global", null, global, "exact", "Title"), CancellationToken.None), reply => reply.Status);
 
-            Func<string, string?, string, string?, string?, Task<SessionBranchOutcome>> fork = async (_, _, _, _, _) => { await Task.Yield(); return new("session_in_use"); };
+            Func<string, string?, string, string?, string?, bool, Task<SessionBranchOutcome>> fork = async (_, _, _, _, _, _) => { await Task.Yield(); return new("session_in_use"); };
             Func<string, string?, string, string, bool, Task<SessionBranchOutcome>> rewind = async (_, _, _, _, _) => { await Task.Yield(); return new("session_in_use"); };
             await RepeatAsync(Inline(new WorkspaceService(reads, catalog, Epoch, fork, rewind) { CatalogReplyOptions = TaskCreationOptions.None }), "fork", "session_in_use",
                 rpc => rpc.ForkSessionAsync(new(Epoch, "global", null, global, "exact", null, null), CancellationToken.None), reply => reply.Status);

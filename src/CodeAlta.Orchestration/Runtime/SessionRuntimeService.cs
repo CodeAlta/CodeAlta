@@ -2496,6 +2496,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         {
             SessionId = requestedSessionId,
             ParentSessionId = NormalizeOptionalText(session.ParentSessionId),
+            IsDelegatedChild = !string.IsNullOrWhiteSpace(session.ParentSessionId) && !IsUserCreatedActor(session.CreatedBy),
             CreatedBySessionId = NormalizeOptionalText(session.CreatedBy?.SourceSessionId),
             NoParent = session.CreatedBy?.NoParent == true,
             // The journal header records this instant; the provider's own record must not name a later one.
@@ -2507,7 +2508,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             TitleInstructions = _instructionTemplateProvider.DisabledPromptFeatures.Contains(PromptFeatures.SessionTitle) ? null : SessionTitleGuidance,
             // A suggestion is for somebody who reads it and writes the next prompt: not in a host that shows none,
             // and not for a session an agent drives. The setting is read at each prompt.
-            PromptSuggestions = ShowsPromptSuggestions && string.IsNullOrWhiteSpace(session.ParentSessionId),
+            PromptSuggestions = ShowsPromptSuggestions && (string.IsNullOrWhiteSpace(session.ParentSessionId) || IsUserCreatedActor(session.CreatedBy)),
             PromptSuggestionInstructions = PromptSuggestionGuidance,
             PromptSuggestionsEnabled = _configStore.LoadGlobalPromptSuggestions,
             ProviderKey = providerKey,
@@ -2715,7 +2716,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
 
         // A session attached again offers what its last run suggested, before the attachment observes anything, when it
         // would be asked for one now.
-        if (!startNewSession && RestoresPromptSuggestions(NormalizeOptionalText(session.ParentSessionId) ?? recordedSummary?.ParentSessionId))
+        if (!startNewSession && RestoresPromptSuggestions(NormalizeOptionalText(session.ParentSessionId) ?? recordedSummary?.ParentSessionId, session.CreatedBy))
             entry.SeedPromptSuggestion(recordedSummary?.PromptSuggestion, recordedSummary?.PromptSuggestionRunId?.Value);
         projector.Entry = entry;
         var subscription = await _agentHub.SubscribeSessionEventsAsync(
@@ -5489,7 +5490,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 // Capture admission before the mailbox handoff, Project publication, or final-answer
                 // candidate update. Entry lineage is immutable. The original forwarding operation owns
                 // this claim, not an observer's wait or the use released before independent delivery.
-                if (!string.IsNullOrWhiteSpace(projector.Entry!.ParentSessionId)
+                if (CanNotifyParent(projector.Entry!.ParentSessionId, projector.Entry.CreatedBy)
                     && @event is AgentContentCompletedEvent { Kind: AgentContentKind.Assistant }
                         or AgentErrorEvent or AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.Idle })
                     parentNotificationClaim = ClaimRetentionWork(sessionId, projector.Entry.ParentSessionId,
@@ -6359,7 +6360,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             TitleSource = titleSource,
             Summary = session.LatestSummary,
             ParentSessionId = NormalizeOptionalText(session.ParentSessionId),
-            CreatedBySessionId = NormalizeOptionalText(session.CreatedBy?.SourceSessionId ?? session.ParentSessionId),
+            CreatedBySessionId = IsUserCreatedActor(session.CreatedBy) ? null : NormalizeOptionalText(session.CreatedBy?.SourceSessionId ?? session.ParentSessionId),
             NoParent = session.CreatedBy?.NoParent == true,
             ForkedFrom = session.ForkedFrom,
             RewindCount = session.RewindCount,

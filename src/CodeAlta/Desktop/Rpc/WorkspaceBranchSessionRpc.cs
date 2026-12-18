@@ -18,12 +18,12 @@ internal sealed partial class WorkspaceService
 
     private readonly Func<string, CancellationToken, Task<SessionTurnsSnapshot?>>? _readTurns;
     private readonly Func<string, long, CancellationToken, Task<AgentEvent?>>? _readRecord;
-    private readonly Func<string, string?, string, string?, string?, Task<SessionBranchOutcome>>? _forkSession;
+    private readonly Func<string, string?, string, string?, string?, bool, Task<SessionBranchOutcome>>? _forkSession;
     private readonly Func<string, string?, string, string, bool, Task<SessionBranchOutcome>>? _rewindSession;
     private Task? _branchWork;
 
     internal WorkspaceService(OwnedSessionWorkspace reads, CodeAlta.Catalog.ProjectCatalog catalog, string epoch,
-        Func<string, string?, string, string?, string?, Task<SessionBranchOutcome>> forkSession,
+        Func<string, string?, string, string?, string?, bool, Task<SessionBranchOutcome>> forkSession,
         Func<string, string?, string, string, bool, Task<SessionBranchOutcome>> rewindSession) : this(reads, catalog, epoch)
     {
         ArgumentNullException.ThrowIfNull(forkSession);
@@ -156,7 +156,7 @@ internal sealed partial class WorkspaceService
                 return;
             }
 
-            var outcome = await _forkSession!(request.SessionId, request.ProjectId, request.ProjectPath!, request.BeforeRunId, request.Title).ConfigureAwait(false);
+            var outcome = await _forkSession!(request.SessionId, request.ProjectId, request.ProjectPath!, request.BeforeRunId, request.Title, request.OpenAsChild).ConfigureAwait(false);
             if (outcome.Status != "ok" || outcome.Session is null)
             {
                 response = Reply(outcome.Status == "ok" ? "fork_unconfirmed" : outcome.Status);
@@ -308,7 +308,7 @@ internal sealed record WorkspaceSessionTurnsResponse(string Status, string? Host
     int Total, string? ActiveRunId, HistoryRevision? Revision);
 
 internal sealed record WorkspaceForkSessionRequest(string ExpectedHostEpoch, string Scope, string? ProjectId, string? ProjectPath,
-    string SessionId, string? BeforeRunId, string? Title);
+    string SessionId, string? BeforeRunId, string? Title, bool OpenAsChild = false);
 
 /// <summary>The fork. <paramref name="Prompt"/> is the prompt of the turn the fork stops before, for the composer.</summary>
 internal sealed record WorkspaceForkSessionResponse(string Status, string? HostEpoch, string? Scope, string? ProjectId, string? ProjectPath,

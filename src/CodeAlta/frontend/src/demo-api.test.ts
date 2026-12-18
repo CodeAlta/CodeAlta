@@ -32,7 +32,7 @@ test("browser demo history follows the selected session and has no paging", asyn
 test("browser demo answers that it has no turn to list, no session to fork and none to rewind", async () => {
   const turns = await workspace.sessionTurns({ expectedHostEpoch: "demo", sessionId: "demo-active", beforeTurn: null });
   assert.deepEqual([turns.status, turns.sessionId, turns.turns.length, turns.total], ["unconfigured", "demo-active", 0, 0]);
-  const fork = await workspace.forkSession({ expectedHostEpoch: "demo", scope: "global", projectId: null, projectPath: null, sessionId: "demo-active", beforeRunId: null, title: null });
+  const fork = await workspace.forkSession({ expectedHostEpoch: "demo", scope: "global", projectId: null, projectPath: null, sessionId: "demo-active", beforeRunId: null, title: null, openAsChild: false });
   assert.deepEqual([fork.status, fork.forkSessionId], ["unconfigured", null]);
   const rewind = await workspace.rewindSession({ expectedHostEpoch: "demo", scope: "global", projectId: null, projectPath: null, sessionId: "demo-active", beforeRunId: "run", keepRemovedTurns: true });
   assert.deepEqual([rewind.status, rewind.removedTurnCount, rewind.rewindCount], ["unconfigured", 0, 0]);
