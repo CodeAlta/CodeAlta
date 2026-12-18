@@ -731,6 +731,9 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
         void steering.submit(retained.request, queue.signal, capability, settleSteering(item.id, retained.request.expectedRunId));
     }
   }
+  // A run can disappear before the host releases its Send slot. Its receipt settles with the slot.
+  const sendPending = page?.status === "ok" && page.rows.some(row =>
+    row.sessionId === sessionId && row.kind === "Send" && row.state === "pending");
   const liveTexts = liveConnected ? currentLive.snapshot?.session?.text : undefined;
   useEffect(() => {
     if (invalidEpoch || !canAdmit() || !scope.current || scope.current.signal.aborted || runtimeState?.kind !== "ready") return;
@@ -756,7 +759,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
       return;
     }
     const next = staged.find(item => item.kind === "Queue" && item.state === "waiting");
-    if (!next || !idle || loadingChoices || queue.isHeld(next)
+    if (!next || !idle || sendPending || loadingChoices || queue.isHeld(next)
       || staged.some(item => item.kind === "Queue" && (item.state === "sending" || item.state === "uncertain"))) return;
     // The prompt leaves as a Send of this moment: the selection, the project references and the images of one.
     const chosen = selections.current(epoch, sessionId) ?? selection;
@@ -783,7 +786,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
     setSubmittedThinking({ key: request.clientRequestId, runId: null });
     setPluginOutcome(null);
     void submissions.submit(request, queue.signal, capability, settleQueued(claimed.id, request, true), "whenAccepted");
-  }, [stagedRevision, steeringRevision, runtimeState, invalidEpoch, !!retainedSend, composerBusy, epoch, sessionId, liveTexts, loadingChoices, retryTick, selection, choices]);
+  }, [stagedRevision, steeringRevision, runtimeState, invalidEpoch, !!retainedSend, sendPending, composerBusy, epoch, sessionId, liveTexts, loadingChoices, retryTick, selection, choices]);
   // A steering prompt a plugin answered itself never shows in the timeline: its settled receipt says so, and its row
   // leaves the list without waiting for the turn to end.
   useEffect(() => {
@@ -925,6 +928,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
       // without a failed message in the timeline.
       if (result.status === "busy" && !retained && canAdmit() && !signal.aborted
         && queue.add("Queue", epoch, sessionId, request.text, request.images?.length ? request.images : null)) {
+        retryLater();
         submissions.acknowledgeOutgoing([outgoingKey(request)]);
         clearAccepted();
         return;

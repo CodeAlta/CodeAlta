@@ -963,13 +963,21 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
     await evaluate("fixture.finishRun()");
     assert.equal(await wait(idle), true);
 
-    // The host says the session is busy although it looked idle: the prompt joins the queue and leaves later.
-    await evaluate("fixture.sendMode('busy')");
+    // The run has ended but the host still owns its Send until the receipt settles.
+    await evaluate(`fixture.sendMode('busy'); window.fixtureReceiptRows = [{kind:'Send', state:'pending',
+      operationId:crypto.randomUUID(), targetOperationId:null, outcome:null, code:null, runId:null,
+      sessionId:fixture.sendCalls.at(-1).sessionId, clientRequestId:fixture.sendCalls.at(-1).clientRequestId}];
+      window.beforeRead = window.fixtureReceiptReads`);
+    assert.equal(await wait("window.fixtureReceiptReads > window.beforeRead"), true);
     await write("refused"); await enter();
     assert.equal(await wait("fixture.rows()[0]==='Queue:waiting:1:refused' && promptText()===''"), true);
     assert.equal(await evaluate("fixture.echoes().some(echo=>echo.startsWith('failed'))||document.querySelectorAll('.bp6-toast').length>0"), false);
-    await evaluate("fixture.sendMode('accept')");
+    await evaluate("window.beforeRead = window.fixtureReceiptReads");
+    assert.equal(await wait("window.fixtureReceiptReads >= window.beforeRead + 2"), true);
+    assert.equal((await sends()).filter(text => text === "refused").length, 1, "no retries while the previous Send is pending");
+    await evaluate("fixture.sendMode('accept'); window.fixtureReceiptRows = []");
     assert.equal(await wait("fixture.rows().length===0 && fixture.sendCalls.at(-1).text==='refused' && fixture.echoes().includes('accepted:refused')"), true);
+    assert.equal((await sends()).filter(text => text === "refused").length, 2);
     await evaluate("fixture.finishRun()");
     assert.equal(await wait(idle), true);
 
