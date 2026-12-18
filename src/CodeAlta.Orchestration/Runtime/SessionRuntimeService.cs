@@ -979,9 +979,19 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         // An attached session has what it was created with: it never changes while it runs.
         if (_entries.TryGetValue(sessionId, out var entry) && !entry.IsTerminated)
-            return new(entry.SpaceId, entry.ProjectId) { SessionKind = entry.SessionKind, ParentSessionId = NormalizeOptionalText(entry.ParentSessionId) };
+            return new(entry.SpaceId, entry.ProjectId)
+            {
+                SessionKind = entry.SessionKind,
+                ParentSessionId = NormalizeOptionalText(entry.ParentSessionId),
+                CreatedBySessionId = entry.CreatedBy?.NoParent == true ? null : NormalizeOptionalText(entry.CreatedBy?.SourceSessionId),
+            };
         var session = await ResolveOwnedSessionAsync(sessionId, cancellationToken, resolveAgentPrompt: false).ConfigureAwait(false);
-        return session is null ? null : new(session.SpaceId, session.ProjectRef) { SessionKind = session.SessionKind, ParentSessionId = NormalizeOptionalText(session.ParentSessionId) };
+        return session is null ? null : new(session.SpaceId, session.ProjectRef)
+        {
+            SessionKind = session.SessionKind,
+            ParentSessionId = NormalizeOptionalText(session.ParentSessionId),
+            CreatedBySessionId = session.CreatedBy?.NoParent == true ? null : NormalizeOptionalText(session.CreatedBy?.SourceSessionId),
+        };
     }
 
     /// <summary>

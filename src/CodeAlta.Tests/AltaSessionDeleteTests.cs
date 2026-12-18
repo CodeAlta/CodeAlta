@@ -150,8 +150,8 @@ public sealed partial class AltaLiveToolTests
         await ArchiveAsync(fixture, Id(third)).ConfigureAwait(false);
         // The limit of the call is for the work of the command: the user answers the card when they see it.
         // Scale with TestTime so busy CI runners do not exhaust the command budget during pre/post-card disk I/O.
-        var commandLimit = TestTime.Milliseconds(500);
-        var waitPastLimit = commandLimit + TestTime.Milliseconds(200);
+        var commandLimit = TestTime.Seconds(1.5);
+        var waitPastLimit = commandLimit + TestTime.Milliseconds(250);
         var tool = AltaSessionToolFactory.Create(fixture.Dispatcher, new AltaSessionToolOptions { SourceSessionId = Id(caller), DefaultTimeout = commandLimit });
         static JsonElement Delete(string id) => JsonDocument.Parse(JsonSerializer.Serialize(new { args = new[] { "session", "delete", id } })).RootElement;
 

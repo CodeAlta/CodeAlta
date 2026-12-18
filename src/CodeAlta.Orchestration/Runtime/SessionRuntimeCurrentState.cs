@@ -40,6 +40,9 @@ public sealed record SessionSpaceRecord(string? SpaceId, string? ProjectId)
 
     /// <summary>Gets the session that created this one, when one did; <see langword="null"/> otherwise.</summary>
     public string? ParentSessionId { get; init; }
+
+    /// <summary>Gets the creator session link (when created by a session without <c>NoParent</c>); <see langword="null"/> otherwise.</summary>
+    public string? CreatedBySessionId { get; init; }
 }
 
 /// <summary>A session that is at work, and the folder it works in.</summary>

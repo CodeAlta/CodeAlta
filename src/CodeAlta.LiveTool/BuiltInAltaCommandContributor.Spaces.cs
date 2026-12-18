@@ -310,16 +310,22 @@ internal sealed partial class BuiltInAltaCommandContributor
 
         var target = await spaces.ResolveSessionSpaceAsync(record?.SpaceId, record?.ProjectId, context.CancellationToken).ConfigureAwait(false);
         return string.Equals(own.Id, target.Id, StringComparison.Ordinal)
-            || await DescendsFromAsync(context, record?.ParentSessionId, callerId).ConfigureAwait(false)
+            || await DescendsFromAsync(context, record, callerId).ConfigureAwait(false)
             ? null
             : SpaceRefused(context, "space.notOwnSpace",
                 $"A session {what} only sessions of its own space and the sessions it created. This session is in the space '{own.Name}' ({own.Id}); session '{targetSessionId}' is in '{target.Name}' ({target.Id}). " +
                 $"Ask the user to do it from the CodeAlta window.");
     }
 
-    // Whether the parent chain that starts at `parentId` leads to `ancestorId`. The walk stops at a session that
+    // Whether the parent/creator lineage chain of `record` leads to `ancestorId`. The walk stops at a session that
     // cannot be read, at a loop, and after MaxLineageDepth sessions.
-    private static async Task<bool> DescendsFromAsync(AltaCommandContext context, string? parentId, string ancestorId)
+    private static Task<bool> DescendsFromAsync(AltaCommandContext context, string? parentId, string ancestorId)
+        => DescendsFromAsync(context, parentId, createdBySessionId: null, ancestorId);
+
+    private static Task<bool> DescendsFromAsync(AltaCommandContext context, SessionSpaceRecord? record, string ancestorId)
+        => record is null ? Task.FromResult(false) : DescendsFromAsync(context, record.ParentSessionId, record.CreatedBySessionId, ancestorId);
+
+    private static async Task<bool> DescendsFromAsync(AltaCommandContext context, string? parentId, string? createdBySessionId, string ancestorId)
     {
         if (context.Services.Get<SessionRuntimeService>() is not { } runtime)
         {
@@ -327,7 +333,18 @@ internal sealed partial class BuiltInAltaCommandContributor
         }
 
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        for (var id = NormalizeOptionalText(parentId); id is not null && seen.Count < MaxLineageDepth && seen.Add(id);)
+        var queue = new Queue<string>();
+        static void Enqueue(Queue<string> queue, HashSet<string> seen, string? id)
+        {
+            if (NormalizeOptionalText(id) is { } next && seen.Count < MaxLineageDepth && seen.Add(next))
+            {
+                queue.Enqueue(next);
+            }
+        }
+
+        Enqueue(queue, seen, parentId);
+        Enqueue(queue, seen, createdBySessionId);
+        while (queue.TryDequeue(out var id))
         {
             if (string.Equals(id, ancestorId, StringComparison.OrdinalIgnoreCase))
             {
@@ -336,11 +353,15 @@ internal sealed partial class BuiltInAltaCommandContributor
 
             try
             {
-                id = NormalizeOptionalText((await runtime.GetSessionSpaceAsync(id, context.CancellationToken).ConfigureAwait(false))?.ParentSessionId);
+                var next = await runtime.GetSessionSpaceAsync(id, context.CancellationToken).ConfigureAwait(false);
+                if (next is not null)
+                {
+                    Enqueue(queue, seen, next.ParentSessionId);
+                    Enqueue(queue, seen, next.CreatedBySessionId);
+                }
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                return false;
             }
         }
 

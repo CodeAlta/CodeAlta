@@ -5551,14 +5551,14 @@ public sealed partial class AltaLiveToolTests
         StringAssert.Contains(turns.Stdout, "--last=VALUE");
         StringAssert.Contains(Flat(turns.Stdout), "[<session-id>] CodeAlta session id. Defaults to the calling agent session when omitted.");
         StringAssert.Contains(turns.Stdout, "`running`, `completed`, `failed` or `unfinished`");
-        foreach (var option in new[] { "--before=VALUE", "--after=VALUE", "--title=VALUE", "--parent=VALUE", "--worktree", "--base=VALUE", "--no-worktree" })
+        foreach (var option in new[] { "--before=VALUE", "--after=VALUE", "--title=VALUE", "--parent=VALUE", "--as-child", "--message=VALUE", "--stdin", "--no-wait", "--worktree", "--base=VALUE", "--no-worktree" })
         {
             StringAssert.Contains(fork.Stdout, option);
         }
 
         AssertHelpOrder(fork.Stdout, "      --no-worktree", "Examples:");
         StringAssert.Contains(Flat(fork.Stdout), "[<session-id>] CodeAlta session id. Defaults to the calling agent session when omitted.");
-        StringAssert.Contains(fork.Stdout, "A fork has no parent unless `--parent` names one");
+        StringAssert.Contains(fork.Stdout, "A fork has no parent unless `--parent` or `--as-child` sets one");
         StringAssert.Contains(fork.Stdout, "its first request then no longer reads the prompt cache of that session");
         StringAssert.Contains(fork.Stdout, "a turn in progress is not part of the fork");
         StringAssert.Contains(fork.Stdout, "Files are not copied or restored");
@@ -8200,6 +8200,7 @@ public sealed partial class AltaLiveToolTests
     private sealed class StatefulAgentSession(StatefulProviderRuntime owner, ModelProviderId providerId, string sessionId, string workingDirectory) : IAgentSession
     {
         private int _nextRun;
+        private string? _activeRunId;
 
         public ModelProviderId ProviderId => providerId;
 
@@ -8231,6 +8232,7 @@ public sealed partial class AltaLiveToolTests
             }
 
             var runId = new AgentRunId("run-" + Interlocked.Increment(ref _nextRun).ToString(System.Globalization.CultureInfo.InvariantCulture));
+            Volatile.Write(ref _activeRunId, runId.Value);
             owner.SentOptions.Add(options);
             if (owner.PublishRunEventOnSend)
             {
@@ -8239,6 +8241,7 @@ public sealed partial class AltaLiveToolTests
 
             if (owner.PublishIdleBeforeSendReturns)
             {
+                Volatile.Write(ref _activeRunId, null);
                 owner.PublishIdle(sessionId, runId);
             }
 
@@ -8267,6 +8270,11 @@ public sealed partial class AltaLiveToolTests
         public Task AbortAsync(CancellationToken cancellationToken = default)
         {
             owner.RecordAbort();
+            if (Interlocked.Exchange(ref _activeRunId, null) is { } runId)
+            {
+                owner.PublishIdle(sessionId, new AgentRunId(runId));
+            }
+
             return Task.CompletedTask;
         }
 

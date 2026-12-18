@@ -1552,7 +1552,8 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             "with `alta session send <fork-id> --stdin`.",
             "With `--message` or `--stdin`, the prompt is sent immediately in the new fork (add `--no-wait` to return once handed over).",
             "A fork has no parent unless `--parent` or `--as-child` sets one, also when an agent forks.",
-            "When an agent gives a fork a parent (`--parent` or `--as-child`), it becomes a sub-agent reporting back to that parent.",
+            "When an agent gives a fork a parent (`--parent` or `--as-child`), it becomes a sub-agent reporting back to that parent:",
+            "its first request then no longer reads the prompt cache of that session.",
             "The fork works where the session works: its worktree, or the project folder.",
             "`--worktree` gives it a worktree of its own, which starts from a commit,",
             "and `--no-worktree` sends it to the project folder.",
@@ -4800,7 +4801,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             return unguarded;
         }
 
-        var info = await ResolveSessionInfoAsync(context, targetSessionId, includeChildren: subAgents).ConfigureAwait(false);
+        var info = await ResolveSessionInfoAsync(context, targetSessionId).ConfigureAwait(false);
         if (info.ExitCode != AltaExitCodes.Success)
         {
             return info.ExitCode;
@@ -4837,16 +4838,6 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
 
         var treeIds = await runtime.ListSessionTreeAsync(resolvedId, context.CancellationToken).ConfigureAwait(false);
         var descendantIds = new HashSet<string>(treeIds.Skip(1), StringComparer.OrdinalIgnoreCase);
-        var infoById = new Dictionary<string, SessionViewDescriptor>(StringComparer.OrdinalIgnoreCase);
-        foreach (var entry in info.Infos)
-        {
-            infoById.TryAdd(entry.Session.SessionId, entry.Session);
-        }
-
-        foreach (var child in GetChildren(info.Infos, info.Info!, recursive: true))
-        {
-            descendantIds.Add(child.Session.SessionId);
-        }
 
         if (includeSelf && IsTargetingCallingAgentSession(context, resolvedId))
         {
@@ -4873,8 +4864,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
                 return childUnguarded;
             }
 
-            var descriptor = infoById.GetValueOrDefault(descendantId)
-                ?? await runtime.TryGetActiveSessionDescriptorAsync(descendantId, context.CancellationToken).ConfigureAwait(false)
+            var descriptor = await runtime.TryGetActiveSessionDescriptorAsync(descendantId, context.CancellationToken).ConfigureAwait(false)
                 ?? await runtime.TryGetRecoverableSessionAsync(descendantId, context.CancellationToken).ConfigureAwait(false);
             if (descriptor is not null
                 && await RefuseOtherSessionToSandboxAsync(context, descriptor).ConfigureAwait(false) is { } childOutsideSandbox)
