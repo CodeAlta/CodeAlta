@@ -126,12 +126,14 @@ public static class PagePrinter
                   if (!el.complete) state.pending.push(loaded(el));
                 } else {
                   // A newly eager frame can still point at its initial, already complete about:blank.
-                  const doc = el.contentDocument;
-                  if (doc) {
-                    if (doc.readyState !== 'complete' || (lazy && doc.URL === 'about:blank' && el.src && el.src !== 'about:blank'))
-                      state.pending.push(loaded(el));
-                    else collect(doc, state);
-                  }
+                  try {
+                    const doc = el.contentDocument;
+                    if (doc) {
+                      if (doc.readyState !== 'complete' || (lazy && doc.URL === 'about:blank' && el.src && el.src !== 'about:blank'))
+                        state.pending.push(loaded(el));
+                      else collect(doc, state);
+                    }
+                  } catch { }
                 }
               }
               if (el.shadowRoot) collect(el.shadowRoot, state);
