@@ -19,6 +19,7 @@ const edge = browserExecutable;
 // removed from the configuration takes the default provider by itself. The model whose provider offers options (its
 // context, a fast mode) shows them in the form of the Agent chip, and the host is asked for each change.
 const scenarios = [
+  { name: "selection comments follow only their own send, retry, receipt, queue and steer", mac: false, permission: false, outside: false, removed: false, options: false, comments: true },
   { name: "queued Send survives a missed run and a busy exact retry", mac: false, permission: false, outside: false, removed: false, options: false, retry: true },
   { name: "composer sends, enqueues and explicitly steers on Windows", mac: false, permission: false, outside: false, removed: false, options: false },
   { name: "composer sends, enqueues and explicitly steers on macOS", mac: true, permission: false, outside: false, removed: false, options: false },
@@ -35,7 +36,7 @@ const scenarios = [
   { name: "text typed and sent in the same moment is the text the prompt sends or queues", mac: false, permission: false, outside: false, removed: false, options: false, burst: true },
   { name: "a model its provider no longer lists is read again before a Send, which goes once and only as it was asked", mac: false, permission: false, outside: false, removed: false, options: false, gone: true },
 ];
-for (const { name, mac, permission, outside, removed, options, compaction = false, retry = false, remount = false, audio = false, hostDrop = false, side = false, shell = false, burst = false, gone = false } of scenarios) test(name, { skip: !edge, timeout: testLimit(90_000) }, async () => {
+for (const { name, mac, permission, outside, removed, options, compaction = false, comments = false, retry = false, remount = false, audio = false, hostDrop = false, side = false, shell = false, burst = false, gone = false } of scenarios) test(name, { skip: !edge, timeout: testLimit(90_000) }, async () => {
   const root = await mkdtemp(join(tmpdir(), "codealta-composer-"));
   let browser: ReturnType<typeof spawn> | undefined;
   let socket: WebSocket | undefined;
@@ -56,6 +57,7 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
       } }] });
     await writeFile(join(root, "style.css"), readFileSync(new URL("../node_modules/@blueprintjs/core/lib/css/blueprint.css", import.meta.url), "utf8")
       + readFileSync(new URL("./style.css", import.meta.url), "utf8") + readFileSync(new URL("./sideQuestion/sideQuestion.css", import.meta.url), "utf8")
+      + readFileSync(new URL("./selectionComments/selectionComments.css", import.meta.url), "utf8")
       + readFileSync(new URL("./timelineEmphasis/timelineEmphasis.css", import.meta.url), "utf8") + readFileSync(new URL("./shellCommands/shellCommands.css", import.meta.url), "utf8"));
     const page = join(root, "fixture.html");
     const policy = audio ? JSON.parse(await readFile(new URL("../../neoastra.json", import.meta.url), "utf8")).assets.csp : null;
@@ -134,6 +136,60 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
     await command("Page.navigate", { url: pathToFileURL(page).href });
     assert.equal(await wait(`!!document.querySelector('#session-prompt') && ${idle}`), true, exceptions.join("\n"));
 
+    if (comments) {
+      const send = 'document.querySelector(".composer-toolbar [data-composer-command=send]")';
+      const retryButton = 'document.querySelector(\'.composer-toolbar [aria-label="Retry exact request"]\')';
+      await evaluate("fixture.sendMode('lost'); fixture.comment('first')");
+      assert.equal(await wait(`!${send}.disabled`), true);
+      await evaluate(`${send}.click()`);
+      assert.equal(await wait(`${retryButton} && !${retryButton}.disabled`), true);
+      await evaluate(`fixture.comment('second'); fixture.sendMode('accept'); ${retryButton}.click()`);
+      assert.equal(await wait(`fixture.sendCalls.length===2 && !${retryButton} && ${running}`), true);
+      assert.deepEqual(await sends(), ["> passage\n\nfirst", "> passage\n\nfirst"]);
+      assert.deepEqual(await evaluate("fixture.comments()"), ["second"]);
+
+      await write("typed"); await enter();
+      assert.equal(await wait("fixture.rows().length===1 && !fixture.comments().length"), true);
+      assert.deepEqual(await rows(), ["Queue:waiting:1:> passage\n\nsecond\n\n---\n\ntyped"]);
+      await evaluate("fixture.comment('third')");
+      assert.equal(await wait(`!document.querySelector('.composer-toolbar [aria-label="Steer the running turn"]').disabled`), true);
+      await steer();
+      assert.equal(await wait("fixture.steerCalls.length===1 && !fixture.comments().length"), true);
+      assert.deepEqual(await steers(), ["> passage\n\nthird"]);
+      await evaluate("fixture.finishRun()");
+      assert.equal(await wait("fixture.sendCalls.length===3 && fixture.rows().length===0"), true);
+      await evaluate("fixture.finishRun()");
+      assert.equal(await wait(idle), true);
+
+      // A receipt for an ordinary send must not consume a later comment.
+      await evaluate("fixture.sendMode('lost')");
+      await write("plain"); await enter();
+      assert.equal(await wait(`${retryButton} && !${retryButton}.disabled`), true);
+      await evaluate(`fixture.comment('later'); window.fixtureReceiptRows = [{kind:'Send', state:'terminal',
+        operationId:crypto.randomUUID(), targetOperationId:null, outcome:'Completed', code:null, runId:null,
+        sessionId:fixture.sendCalls.at(-1).sessionId, clientRequestId:fixture.sendCalls.at(-1).clientRequestId}]`);
+      assert.equal(await wait(`!${retryButton} && promptText()===''`), true);
+      assert.deepEqual(await evaluate("fixture.comments()"), ["later"]);
+
+      // A Send racing with a run becomes one queue item, not an extra draft.
+      await evaluate(`fixture.sendMode('busy'); ${send}.click()`);
+      assert.equal(await wait("fixture.rows().length===1 && !fixture.comments().length"), true);
+      assert.deepEqual(await rows(), ["Queue:waiting:1:> passage\n\nlater"]);
+      await evaluate("fixture.sendMode('accept')");
+      assert.equal(await wait("fixture.rows().length===0"), true);
+      assert.deepEqual((await sends()).slice(-2), ["> passage\n\nlater", "> passage\n\nlater"]);
+
+      // Too large even before typing: local commands still use just their own text.
+      await evaluate("fixture.comment('a'.repeat(16384)); fixture.comment('b'.repeat(16384))");
+      assert.equal(await wait(`${send}.disabled && !!document.querySelector('.selection-comment-strip-error')`), true);
+      await write("/fork separate");
+      assert.equal(await wait(`!${send}.disabled`), true);
+      await evaluate(`${send}.click()`);
+      assert.equal(await wait("fixture.forkCalls[0]==='separate' && promptText()===''"), true);
+      assert.equal(await evaluate("fixture.comments().length"), 2);
+      assert.deepEqual(exceptions, []);
+      return;
+    }
     if (retry) {
       // No observed run and no terminal row on the first page: a later prompt must still leave.
       await evaluate("fixture.sendMode('short')");

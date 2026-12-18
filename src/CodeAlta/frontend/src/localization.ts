@@ -98,6 +98,7 @@ import { signInMessages } from "./fleet/signInMessages";
 import { managedPolicyMessages } from "./managedPolicy/messages";
 import { memoryMessages } from "./memory/messages";
 import { deepLinkMessages } from "./deepLinks/messages";
+import { selectionCommentMessages } from "./selectionComments/messages";
 // English source keys follow SR's fallback convention. Order: es, fr, de, ja, zh-CN.
 type Row = readonly [string, string, string, string, string];
 function dictionary<T extends Record<string, Row>>(rows: T): Readonly<T> {
@@ -3320,6 +3321,7 @@ export const messages = dictionary({
   ...browserSettingsMessages,
   ...promptInheritanceMessages,
   ...reviewMessages,
+  ...selectionCommentMessages,
   ...conversationHeldMessages,
   ...sessionLeasesMessages,
   ...claudeCodeImportMessages,

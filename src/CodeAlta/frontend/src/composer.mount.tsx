@@ -9,6 +9,7 @@ import { liveTextItem } from "./liveTimeline";
 import { entryEmphasisProperties, emphasisProperties, restoreTimelineEmphasis } from "./timelineEmphasis/timelineEmphasis";
 import { TimelineEmphasisProvider } from "./timelineEmphasis/useTimelineEmphasis";
 import { createRoot } from "react-dom/client";
+import { createSelectionComments } from "./selectionComments/selectionComments";
 import { OwnedSessionPanel } from "./OwnedSessionPanel";
 import { ProjectReferenceContext } from "./ProjectReferencePicker";
 import { createMutationCapability, createOwnedSubmissions } from "./sessionOperations";
@@ -45,6 +46,7 @@ let withdrawMode: "withdrawn" | "taken" = "withdrawn";
 const operationId = () => `22222222-2222-4222-8222-${String(++operations).padStart(12, "0")}`;
 
 const queue = createComposerQueue();
+const selectionComments = createSelectionComments();
 const submissions = createOwnedSubmissions(async (request): Promise<SessionAdmission> => {
   fixture.sendCalls.push(request);
   if (sendMode === "hold") await new Promise<void>(resolve => { heldSend = resolve; });
@@ -108,6 +110,10 @@ const shellCommands = createShellCommands(async (_session, command) => (async fu
 })());
 const forkCalls: string[] = [];
 const fixture = {
+  comment(body: string) {
+    selectionComments.add(sessionId, { messageKey: "1", messageRole: "assistant", messageTitle: "Assistant", quote: "passage", anchor: null, body });
+  },
+  comments: () => selectionComments.list(sessionId).map(item => item.body),
   sideQuestions,
   shellCommands,
   forkCalls,
@@ -194,7 +200,7 @@ const fixture = {
 Object.assign(window, { fixture });
 
 const props = {
-  epoch, sessionId, submissions, steering, queue,
+  epoch, sessionId, submissions, steering, queue, selectionComments,
   onSideQuestion: (question: string) => question ? sideQuestions.ask(sessionId, question) : sideQuestions.list(sessionId),
   onFork: (prompt: string) => { forkCalls.push(prompt); },
   compaction, abortRuns,

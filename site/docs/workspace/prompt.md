@@ -29,6 +29,15 @@ An empty prompt names the keys that are its own: `?` opens the help, `/` the com
 
 Queued prompts can be edited, repeated, sent at once to steer, or deleted. When a provider cannot steer a running turn, the prompt waits for the next turn. See [Busy sessions and queues](../sessions/readme.md#busy-sessions-and-queues).
 
+### Comment on selected text
+
+In CodeAlta Desktop, select text in any message of the timeline to comment on specific passages before sending your next message.
+
+- Selecting text reveals a floating bar with **Comment** and **Copy Markdown** (which recovers formatting such as emphasis, links, lists, tables, fenced code blocks, and equations). You can also right-click a selection and choose **Comment on selection**.
+- Click **Comment** to write a reply inline beside the highlighted passage: `Enter` (or `Ctrl+Enter`) saves, `Shift+Enter` adds a new line, and `Esc` cancels.
+- Add as many comments as you need across a long response or earlier messages. Pending comments stay highlighted in the timeline and appear in a compact strip above the prompt where you can jump back to a passage, edit, delete, or clear all.
+- Send, queue, or steer with or without extra prompt text: each comment is sent with its quoted Markdown passage and your reply.
+
 ### Side questions
 
 In CodeAlta Desktop, ask about a session without interrupting it or adding anything to its conversation.

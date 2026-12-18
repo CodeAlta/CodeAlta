@@ -20,7 +20,7 @@ import { PluginPromptPickers } from "./PluginPromptPicker";
 import { SkillPromptPicker } from "./SkillPromptPicker";
 import { caretAfterEdit, skillCallAtCaret, SkillChoicesContext, textAtCaret } from "./skillMentions";
 import { pluginComposerEvent, type PluginComposerRequest } from "./pluginUi";
-import { desktopShell, markdownLinks, modelCatalog, toolCalls, sessionOperations as sessions, sessionPermissions, sandboxSettings as sandboxSessions, type ConfigurationSnapshot, type SessionPromptImage, type SessionReceiptPage, type SessionReceiptView, type SessionSteerRequest, type SessionChoicesResponse, type SessionSelection, type ReminderListRequest, type ReminderListResponse, type SessionOptionsChoice } from "#neoastra";
+import { desktopShell, markdownLinks, modelCatalog, toolCalls, sessionOperations as sessions, sessionPermissions, sandboxSettings as sandboxSessions, type ConfigurationSnapshot, type SessionPromptImage, type SessionSendRequest, type SessionReceiptPage, type SessionReceiptView, type SessionSteerRequest, type SessionChoicesResponse, type SessionSelection, type ReminderListRequest, type ReminderListResponse, type SessionOptionsChoice } from "#neoastra";
 import { SessionOptionsFields } from "./sessionSettings/SessionOptionsFields";
 import { changedSessionOptions, sessionContextSize, sessionFastMode, sessionFastModeFellBack, sessionOptionsOf } from "./sessionSettings/sessionOptions";
 import { activateSessionModels } from "./activateSessionModels";
@@ -75,6 +75,9 @@ import type { createReminderActions } from "./reminderActions";
 import { validReminderList } from "./reminderListObservation";
 import { SessionUsageInspector } from "./SessionUsageInspector";
 import { ComposerQueueStrip } from "./ComposerQueueStrip";
+import { composeSelectionCommentsPrompt, maximumSelectionPromptLength, type SelectionComment, type SelectionCommentsStore } from "./selectionComments/selectionComments";
+import { SelectionCommentStrip } from "./selectionComments/SelectionCommentStrip";
+import { revealSelectionCommentEvent } from "./selectionComments/SelectionCommentLayer";
 import { reasoningShown } from "./promptSurface/promptSurface";
 import { ClaudeCliFirstUse } from "./claudeCli/ClaudeCliFirstUse";
 import { canSteerPrompt, type ComposerQueueItem, type createComposerQueue } from "./composerQueue";
@@ -82,7 +85,7 @@ import { ActiveProviderStatus, type ActiveProviderState } from "./ActiveProvider
 import { ObservationStatus } from "./ObservationStatus";
 import type { UsageTarget } from "./sessionUsage";
 import { appendReferencedFiles, attachmentTarget, editReferencedFile } from "./attachmentReferences";
-import { allowsAttachments, AttachmentError, composerImageKey, attachmentBytes, attachmentLimits, imagePasteFailure, isImageAttachment, isLinkAttachment, linkAttachment } from "./promptImages";
+import { allowsAttachments, AttachmentError, composerImageKey, attachmentBytes, attachmentLimits, imagePasteFailure, isImageAttachment, isLinkAttachment, linkAttachment, withLinkAttachments } from "./promptImages";
 import { useShellLanguage } from "./shellLanguage";
 import type { ClipboardEvent } from "react";
 import { sendDiagnostics } from "./sendDiagnostics";
@@ -109,8 +112,14 @@ export function sendFailureMessage(status: string, reason?: string): string {
 }
 
 const noWaitingSubSessions: readonly WaitingSubSession[] = [];
+// The window retains an exact request across pane remounts and retries. Its receipt owns only
+// the draft that produced it, never comments written while the host was answering.
+const commentDrafts = new WeakMap<SessionSendRequest, { typed: string; ids: string[]; store: SelectionCommentsStore }>();
+const noSelectionComments: readonly SelectionComment[] = [];
+const noCommentSubscribe = () => () => {};
+const noCommentSnapshot = () => 0;
 
-export function OwnedSessionPanel({ headless = false, remote = false, composerOwner, canAdmit = () => true, onRunActivity, toolOutputs, sessionId, epoch, projectId = null, usageTarget, persistedUsage = null, infoControl, submissions, steering, compaction, abortRuns, queue, capability, runtimeReader, permissionReviewer, heldReviewer = null, configuration, draftIndicators, selections, remindersTrigger, compactTrigger, onOpenReminders, onOpenAttachments, onOpenHelp, onOpenCommands, reminderActions, readReminderCount, activeReminderCount = null, archive = null, autoSend = null, inputLifetime, liveState, timelineNotices, onOpenCatalog, onOpenDocumentation, onSideQuestion, onFork, sideQuestionCount = 0, onSideQuestions, shellCommands, shellSlot = null, onShellPanel, active = true, observing = true, remoteControlRequest = null, waitingSubSessions = noWaitingSubSessions, createSubSessionReviewer = null, sessionFolder = null }: {
+export function OwnedSessionPanel({ headless = false, remote = false, composerOwner, canAdmit = () => true, onRunActivity, toolOutputs, sessionId, epoch, projectId = null, usageTarget, persistedUsage = null, infoControl, submissions, steering, compaction, abortRuns, queue, selectionComments, capability, runtimeReader, permissionReviewer, heldReviewer = null, configuration, draftIndicators, selections, remindersTrigger, compactTrigger, onOpenReminders, onOpenAttachments, onOpenHelp, onOpenCommands, reminderActions, readReminderCount, activeReminderCount = null, archive = null, autoSend = null, inputLifetime, liveState, timelineNotices, onOpenCatalog, onOpenDocumentation, onSideQuestion, onFork, sideQuestionCount = 0, onSideQuestions, shellCommands, shellSlot = null, onShellPanel, active = true, observing = true, remoteControlRequest = null, waitingSubSessions = noWaitingSubSessions, createSubSessionReviewer = null, sessionFolder = null }: {
   remote?: boolean;
   /** The folder the session works in: the folder dialog of the attach menu opens there, and a folder chosen in it is a project reference. */
   sessionFolder?: string | null;
@@ -143,6 +152,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
   compaction: ReturnType<typeof createCompactionSubmissions>;
   abortRuns: ReturnType<typeof createAbortRunSubmissions>;
   queue: ReturnType<typeof createComposerQueue>;
+  selectionComments?: SelectionCommentsStore;
   draftIndicators: ReturnType<typeof createDraftIndicators>;
   selections: ReturnType<typeof createNextSendSelectionStore>;
   configuration?: ConfigurationSnapshot;
@@ -270,12 +280,23 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
   const [receiptUnavailable, setReceiptUnavailable] = useState(false);
   const stagedRevision = useSyncExternalStore(queue.subscribe, queue.getSnapshot);
   const staged = queue.list(epoch, sessionId);
+  useSyncExternalStore(selectionComments ? selectionComments.subscribe : noCommentSubscribe, selectionComments ? selectionComments.getSnapshot : noCommentSnapshot);
+  const pendingComments = selectionComments ? selectionComments.list(sessionId) : noSelectionComments;
+  const localCommand = pendingComments.length > 0 && (shellCommands?.mode(sessionId)
+    || onSideQuestion && parseSideQuestion(text) !== null || parseForkCommand(text) !== null);
+  const composedText = localCommand ? text : composeSelectionCommentsPrompt(pendingComments, text);
+  const composedLength = withLinkAttachments(composedText, images).text.length;
+  const currentComments = () => (selectionComments ? selectionComments.list(sessionId) : noSelectionComments);
+  const promptText = () => composeSelectionCommentsPrompt(currentComments(), latestText.current);
   // A session with prompts waiting is followed even while its tab is hidden: they leave when it is idle.
   const watching = observing || headless || staged.length > 0;
   // The receipts are those of the window: the panes that read them at the same time share one read.
   const hostReads = useContext(HostReadsContext);
   // What a Send that was not taken says, in the status line: a prompt is never answered with a toast.
-  const [sendFailure, setSendFailure] = useState("");
+  const [submissionFailure, setSendFailure] = useState("");
+  const commentLimit = pendingComments.length > 0 && !localCommand && composedLength > maximumSelectionPromptLength
+    ? t("Comments and message are {length} characters; the limit is {limit}.", { length: composedLength, limit: maximumSelectionPromptLength }) : "";
+  const sendFailure = commentLimit || submissionFailure;
   // A Send or a steering prompt a plugin answered itself (handled or cancelled): nothing reached the agent, and the status
   // line says so, also while the turn it was steered into goes on (runId).
   const [pluginOutcome, setPluginOutcome] = useState<(PluginPromptOutcome & { runId: string | null }) | null>(null);
@@ -612,7 +633,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
     void runtimeScope.current?.refresh(true);
   };
   const suggestion = shownPromptSuggestion(observedSuggestion,
-    { text, images: images.length, busy: composerBusy || compacting || !!pending || expanded, answered: answeredSuggestion });
+    { text: composedText, images: images.length, busy: composerBusy || compacting || !!pending || expanded, answered: answeredSuggestion });
   const setRemoteControl = useCallback(async (enabled: boolean) => {
     if (!capability.canMutate()) return "unavailable";
     const result = await sessions.setRemoteControl({ expectedEpoch: epoch, sessionId, enabled }, { timeoutMilliseconds: 90_000 });
@@ -655,17 +676,21 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
   // The composer may already have a different model selected for the next turn.
   const steeringModel = observedEntry?.modelId ?? activeChoices?.current?.modelId;
   const steerImages = activeChoices?.models.find(model => model.id === steeringModel)?.imageInput === true;
-  const busyKind = () => canSteerPrompt(latestText.current, images, acceptsFiles, steerImages) ? "Steer" : "Queue";
+  const busyKind = () => canSteerPrompt(promptText(), images, acceptsFiles, steerImages) ? "Steer" : "Queue";
   // Above the composer and never refused: a queued prompt waits for the session to be idle, a steering prompt
-  // for the running turn. Only the composer's own text takes its images along. The composer's text is the one the
-  // editor holds (`latestText`), not the one drawn last: a key can come before the draft it typed is drawn.
-  function stagePrompt(kind: "Queue" | "Steer", value = latestText.current, attached = value === latestText.current ? images : []) {
+  // for the running turn. Only the composer's own text takes its images and selection comments along.
+  function stagePrompt(kind: "Queue" | "Steer", value?: string, attached?: readonly SessionPromptImage[]) {
     if (pending || invalidEpoch || !canAdmit() || !scope.current || scope.current.signal.aborted) return false;
-    if (!acceptsFiles && attached.some(item => !isLinkAttachment(item))) { setImageNotice("Update CodeAlta on the other machine to send attachments."); return false; }
-    if (!queue.add(kind, epoch, sessionId, value, attached.length ? attached : null)) return false;
-    if (value === latestText.current) {
+    const fromComposer = value === undefined;
+    const capturedComments = fromComposer ? currentComments() : noSelectionComments;
+    const textToStage = fromComposer ? composeSelectionCommentsPrompt(capturedComments, latestText.current) : value;
+    const filesToStage = attached ?? (fromComposer ? images : []);
+    if (!acceptsFiles && filesToStage.some(item => !isLinkAttachment(item))) { setImageNotice("Update CodeAlta on the other machine to send attachments."); return false; }
+    if (!queue.add(kind, epoch, sessionId, textToStage, filesToStage.length ? filesToStage : null)) return false;
+    if (fromComposer) {
       inputRevision.current++; clearText();
-      if (attached.length) imageOwner.replace(imageKey, attached, []);
+      if (filesToStage.length) imageOwner.replace(imageKey, filesToStage, []);
+      if (capturedComments.length) selectionComments?.removeIds(sessionId, capturedComments.map(item => item.id));
     }
     setSendFailure("");
     return true;
@@ -927,12 +952,18 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
     }
     inputRevision.current++;
     const capturedImages = images;
+    const capturedTyped = latestText.current;
+    const capturedComments = retained ? noSelectionComments : currentComments();
+    const composed = composeSelectionCommentsPrompt(capturedComments, capturedTyped);
+    if (capturedComments.length && withLinkAttachments(composed, images).text.length > maximumSelectionPromptLength) return;
     // The text the editor holds: Enter can come before the draft it typed is drawn.
-    const request = retained?.request ?? captureSubmission(epoch, sessionId, latestText.current, crypto.randomUUID(), sendSelection, references, images);
+    const request = retained?.request ?? captureSubmission(epoch, sessionId, composed, crypto.randomUUID(), sendSelection, references, images);
     if (!request && images.length) setImageNotice("Image Send requires empty or nonblank text up to 32768 characters and an explicit supported model.");
     if (!request || !capability.canSubmit(request)) {
       sendDiagnostics.warn("blocked: invalid request or revoked capability"); return;
     }
+    const commentDraft = retained ? commentDrafts.get(retained.request)
+      : selectionComments && capturedComments.length ? { typed: capturedTyped, ids: capturedComments.map(item => item.id), store: selectionComments } : null;
     draftIndicators.clear(sessionId);
     promptHistory.add(sessionId, request.text);
     setSubmittedThinking({ key: request.clientRequestId, runId: null });
@@ -951,7 +982,12 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
         if (remote && result.receipt.outcome === "Failed" && result.receipt.message) return;
       }
       const clearAccepted = () => {
-        if (!signal.aborted && canAdmit() && imageOwner.get(imageKey) === capturedImages && clearSentText(request.text))
+        if (signal.aborted || !canAdmit()) return;
+        commentDraft?.store.removeIds(sessionId, commentDraft.ids);
+        // A remounted image draft cannot be identified safely by its text alone.
+        if (retained && request.images?.length) return;
+        const typed = retained ? commentDraft?.typed ?? request.text : capturedTyped;
+        if (imageOwner.get(imageKey) === capturedImages && clearSentText(typed))
           imageOwner.replace(imageKey, capturedImages, []);
       };
       // The session started working between the keystroke and the host: the prompt joins the queue instead,
@@ -969,13 +1005,18 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
       setSendFailure(failure ?? "");
       if (result.status === "accepted" || result.status === "replay") {
         selections.sent(epoch, sessionId, request.selection); promptAccepted.current(answeredSuggestions.accepted(request.clientRequestId));
+        clearAccepted();
       }
-      if ((!retained || !request.images?.length) && (result.status === "accepted" || result.status === "replay")) clearAccepted();
     });
+    if (!retained && commentDraft) {
+      // submit synchronously retains a frozen copy, the same object returned on every retry.
+      const captured = submissions.pending(sessionId)?.request;
+      if (captured?.clientRequestId === request.clientRequestId) commentDrafts.set(captured, commentDraft);
+    }
   }
   // A Send that waits for the models of its provider to be read again (checkModelThenSend): what it would send, so that
   // only that Send goes, once, and nothing goes when the draft, its images or its selection changed meanwhile.
-  type CheckedSend = Readonly<{ queuePrompt: boolean; text: string; images: typeof images; latest: SessionSelection | null; selection: SessionSelection | null; provider: string }>;
+  type CheckedSend = Readonly<{ queuePrompt: boolean; text: string; comments: readonly SelectionComment[]; images: typeof images; latest: SessionSelection | null; selection: SessionSelection | null; provider: string }>;
   const submitLatest = useRef(sendPrompt);
   submitLatest.current = sendPrompt;
   const checkedSend = useRef<CheckedSend | null>(null);
@@ -986,7 +1027,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
     const send = checkedSend.current;
     if (!send) return;
     checkedSend.current = null;
-    if (latestText.current !== send.text || images !== send.images || selections.current(epoch, sessionId) !== send.latest || selection !== send.selection
+    if (latestText.current !== send.text || currentComments() !== send.comments || images !== send.images || selections.current(epoch, sessionId) !== send.latest || selection !== send.selection
       || activeChoices?.current?.providerKey !== send.provider) return;
     if (canAdmit()) submitLatest.current(send.queuePrompt);
   }, [choices]);
@@ -1031,7 +1072,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
     const provider = activeChoices?.current?.providerKey;
     if (checking.current || !provider) return;
     checking.current = true;
-    const asked: CheckedSend = { queuePrompt, text: latestText.current, images, latest: selections.current(epoch, sessionId), selection, provider };
+    const asked: CheckedSend = { queuePrompt, text: latestText.current, comments: currentComments(), images, latest: selections.current(epoch, sessionId), selection, provider };
     const name = activeChoices?.providerName ?? provider;
     setSendFailure("");
     setCheckingModel(true);
@@ -1194,7 +1235,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
   useEffect(() => {
     if (!autoSend || !active || !observing || !canAdmit() || !scope.current || scope.current.signal.aborted) return;
     // Editing or sending manually withdraws the offer, even if undo later restores the exact same text.
-    if (latestText.current !== autoSend.text || images.length !== autoSend.images || pending || invalidEpoch) {
+    if (latestText.current !== autoSend.text || images.length !== autoSend.images || currentComments().length || pending || invalidEpoch) {
       autoSend.consume();
       return;
     }
@@ -1204,13 +1245,13 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
     if (!autoSend.consume()) return;
     if (autoSend.literal) sendPrompt(false);
     else submit();
-  }, [autoSend, active, observing, text, images, choices, selection, pending, invalidEpoch]);
+  }, [autoSend, active, observing, text, images, pendingComments, choices, selection, pending, invalidEpoch]);
   async function refresh(offset = 0) {
     const signal = scope.current?.signal;
     if (!signal) return;
     const revision = ++receiptRevision.current;
     const input = inputRevision.current;
-    const originalText = submissions.pending(sessionId)?.request.text;
+    const original = ownPending()?.request;
     await refreshSubmissions(hostReads?.receipts ?? sessions.receipts, epoch, offset, signal, result => {
       if (revision !== receiptRevision.current) return;
       observeEpoch(result);
@@ -1218,10 +1259,16 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
       if (result.status !== "ok") return; // Keep the last receipts; a missed read is not settlement.
       setPage({ ...result, revision });
       queue.reconcile(result);
-      const recoveringImages = !!submissions.pending(sessionId)?.request.images?.length;
+      const recovering = submissions.pending(sessionId)?.request;
       const recovered = submissions.reconcile(sessionId, result, capability);
-      // Receipt recovery cannot prove a remounted image draft's original input revision.
-      if (recovered.sendRecovered && !signal.aborted && !recoveringImages && inputRevision.current === input && latestText.current === originalText) clearText();
+      if (recovered.sendRecovered && recovering && !signal.aborted) {
+        const captured = commentDrafts.get(recovering);
+        captured?.store.removeIds(sessionId, captured.ids);
+        // A receipt for a queued send or a different draft cannot clear the editor.
+        if (original === recovering && !original.images?.length && inputRevision.current === input
+          && latestText.current === (captured?.typed ?? original.text)) clearText();
+        setSendFailure("");
+      }
       if (recovered.sendRecovered || recovered.abortsRecovered > 0)
         setMessage("Ready to send to this owned session.");
       if (steering.reconcile(sessionId, result, capability)) {
@@ -1241,7 +1288,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
     autoSend?.consume();
     if (afterDictation(actions => actions.steerFromComposer())) return;
     if (takeLocalCommand()) return;
-    if (!latestText.current.trim() && !images.length) {
+    if (!latestText.current.trim() && !images.length && !currentComments().length) {
       if (firstQueued && composerBusy) queue.steerNow(firstQueued, acceptsFiles, steerImages);
       return;
     }
@@ -1761,6 +1808,10 @@ ${value}` : value);
     <WaitingSubSessionsPanel sessions={waitingSubSessions} epoch={epoch} createReviewer={createSubSessionReviewer}
       canReview={() => capability.canMutate() && (inputLifetime?.current() ?? true)} onAnswered={() => promptInput.current?.focus()} showSkill={showPermissionSkill} />
     <ComposerQueueStrip steerFiles={acceptsFiles} steerImages={steerImages} owner={queue} epoch={epoch} sessionId={sessionId} disabled={invalidEpoch} running={composerBusy} retry={retryStaged} withdraw={withdrawSteering} commandTarget={active} />
+    {selectionComments && <SelectionCommentStrip store={selectionComments} sessionId={sessionId} disabled={!!pending || invalidEpoch}
+      composedLength={composedLength} onJump={(comment, origin) => {
+        origin.closest(".session-workspace")?.dispatchEvent(new CustomEvent(revealSelectionCommentEvent, { detail: comment }));
+      }} />}
     {pendingSteer && !staged.some(item => item.request?.clientRequestId === pendingSteer.request.clientRequestId) &&
       <div className="composer-queue-row"><AppIcon name="steer" size={15} /><span className="composer-queue-preview">{pendingSteer.request.text}</span>
         <Button icon={<AppIcon name="refresh" size={14} />} aria-label={t("Retry exact request")} disabled={invalidEpoch || pendingSteer.inFlight} onClick={() => steer()} /></div>}
@@ -1912,12 +1963,12 @@ ${value}` : value);
       {activeChoices?.supportsRemoteControl === true && <RemoteControlButton state={shownRemote} disabled={invalidEpoch}
         onSet={setRemoteControl} onOpenLink={openRemoteLink} openRequest={remoteControlRequest} />}
       {composerBusy && <Button variant="minimal" icon={<AppIcon name="steer" size={16} />} onClick={steerFromComposer}
-        disabled={invalidEpoch || !!pending || (!text.trim() && !images.length
-          ? !firstQueued || !queue.canSteerNow(firstQueued, acceptsFiles, steerImages) : !canSteerPrompt(text, images, acceptsFiles, steerImages))}
+        disabled={invalidEpoch || !!pending || (!composedText.trim() && !images.length
+          ? !firstQueued || !queue.canSteerNow(firstQueued, acceptsFiles, steerImages) : !canSteerPrompt(composedText, images, acceptsFiles, steerImages))}
         aria-label={t("Steer the running turn")}
         title={t("Steer the running turn with this prompt")} endIcon={<kbd>{navigator.platform.startsWith("Mac") ? "Cmd+Enter" : "Ctrl+Enter"}</kbd>}>{t("Steer the running turn")}</Button>}
       {composerBusy && <Button variant="minimal" icon={<AppIcon name="queue" size={16} />} onClick={() => submit(true)}
-        disabled={invalidEpoch || !!pending || !text.trim() && images.length === 0}
+        disabled={invalidEpoch || !!pending || (!composedText.trim() && images.length === 0) || composedLength > maximumSelectionPromptLength}
         aria-label={t("Enqueue for the next turn")}
         title={t("Enqueue this prompt for the next turn ({shortcut})", { shortcut: "Enter" })} endIcon={<kbd>Enter</kbd>}>{t("Enqueue for the next turn")}</Button>}
       {/* The fold, since the box of "compact" is also the one of Archive below it. */}
@@ -1964,8 +2015,8 @@ ${value}` : value);
         id={active ? "dictate-prompt" : `dictate-prompt-${sessionId}`} onSend={() => submit(composerBusy)} />
       <SendSplitButton enqueue={enqueue} busy={composerBusy} onEnqueueChange={setEnqueue} optionsDisabled={invalidEpoch || !!pending || shell.mode}>
       {!pending && shell.runButton || <Button data-composer-command={active ? "send" : undefined}
-        data-unavailable={invalidEpoch ? t("Reload required.") : !pending && !text.trim() && !images.length ? t("Type a prompt first.") : undefined}
-        aria-label={t(pending ? "Retry exact request" : enqueue ? "Enqueue" : composerBusy ? "Send now (steer)" : "Send")} title={t(pending ? "Retry exact request" : enqueue ? "Enqueue until idle" : composerBusy ? "Send now (steer)" : "Send")} intent="primary" icon={<AppIcon name={pending ? "refresh" : enqueue ? "queue" : composerBusy ? "steer" : "send"} size={16} />} disabled={invalidEpoch || !!pending?.inFlight || (pending ? !capability.canSubmit(pending.request) : (images.length > 0 && (!acceptsFiles || hasImages && imageCapability !== true || !activeChoices || !selected || !validSelection(activeChoices, selected))) || !sendAvailable(epoch, sessionId, text, images.length ? selected : null, images))} onClick={() => submit()} />}
+        data-unavailable={invalidEpoch ? t("Reload required.") : !pending && !composedText.trim() && !images.length ? t("Type a prompt first.") : !pending && commentLimit ? commentLimit : undefined}
+        aria-label={t(pending ? "Retry exact request" : enqueue ? "Enqueue" : composerBusy ? "Send now (steer)" : "Send")} title={t(pending ? "Retry exact request" : enqueue ? "Enqueue until idle" : composerBusy ? "Send now (steer)" : "Send")} intent="primary" icon={<AppIcon name={pending ? "refresh" : enqueue ? "queue" : composerBusy ? "steer" : "send"} size={16} />} disabled={invalidEpoch || !!pending?.inFlight || (pending ? !capability.canSubmit(pending.request) : (images.length > 0 && (!acceptsFiles || hasImages && imageCapability !== true || !activeChoices || !selected || !validSelection(activeChoices, selected))) || !sendAvailable(epoch, sessionId, composedText, images.length ? selected : null, images))} onClick={() => submit()} />}
       </SendSplitButton>
     </ComposerSurface>
     {shell.panel}

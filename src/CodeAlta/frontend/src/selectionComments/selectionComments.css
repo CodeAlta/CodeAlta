@@ -1,0 +1,309 @@
+/* Selection comments: floating pill, anchored inline editor, CSS Custom Highlights, and composer strip. */
+
+::highlight(selection-comment) {
+  background-color: rgba(88, 166, 255, 0.24);
+}
+::highlight(selection-comment-draft) {
+  background-color: rgba(88, 166, 255, 0.38);
+}
+:root[data-theme="light"] ::highlight(selection-comment) {
+  background-color: rgba(37, 99, 235, 0.16);
+}
+:root[data-theme="light"] ::highlight(selection-comment-draft) {
+  background-color: rgba(37, 99, 235, 0.28);
+}
+
+.selection-comment-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 5; /* Above notes and bookmarks, below find-in-page. */
+}
+
+/* Floating action pill beside the selected passage. */
+.selection-comment-pill {
+  position: absolute;
+  pointer-events: auto;
+  display: inline-flex;
+  max-width: calc(100% - 16px);
+  overflow: auto;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--panel-3, var(--panel-2));
+  box-shadow: var(--shadow);
+  user-select: none;
+  white-space: nowrap;
+}
+.selection-comment-pill .bp6-button {
+  min-height: 24px;
+  min-width: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+}
+.selection-comment-pill .selection-comment-pill-primary svg {
+  color: var(--accent);
+}
+.selection-comment-pill .selection-comment-pill-copy {
+  padding: 0 6px;
+  color: var(--muted);
+}
+.selection-comment-pill .selection-comment-pill-copy:hover {
+  color: var(--text);
+}
+.selection-comment-pill-divider {
+  width: 1px;
+  height: 14px;
+  background: var(--line);
+}
+
+/* Anchored inline comment editor popover. */
+.selection-comment-popover {
+  position: absolute;
+  pointer-events: auto;
+  z-index: 8;
+  box-sizing: border-box;
+  width: min(360px, calc(100% - 16px));
+  max-height: calc(100% - 16px);
+  overflow: auto;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line-strong));
+  border-left-width: 3px;
+  border-left-color: var(--accent);
+  border-radius: 8px;
+  background: var(--panel-2);
+  box-shadow: var(--shadow);
+  padding: 8px 10px;
+}
+
+.selection-comment-editor {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text);
+  font-family: var(--font-sans, system-ui, sans-serif);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.selection-comment-editor-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--accent);
+}
+.selection-comment-editor-head strong {
+  color: var(--text);
+  font-weight: 600;
+}
+.selection-comment-editor-source {
+  color: var(--muted);
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.selection-comment-editor-quote {
+  margin: 0;
+  padding: 3px 8px;
+  border-left: 2px solid var(--line-strong);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.selection-comment-editor textarea {
+  min-height: 36px;
+  max-height: 180px;
+  overflow-y: auto;
+  font-size: 13px;
+  line-height: 1.4;
+}
+.selection-comment-editor-notice {
+  margin: 0;
+  color: var(--red);
+  font-size: 12px;
+}
+.selection-comment-editor-footer {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.selection-comment-editor-spacer {
+  flex: 1 1 auto;
+}
+
+/* Pending comments strip above the composer (matches composer-queue-strip). */
+.selection-comment-strip {
+  flex-shrink: 0;
+  margin: 6px 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  overflow: hidden;
+}
+.selection-comment-strip-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px 4px 10px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--accent) 5%, var(--panel));
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.selection-comment-strip-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-weight: 500;
+}
+.selection-comment-strip-summary > svg {
+  color: var(--accent);
+  flex: 0 0 auto;
+}
+.selection-comment-strip-limit {
+  padding: 0 6px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--yellow) 18%, transparent);
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+}
+.selection-comment-strip-limit[data-over-limit="true"] {
+  background: color-mix(in srgb, var(--red) 20%, transparent);
+  color: var(--red);
+}
+.selection-comment-strip-clear.bp6-button {
+  min-height: 20px;
+  padding: 0 6px;
+  font-size: 11px;
+  letter-spacing: 0;
+  text-transform: none;
+}
+.selection-comment-strip-clear.bp6-button,
+.selection-comment-strip-clear.bp6-button .bp6-button-text {
+  color: var(--muted);
+  font-weight: 500;
+}
+.selection-comment-strip-clear.bp6-button:hover:not(:disabled) .bp6-button-text {
+  color: var(--text);
+}
+.selection-comment-strip-error {
+  margin: 0;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--line);
+  color: var(--red);
+  font-size: 11.5px;
+}
+.selection-comment-strip-list {
+  margin: 0;
+  padding: 2px 4px;
+  list-style: none;
+  max-height: 156px;
+  overflow-y: auto;
+  display: grid;
+  gap: 2px;
+}
+.selection-comment-strip-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 3px 4px;
+  border-radius: 7px;
+}
+.selection-comment-strip-row:hover {
+  background: var(--panel-2);
+}
+.selection-comment-strip-row[data-editing="true"] {
+  display: block;
+  padding: 6px 8px;
+  background: var(--panel-2);
+}
+.selection-comment-strip-target {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: grid;
+  gap: 1px;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.selection-comment-strip-quote {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.3;
+}
+.selection-comment-strip-quote > svg {
+  flex: 0 0 auto;
+  opacity: 0.75;
+}
+.selection-comment-strip-quote > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.selection-comment-strip-body {
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.selection-comment-strip-actions {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+}
+.selection-comment-strip-actions > .bp6-button {
+  min-width: 22px;
+  min-height: 22px;
+  color: var(--muted);
+}
+.selection-comment-strip-actions > .bp6-button:hover:not(:disabled) {
+  color: var(--text);
+}
+.selection-comment-strip-actions > .selection-comment-strip-delete.bp6-button:hover:not(:disabled) {
+  color: var(--red);
+}
+.selection-comment-strip-edit {
+  display: grid;
+  gap: 6px;
+}
+.selection-comment-strip-edit-quote {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.selection-comment-strip-edit-quote > svg {
+  flex: 0 0 auto;
+  opacity: 0.75;
+}
+.selection-comment-strip-edit-quote > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

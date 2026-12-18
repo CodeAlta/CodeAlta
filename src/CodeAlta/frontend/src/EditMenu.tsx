@@ -7,6 +7,7 @@ import { SessionTabMenu, type SessionMenuEntry } from "./SessionTabMenu";
 import { useShellLanguage } from "./shellLanguage";
 import { copyPageSelection, fieldIsDisabled, fieldIsWritable, hasPageSelectionAt, hasSelection, runTextFieldEdit, textFieldEdits, textFieldOf,
   type TextClipboard, type TextFieldEdit } from "./textFieldEdits";
+import { commentableSelection } from "./selectionComments/selectionMarkdown";
 
 /** What the menu of a right-click edits: a text field, an editor of Monaco, or the text selected in the page. */
 export type EditTarget = Readonly<{
@@ -19,6 +20,7 @@ export type EditTarget = Readonly<{
   /** Does what an entry asks. Rejects when the clipboard cannot be read or written, and nothing then changed. */
   run: (edit: TextFieldEdit, clipboard: TextClipboard) => Promise<void>;
   ask?: () => void;
+  comment?: () => void;
   /** Calls `close` when the target loses the focus; returns what stops listening. */
   onBlur?: (close: () => void) => () => void;
 }>;
@@ -59,12 +61,18 @@ function fieldTarget(target: EventTarget | null): EditTarget | null {
   };
 }
 
-function pageTarget(target: EventTarget | null, ask?: (id: string, text: string) => void): EditTarget | null {
+function pageTarget(target: EventTarget | null, ask?: (id: string, text: string) => void, comment?: (workspace: HTMLElement) => void): EditTarget | null {
   if (!(target instanceof HTMLElement) || !hasPageSelectionAt(target)) return null;
-  const id = target.closest<HTMLElement>(".session-workspace[data-side-source]")?.dataset.sideSource;
-  const text = target.ownerDocument.getSelection()?.toString().trim();
+  const workspace = target.closest<HTMLElement>(".session-workspace");
+  const id = workspace?.dataset.sideSource;
+  const selection = target.ownerDocument.getSelection();
+  const text = selection?.toString().trim();
   const question = id && text && ask && !target.closest(".monaco-editor") ? () => ask(id, text) : undefined;
-  return { edits: { copy: true }, element: target, ask: question, keyboardPoint: () => belowElement(target),
+  const scroller = workspace?.dataset.commentTarget === "true" ? workspace.querySelector<HTMLElement>(".timeline-scroll") : null;
+  const commentAction = comment && workspace && scroller && commentableSelection(selection, scroller)
+    ? () => comment(workspace)
+    : undefined;
+  return { edits: { copy: true }, element: target, ask: question, comment: commentAction, keyboardPoint: () => belowElement(target),
     run: (_edit, clipboard) => copyPageSelection(target.ownerDocument, clipboard) };
 }
 
@@ -74,8 +82,9 @@ function pageTarget(target: EventTarget | null, ask?: (id: string, text: string)
  * the editors (the prompt, a file, a prompt of an agent), all with the same entries; copy on text selected in the page.
  * A control that shows a menu of its own (a row, a tab, a terminal, a link) keeps it.
  */
-export function EditMenu({ clipboard, editors, ask }: {
+export function EditMenu({ clipboard, editors, ask, comment }: {
   ask?: (id: string, text: string) => void;
+  comment?: (workspace: HTMLElement) => void;
   /** The clipboard of the system when none is given. */
   clipboard?: TextClipboard;
   /** Finds the editor a request lands in: the editors of Monaco, which the page has from the application. */
@@ -85,7 +94,7 @@ export function EditMenu({ clipboard, editors, ask }: {
   useEffect(() => {
     let serial = 0;
     const open = (where: EventTarget | null, point: Readonly<{ x: number; y: number }> | null) => {
-      const target = editors?.(where, point) ?? fieldTarget(where) ?? pageTarget(where, ask);
+      const target = editors?.(where, point) ?? fieldTarget(where) ?? pageTarget(where, ask, comment);
       // Asked by the keyboard, the menu opens under the field or the caret.
       if (target) setOpened({ serial: ++serial, target, keyboard: !point, at: point ?? target.keyboardPoint() });
       return !!target;
@@ -109,7 +118,7 @@ export function EditMenu({ clipboard, editors, ask }: {
     document.addEventListener("contextmenu", show);
     document.addEventListener("keydown", key);
     return () => { document.removeEventListener("contextmenu", show); document.removeEventListener("keydown", key); };
-  }, [editors, ask]);
+  }, [editors, ask, comment]);
   if (!opened) return null;
   return <EditPopup key={opened.serial} opened={opened} clipboard={clipboard}
     onClose={() => setOpened(current => current === opened ? null : current)} />;
@@ -121,13 +130,15 @@ function EditPopup({ opened, clipboard, onClose }: { opened: Opened; clipboard?:
   // The keys of the system the page runs on.
   const control = isMacPlatform() ? "⌘" : "Ctrl+";
   const offered = entries.filter(entry => target.edits[entry.edit] !== undefined);
-  type Action = TextFieldEdit | "ask";
+  type Action = TextFieldEdit | "comment" | "ask";
   const enabled: Action[] = offered.filter(entry => target.edits[entry.edit]).map(entry => entry.edit);
+  if (target.comment) enabled.push("comment");
   if (target.ask) enabled.push("ask");
   // The entry the keys choose: the first one when the keyboard opened the menu, none under the pointer.
   const [active, setActive] = useState<Action | null>(opened.keyboard ? enabled[0] ?? null : null);
 
   function run(edit: Action) {
+    if (edit === "comment") return target.comment?.();
     if (edit === "ask") return target.ask?.();
     void target.run(edit, clipboard ?? navigator.clipboard)
       .catch(() => { /* The clipboard cannot be read or written: nothing changed, and the keys still cut, copy and paste. */ });
@@ -166,6 +177,7 @@ function EditPopup({ opened, clipboard, onClose }: { opened: Opened; clipboard?:
     { key: entry.edit, label: t(entry.label), icon: entry.icon, disabled: !target.edits[entry.edit], endNode: <span>{control + entry.letter}</span>,
       onSelect: () => run(entry.edit) },
   ]);
+  if (target.comment) items.push({ key: "comment", label: t("Comment on selection"), icon: "comment", onSelect: target.comment });
   if (target.ask) items.push({ key: "ask", label: t("Ask a question"), icon: "chat", onSelect: target.ask });
   return <SessionTabMenu anchor={target.element} at={opened.at} items={items} title={t("Edit")} className="edit-menu"
     container={target.element.closest("dialog") ?? document.body} current={() => true} onClose={onClose}
