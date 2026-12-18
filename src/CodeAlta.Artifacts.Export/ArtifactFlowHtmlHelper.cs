@@ -86,41 +86,35 @@ internal static partial class ArtifactFlowHtmlHelper
         CancellationToken cancellationToken)
     {
         var problems = new List<ArtifactProblem>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         var parser = new HtmlParser();
         var doc = parser.ParseDocument(html);
         var baseDir = Path.GetDirectoryName(entry.Replace('\\', '/'))?.Replace('\\', '/') ?? string.Empty;
         var vendorRoot = ResolveShippedVendorRoot();
 
-        string? CheckRef(string? rawRef, bool readCss, out string? resolvedRel)
+        void AddProblem(string code, string message, string? path)
         {
-            resolvedRel = null;
+            if (seen.Add(code + "\u001F" + path) && problems.Count < 200)
+                problems.Add(new ArtifactProblem(code, message, path));
+        }
+
+        string? CheckRef(string? rawRef, bool readCss)
+        {
             if (string.IsNullOrWhiteSpace(rawRef)) return null;
             var trimmed = rawRef.Trim();
-            if (trimmed.StartsWith("data:", StringComparison.OrdinalIgnoreCase)
-                || trimmed.StartsWith('#')
-                || trimmed.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase)
-                || trimmed.StartsWith("javascript:", StringComparison.OrdinalIgnoreCase))
+            if (IsIgnoredUri(trimmed))
+                return null;
+
+            if (IsExternalUri(trimmed))
             {
+                AddProblem("export.external", $"External resource `{trimmed}` was not fetched during offline export.", trimmed);
                 return null;
             }
 
-            if (trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
-                || trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
-                || trimmed.StartsWith("//", StringComparison.Ordinal)
-                || trimmed.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
-            {
-                problems.Add(new ArtifactProblem("export.external", $"External resource `{trimmed}` was not fetched during offline export.", trimmed));
-                return null;
-            }
-
-            var clean = trimmed;
-            var q = clean.IndexOfAny(['?', '#']);
-            if (q >= 0) clean = clean[..q];
-            var rel = NormalizeRelativePath(string.IsNullOrEmpty(baseDir) ? clean : $"{baseDir}/{clean}");
-            resolvedRel = rel;
+            var rel = ResolveRelativeReference(baseDir, trimmed);
             if (rel is null || ResolveServed(folder, vendorRoot, rel) is not { } served)
             {
-                problems.Add(new ArtifactProblem("export.missing", $"Referenced asset `{trimmed}` was not found inside the artifact.", trimmed));
+                AddProblem("export.missing", $"Referenced asset `{trimmed}` was not found inside the artifact.", trimmed);
                 return null;
             }
 
@@ -128,7 +122,7 @@ internal static partial class ArtifactFlowHtmlHelper
             var data = ArtifactContent.Read(folder, served);
             if (data is null)
             {
-                problems.Add(new ArtifactProblem("export.missing", $"Referenced asset `{trimmed}` was not found inside the artifact.", trimmed));
+                AddProblem("export.missing", $"Referenced asset `{trimmed}` was not found inside the artifact.", trimmed);
                 return null;
             }
 
@@ -138,28 +132,36 @@ internal static partial class ArtifactFlowHtmlHelper
         foreach (var link in doc.QuerySelectorAll("link[rel~='stylesheet'][href]"))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var cssText = CheckRef(link.GetAttribute("href"), readCss: true, out _);
+            var cssText = CheckRef(link.GetAttribute("href"), readCss: true);
             if (cssText is not null)
-                InspectCssUrls(cssText, problems);
+                InspectCssUrls(cssText, AddProblem);
         }
 
         foreach (var style in doc.QuerySelectorAll("style"))
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (!string.IsNullOrEmpty(style.TextContent))
-                InspectCssUrls(style.TextContent, problems);
+                InspectCssUrls(style.TextContent, AddProblem);
+        }
+
+        foreach (var styled in doc.QuerySelectorAll("[style]"))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var inline = styled.GetAttribute("style");
+            if (!string.IsNullOrEmpty(inline) && inline.Contains("url(", StringComparison.OrdinalIgnoreCase))
+                InspectCssUrls(inline, AddProblem);
         }
 
         foreach (var script in doc.QuerySelectorAll("script[src]"))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            CheckRef(script.GetAttribute("src"), readCss: false, out _);
+            CheckRef(script.GetAttribute("src"), readCss: false);
         }
 
         foreach (var img in doc.QuerySelectorAll("img[src]"))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            CheckRef(img.GetAttribute("src"), readCss: false, out _);
+            CheckRef(img.GetAttribute("src"), readCss: false);
         }
 
         return problems;
@@ -226,17 +228,50 @@ internal static partial class ArtifactFlowHtmlHelper
         throw new InvalidDataException($"The entry `{entry}` is not an HTML or Markdown document.");
     }
 
-    private static void InspectCssUrls(string css, List<ArtifactProblem> problems)
+    private static bool IsIgnoredUri(string trimmed)
+        => trimmed.StartsWith("data:", StringComparison.OrdinalIgnoreCase)
+           || trimmed.StartsWith('#')
+           || trimmed.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase)
+           || trimmed.StartsWith("javascript:", StringComparison.OrdinalIgnoreCase)
+           || trimmed.StartsWith("blob:", StringComparison.OrdinalIgnoreCase)
+           || trimmed.StartsWith("about:", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsExternalUri(string trimmed)
+        => trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+           || trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+           || trimmed.StartsWith("//", StringComparison.Ordinal)
+           || trimmed.StartsWith("\\\\", StringComparison.Ordinal)
+           || trimmed.StartsWith("file:", StringComparison.OrdinalIgnoreCase);
+
+    private static string? ResolveRelativeReference(string baseDir, string trimmed)
     {
-        foreach (Match match in CssUrlRegex().Matches(css))
+        var clean = trimmed;
+        var q = clean.IndexOfAny(['?', '#']);
+        if (q >= 0) clean = clean[..q];
+        if (string.IsNullOrEmpty(clean) || clean[0] is '/' or '\\')
+            return null;
+        try
+        {
+            clean = Uri.UnescapeDataString(clean);
+        }
+        catch (UriFormatException)
+        {
+            return null;
+        }
+        if (string.IsNullOrEmpty(clean) || clean[0] is '/' or '\\')
+            return null;
+        return NormalizeRelativePath(string.IsNullOrEmpty(baseDir) ? clean : $"{baseDir}/{clean}");
+    }
+
+    private static void InspectCssUrls(string css, Action<string, string, string?> addProblem)
+    {
+        var uncommented = css.Contains("/*", StringComparison.Ordinal) ? CssCommentRegex().Replace(css, string.Empty) : css;
+        foreach (Match match in CssUrlRegex().Matches(uncommented))
         {
             var raw = match.Groups[1].Value.Trim().Trim('\'', '"');
-            if (raw.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
-                || raw.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
-                || raw.StartsWith("//", StringComparison.Ordinal)
-                || raw.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
+            if (IsExternalUri(raw))
             {
-                problems.Add(new ArtifactProblem("export.external", $"External CSS resource `{raw}` was not fetched during offline export.", raw));
+                addProblem("export.external", $"External CSS resource `{raw}` was not fetched during offline export.", raw);
             }
         }
     }
@@ -270,28 +305,18 @@ internal static partial class ArtifactFlowHtmlHelper
             resolvedDiskPath = null;
             if (string.IsNullOrWhiteSpace(rawRef)) return null;
             var trimmed = rawRef.Trim();
-            if (trimmed.StartsWith("data:", StringComparison.OrdinalIgnoreCase)
-                || trimmed.StartsWith('#')
-                || trimmed.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase)
-                || trimmed.StartsWith("javascript:", StringComparison.OrdinalIgnoreCase))
+            if (IsIgnoredUri(trimmed))
             {
                 return null;
             }
 
-            if (trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
-                || trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
-                || trimmed.StartsWith("//", StringComparison.Ordinal)
-                || trimmed.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
+            if (IsExternalUri(trimmed))
             {
                 problems.Add(new ArtifactProblem("export.external", $"External resource `{trimmed}` was not fetched during offline export.", trimmed));
                 return null;
             }
 
-            var clean = trimmed;
-            var q = clean.IndexOfAny(['?', '#']);
-            if (q >= 0) clean = clean[..q];
-            var rel = string.IsNullOrEmpty(baseDir) ? clean : $"{baseDir}/{clean}";
-            rel = NormalizeRelativePath(rel);
+            var rel = ResolveRelativeReference(baseDir, trimmed);
             resolvedRel = rel;
             if (rel is null || ResolveServed(folder, vendorRoot, rel) is not { } served || ArtifactContent.Read(folder, served) is not { } data)
             {
@@ -458,4 +483,7 @@ internal static partial class ArtifactFlowHtmlHelper
 
     [GeneratedRegex(@"url\(\s*([^)]+?)\s*\)", RegexOptions.IgnoreCase)]
     private static partial Regex CssUrlRegex();
+
+    [GeneratedRegex(@"/\*.*?\*/", RegexOptions.Singleline)]
+    private static partial Regex CssCommentRegex();
 }

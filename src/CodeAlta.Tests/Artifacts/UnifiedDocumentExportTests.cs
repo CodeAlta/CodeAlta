@@ -354,6 +354,93 @@ public sealed class UnifiedDocumentExportTests
         Assert.IsTrue(pixel.Green >= 250 && pixel.Green - pixel.Red >= 100 && pixel.Green - pixel.Blue >= 100, $"Expected dynamically loaded lazy image to paint green at (40,1860), got {pixel}.");
     }
 
+    [TestMethod]
+    public async Task SealedSiteExport_BlocksTraversalAndPrivateFolders_AndHandlesEncodedNamesAndMarkdownImages()
+    {
+        var greenPng = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==");
+        var service = CreateService();
+        var folder = Path.Combine(_root, "security-and-md");
+        await service.CreateAsync(new() { Folder = folder, Type = PageArtifactType.TypeId, Title = "Security & Markdown" }, CancellationToken.None);
+
+        Directory.CreateDirectory(Path.Combine(folder, "img"));
+        Directory.CreateDirectory(Path.Combine(folder, "plugin"));
+        Directory.CreateDirectory(Path.Combine(folder, "review"));
+        File.WriteAllBytes(Path.Combine(folder, "img", "my swatch.png"), greenPng);
+        File.WriteAllText(Path.Combine(folder, "plugin", "secret.txt"), "NO_PLUGIN", Utf8);
+        File.WriteAllText(Path.Combine(folder, "review", "comments.jsonl"), """{"body":"NO_REVIEW"}""", Utf8);
+        File.WriteAllText(Path.Combine(folder, ".env"), "SECRET=1", Utf8);
+        File.WriteAllText(Path.Combine(_root, "outside.txt"), "NO_OUTSIDE", Utf8);
+
+        // Verify ResolveSiteFile blocks private/forbidden/traversal paths (raw and percent-encoded) while serving encoded valid assets.
+        foreach (var blocked in new[]
+                 {
+                     "plugin/secret.txt",
+                     "PLUGIN/secret.txt",
+                     "plugin%2fsecret.txt",
+                     "review/comments.jsonl",
+                     "review%2fcomments.jsonl",
+                     ".env",
+                     "../outside.txt",
+                     "..%2foutside.txt",
+                     "img/%2e%2e/plugin/secret.txt",
+                     "%ZZinvalid",
+                 })
+        {
+            var resp = CodeAlta.Artifacts.Export.ArtifactFlowHtmlHelper.ResolveSiteFile(folder, vendorRoot: null, blocked);
+            Assert.AreEqual(404, resp.Status, $"ResolveSiteFile must refuse `{blocked}`.");
+        }
+
+        var okResp = CodeAlta.Artifacts.Export.ArtifactFlowHtmlHelper.ResolveSiteFile(folder, vendorRoot: null, "img/my%20swatch.png");
+        Assert.AreEqual(200, okResp.Status);
+        Assert.AreEqual("image/png", okResp.ContentType);
+
+        // Remove forbidden `.env` before calling ArtifactService.ExportAsync, which independently refuses forbidden files.
+        File.Delete(Path.Combine(folder, ".env"));
+
+        // Verify static diagnostics handle encoded names, deduplication, comments, UNC, root-relative, and inline styles.
+        var diagHtml = """
+            <!doctype html><html><head>
+            <style>/* background: url(https://commented.example/skip.png); */ body { background: url(https://cdn.example/bg.png); }</style>
+            </head><body>
+              <img src="img/my%20swatch.png?v=1">
+              <img src="blob:null/abc">
+              <img src="https://cdn.example/a.png">
+              <img src="https://cdn.example/a.png">
+              <img src="\\attacker.example\share\a.png">
+              <img src="/img/my%20swatch.png">
+              <div style="background-image: url('https://cdn.example/inline.png')"></div>
+            </body></html>
+            """;
+        var problems = CodeAlta.Artifacts.Export.ArtifactFlowHtmlHelper.InspectStaticProblems(folder, "index.html", diagHtml, CancellationToken.None);
+        CollectionAssert.AreEquivalent(
+            new[]
+            {
+                ("export.external", (string?)"https://cdn.example/bg.png"),
+                ("export.external", "https://cdn.example/a.png"),
+                ("export.external", @"\\attacker.example\share\a.png"),
+                ("export.external", "https://cdn.example/inline.png"),
+                ("export.missing", "/img/my%20swatch.png"),
+            },
+            problems.Select(static p => (p.Code, p.Path)).ToArray());
+
+        if (!PagePrinter.IsAvailable) return;
+
+        // Verify Markdown PDF export resolves local percent-encoded images and reports external images without false missing errors.
+        File.WriteAllText(Path.Combine(folder, "index.md"), "# Visual Brief\n\n![Swatch](img/my%20swatch.png)\n\n![Remote](https://example.com/remote.png)\n", Utf8);
+        var manifestPath = Path.Combine(folder, ArtifactManifest.FileName);
+        var manifestJson = File.ReadAllText(manifestPath, Utf8).Replace("\"index.html\"", "\"index.md\"", StringComparison.Ordinal);
+        File.WriteAllText(manifestPath, manifestJson, Utf8);
+
+        var mdPdfOut = Path.Combine(_root, "md-visual.pdf");
+        var mdResult = await service.ExportAsync(folder, "pdf", mdPdfOut, includeReview: false, exportOptions: null, consent: null, projectPath: null, CancellationToken.None);
+        CollectionAssert.AreEqual(
+            new[] { ("export.external", (string?)"https://example.com/remote.png") },
+            mdResult.Losses.Select(static l => (l.Code, l.Path)).ToArray());
+        var mdPdfBytes = File.ReadAllBytes(mdPdfOut);
+        Assert.IsGreaterThan(2000, mdPdfBytes.Length);
+        StringAssert.StartsWith(Encoding.ASCII.GetString(mdPdfBytes, 0, 5), "%PDF-");
+    }
+
     private sealed class NoOpExporter : IArtifactExporter
     {
         public ValueTask<IReadOnlyList<ArtifactProblem>> ExportAsync(ArtifactExportContext context, Stream output, CancellationToken cancellationToken)

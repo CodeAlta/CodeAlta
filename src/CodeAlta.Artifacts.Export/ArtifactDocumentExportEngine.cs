@@ -445,6 +445,7 @@ public static class ArtifactDocumentExportEngine
             var vendorRoot = ArtifactFlowHtmlHelper.ResolveShippedVendorRoot();
             var encodedEntry = ArtifactFlowHtmlHelper.EncodeSitePath(entry);
             var normalizedEntry = entry.Replace('\\', '/').TrimStart('/');
+            var markdownHtmlArray = markdownHtmlBytes.IsEmpty ? null : markdownHtmlBytes.ToArray();
             var printOptions = new PagePrintOptions
             {
                 ViewportWidth = 1280,
@@ -459,12 +460,12 @@ public static class ArtifactDocumentExportEngine
                 printed = await PagePrinter.PrintSealedSiteAsync(
                     (_, relativePath, _) =>
                     {
-                        if (!markdownHtmlBytes.IsEmpty)
+                        if (markdownHtmlArray is not null)
                         {
                             string? unescaped = null;
                             try { unescaped = Uri.UnescapeDataString(relativePath); } catch (UriFormatException) { }
-                            if (unescaped is not null && string.Equals(unescaped.Replace('\\', '/').TrimStart('/'), normalizedEntry, StringComparison.Ordinal))
-                                return new SealedSiteResponse(200, "text/html; charset=utf-8", markdownHtmlBytes.ToArray());
+                            if (unescaped is not null && string.Equals(unescaped, normalizedEntry, StringComparison.Ordinal))
+                                return new SealedSiteResponse(200, "text/html; charset=utf-8", markdownHtmlArray);
                         }
                         return ArtifactFlowHtmlHelper.ResolveSiteFile(context.Folder, vendorRoot, relativePath);
                     },

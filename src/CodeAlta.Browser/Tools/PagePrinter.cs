@@ -104,20 +104,71 @@ public static class PagePrinter
     private const string Settled = """
         (async () => {
           const frame = () => new Promise(done => { requestAnimationFrame(() => done()); setTimeout(done, 250); });
-          const deadline = Date.now() + 3000;
+          const deadline = Date.now() + 3500;
+          const collectImages = (root, out, seen, state) => {
+            if (!root || seen.has(root)) return;
+            seen.add(root);
+            let nodes;
+            try { nodes = root.querySelectorAll('*'); } catch { return; }
+            for (const el of nodes) {
+              if (el.tagName === 'IMG') {
+                out.push(el);
+              } else if (el.tagName === 'IFRAME') {
+                if (el.loading === 'lazy') {
+                  el.loading = 'eager';
+                  state.eagerized = true;
+                }
+                try {
+                  if (el.contentDocument) collectImages(el.contentDocument, out, seen, state);
+                } catch { }
+              }
+              if (el.shadowRoot) collectImages(el.shadowRoot, out, seen, state);
+            }
+          };
+          const allImages = (state) => {
+            const out = [];
+            collectImages(document, out, new Set(), state);
+            return out;
+          };
           try { await document.fonts.ready; } catch { }
           try {
-            for (let pass = 0; pass < 4 && Date.now() < deadline; pass++) {
-              const imgs = Array.from(document.images || []);
+            for (let pass = 0; pass < 6 && Date.now() < deadline; pass++) {
+              const state = { eagerized: false };
+              const imgs = allImages(state);
               for (const img of imgs) {
-                if (img.loading === 'lazy') img.loading = 'eager';
+                if (img.loading === 'lazy') {
+                  img.loading = 'eager';
+                  state.eagerized = true;
+                }
               }
-              await frame();
-              const pendingImgs = Array.from(document.images || []).filter(img => !img.complete);
-              if (pendingImgs.length === 0) break;
+              const pendingImgs = imgs.filter(img => !img.complete);
+              if (pendingImgs.length > 0) {
+                const remaining = deadline - Date.now();
+                if (remaining <= 0) break;
+                await Promise.race([
+                  Promise.all(pendingImgs.map(img => new Promise(res => {
+                    if (img.complete) { res(); return; }
+                    img.addEventListener('load', res, { once: true });
+                    img.addEventListener('error', res, { once: true });
+                  }))),
+                  new Promise(res => setTimeout(res, remaining)),
+                ]);
+                await frame();
+                continue;
+              }
+              if (state.eagerized || pass === 0) {
+                await frame();
+                continue;
+              }
+              break;
+            }
+            const decoded = allImages({ eagerized: false })
+              .filter(img => img.complete && img.naturalWidth > 0 && typeof img.decode === 'function')
+              .map(img => img.decode().catch(() => { }));
+            if (decoded.length > 0 && Date.now() < deadline) {
               await Promise.race([
-                Promise.all(pendingImgs.map(img => new Promise(res => { img.addEventListener('load', res, { once: true }); img.addEventListener('error', res, { once: true }); }))),
-                new Promise(res => setTimeout(res, Math.max(100, deadline - Date.now()))),
+                Promise.all(decoded),
+                new Promise(res => setTimeout(res, Math.min(500, Math.max(0, deadline - Date.now())))),
               ]);
             }
           } catch { }
@@ -236,21 +287,27 @@ public static class PagePrinter
     {
         var vw = Math.Clamp(viewportWidth, 160, 3840);
         var vh = Math.Clamp(viewportHeight, 120, 2160);
-        return RunSealedSiteWithBrowserAsync(browser, resolve, initialRelativePath, timeout, async (page, token) =>
-        {
-            await page.EmulateAsync(new EmulationSettings
+        return RunSealedSiteWithBrowserAsync(
+            browser,
+            resolve,
+            initialRelativePath,
+            timeout,
+            beforeNavigate: (page, token) => page.EmulateAsync(new EmulationSettings
             {
                 Viewport = (vw, vh, 1.0, false, false, vw > vh),
-            }, token).ConfigureAwait(false);
-            await SettleAsync(page, token).ConfigureAwait(false);
-            return await page.ScreenshotAsync(new ScreenshotRequest
+            }, token),
+            action: async (page, token) =>
             {
-                Format = "png",
-                Clip = (0, 0, vw, vh),
-                Scale = 1.0,
-                MaximumPixels = MaximumPixels,
-            }, token).ConfigureAwait(false);
-        }, cancellationToken);
+                await SettleAsync(page, token).ConfigureAwait(false);
+                return await page.ScreenshotAsync(new ScreenshotRequest
+                {
+                    Format = "png",
+                    Clip = (0, 0, vw, vh),
+                    Scale = 1.0,
+                    MaximumPixels = MaximumPixels,
+                }, token).ConfigureAwait(false);
+            },
+            cancellationToken);
     }
 
     internal static Task<byte[]> PrintSealedSiteWithBrowserAsync(
@@ -263,12 +320,18 @@ public static class PagePrinter
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(options);
-        return RunSealedSiteWithBrowserAsync(browser, resolve, initialRelativePath, timeout, async (page, token) =>
-        {
-            await ApplyOptionsAsync(page, options, token).ConfigureAwait(false);
-            await SettleAsync(page, token).ConfigureAwait(false);
-            return await PrintOrScreenshotAsync(page, kind, options, token).ConfigureAwait(false);
-        }, cancellationToken);
+        return RunSealedSiteWithBrowserAsync(
+            browser,
+            resolve,
+            initialRelativePath,
+            timeout,
+            beforeNavigate: (page, token) => ApplyOptionsAsync(page, options, token),
+            action: async (page, token) =>
+            {
+                await SettleAsync(page, token).ConfigureAwait(false);
+                return await PrintOrScreenshotAsync(page, kind, options, token).ConfigureAwait(false);
+            },
+            cancellationToken);
     }
 
     private static async Task<byte[]> RunSealedSiteWithBrowserAsync(
@@ -276,6 +339,7 @@ public static class PagePrinter
         Func<string, string, string?, SealedSiteResponse> resolve,
         string initialRelativePath,
         TimeSpan timeout,
+        Func<IBrowserPage, CancellationToken, Task>? beforeNavigate,
         Func<IBrowserPage, CancellationToken, Task<byte[]>> action,
         CancellationToken cancellationToken)
     {
@@ -312,6 +376,8 @@ public static class PagePrinter
                 Gate = (url, _, _) => new(site.IsAllowed(url) ? null : "A sealed artifact capture loads only files of its artifact."),
             }, deadline.Token).ConfigureAwait(false);
             var page = await context.NewPageAsync(background: false, deadline.Token).ConfigureAwait(false);
+            if (beforeNavigate is not null)
+                await beforeNavigate(page, deadline.Token).ConfigureAwait(false);
             using var dialogs = page.AnswerDialogs(static _ => (false, null));
             var startUrl = site.PageUri(initialRelativePath);
             await page.NavigateAsync(startUrl.AbsoluteUri, timeout, deadline.Token).ConfigureAwait(false);
@@ -352,12 +418,17 @@ public static class PagePrinter
     internal static Task<byte[]> PrintAsync(InstalledBrowser browser, ReadOnlyMemory<byte> html, PagePrintKind kind, PagePrintOptions options, TimeSpan timeout, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(options);
-        return RunSealedAsync(browser, html, timeout, async (page, token) =>
-        {
-            await ApplyOptionsAsync(page, options, token).ConfigureAwait(false);
-            await SettleAsync(page, token).ConfigureAwait(false);
-            return await PrintOrScreenshotAsync(page, kind, options, token).ConfigureAwait(false);
-        }, cancellationToken);
+        return RunSealedAsync(
+            browser,
+            html,
+            timeout,
+            beforeNavigate: (page, token) => ApplyOptionsAsync(page, options, token),
+            action: async (page, token) =>
+            {
+                await SettleAsync(page, token).ConfigureAwait(false);
+                return await PrintOrScreenshotAsync(page, kind, options, token).ConfigureAwait(false);
+            },
+            cancellationToken);
     }
 
     private static async Task ApplyOptionsAsync(IBrowserPage page, PagePrintOptions options, CancellationToken token)
@@ -394,10 +465,19 @@ public static class PagePrinter
     /// Runs a callback against a single self-contained HTML document mounted in a sealed loopback Chromium browser
     /// that can reach only that one document URL.
     /// </summary>
-    internal static async Task<T> RunSealedAsync<T>(
+    internal static Task<T> RunSealedAsync<T>(
         InstalledBrowser browser,
         ReadOnlyMemory<byte> html,
         TimeSpan timeout,
+        Func<IBrowserPage, CancellationToken, Task<T>> action,
+        CancellationToken cancellationToken)
+        => RunSealedAsync(browser, html, timeout, beforeNavigate: null, action, cancellationToken);
+
+    private static async Task<T> RunSealedAsync<T>(
+        InstalledBrowser browser,
+        ReadOnlyMemory<byte> html,
+        TimeSpan timeout,
+        Func<IBrowserPage, CancellationToken, Task>? beforeNavigate,
         Func<IBrowserPage, CancellationToken, Task<T>> action,
         CancellationToken cancellationToken)
     {
@@ -410,7 +490,7 @@ public static class PagePrinter
         var folder = Directory.CreateTempSubdirectory("codealta-print-").FullName;
         try
         {
-            return await RunSealedInAsync(browser, folder, html, timeout, action, deadline.Token).ConfigureAwait(false);
+            return await RunSealedInAsync(browser, folder, html, timeout, beforeNavigate, action, deadline.Token).ConfigureAwait(false);
         }
         catch (PagePrintException)
         {
@@ -436,6 +516,7 @@ public static class PagePrinter
         string folder,
         ReadOnlyMemory<byte> html,
         TimeSpan timeout,
+        Func<IBrowserPage, CancellationToken, Task>? beforeNavigate,
         Func<IBrowserPage, CancellationToken, Task<T>> action,
         CancellationToken cancellationToken)
     {
@@ -464,6 +545,8 @@ public static class PagePrinter
             Gate = (url, _, _) => new(string.Equals(url.AbsoluteUri, address.AbsoluteUri, StringComparison.Ordinal) ? null : "A print loads its document and nothing else."),
         }, cancellationToken).ConfigureAwait(false);
         var page = await context.NewPageAsync(background: false, cancellationToken).ConfigureAwait(false);
+        if (beforeNavigate is not null)
+            await beforeNavigate(page, cancellationToken).ConfigureAwait(false);
         // A question the document asks (an alert, a confirmation) has nobody to answer it: it is dismissed, and the scripts go on.
         using var dialogs = page.AnswerDialogs(static _ => (false, null));
         await page.NavigateAsync(address.AbsoluteUri, timeout, cancellationToken).ConfigureAwait(false);
@@ -794,7 +877,7 @@ public static class PagePrinter
     // Loopback proxy that serves a local artifact's files under a secret prefix (/<secret>/page/...) and refuses every other request.
     private sealed class SealedSiteHost : IAsyncDisposable
     {
-        private const int MaximumClients = 32;
+        private const int MaximumClients = 64;
         private static readonly TimeSpan ClientTime = TimeSpan.FromSeconds(15);
 
         private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
@@ -880,36 +963,55 @@ public static class PagePrinter
                     var headerLines = raw.Split("\r\n");
                     var requestLine = headerLines.Length > 0 ? headerLines[0].Split(' ') : [];
                     string? accept = null;
+                    string? hostHeader = null;
                     for (var i = 1; i < headerLines.Length; i++)
                     {
                         if (headerLines[i].Length == 0) break;
                         if (headerLines[i].StartsWith("Accept:", StringComparison.OrdinalIgnoreCase))
-                        {
                             accept = headerLines[i]["Accept:".Length..].Trim();
-                            break;
-                        }
+                        else if (headerLines[i].StartsWith("Host:", StringComparison.OrdinalIgnoreCase))
+                            hostHeader = headerLines[i]["Host:".Length..].Trim();
                     }
 
                     var status = 403;
                     var contentType = "text/plain; charset=utf-8";
                     byte[] body = [];
+                    var contentLength = 0;
                     var isHead = requestLine.Length == 3 && requestLine[0] == "HEAD";
                     if (requestLine.Length == 3 && (requestLine[0] == "GET" || isHead))
                     {
+                        string? path = null;
                         var reqTarget = requestLine[1];
-                        var path = reqTarget.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
-                            && Uri.TryCreate(reqTarget, UriKind.Absolute, out var parsed)
-                            ? parsed.AbsolutePath
-                            : reqTarget;
-                        var queryIndex = path.IndexOf('?');
-                        if (queryIndex >= 0) path = path[..queryIndex];
-                        if (path.StartsWith(_pagePrefix, StringComparison.Ordinal))
+                        if (reqTarget.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (Uri.TryCreate(reqTarget, UriKind.Absolute, out var parsed)
+                                && string.Equals(parsed.Scheme, "http", StringComparison.OrdinalIgnoreCase)
+                                && string.Equals(parsed.Host, "127.0.0.1", StringComparison.Ordinal)
+                                && parsed.Port == Port)
+                            {
+                                path = parsed.AbsolutePath;
+                            }
+                        }
+                        else if (reqTarget.StartsWith('/')
+                            && (hostHeader is null || string.Equals(hostHeader, $"127.0.0.1:{Port}", StringComparison.Ordinal)))
+                        {
+                            path = reqTarget;
+                            var queryIndex = path.IndexOfAny(['?', '#']);
+                            if (queryIndex >= 0) path = path[..queryIndex];
+                        }
+
+                        if (path is not null && path.StartsWith(_pagePrefix, StringComparison.Ordinal))
                         {
                             var relative = path[_pagePrefix.Length..];
                             var resolved = _resolve(_viewPrefix, relative, accept);
                             status = resolved.Status;
-                            if (!string.IsNullOrWhiteSpace(resolved.ContentType)) contentType = resolved.ContentType;
-                            if (!isHead && resolved.Body is { } bytes) body = bytes;
+                            if (!string.IsNullOrWhiteSpace(resolved.ContentType) && !resolved.ContentType.AsSpan().ContainsAny('\r', '\n'))
+                                contentType = resolved.ContentType;
+                            if (resolved.Body is { } bytes)
+                            {
+                                contentLength = bytes.Length;
+                                if (!isHead) body = bytes;
+                            }
                         }
                     }
 
@@ -920,10 +1022,10 @@ public static class PagePrinter
                         500 => "500 Internal Server Error",
                         _ => "403 Forbidden",
                     };
-                    var head = $"HTTP/1.1 {statusText}\r\nContent-Type: {contentType}\r\nContent-Length: {body.Length}\r\nCache-Control: no-store\r\n"
+                    var head = $"HTTP/1.1 {statusText}\r\nContent-Type: {contentType}\r\nContent-Length: {contentLength}\r\nCache-Control: no-store\r\n"
                         + "X-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n";
                     await stream.WriteAsync(Encoding.ASCII.GetBytes(head), time.Token).ConfigureAwait(false);
-                    if (body.Length > 0) await stream.WriteAsync(body, time.Token).ConfigureAwait(false);
+                    if (!isHead && body.Length > 0) await stream.WriteAsync(body, time.Token).ConfigureAwait(false);
                 }
             }
             catch (Exception exception) when (exception is IOException or SocketException or OperationCanceledException or ObjectDisposedException)

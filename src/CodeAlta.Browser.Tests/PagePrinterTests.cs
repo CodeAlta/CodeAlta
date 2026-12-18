@@ -200,4 +200,99 @@ public sealed class PagePrinterTests
         var height = (png[20] << 24) | (png[21] << 16) | (png[22] << 8) | png[23];
         Assert.IsTrue(height >= 2320, $"Expected full-page height >= 2320, got {height}.");
     }
+
+    [TestMethod]
+    public async Task ASealedSite_AppliesEmulationBeforeLoad_EnforcesProxyHostIsolation_AndSettlesShadowIframeAndBrokenImages()
+    {
+        var browser = BrowserTestHost.Find(BrowserEngine.Chromium);
+        if (browser is null)
+        {
+            Assert.Inconclusive("No Chromium browser is installed on this computer.");
+            return;
+        }
+
+        var greenPng = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==");
+        var indexHtml = Encoding.UTF8.GetBytes("""
+            <!doctype html><html><head><meta charset="utf-8"><title>Sealed Site Checks</title>
+            <style>body { margin: 0; background: #ffffff; } .spacer { height: 1400px; } img, iframe { display: block; border: 0; width: 40px; height: 40px; }</style></head>
+            <body>
+              <div id="init-check"></div>
+              <div class="spacer"></div>
+              <img src="img/missing.png" alt="broken">
+              <div id="shadow-host"></div>
+              <iframe loading="lazy" src="frame.html"></iframe>
+              <script>
+                const initOk = window.matchMedia('(prefers-color-scheme: light)').matches
+                  && window.innerWidth === 960
+                  && window.innerHeight === 640;
+                if (initOk) fetch('probe/init-ok').catch(() => {});
+
+                fetch('http://evil.com' + location.pathname)
+                  .then(r => { if (r.status === 403) fetch('probe/evil-blocked').catch(() => {}); })
+                  .catch(() => { fetch('probe/evil-blocked').catch(() => {}); });
+
+                const host = document.getElementById('shadow-host');
+                const shadow = host.attachShadow({ mode: 'open' });
+                const simg = document.createElement('img');
+                simg.loading = 'lazy';
+                simg.src = 'img/shadow.png?v=1';
+                shadow.appendChild(simg);
+              </script>
+            </body></html>
+            """);
+        var frameHtml = Encoding.UTF8.GetBytes("""
+            <!doctype html><html><body style="margin:0">
+              <img loading="lazy" src="img/iframe.png" style="display:block;width:40px;height:40px">
+            </body></html>
+            """);
+
+        var indexHits = 0;
+        var initOkHits = 0;
+        var evilBlockedHits = 0;
+        var shadowImgHits = 0;
+        var iframeImgHits = 0;
+        var missingImgHits = 0;
+
+        SealedSiteResponse Resolve(string _, string relativePath, string? _2)
+        {
+            switch (relativePath)
+            {
+                case "index.html":
+                    Interlocked.Increment(ref indexHits);
+                    return new SealedSiteResponse(200, "text/html; charset=utf-8", indexHtml);
+                case "frame.html":
+                    return new SealedSiteResponse(200, "text/html; charset=utf-8", frameHtml);
+                case "img/shadow.png":
+                    Interlocked.Increment(ref shadowImgHits);
+                    return new SealedSiteResponse(200, "image/png", greenPng);
+                case "img/iframe.png":
+                    Interlocked.Increment(ref iframeImgHits);
+                    return new SealedSiteResponse(200, "image/png", greenPng);
+                case "img/missing.png":
+                    Interlocked.Increment(ref missingImgHits);
+                    return new SealedSiteResponse(404, null, null);
+                case "probe/init-ok":
+                    Interlocked.Increment(ref initOkHits);
+                    return new SealedSiteResponse(200, "text/plain; charset=utf-8", "ok"u8.ToArray());
+                case "probe/evil-blocked":
+                    Interlocked.Increment(ref evilBlockedHits);
+                    return new SealedSiteResponse(200, "text/plain; charset=utf-8", "ok"u8.ToArray());
+                default:
+                    return new SealedSiteResponse(404, null, null);
+            }
+        }
+
+        var options = new PagePrintOptions { ViewportWidth = 960, ViewportHeight = 640, ColorScheme = "light" };
+        var png = await PagePrinter.PrintSealedSiteWithBrowserAsync(browser, Resolve, "index.html", PagePrintKind.Png, options, TestTime.Seconds(60), CancellationToken.None);
+
+        CollectionAssert.AreEqual(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }, png.Take(8).ToArray());
+        var width = (png[16] << 24) | (png[17] << 16) | (png[18] << 8) | png[19];
+        Assert.AreEqual(960, width, $"Expected viewport width 960, got {width}.");
+        Assert.AreEqual(1, Volatile.Read(ref indexHits), "Proxy must not serve index.html for another host such as http://evil.com.");
+        Assert.AreEqual(1, Volatile.Read(ref initOkHits), "ColorScheme and viewport emulation must apply before initial script execution.");
+        Assert.AreEqual(1, Volatile.Read(ref evilBlockedHits), "Cross-host proxy request with the secret prefix must be blocked.");
+        Assert.IsTrue(Volatile.Read(ref shadowImgHits) >= 1, "Lazy image inside open shadow DOM must be eagerly loaded before capture.");
+        Assert.IsTrue(Volatile.Read(ref iframeImgHits) >= 1, "Lazy image inside same-origin iframe must be eagerly loaded before capture.");
+        Assert.IsTrue(Volatile.Read(ref missingImgHits) >= 1, "Broken image request must settle without hanging.");
+    }
 }
