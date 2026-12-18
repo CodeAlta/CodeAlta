@@ -311,6 +311,27 @@ test("steering a repeat cannot bypass the image queue limit or take a prompt bei
   assert.equal(owner.steerNow(owner.list("epoch", "session")[1], true), true, "one-for-one replacement needs no extra slot");
 });
 
+test("an exact Send retry owns one repeat until its reply and can release it on busy", () => {
+  const owner = createComposerQueue();
+  const request = send("key");
+  owner.edit(owner.add("Queue", "epoch", "session", request.text)!, request.text, 2);
+  const first = owner.claim(owner.list("epoch", "session")[0], request)!;
+  owner.uncertain(first.id, "timeout");
+  const pending = owner.list("epoch", "session")[0];
+  assert.equal(owner.claim(pending, send("different")), null);
+  assert.ok(owner.claim(pending, request));
+  owner.release(first.id);
+  const waiting = owner.list("epoch", "session")[0];
+  assert.deepEqual([waiting.state, waiting.count, waiting.request], ["waiting", 2, undefined]);
+
+  const next = owner.claim(waiting, send("next"))!;
+  owner.uncertain(next.id, "timeout");
+  assert.ok(owner.claim(owner.list("epoch", "session")[0], next.request!));
+  owner.reconcile({ status: "ok", epoch: "epoch", rows: [receipt("next", "Send")], next: null });
+  owner.sent(next.id);
+  assert.deepEqual(owner.list("epoch", "session").map(row => [row.state, row.count]), [["waiting", 1]]);
+});
+
 test("an exact steer retry owns the row until its reply, even if a failed receipt arrives first", () => {
   const owner = createComposerQueue();
   const request = steer("key");

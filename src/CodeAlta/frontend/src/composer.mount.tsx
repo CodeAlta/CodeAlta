@@ -35,7 +35,7 @@ let attached = true;
 let background: SessionRuntimeBackgroundTaskResponse[] = [];
 let runs = 0;
 let operations = 0;
-let sendMode: "accept" | "busy" | "refuse" | "hold" = "accept";
+let sendMode: "accept" | "busy" | "refuse" | "hold" | "lost" | "short" = "accept";
 // The Send the host holds (`hold`) until the test lets it be accepted.
 let heldSend: (() => void) | null = null;
 // The command of the shell (`slow`) that ends when the test says.
@@ -48,9 +48,10 @@ const queue = createComposerQueue();
 const submissions = createOwnedSubmissions(async (request): Promise<SessionAdmission> => {
   fixture.sendCalls.push(request);
   if (sendMode === "hold") await new Promise<void>(resolve => { heldSend = resolve; });
-  else if (sendMode !== "accept") return { status: sendMode === "busy" ? "busy" : "invalid_request", epoch: request.expectedEpoch, receipt: null };
-  // An accepted Send is a run: the session works until the test ends it.
-  run = `run-${++runs}`;
+  else if (sendMode === "lost") throw new Error("Send reply lost");
+  else if (sendMode !== "accept" && sendMode !== "short") return { status: sendMode === "busy" ? "busy" : "invalid_request", epoch: request.expectedEpoch, receipt: null };
+  // A short run and its settled receipt have both left the first page before the next observation.
+  if (sendMode !== "short") run = `run-${++runs}`;
   return { status: "accepted", epoch: request.expectedEpoch, receipt: { kind: "Send", clientRequestId: request.clientRequestId,
     sessionId: request.sessionId, operationId: operationId(), targetOperationId: null, state: "pending", outcome: null, code: null,
     runId: null } };

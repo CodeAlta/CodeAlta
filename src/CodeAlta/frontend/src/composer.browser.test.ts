@@ -19,6 +19,7 @@ const edge = browserExecutable;
 // removed from the configuration takes the default provider by itself. The model whose provider offers options (its
 // context, a fast mode) shows them in the form of the Agent chip, and the host is asked for each change.
 const scenarios = [
+  { name: "queued Send survives a missed run and a busy exact retry", mac: false, permission: false, outside: false, removed: false, options: false, retry: true },
   { name: "composer sends, enqueues and explicitly steers on Windows", mac: false, permission: false, outside: false, removed: false, options: false },
   { name: "composer sends, enqueues and explicitly steers on macOS", mac: true, permission: false, outside: false, removed: false, options: false },
   { name: "composer sends the permission mode of a session whose saved selection is not valid", mac: false, permission: true, outside: false, removed: false, options: false },
@@ -34,7 +35,7 @@ const scenarios = [
   { name: "text typed and sent in the same moment is the text the prompt sends or queues", mac: false, permission: false, outside: false, removed: false, options: false, burst: true },
   { name: "a model its provider no longer lists is read again before a Send, which goes once and only as it was asked", mac: false, permission: false, outside: false, removed: false, options: false, gone: true },
 ];
-for (const { name, mac, permission, outside, removed, options, compaction = false, remount = false, audio = false, hostDrop = false, side = false, shell = false, burst = false, gone = false } of scenarios) test(name, { skip: !edge, timeout: testLimit(90_000) }, async () => {
+for (const { name, mac, permission, outside, removed, options, compaction = false, retry = false, remount = false, audio = false, hostDrop = false, side = false, shell = false, burst = false, gone = false } of scenarios) test(name, { skip: !edge, timeout: testLimit(90_000) }, async () => {
   const root = await mkdtemp(join(tmpdir(), "codealta-composer-"));
   let browser: ReturnType<typeof spawn> | undefined;
   let socket: WebSocket | undefined;
@@ -133,6 +134,22 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
     await command("Page.navigate", { url: pathToFileURL(page).href });
     assert.equal(await wait(`!!document.querySelector('#session-prompt') && ${idle}`), true, exceptions.join("\n"));
 
+    if (retry) {
+      // No observed run and no terminal row on the first page: a later prompt must still leave.
+      await evaluate("fixture.sendMode('short')");
+      await write("short"); await enter();
+      assert.equal(await wait("fixture.sendCalls.length===1 && promptText()===''"), true);
+      await evaluate("fixture.sendMode('lost'); window.asked=fixture.ask('enqueue','next')");
+      assert.equal(await wait("fixture.rows()[0]==='Queue:uncertain:1:next'"), true);
+      assert.equal(await wait(`!!${row("next")}?.querySelector('[aria-label="Try again"]')`), true);
+      await evaluate(`fixture.sendMode('busy'); ${row("next")}.querySelector('[aria-label="Try again"]').click(); fixture.sendMode('accept')`);
+      assert.equal(await wait("window.asked.outcome===true && fixture.rows().length===0"), true);
+      assert.deepEqual(await sends(), ["short", "next", "next", "next"]);
+      assert.equal(await evaluate("fixture.sendCalls[1].clientRequestId===fixture.sendCalls[2].clientRequestId"), true);
+      assert.equal(await evaluate("fixture.sendCalls[2].clientRequestId!==fixture.sendCalls[3].clientRequestId"), true);
+      assert.deepEqual(exceptions, []);
+      return;
+    }
     if (burst) {
       // The text and Enter go to the page at once, as a tool that types and submits does: Enter comes before the
       // composer has drawn the text, and what is sent is the text the editor holds.
@@ -963,14 +980,42 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
     await evaluate("fixture.finishRun()");
     assert.equal(await wait(idle), true);
 
-    // The host says the session is busy although it looked idle: the prompt joins the queue and leaves later.
+    // The run has ended but the host still owns its Send until the receipt settles.
+    const pendingSend = async () => {
+      await evaluate(`window.fixtureReceiptRows = [{kind:'Send', state:'pending',
+        operationId:crypto.randomUUID(), targetOperationId:null, outcome:null, code:null, runId:null,
+        sessionId:fixture.sendCalls.at(-1).sessionId, clientRequestId:fixture.sendCalls.at(-1).clientRequestId}];
+        window.beforeRead = window.fixtureReceiptReads`);
+      assert.equal(await wait("window.fixtureReceiptReads > window.beforeRead"), true);
+    };
+    const finishSend = () => evaluate("window.fixtureReceiptRows = [{...window.fixtureReceiptRows[0],state:'terminal',outcome:'Completed'}]");
     await evaluate("fixture.sendMode('busy')");
+    await pendingSend();
     await write("refused"); await enter();
     assert.equal(await wait("fixture.rows()[0]==='Queue:waiting:1:refused' && promptText()===''"), true);
     assert.equal(await evaluate("fixture.echoes().some(echo=>echo.startsWith('failed'))||document.querySelectorAll('.bp6-toast').length>0"), false);
+    await evaluate("window.beforeRead = window.fixtureReceiptReads");
+    assert.equal(await wait("window.fixtureReceiptReads >= window.beforeRead + 2"), true);
+    assert.equal((await sends()).filter(text => text === "refused").length, 1, "no retries while the previous Send is pending");
     await evaluate("fixture.sendMode('accept')");
+    await finishSend();
     assert.equal(await wait("fixture.rows().length===0 && fixture.sendCalls.at(-1).text==='refused' && fixture.echoes().includes('accepted:refused')"), true);
-    await evaluate("fixture.finishRun()");
+    assert.equal((await sends()).filter(text => text === "refused").length, 2);
+
+    // A prompt already queued during a run also waits without any premature attempt until the Send receipt settles.
+    await write("after pending"); await enter();
+    assert.equal(await wait("fixture.rows()[0]==='Queue:waiting:1:after pending' && promptText()===''"), true);
+    await pendingSend();
+    // An invalid receipt read cannot release the last known pending Send.
+    await evaluate("fixture.finishRun(); window.pendingRows=window.fixtureReceiptRows; window.fixtureReceiptRows=[{}]; window.beforeRead=window.fixtureReceiptReads");
+    assert.equal(await wait("window.fixtureReceiptReads >= window.beforeRead + 2"), true);
+    assert.equal((await sends()).filter(text => text === "after pending").length, 0, "queued prompt waits while the previous Send is pending");
+    assert.deepEqual(await rows(), ["Queue:waiting:1:after pending"]);
+    await evaluate("window.fixtureReceiptRows=window.pendingRows");
+    await finishSend();
+    assert.equal(await wait("fixture.rows().length===0 && fixture.sendCalls.at(-1).text==='after pending' && fixture.echoes().includes('accepted:after pending')"), true);
+    assert.equal((await sends()).filter(text => text === "after pending").length, 1);
+    await evaluate("window.fixtureReceiptRows = []; fixture.finishRun()");
     assert.equal(await wait(idle), true);
 
     // A run the host starts from its own queue (the answer of a child session) drains for as long as it runs:
@@ -1017,6 +1062,7 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
 
     // Cmd/Ctrl+Enter uses Send now (steer) while busy. The row stays until the agent takes the prompt up.
     assert.equal(await evaluate("document.querySelector('[aria-label=\"Send now (steer)\"]').title"), "Send now (steer)");
+    await pendingSend();
     await write("steer live"); await enter(true);
     assert.equal(await wait("fixture.steerCalls.length===1 && fixture.rows()[0]==='Steer:delivering:1:steer live' && promptText()===''"), true);
     assert.equal(await evaluate("fixture.steerCalls[0].expectedRunId===fixture.run() && fixture.steerCalls[0].expectedAttachmentGeneration==='12'"), true);
@@ -1071,6 +1117,9 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
     await evaluate("fixture.withdrawMode('withdrawn')");
     const sent = (await sends()).length;
     await evaluate("fixture.finishRun()");
+    assert.equal(await wait(idle), true);
+    assert.deepEqual(await rows(), ["Queue:waiting:1:cannot steer"], "the requeued steer waits for the Send to settle");
+    await finishSend();
     assert.equal(await wait(`fixture.sendCalls.length===${sent + 1} && fixture.rows().length===0`), true);
     assert.equal((await sends()).at(-1), "cannot steer");
 

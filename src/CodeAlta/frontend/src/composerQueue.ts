@@ -192,8 +192,8 @@ export function createComposerQueue() {
     },
     isHeld: (item: ComposerQueueItem) => held.has(item.id),
     claim(item: ComposerQueueItem, request: NonNullable<ComposerQueueItem["request"]>): ComposerQueueItem | null {
-      // Keep reconciliation from requeuing a steer under a retry whose reply is still on its way.
-      const retry = item.kind === "Steer" && item.state === "uncertain" && request === item.request;
+      // An exact retry owns the row until its reply: reconciliation must not also consume a repeat or requeue a steer.
+      const retry = item.state === "uncertain" && request === item.request;
       if (!current(item) || held.has(item.id) || item.state !== "waiting" && !retry) return null;
       const next = Object.freeze({ ...item, state: "sending" as const, request, code: undefined });
       replace(item, next);
