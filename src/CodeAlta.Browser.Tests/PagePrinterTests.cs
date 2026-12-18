@@ -125,4 +125,79 @@ public sealed class PagePrinterTests
         await stopped.CancelAsync();
         await Assert.ThrowsAsync<OperationCanceledException>(async () => await PagePrinter.PrintAsync(browser, asking, PagePrintKind.Pdf, TestTime.Seconds(60), stopped.Token));
     }
+
+    [TestMethod]
+    public async Task ASealedSite_LoadsDynamicAndLazyImages_WhileBlockingExternalRequests()
+    {
+        var browser = BrowserTestHost.Find(BrowserEngine.Chromium);
+        if (browser is null)
+        {
+            Assert.Inconclusive("No Chromium browser is installed on this computer.");
+            return;
+        }
+
+        using var other = new TcpListener(IPAddress.Loopback, 0);
+        other.Start();
+        var port = ((IPEndPoint)other.LocalEndpoint).Port;
+        var reached = 0;
+        using var stop = new CancellationTokenSource();
+        var listening = Task.Run(async () =>
+        {
+            try
+            {
+                while (true)
+                {
+                    using var client = await other.AcceptTcpClientAsync(stop.Token);
+                    Interlocked.Increment(ref reached);
+                }
+            }
+            catch (Exception exception) when (exception is OperationCanceledException or SocketException or ObjectDisposedException)
+            {
+            }
+        });
+
+        // 1x1 solid green PNG (#00ff00)
+        var greenPng = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==");
+        var indexHtml = Encoding.UTF8.GetBytes($$"""
+            <!doctype html><html><head><meta charset="utf-8"><title>Dynamic Site</title>
+            <style>body { margin: 0; background: #ffffff; } .spacer { height: 2200px; } img { display: block; width: 120px; height: 120px; }</style></head>
+            <body>
+              <div class="spacer"></div>
+              <div id="mount"></div>
+              <script>
+                fetch("http://127.0.0.1:{{port}}/leak").catch(() => {});
+                fetch("data/info.json").then(r => r.json()).then(info => {
+                  const img = document.createElement("img");
+                  img.loading = "lazy";
+                  img.src = info.image;
+                  document.getElementById("mount").appendChild(img);
+                });
+              </script>
+            </body></html>
+            """);
+        var dataJson = Encoding.UTF8.GetBytes("""{"image":"img/green.png"}""");
+
+        SealedSiteResponse Resolve(string _, string relativePath, string? _2) => relativePath switch
+        {
+            "index.html" => new SealedSiteResponse(200, "text/html; charset=utf-8", indexHtml),
+            "data/info.json" => new SealedSiteResponse(200, "application/json; charset=utf-8", dataJson),
+            "img/green.png" => new SealedSiteResponse(200, "image/png", greenPng),
+            _ => new SealedSiteResponse(404, null, null),
+        };
+
+        var options = new PagePrintOptions { ViewportWidth = 800, ViewportHeight = 600, ColorScheme = "light" };
+        var pdf = await PagePrinter.PrintSealedSiteWithBrowserAsync(browser, Resolve, "index.html", PagePrintKind.Pdf, options, TestTime.Seconds(60), CancellationToken.None);
+        var png = await PagePrinter.PrintSealedSiteWithBrowserAsync(browser, Resolve, "index.html", PagePrintKind.Png, options, TestTime.Seconds(60), CancellationToken.None);
+
+        await stop.CancelAsync();
+        other.Stop();
+        await listening;
+
+        Assert.AreEqual("%PDF-", Encoding.ASCII.GetString(pdf, 0, 5));
+        Assert.IsTrue(pdf.Length > 1000);
+        Assert.AreEqual(0, Volatile.Read(ref reached), "Sealed site print must never reach external ports.");
+        CollectionAssert.AreEqual(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }, png.Take(8).ToArray());
+        var height = (png[20] << 24) | (png[21] << 16) | (png[22] << 8) | png[23];
+        Assert.IsTrue(height >= 2320, $"Expected full-page height >= 2320, got {height}.");
+    }
 }

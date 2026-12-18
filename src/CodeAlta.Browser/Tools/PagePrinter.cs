@@ -54,6 +54,9 @@ public sealed record PagePrintOptions
     /// <summary>Gets whether CSS background colors and images are printed.</summary>
     public bool PrintBackground { get; init; } = true;
 
+    /// <summary>Gets the optional emulated <c>prefers-color-scheme</c> (<c>light</c> or <c>dark</c>); null uses the browser default.</summary>
+    public string? ColorScheme { get; init; }
+
     /// <summary>Gets the optional viewport width in CSS pixels before settling and printing.</summary>
     public int? ViewportWidth { get; init; }
 
@@ -104,8 +107,14 @@ public static class PagePrinter
           const deadline = Date.now() + 3000;
           try { await document.fonts.ready; } catch { }
           try {
-            const pendingImgs = Array.from(document.images || []).filter(img => !img.complete);
-            if (pendingImgs.length > 0) {
+            for (let pass = 0; pass < 4 && Date.now() < deadline; pass++) {
+              const imgs = Array.from(document.images || []);
+              for (const img of imgs) {
+                if (img.loading === 'lazy') img.loading = 'eager';
+              }
+              await frame();
+              const pendingImgs = Array.from(document.images || []).filter(img => !img.complete);
+              if (pendingImgs.length === 0) break;
               await Promise.race([
                 Promise.all(pendingImgs.map(img => new Promise(res => { img.addEventListener('load', res, { once: true }); img.addEventListener('error', res, { once: true }); }))),
                 new Promise(res => setTimeout(res, Math.max(100, deadline - Date.now()))),
@@ -185,7 +194,38 @@ public static class PagePrinter
             : Task.FromException<byte[]>(new PagePrintException("No Chromium browser (Microsoft Edge, Google Chrome) was found on this computer."));
     }
 
-    internal static async Task<byte[]> CaptureSealedSiteWithBrowserAsync(
+    /// <summary>
+    /// Prints a local multi-file site (such as an artifact folder served offline) to PDF or full-page PNG in a sealed
+    /// loopback Chromium browser that can reach only files served by <paramref name="resolve"/>.
+    /// </summary>
+    /// <param name="resolve">
+    /// Callback given the secret view path prefix, the encoded path below <c>page/</c>, and the request <c>Accept</c>
+    /// header; returns the response to serve.
+    /// </param>
+    /// <param name="initialRelativePath">Encoded relative path below <c>page/</c> to navigate to.</param>
+    /// <param name="kind">What it is printed as.</param>
+    /// <param name="options">Paper size, margin, background, color scheme, and viewport options.</param>
+    /// <param name="timeout">Total time limit, including browser startup.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The bytes of the PDF or of the PNG.</returns>
+    /// <exception cref="PagePrintException">No Chromium browser is available, or printing failed.</exception>
+    public static Task<byte[]> PrintSealedSiteAsync(
+        Func<string, string, string?, SealedSiteResponse> resolve,
+        string initialRelativePath,
+        PagePrintKind kind,
+        PagePrintOptions options,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(resolve);
+        ArgumentException.ThrowIfNullOrEmpty(initialRelativePath);
+        ArgumentNullException.ThrowIfNull(options);
+        return FindBrowser() is { } browser
+            ? PrintSealedSiteWithBrowserAsync(browser, resolve, initialRelativePath, kind, options, timeout, cancellationToken)
+            : Task.FromException<byte[]>(new PagePrintException("No Chromium browser (Microsoft Edge, Google Chrome) was found on this computer."));
+    }
+
+    internal static Task<byte[]> CaptureSealedSiteWithBrowserAsync(
         InstalledBrowser browser,
         Func<string, string, string?, SealedSiteResponse> resolve,
         string initialRelativePath,
@@ -194,10 +234,55 @@ public static class PagePrinter
         TimeSpan timeout,
         CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(browser);
-        ArgumentNullException.ThrowIfNull(resolve);
         var vw = Math.Clamp(viewportWidth, 160, 3840);
         var vh = Math.Clamp(viewportHeight, 120, 2160);
+        return RunSealedSiteWithBrowserAsync(browser, resolve, initialRelativePath, timeout, async (page, token) =>
+        {
+            await page.EmulateAsync(new EmulationSettings
+            {
+                Viewport = (vw, vh, 1.0, false, false, vw > vh),
+            }, token).ConfigureAwait(false);
+            await SettleAsync(page, token).ConfigureAwait(false);
+            return await page.ScreenshotAsync(new ScreenshotRequest
+            {
+                Format = "png",
+                Clip = (0, 0, vw, vh),
+                Scale = 1.0,
+                MaximumPixels = MaximumPixels,
+            }, token).ConfigureAwait(false);
+        }, cancellationToken);
+    }
+
+    internal static Task<byte[]> PrintSealedSiteWithBrowserAsync(
+        InstalledBrowser browser,
+        Func<string, string, string?, SealedSiteResponse> resolve,
+        string initialRelativePath,
+        PagePrintKind kind,
+        PagePrintOptions options,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return RunSealedSiteWithBrowserAsync(browser, resolve, initialRelativePath, timeout, async (page, token) =>
+        {
+            await ApplyOptionsAsync(page, options, token).ConfigureAwait(false);
+            await SettleAsync(page, token).ConfigureAwait(false);
+            return await PrintOrScreenshotAsync(page, kind, options, token).ConfigureAwait(false);
+        }, cancellationToken);
+    }
+
+    private static async Task<byte[]> RunSealedSiteWithBrowserAsync(
+        InstalledBrowser browser,
+        Func<string, string, string?, SealedSiteResponse> resolve,
+        string initialRelativePath,
+        TimeSpan timeout,
+        Func<IBrowserPage, CancellationToken, Task<byte[]>> action,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(browser);
+        ArgumentNullException.ThrowIfNull(resolve);
+        ArgumentException.ThrowIfNullOrEmpty(initialRelativePath);
+        ArgumentNullException.ThrowIfNull(action);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(timeout);
         var folder = Directory.CreateTempSubdirectory("codealta-site-capture-").FullName;
@@ -227,21 +312,10 @@ public static class PagePrinter
                 Gate = (url, _, _) => new(site.IsAllowed(url) ? null : "A sealed artifact capture loads only files of its artifact."),
             }, deadline.Token).ConfigureAwait(false);
             var page = await context.NewPageAsync(background: false, deadline.Token).ConfigureAwait(false);
-            await page.EmulateAsync(new EmulationSettings
-            {
-                Viewport = (vw, vh, 1.0, false, false, vw > vh),
-            }, deadline.Token).ConfigureAwait(false);
             using var dialogs = page.AnswerDialogs(static _ => (false, null));
             var startUrl = site.PageUri(initialRelativePath);
             await page.NavigateAsync(startUrl.AbsoluteUri, timeout, deadline.Token).ConfigureAwait(false);
-            await SettleAsync(page, deadline.Token).ConfigureAwait(false);
-            return await page.ScreenshotAsync(new ScreenshotRequest
-            {
-                Format = "png",
-                Clip = (0, 0, vw, vh),
-                Scale = 1.0,
-                MaximumPixels = MaximumPixels,
-            }, deadline.Token).ConfigureAwait(false);
+            return await action(page, deadline.Token).ConfigureAwait(false);
         }
         catch (PagePrintException)
         {
@@ -280,32 +354,41 @@ public static class PagePrinter
         ArgumentNullException.ThrowIfNull(options);
         return RunSealedAsync(browser, html, timeout, async (page, token) =>
         {
-            if (options.ViewportWidth is > 0 and <= 8192 && options.ViewportHeight is > 0 and <= 8192)
-            {
-                await page.EmulateAsync(new EmulationSettings
-                {
-                    Viewport = (options.ViewportWidth.Value, options.ViewportHeight.Value, 1.0, false, false, options.Landscape),
-                }, token).ConfigureAwait(false);
-            }
-
+            await ApplyOptionsAsync(page, options, token).ConfigureAwait(false);
             await SettleAsync(page, token).ConfigureAwait(false);
-            return kind == PagePrintKind.Pdf
-                ? await page.PrintAsync(new PrintRequest
-                {
-                    Landscape = options.Landscape,
-                    Backgrounds = options.PrintBackground,
-                    PreferCssPageSize = options.PreferCssPageSize,
-                    PaperWidth = options.PaperWidthInches,
-                    PaperHeight = options.PaperHeightInches,
-                    MarginTop = options.MarginTopInches,
-                    MarginBottom = options.MarginBottomInches,
-                    MarginLeft = options.MarginLeftInches,
-                    MarginRight = options.MarginRightInches,
-                    MaximumBytes = MaximumPdfBytes,
-                }, token).ConfigureAwait(false)
-                : await page.ScreenshotAsync(new ScreenshotRequest { Format = "png", FullPage = true, MaximumPixels = MaximumPixels }, token).ConfigureAwait(false);
+            return await PrintOrScreenshotAsync(page, kind, options, token).ConfigureAwait(false);
         }, cancellationToken);
     }
+
+    private static async Task ApplyOptionsAsync(IBrowserPage page, PagePrintOptions options, CancellationToken token)
+    {
+        var hasViewport = options.ViewportWidth is > 0 and <= 8192 && options.ViewportHeight is > 0 and <= 8192;
+        if (!hasViewport && options.ColorScheme is null) return;
+        await page.EmulateAsync(new EmulationSettings
+        {
+            Viewport = hasViewport
+                ? (options.ViewportWidth!.Value, options.ViewportHeight!.Value, 1.0, false, false, options.Landscape)
+                : null,
+            ColorScheme = options.ColorScheme,
+        }, token).ConfigureAwait(false);
+    }
+
+    private static Task<byte[]> PrintOrScreenshotAsync(IBrowserPage page, PagePrintKind kind, PagePrintOptions options, CancellationToken token)
+        => kind == PagePrintKind.Pdf
+            ? page.PrintAsync(new PrintRequest
+            {
+                Landscape = options.Landscape,
+                Backgrounds = options.PrintBackground,
+                PreferCssPageSize = options.PreferCssPageSize,
+                PaperWidth = options.PaperWidthInches,
+                PaperHeight = options.PaperHeightInches,
+                MarginTop = options.MarginTopInches,
+                MarginBottom = options.MarginBottomInches,
+                MarginLeft = options.MarginLeftInches,
+                MarginRight = options.MarginRightInches,
+                MaximumBytes = MaximumPdfBytes,
+            }, token)
+            : page.ScreenshotAsync(new ScreenshotRequest { Format = "png", FullPage = true, MaximumPixels = MaximumPixels }, token);
 
     /// <summary>
     /// Runs a callback against a single self-contained HTML document mounted in a sealed loopback Chromium browser

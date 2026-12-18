@@ -1,4 +1,5 @@
 using CodeAlta.Artifacts;
+using CodeAlta.Artifacts.Export;
 using CodeAlta.Browser.Tools;
 using CodeAlta.Plugins.Abstractions;
 
@@ -6,8 +7,8 @@ namespace CodeAlta.Plugin.Artifacts;
 
 /// <summary>
 /// Exports the page of an artifact as a browser shows it: a PDF document as the browser prints the page, or a PNG image
-/// of the whole page. The page is first made one document that holds its files (<see cref="SingleHtmlDocument"/>), then
-/// printed by a Chromium browser of this computer, started for it alone and let reach nothing but that document.
+/// of the whole page. The page is served from its artifact folder in a sealed loopback Chromium browser that can reach
+/// nothing outside that folder.
 /// </summary>
 public sealed class PrintedArtifactExporter : IArtifactExporter
 {
@@ -60,15 +61,30 @@ public sealed class PrintedArtifactExporter : IArtifactExporter
         ArgumentNullException.ThrowIfNull(output);
         var entry = context.Manifest.Entry ?? ArtifactContent.IndexDocument;
         if (!SingleHtmlArtifactExporter.IsHtml(entry)) throw new InvalidDataException($"The entry of the artifact, `{entry}`, is not an HTML document: this format prints an HTML page.");
-        var document = SingleHtmlDocument.Build(context.Folder, entry, cancellationToken: cancellationToken);
+        var (_, problems) = ArtifactFlowHtmlHelper.PrepareSealedSiteEntry(context.Folder, entry, context.Manifest.Card?.Title, cancellationToken);
         if (!PagePrinter.IsAvailable)
             throw new InvalidDataException("No Chromium browser (Microsoft Edge, Google Chrome) was found on this computer: this format prints the page with one. Export it as a single HTML file instead.");
-        using var html = new MemoryStream();
-        document.WriteTo(html);
+
+        var vendorRoot = ArtifactFlowHtmlHelper.ResolveShippedVendorRoot();
+        var encodedEntry = ArtifactFlowHtmlHelper.EncodeSitePath(entry);
+        var printOptions = new PagePrintOptions
+        {
+            ViewportWidth = 1280,
+            ViewportHeight = 720,
+            ColorScheme = _kind == PagePrintKind.Pdf ? "light" : null,
+            PrintBackground = true,
+        };
+
         byte[] printed;
         try
         {
-            printed = await PagePrinter.PrintAsync(html.GetBuffer().AsMemory(0, (int)html.Length), _kind, PagePrinter.DefaultTimeout, cancellationToken).ConfigureAwait(false);
+            printed = await PagePrinter.PrintSealedSiteAsync(
+                (_, relativePath, _) => ArtifactFlowHtmlHelper.ResolveSiteFile(context.Folder, vendorRoot, relativePath),
+                encodedEntry,
+                _kind,
+                printOptions,
+                PagePrinter.DefaultTimeout,
+                cancellationToken).ConfigureAwait(false);
         }
         catch (PagePrintException exception)
         {
@@ -76,6 +92,6 @@ public sealed class PrintedArtifactExporter : IArtifactExporter
         }
 
         await output.WriteAsync(printed, cancellationToken).ConfigureAwait(false);
-        return document.Problems;
+        return problems;
     }
 }

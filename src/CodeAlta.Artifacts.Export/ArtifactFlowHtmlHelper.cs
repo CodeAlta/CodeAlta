@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using AngleSharp.Html.Parser;
 using CodeAlta.Artifacts;
+using CodeAlta.Browser.Tools;
 using Markdig;
 
 namespace CodeAlta.Artifacts.Export;
@@ -28,6 +29,143 @@ internal static partial class ArtifactFlowHtmlHelper
         => ArtifactMarkdownPage.IsMarkdown(entry);
 
     public static (ReadOnlyMemory<byte> HtmlBytes, IReadOnlyList<ArtifactProblem> Problems) BuildSelfContainedHtml(
+        string folder,
+        string entry,
+        string? documentTitle,
+        CancellationToken cancellationToken)
+    {
+        var (text, _) = ReadEntryText(folder, entry, documentTitle, cancellationToken);
+        return InlineLocalAssets(folder, entry, text, cancellationToken);
+    }
+
+    public static (ReadOnlyMemory<byte> EntryHtmlBytes, IReadOnlyList<ArtifactProblem> Problems) PrepareSealedSiteEntry(
+        string folder,
+        string entry,
+        string? documentTitle,
+        CancellationToken cancellationToken)
+    {
+        var (text, isMarkdown) = ReadEntryText(folder, entry, documentTitle, cancellationToken);
+        var problems = InspectStaticProblems(folder, entry, text, cancellationToken);
+        var entryBytes = isMarkdown ? Utf8.GetBytes(text) : ReadOnlyMemory<byte>.Empty;
+        return (entryBytes, problems);
+    }
+
+    public static string EncodeSitePath(string relativePath)
+        => string.Join('/', relativePath.Replace('\\', '/').TrimStart('/').Split('/').Select(Uri.EscapeDataString));
+
+    public static SealedSiteResponse ResolveSiteFile(string folder, string? vendorRoot, string relativePath)
+    {
+        string asked;
+        try
+        {
+            asked = Uri.UnescapeDataString(relativePath);
+        }
+        catch (UriFormatException)
+        {
+            return new SealedSiteResponse(404, null, null);
+        }
+
+        var file = asked.StartsWith(ArtifactContent.HostLibraryPrefix, StringComparison.Ordinal)
+            ? ArtifactContent.ResolveHostLibrary(asked[ArtifactContent.HostLibraryPrefix.Length..], vendorRoot)
+            : asked.StartsWith(ArtifactContent.LibraryPrefix, StringComparison.Ordinal)
+                ? ArtifactContent.ResolveLibrary(folder, asked[ArtifactContent.LibraryPrefix.Length..], vendorRoot)
+                : ArtifactContent.Resolve(folder, asked, plain: false);
+        if (file is null)
+            return new SealedSiteResponse(404, null, null);
+
+        var bytes = ArtifactContent.Read(folder, file);
+        return bytes is null
+            ? new SealedSiteResponse(404, null, null)
+            : new SealedSiteResponse(200, file.ContentType, bytes);
+    }
+
+    public static IReadOnlyList<ArtifactProblem> InspectStaticProblems(
+        string folder,
+        string entry,
+        string html,
+        CancellationToken cancellationToken)
+    {
+        var problems = new List<ArtifactProblem>();
+        var parser = new HtmlParser();
+        var doc = parser.ParseDocument(html);
+        var baseDir = Path.GetDirectoryName(entry.Replace('\\', '/'))?.Replace('\\', '/') ?? string.Empty;
+        var vendorRoot = ResolveShippedVendorRoot();
+
+        string? CheckRef(string? rawRef, bool readCss, out string? resolvedRel)
+        {
+            resolvedRel = null;
+            if (string.IsNullOrWhiteSpace(rawRef)) return null;
+            var trimmed = rawRef.Trim();
+            if (trimmed.StartsWith("data:", StringComparison.OrdinalIgnoreCase)
+                || trimmed.StartsWith('#')
+                || trimmed.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase)
+                || trimmed.StartsWith("javascript:", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            if (trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                || trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                || trimmed.StartsWith("//", StringComparison.Ordinal)
+                || trimmed.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
+            {
+                problems.Add(new ArtifactProblem("export.external", $"External resource `{trimmed}` was not fetched during offline export.", trimmed));
+                return null;
+            }
+
+            var clean = trimmed;
+            var q = clean.IndexOfAny(['?', '#']);
+            if (q >= 0) clean = clean[..q];
+            var rel = NormalizeRelativePath(string.IsNullOrEmpty(baseDir) ? clean : $"{baseDir}/{clean}");
+            resolvedRel = rel;
+            if (rel is null || ResolveServed(folder, vendorRoot, rel) is not { } served)
+            {
+                problems.Add(new ArtifactProblem("export.missing", $"Referenced asset `{trimmed}` was not found inside the artifact.", trimmed));
+                return null;
+            }
+
+            if (!readCss) return string.Empty;
+            var data = ArtifactContent.Read(folder, served);
+            if (data is null)
+            {
+                problems.Add(new ArtifactProblem("export.missing", $"Referenced asset `{trimmed}` was not found inside the artifact.", trimmed));
+                return null;
+            }
+
+            return Encoding.UTF8.GetString(data.AsSpan(data.AsSpan().StartsWith(Encoding.UTF8.Preamble) ? 3 : 0));
+        }
+
+        foreach (var link in doc.QuerySelectorAll("link[rel~='stylesheet'][href]"))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var cssText = CheckRef(link.GetAttribute("href"), readCss: true, out _);
+            if (cssText is not null)
+                InspectCssUrls(cssText, problems);
+        }
+
+        foreach (var style in doc.QuerySelectorAll("style"))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!string.IsNullOrEmpty(style.TextContent))
+                InspectCssUrls(style.TextContent, problems);
+        }
+
+        foreach (var script in doc.QuerySelectorAll("script[src]"))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            CheckRef(script.GetAttribute("src"), readCss: false, out _);
+        }
+
+        foreach (var img in doc.QuerySelectorAll("img[src]"))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            CheckRef(img.GetAttribute("src"), readCss: false, out _);
+        }
+
+        return problems;
+    }
+
+    private static (string Html, bool IsMarkdown) ReadEntryText(
         string folder,
         string entry,
         string? documentTitle,
@@ -79,15 +217,37 @@ internal static partial class ArtifactFlowHtmlHelper
                 </body>
                 </html>
                 """;
-            return InlineLocalAssets(folder, entry, wrapped, cancellationToken);
+            return (wrapped, true);
         }
 
         if (IsHtml(entry))
-        {
-            return InlineLocalAssets(folder, entry, text, cancellationToken);
-        }
+            return (text, false);
 
         throw new InvalidDataException($"The entry `{entry}` is not an HTML or Markdown document.");
+    }
+
+    private static void InspectCssUrls(string css, List<ArtifactProblem> problems)
+    {
+        foreach (Match match in CssUrlRegex().Matches(css))
+        {
+            var raw = match.Groups[1].Value.Trim().Trim('\'', '"');
+            if (raw.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                || raw.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                || raw.StartsWith("//", StringComparison.Ordinal)
+                || raw.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
+            {
+                problems.Add(new ArtifactProblem("export.external", $"External CSS resource `{raw}` was not fetched during offline export.", raw));
+            }
+        }
+    }
+
+    private static ArtifactServedFile? ResolveServed(string folder, string? vendorRoot, string rel)
+    {
+        if (rel.StartsWith(ArtifactContent.HostLibraryPrefix, StringComparison.Ordinal))
+            return ArtifactContent.ResolveHostLibrary(rel[ArtifactContent.HostLibraryPrefix.Length..], vendorRoot);
+        if (rel.StartsWith(ArtifactContent.LibraryPrefix, StringComparison.Ordinal))
+            return ArtifactContent.ResolveLibrary(folder, rel[ArtifactContent.LibraryPrefix.Length..], vendorRoot);
+        return ArtifactPath.IsSafe(rel) ? ArtifactContent.Resolve(folder, rel) : null;
     }
 
     private static (ReadOnlyMemory<byte> HtmlBytes, IReadOnlyList<ArtifactProblem> Problems) InlineLocalAssets(
@@ -103,15 +263,6 @@ internal static partial class ArtifactFlowHtmlHelper
         var baseDir = Path.GetDirectoryName(entry.Replace('\\', '/'))?.Replace('\\', '/') ?? string.Empty;
 
         var vendorRoot = ResolveShippedVendorRoot();
-
-        ArtifactServedFile? ResolveServed(string rel)
-        {
-            if (rel.StartsWith(ArtifactContent.HostLibraryPrefix, StringComparison.Ordinal))
-                return ArtifactContent.ResolveHostLibrary(rel[ArtifactContent.HostLibraryPrefix.Length..], vendorRoot);
-            if (rel.StartsWith(ArtifactContent.LibraryPrefix, StringComparison.Ordinal))
-                return ArtifactContent.ResolveLibrary(folder, rel[ArtifactContent.LibraryPrefix.Length..], vendorRoot);
-            return ArtifactPath.IsSafe(rel) ? ArtifactContent.Resolve(folder, rel) : null;
-        }
 
         string? TryInlineAsset(string? rawRef, bool asDataUri, out string? resolvedRel, out string? resolvedDiskPath)
         {
@@ -142,7 +293,7 @@ internal static partial class ArtifactFlowHtmlHelper
             var rel = string.IsNullOrEmpty(baseDir) ? clean : $"{baseDir}/{clean}";
             rel = NormalizeRelativePath(rel);
             resolvedRel = rel;
-            if (rel is null || ResolveServed(rel) is not { } served || ArtifactContent.Read(folder, served) is not { } data)
+            if (rel is null || ResolveServed(folder, vendorRoot, rel) is not { } served || ArtifactContent.Read(folder, served) is not { } data)
             {
                 problems.Add(new ArtifactProblem("export.missing", $"Referenced asset `{trimmed}` was not found inside the artifact.", trimmed));
                 return null;
@@ -233,11 +384,7 @@ internal static partial class ArtifactFlowHtmlHelper
             byte[]? data = null;
             if (rel is not null)
             {
-                var served = rel.StartsWith(ArtifactContent.HostLibraryPrefix, StringComparison.Ordinal)
-                    ? ArtifactContent.ResolveHostLibrary(rel[ArtifactContent.HostLibraryPrefix.Length..], vendorRoot)
-                    : rel.StartsWith(ArtifactContent.LibraryPrefix, StringComparison.Ordinal)
-                        ? ArtifactContent.ResolveLibrary(folder, rel[ArtifactContent.LibraryPrefix.Length..], vendorRoot)
-                        : ArtifactPath.IsSafe(rel) ? ArtifactContent.Resolve(folder, rel) : null;
+                var served = ResolveServed(folder, vendorRoot, rel);
                 if (served is not null)
                     data = ArtifactContent.Read(folder, served);
             }
@@ -263,7 +410,7 @@ internal static partial class ArtifactFlowHtmlHelper
         return rewritten;
     }
 
-    private static string? ResolveShippedVendorRoot()
+    internal static string? ResolveShippedVendorRoot()
     {
         var beside = Path.Combine(AppContext.BaseDirectory, "content", "artifact-vendor");
         if (File.Exists(Path.Combine(beside, "manifest.json"))) return beside;

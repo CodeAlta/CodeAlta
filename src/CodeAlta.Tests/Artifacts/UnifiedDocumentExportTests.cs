@@ -295,6 +295,65 @@ public sealed class UnifiedDocumentExportTests
         Assert.AreEqual("proj.pptx", pptx.PluginId);
     }
 
+    [TestMethod]
+    public async Task HtmlPageWithDynamicJsImagesAndLazyLoading_ExportsToPdfAndPngWithImagesRendered()
+    {
+        if (!PagePrinter.IsAvailable) Assert.Inconclusive("Local Chromium browser not available.");
+
+        // 1x1 green PNG (50% alpha green over white paints #80ff80)
+        var greenPng = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==");
+        var service = CreateService();
+        var folder = Path.Combine(_root, "dynamic-page");
+        await service.CreateAsync(new() { Folder = folder, Type = PageArtifactType.TypeId, Title = "Dynamic Concept Board" }, CancellationToken.None);
+
+        Directory.CreateDirectory(Path.Combine(folder, "img"));
+        Directory.CreateDirectory(Path.Combine(folder, "data"));
+        Directory.CreateDirectory(Path.Combine(folder, "plugin"));
+        File.WriteAllBytes(Path.Combine(folder, "img", "swatch.png"), greenPng);
+        File.WriteAllText(Path.Combine(folder, "data", "items.json"), """{"src":"img/swatch.png"}""", Utf8);
+        File.WriteAllText(Path.Combine(folder, "plugin", "secret.txt"), "DO_NOT_SERVE", Utf8);
+        File.WriteAllText(Path.Combine(folder, "app.js"), """
+            document.addEventListener("DOMContentLoaded", async () => {
+              const pluginStatus = await fetch("plugin/secret.txt").then(r => r.status).catch(() => 0);
+              document.getElementById("status").textContent = "plugin:" + pluginStatus;
+              if (pluginStatus !== 404) return;
+              const data = await fetch("data/items.json").then(r => r.json());
+              const img = document.createElement("img");
+              img.loading = "lazy";
+              img.src = data.src;
+              img.alt = "Swatch";
+              document.getElementById("board").appendChild(img);
+            });
+            """, Utf8);
+        File.WriteAllText(Path.Combine(folder, "index.html"), """
+            <!doctype html><html lang="en"><head><meta charset="utf-8"><title>Dynamic Board</title>
+            <style>body { margin: 0; background: #ffffff; } .spacer { height: 1800px; } img { display: block; width: 120px; height: 120px; }</style></head>
+            <body>
+              <div id="status">init</div>
+              <div class="spacer"></div>
+              <div id="board"></div>
+              <script src="app.js"></script>
+            </body></html>
+            """, Utf8);
+
+        var pdfOut = Path.Combine(_root, "dynamic.pdf");
+        var pngOut = Path.Combine(_root, "dynamic.png");
+        var pdfResult = await service.ExportAsync(folder, "pdf", pdfOut, includeReview: false, exportOptions: null, consent: null, projectPath: null, CancellationToken.None);
+        var pngResult = await service.ExportAsync(folder, "png", pngOut, includeReview: false, exportOptions: null, consent: null, projectPath: null, CancellationToken.None);
+
+        Assert.AreEqual(0, pdfResult.Losses.Count);
+        Assert.AreEqual(0, pngResult.Losses.Count);
+        var pdfBytes = File.ReadAllBytes(pdfOut);
+        Assert.IsGreaterThan(2000, pdfBytes.Length);
+        StringAssert.StartsWith(Encoding.ASCII.GetString(pdfBytes, 0, 5), "%PDF-");
+
+        using var bitmap = SkiaSharp.SKBitmap.Decode(File.ReadAllBytes(pngOut));
+        Assert.IsNotNull(bitmap);
+        Assert.IsTrue(bitmap.Height >= 1920, $"Expected full-page height >= 1920, got {bitmap.Height}.");
+        var pixel = bitmap.GetPixel(40, 1860);
+        Assert.IsTrue(pixel.Green >= 250 && pixel.Green - pixel.Red >= 100 && pixel.Green - pixel.Blue >= 100, $"Expected dynamically loaded lazy image to paint green at (40,1860), got {pixel}.");
+    }
+
     private sealed class NoOpExporter : IArtifactExporter
     {
         public ValueTask<IReadOnlyList<ArtifactProblem>> ExportAsync(ArtifactExportContext context, Stream output, CancellationToken cancellationToken)

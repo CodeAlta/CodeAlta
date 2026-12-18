@@ -432,28 +432,61 @@ public static class ArtifactDocumentExportEngine
             return CombineLosses(flowEntry.Losses, losses);
         }
 
-        var (bundledHtml, bundleProblems) = ArtifactFlowHtmlHelper.BuildSelfContainedHtml(
-            context.Folder,
-            entry,
-            context.Manifest.Card?.Title,
-            cancellationToken);
-
         if (format == ArtifactDocumentFormat.Pdf)
         {
             if (!PagePrinter.IsAvailable)
                 throw new InvalidDataException("No Chromium browser (Microsoft Edge, Google Chrome) was found on this computer: this format prints the page with one. Export it as a single HTML file instead.");
+
+            var (markdownHtmlBytes, staticProblems) = ArtifactFlowHtmlHelper.PrepareSealedSiteEntry(
+                context.Folder,
+                entry,
+                context.Manifest.Card?.Title,
+                cancellationToken);
+            var vendorRoot = ArtifactFlowHtmlHelper.ResolveShippedVendorRoot();
+            var encodedEntry = ArtifactFlowHtmlHelper.EncodeSitePath(entry);
+            var normalizedEntry = entry.Replace('\\', '/').TrimStart('/');
+            var printOptions = new PagePrintOptions
+            {
+                ViewportWidth = 1280,
+                ViewportHeight = 720,
+                ColorScheme = "light",
+                PrintBackground = true,
+            };
+
             byte[] printed;
             try
             {
-                printed = await PagePrinter.PrintAsync(bundledHtml, PagePrintKind.Pdf, PagePrinter.DefaultTimeout, cancellationToken).ConfigureAwait(false);
+                printed = await PagePrinter.PrintSealedSiteAsync(
+                    (_, relativePath, _) =>
+                    {
+                        if (!markdownHtmlBytes.IsEmpty)
+                        {
+                            string? unescaped = null;
+                            try { unescaped = Uri.UnescapeDataString(relativePath); } catch (UriFormatException) { }
+                            if (unescaped is not null && string.Equals(unescaped.Replace('\\', '/').TrimStart('/'), normalizedEntry, StringComparison.Ordinal))
+                                return new SealedSiteResponse(200, "text/html; charset=utf-8", markdownHtmlBytes.ToArray());
+                        }
+                        return ArtifactFlowHtmlHelper.ResolveSiteFile(context.Folder, vendorRoot, relativePath);
+                    },
+                    encodedEntry,
+                    PagePrintKind.Pdf,
+                    printOptions,
+                    PagePrinter.DefaultTimeout,
+                    cancellationToken).ConfigureAwait(false);
             }
             catch (PagePrintException ex)
             {
                 throw new InvalidDataException(ex.Message, ex);
             }
             await output.WriteAsync(printed, cancellationToken).ConfigureAwait(false);
-            return CombineLosses(flowEntry.Losses, bundleProblems);
+            return CombineLosses(flowEntry.Losses, staticProblems);
         }
+
+        var (bundledHtml, bundleProblems) = ArtifactFlowHtmlHelper.BuildSelfContainedHtml(
+            context.Folder,
+            entry,
+            context.Manifest.Card?.Title,
+            cancellationToken);
 
         // Generic flow HTML/Markdown -> PowerPoint (16:9 slide deck via Chromium layout measurement).
         var canvasPages = new ArtifactCanvasPages(
