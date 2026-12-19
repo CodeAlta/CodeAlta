@@ -90,9 +90,9 @@ internal sealed class FakeAutomationRunner : IAutomationRunner
         => StartAsync(entry, runId, prompt, detail, false, null, cancellationToken);
 
     public async Task<AutomationStart> StartAsync(AutomationEntry entry, string runId, string prompt, string? detail, bool dryRun, string? eventJson, CancellationToken cancellationToken,
-        bool preferTextForUntypedEvent = false)
+        bool preferTextForUntypedEvent = false, Func<bool>? canStartWork = null)
     {
-        var start = new FakeAutomationStart(entry, runId, prompt) { Detail = detail, EventJson = eventJson };
+        var start = new FakeAutomationStart(entry, runId, prompt) { Detail = detail, EventJson = eventJson, HoldsIssue = canStartWork is not null };
         Starts.Add(start);
         _pending.Enqueue(start);
         _signal.Release();
@@ -126,6 +126,8 @@ internal sealed class FakeAutomationStart(AutomationEntry entry, string runId, s
 
     /// <summary>The event that started the run as a JSON object for its script; null for none.</summary>
     internal string? EventJson { get; init; }
+
+    internal bool HoldsIssue { get; init; }
 
     internal Task<AutomationOutcome> Completion => _completion.Task;
 

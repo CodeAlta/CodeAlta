@@ -654,6 +654,8 @@ internal sealed partial class AutomationService : IAsyncDisposable
         // The next start tells from this what was missed while the application was closed.
         _state.Flush();
         (_feed as IDisposable)?.Dispose();
+        // Observers have stopped. A late completion must not touch the disposed provider or end a run a second time.
+        lock (_gate) _work.Clear();
         (Work as IDisposable)?.Dispose();
         if (Integrations is { DisposesHttp: true } integrations) integrations.Http.Dispose();
         _stop.Dispose();
@@ -963,9 +965,14 @@ internal sealed partial class AutomationService : IAsyncDisposable
                 await ReadOnCallAsync(entry, run.Id, cancellationToken).ConfigureAwait(false);
                 try
                 {
-                    // A try is a dry run: the tools its autonomy allows are fakes.
-                    start = await _runner.StartAsync(entry, run.Id, prompt, detail, trigger == TryTrigger, eventJson, cancellationToken,
-                        preferTextForUntypedEvent: trigger is "issue" or "pull_request" or "jira").ConfigureAwait(false);
+                    // The on-call lookup and notifications can take time. A ready run must still be allowed at handoff.
+                    bool holdsIssue;
+                    lock (_gate) holdsIssue = _work.ContainsKey(run.Id);
+                    Func<bool>? canStartWork = holdsIssue ? () => !cancellationToken.IsCancellationRequested && CanStartWork(entry) : null;
+                    start = canStartWork?.Invoke() == false
+                        ? new(null, "The automation was paused or changed before the run started.", null) { Transient = true }
+                        : await _runner.StartAsync(entry, run.Id, prompt, detail, trigger == TryTrigger, eventJson, cancellationToken,
+                            preferTextForUntypedEvent: trigger is "issue" or "pull_request" or "jira", canStartWork: canStartWork).ConfigureAwait(false);
                 }
                 catch (Exception exception) when (exception is not OutOfMemoryException)
                 {

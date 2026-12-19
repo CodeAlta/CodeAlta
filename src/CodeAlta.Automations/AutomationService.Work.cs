@@ -26,7 +26,8 @@ internal sealed class RepositoryAutomationWork(Func<string> holder, Func<Automat
 {
     internal const string NoRepository = "A ready trigger takes the issues of a repository on github.com, gitlab.com, a self-managed GitLab or Azure DevOps Services.";
 
-    private readonly HttpClient _client = GitIssueLookup.CreateHttpClient();
+    // A transferred issue must not redirect a write, and the shared client must not carry cookies between spaces.
+    private readonly HttpClient _client = GitIssueLookup.CreateHttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
     // The GitLab and Azure DevOps hosts that asked to wait, for every automation.
     private readonly IssueWorkPacer _pacer = new(TimeProvider.System);
 
@@ -44,7 +45,7 @@ internal sealed class RepositoryAutomationWork(Func<string> holder, Func<Automat
         }
         catch (Exception exception) when (exception is not OperationCanceledException and not OutOfMemoryException)
         {
-            return (null, null, "The account of its space could not be read: " + exception.Message.ReplaceLineEndings(" "));
+            return (null, null, "The account of its space could not be read.");
         }
 
         // The self-managed GitLab hosts the space names (GITLAB_HOST) are known as GitLab too.
@@ -109,6 +110,7 @@ internal sealed partial class AutomationService
         var starting = false;
         lock (_gate)
         {
+            if (_closed) return ("refused", "CodeAlta is closing.");
             if (!_work.TryGetValue(runId, out work)) work = null;
             else if (!work.Started) (work, starting) = (null, true);
             else if (work.Finishing) work = null;
@@ -130,20 +132,27 @@ internal sealed partial class AutomationService
 
         AutomationOutcome? turn;
         lock (_gate) turn = work.Turn;
-        End(runId, work.AutomationId, (turn ?? new AutomationOutcome(AutomationRun.Completed)) with
+        try
         {
-            Status = succeeded && problem is null ? AutomationRun.Completed : AutomationRun.Failed,
-            Message = problem ?? (succeeded ? null : "The run said its work failed."),
-        }, null);
-        AutomationOutcome? late = null;
-        lock (_gate)
+            End(runId, work.AutomationId, (turn ?? new AutomationOutcome(AutomationRun.Completed)) with
+            {
+                Status = succeeded && problem is null ? AutomationRun.Completed : AutomationRun.Failed,
+                Message = problem ?? (succeeded ? null : "The run said its work failed."),
+            }, null);
+        }
+        finally
         {
-            // Kept until its turn ended too, which then ends nothing more: a turn that ended while this ended gives its usage here.
-            work.Ended = true;
-            if (work.TurnEnded && _work.Remove(runId) && !ReferenceEquals(work.Turn, turn)) late = work.Turn;
+            // Even if telling of the end failed, its place was freed. Only the usage of a late turn remains.
+            AutomationOutcome? late = null;
+            lock (_gate)
+            {
+                work.Ended = true;
+                if (work.TurnEnded && _work.Remove(runId) && !ReferenceEquals(work.Turn, turn)) late = work.Turn;
+            }
+
+            KeepUsage(runId, late);
         }
 
-        KeepUsage(runId, late);
         return problem is null ? ("ok", null) : ("failed", problem);
     }
 
@@ -190,7 +199,8 @@ internal sealed partial class AutomationService
 
         foreach (var issue in listed.Value.Where(issue => Waits(trigger, issue)))
         {
-            if (_state.Paused) return true;
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!CanStartWork(entry)) return true;
             // The place is taken before the issue is: no other start takes it while the provider answers.
             lock (_gate)
             {
@@ -218,6 +228,10 @@ internal sealed partial class AutomationService
         return false;
     }
 
+    private bool CanStartWork(AutomationEntry entry)
+        => !_state.Paused && Snapshot.Find(entry.Id) is { } current && current.ProjectId == entry.ProjectId
+            && current.ProjectPath == entry.ProjectPath && Armed(current) && Allowance(current) == Allowance(entry);
+
     // Claims an issue for the place reserved for it and starts its run. Stop is null to go on with the next issue, else why the
     // look stops; Started says the run took the place.
     private async Task<(string? Stop, bool Started)> TakeAsync(AutomationEntry entry, AutomationTrigger trigger, IIssueWork issues, GitRepositoryReference repository,
@@ -226,6 +240,7 @@ internal sealed partial class AutomationService
         var provider = repository.Provider.GetDisplayName();
         // A new run id for each attempt: its claim is its own, and a run never takes the claim of an earlier attempt.
         var runId = NewRunId();
+        var stopping = _stop.Token;
         var claimed = await issues.ClaimAsync(number, holder, runId, cancellationToken).ConfigureAwait(false);
         if (claimed.Outcome == IssueWorkOutcome.Taken) return (null, false);
         if (claimed.Value is not { } claim)
@@ -233,27 +248,31 @@ internal sealed partial class AutomationService
                 ? $"{provider} did not confirm the claim of #{number}: a claim it may have made keeps the issue from every worker until a person removes it ({claimed.Problem})."
                 : $"#{number} could not be claimed: {claimed.Problem}", false);
 
+        // Once claimed, finish or undo the changes even if the poll is cancelled. Only shutdown can interrupt that.
+        var work = new WorkRun(issues, claim, provider, entry.Id, trigger.ReadyLabel, stopping);
+        if (cancellationToken.IsCancellationRequested || !CanStartWork(entry))
+            return (With("The run did not start.", await ReleaseUnmarkedAsync(work).ConfigureAwait(false)), false);
+
         // The list may be older than the work of others: only the issue as it is now says that it still waits.
-        var read = await issues.ReadAsync(number, cancellationToken).ConfigureAwait(false);
+        var read = await issues.ReadAsync(number, stopping).ConfigureAwait(false);
         if (read.Value is not { } issue || !Waits(trigger, issue))
         {
-            var released = await issues.ReleaseAsync(claim, cancellationToken).ConfigureAwait(false);
+            var released = await issues.ReleaseAsync(claim, stopping).ConfigureAwait(false);
             if (released.Outcome != IssueWorkOutcome.Done) return (Stuck(provider, number, released.Problem), false);
             return (read.Outcome is IssueWorkOutcome.Done or IssueWorkOutcome.Gone ? null : $"#{number} could not be read: {read.Problem}", false);
         }
 
         // The claim is read again right before the first change: one that is no longer this run's marks nothing.
-        var owner = await issues.CheckOwnerAsync(claim, cancellationToken).ConfigureAwait(false);
+        var owner = await issues.CheckOwnerAsync(claim, stopping).ConfigureAwait(false);
         if (owner.Outcome is IssueWorkOutcome.Taken or IssueWorkOutcome.Gone) return (null, false);
         if (owner.Outcome != IssueWorkOutcome.Done) return (Stuck(provider, number, owner.Problem), false);
-        var work = new WorkRun(issues, claim, provider, entry.Id, trigger.ReadyLabel);
         var markedAny = false;
         foreach (var step in new Func<ValueTask<IssueWorkResult>>[]
         {
-            () => issues.AddLabelsAsync(number, [WorkingLabel, work.HolderLabel], cancellationToken),
-            () => issues.RemoveLabelAsync(number, work.ReadyLabel, cancellationToken),
-            () => HasLabel(issue, DoneLabel) ? issues.RemoveLabelAsync(number, DoneLabel, cancellationToken) : new(IssueWorkResult.Done),
-            () => HasLabel(issue, FailedLabel) ? issues.RemoveLabelAsync(number, FailedLabel, cancellationToken) : new(IssueWorkResult.Done),
+            () => issues.AddLabelsAsync(number, [WorkingLabel, work.HolderLabel], stopping),
+            () => issues.RemoveLabelAsync(number, work.ReadyLabel, stopping),
+            () => HasLabel(issue, DoneLabel) ? issues.RemoveLabelAsync(number, DoneLabel, stopping) : new(IssueWorkResult.Done),
+            () => HasLabel(issue, FailedLabel) ? issues.RemoveLabelAsync(number, FailedLabel, stopping) : new(IssueWorkResult.Done),
         })
         {
             var marked = await step().ConfigureAwait(false);
@@ -272,13 +291,12 @@ internal sealed partial class AutomationService
         }
 
         // What starts is the automation as it is now: changed, disabled or no longer allowed meanwhile, the issue waits again.
-        if (Snapshot.Find(entry.Id) is not { } current || !Armed(current) || Allowance(current) != Allowance(entry))
-            return (With($"The automation changed while #{number} was taken: it waits again.", await SettleAsync(work, work.ReadyLabel).ConfigureAwait(false)), false);
+        if (cancellationToken.IsCancellationRequested || !CanStartWork(entry))
+            return (With("The run did not start.", await SettleAsync(work, work.ReadyLabel).ConfigureAwait(false)), false);
         lock (_gate) _work[runId] = work;
         var item = new GitFeedItem(issue.Number, issue.Title, issue.Url, issue.Author, issue.CreatedAt) { Labels = issue.Labels };
-        var prompt = EventPrompt(current.Definition.Prompt, trigger, repository, item) + "\n" + string.Create(System.Globalization.CultureInfo.InvariantCulture,
-            $"This run holds the issue until it ends: run `alta automation work complete {runId}` once the work is done, or `alta automation work fail {runId}` when it cannot be done.");
-        if (Trigger(current, trigger.KindName, Detail(item), prompt, waits: true, null, null, RepositoryEventJson(trigger, repository, item), null, claimedRunId: runId, reserved: true))
+        var prompt = EventPrompt(entry.Definition.Prompt, trigger, repository, item);
+        if (Trigger(entry, trigger.KindName, Detail(item), prompt, waits: true, null, null, RepositoryEventJson(trigger, repository, item), null, claimedRunId: runId, reserved: true))
             return (null, true);
         // Paused or closing meanwhile: nothing started, and the issue waits again.
         lock (_gate) _work.Remove(runId);
@@ -305,7 +323,7 @@ internal sealed partial class AutomationService
         }
 
         if (work is null) return problem;
-        var interrupted = transient || closed || _state.Paused || Snapshot.Find(entry.Id) is not { } current || !Armed(current) || Allowance(current) != Allowance(entry);
+        var interrupted = transient || closed || !CanStartWork(entry);
         return With(problem, await SettleAsync(work, interrupted ? work.ReadyLabel : FailedLabel).ConfigureAwait(false));
     }
 
@@ -316,11 +334,11 @@ internal sealed partial class AutomationService
     }
 
     // Releases a claim when the first label write was refused and no label on the issue was changed.
-    private async Task<string?> ReleaseUnmarkedAsync(WorkRun work)
+    private static async Task<string?> ReleaseUnmarkedAsync(WorkRun work)
     {
         try
         {
-            var released = await work.Issues.ReleaseAsync(work.Claim, _stop.Token).ConfigureAwait(false);
+            var released = await work.Issues.ReleaseAsync(work.Claim, work.Stopping).ConfigureAwait(false);
             return released.Outcome == IssueWorkOutcome.Done ? null : Stuck(work.Provider, work.Claim.Number, released.Problem);
         }
         catch (OperationCanceledException)
@@ -332,7 +350,7 @@ internal sealed partial class AutomationService
     // Under the claim of a run, once it checked that it still holds the issue: puts a label on it (ready to put it back, done
     // or failed to end it), takes the labels of the work off, and removes the claim last. Null when the provider confirmed all of it;
     // else what was left for a person, as nothing is sent again.
-    private async Task<string?> SettleAsync(WorkRun work, string label)
+    private static async Task<string?> SettleAsync(WorkRun work, string label)
     {
         var (left, unread) = await TrySettleAsync(work, label).ConfigureAwait(false);
         return unread ? Stuck(work.Provider, work.Claim.Number, left) : left;
@@ -340,15 +358,17 @@ internal sealed partial class AutomationService
 
     // As SettleAsync; Unread says that the first read of the claim failed or was unclear, and Left is then what the provider
     // answered: nothing was sent, and it can be asked again.
-    private async Task<(string? Left, bool Unread)> TrySettleAsync(WorkRun work, string label)
+    private static async Task<(string? Left, bool Unread)> TrySettleAsync(WorkRun work, string label)
     {
-        var (issues, claim, token) = (work.Issues, work.Claim, _stop.Token);
+        var (issues, claim, token) = (work.Issues, work.Claim, work.Stopping);
+        var writing = false;
         try
         {
             var owner = await issues.CheckOwnerAsync(claim, token).ConfigureAwait(false);
             if (owner.Outcome is IssueWorkOutcome.Taken or IssueWorkOutcome.Gone)
                 return ($"The claim of #{claim.Number} is no longer this run's: its labels were left as they are.", false);
             if (owner.Outcome != IssueWorkOutcome.Done) return (owner.Problem, true);
+            writing = true;
             foreach (var step in new Func<ValueTask<IssueWorkResult>>[]
             {
                 () => issues.AddLabelsAsync(claim.Number, [label], token),
@@ -363,9 +383,12 @@ internal sealed partial class AutomationService
 
             return (null, false);
         }
-        catch (OperationCanceledException)
+        catch (Exception exception) when (exception is not OutOfMemoryException)
         {
-            return (Stuck(work.Provider, claim.Number, "CodeAlta closed."), false);
+            // An unexpected provider fault must not strand the run in Finishing. Only a read can be retried.
+            const string failed = "The provider request failed.";
+            if (token.IsCancellationRequested) return (Stuck(work.Provider, claim.Number, "CodeAlta closed."), false);
+            return writing ? (Stuck(work.Provider, claim.Number, failed), false) : (failed, true);
         }
     }
 
@@ -417,8 +440,9 @@ internal sealed partial class AutomationService
     private static string Stuck(string provider, int number, string? problem)
         => $"#{number} keeps the claim of this run for a person to clean up: {provider} did not confirm a change, which is not sent again ({problem}).";
 
-    private sealed class WorkRun(IIssueWork issues, IssueClaim claim, string provider, string automationId, string readyLabel)
+    private sealed class WorkRun(IIssueWork issues, IssueClaim claim, string provider, string automationId, string readyLabel, CancellationToken stopping)
     {
+        public CancellationToken Stopping { get; } = stopping;
         public IIssueWork Issues { get; } = issues;
         public IssueClaim Claim { get; } = claim;
         // GitHub, GitLab or Azure DevOps, as the messages name it.

@@ -117,14 +117,37 @@ internal sealed class IssueWorkPacer(TimeProvider time)
     }
 }
 
-/// <summary>The requests of an <see cref="IIssueWork"/> over the REST API of a provider: one at a time, each sent once.</summary>
+/// <summary>The requests of an <see cref="IIssueWork"/> over the REST API of a provider: shared by its runs, each request sent once.</summary>
 internal abstract class IssueWorkHttp
 {
     private readonly HttpClient _client;
     private readonly Func<CancellationToken, ValueTask<AuthenticationHeaderValue?>> _authorization;
     private readonly IssueWorkPacer? _pacer;
-    private AuthenticationHeaderValue? _header;
-    private bool _signedIn;
+    private readonly SemaphoreSlim _signIn = new(1, 1);
+    private Credentials? _credentials;
+
+    // A generation, even for an anonymous request: a late 401 must not invalidate a newer sign-in.
+    private sealed class Credentials(AuthenticationHeaderValue? header)
+    {
+        public AuthenticationHeaderValue? Header { get; } = header;
+    }
+
+    private async ValueTask<Credentials> CredentialsAsync(CancellationToken cancellationToken)
+    {
+        if (Volatile.Read(ref _credentials) is { } known) return known;
+        await _signIn.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (Volatile.Read(ref _credentials) is { } ready) return ready;
+            var credentials = new Credentials(await _authorization(cancellationToken).ConfigureAwait(false));
+            Volatile.Write(ref _credentials, credentials);
+            return credentials;
+        }
+        finally
+        {
+            _signIn.Release();
+        }
+    }
 
     /// <param name="client">The client of the requests; the caller owns it.</param>
     /// <param name="repository">The repository.</param>
@@ -153,13 +176,13 @@ internal abstract class IssueWorkHttp
     // Whether a refusal says that the account asked too often.
     private protected virtual bool IsLimited(HttpResponseMessage response) => response.StatusCode == HttpStatusCode.TooManyRequests;
 
-    // Sends a change once. Confirmed: done. Refused with a client error, or not sent: failed. Otherwise unclear: a success
+    // Sends a change once. Confirmed: done. Refused with a redirect or client error, or not sent: failed. Otherwise unclear: a success
     // that does not show the change, a server error, or no answer.
     private protected async Task<IssueWorkResult> WriteAsync(HttpMethod method, string url, JsonNode? body, CancellationToken cancellationToken, Func<Answer, bool> confirms)
     {
         var answer = await SendAsync(method, url, body, cancellationToken).ConfigureAwait(false);
         if (answer.Status != 0 && confirms(answer)) return IssueWorkResult.Done;
-        return new((int)answer.Status is >= 400 and < 500 ? IssueWorkOutcome.Failed : IssueWorkOutcome.Unclear,
+        return new((int)answer.Status is >= 300 and < 500 ? IssueWorkOutcome.Failed : IssueWorkOutcome.Unclear,
             answer.Problem ?? string.Create(CultureInfo.InvariantCulture, $"{Provider} answered {(int)answer.Status} without what was asked."));
     }
 
@@ -181,24 +204,26 @@ internal abstract class IssueWorkHttp
 
         try
         {
-            if (!_signedIn) (_header, _signedIn) = (await _authorization(cancellationToken).ConfigureAwait(false), true);
+            var credentials = await CredentialsAsync(cancellationToken).ConfigureAwait(false);
             using var request = new HttpRequestMessage(method, url);
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(Accept));
-            request.Headers.Authorization = _header;
+            request.Headers.Authorization = credentials.Header;
             if (body is not null) request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, ContentType(method));
             using var response = await _client.SendAsync(request, cancellationToken).ConfigureAwait(false);
             if (response.StatusCode == HttpStatusCode.TooManyRequests) _pacer?.Hold(Repository.Host, response.Headers.RetryAfter);
             // A page in place of an answer means that the request was not signed in: nothing was done.
-            if (response.IsSuccessStatusCode && !IsAnswer(response))
+            var signInPage = response.IsSuccessStatusCode && !IsAnswer(response);
+            if (signInPage || response.StatusCode == HttpStatusCode.Unauthorized)
+                Interlocked.CompareExchange(ref _credentials, null, credentials);
+            if (signInPage)
             {
-                _signedIn = false;
                 return new(HttpStatusCode.Unauthorized, null, null, $"{Provider} answered its sign-in page: the account of the space has no valid token.");
             }
-            if (response.StatusCode == HttpStatusCode.Unauthorized) _signedIn = false;
             var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-            if (response.IsSuccessStatusCode) return new(response.StatusCode, text.Length == 0 ? null : JsonNode.Parse(text), null, null);
-            var message = TryMessage(text);
-            return new(response.StatusCode, null, message, Problem(response, message));
+            if (response.IsSuccessStatusCode) return new(response.StatusCode, text.Length == 0 ? null : JsonNode.Parse(text, documentOptions: new() { AllowDuplicateProperties = false }), null, null);
+            // A proxy can echo the authorization header. Never include a response body in diagnostics.
+            var message = response.StatusCode == HttpStatusCode.NotFound ? TryMessage(text) : null;
+            return new(response.StatusCode, null, message, Problem(response));
         }
         catch (Exception exception) when (exception is HttpRequestException or IOException or JsonException
             || exception is OperationCanceledException && !cancellationToken.IsCancellationRequested)
@@ -208,36 +233,31 @@ internal abstract class IssueWorkHttp
             {
                 JsonException => $"{Provider} answered what is not JSON.",
                 OperationCanceledException => $"{Provider} did not answer in time.",
-                _ => $"{Provider} could not be reached: " + exception.Message,
+                _ => $"{Provider} could not be reached.",
             });
         }
     }
 
-    private string Problem(HttpResponseMessage response, string? message)
+    private string Problem(HttpResponseMessage response)
     {
         var status = response.StatusCode;
-        var text = IsLimited(response) ? $"{Provider} is asked too often. Try again later." : status switch
+        return IsLimited(response) ? $"{Provider} is asked too often. Try again later." : status switch
         {
             HttpStatusCode.Unauthorized => $"{Provider} asks to sign in: the account of the space has no valid token.",
             HttpStatusCode.Forbidden => $"{Provider} does not let the account of the space change {Repository.FullName}.",
             HttpStatusCode.NotFound => $"{Provider} does not show this in {Repository.FullName} to the account of the space.",
             _ => string.Create(CultureInfo.InvariantCulture, $"{Provider} answered {(int)status}."),
         };
-        return message is null ? text : $"{text} ({message})";
     }
 
-    // The message of a refusal: GitHub, GitLab and Azure DevOps write "message", a text or, for GitLab, the problems of each field;
-    // GitLab writes "error" for some. Invalid JSON in an error body is ignored so the HTTP status code is preserved.
+    // GitHub distinguishes a missing label from a missing issue by its message. Keep the status even for invalid JSON.
     private static string? TryMessage(string text)
     {
         var trimmed = text.TrimStart();
         if (!trimmed.StartsWith('{')) return null;
-        try { return Message(JsonNode.Parse(trimmed)); }
+        try { return Text(Get(JsonNode.Parse(trimmed, documentOptions: new() { AllowDuplicateProperties = false }), "message")); }
         catch (JsonException) { return null; }
     }
-
-    private static string? Message(JsonNode? json)
-        => Get(json, "message") is JsonObject fields ? fields.ToJsonString() : Text(Get(json, "message")) ?? Text(Get(json, "error"));
 
     private protected static string[] Names(JsonNode? array, string property)
         => array is JsonArray items ? [.. items.Select(item => Text(Get(item, property))).OfType<string>()] : [];

@@ -128,6 +128,24 @@ public sealed class InstanceIdentityTests
     }
 
     [TestMethod]
+    public void StrictConfiguration_AppliesTheOverlayWithoutSavingIt()
+    {
+        const string config = "[instance]\nid = \"original\"\n";
+        using var profile = new Profile(config);
+        var options = new CatalogOptions
+        {
+            GlobalRoot = profile.Root,
+            Config = new CodeAltaConfigOptions { Strict = true, Overlays = [CodeAltaConfigOverlay.FromAssignment("instance.id=overlay")] },
+        };
+        var identity = new InstanceIdentity(new CodeAltaConfigStore(options));
+        Assert.AreEqual("overlay", identity.InstanceId);
+        Assert.AreEqual(config, File.ReadAllText(profile.ConfigPath));
+        Assert.IsNull(identity.SetInstanceId("saved"));
+        Assert.AreEqual("overlay", identity.InstanceId);
+        Assert.AreEqual("saved", profile.Store().LoadGlobalInstanceId());
+    }
+
+    [TestMethod]
     public void TheRulesOfAnId()
     {
         Assert.AreEqual("worker-ab12", InstanceIds.Normalize(" Worker-AB12\t"));

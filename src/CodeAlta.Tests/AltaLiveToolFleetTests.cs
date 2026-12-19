@@ -435,6 +435,10 @@ public sealed partial class AltaLiveToolTests
         Assert.AreEqual(AltaExitCodes.PolicyDenied, (await dispatcher.InvokeAsync(["automation", "work", "complete", "run-other"], caller: new AltaCallerIdentity { Kind = "agent" })).ExitCode);
         Assert.AreEqual(AltaExitCodes.PolicyDenied, (await dispatcher.InvokeAsync(["automation", "work", "complete", "run-other"], caller: new AltaCallerIdentity { Kind = "plugin" })).ExitCode);
         Assert.AreEqual(AltaExitCodes.PolicyDenied, (await dispatcher.InvokeAsync(["automation", "work", "complete", "run-other"], caller: new AltaCallerIdentity { Kind = "mcp" })).ExitCode);
+        foreach (var kind in new[] { "reminder", "automation" })
+            Assert.AreEqual(AltaExitCodes.PolicyDenied, (await dispatcher.InvokeAsync(["automation", "work", "fail", "run-other"], caller: new AltaCallerIdentity { Kind = kind })).ExitCode);
+        var scoped = new AltaCallerIdentity { Kind = "plugin", OnBehalfOfUser = true, SourceSessionId = "session-a" };
+        Assert.AreEqual(AltaExitCodes.PolicyDenied, (await dispatcher.InvokeAsync(["automation", "work", "fail", "run-other"], caller: scoped)).ExitCode);
         var own = await dispatcher.InvokeAsync(["automation", "work", "complete", "run-here"], caller: FleetAgent);
         Assert.AreEqual(AltaExitCodes.Success, own.ExitCode, own.Stderr);
         Assert.AreEqual(AltaExitCodes.Success, (await dispatcher.InvokeAsync(["automation", "work", "fail", "run-other"], caller: AltaCallerIdentity.Cli)).ExitCode);

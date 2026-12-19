@@ -157,7 +157,7 @@ internal sealed class AzureDevOpsIssueWork : IssueWorkHttp, IIssueWork
         // page included, or a request held back, wrote nothing.
         var server = (int)patched.Status >= 500;
         if (!server && patched.Status != HttpStatusCode.PreconditionFailed)
-            return new((int)patched.Status is >= 400 and < 500 ? IssueWorkOutcome.Failed : IssueWorkOutcome.Unclear, null,
+            return new((int)patched.Status is >= 300 and < 500 ? IssueWorkOutcome.Failed : IssueWorkOutcome.Unclear, null,
                 patched.Problem ?? string.Create(CultureInfo.InvariantCulture, $"Azure DevOps answered {(int)patched.Status} for the claim of #{number} without the tag of this run."));
         var (now, unread) = await ReadItemAsync(number, cancellationToken).ConfigureAwait(false);
         return now is null ? new(IssueWorkOutcome.Unclear, null, unread.Problem ?? $"#{number} could not be read again.") : Claims(now) switch
@@ -270,7 +270,7 @@ internal sealed class AzureDevOpsIssueWork : IssueWorkHttp, IIssueWork
         // Sent once: refused, 412 included, nothing was written; otherwise what was written is not known.
         var patched = await PatchAsync(item, tags, cancellationToken).ConfigureAwait(false);
         if (Confirmed(patched, item, now => shows(now) && Claims(now).SequenceEqual(claims, StringComparer.OrdinalIgnoreCase))) return IssueWorkResult.Done;
-        return new((int)patched.Status is >= 400 and < 500 ? IssueWorkOutcome.Failed : IssueWorkOutcome.Unclear, patched.Status == HttpStatusCode.PreconditionFailed
+        return new((int)patched.Status is >= 300 and < 500 ? IssueWorkOutcome.Failed : IssueWorkOutcome.Unclear, patched.Status == HttpStatusCode.PreconditionFailed
             ? $"#{number} changed while its tags were changed: nothing was written."
             : patched.Problem ?? string.Create(CultureInfo.InvariantCulture, $"Azure DevOps answered {(int)patched.Status} without the tags that were asked."));
     }

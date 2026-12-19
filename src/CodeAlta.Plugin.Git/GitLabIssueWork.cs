@@ -114,6 +114,10 @@ internal sealed class GitLabIssueWork : IssueWorkHttp, IIssueWork
         ArgumentException.ThrowIfNullOrWhiteSpace(holder);
         ArgumentException.ThrowIfNullOrWhiteSpace(runId);
         if (holder.Any(char.IsControl) || runId.Any(char.IsControl)) throw new ArgumentException("The holder and the run are one line each.");
+        var holderLabel = "alta-" + holder;
+        if (holderLabel.StartsWith(ClaimPrefix, StringComparison.OrdinalIgnoreCase)
+            && int.TryParse(holderLabel.AsSpan(ClaimPrefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out _))
+            return new(IssueWorkOutcome.Failed, null, "Choose another instance ID: its GitLab label is reserved for issue claims.");
         var (root, problem) = await ProjectAsync(cancellationToken).ConfigureAwait(false);
         if (root is null) return new(IssueWorkOutcome.Failed, null, problem);
 
@@ -211,12 +215,12 @@ internal sealed class GitLabIssueWork : IssueWorkHttp, IIssueWork
         var answer = await SendAsync(HttpMethod.Get, Api + Uri.EscapeDataString(Repository.FullName), null, cancellationToken).ConfigureAwait(false);
         if (answer.Status != HttpStatusCode.OK) return (null, answer.Problem ?? "GitLab answered no project.");
         // A project that moved or was renamed is answered at its old path: it is not the one of the remote.
-        if (Number(Get(answer.Json, "id")) is not { } id || !string.Equals(Text(Get(answer.Json, "path_with_namespace")), Repository.FullName, StringComparison.OrdinalIgnoreCase))
+        if (Number(Get(answer.Json, "id")) is not { } id || id <= 0 || !string.Equals(Text(Get(answer.Json, "path_with_namespace")), Repository.FullName, StringComparison.OrdinalIgnoreCase))
             return (null, $"GitLab answers another project for {Repository.FullName}: it moved or was renamed.");
         // GitLab served over http, on another port or under a path names its pages elsewhere: none of its issues would be taken.
         var page = $"https://{Repository.Host}/{Repository.FullName}";
         if (!string.Equals(Text(Get(answer.Json, "web_url")), page, StringComparison.OrdinalIgnoreCase))
-            return (null, $"GitLab names the page of {Repository.FullName} {Text(Get(answer.Json, "web_url")) ?? "nowhere"}, not {page}: the GitLab worker works only with GitLab at the root of https://{Repository.Host}/.");
+            return (null, $"GitLab did not confirm the project page {page}: the worker requires GitLab at the root of https://{Repository.Host}/.");
         _projectId = id;
         return (Api + id.ToString(CultureInfo.InvariantCulture), null);
     }
@@ -234,7 +238,7 @@ internal sealed class GitLabIssueWork : IssueWorkHttp, IIssueWork
     // A project label of the claim of an issue: its id and description; null for anything else.
     private static ClaimLabelInfo? Claim(JsonNode? label, int number)
     {
-        if (Number(Get(label, "id")) is not { } id || !string.Equals(Text(Get(label, "name")), ClaimLabel(number), StringComparison.OrdinalIgnoreCase)) return null;
+        if (Number(Get(label, "id")) is not { } id || id <= 0 || !string.Equals(Text(Get(label, "name")), ClaimLabel(number), StringComparison.OrdinalIgnoreCase)) return null;
         // Only a label GitLab names a project label is a claim: one of a group, or one that does not say, never is.
         if (Get(label, "is_project_label") is not JsonValue projectLabel || !projectLabel.TryGetValue<bool>(out var isProject) || !isProject) return null;
         return new(id.ToString(CultureInfo.InvariantCulture), Text(Get(label, "description")));
@@ -246,7 +250,8 @@ internal sealed class GitLabIssueWork : IssueWorkHttp, IIssueWork
         var (root, problem) = await ProjectAsync(cancellationToken).ConfigureAwait(false);
         if (root is null) return new(IssueWorkOutcome.Failed, problem);
         return await WriteAsync(HttpMethod.Put, FormattableString.Invariant($"{root}/issues/{number}"), new JsonObject { [change] = string.Join(',', names) }, cancellationToken,
-            answer => answer.Status == HttpStatusCode.OK && Number(Get(answer.Json, "iid")) == number && shows(Labels(answer.Json))).ConfigureAwait(false);
+            answer => answer.Status == HttpStatusCode.OK && Number(Get(answer.Json, "iid")) == number && Number(Get(answer.Json, "project_id")) == _projectId
+                && Get(answer.Json, "labels") is JsonArray && shows(Labels(answer.Json))).ConfigureAwait(false);
     }
 
     // The issue of this project with this iid (any iid when null); null for another project, number or kind, or an
@@ -263,16 +268,17 @@ internal sealed class GitLabIssueWork : IssueWorkHttp, IIssueWork
             && !string.Equals(page, FormattableString.Invariant($"{project}work_items/{iid}"), StringComparison.OrdinalIgnoreCase))
             return null;
         var author = issue["author"];
-        var trusted = Number(Get(author, "id")) is { } authorId && await IsDeveloperAsync(authorId, cancellationToken).ConfigureAwait(false);
+        var trusted = Number(Get(author, "id")) is { } authorId && await IsDeveloperAsync(authorId, asked is not null, cancellationToken).ConfigureAwait(false);
         return new WorkIssue((int)iid, title, page, Text(Get(author, "username")), trusted, createdAt, Text(issue["state"]) == "opened", Labels(issue), Names(issue["assignees"], "username"));
     }
 
     // Whether a person is a developer or more of the project, also through its groups; false when GitLab does not say so.
-    private async Task<bool> IsDeveloperAsync(long user, CancellationToken cancellationToken)
+    private async Task<bool> IsDeveloperAsync(long user, bool refresh, CancellationToken cancellationToken)
     {
-        if (_trust.TryGetValue(user, out var known)) return known;
+        // Deduplicate authors while listing, but recheck their access after the claim.
+        if (!refresh && _trust.TryGetValue(user, out var known)) return known;
         var answer = await SendAsync(HttpMethod.Get, FormattableString.Invariant($"{Api}{_projectId}/members/all/{user}"), null, cancellationToken).ConfigureAwait(false);
-        var trusted = answer.Status == HttpStatusCode.OK && Number(Get(answer.Json, "access_level")) >= DeveloperAccess;
+        var trusted = answer.Status == HttpStatusCode.OK && Number(Get(answer.Json, "id")) == user && Number(Get(answer.Json, "access_level")) >= DeveloperAccess;
         // Only an answer about this person is kept: a refusal is asked again at the next reading.
         if (answer.Status is HttpStatusCode.OK or HttpStatusCode.NotFound) _trust[user] = trusted;
         return trusted;

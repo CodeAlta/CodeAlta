@@ -40,6 +40,10 @@ public sealed class GitHubIssueWorkTests
         Assert.AreEqual(IssueWorkOutcome.Failed, refused.Outcome);
         StringAssert.Contains(refused.Problem, "422");
 
+        github.CreateRef = (_, _) => (HttpStatusCode.Conflict, false);
+        github.Refs["refs/alta/claims/issues/7"] = "other";
+        Assert.AreEqual(IssueWorkOutcome.Taken, (await github.Work().ClaimAsync(7, "lab", "run-1", CancellationToken.None)).Outcome);
+
         // A server error: a ref of its own blob read afterward is no win, as none is a free issue.
         github = new FakeGitHub { CreateRef = (_, _) => (HttpStatusCode.BadGateway, true) };
         Assert.AreEqual(IssueWorkOutcome.Unclear, (await github.Work().ClaimAsync(7, "lab", "run-1", CancellationToken.None)).Outcome);
@@ -98,9 +102,12 @@ public sealed class GitHubIssueWorkTests
         Assert.AreEqual(IssueWorkOutcome.Gone, (await github.Work().ReadAsync(4, CancellationToken.None)).Outcome, "A pull request is not an issue.");
         Assert.AreEqual(IssueWorkOutcome.Gone, (await github.Work().ReadAsync(5, CancellationToken.None)).Outcome);
 
-        // An issue that moved is answered through a redirect with its new repository or number: not the issue asked for.
+        // An issue that moved is answered with a redirect (or, when followed, with its new repository or number): not the issue asked for.
         Assert.AreEqual(IssueWorkOutcome.Gone, (await github.Work().ReadAsync(6, CancellationToken.None)).Outcome, "Moved to another repository.");
         Assert.AreEqual(IssueWorkOutcome.Gone, (await github.Work().ReadAsync(8, CancellationToken.None)).Outcome, "Answered with another number.");
+        github.ReadStatus = HttpStatusCode.MovedPermanently;
+        Assert.AreEqual(IssueWorkOutcome.Gone, (await github.Work().ReadAsync(3, CancellationToken.None)).Outcome, "Unfollowed 301 redirect.");
+        github.ReadStatus = null;
     }
 
     [TestMethod]
@@ -129,8 +136,10 @@ public sealed class GitHubIssueWorkTests
         Assert.AreEqual(IssueWorkOutcome.Done, (await github.Work().RemoveLabelAsync(3, "agent-working", CancellationToken.None)).Outcome);
         github.DeleteLabelResponse = (HttpStatusCode.OK, "[{\"name\":\"agent-working\"}]");
         Assert.AreEqual(IssueWorkOutcome.Unclear, (await github.Work().RemoveLabelAsync(3, "agent-working", CancellationToken.None)).Outcome);
-        // A 4xx refusal with malformed JSON starting with '{' stays Failed, never Unclear.
+        // A 4xx refusal with malformed JSON starting with '{', or an unfollowed 3xx redirect, stays Failed, never Unclear.
         github.DeleteLabelResponse = (HttpStatusCode.Forbidden, "{broken json");
+        Assert.AreEqual(IssueWorkOutcome.Failed, (await github.Work().RemoveLabelAsync(3, "agent-working", CancellationToken.None)).Outcome);
+        github.DeleteLabelResponse = (HttpStatusCode.TemporaryRedirect, "");
         Assert.AreEqual(IssueWorkOutcome.Failed, (await github.Work().RemoveLabelAsync(3, "agent-working", CancellationToken.None)).Outcome);
         github.DeleteLabelResponse = null;
 
@@ -150,7 +159,9 @@ public sealed class GitHubIssueWorkTests
     {
         var github = new FakeGitHub();
         using var client = new HttpClient(github);
-        var work = new GitHubIssueWork(client, GitRepositoryReference.GitHub("team", "app"), new AgentProcessEnvironment([new("GITHUB_TOKEN", "space-token")]));
+        var space = new AgentProcessEnvironment([new("GH_TOKEN", "space-token")]);
+        Assert.AreEqual("space-token", GitIssueLookup.SelectGitHubToken(space, name => name == "GITHUB_TOKEN" ? "application-token" : null));
+        var work = new GitHubIssueWork(client, GitRepositoryReference.GitHub("team", "app"), space);
         await work.ReadAsync(3, CancellationToken.None);
         Assert.AreEqual("Bearer space-token", github.Authorizations.Single());
         Assert.ThrowsExactly<ArgumentException>(() => new GitHubIssueWork(client, GitRepositoryReference.GitLab("gitlab.com", "team", "app"), AgentProcessEnvironment.Empty));
@@ -167,6 +178,27 @@ public sealed class GitHubIssueWorkTests
         Assert.AreEqual("Bearer token-2", github.Authorizations[^1]);
     }
 
+    [TestMethod]
+    public async Task ALateUnauthorizedResponse_DoesNotInvalidateTheNextSignIn()
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var github = new FakeGitHub { HoldFirst = release.Task };
+        using var client = new HttpClient(github);
+        var signIns = 0;
+        var work = new GitHubIssueWork(client, GitRepositoryReference.GitHub("team", "app"), _ =>
+            ValueTask.FromResult<System.Net.Http.Headers.AuthenticationHeaderValue?>(new("Bearer", "token-" + ++signIns)));
+
+        var late = work.ReadAsync(3, default);
+        github.ReadStatus = HttpStatusCode.Unauthorized;
+        Assert.AreEqual(IssueWorkOutcome.Failed, (await work.ReadAsync(3, default)).Outcome);
+        github.ReadStatus = null;
+        Assert.AreEqual(IssueWorkOutcome.Done, (await work.ReadAsync(3, default)).Outcome);
+        release.SetResult();
+        Assert.AreEqual(IssueWorkOutcome.Failed, (await late).Outcome);
+        Assert.AreEqual(IssueWorkOutcome.Done, (await work.ReadAsync(3, default)).Outcome);
+        Assert.AreEqual(2, signIns);
+    }
+
     // GitHub as far as the worker uses it: refs that are created only where there is none, blobs, labels and issues.
     private sealed class FakeGitHub : HttpMessageHandler
     {
@@ -179,6 +211,7 @@ public sealed class GitHubIssueWorkTests
         public List<string> Authorizations { get; } = [];
         public HttpStatusCode BlobStatus { get; set; } = HttpStatusCode.Created;
         public HttpStatusCode MakeLabel { get; set; } = HttpStatusCode.Created;
+        public Task? HoldFirst { get; set; }
         public HttpStatusCode? ReadStatus { get; set; }
         public (HttpStatusCode Status, string Body)? DeleteLabelResponse { get; set; }
         public int KeepLabels { get; set; } = int.MaxValue;
@@ -199,6 +232,13 @@ public sealed class GitHubIssueWorkTests
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            if (HoldFirst is { } held)
+            {
+                HoldFirst = null;
+                await held.WithinAsync(TestTime.Seconds(10), cancellationToken);
+                return Answer(HttpStatusCode.Unauthorized, "{}");
+            }
+
             var body = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
             using var json = body is null ? null : JsonDocument.Parse(body);
             var path = request.RequestUri!.AbsolutePath;

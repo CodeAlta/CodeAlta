@@ -57,7 +57,8 @@ internal sealed class GitHubIssueWork : IssueWorkHttp, IIssueWork
     public async ValueTask<IssueWorkResult<WorkIssue>> ReadAsync(int number, CancellationToken cancellationToken)
     {
         var answer = await SendAsync(HttpMethod.Get, FormattableString.Invariant($"{Root}/issues/{Positive(number)}"), null, cancellationToken).ConfigureAwait(false);
-        if (answer.Status is HttpStatusCode.NotFound or HttpStatusCode.Gone) return new(IssueWorkOutcome.Gone, null, answer.Problem);
+        if (answer.Status is HttpStatusCode.NotFound or HttpStatusCode.Gone or HttpStatusCode.MovedPermanently or HttpStatusCode.Found or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect)
+            return new(IssueWorkOutcome.Gone, null, answer.Problem);
         if (answer.Status != HttpStatusCode.OK) return new(IssueWorkOutcome.Failed, null, answer.Problem);
         // A pull request shares the numbers of the issues, and is not work of an issue trigger. An issue that moved
         // is answered through a redirect, with the repository and number it has now.
@@ -108,15 +109,15 @@ internal sealed class GitHubIssueWork : IssueWorkHttp, IIssueWork
         if (created.Status == HttpStatusCode.Created) return new(IssueWorkOutcome.Done, claim);
         // No answer: the ref may be there, and a reading would not tell whether it is still to come.
         if (created.Status == 0) return new(IssueWorkOutcome.Unclear, null, created.Problem);
-        // Unprocessable says that the ref exists, or that the request was not valid; a server error may have created
+        // Conflict or unprocessable can mean that the ref exists, or that the request was not valid; a server error may have created
         // it. Neither is a win nor a conflict before the ref is read.
-        if (created.Status != HttpStatusCode.UnprocessableEntity && (int)created.Status < 500) return new(IssueWorkOutcome.Failed, null, created.Problem);
+        if (created.Status is not (HttpStatusCode.Conflict or HttpStatusCode.UnprocessableEntity) && (int)created.Status < 500) return new(IssueWorkOutcome.Failed, null, created.Problem);
         // A ref of this blob is not a win: the same holder and run make the same blob, so an earlier attempt may have written it.
         var (now, problem) = await ReadClaimAsync(number, cancellationToken).ConfigureAwait(false);
         return now switch
         {
             null => new(IssueWorkOutcome.Unclear, null, problem),
-            "" when created.Status == HttpStatusCode.UnprocessableEntity => new(IssueWorkOutcome.Failed, null, created.Problem),
+            "" when created.Status is HttpStatusCode.Conflict or HttpStatusCode.UnprocessableEntity => new(IssueWorkOutcome.Failed, null, created.Problem),
             "" => new(IssueWorkOutcome.Unclear, null, created.Problem),
             _ when now == sha => new(IssueWorkOutcome.Unclear, null, $"The claim of #{number} names this run, but GitHub did not confirm that this attempt made it."),
             _ => new(IssueWorkOutcome.Taken, null),
@@ -196,7 +197,7 @@ internal sealed class GitHubIssueWork : IssueWorkHttp, IIssueWork
     // repository or number than asked (null for any number).
     private WorkIssue? ParseIssue(JsonNode? item, int? asked)
     {
-        if (item is not JsonObject issue || issue.ContainsKey("pull_request") || issue["number"] is not JsonValue value || !value.TryGetValue<int>(out var number)
+        if (item is not JsonObject issue || issue.ContainsKey("pull_request") || issue["number"] is not JsonValue value || !value.TryGetValue<int>(out var number) || number <= 0
             || asked is not null && number != asked || Text(issue["title"]) is not { } title || Text(issue["html_url"]) is not { } page
             || !string.Equals(page, FormattableString.Invariant($"https://github.com/{Repository.Owner}/{Repository.Name}/issues/{number}"), StringComparison.OrdinalIgnoreCase)
             || !DateTimeOffset.TryParse(Text(issue["created_at"]), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var createdAt)) return null;

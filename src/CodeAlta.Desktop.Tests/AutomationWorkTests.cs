@@ -55,7 +55,7 @@ public sealed class AutomationWorkTests
         await worker.Service.LookAsync(default);
         var start = await worker.Runner.NextAsync();
         StringAssert.Contains(start.Prompt, "issue #1 is ready for an agent");
-        StringAssert.Contains(start.Prompt, $"`alta automation work complete {start.RunId}`");
+        Assert.IsTrue(start.HoldsIssue);
         CollectionAssert.AreEquivalent(new[] { AutomationService.WorkingLabel, "alta-w1" }, hub.Labels(1), "ready and the old result go");
 
         // The end of its turn does not end the run: max_runs = 1 keeps the second issue waiting.
@@ -475,6 +475,95 @@ public sealed class AutomationWorkTests
     }
 
     [TestMethod]
+    public async Task CancelAfterClaim_ReleasesItWithoutChangingTheIssue()
+    {
+        using var cancel = new CancellationTokenSource();
+        var hub = new FakeGitHub { BeforeClaim = cancel.CancelAsync };
+        hub.Add(1, Ready);
+        await using var worker = await Worker.CreateAsync(hub);
+        await worker.Service.LookAsync(cancel.Token);
+        Assert.IsTrue(worker.Runner.Starts.IsEmpty);
+        Assert.IsFalse(worker.Service.IsRunning(Id));
+        Assert.AreEqual(0, hub.Refs.Count);
+        CollectionAssert.AreEqual(new[] { "claim", "release" }, hub.Calls);
+    }
+
+    [TestMethod]
+    public async Task APauseAfterRecordingTheRun_ReturnsTheIssueBeforeAskingTheRunner()
+    {
+        var hub = new FakeGitHub();
+        hub.Add(1, Ready);
+        await using var worker = await Worker.CreateAsync(hub);
+        worker.Service.Changed += () =>
+        {
+            if (worker.Service.Runs(Id, 1).FirstOrDefault() is { SessionId: null }) worker.Service.Paused = true;
+        };
+
+        await worker.Service.LookAsync(default);
+
+        Assert.IsTrue(worker.Runner.Starts.IsEmpty);
+        Assert.IsFalse(worker.Service.IsRunning(Id));
+        Assert.AreEqual(0, hub.Refs.Count);
+        CollectionAssert.AreEqual(new[] { Ready }, hub.Labels(1));
+    }
+
+    [TestMethod]
+    public async Task AFailedOwnerRead_CanBeRetriedWithoutGivingUpEitherPlace()
+    {
+        var hub = new FakeGitHub();
+        hub.Add(1, Ready);
+        hub.Add(2, Ready);
+        hub.Add(3, Ready);
+        await using var worker = await Worker.CreateAsync(hub, maxRuns: 2);
+        await Task.WhenAll(worker.Service.LookAsync(default), worker.Service.LookAsync(default));
+        Assert.AreEqual(2, worker.Runner.Starts.Count);
+        var first = await worker.Runner.NextAsync();
+        hub.BeforeCheck = () => throw new IOException("unavailable");
+        Assert.AreEqual("failed", (await worker.Service.FinishWorkAsync(first.RunId, true)).Status);
+        hub.BeforeCheck = null;
+        await worker.Service.LookAsync(default);
+        Assert.AreEqual(2, worker.Runner.Starts.Count);
+
+        Assert.AreEqual("ok", (await worker.Service.FinishWorkAsync(first.RunId, true)).Status);
+        await worker.Service.LookAsync(default);
+        Assert.AreEqual(3, worker.Runner.Starts.Count);
+        Assert.AreEqual(2, hub.Refs.Count);
+    }
+
+    [TestMethod]
+    public async Task AFinishNotificationFault_DoesNotKeepTheRunAfterItsTurn()
+    {
+        var hub = new FakeGitHub();
+        hub.Add(1, Ready);
+        await using var worker = await Worker.CreateAsync(hub);
+        await worker.Service.LookAsync(default);
+        var run = await worker.Runner.NextAsync();
+        run.Complete(new(AutomationRun.Completed));
+        await worker.UntilAsync(() => worker.Service.Run(run.RunId)!.Message?.Contains("Its turn ended") == true);
+        worker.Service.Changed += () => throw new InvalidOperationException("notification failed");
+
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => worker.Service.FinishWorkAsync(run.RunId, true));
+        Assert.IsFalse(worker.Service.IsRunning(Id));
+        Assert.AreEqual(0, worker.Service.HeldWork);
+        Assert.AreEqual(0, hub.Refs.Count);
+    }
+
+    [TestMethod]
+    public async Task Shutdown_DropsLocalHandles_AndRefusesLateCompletion()
+    {
+        var hub = new FakeGitHub();
+        hub.Add(1, Ready);
+        await using var worker = await Worker.CreateAsync(hub);
+        await worker.Service.LookAsync(default);
+        var run = await worker.Runner.NextAsync();
+        await worker.Service.DisposeAsync();
+
+        Assert.AreEqual("refused", (await worker.Service.FinishWorkAsync(run.RunId, true)).Status);
+        Assert.AreEqual(0, worker.Service.HeldWork);
+        Assert.AreEqual(1, hub.Refs.Count, "A shutdown never releases the claim of a session that may still be running.");
+    }
+
+    [TestMethod]
     public async Task AFirstLabelRefusal_ReleasesTheClaimDirectlyWithoutTouchingLabels()
     {
         var hub = new FakeGitHub { FailedLabel = "+" + AutomationService.WorkingLabel };
@@ -533,11 +622,11 @@ public sealed class AutomationWorkTests
         private readonly AutomationTempRoot _root = new();
         private readonly string _config;
 
-        private Worker(FakeGitHub hub, string holder, string trigger, bool withFeed)
+        private Worker(FakeGitHub hub, string holder, string trigger, bool withFeed, int maxRuns)
         {
             var project = new ProjectDescriptor { Id = "id-p", Slug = "p", Name = "p", DisplayName = "p", ProjectPath = Directory.CreateDirectory(Path.Combine(_root.Path, "p")).FullName };
             var config = _config = Path.Combine(_root.Path, "config.toml");
-            File.WriteAllText(config, $"[automations.{Id}]\nname = \"Work\"\nprompt = \"Do it.\"\nproject = '{project.ProjectPath}'\nmax_runs = 1\ntriggers = [{trigger}]\n");
+            File.WriteAllText(config, $"[automations.{Id}]\nname = \"Work\"\nprompt = \"Do it.\"\nproject = '{project.ProjectPath}'\nmax_runs = {maxRuns}\ntriggers = [{trigger}]\n");
             Service = new AutomationService(config, _ => Task.FromResult<IReadOnlyList<ProjectDescriptor>>([project]), new AutomationStateStore(Path.Combine(_root.Path, "state.json"), false),
                 Runner, new AutomationClock { Now = DateTimeOffset.UtcNow }, TimeZoneInfo.Utc, withFeed ? new FakeAutomationFeed() : null) { Work = new Source(holder, hub) };
         }
@@ -546,9 +635,9 @@ public sealed class AutomationWorkTests
 
         internal AutomationService Service { get; }
 
-        internal static async Task<Worker> CreateAsync(FakeGitHub hub, string holder = "w1", string trigger = """{ type = "issue", event = "ready" }""", bool withFeed = true)
+        internal static async Task<Worker> CreateAsync(FakeGitHub hub, string holder = "w1", string trigger = """{ type = "issue", event = "ready" }""", bool withFeed = true, int maxRuns = 1)
         {
-            var worker = new Worker(hub, holder, trigger, withFeed);
+            var worker = new Worker(hub, holder, trigger, withFeed, maxRuns);
             await worker.Service.RefreshAsync();
             Assert.IsNull(worker.Service.Snapshot.Find(Id)?.Problem, "the automation is read");
             return worker;

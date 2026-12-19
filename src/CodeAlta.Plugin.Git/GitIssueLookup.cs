@@ -170,8 +170,8 @@ public sealed class GitIssueLookup
 
             default:
             {
-                var token = ReadEnvironment(environment, "GITHUB_TOKEN", "GH_TOKEN")
-                            ?? await GitCommandLine.TryReadTokenAsync("gh", ["auth", "token"], TimeSpan.FromSeconds(5), cancellationToken, environment).ConfigureAwait(false);
+                var token = SelectGitHubToken(environment, Environment.GetEnvironmentVariable)
+                            ?? await GitCommandLine.TryReadTokenAsync("gh", ["auth", "token", "--hostname", GitRemoteUrl.GitHubHost], TimeSpan.FromSeconds(5), cancellationToken, environment).ConfigureAwait(false);
                 return GitRemoteCredential.TryBearer(token);
             }
         }
@@ -719,6 +719,20 @@ public sealed class GitIssueLookup
         return client;
     }
 
+    // Either token of the space takes precedence over both tokens of the application.
+    internal static string? SelectGitHubToken(AgentProcessEnvironment? environment, Func<string, string?> process)
+    {
+        var github = environment?.Get("GITHUB_TOKEN");
+        var gh = environment?.Get("GH_TOKEN");
+        if (!string.IsNullOrWhiteSpace(github)) return github.Trim();
+        if (!string.IsNullOrWhiteSpace(gh)) return gh.Trim();
+        // An explicitly empty variable masks that same variable of the application.
+        github ??= process("GITHUB_TOKEN");
+        gh ??= process("GH_TOKEN");
+        if (!string.IsNullOrWhiteSpace(github)) return github.Trim();
+        return string.IsNullOrWhiteSpace(gh) ? null : gh.Trim();
+    }
+
     // The variables glab reads a token from, whatever the host.
     private static readonly string[] GitLabTokenVariables = ["GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN"];
 
@@ -731,8 +745,15 @@ public sealed class GitIssueLookup
     private static string? ReadGitLabToken(Func<string, string?> read, string host)
     {
         var token = new[] { read("GITLAB_TOKEN"), read("GITLAB_ACCESS_TOKEN") }.FirstOrDefault(static value => !string.IsNullOrWhiteSpace(value))?.Trim();
-        var defaultHost = GitRemoteUrl.ReadGitLabHosts(read).FirstOrDefault() ?? GitRemoteUrl.GitLabHost;
-        return token is not null && string.Equals(host, defaultHost, StringComparison.OrdinalIgnoreCase) ? token : null;
+        if (token is null) return null;
+        // A malformed host must not fall back to gitlab.com. The API only serves the HTTPS root, never a
+        // different port or a subpath of the same host. Do not discard those parts of the token's scope.
+        var configured = new[] { read("GITLAB_HOST"), read("GITLAB_URI"), read("GL_HOST") }
+            .FirstOrDefault(static value => !string.IsNullOrWhiteSpace(value))?.Trim() ?? GitRemoteUrl.GitLabHost;
+        var origin = configured.Contains("://", StringComparison.Ordinal) ? configured : "https://" + configured;
+        return Uri.TryCreate(origin, UriKind.Absolute, out var uri) && uri.Scheme == "https" && uri.IsDefaultPort
+            && uri.UserInfo.Length == 0 && uri.PathAndQuery == "/" && uri.Fragment.Length == 0
+            && string.Equals(host, uri.Host, StringComparison.OrdinalIgnoreCase) ? token : null;
     }
 
     // A variable of the session is over the one of the application, as for the processes the session starts.

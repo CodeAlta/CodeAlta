@@ -165,6 +165,7 @@ public sealed class AzureDevOpsIssueWorkTests
             (HttpStatusCode.Forbidden, false, IssueWorkOutcome.Failed, 1),
             (HttpStatusCode.TooManyRequests, false, IssueWorkOutcome.Failed, 1),
             (HttpStatusCode.BadRequest, false, IssueWorkOutcome.Failed, 1),
+            (HttpStatusCode.Found, false, IssueWorkOutcome.Failed, 1),
             (HttpStatusCode.NonAuthoritativeInformation, false, IssueWorkOutcome.Failed, 1),
         })
         {
@@ -394,7 +395,8 @@ public sealed class AzureDevOpsIssueWorkTests
             if (SignInPage) return new(HttpStatusCode.NonAuthoritativeInformation) { Content = new StringContent("<html>Sign in</html>", Encoding.UTF8, "text/html") };
             if (Refuse is { } refused)
             {
-                var refusal = Json(refused, "{\"message\":\"refused\"}");
+                // Even a proxy that echoes the authorization header must not expose it in diagnostics.
+                var refusal = Json(refused, new JsonObject { ["message"] = "refused " + Authorizations.LastOrDefault() }.ToJsonString());
                 if (refused == HttpStatusCode.TooManyRequests) refusal.Headers.TryAddWithoutValidation("Retry-After", "1");
                 return refusal;
             }

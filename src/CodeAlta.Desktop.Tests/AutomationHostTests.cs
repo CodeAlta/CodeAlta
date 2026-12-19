@@ -1019,6 +1019,10 @@ public sealed class AutomationHostTests
             const string Id = "0199f4c2-6d1e-7c3a-b5f0-2f9c8e4a1d77";
             AutomationEntry Entry(AutomationDefinition definition, bool inProject = true) => new(definition, source, inProject ? project.Id : null, inProject ? project.ProjectPath : null, null);
 
+            // A stale worker must not sign in with the default account after its project or space disappeared.
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => runner.EnvironmentAsync(Entry(new(Id, "x")) with { ProjectId = "unknown-project" }, default));
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => runner.EnvironmentAsync(Entry(new(Id, "x") { Space = "gone" }), default));
+
             // What an automation names is checked before a session exists.
             foreach (var (entry, expected) in new (AutomationEntry, string)[]
                      {
@@ -1146,13 +1150,15 @@ public sealed class AutomationHostTests
             }
 
             var start = await runner.StartAsync(Entry(new(Id, "Triage") { Script = "triage", ScriptArguments = "{\"days\": 1}" }), "run-1",
-                "\n\n---\nThis automation was started by its command.", null, default);
+                "\n\n---\nThis automation was started by its issue.", null, false, null, default, canStartWork: static () => true);
             Assert.IsNull(start.Problem);
             var (sessionId, sent) = await provider.Sends.Reader.ReadAsync().AsTask().WithinAsync(Patience);
             Assert.AreEqual(start.SessionId, sessionId);
             var text = string.Concat(sent.Input.Items.OfType<AgentInputItem.Text>().Select(static item => item.Value));
             StringAssert.Contains(text, "Run the script `triage` of the library with `exec`");
-            StringAssert.Contains(text, "return await workflow(\"triage\", {\"days\":1,\"event\":\"This automation was started by its command.\"});");
+            StringAssert.Contains(text, "return await workflow(\"triage\", {\"days\":1,\"event\":\"This automation was started by its issue.\"});");
+            StringAssert.Contains(text, "`alta automation work complete run-1`");
+            StringAssert.Contains(text, "`alta automation work fail run-1`");
             Assert.IsTrue(host.CodeModeRuns.RequiresCodeMode(sessionId), "Its session has exec whatever the setting of Code Mode says.");
             provider.Release.SetResult();
             Assert.AreEqual(AutomationRun.Completed, (await start.Completion!.WithinAsync(Patience)).Status);

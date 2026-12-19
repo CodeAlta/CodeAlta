@@ -75,6 +75,11 @@ public sealed class GitLabIssueWorkTests
             Assert.AreEqual(0, gitlab.Count("GET", Labels));
         }
 
+        // A holder label must never double as the claim label of another issue.
+        gitlab = new FakeGitLab();
+        Assert.AreEqual(IssueWorkOutcome.Failed, (await gitlab.Work().ClaimAsync(8, "claim-issue-7", "run-1", default)).Outcome);
+        Assert.AreEqual(0, gitlab.Requests.Count);
+
         // A group label of the name blocks the claim: it is neither read as a claim nor a win.
         gitlab = new FakeGitLab();
         gitlab.GroupLabels.Add("alta-claim-issue-7");
@@ -88,6 +93,11 @@ public sealed class GitLabIssueWorkTests
     {
         var gitlab = new FakeGitLab();
         var claim = (await gitlab.Work().ClaimAsync(7, "lab", "run-1", CancellationToken.None)).Value!;
+
+        // More than a page of substring matches: GitLab returns exact matches first.
+        for (var index = 0; index < 100; index++)
+            gitlab.ProjectLabels[1000 + index] = new("alta-claim-issue-7" + index, "other");
+        Assert.AreEqual(IssueWorkOutcome.Done, (await gitlab.Work().CheckOwnerAsync(claim, default)).Outcome);
 
         // A person removed the label and another worker claimed the issue: a label of the same name, with another id.
         gitlab.ProjectLabels.Clear();
@@ -169,6 +179,8 @@ public sealed class GitLabIssueWorkTests
         Assert.AreEqual(("ana", true), (list.Value[0].Author, list.Value[0].Open));
         CollectionAssert.AreEqual(new[] { "ready for agent", "keep" }, list.Value[0].Labels.ToArray());
 
+        gitlab.Access[5] = 20;
+        Assert.IsFalse((await work.ReadAsync(1, default)).Value!.AuthorTrusted, "Access can change between listing and claiming.");
         Assert.AreEqual(IssueWorkOutcome.Done, (await work.ReadAsync(2, CancellationToken.None)).Outcome);
         Assert.AreEqual(IssueWorkOutcome.Gone, (await work.ReadAsync(9, CancellationToken.None)).Outcome);
         gitlab.Answer = (8, Issue(1));
@@ -200,6 +212,12 @@ public sealed class GitLabIssueWorkTests
         Assert.AreEqual(IssueWorkOutcome.Unclear, (await work.AddLabelsAsync(3, ["agent-done"], CancellationToken.None)).Outcome);
         gitlab.ChangeStatus = HttpStatusCode.Forbidden;
         Assert.AreEqual(IssueWorkOutcome.Failed, (await work.RemoveLabelAsync(3, "keep", CancellationToken.None)).Outcome);
+
+        gitlab.ChangeStatus = HttpStatusCode.OK;
+        gitlab.Answer = (3, "{\"iid\":3,\"project_id\":42}");
+        Assert.AreEqual(IssueWorkOutcome.Unclear, (await work.RemoveLabelAsync(3, "keep", default)).Outcome);
+        gitlab.Answer = (3, Issue(3, project: 43, labels: []));
+        Assert.AreEqual(IssueWorkOutcome.Unclear, (await work.RemoveLabelAsync(3, "keep", default)).Outcome);
 
         // A comma would split the name: refused before anything is sent.
         var sent = gitlab.Requests.Count;
@@ -263,6 +281,11 @@ public sealed class GitLabIssueWorkTests
         Expect("space-dummy", Host, process, ("GITLAB_HOST", $"https://{Host}/"), ("GITLAB_ACCESS_TOKEN", "space-dummy"));
         Expect("process-dummy", "gitlab.com", process, ("GITLAB_HOST", Host), ("GITLAB_ACCESS_TOKEN", "space-dummy"));
         Expect(null, "other.example.com", process, ("GITLAB_HOST", Host), ("GITLAB_ACCESS_TOKEN", "space-dummy"));
+
+        // An invalid host is not gitlab.com. A different port or base path is not the HTTPS root.
+        Expect(null, "gitlab.com", Variables(), ("GITLAB_HOST", "bad host"), ("GITLAB_TOKEN", "private"));
+        Expect(null, Host, Variables(), ("GITLAB_HOST", Host + ":8443"), ("GITLAB_TOKEN", "private"));
+        Expect(null, Host, Variables(), ("GITLAB_HOST", $"https://{Host}/gitlab"), ("GITLAB_TOKEN", "private"));
 
         // The process names another host: its token goes there only.
         var internalProcess = Variables(("GITLAB_TOKEN", "process-dummy"), ("GITLAB_HOST", "gitlab.internal.example"));
@@ -335,13 +358,14 @@ public sealed class GitLabIssueWorkTests
     [TestMethod]
     public async Task AProjectWhosePageIsNotAtTheRootOfHttpsOnItsHost_IsAProblem_NotAnEmptyList()
     {
-        foreach (var page in new[] { $"http://{Host}/team/sub/app", $"https://{Host}:8443/team/sub/app", $"https://{Host}/gitlab/team/sub/app", $"https://other.example.com/team/sub/app" })
+        foreach (var page in new[] { $"http://{Host}/team/sub/app", $"https://{Host}:8443/team/sub/app", $"https://{Host}/gitlab/team/sub/app", $"https://other.example.com/team/sub/app", $"https://user:dummy-secret@{Host}/team/sub/app" })
         {
             var gitlab = new FakeGitLab { WebUrl = page };
             gitlab.Add(1);
             var listed = await gitlab.Work().ListAsync("ready for agent", 30, CancellationToken.None);
             Assert.AreEqual((IssueWorkOutcome.Failed, (IReadOnlyList<WorkIssue>?)null), (listed.Outcome, listed.Value), page);
-            StringAssert.Contains(listed.Problem, page);
+            StringAssert.Contains(listed.Problem, $"https://{Host}/team/sub/app");
+            Assert.IsFalse(listed.Problem!.Contains("dummy-secret", StringComparison.Ordinal));
             Assert.AreEqual(0, gitlab.Count("GET", "/issues"), "the issues are not listed");
         }
     }
@@ -467,6 +491,7 @@ public sealed class GitLabIssueWorkTests
                     case "PUT" when rest.StartsWith("issues/", StringComparison.Ordinal):
                         var number = int.Parse(rest[7..], System.Globalization.CultureInfo.InvariantCulture);
                         if (ChangeStatus != HttpStatusCode.OK) return Json(ChangeStatus, "{\"message\":\"403 Forbidden\"}");
+                        if (Answer is { } changed && changed.Iid == number) return Json(HttpStatusCode.OK, changed.Json);
                         // KeepLabels false: GitLab answers success, and the issue shows no change.
                         if (!KeepLabels) return Json(HttpStatusCode.OK, IssueJson(number));
                         foreach (var name in json!["add_labels"]?.GetValue<string>().Split(',') ?? []) if (!Issues[number].Labels.Contains(name)) Issues[number].Labels.Add(name);
@@ -481,6 +506,7 @@ public sealed class GitLabIssueWorkTests
                         var query = System.Web.HttpUtility.ParseQueryString(uri.Query);
                         var search = query["search"] ?? string.Empty;
                         var found = ProjectLabels.Where(label => label.Value.Name.Contains(search, StringComparison.OrdinalIgnoreCase))
+                            .OrderByDescending(label => label.Value.Name.Equals(search, StringComparison.OrdinalIgnoreCase)).Take(100)
                             .Select(label => Label(label.Key, label.Value.Name, label.Value.Description, true)).ToList();
                         if (query["include_ancestor_groups"] != "false") found.AddRange(GroupLabels.Where(name => name.Contains(search, StringComparison.OrdinalIgnoreCase)).Select(name => Label(1, name, null, false)));
                         // What the search also finds: a longer name.

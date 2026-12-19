@@ -292,9 +292,10 @@ internal interface IAutomationRunner
     /// <param name="eventJson">The event as a JSON object, the <c>event</c> argument of a script that declares one; null for the text of the prompt.</param>
     /// <param name="cancellationToken">Cancels the preparation of the run.</param>
     /// <param name="preferTextForUntypedEvent">Whether scripts with untyped event parameters keep receiving text.</param>
+    /// <param name="canStartWork">For a run holding an issue, checks that the worker is still enabled before sending its prompt; null for other runs.</param>
     /// <returns>The session and its completion, or why the run did not start.</returns>
     Task<AutomationStart> StartAsync(AutomationEntry entry, string runId, string prompt, string? detail, bool dryRun, string? eventJson, CancellationToken cancellationToken,
-        bool preferTextForUntypedEvent = false)
+        bool preferTextForUntypedEvent = false, Func<bool>? canStartWork = null)
         => StartAsync(entry, runId, prompt, detail, dryRun, cancellationToken);
 }
 
@@ -452,7 +453,7 @@ internal sealed class AutomationRunner : IAutomationRunner
 
     /// <inheritdoc />
     public async Task<AutomationStart> StartAsync(AutomationEntry entry, string runId, string prompt, string? detail, bool dryRun, string? eventJson, CancellationToken cancellationToken,
-        bool preferTextForUntypedEvent = false)
+        bool preferTextForUntypedEvent = false, Func<bool>? canStartWork = null)
     {
         ArgumentNullException.ThrowIfNull(entry);
         ArgumentException.ThrowIfNullOrWhiteSpace(runId);
@@ -654,6 +655,13 @@ internal sealed class AutomationRunner : IAutomationRunner
             if (definition.Tier is { } tier && await tier.PutSessionAsync(_host, sessionId, cancellationToken).ConfigureAwait(false) is { } notOnTier)
                 return new(sessionId, $"The session could not be put on {tier.Name} ({notOnTier}).", null);
 
+            if (canStartWork is not null)
+            {
+                if (!canStartWork()) return new(sessionId, "The worker stopped before its prompt was sent.", null) { Transient = true };
+                // Keep the commands in the session prompt, outside any script arguments (including a structured event).
+                prompt += $"\nThis run holds the issue until it ends: run `alta automation work complete {runId}` once the work is done, or `alta automation work fail {runId}` when it cannot be done.";
+            }
+
             // A script runs through exec, which its session has whatever the setting of Code Mode says.
             if (definition.Script is not null) _host.CodeModeRuns.RequireCodeMode(sessionId);
             // What a run with autonomy does without a person is enforced on this machine, at every tool call, from its first one.
@@ -718,8 +726,14 @@ internal sealed class AutomationRunner : IAutomationRunner
     {
         ArgumentNullException.ThrowIfNull(entry);
         var project = entry.ProjectId is { } projectId ? await _host.ProjectCatalog.GetByIdAsync(projectId, cancellationToken).ConfigureAwait(false) : null;
-        var spaceId = entry.Definition.Space ?? SpaceCatalog.ResolveSessionSpace(null, project, await _host.SpaceCatalog.LoadAsync(cancellationToken).ConfigureAwait(false));
-        return (await _host.Identities.ResolveAsync(spaceId, project?.Id, cancellationToken).ConfigureAwait(false)).Environment;
+        // A stale project or space must not fall back to another account before the runner refuses the start.
+        if (project is null || project.Archived || project.ProjectPath != entry.ProjectPath)
+            throw new InvalidOperationException("The worker's project is no longer available.");
+        var spaces = await _host.SpaceCatalog.LoadAsync(cancellationToken).ConfigureAwait(false);
+        if (entry.Definition.Space is { } selected && !spaces.Any(space => space.Id == selected))
+            throw new InvalidOperationException("The worker's space is no longer available.");
+        var spaceId = entry.Definition.Space ?? SpaceCatalog.ResolveSessionSpace(null, project, spaces);
+        return (await _host.Identities.ResolveAsync(spaceId, project.Id, cancellationToken).ConfigureAwait(false)).Environment;
     }
 
     // Gives the session of a run the label of the automation (its own, else one of its name), which the first run that
