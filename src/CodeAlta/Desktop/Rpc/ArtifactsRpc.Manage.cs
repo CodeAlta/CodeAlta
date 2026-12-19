@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using CodeAlta.Artifacts;
 using CodeAlta.Catalog;
+using CodeAlta.LiveTool;
 using NeoAstra.Rpc;
 using XenoAtom.Logging;
 
@@ -283,7 +284,8 @@ internal sealed partial class ArtifactsService
                 {
                     var info = new FileInfo(bannerFile.FullPath);
                     if (info.Exists && info.Length > 0 && info.Length <= MaximumBannerPreviewBytes
-                        && ArtifactContent.Read(folder, bannerFile) is { } bytes)
+                        && ArtifactContent.Read(folder, bannerFile) is { } bytes
+                        && ArtifactBannerRenderer.HasValidImageSignature(bytes, bannerFile.ContentType))
                     {
                         bannerDataUrl = $"data:{bannerFile.ContentType};base64,{Convert.ToBase64String(bytes)}";
                     }

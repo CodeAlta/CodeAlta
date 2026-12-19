@@ -1453,6 +1453,21 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
   };
 
   const [browseNote, setBrowseNote] = useState<MessageKey | null>(null);
+  const [refreshingBanner, setRefreshingBanner] = useState(false);
+  const [bannerState, setBannerState] = useState<Readonly<{ token: string; hasBanner: boolean; hasCustomBanner: boolean }> | null>(null);
+  const [bannerNotice, setBannerNotice] = useState<Readonly<{ kind: "status" | "alert"; message: MessageKey }> | null>(null);
+  const viewHasBanner = Boolean(view && (view.hasBanner || (bannerState?.token === view.token && bannerState.hasBanner)));
+  const viewHasCustomBanner = Boolean(view && (view.hasCustomBanner || (bannerState?.token === view.token && bannerState.hasCustomBanner)));
+  const [focusedLoadedKey, setFocusedLoadedKey] = useState<string | null>(null);
+  useEffect(() => {
+    setBannerNotice(null);
+    setFocusedLoadedKey(null);
+  }, [view?.token]);
+  useEffect(() => {
+    if (bannerNotice?.kind !== "status") return;
+    const timer = setTimeout(() => setBannerNotice(null), 4000);
+    return () => clearTimeout(timer);
+  }, [bannerNotice]);
   // The export of the artifact: its formats are read when the person asks to export.
   const [exporting, setExporting] = useState(false);
   const [leaving, setLeaving] = useState<ArtifactLeaving | null>(null);
@@ -1514,94 +1529,123 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     () => (board ? resolveFocusedArtboard(board, activePageId, selectedBoardId, editingBoardId, lastFocusedBoardId) : null),
     [board, activePageId, selectedBoardId, editingBoardId, lastFocusedBoardId],
   );
-  // Automatically capture a preview thumbnail (`card/banner.jpg`) once a rendered artifact settles without errors.
-  // Supports Page frames (`.artifact-frame`), Slides focused slide (letterbox-free), and Design System / Board primary artboards.
+  const computeLiveBannerRegion = () => {
+    const viewportSize = { width: window.innerWidth, height: window.innerHeight };
+    const isBoard = !!board;
+    if (!isBoard) {
+      if (!good.current) return null;
+      const shown = frame.current, rect = shown?.getBoundingClientRect();
+      const stage = shown?.closest(".artifact-stage"), clipRect = stage?.getBoundingClientRect();
+      if (!shown || !rect) return null;
+      return clipBannerCaptureRect(
+        {
+          left: rect.left + shown.clientLeft,
+          top: rect.top + shown.clientTop,
+          right: rect.left + shown.clientLeft + shown.clientWidth,
+          bottom: rect.top + shown.clientTop + shown.clientHeight,
+        },
+        clipRect && stage ? {
+          left: clipRect.left + stage.clientLeft,
+          top: clipRect.top + stage.clientTop,
+          right: clipRect.left + stage.clientLeft + stage.clientWidth,
+          bottom: clipRect.top + stage.clientTop + stage.clientHeight,
+        } : null,
+        viewportSize,
+      );
+    }
+    const primaryBoard = board?.artboards[0] ?? null;
+    const container = stageWrapRef.current;
+    if (!primaryBoard || !container || stageViewMode !== "focused" || focusedBoard?.id !== primaryBoard.id) return null;
+    const focusedEl = container.querySelector<HTMLIFrameElement>("iframe.stage-focused-frame");
+    const rect = focusedEl?.getBoundingClientRect();
+    if (!focusedEl || !rect) return null;
+    if (board.kind === "slides") {
+      const slideBox = computeFocusedSlideBannerRect(rect, primaryBoard.width, primaryBoard.height);
+      if (!slideBox) return null;
+      return clipBannerCaptureRect(
+        { left: slideBox.x, top: slideBox.y, right: slideBox.x + slideBox.width, bottom: slideBox.y + slideBox.height },
+        { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
+        viewportSize,
+        false,
+      );
+    }
+    const stageEl = focusedEl.closest(".stage-focused-view");
+    const clipRect = stageEl?.getBoundingClientRect() ?? null;
+    return clipBannerCaptureRect(
+      { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
+      clipRect ? { left: clipRect.left, top: clipRect.top, right: clipRect.right, bottom: clipRect.bottom } : null,
+      viewportSize,
+    );
+  };
+
+  // Automatically capture a preview thumbnail (`card/banner.jpg`) only when the artifact has no valid banner yet,
+  // its primary surface has loaded cleanly, and no presentation, editor, or overlay covers the tab.
   const capturedBanner = useRef<string | null>(null);
   useEffect(() => {
-    if (!host?.captureBanner || !view || !visible || plain || view.fromOutside || kept || errors.length > 0) return;
+    if (!host?.captureBanner || !view || !visible || plain || view.fromOutside || viewHasBanner || viewHasCustomBanner || kept || errors.length > 0) return;
+    if (presentShow || renaming || deleting || tweaking || commenting || exporting || editingBoardId !== null || refreshingBanner) return;
     const isBoard = !!board;
     if (!isBoard && !ran) return;
-    if (isBoard && (editingBoardId !== null || commenting || exporting || stageViewMode === "grid")) return;
     const primaryBoard = board?.artboards[0] ?? null;
-    if (isBoard && !primaryBoard) return;
-    if (board?.kind === "slides" && stageViewMode === "focused" && focusedBoard?.id !== primaryBoard!.id) return;
+    if (isBoard) {
+      if (!primaryBoard || stageViewMode !== "focused" || focusedBoard?.id !== primaryBoard.id) return;
+      if (focusedLoadedKey !== `${view.token}:${primaryBoard.id}`) return;
+    }
 
     const key = `${view.folder}\n${view.stamp}`;
     if (capturedBanner.current === key) return;
     const delayMs = isBoard ? 1500 : 1200;
     const timer = setTimeout(() => {
-      if (!shows.current || open.current?.token !== view.token) return;
-      const viewportSize = { width: window.innerWidth, height: window.innerHeight };
-      let region = null;
-      if (!isBoard) {
-        if (!good.current) return;
-        const shown = frame.current, rect = shown?.getBoundingClientRect();
-        const stage = shown?.closest(".artifact-stage"), clipRect = stage?.getBoundingClientRect();
-        if (!shown || !rect) return;
-        region = clipBannerCaptureRect(
-          {
-            left: rect.left + shown.clientLeft,
-            top: rect.top + shown.clientTop,
-            right: rect.left + shown.clientLeft + shown.clientWidth,
-            bottom: rect.top + shown.clientTop + shown.clientHeight,
-          },
-          clipRect && stage ? {
-            left: clipRect.left + stage.clientLeft,
-            top: clipRect.top + stage.clientTop,
-            right: clipRect.left + stage.clientLeft + stage.clientWidth,
-            bottom: clipRect.top + stage.clientTop + stage.clientHeight,
-          } : null,
-          viewportSize,
-        );
-      } else {
-        const container = stageWrapRef.current;
-        if (!container) return;
-        if (stageViewMode === "focused") {
-          const focusedEl = container.querySelector<HTMLIFrameElement>("iframe.stage-focused-frame");
-          const rect = focusedEl?.getBoundingClientRect();
-          if (!focusedEl || !rect) return;
-          if (board!.kind === "slides") {
-            const slideBox = computeFocusedSlideBannerRect(rect, primaryBoard!.width, primaryBoard!.height);
-            if (!slideBox) return;
-            region = clipBannerCaptureRect(
-              { left: slideBox.x, top: slideBox.y, right: slideBox.x + slideBox.width, bottom: slideBox.y + slideBox.height },
-              { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
-              viewportSize,
-              false,
-            );
-          } else {
-            const stageEl = focusedEl.closest(".stage-focused-view");
-            const clipRect = stageEl?.getBoundingClientRect() ?? null;
-            region = clipBannerCaptureRect(
-              { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
-              clipRect ? { left: clipRect.left, top: clipRect.top, right: clipRect.right, bottom: clipRect.bottom } : null,
-              viewportSize,
-            );
-          }
-        } else {
-          const boardEl = [...container.querySelectorAll<HTMLElement>(".stage-artboard")].find(el => el.dataset.artboardId === primaryBoard!.id);
-          const liveFrame = boardEl?.querySelector<HTMLIFrameElement>("iframe.stage-artboard-frame");
-          const bodyEl = boardEl?.querySelector<HTMLElement>(".stage-artboard-body");
-          if (!liveFrame || !bodyEl) return;
-          const rect = bodyEl.getBoundingClientRect();
-          const stageBoard = bodyEl.closest(".stage-board");
-          const clipRect = stageBoard?.getBoundingClientRect() ?? null;
-          region = clipBannerCaptureRect(
-            { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
-            clipRect ? { left: clipRect.left, top: clipRect.top, right: clipRect.right, bottom: clipRect.bottom } : null,
-            viewportSize,
-            board!.kind !== "slides",
-          );
-        }
-      }
+      if (!shows.current || open.current?.token !== view.token || presentShowRef.current) return;
+      if (typeof document !== "undefined" && (document.visibilityState !== "visible" || document.querySelector(".bp6-overlay-open"))) return;
+      const region = computeLiveBannerRegion();
       if (!region) return;
       capturedBanner.current = key;
-      void host.captureBanner!(view, { ...region, viewportWidth: window.innerWidth, viewportHeight: window.innerHeight }).then(ok => {
-        if (ok) shellRef.current?.invalidatePreview?.(view.folder);
+      void host.captureBanner!(view, { ...region, viewportWidth: window.innerWidth, viewportHeight: window.innerHeight }).then(status => {
+        if (status === "ok") {
+          setBannerState(prev => ({ token: view.token, hasBanner: true, hasCustomBanner: prev?.token === view.token ? prev.hasCustomBanner : Boolean(view.hasCustomBanner) }));
+          shellRef.current?.invalidatePreview?.(view.folder);
+        } else if (status === "exists" || status === "custom") {
+          setBannerState(prev => ({ token: view.token, hasBanner: true, hasCustomBanner: status === "custom" || (prev?.token === view.token ? prev.hasCustomBanner : Boolean(view.hasCustomBanner)) }));
+        }
       });
     }, delayMs);
     return () => clearTimeout(timer);
-  }, [host, view, visible, plain, kept, errors.length, ran, board, stageViewMode, focusedBoard?.id, editingBoardId, commenting, exporting]);
+  }, [host, view, viewHasBanner, viewHasCustomBanner, visible, plain, kept, errors.length, ran, board, stageViewMode, focusedBoard?.id, focusedLoadedKey, presentShow, renaming, deleting, tweaking, commenting, exporting, editingBoardId, refreshingBanner]);
+
+  const forceRefreshBanner = async () => {
+    const current = open.current;
+    if (!host || !current || plain || current.fromOutside || viewHasCustomBanner || refreshingBanner) return;
+    setRefreshingBanner(true);
+    setBannerNotice(null);
+    try {
+      let status = "chromium_unavailable";
+      if (host.refreshBanner) {
+        const res = await host.refreshBanner(current.folder);
+        status = res.status;
+      }
+      if (status === "chromium_unavailable" && host.captureBanner) {
+        const region = computeLiveBannerRegion();
+        if (!region) {
+          setBannerNotice({ kind: "alert", message: "Switch to the first slide or page view to refresh the preview banner." });
+          return;
+        }
+        status = await host.captureBanner(current, { ...region, viewportWidth: window.innerWidth, viewportHeight: window.innerHeight }, { force: true });
+      }
+      if (status === "ok") {
+        setBannerState(prev => ({ token: current.token, hasBanner: true, hasCustomBanner: prev?.token === current.token ? prev.hasCustomBanner : Boolean(current.hasCustomBanner) }));
+        shellRef.current?.invalidatePreview?.(current.folder);
+        setBannerNotice({ kind: "status", message: "Preview banner refreshed." });
+      } else if (status === "custom") {
+        setBannerState({ token: current.token, hasBanner: true, hasCustomBanner: true });
+        setBannerNotice({ kind: "alert", message: "This artifact uses a custom banner." });
+      } else {
+        setBannerNotice({ kind: "alert", message: "The preview banner could not be refreshed." });
+      }
+    } finally {
+      setRefreshingBanner(false);
+    }
+  };
   deckKeysRef.current = stageAdapter?.supportsPresent && board && view && !view.fromOutside && host?.presentStart ? {
     present: () => { if (!presentShowRef.current) void startPresent(); },
     step: delta => {
@@ -2080,15 +2124,25 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
         title={t("Open in the browser")} onClick={browse} />}
       <Button variant="minimal" size="small" disabled={(!view && !problem) || busy} icon={<AppIcon name="refresh" size={16} />} aria-label={t("Reload the artifact")} title={t("Reload the artifact")}
         onClick={() => reload()} />
-      {!plain && shell && <PopoverNext placement="bottom-end" arrow={false} content={<Menu>
-        {!view?.fromOutside && <MenuItem icon={<AppIcon name="edit" size={14} />} text={t("Rename…")} onClick={() => setRenaming(true)} />}
-        {shell.openArtifactFiles && <MenuItem icon={<AppIcon name="code" size={14} />} text={t("Open files in editor")}
+      {!plain && (shell || (!view?.fromOutside && !viewHasCustomBanner && (host?.refreshBanner || host?.captureBanner))) && <PopoverNext placement="bottom-end" arrow={false} content={<Menu>
+        {!view?.fromOutside && shell && <MenuItem icon={<AppIcon name="edit" size={14} />} text={t("Rename…")} onClick={() => setRenaming(true)} />}
+        {!view?.fromOutside && !viewHasCustomBanner && (host?.refreshBanner || host?.captureBanner) && (
+          <MenuItem
+            icon={refreshingBanner ? <ActivitySpinner size={14} /> : <AppIcon name="fileImage" size={14} />}
+            text={refreshingBanner ? t("Refreshing preview banner…") : t("Refresh preview banner")}
+            disabled={refreshingBanner || !view || busy}
+            onClick={() => { void forceRefreshBanner(); }}
+          />
+        )}
+        {shell?.openArtifactFiles && <MenuItem icon={<AppIcon name="code" size={14} />} text={t("Open files in editor")}
           onClick={() => {
             if (board?.kind === "slides" && focusedBoard) void openSlideInFullEditor(focusedBoard);
             else shell.openArtifactFiles?.(view?.folder ?? folder, name, view?.projectId ?? null, page);
           }} />}
-        <MenuDivider />
-        <MenuItem icon={<AppIcon name="trash" size={14} />} intent="danger" text={t("Delete…")} onClick={() => setDeleting(true)} />
+        {shell && <>
+          <MenuDivider />
+          <MenuItem icon={<AppIcon name="trash" size={14} />} intent="danger" text={t("Delete…")} onClick={() => setDeleting(true)} />
+        </>}
       </Menu>}>
         <Button variant="minimal" size="small" disabled={!view} icon={<AppIcon name="ellipsis" size={16} />} aria-label={t("More actions")} title={t("More actions")} />
       </PopoverNext>}
@@ -2117,6 +2171,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
       <AppIcon name="warning" size={16} /> {t("This page names libraries that are not here: {libraries}. What it draws with them is missing.", { libraries: view.missingLibraries.join(", ") })}
     </p>}
     {browseNote && <p className="artifact-strip" role="status">{t(browseNote)}</p>}
+    {bannerNotice && <p className="artifact-strip" role={bannerNotice.kind === "alert" ? "alert" : "status"}>{t(bannerNotice.message)}</p>}
     {presentNote && <p className="artifact-strip" role="alert">{presentNote}</p>}
     {inputNote && <p className="artifact-strip" role="status">{inputNote}</p>}
     {driftedInputs.length > 0 && view && host?.inputsUpdate && !view.fromOutside && <div className="artifact-strip artifact-link" role="status">
@@ -2437,6 +2492,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
                 onDiscardEditBoard={discardEditArtboard}
                 onExitEditBoard={() => { void exitEditArtboard(); }}
                 onStepSlide={board.railMode === "filmstrip" ? delta => { deckKeysRef.current?.step(delta); } : undefined}
+                onFocusedLoad={boardId => { setFocusedLoadedKey(`${view.token}:${boardId}`); }}
               />
               {stageAdapter?.supportsSlideInsertBar && stageViewMode === "focused" && focusedBoard && !view.fromOutside && boundCanvas.onInsertBlock && (
                 <SlideInsertBar

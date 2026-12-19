@@ -1,4 +1,5 @@
 using CodeAlta.Artifacts;
+using CodeAlta.LiveTool;
 using NeoAstra.Rpc;
 using XenoAtom.Logging;
 
@@ -35,6 +36,11 @@ internal sealed partial class ArtifactsService
     /// Gets what takes a JPEG preview thumbnail of an artifact view's visible region for its catalog card.
     /// </summary>
     internal Func<string?, int, int, int, int, double, double, CancellationToken, Task<byte[]?>>? CaptureBannerPicture { get; init; }
+
+    /// <summary>
+    /// Gets an optional test override for headless banner rendering (defaults to <see cref="ArtifactBannerRenderer.CaptureAsync"/>).
+    /// </summary>
+    internal Func<string, ArtifactManifest, CancellationToken, Task<ArtifactBannerResult>>? RenderHeadlessBanner { get; init; }
 
     /// <summary>
     /// Takes a picture of a part of the window for a view: what the person points at in the page of the artifact. The
@@ -114,10 +120,14 @@ internal sealed partial class ArtifactsService
         {
             var manifest = ArtifactService.ReadManifest(view.Folder);
             if (manifest.Manifest is null || manifest.State == ArtifactManifestState.Invalid) return new("invalid_artifact");
-            if (manifest.Manifest.Card?.Banner is { Length: > 0 } declared
-                && !string.Equals(declared.Replace('\\', '/'), ArtifactService.AutoBannerPath, StringComparison.OrdinalIgnoreCase))
+            if (ArtifactBannerRenderer.HasCustomBanner(manifest.Manifest))
             {
                 return new("custom");
+            }
+
+            if (!request.Force && ArtifactBannerRenderer.HasValidBanner(view.Folder, manifest.Manifest))
+            {
+                return new("exists");
             }
 
             using var bounded = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -131,22 +141,10 @@ internal sealed partial class ArtifactsService
             var cardDirPath = Path.GetDirectoryName(targetPath)!;
             var cardDir = new DirectoryInfo(cardDirPath);
             if (cardDir.Exists && (cardDir.LinkTarget is not null || cardDir.Attributes.HasFlag(FileAttributes.ReparsePoint))) return new("refused");
-            if (!cardDir.Exists) Directory.CreateDirectory(cardDirPath);
             var targetInfo = new FileInfo(targetPath);
             if (targetInfo.Exists && (targetInfo.LinkTarget is not null || targetInfo.Attributes.HasFlag(FileAttributes.ReparsePoint))) return new("refused");
 
-            var tempPath = Path.Combine(cardDirPath, $".banner-{Guid.NewGuid():N}.tmp");
-            try
-            {
-                await File.WriteAllBytesAsync(tempPath, bytes, cancellationToken).ConfigureAwait(false);
-                File.Move(tempPath, targetPath, overwrite: true);
-            }
-            catch
-            {
-                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { /* best-effort cleanup */ }
-                throw;
-            }
-
+            await ArtifactBannerRenderer.WriteBannerAtomicallyAsync(view.Folder, bytes, cancellationToken).ConfigureAwait(false);
             return new("ok");
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -157,6 +155,80 @@ internal sealed partial class ArtifactsService
         {
             if (LogManager.IsInitialized) LogManager.GetLogger(LogName).Warn(exception, "A preview banner of an artifact could not be captured.");
             return new("unavailable");
+        }
+    }
+
+    /// <summary>
+    /// Force-renders an artifact's preview banner (<c>card/banner.jpg</c>) off-screen in a sealed Chromium browser
+    /// from its primary surface (first slide, primary artboard, or entry page). Works from both an open artifact tab
+    /// and the Artifacts catalog without requiring an open view.
+    /// </summary>
+    [NeoRpcMethod("refreshBanner", TimeoutMilliseconds = 30_000)]
+    public async Task<ArtifactBannerRefreshResponse> RefreshBannerAsync(ArtifactBannerRefreshRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (_artifacts is null || _places is null) return new("unavailable");
+        if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return new("stale_epoch");
+        if (request.Folder is not { Length: > 0 and <= MaximumPathUnits } folder || !Path.IsPathFullyQualified(folder)) return new("invalid");
+
+        try
+        {
+            var place = await _places.LocateAsync(folder, cancellationToken).ConfigureAwait(false);
+            if (place.FromOutside) return new("read_only");
+            if (!File.Exists(Path.Combine(place.Folder, ArtifactManifest.FileName))) return new("not_found");
+
+            var read = ArtifactService.ReadManifest(place.Folder);
+            if (read.Manifest is not { } manifest || read.State == ArtifactManifestState.Invalid) return new("invalid_artifact");
+            if (ArtifactBannerRenderer.HasCustomBanner(manifest)) return new("custom");
+
+            if (RenderHeadlessBanner is null && !ArtifactBannerRenderer.IsBrowserAvailable)
+                return new("chromium_unavailable");
+
+            var targetPath = ArtifactPath.Combine(place.Folder, ArtifactService.AutoBannerPath);
+            var cardDirPath = Path.GetDirectoryName(targetPath)!;
+            var cardDir = new DirectoryInfo(cardDirPath);
+            if (cardDir.Exists && (cardDir.LinkTarget is not null || cardDir.Attributes.HasFlag(FileAttributes.ReparsePoint))) return new("refused");
+            var targetInfo = new FileInfo(targetPath);
+            if (targetInfo.Exists && (targetInfo.LinkTarget is not null || targetInfo.Attributes.HasFlag(FileAttributes.ReparsePoint))) return new("refused");
+
+            await _artifacts.EnsureGeneratedAsync(place.Folder, place.Repository?.ProjectPath, cancellationToken).ConfigureAwait(false);
+            var refreshed = ArtifactService.ReadManifest(place.Folder);
+            if (refreshed.Manifest is not { } currentManifest || refreshed.State == ArtifactManifestState.Invalid) return new("invalid_artifact");
+
+            if (RenderHeadlessBanner is not null)
+            {
+                await RenderHeadlessBanner(place.Folder, currentManifest, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                await ArtifactBannerRenderer.CaptureAsync(
+                    place.Folder,
+                    currentManifest,
+                    ArtifactLibraries.ShippedFolder(),
+                    requestedTarget: null,
+                    requestedWidth: null,
+                    requestedHeight: null,
+                    cancellationToken).ConfigureAwait(false);
+            }
+
+            return new("ok");
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            return new("unavailable");
+        }
+        catch (FileNotFoundException)
+        {
+            return new("not_found");
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or NotSupportedException or ArgumentException or IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            if (LogManager.IsInitialized) LogManager.GetLogger(LogName).Warn(exception, "A preview banner of an artifact could not be refreshed.");
+            return new("failed", exception.Message);
         }
     }
 
@@ -238,7 +310,8 @@ internal sealed partial class ArtifactsService
 /// <param name="Height">Its height, in CSS pixels of the window.</param>
 /// <param name="ViewportWidth">The visible width of the window in CSS pixels, used to scale into the captured viewport bitmap; 0 falls back to 1:1 pixels.</param>
 /// <param name="ViewportHeight">The visible height of the window in CSS pixels, used to scale into the captured viewport bitmap; 0 falls back to 1:1 pixels.</param>
-internal sealed record ArtifactCaptureRequest(string ExpectedEpoch, string Token, double X, double Y, double Width, double Height, double ViewportWidth = 0, double ViewportHeight = 0);
+/// <param name="Force">True when explicitly requested by the user to replace an existing automatic preview banner.</param>
+internal sealed record ArtifactCaptureRequest(string ExpectedEpoch, string Token, double X, double Y, double Width, double Height, double ViewportWidth = 0, double ViewportHeight = 0, bool Force = false);
 
 /// <summary>A picture that waits for its comment.</summary>
 /// <param name="Status"><c>ok</c>; <c>unavailable</c> (no picture can be taken now); <c>too_large</c>; <c>invalid</c>; <c>failed</c>; or why the view is not there.</param>
@@ -246,8 +319,18 @@ internal sealed record ArtifactCaptureRequest(string ExpectedEpoch, string Token
 internal sealed record ArtifactCaptureResponse(string Status, string? Id = null);
 
 /// <summary>Outcome of capturing an automatic preview banner thumbnail for an artifact view.</summary>
-/// <param name="Status"><c>ok</c>; <c>custom</c> (manifest specifies a custom banner); <c>read_only</c>; <c>unavailable</c>; <c>too_large</c>; <c>invalid</c>; <c>refused</c>; <c>failed</c>; or why the view is not there.</param>
+/// <param name="Status"><c>ok</c>; <c>exists</c> (a valid banner already exists and <c>Force</c> was false); <c>custom</c> (manifest specifies a custom banner); <c>read_only</c>; <c>unavailable</c>; <c>too_large</c>; <c>invalid</c>; <c>refused</c>; <c>failed</c>; or why the view is not there.</param>
 internal sealed record ArtifactBannerCaptureResponse(string Status);
+
+/// <summary>Request to force-render an artifact's preview banner (<c>card/banner.jpg</c>) off-screen.</summary>
+/// <param name="ExpectedEpoch">The epoch of the host the page started with.</param>
+/// <param name="Folder">The full path of the artifact folder.</param>
+internal sealed record ArtifactBannerRefreshRequest(string ExpectedEpoch, string Folder);
+
+/// <summary>Outcome of force-rendering an artifact's preview banner.</summary>
+/// <param name="Status"><c>ok</c>; <c>custom</c>; <c>read_only</c>; <c>chromium_unavailable</c>; <c>not_found</c>; <c>invalid_artifact</c>; <c>invalid</c>; <c>refused</c>; <c>unavailable</c>; <c>stale_epoch</c>; or <c>failed</c>.</param>
+/// <param name="Error">Optional diagnostic message when the banner could not be refreshed.</param>
+internal sealed record ArtifactBannerRefreshResponse(string Status, string? Error = null);
 
 /// <summary>The picture of what a thread is about.</summary>
 /// <param name="Status"><c>ok</c>; <c>not_found</c> (the thread has none); <c>invalid</c>; <c>invalid_review</c>; <c>failed</c>; or why the view is not there.</param>

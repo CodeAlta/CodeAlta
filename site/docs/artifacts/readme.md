@@ -38,6 +38,7 @@ The bar of the tab has:
 - **Size of the page**: the width of the tab, or a desktop (1280), a tablet (768) or a phone (390), and a zoom from 50 % to 200 %.
 - **Comment this artifact**, **Tweaks**, and **Editor** for a type whose plugin brings one.
 - **Export the artifact** and **Open in the browser**, which shows the page in your web browser.
+- **More actions** (`⋯`) with **Rename…**, **Refresh preview banner** (re-renders the card thumbnail `card/banner.jpg` on demand; also available from each artifact's menu in **Artifacts**), and **Delete…**.
 
 A session that is open beside the tab knows which artifact and which document you look at, the element you selected and the problems of the page, so "fix this" needs no path.
 

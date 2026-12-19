@@ -102,6 +102,8 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
   // Rename & delete modals.
   const [renaming, setRenaming] = useState<CatalogArtifact | null>(null);
   const [deleting, setDeleting] = useState<CatalogArtifact | null>(null);
+  const [refreshingBanners, setRefreshingBanners] = useState<ReadonlySet<string>>(() => new Set());
+  const [bannerProblem, setBannerProblem] = useState<string | null>(null);
 
   // Install `.alta-artifact.zip` form.
   const [copy, setCopy] = useState<Readonly<{ zip: string; projectId: string; typed: boolean }> | null>(null);
@@ -321,6 +323,39 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
     return { ok: true };
   };
 
+  const isCustomBanner = (artifact: CatalogArtifact) =>
+    Boolean(artifact.banner && artifact.banner.replace(/\\/gu, "/").toLowerCase() !== "card/banner.jpg");
+
+  const handleRefreshBanner = async (artifact: CatalogArtifact) => {
+    if (!shell?.refreshBanner || refreshingBanners.has(artifact.path)) return;
+    setBannerProblem(null);
+    setRefreshingBanners(prev => {
+      const next = new Set(prev);
+      next.add(artifact.path);
+      return next;
+    });
+    try {
+      const result = await shell.refreshBanner(artifact.path);
+      if (result.ok) {
+        loadedPreviewKeys.current.delete(artifact.path);
+        const fresh = await shell.cardPreview(artifact.path, { fresh: true });
+        setPreviews(current => ({ ...current, [artifact.path]: fresh }));
+      } else if (result.status === "custom") {
+        setBannerProblem(t("This artifact uses a custom banner."));
+      } else if (result.status === "chromium_unavailable") {
+        setBannerProblem(t("No Chromium browser was found to render the preview banner. Open the artifact to capture it."));
+      } else {
+        setBannerProblem(result.error || t("The preview banner could not be refreshed."));
+      }
+    } finally {
+      setRefreshingBanners(prev => {
+        const next = new Set(prev);
+        next.delete(artifact.path);
+        return next;
+      });
+    }
+  };
+
   const startCopy = async () => {
     if (installing || choosing) return;
     setInstallProblem(null);
@@ -430,6 +465,14 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
           onClick={() => shell.startNewArtifact({ typeId: "design-system", projectId: artifact.repositoryId ?? artifact.projectId ?? null })} />
       )}
       {!fromOutside && (shell || api.rename) && <MenuItem icon={<AppIcon name="edit" size={14} />} text={t("Rename…")} onClick={() => setRenaming(artifact)} />}
+      {!fromOutside && shell?.refreshBanner && !isCustomBanner(artifact) && (
+        <MenuItem
+          icon={refreshingBanners.has(artifact.path) ? <ActivitySpinner size={14} /> : <AppIcon name="fileImage" size={14} />}
+          text={refreshingBanners.has(artifact.path) ? t("Refreshing preview banner…") : t("Refresh preview banner")}
+          disabled={refreshingBanners.has(artifact.path)}
+          onClick={() => { void handleRefreshBanner(artifact); }}
+        />
+      )}
       {shell?.openArtifactFiles && <MenuItem icon={<AppIcon name="code" size={14} />} text={t("Open files in editor")}
         onClick={() => shell.openArtifactFiles?.(artifact.path, artifact.title, artifact.projectId ?? artifact.repositoryId ?? null)} />}
       {(shell || api.delete) && <>
@@ -531,6 +574,12 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
                   ? <p className="artifact-gallery-sheet-desc">{artifact.description}</p>
                   : <div className="artifact-gallery-sheet-skeleton" aria-hidden="true"><span /><span /><span /></div>}
             </div>}
+        {refreshingBanners.has(artifact.path) && (
+          <div className="artifact-gallery-refreshing" role="status" aria-label={t("Refreshing preview banner…")}>
+            <ActivitySpinner size={14} />
+            <span>{t("Refreshing preview banner…")}</span>
+          </div>
+        )}
         <div className="artifact-gallery-badges">
           {fromOutside && <Tag minimal intent="warning">{t("From outside")}</Tag>}
           {artifact.state === "needsUpgrade" && <Tag minimal>{t("Needs an upgrade")}</Tag>}
@@ -578,6 +627,7 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
         </span>
         <strong>{artifact.title}</strong>
         <span className="artifact-catalog-row-description">{artifact.description}</span>
+        {refreshingBanners.has(artifact.path) && <Tag minimal><ActivitySpinner size={11} /> {t("Refreshing preview banner…")}</Tag>}
         {artifact.labels.slice(0, 2).map(label => <Tag key={label} minimal>{label}</Tag>)}
         {fromOutside && <Tag minimal intent="warning">{t("Came from outside")}</Tag>}
         {artifact.store && <Tag minimal>{t("Kept in {store}", { store: stores.find(candidate => candidate.id === artifact.store)?.name ?? artifact.store })}</Tag>}
@@ -743,6 +793,7 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
 
           {problem && <p className="artifact-catalog-problem" role="alert">{t("The artifacts could not be read.")} <span>{problem}</span></p>}
           {openProblem && <p className="artifact-catalog-problem" role="alert">{t("The artifact could not be shown.")} <span>{openProblem}</span></p>}
+          {bannerProblem && <p className="artifact-catalog-problem" role="alert">{bannerProblem}</p>}
           {partial && <p className="artifact-catalog-empty" role="status">{t("There are more artifacts than are listed here: narrow the search.")}</p>}
 
           {artifacts === null ? <div className="artifact-catalog-loading" role="status" aria-label={t("Loading…")}><ActivitySpinner size={18} /></div>

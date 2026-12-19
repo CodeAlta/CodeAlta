@@ -47,6 +47,8 @@ export type ArtifactShellApi = Readonly<{
   resolveLinkScope?(folder: string, projectId: string | null | undefined, entry?: string | null): MarkdownLinkScope | null;
   renameArtifact(folder: string, title: string, description?: string | null): Promise<ArtifactMutationResult>;
   deleteArtifact(folder: string, deleteFiles: boolean): Promise<ArtifactMutationResult>;
+  /** Force-renders `card/banner.jpg` for an artifact and invalidates its cached catalog preview. */
+  refreshBanner?(folder: string): Promise<ArtifactMutationResult & Readonly<{ status?: string }>>;
   cardPreview(folder: string, options?: Readonly<{ fresh?: boolean }>): Promise<ArtifactCardPreview | null>;
   invalidatePreview?(folder?: string): void;
   typesFor(projectPath: string | null): Promise<readonly ArtifactTypeCard[]>;

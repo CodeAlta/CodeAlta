@@ -3,6 +3,7 @@ using System.Threading.Channels;
 using CodeAlta.Artifacts;
 using CodeAlta.Desktop.Artifacts;
 using CodeAlta.Desktop.Windows;
+using CodeAlta.LiveTool;
 using NeoAstra.Rpc;
 using XenoAtom.Logging;
 
@@ -393,6 +394,8 @@ internal sealed partial class ArtifactsService
                 _tabs?.ReplaceView(replacingToken, view, manifest.Id, manifest.Card?.Title, manifest.Type);
             else
                 _tabs?.RegisterView(view, manifest.Id, manifest.Card?.Title, manifest.Type, windowLabel: null);
+            var hasCustomBanner = ArtifactBannerRenderer.HasCustomBanner(manifest);
+            var hasBanner = hasCustomBanner || ArtifactBannerRenderer.HasValidBanner(place.Folder, manifest);
             return new("ok", new ArtifactViewOpened(view.Token, view.UrlOf(manifest.Entry ?? ArtifactContent.IndexDocument), view.Prefix, place.Folder, manifest.Id, manifest.Card?.Title,
                 manifest.Card?.Description, manifest.Type, artifact.Revision, ArtifactTrustNames.Of(trust.State),
                 trust.Subject is { } judged && judged.PluginFiles.Contains(ArtifactTrust.EntryOf(manifest), StringComparer.Ordinal), place.Scope, place.Repository?.Id, network,
@@ -401,6 +404,8 @@ internal sealed partial class ArtifactsService
                 Editor = editor, FromOutside = place.FromOutside ? true : null,
                 Downloads = trust is { State: ArtifactTrustState.Project or ArtifactTrustState.Trusted, Subject.Downloads: true } ? true : null,
                 MissingLibraries = _artifacts!.GetMissingLibraries(place.Folder, manifest) is { Count: > 0 } missing ? [.. missing.Take(MaximumToldLibraries)] : null,
+                HasBanner = hasBanner ? true : null,
+                HasCustomBanner = hasCustomBanner ? true : null,
             });
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -573,6 +578,14 @@ internal sealed record ArtifactViewOpened(string Token, string Url, string Prefi
     /// </summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? MissingLibraries { get; init; }
+
+    /// <summary>Gets whether the artifact already has a valid preview banner on disk (or a custom declared banner).</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? HasBanner { get; init; }
+
+    /// <summary>Gets whether the artifact's manifest declares a custom banner path other than <c>card/banner.jpg</c>.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? HasCustomBanner { get; init; }
 };
 
 /// <summary>What a trust of a copy of an artifact covers: what a person is shown before they decide.</summary>

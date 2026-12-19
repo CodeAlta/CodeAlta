@@ -86,6 +86,8 @@ export type ArtboardCanvasProps = Readonly<{
   onExitEditBoard?: () => void;
   /** Steps to the next (+1) or previous (-1) slide in Focus view on mousewheel navigation. */
   onStepSlide?: (delta: 1 | -1) => void;
+  /** Fired once the focused artboard iframe finishes loading its document. */
+  onFocusedLoad?: (boardId: string) => void;
 }>;
 
 /** Returns true when a keyboard event originated inside an editable or text-entry control (including prompt editors and buttons for Space). */
@@ -156,6 +158,7 @@ export function ArtboardCanvas({
   onDiscardEditBoard,
   onExitEditBoard,
   onStepSlide,
+  onFocusedLoad,
 }: ArtboardCanvasProps) {
   const stageRef = useRef<HTMLDivElement>(null);
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
@@ -1046,6 +1049,7 @@ export function ArtboardCanvas({
             sandbox={sandbox}
             allow=""
             referrerPolicy="no-referrer"
+            onLoad={() => { if (focusedBoard) onFocusedLoad?.(focusedBoard.id); }}
           />
         )}
       </div>

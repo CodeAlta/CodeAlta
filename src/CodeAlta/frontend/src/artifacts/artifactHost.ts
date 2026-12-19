@@ -9,6 +9,10 @@ export type ArtifactViewOpened = Readonly<{
   fromOutside?: boolean | null;
   /** The libraries its manifest names that are nowhere (`name@major`): its page is served nothing for them. */
   missingLibraries?: readonly string[] | null;
+  /** Whether the artifact already has a valid preview banner on disk (or a custom declared banner). */
+  hasBanner?: boolean | null;
+  /** Whether the artifact's manifest declares a custom banner path other than `card/banner.jpg`. */
+  hasCustomBanner?: boolean | null;
   /** What its files were when the view opened: see `ArtifactsHost.changed`. */
   stamp: string;
   /** What a trust of this copy covers; null when nothing of it needs trust. */
@@ -194,7 +198,8 @@ export type ArtifactsApi = Readonly<{
   comment(request: { expectedEpoch: string; token: string; page: string | null; selector: string | null; text: string | null;
     rect: { x: number; y: number; width: number; height: number } | null; body: string; picture?: string | null; typeAnchor?: string | null }): Promise<ThreadsReply>;
   capture(request: { expectedEpoch: string; token: string; x: number; y: number; width: number; height: number; viewportWidth?: number; viewportHeight?: number }): Promise<Readonly<{ status: string; id?: string | null }>>;
-  captureBanner?(request: { expectedEpoch: string; token: string; x: number; y: number; width: number; height: number; viewportWidth?: number; viewportHeight?: number }): Promise<Readonly<{ status: string }>>;
+  captureBanner?(request: { expectedEpoch: string; token: string; x: number; y: number; width: number; height: number; viewportWidth?: number; viewportHeight?: number; force?: boolean }): Promise<Readonly<{ status: string }>>;
+  refreshBanner?(request: { expectedEpoch: string; folder: string }): Promise<Readonly<{ status: string; error?: string | null }>>;
   picture(request: { expectedEpoch: string; token: string; thread: string }): Promise<Readonly<{ status: string; png?: string | null }>>;
   reply(request: { expectedEpoch: string; token: string; thread: string; body: string }): Promise<ThreadsReply>;
   editComment(request: { expectedEpoch: string; token: string; thread: string; comment: string; body: string }): Promise<ThreadsReply>;
@@ -458,8 +463,10 @@ export type ArtifactsHost = Readonly<{
   comment(view: ArtifactViewOpened, anchor: ArtifactCommentAnchor | null, body: string, picture?: string | null): Promise<ArtifactThreadsResult>;
   /** Takes a picture of a part of the page of the window, for the comment the person writes next: what names it, or null when none was taken. */
   capture(view: ArtifactViewOpened, region: Readonly<{ x: number; y: number; width: number; height: number; viewportWidth?: number; viewportHeight?: number }>): Promise<string | null>;
-  /** Captures and saves an automatic preview thumbnail (`card/banner.jpg`) for the artifact's catalog card. */
-  captureBanner?(view: ArtifactViewOpened, region: Readonly<{ x: number; y: number; width: number; height: number; viewportWidth?: number; viewportHeight?: number }>): Promise<boolean>;
+  /** Captures and saves an automatic preview thumbnail (`card/banner.jpg`) for the artifact's catalog card. Returns the RPC status (`ok`, `exists`, `custom`, `unavailable`, …). */
+  captureBanner?(view: ArtifactViewOpened, region: Readonly<{ x: number; y: number; width: number; height: number; viewportWidth?: number; viewportHeight?: number }>, options?: Readonly<{ force?: boolean }>): Promise<string>;
+  /** Force-renders the artifact's preview banner (`card/banner.jpg`) off-screen from its primary surface. */
+  refreshBanner?(folder: string): Promise<Readonly<{ status: string; error?: string | null }>>;
   /** The picture of what a thread is about, as the address of an image; null when the thread has none that can be read. */
   picture(view: ArtifactViewOpened, thread: string): Promise<string | null>;
   reply(view: ArtifactViewOpened, thread: string, body: string): Promise<ArtifactThreadsResult>;
@@ -791,12 +798,19 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string, space: () 
         return reply.status === "ok" && reply.id ? reply.id : null;
       } catch { return null; }
     },
-    async captureBanner(view, region) {
-      if (!api.captureBanner) return false;
+    async captureBanner(view, region, options) {
+      if (!api.captureBanner) return "unavailable";
       try {
-        const reply = await api.captureBanner({ expectedEpoch: epoch, token: view.token, ...region });
-        return reply.status === "ok";
-      } catch { return false; }
+        const reply = await api.captureBanner({ expectedEpoch: epoch, token: view.token, ...region, ...(options?.force ? { force: true } : {}) });
+        return reply.status;
+      } catch { return "unavailable"; }
+    },
+    async refreshBanner(folder) {
+      if (!api.refreshBanner) return { status: "unavailable" };
+      try {
+        const reply = await api.refreshBanner({ expectedEpoch: epoch, folder });
+        return { status: reply.status, error: reply.error ?? null };
+      } catch { return { status: "unavailable" }; }
     },
     async picture(view, thread) {
       try {

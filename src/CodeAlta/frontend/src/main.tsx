@@ -4589,6 +4589,19 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
         readSessionList.current();
         return { ok: true };
       },
+      refreshBanner: async folder => {
+        try {
+          const reply = await artifactsApi.refreshBanner({ expectedEpoch: epoch, folder });
+          if (reply.status === "ok") {
+            artifactPreviewCache.current.delete(folder);
+            setArtifactShellVersion(v => v + 1);
+            return { ok: true, status: "ok" };
+          }
+          return { ok: false, status: reply.status, error: reply.error ?? null };
+        } catch {
+          return { ok: false, status: "unavailable" };
+        }
+      },
       cardPreview: async (folder, options) => {
         if (!options?.fresh && artifactPreviewCache.current.has(folder)) return artifactPreviewCache.current.get(folder) ?? null;
         try {

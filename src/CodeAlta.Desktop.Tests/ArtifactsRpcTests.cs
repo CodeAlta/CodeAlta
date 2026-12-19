@@ -1809,6 +1809,103 @@ public sealed class ArtifactsRpcTests
     }
 
     [TestMethod]
+    public async Task CaptureBanner_SkipsExistingValidBanner_RepairsCorruptBanner_AndHonorsForce()
+    {
+        var firstJpeg = new byte[] { 0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01 };
+        var secondJpeg = new byte[] { 0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x02 };
+        var currentBytes = firstJpeg;
+        var captureCalls = 0;
+
+        var options = new CatalogOptions { GlobalRoot = Path.Combine(_root, "home") };
+        var service = new ArtifactsService(new ArtifactService(new ArtifactServiceOptions { Types = static () => [], Trust = _trust, Confirmer = _person }),
+            new ArtifactPlaces(new ProjectCatalog(options), options), _views, Epoch)
+        {
+            CaptureBannerPicture = (_, _, _, _, _, _, _, _) =>
+            {
+                captureCalls++;
+                return Task.FromResult<byte[]?>(currentBytes);
+            },
+        };
+
+        var folder = Artifact(Path.Combine(_contoso.ProjectPath, "artifacts", "fresh-banner"), "Fresh Banner");
+        var bannerPath = Path.Combine(folder, "card", "banner.jpg");
+
+        // Initial open has no banner yet; automatic capture writes it once.
+        var initialView = (await service.OpenAsync(new(Epoch, folder), CancellationToken.None)).View!;
+        Assert.IsNull(initialView.HasBanner);
+        Assert.AreEqual("ok", (await service.CaptureBannerAsync(new(Epoch, initialView.Token, 10, 20, 400, 300), "main", CancellationToken.None)).Status);
+        Assert.AreEqual(1, captureCalls);
+
+        // Re-opening sees HasBanner = true; a second automatic capture skips without invoking CaptureBannerPicture.
+        var reopened = (await service.OpenAsync(new(Epoch, folder), CancellationToken.None)).View!;
+        Assert.AreEqual(true, reopened.HasBanner);
+        Assert.IsNull(reopened.HasCustomBanner);
+        currentBytes = secondJpeg;
+        Assert.AreEqual("exists", (await service.CaptureBannerAsync(new(Epoch, reopened.Token, 10, 20, 400, 300), "main", CancellationToken.None)).Status);
+        Assert.AreEqual(1, captureCalls);
+        CollectionAssert.AreEqual(firstJpeg, await File.ReadAllBytesAsync(bannerPath));
+
+        // Explicit Force = true replaces the existing valid banner.
+        Assert.AreEqual("ok", (await service.CaptureBannerAsync(new(Epoch, reopened.Token, 10, 20, 400, 300, Force: true), "main", CancellationToken.None)).Status);
+        Assert.AreEqual(2, captureCalls);
+        CollectionAssert.AreEqual(secondJpeg, await File.ReadAllBytesAsync(bannerPath));
+
+        // Corrupt zero-filled banner is ignored by CardPreview, reported as HasBanner = null, and repaired automatically.
+        await File.WriteAllBytesAsync(bannerPath, new byte[64]);
+        var corruptPreview = service.CardPreview(new(Epoch, folder));
+        Assert.AreEqual("ok", corruptPreview.Status);
+        Assert.IsNull(corruptPreview.BannerDataUrl, "Corrupt zero-filled banner.jpg must not be returned as a broken data URL.");
+        var afterCrash = (await service.OpenAsync(new(Epoch, folder), CancellationToken.None)).View!;
+        Assert.IsNull(afterCrash.HasBanner);
+        currentBytes = firstJpeg;
+        Assert.AreEqual("ok", (await service.CaptureBannerAsync(new(Epoch, afterCrash.Token, 10, 20, 400, 300), "main", CancellationToken.None)).Status);
+        Assert.AreEqual(3, captureCalls);
+        CollectionAssert.AreEqual(firstJpeg, await File.ReadAllBytesAsync(bannerPath));
+    }
+
+    [TestMethod]
+    public async Task RefreshBanner_RendersOffScreen_RespectsCustomAndReadOnly()
+    {
+        var jpegBytes = new byte[] { 0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x03 };
+        var renderCalls = 0;
+
+        var options = new CatalogOptions { GlobalRoot = Path.Combine(_root, "home") };
+        var service = new ArtifactsService(new ArtifactService(new ArtifactServiceOptions { Types = static () => [], Trust = _trust, Confirmer = _person }),
+            new ArtifactPlaces(new ProjectCatalog(options), options), _views, Epoch)
+        {
+            RenderHeadlessBanner = async (folder, _, ct) =>
+            {
+                renderCalls++;
+                await CodeAlta.LiveTool.ArtifactBannerRenderer.WriteBannerAtomicallyAsync(folder, jpegBytes, ct);
+                return new CodeAlta.LiveTool.ArtifactBannerResult(ArtifactService.AutoBannerPath, "index.html", 960, 540, jpegBytes.Length);
+            },
+        };
+
+        var folder = Artifact(Path.Combine(_contoso.ProjectPath, "artifacts", "deck-refresh"), "Deck Refresh");
+        var stampBefore = ArtifactService.GetStamp(folder);
+
+        // Works without opening a viewer tab first and does not change the artifact stamp.
+        var ok = await service.RefreshBannerAsync(new(Epoch, folder), CancellationToken.None);
+        Assert.AreEqual("ok", ok.Status);
+        Assert.AreEqual(1, renderCalls);
+        CollectionAssert.AreEqual(jpegBytes, await File.ReadAllBytesAsync(Path.Combine(folder, "card", "banner.jpg")));
+        Assert.AreEqual(stampBefore, ArtifactService.GetStamp(folder));
+
+        // Refuses custom banners without invoking the headless renderer.
+        File.WriteAllText(Path.Combine(folder, "artifact.json"),
+            """{ "schemaVersion": 1, "id": "0193a8f2-7c1e-7a4b-9d2e-5f6a7b8c9d0e", "type": "page", "entry": "index.html", "card": { "title": "Deck Refresh", "banner": "card/custom.png" } }""");
+        var custom = await service.RefreshBannerAsync(new(Epoch, folder), CancellationToken.None);
+        Assert.AreEqual("custom", custom.Status);
+        Assert.AreEqual(1, renderCalls);
+
+        // Refuses copies from outside user projects.
+        var outside = Artifact(Path.Combine(_root, "outside", "stranger"), "Stranger");
+        var readOnly = await service.RefreshBannerAsync(new(Epoch, outside), CancellationToken.None);
+        Assert.AreEqual("read_only", readOnly.Status);
+        Assert.AreEqual(1, renderCalls);
+    }
+
+    [TestMethod]
     public void CardPreview_StripsTruncatedStyleBlocksAndFindsWebpBanner()
     {
         var options = new CatalogOptions { GlobalRoot = Path.Combine(_root, "home") };
