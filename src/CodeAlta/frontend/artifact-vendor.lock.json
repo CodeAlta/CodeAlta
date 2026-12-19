@@ -1,11 +1,11 @@
 {
   "libraries": {
     "markdown-it@15": {
-      "version": "15.0.3",
+      "version": "15.1.1",
       "license": "MIT",
       "files": {
         "LICENSE": "792c48c5a849a15fdf9e37e8bcf9e6d1dd13b32b46c642a748a0a46a9919d473",
-        "markdown-it.min.js": "391f2aa638e75e6c7859d0a5c5650ef0956722a45998f17e05b83bc655778e1e"
+        "markdown-it.min.js": "477bf88cf6f75fe1d90c7e9f64e6494b4bb5f61c8502a13ac85257ec803f2d1c"
       }
     },
     "dompurify@3": {
@@ -48,13 +48,13 @@
       }
     },
     "highlight.js@11": {
-      "version": "11.12.0",
+      "version": "11.13.0",
       "license": "BSD-3-Clause",
       "files": {
         "LICENSE": "6c081431591d9df696c82dc598fe1423765b8a299b200ed00b281afd0f64c490",
         "github-dark.min.css": "9f208d022102b1d0c7aebfecd8e42ca7997d5de636649d2b31ea63093d809019",
         "github.min.css": "3a9a5def8b9c311e5ae43abde85c63133185eed4f0d9f67fea4b00a8308cf066",
-        "highlight.min.js": "ed7a9252604b31834f9da4f46e05ec1e33dfa2644b0d9c82c26493293a75e383"
+        "highlight.min.js": "3fc17b4e58821f7dc65731df1d88a060dfc97141abf417f78c925ad067a8bdeb"
       }
     },
     "echarts@6": {
@@ -67,19 +67,19 @@
       }
     },
     "vega@6": {
-      "version": "6.4.2",
+      "version": "6.4.3",
       "license": "BSD-3-Clause",
       "files": {
         "LICENSE": "63727832aaf62004a2b249c933e327f3c90caf49e41a72f4bf436edf632cbda8",
-        "vega.min.js": "6852e423775065a4c1c71d11345e455eaeda4a7b7b9f59d1764e5984504ed5f3"
+        "vega.min.js": "6169dcfaa45a2083ab6021de79a8846d91ce76757e79745407f822ac8c61ddfe"
       }
     },
     "vega-interpreter@2": {
-      "version": "2.3.2",
+      "version": "2.3.3",
       "license": "BSD-3-Clause",
       "files": {
         "LICENSE": "63727832aaf62004a2b249c933e327f3c90caf49e41a72f4bf436edf632cbda8",
-        "vega-interpreter.min.js": "aabf57e830fc50e4fea334185fe1f928234651767773b482a99e38c8b6daa3cf"
+        "vega-interpreter.min.js": "3ca7915ec235b98ac67d758deaf2494b47e9eaa5a26794de6f85125bb5c758f9"
       }
     },
     "vega-lite@6": {
