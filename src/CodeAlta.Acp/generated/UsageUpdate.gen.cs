@@ -20,6 +20,9 @@ public sealed partial record UsageUpdate
     /// <summary>Cumulative session cost (optional).</summary>
     [JsonPropertyName("cost")]
     public Cost? Cost { get; set; }
+    /// <summary>**UNSTABLE**  This capability is not part of the spec yet, and may be removed or changed at any point.  Running total of tokens for the session and its subagents.  Omitted leaves the last reported total unchanged. `null` clears it. A value replaces it as a whole.</summary>
+    [JsonPropertyName("cumulativeUsage")]
+    public CumulativeUsage? CumulativeUsage { get; set; }
     /// <summary>The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.  See protocol docs: [Extensibility](https://agentclientprotocol.com/protocol/v1/draft/extensibility)</summary>
     [JsonPropertyName("_meta")]
     public Dictionary<string, JsonElement>? Meta { get; set; }

@@ -7,18 +7,17 @@ using System.Text.Json.Serialization;
 namespace CodeAlta.Acp;
 
 /// <summary>
-/// **UNSTABLE**
+/// An initial value for a config option, sent in `configOptions` on a session setup request.
 /// 
-/// This capability is not part of the spec yet, and may be removed or changed at any point.
-/// 
-/// An initial value for a config option, sent on session setup requests.
-/// 
-/// Same shape as `session/set_config_option` without `sessionId`. Unlike
-/// `session/set_config_option`, an unknown `configId`, a `type` that does not match the
-/// option, or a value that is not allowed is ignored instead of rejected.
+/// An entry has the parameters of `session/set_config_option` without `sessionId`. The Agent
+/// MUST ignore an entry with an unknown `configId`, a `type` that does not match the option,
+/// or a value that is not allowed. Unlike `session/set_config_option`, it does not reject the
+/// request.
 /// 
 /// Clients MUST NOT send `type: "boolean"` entries unless they advertised
 /// `clientCapabilities.session.configOptions.boolean`.
+/// 
+/// See protocol docs: [Initial values](https://agentclientprotocol.com/protocol/v1/draft/session-config-options#initial-values)
 /// </summary>
 public partial struct InitialSessionConfigOption
 {

@@ -7,50 +7,50 @@
     <!-- Code Mode: the JavaScript engine of scripts, and its parser (Jint 4.18 is built against Acornima 1.9.1, whose 1.x releases keep its API). -->
     <PackageVersion Include="Acornima" Version="1.9.4" />
     <PackageVersion Include="Jint" Version="4.18.2" />
-    <PackageVersion Include="Anthropic" Version="13.20.0" />
+    <PackageVersion Include="Anthropic" Version="13.23.0" />
     <PackageVersion Include="Azure.AI.OpenAI" Version="2.9.0-beta.1" />
     <!-- Reads the HTML page of an artifact that an export writes as one file (CodeAlta.Plugin.Artifacts). MIT. -->
-    <PackageVersion Include="AngleSharp" Version="1.11.1" />
+    <PackageVersion Include="AngleSharp" Version="1.11.2" />
     <!-- Write a page of an artifact as a Word document (CodeAlta.Plugin.Artifacts). MIT, as the Open XML SDK they bring. -->
     <PackageVersion Include="OfficeIMO.Word" Version="3.6.2" />
     <PackageVersion Include="OfficeIMO.Word.Html" Version="3.6.2" />
     <PackageVersion Include="OfficeIMO.Word.Markdown" Version="3.6.2" />
     <PackageVersion Include="DiffPlex" Version="1.9.0" />
     <!-- Reads the enterprise managed settings of Copilot accounts; its runtime is pinned in CopilotPinnedRuntime, bumped with it. -->
-    <PackageVersion Include="Microsoft.Copilot.SDK" Version="2.0.13" />
+    <PackageVersion Include="Microsoft.Copilot.SDK" Version="2.0.16" />
     <PackageVersion Include="MinVer" Version="8.0.0" />
-    <PackageVersion Include="NeoAstra" Version="1.15.1" />
+    <PackageVersion Include="NeoAstra" Version="1.16.0" />
     <PackageVersion Include="MSTest" Version="4.5.3" />
-    <PackageVersion Include="Markdig" Version="1.6.0" />
+    <PackageVersion Include="Markdig" Version="1.7.1" />
     <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="11.0.0" />
     <!-- The Windows service of altanode and altaserver (WindowsServiceHost): ServiceBase, AOT-compatible. -->
     <PackageVersion Include="System.ServiceProcess.ServiceController" Version="11.0.1" />
-    <PackageVersion Include="ModelContextProtocol" Version="2.4.1" />
-    <PackageVersion Include="ModelContextProtocol.AspNetCore" Version="2.4.1" />
-    <PackageVersion Include="ModelContextProtocol.Core" Version="2.4.1" />
+    <PackageVersion Include="ModelContextProtocol" Version="2.5.0" />
+    <PackageVersion Include="ModelContextProtocol.AspNetCore" Version="2.5.0" />
+    <PackageVersion Include="ModelContextProtocol.Core" Version="2.5.0" />
     <PackageVersion Include="Nerdbank.MessagePack" Version="1.4.95" />
     <PackageVersion Include="NJsonSchema" Version="11.6.2" />
     <PackageVersion Include="NJsonSchema.CodeGeneration.CSharp" Version="11.6.2" />
     <PackageVersion Include="NuGet.Versioning" Version="8.0.1" />
-    <PackageVersion Include="Google.GenAI" Version="2.5.0" />
+    <PackageVersion Include="Google.GenAI" Version="2.7.0" />
     <PackageVersion Include="OpenAI" Version="2.15.0" />
     <!-- The export of the traces of CodeAlta, only by CodeAlta.Hosting: the shared libraries use System.Diagnostics alone. -->
     <PackageVersion Include="OpenTelemetry" Version="1.22.0" />
     <PackageVersion Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.22.0" />
-    <PackageVersion Include="QRCoder" Version="1.9.0" />
+    <PackageVersion Include="QRCoder" Version="1.10.0" />
     <PackageVersion Include="org.k2fsa.sherpa.onnx" Version="2.0.4" />
     <!-- Search by meaning: the managed binding must not be newer than the ONNX Runtime sherpa-onnx 2.0.4 ships (1.28.2). -->
     <PackageVersion Include="Microsoft.ML.OnnxRuntime.Managed" Version="1.28.0" />
     <PackageVersion Include="Microsoft.ML.Tokenizers" Version="3.0.0" />
     <PackageVersion Include="libphonenumber-csharp" Version="9.0.45" />
     <!-- The sandbox of sessions: CodeAlta.Sandbox refuses any request its probe does not serve natively. -->
-    <PackageVersion Include="Microsoft.Mxc.Sdk" Version="1.2.0" />
-    <PackageVersion Include="SharpYaml" Version="3.18.0" />
+    <PackageVersion Include="Microsoft.Mxc.Sdk" Version="1.3.0" />
+    <PackageVersion Include="SharpYaml" Version="3.19.1" />
     <PackageVersion Include="SkiaSharp" Version="4.159.0" />
     <PackageVersion Include="SkiaSharp.NativeAssets.Linux" Version="4.159.0" />
     <PackageVersion Include="SkiaSharp.NativeAssets.macOS" Version="4.159.0" />
     <PackageVersion Include="SkiaSharp.NativeAssets.Win32" Version="4.159.0" />
-    <PackageVersion Include="Tomlyn" Version="2.11.2" />
+    <PackageVersion Include="Tomlyn" Version="2.11.6" />
     <!-- WebDriver BiDi for Firefox in CodeAlta.Browser: 0.x with one main author, so pinned and wrapped behind IBrowserDriver. -->
     <PackageVersion Include="WebDriverBiDi" Version="0.0.64" />
     <PackageVersion Include="XenoAtom.CommandLine.Terminal" Version="2.1.0" />
@@ -67,11 +67,11 @@
     <PackageVersion Include="Microsoft.Extensions.AI.Abstractions" Version="11.1.0" />
     <PackageVersion Include="XenoAtom.CommandLine" Version="2.1.0" />
     <PackageVersion Include="XenoAtom.Logging" Version="1.3.0" />
-    <PackageVersion Include="XenoAtom.Terminal.UI" Version="3.12.0" />
-    <PackageVersion Include="XenoAtom.Terminal.UI.Extensions.CodeEditor.TextMateSharp" Version="3.12.0" />
-    <PackageVersion Include="XenoAtom.Terminal.UI.Extensions.Markdown" Version="3.12.0" />
-    <PackageVersion Include="XenoAtom.Terminal.UI.Extensions.Screenshot" Version="3.12.0" />
-    <PackageVersion Include="XenoAtom.Terminal.UI.Graphics" Version="3.12.0" />
+    <PackageVersion Include="XenoAtom.Terminal.UI" Version="3.13.0" />
+    <PackageVersion Include="XenoAtom.Terminal.UI.Extensions.CodeEditor.TextMateSharp" Version="3.13.0" />
+    <PackageVersion Include="XenoAtom.Terminal.UI.Extensions.Markdown" Version="3.13.0" />
+    <PackageVersion Include="XenoAtom.Terminal.UI.Extensions.Screenshot" Version="3.13.0" />
+    <PackageVersion Include="XenoAtom.Terminal.UI.Graphics" Version="3.13.0" />
     <!-- CodeAltaPluginPackageVersions:End -->
   </ItemGroup>
 </Project>

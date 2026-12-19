@@ -17,7 +17,7 @@ public sealed partial record CommandExecutionRequestApprovalParams
     public string ThreadId { get; set; } = string.Empty;
     [JsonPropertyName("turnId")]
     public string TurnId { get; set; } = string.Empty;
-    /// <summary>Unique identifier for this specific approval callback.  For regular shell/unified_exec approvals, this is null.  For zsh-exec-bridge subcommand approvals, multiple callbacks can belong to one parent `itemId`, so `approvalId` is a distinct opaque callback id (a UUID) used to disambiguate routing. Stdin approvals also use a distinct callback id; inspect `kind` to distinguish them.</summary>
+    /// <summary>Unique identifier for this specific approval callback.  A regular initial command approval uses null. A sandbox retry keeps the same `itemId` and gets its own opaque `approvalId`.  For zsh-exec-bridge subcommand approvals, multiple callbacks can belong to one parent `itemId`, so `approvalId` is a distinct opaque callback id (a UUID) used to disambiguate routing. Stdin approvals also use a distinct callback id; inspect `kind` to distinguish them.</summary>
     [JsonPropertyName("approvalId")]
     public string? ApprovalId { get; set; }
     /// <summary>The command to be executed.</summary>

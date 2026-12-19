@@ -11,29 +11,38 @@ namespace CodeAlta.Acp;
 /// 
 /// This capability is not part of the spec yet, and may be removed or changed at any point.
 /// 
-/// Token usage information for a prompt turn.
+/// Token counts.
+/// 
+/// `totalTokens` is the only required count. Every other count is a part of a larger
+/// one. `inputTokens` and `outputTokens` are parts of `totalTokens`, the two cache
+/// counts are parts of `inputTokens`, and `thoughtTokens` is a part of `outputTokens`.
+/// A count includes its parts whether or not the Agent sends them.
+/// 
+/// Tokens of every kind count toward these fields, including image and audio tokens.
+/// 
+/// See the [Token Usage RFD](https://agentclientprotocol.com/rfds/token-usage).
 /// </summary>
 public sealed partial record Usage
 {
-    /// <summary>Total input tokens across all turns.</summary>
-    [JsonPropertyName("inputTokens")]
-    public ulong InputTokens { get; set; }
-    /// <summary>Total output tokens across all turns.</summary>
-    [JsonPropertyName("outputTokens")]
-    public ulong OutputTokens { get; set; }
-    /// <summary>Sum of all token types across session.</summary>
+    /// <summary>All tokens processed: input plus output.  Required and non-null. An Agent that sends both `inputTokens` and `outputTokens` MUST send a `totalTokens` equal to their sum.</summary>
     [JsonPropertyName("totalTokens")]
     public ulong TotalTokens { get; set; }
-    /// <summary>Total cache read tokens.</summary>
+    /// <summary>Input tokens read from the prompt cache. Part of `inputTokens`.  Optional. Omitted and `null` are equivalent and mean the Agent is not reporting this count.</summary>
     [JsonPropertyName("cachedReadTokens")]
     public ulong? CachedReadTokens { get; set; }
-    /// <summary>Total cache write tokens.</summary>
+    /// <summary>Input tokens written to the prompt cache. Part of `inputTokens`.  Optional. Omitted and `null` are equivalent and mean the Agent is not reporting this count.</summary>
     [JsonPropertyName("cachedWriteTokens")]
     public ulong? CachedWriteTokens { get; set; }
-    /// <summary>The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.  See protocol docs: [Extensibility](https://agentclientprotocol.com/protocol/v1/draft/extensibility)</summary>
+    /// <summary>All input tokens, including cached input. Part of `totalTokens`.  Optional. Omitted and `null` are equivalent and mean the Agent is not reporting this count. Agents SHOULD send it when they know it.</summary>
+    [JsonPropertyName("inputTokens")]
+    public ulong? InputTokens { get; set; }
+    /// <summary>The _meta property is reserved by ACP to allow Clients and Agents to attach additional metadata to their interactions. Omitted and `null` are equivalent and mean no metadata. Implementations MUST NOT assign meaning to keys they do not recognize.  See protocol docs: [Extensibility](https://agentclientprotocol.com/protocol/v1/draft/extensibility)</summary>
     [JsonPropertyName("_meta")]
     public Dictionary<string, JsonElement>? Meta { get; set; }
-    /// <summary>Total thought/reasoning tokens</summary>
+    /// <summary>All generated tokens, including reasoning. Part of `totalTokens`.  Optional. Omitted and `null` are equivalent and mean the Agent is not reporting this count. Agents SHOULD send it when they know it.</summary>
+    [JsonPropertyName("outputTokens")]
+    public ulong? OutputTokens { get; set; }
+    /// <summary>Output tokens spent on thoughts or reasoning. Part of `outputTokens`.  Optional. Omitted and `null` are equivalent and mean the Agent is not reporting this count.</summary>
     [JsonPropertyName("thoughtTokens")]
     public ulong? ThoughtTokens { get; set; }
 }

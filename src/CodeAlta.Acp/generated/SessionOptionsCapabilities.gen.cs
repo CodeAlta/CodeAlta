@@ -7,14 +7,12 @@ using System.Text.Json.Serialization;
 namespace CodeAlta.Acp;
 
 /// <summary>
-/// **UNSTABLE**
-/// 
-/// This capability is not part of the spec yet, and may be removed or changed at any point.
-/// 
 /// Capabilities for the `session/options` method.
 /// 
-/// Supplying `{}` means the agent supports `session/options` and accepts initial config
+/// Supplying `{}` means the Agent supports `session/options` and accepts initial config
 /// option values on session setup requests.
+/// 
+/// See protocol docs: [Checking support](https://agentclientprotocol.com/protocol/v1/draft/session-config-options#checking-support)
 /// </summary>
 public sealed partial record SessionOptionsCapabilities
 {

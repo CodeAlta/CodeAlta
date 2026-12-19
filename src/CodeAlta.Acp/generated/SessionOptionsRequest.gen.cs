@@ -7,32 +7,30 @@ using System.Text.Json.Serialization;
 namespace CodeAlta.Acp;
 
 /// <summary>
-/// **UNSTABLE**
-/// 
-/// This capability is not part of the spec yet, and may be removed or changed at any point.
-/// 
 /// Request parameters for `session/options`, which returns the config options a session
-/// would start with, without creating or resuming a session.
+/// would start with, without creating or resuming it.
 /// 
 /// Only available if the Agent supports the `sessionCapabilities.options` capability.
 /// 
-/// `session/options` MUST NOT create or resume a session, send `session/update`
-/// notifications, add an entry to `session/list`, or change an existing session. Agents
-/// SHOULD NOT connect to MCP servers to answer it. Agents MAY start their runtime to resolve
-/// the options. The rules above still hold for it.
+/// When it answers `session/options`, the Agent MUST NOT create or resume a session, send
+/// `session/update` notifications, add an entry to `session/list`, or change an existing
+/// session. It SHOULD NOT connect to MCP servers. It MAY start a process to learn its
+/// options, and the same rules apply to that process.
+/// 
+/// See protocol docs: [Querying options](https://agentclientprotocol.com/protocol/v1/draft/session-config-options#querying-options)
 /// </summary>
 public sealed partial record SessionOptionsRequest
 {
-    /// <summary>The working directory to resolve options for. Must be an absolute path.</summary>
+    /// <summary>The working directory the session would use. Must be an absolute path.</summary>
     [JsonPropertyName("cwd")]
     public string Cwd { get; set; } = string.Empty;
-    /// <summary>Workspace roots the Agent uses alongside `cwd` to determine session options.  If a Client includes `additionalDirectories`, it MUST send an array of absolute paths. Omit the field or send `[]` to use `cwd` as the only workspace root.</summary>
+    /// <summary>Additional workspace roots the session would use alongside `cwd`.  If a Client includes `additionalDirectories`, it MUST send an array of absolute paths. Omit the field or send `[]` to use `cwd` as the only workspace root.</summary>
     [JsonPropertyName("additionalDirectories")]
     public List<string>? AdditionalDirectories { get; set; }
     /// <summary>The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.  See protocol docs: [Extensibility](https://agentclientprotocol.com/protocol/v1/draft/extensibility)</summary>
     [JsonPropertyName("_meta")]
     public Dictionary<string, JsonElement>? Meta { get; set; }
-    /// <summary>The session to resolve options for.  Optional. Omitted and `null` are equivalent and mean a new session. When present, the Agent returns what `session/load` or `session/resume` with the same `cwd` and `additionalDirectories` would return, with the same `cwd` rules. A session the Agent does not know gets `-32002`. Clients MUST only send this when the Agent supports `session/load` (`loadSession`), `session/resume` (`sessionCapabilities.resume`), or `session/fork` (`sessionCapabilities.fork`).</summary>
+    /// <summary>An existing session to get options for.  Optional. Omitted and `null` are equivalent and mean a new session. When present, the Agent returns what `session/load` or `session/resume` with the same `cwd` and `additionalDirectories` would return, with the same `cwd` rules. If the session does not exist, the Agent MUST respond with `-32002`. Clients MUST NOT send this unless the Agent supports `session/load` (`loadSession`) or `session/resume` (`sessionCapabilities.resume`). Support for `session/fork` (`sessionCapabilities.fork`) also allows it.</summary>
     [JsonPropertyName("sessionId")]
     public SessionId? SessionId { get; set; }
 }

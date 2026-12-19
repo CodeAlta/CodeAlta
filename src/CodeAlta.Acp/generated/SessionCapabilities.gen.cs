@@ -40,7 +40,7 @@ public sealed partial record SessionCapabilities
     /// <summary>The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.  See protocol docs: [Extensibility](https://agentclientprotocol.com/protocol/v1/draft/extensibility)</summary>
     [JsonPropertyName("_meta")]
     public Dictionary<string, JsonElement>? Meta { get; set; }
-    /// <summary>**UNSTABLE**  This capability is not part of the spec yet, and may be removed or changed at any point.  Whether the agent supports `session/options`.  Optional. Omitted or `null` both mean the agent does not advertise support. Supplying `{}` means the agent supports `session/options` and accepts initial config option values on session setup requests.</summary>
+    /// <summary>Whether the Agent supports `session/options`.  Optional. Omitted or `null` both mean the Agent does not advertise support. Supplying `{}` means the Agent supports `session/options` and accepts initial config option values on session setup requests.</summary>
     [JsonPropertyName("options")]
     public SessionOptionsCapabilities? Options { get; set; }
     /// <summary>Whether the agent supports `session/resume`.  Optional. Omitted or `null` both mean the agent does not advertise support. Supplying `{}` means the agent supports resuming sessions.</summary>

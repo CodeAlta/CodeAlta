@@ -7,21 +7,19 @@ using System.Text.Json.Serialization;
 namespace CodeAlta.Acp;
 
 /// <summary>
-/// **UNSTABLE**
-/// 
-/// This capability is not part of the spec yet, and may be removed or changed at any point.
-/// 
 /// Response from `session/options`.
 /// 
-/// The result is a snapshot. The options a session actually starts with are the ones in
-/// the session setup response.
+/// The response is a snapshot. The options a session actually starts with are the ones
+/// in the session setup response.
 /// 
 /// Agents MUST NOT return `type: "boolean"` options unless the Client advertised
 /// `clientCapabilities.session.configOptions.boolean`.
+/// 
+/// See protocol docs: [Querying options](https://agentclientprotocol.com/protocol/v1/draft/session-config-options#querying-options)
 /// </summary>
 public sealed partial record SessionOptionsResponse
 {
-    /// <summary>The config options the session would start with, with the same rules as on `NewSessionResponse`.  Optional. Omitted, `null`, or empty means no config options are advertised.</summary>
+    /// <summary>The config options the session would start with. They follow the same rules as `configOptions` in the `session/new` response.  Optional. Omitted, `null`, or empty means no config options are advertised.</summary>
     [JsonPropertyName("configOptions")]
     public List<SessionConfigOption>? ConfigOptions { get; set; }
     /// <summary>The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.  See protocol docs: [Extensibility](https://agentclientprotocol.com/protocol/v1/draft/extensibility)</summary>

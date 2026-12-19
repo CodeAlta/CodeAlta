@@ -226,17 +226,6 @@ public sealed partial class AcpClient
     }
 
     /// <summary>
-    /// Sends the ACP `session/rewind` call.
-    /// </summary>
-    public Task<RewindSessionResponse> SessionRewindAsync(
-        RewindSessionRequest parameters,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(parameters);
-        return _transport.SendRequestAsync<RewindSessionRequest, RewindSessionResponse>("session/rewind", parameters, cancellationToken);
-    }
-
-    /// <summary>
     /// Sends the ACP `session/set_config_option` call.
     /// </summary>
     public Task<SetSessionConfigOptionResponse> SessionSetConfigOptionAsync(

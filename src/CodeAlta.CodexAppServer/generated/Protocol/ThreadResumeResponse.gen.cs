@@ -36,6 +36,9 @@ public sealed partial record ThreadResumeResponse
     /// <summary>Opaque cursor for hydrating paginated items backwards.  Pass this as `cursor` to `thread/items/list` with `sortDirection: "desc"`. The first page includes the item identified by the cursor.</summary>
     [JsonPropertyName("itemsBackwardsCursor")]
     public string? ItemsBackwardsCursor { get; set; }
+    /// <summary>Opaque revision of the thread's persisted items.  See `thread/turns/list` for when you can reuse item pages across resume.</summary>
+    [JsonPropertyName("itemsRevision")]
+    public string? ItemsRevision { get; set; }
     [JsonPropertyName("reasoningEffort")]
     public ReasoningEffort? ReasoningEffort { get; set; }
     [JsonPropertyName("serviceTier")]
