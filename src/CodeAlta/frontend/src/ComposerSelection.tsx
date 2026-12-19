@@ -137,9 +137,13 @@ export function ComposerSelectionFields({ sessionId, onOpenCatalog, agent, provi
           disabled={updating || locked}
           icon={updating ? <ActivitySpinner size={12} /> : <AppIcon name="download" size={14} />}
           aria-label={updateLabel ?? undefined} title={updateLabel ?? undefined}
-          onClick={() => providerUpdate?.onUpdate()} />}
+          onClick={event => {
+            // The button disables and then disappears. Keep keyboard navigation inside the card.
+            if (event.detail === 0) content.current?.querySelector<HTMLElement>(".composer-provider-select:enabled, .composer-selection-close button:enabled")?.focus({ preventScroll: true });
+            providerUpdate?.onUpdate();
+          }} />}
         {updating && <div className="composer-provider-update-progress" role="status" aria-label={progressText} title={progressText}>
-          <PaintedProgressBar value={progressValue} />
+          <PaintedProgressBar value={progressValue} label={progressText} />
         </div>}
       </div>
     </FormGroup>
@@ -172,7 +176,7 @@ export function ComposerSelectionFields({ sessionId, onOpenCatalog, agent, provi
   return <PopoverNext content={form} placement="top-start" popoverClassName="composer-selection-popover" middleware={{ shift: { crossAxis: true, padding: 8 } }}
     canEscapeKeyClose={!locked} isOpen={shown} disabled={disabled}
     onInteraction={(next: boolean, event?: SyntheticEvent<HTMLElement>) => { if (locked && !next) { event?.preventDefault(); return; } setOpen(next); }}>
-    <Button variant="minimal" className="composer-selection" aria-label={t("Session configuration")} disabled={disabled} data-defaults={defaults?.on || undefined}
+    <Button variant="minimal" className="composer-selection" aria-label={t("Session configuration")} aria-description={updateLabel ?? undefined} disabled={disabled} data-defaults={defaults?.on || undefined}
       title={[defaults?.on && t("Use the defaults"), `${t("Agent prompt")}: ${summary.agent}`, `${t("Provider")}: ${summary.provider}`,
         updateLabel,
         `${t("Model")}: ${summary.model}` + (summary.modelMissing ? ` · ${t("Not offered")}` : ""),

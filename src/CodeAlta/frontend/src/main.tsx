@@ -4134,7 +4134,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     draftProviderKey || null,
     owned && (sessionId === null || creatingVisible) && view === "workspace" && !settingsOpen
       && !draftCloud && !draftMachine && draftProviderHasCatalog,
-    probedProvider => draftChoices.reloadModels(probedProvider),
+    draftChoices.reloadModels,
   );
   useEffect(() => {
     // Not waiting for the provider being left to be ready: its catalog may never load.

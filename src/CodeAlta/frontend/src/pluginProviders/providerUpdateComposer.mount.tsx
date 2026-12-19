@@ -1,12 +1,16 @@
 // Disposable page: the composer Agent chip and card with a pending plugin-provider update, progress bar, and probing state.
 // Driven by providerUpdateComposer.browser.test.ts through `providerUpdateFixture`.
-import { StrictMode, useState } from "react";
+import { StrictMode, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { HTMLSelect } from "@blueprintjs/core";
 import { ComposerModelPicker } from "../ComposerModelPicker";
 import { ComposerProviderPicker } from "../ComposerProviderPicker";
 import { ComposerSelectionFields, ReasoningSlider } from "../ComposerSelection";
-import { ProviderBrandsContext, type ProviderBrands } from "../ProviderIcon";
+import { ProviderBrandsContext, providerBrands } from "../ProviderIcon";
+import { useNewSessionChoices } from "../newSessionChoices";
+import { createMutationCapability } from "../sessionOperations";
+import { catalog } from "./providerUpdateComposer.neoastra.mount";
+import { PluginProviderPanel, type PluginProviderApi } from "./PluginProviderPanel";
 import { createProviderUpdateStore, useProviderUpdate } from "./providerUpdates";
 
 function deferred<T>() {
@@ -19,6 +23,16 @@ const state = {
   finishProgress: deferred<void>(),
   finishUpdate: deferred<void>(),
   finishProbe: deferred<void>(),
+  finishModels: deferred<void>(),
+  finishDetails: deferred<void>(),
+  holdModels: false,
+  holdDetails: false,
+  detailReads: 0,
+  modelReads: 0,
+  catalog,
+  changed: 0,
+  setSettings: (_show: boolean) => {},
+  setEpoch: (_epoch: string) => {},
   failNext: false,
   updated: false,
   probed: false,
@@ -50,22 +64,45 @@ const store = createProviderUpdateStore({
   },
 });
 
-const brands: ProviderBrands = new Map([
-  ["agy", { key: "agy", type: "acp", name: "Antigravity", tag: "ACP", hasCatalog: true }],
-]);
+const settingsApi: PluginProviderApi = {
+  pluginProviderDetails: async () => {
+    const updated = state.updated;
+    state.detailReads++;
+    if (!updated && state.holdDetails) await state.finishDetails.promise;
+    return { status: "ok", summary: updated ? "agy-new" : "agy-old", update: updated ? null : "1.4.0", detail: null, signInMethods: [] };
+  },
+  updatePluginProvider: async () => { throw new Error("Expected the shared update stream"); },
+  pluginProviderSignIn: async () => { throw new Error("Unexpected sign-in"); },
+};
 
-const initialModels = [{ id: "gemini-old", name: "Gemini Old" }];
-const updatedModels = [{ id: "gemini-new", name: "Gemini New" }];
+const inventory = {
+  providers: [{ id: "agy", type: "acp", name: "Antigravity", enabled: true, isDefault: true, defaultModel: null, defaultReasoning: null }],
+  providerBrands: [{ key: "AGY", type: "acp", name: "Antigravity", icon: null, color: null, tag: "ACP", hasCatalog: true }],
+  plugins: [], providerRuntimeAvailable: true, pluginRuntimeAvailable: true, providersTruncated: false, pluginsTruncated: false,
+};
+const brands = providerBrands(inventory);
 
 function Harness() {
-  const [models, setModels] = useState(initialModels);
-  const [modelId, setModelId] = useState("gemini-old");
-  const update = useProviderUpdate("epoch", "agy", true, async () => {
-    setModels(updatedModels);
-    setModelId("gemini-new");
+  const [settings, setSettings] = useState(false);
+  const [epoch, setEpoch] = useState("epoch");
+  state.setSettings = setSettings;
+  state.setEpoch = setEpoch;
+  const capability = useMemo(() => createMutationCapability(epoch), [epoch]);
+  const draft = useNewSessionChoices(epoch, null, null, inventory, true, capability);
+  const { models, value: { modelId } } = draft;
+  catalog.refreshing = draft.refreshingModels;
+  const update = useProviderUpdate(epoch, "agy", !!brands.get("agy")?.hasCatalog, async () => {
+    state.modelReads++;
+    if (state.holdModels) await state.finishModels.promise;
+    catalog.updated = true;
+    await draft.reloadModels();
   }, store);
   const probing = update.phase === "probing";
   return <ProviderBrandsContext.Provider value={brands}>
+    {settings && <div style={{ position: "absolute", top: 0, right: 0 }}>
+      <PluginProviderPanel epoch={epoch} providerKey="AGY" api={settingsApi} updateStore={store}
+        capabilities={null} signedOut={false} blocked={null} onSignedIn={() => {}} onChanged={() => { state.changed++; }} />
+    </div>}
     <div className="prompt-surface" style={{ padding: 260, display: "flex", justifyContent: "center", alignItems: "flex-end", height: "100%", boxSizing: "border-box" }}>
       <ComposerSelectionFields
         sessionId="test"
@@ -75,12 +112,13 @@ function Harness() {
           provider: "Antigravity",
           providerKey: "agy",
           modelId,
-          model: probing ? "Probing…" : models.find(m => m.id === modelId)?.name ?? modelId,
+          model: probing ? "Probing…" : models.find(m => m.id === modelId)?.name ?? modelId ?? "",
           reasoning: "High",
         }}
         agent={<HTMLSelect fill id="composer-agent-test" value="default" onChange={() => undefined}><option value="default">Default</option></HTMLSelect>}
         provider={<ComposerProviderPicker id="composer-provider-test" value="agy" providers={[{ id: "agy", name: "Antigravity" }]} onChange={() => undefined} />}
-        model={<ComposerModelPicker id="composer-model-test" value={modelId} models={models} providerKey="agy" probing={probing} onChange={setModelId} />}
+        model={<ComposerModelPicker id="composer-model-test" value={modelId} models={models} providerKey="agy" probing={probing} loading={draft.loadingModels}
+          onOpen={() => void draft.refreshModels(120)} refreshing={draft.refreshingModels} onChange={id => draft.change("modelId", id)} />}
         reasoning={<ReasoningSlider value="High" efforts={["Low", "High"]} onChange={() => undefined} />}
       />
     </div>

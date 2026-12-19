@@ -54,17 +54,21 @@ test("deduplicates checks, caches per epoch/provider, and respects force and bac
   assert.equal(store2Calls, 2, "retries after backoff expires");
   assert.equal(store2.get("ep-1", "agy").version, "1.3.0");
 
-  // not_found stays cached for the epoch.
+  // The host can return not_found while its configuration is unreadable, or before a provider is added back.
   let store3Calls = 0;
   const store3 = createProviderUpdateStore({
     ...api,
-    details: async () => { store3Calls++; return { status: "not_found", summary: null, detail: null, update: null, signInMethods: [] } as never; },
+    details: async () => ++store3Calls === 1
+      ? { status: "not_found", summary: null, detail: null, update: null, signInMethods: [] }
+      : { status: "ok", summary: null, detail: null, update: "1.4.0", signInMethods: [] },
   }, () => time);
   await store3.check("ep-1", "openai");
   assert.equal(store3Calls, 1);
-  time += 24 * 60 * 60_000;
   await store3.check("ep-1", "openai");
-  assert.equal(store3Calls, 1, "not_found stays cached for the epoch");
+  assert.equal(store3Calls, 1, "not_found backs off");
+  time += 5 * 60_000 + 1;
+  await store3.check("ep-1", "openai");
+  assert.equal(store3.get("ep-1", "openai").version, "1.4.0", "recovers within the same epoch");
 });
 
 test("startUpdate streams progress, probes with maxAgeSeconds=0, awaits onProbed, and clears version", async () => {
@@ -104,11 +108,12 @@ test("startUpdate streams progress, probes with maxAgeSeconds=0, awaits onProbed
   assert.equal(store.get("ep-1", "agy").version, "2.0.0");
 
   store.subscribe(() => seen.push(store.get("ep-1", "agy")));
-  const work = store.startUpdate("ep-1", "agy", async () => {
+  store.onProbed("ep-1", "AGY", async () => {
     events.push("onProbed-start");
     await onProbedGate.promise;
     events.push("onProbed-done");
   });
+  const work = store.startUpdate("ep-1", "agy");
 
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(store.get("ep-1", "agy").phase, "updating");
@@ -154,6 +159,8 @@ test("startUpdate keeps version on failure or apply_failed and finishes probing 
   assert.equal(failedStore.get("ep-1", "agy").version, "1.5.0");
   assert.equal(failedStore.get("ep-1", "agy").error, "network reset");
   assert.equal(revalidateCalled, 0);
+  failedStore.observeDetails("ep-1", "agy", { status: "ok", update: null });
+  assert.equal(failedStore.get("ep-1", "agy").error, null, "an update no longer offered has no retry error");
 
   let applyFailedRevalidate = 0;
   const applyFailedStore = createProviderUpdateStore({
@@ -177,7 +184,8 @@ test("startUpdate keeps version on failure or apply_failed and finishes probing 
     revalidate: async () => { throw new Error("probe timed out"); },
   });
   await probeFailStore.check("ep-1", "agy");
-  await probeFailStore.startUpdate("ep-1", "agy", () => { refreshed++; });
+  probeFailStore.onProbed("ep-1", "agy", () => { refreshed++; });
+  await probeFailStore.startUpdate("ep-1", "agy");
   assert.equal(probeFailStore.get("ep-1", "agy").phase, "idle");
   assert.equal(probeFailStore.get("ep-1", "agy").probeRevision, 1);
   assert.equal(refreshed, 1);
@@ -225,7 +233,7 @@ test("stale in-flight checks cannot overwrite markUpdated, observeDetails, or a 
   assert.equal(store.get("ep-1", "agy").version, null);
 
   // observeDetails populates state directly and lets startUpdate run; concurrent startUpdate is skipped.
-  store.observeDetails("ep-1", "agy", "1.4.0");
+  store.observeDetails("ep-1", "agy", { status: "ok", update: "1.4.0" });
   assert.equal(store.get("ep-1", "agy").version, "1.4.0");
   const run1 = store.startUpdate("ep-1", "agy");
   const run2 = store.startUpdate("ep-1", "agy");

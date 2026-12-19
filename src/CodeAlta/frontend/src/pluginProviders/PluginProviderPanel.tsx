@@ -58,24 +58,29 @@ export function PluginProviderPanel({ epoch, providerKey, api = globalConfig, up
   const sharedProbing = sharedStore !== null && sharedUpdate.phase === "probing";
   const sharedBusy = sharedUpdating || sharedProbing;
   const effectiveBusy = busy !== null || sharedBusy;
-  const onChangedRef = useRef(onChanged);
-  onChangedRef.current = onChanged;
   const storeKey = `${epoch}\n${providerKey.toLowerCase()}`;
   const handledRevision = useRef<Readonly<{ key: string; revision: number }> | null>(null);
 
   useEffect(() => {
-    const abort = new AbortController();
     setDetails(null); setMethods(null); setNotice(null);
-    void api.pluginProviderDetails({ expectedEpoch: epoch, key: providerKey, signIn: false }, { signal: abort.signal, timeoutMilliseconds: 30000 })
-      .then(reply => {
-        if (abort.signal.aborted) return;
-        setDetails(reply);
-        if (reply.status === "ok") sharedStore?.observeDetails(epoch, providerKey, reply.update);
-      }, () => undefined);
-    return () => abort.abort();
   }, [api, epoch, providerKey, sharedStore]);
 
-  // Refresh the command and update button when a composer finished updating this provider while Settings was open.
+  // A probe invalidates even a Settings read that started before the download and is still in flight.
+  useEffect(() => {
+    const abort = new AbortController();
+    const revision = sharedUpdate.probeRevision;
+    void api.pluginProviderDetails({ expectedEpoch: epoch, key: providerKey, signIn: false }, { signal: abort.signal, timeoutMilliseconds: 30000 })
+      .then(reply => {
+        if (abort.signal.aborted || sharedStore && sharedStore.get(epoch, providerKey).probeRevision !== revision) return;
+        setDetails(reply);
+        if (reply.status === "ok" || reply.status === "not_found" || reply.status === "read_failed" && reply.update) {
+          sharedStore?.observeDetails(epoch, providerKey, reply);
+        }
+      }, () => undefined);
+    return () => abort.abort();
+  }, [api, epoch, providerKey, sharedStore, sharedUpdate.probeRevision]);
+
+  // Both entry points invalidate the provider listing once, without relying on the initiating panel staying open.
   useEffect(() => {
     if (!sharedStore) { handledRevision.current = null; return; }
     if (!handledRevision.current || handledRevision.current.key !== storeKey) {
@@ -84,14 +89,8 @@ export function PluginProviderPanel({ epoch, providerKey, api = globalConfig, up
     }
     if (sharedUpdate.probeRevision === handledRevision.current.revision) return;
     handledRevision.current = { key: storeKey, revision: sharedUpdate.probeRevision };
-    onChangedRef.current();
-    void api.pluginProviderDetails({ expectedEpoch: epoch, key: providerKey, signIn: false }, { timeoutMilliseconds: 30000 })
-      .then(reply => {
-        if (!alive.current) return;
-        setDetails(reply);
-        if (reply.status === "ok") sharedStore.observeDetails(epoch, providerKey, reply.update);
-      }, () => undefined);
-  }, [api, epoch, providerKey, sharedStore, sharedUpdate.probeRevision, storeKey]);
+    onChanged();
+  }, [onChanged, sharedStore, sharedUpdate.probeRevision, storeKey]);
 
   async function readMethods() {
     if (loadingMethods || blocked) return;
@@ -135,30 +134,16 @@ export function PluginProviderPanel({ epoch, providerKey, api = globalConfig, up
     setBusy(null); setSigningMethod(null); setPrompt(null); setNotice({ text: t("Sign-in canceled."), intent: "none" });
   }
 
+  // A previous command may still be visible while the new details load. It cannot authorize another update.
+  const shownUpdateVersion = sharedStore ? sharedUpdate.version : details?.update;
   async function update() {
-    const version = details?.update ?? (sharedStore ? sharedUpdate.version : null);
+    const version = shownUpdateVersion;
     if (effectiveBusy || !version) return;
     setNotice(null);
     if (sharedStore) {
-      sharedStore.observeDetails(epoch, providerKey, version);
-      const expectedRevision = sharedStore.get(epoch, providerKey).probeRevision;
-      const outcome = await sharedStore.startUpdate(epoch, providerKey, () => {
-        if (handledRevision.current?.key === storeKey) {
-          handledRevision.current = { key: storeKey, revision: expectedRevision + 1 };
-        }
-      });
-      if (!alive.current || outcome.status === "skipped") return;
-      if (outcome.status === "ok") {
-        setNotice({ text: t("Updated to {version}.", { version }), intent: "success" }); onChanged();
-        // The update changed what the provider runs and what it can be updated to.
-        void api.pluginProviderDetails({ expectedEpoch: epoch, key: providerKey, signIn: false }, { timeoutMilliseconds: 30000 })
-          .then(reply => {
-            if (!alive.current) return;
-            setDetails(reply);
-            if (reply.status === "ok") sharedStore.observeDetails(epoch, providerKey, reply.update);
-          }, () => undefined);
-      } else {
-        setNotice({ text: t("The update did not complete: {reason}", { reason: outcome.error }), intent: "danger" });
+      const outcome = await sharedStore.startUpdate(epoch, providerKey);
+      if (alive.current && handledRevision.current?.key === storeKey && outcome.status === "ok") {
+        setNotice({ text: t("Updated to {version}.", { version }), intent: "success" });
       }
       return;
     }
@@ -187,7 +172,6 @@ export function PluginProviderPanel({ epoch, providerKey, api = globalConfig, up
   const shownProgress = sharedUpdating
     ? { message: sharedUpdate.message, received: sharedUpdate.received, total: sharedUpdate.total }
     : progress;
-  const shownUpdateVersion = details?.update ?? (sharedStore ? sharedUpdate.version : null);
   const showUpdateButton = !!shownUpdateVersion || sharedBusy;
   const updatingNow = busy === "update" || sharedUpdating;
   const windows = typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
@@ -219,7 +203,7 @@ export function PluginProviderPanel({ epoch, providerKey, api = globalConfig, up
     {details?.detail && <small className="plugin-provider-detail">{details.detail}</small>}
     {shownProgress && <div className="plugin-provider-progress" role="status">
       <span>{shownProgress.message}{shownProgress.total ? ` — ${t("{received} of {total}", { received: downloadSize(shownProgress.received), total: downloadSize(shownProgress.total) })}` : ""}</span>
-      <PaintedProgressBar value={shownProgress.total ? (shownProgress.received ?? 0) / shownProgress.total : undefined} />
+      <PaintedProgressBar label={shownProgress.message || t("Updating…")} value={shownProgress.total ? (shownProgress.received ?? 0) / shownProgress.total : undefined} />
     </div>}
     <div className="plugin-provider-capabilities" aria-label={t("What it can do")}>
       {capabilities && capabilities.length > 0
@@ -235,6 +219,7 @@ export function PluginProviderPanel({ epoch, providerKey, api = globalConfig, up
       {prompt?.url && <Copyable value={prompt.url} label={t("Copy address")} />}
       <Button size="small" onClick={cancelSignIn}>{t("Cancel")}</Button>
     </Callout>}
+    {sharedUpdate.error && <Callout compact intent="danger" role="alert">{t("The update did not complete: {reason}", { reason: sharedUpdate.error })}</Callout>}
     {notice && <Callout compact intent={notice.intent} role={notice.intent === "danger" ? "alert" : "status"}>{notice.text}</Callout>}
   </div>;
 }

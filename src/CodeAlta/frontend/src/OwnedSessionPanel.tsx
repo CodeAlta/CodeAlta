@@ -1050,6 +1050,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
     const provider = activeChoices?.current?.providerKey;
     const signal = scope.current?.signal;
     if (!provider || activeChoices?.machineProvider || !signal || signal.aborted || !capability.canMutate()) return null;
+    const revision = selectionRevision.current;
     setRevalidating(true);
     try {
       const reply = await modelCatalog.revalidate({ expectedEpoch: epoch, providerId: provider, maxAgeSeconds }, { signal });
@@ -1057,7 +1058,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
       if (signal.aborted) return null;
       const value = await sessions.choices({ expectedEpoch: epoch, sessionId }, { signal });
       capability.observe(value);
-      if (signal.aborted || value.status !== "ok" || value.epoch !== epoch || value.sessionId !== sessionId || value.current?.providerKey !== provider) return null;
+      if (signal.aborted || revision !== selectionRevision.current || value.status !== "ok" || value.epoch !== epoch || value.sessionId !== sessionId || value.current?.providerKey !== provider) return null;
       if (apply && !sameModels(value, activeChoices)) setChoices(value);
       return reply.status === "ok" && reply.current ? value : "unavailable";
     } catch {
@@ -1387,29 +1388,27 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
   // name that machine gives it, never the one of a provider of this computer that has the same key.
   const configuredProviderName = useProviderName(selected?.providerKey);
   const selectedProviderHasCatalog = useProviderHasCatalog(selected?.providerKey);
-  const selectedProviderRef = useRef<string | null>(null);
-  selectedProviderRef.current = selected?.providerKey ?? null;
+  const outsideSpace = !!activeChoices?.providerOutsideSpace;
+  const providerGone = outsideSpace || !!activeChoices?.providerUnavailable;
+  const canUpdateProvider = watching && !headless && !remote && !invalidEpoch && !!activeChoices
+    && !activeChoices.machineProvider && !providerGone && selectedProviderHasCatalog;
   async function refreshChoicesAfterProbe(probedProvider: string) {
     const signal = scope.current?.signal;
     if (!signal || signal.aborted || !capability.canMutate()) return;
-    if (!selectedProviderRef.current || selectedProviderRef.current.toLowerCase() !== probedProvider.toLowerCase()) return;
+    const revision = ++selectionRevision.current;
     try {
-      const value = await sessions.choices({ expectedEpoch: epoch, sessionId }, { signal });
+      const value = await sessions.choices({ expectedEpoch: epoch, sessionId }, { signal, timeoutMilliseconds: 15000 });
+      if (signal.aborted || revision !== selectionRevision.current) return;
       capability.observe(value);
-      if (signal.aborted || value.status !== "ok" || value.epoch !== epoch || value.sessionId !== sessionId
+      if (!capability.canMutate() || value.status !== "ok" || value.epoch !== epoch || value.sessionId !== sessionId
         || value.current?.providerKey?.toLowerCase() !== probedProvider.toLowerCase()) return;
       setChoices(value);
-      if (!headless && value.models.length) void tierStore.refresh(epoch, { sessionId });
+      if (value.models.length) void tierStore.refresh(epoch, { sessionId });
     } catch {
       // Reopening or refreshing the model list retries.
     }
   }
-  const providerUpdate = useProviderUpdate(
-    epoch,
-    activeChoices?.machineProvider ? null : selected?.providerKey,
-    watching && !invalidEpoch && selectedProviderHasCatalog && !activeChoices?.machineProvider,
-    refreshChoicesAfterProbe,
-  );
+  const providerUpdate = useProviderUpdate(epoch, selected?.providerKey, canUpdateProvider, refreshChoicesAfterProbe);
   const providerProbing = providerUpdate.phase === "probing";
   const selectedProviderName = sessionProviderName(selected?.providerKey, activeChoices, configuredProviderName) ?? t("session provider");
   const spaceProblem = activeChoices?.providerOutsideSpace
@@ -1420,8 +1419,6 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
   // Such a session opens the provider chooser once when it is shown: it sends nothing before it has another provider.
   // One whose provider was removed from the configuration takes the default provider instead, when one is configured.
   const outsideOpened = useRef<string | null>(null);
-  const outsideSpace = !!activeChoices?.providerOutsideSpace;
-  const providerGone = outsideSpace || !!activeChoices?.providerUnavailable;
   const replacement = outsideSpace ? null : activeChoices?.replacementProvider ?? null;
   const switchable = runtimeState?.kind === "ready" && !runtimeState.snapshot.coordinatorTransitionInProgress && !runtimeState.snapshot.entry?.activeRunId
     && !runtimeState.snapshot.entry?.queueDrainInProgress && !runtimeState.snapshot.entry?.isRetiring;
@@ -1910,7 +1907,7 @@ ${value}` : value);
     onDropFolders={!pending && !invalidEpoch ? addFolders : null}
     options={<><AttachMenu id={`attach-files-${sessionId}`} disabled={!acceptsFiles || !!pending || invalidEpoch} {...attachActions} />
       <ComposerSelectionFields sessionId={sessionId} onOpenCatalog={onOpenCatalog} locked={providerBusy} openRequest={selectionOpenRequest} notice={spaceProblem}
-      providerUpdate={selectedProviderHasCatalog && !activeChoices?.machineProvider ? providerUpdate : null}
+      providerUpdate={canUpdateProvider ? providerUpdate : null}
       summary={{ agent: activeChoices?.prompts.find(p => p.id === selected?.agentPromptId)?.name ?? "…",
         provider: selectedProviderName, providerKey: selected?.providerKey, modelId: selected?.modelId,
         // A session on Adaptive names the model its next turn runs on, the one of its level.

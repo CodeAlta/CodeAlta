@@ -136,6 +136,10 @@ public sealed class ConfigurationRpcTests
                 [providers.with-catalog]
                 type = "catalog-agent"
 
+                [providers.disabled-agent]
+                type = "catalog-agent"
+                enabled = false
+
                 [providers.no-catalog]
                 type = "plain-agent"
                 """);
@@ -162,6 +166,7 @@ public sealed class ConfigurationRpcTests
 
             Assert.IsTrue(result.ProviderBrands.Single(brand => brand.Key == "with-catalog").HasCatalog);
             Assert.IsFalse(result.ProviderBrands.Single(brand => brand.Key == "no-catalog").HasCatalog);
+            Assert.IsFalse(result.ProviderBrands.Single(brand => brand.Key == "disabled-agent").HasCatalog);
         }
         finally
         {
