@@ -2,18 +2,20 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "re
 import { Button, Tooltip } from "@blueprintjs/core";
 import { AppIcon } from "../../AppIcon";
 import { SlideThumb } from "../../stage/SlideThumb";
-import type { PresenterSlidePreview } from "./PresenterView";
+import { useShellLanguage } from "../../shellLanguage";
 import { matchSlides, moveInSlideGrid, slideOverviewMoveOf } from "./slideOverviewModel";
 
 /** A slide as the board shows it: what the audience sees of it, never its notes. */
-export type SlideOverviewSlide = Readonly<{ id: string; title: string }>;
+export type SlideOverviewSlide = Readonly<{
+  id: string;
+  title: string;
+  preview: Readonly<{ src: string; width: number; height: number; mode: string }> | null;
+}>;
 
 export type SlideOverviewProps = Readonly<{
   slides: readonly SlideOverviewSlide[];
   /** The slide that shows. */
   activeIndex: number;
-  /** The compiled slide the audience sees, for its picture; null when there is none. */
-  previewOf?: (slideId: string) => PresenterSlidePreview | null;
   /** Goes to a slide, by its place in the deck. */
   onPick: (index: number) => void;
   onClose: () => void;
@@ -27,7 +29,8 @@ const revealRoom = 18;
  * slide by its number or its title. The arrows walk the grid, Enter goes to the selected slide and Escape closes the
  * board, wherever the focus is in the window while it is open.
  */
-export function SlideOverview({ slides, activeIndex, previewOf, onPick, onClose }: SlideOverviewProps) {
+export function SlideOverview({ slides, activeIndex, onPick, onClose }: SlideOverviewProps) {
+  const { t } = useShellLanguage();
   const gridId = useId();
   const gridRef = useRef<HTMLDivElement>(null);
   const findRef = useRef<HTMLInputElement>(null);
@@ -48,14 +51,20 @@ export function SlideOverview({ slides, activeIndex, previewOf, onPick, onClose 
     const grid = gridRef.current;
     const cell = selected >= 0 ? cellOf(selected) : null;
     if (!grid || !cell) return;
-    const top = cell.offsetTop, bottom = top + cell.offsetHeight;
-    if (!opened.current) grid.scrollTop = top - (grid.clientHeight - cell.offsetHeight) / 2;
-    else if (top - revealRoom < grid.scrollTop) grid.scrollTop = top - revealRoom;
-    else if (bottom + revealRoom > grid.scrollTop + grid.clientHeight) grid.scrollTop = bottom + revealRoom - grid.clientHeight;
-    opened.current = true;
+    const reveal = () => {
+      const top = cell.offsetTop, bottom = top + cell.offsetHeight;
+      if (!opened.current) grid.scrollTop = top - (grid.clientHeight - cell.offsetHeight) / 2;
+      else if (top - revealRoom < grid.scrollTop) grid.scrollTop = top - revealRoom;
+      else if (bottom + revealRoom > grid.scrollTop + grid.clientHeight) grid.scrollTop = bottom + revealRoom - grid.clientHeight;
+      opened.current = true;
+    };
+    reveal();
+    const observer = new ResizeObserver(reveal);
+    observer.observe(grid);
+    return () => observer.disconnect();
   }, [selected, shown]);
 
-  useEffect(() => { findRef.current?.focus({ preventScroll: true }); }, []);
+  useLayoutEffect(() => { findRef.current?.focus({ preventScroll: true }); }, []);
 
   const live = useRef({ shown, selected, query, onPick, onClose });
   live.current = { shown, selected, query, onPick, onClose };
@@ -65,7 +74,16 @@ export function SlideOverview({ slides, activeIndex, previewOf, onPick, onClose 
       const target = event.target instanceof HTMLElement ? event.target : null;
       // What the board takes goes no further: not to the keys of the show, which it covers, nor to the tab behind it.
       const handled = () => { event.preventDefault(); event.stopPropagation(); };
-      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (event.key === "Tab") {
+        handled();
+        const field = findRef.current;
+        const close = field?.closest(".slides-overview-bar")?.querySelector("button");
+        (target === field ? close : field)?.focus({ preventScroll: true });
+        return;
+      }
+      if (event.shiftKey && event.key.length > 1) return;
+      if (event.repeat && (event.key === "Escape" || event.key === "Enter")) { handled(); return; }
       if (event.key === "Escape") {
         handled();
         now.onClose();
@@ -85,10 +103,10 @@ export function SlideOverview({ slides, activeIndex, previewOf, onPick, onClose 
         return;
       }
       handled();
-      const cells = now.shown.map(cellOf);
+      const cells = Array.from(gridRef.current?.children ?? []) as HTMLElement[];
       const first = cells[0];
       if (!first || !gridRef.current) return;
-      const next = cells.findIndex(cell => cell !== null && cell.offsetTop !== first.offsetTop);
+      const next = cells.findIndex(cell => cell.offsetTop !== first.offsetTop);
       const columns = next < 0 ? cells.length : next;
       const row = next < 0 ? gridRef.current.clientHeight : (cells[next]?.offsetTop ?? 0) - first.offsetTop;
       const page = columns * Math.max(1, Math.floor(gridRef.current.clientHeight / Math.max(1, row)));
@@ -99,9 +117,10 @@ export function SlideOverview({ slides, activeIndex, previewOf, onPick, onClose 
     return () => window.removeEventListener("keydown", onKey, true);
   }, []);
 
-  const count = query.trim() ? `${shown.length} of ${slides.length}` : slides.length === 1 ? "1 slide" : `${slides.length} slides`;
+  const count = query.trim() ? t("{shown} of {total}", { shown: shown.length, total: slides.length })
+    : slides.length === 1 ? t("1 slide") : t("{count} slides", { count: slides.length });
   return (
-    <div className="slides-overview" role="dialog" aria-modal="true" aria-label="All slides">
+    <div className="slides-overview" role="dialog" aria-modal="true" aria-label={t("All slides")}>
       <header className="slides-overview-bar">
         <label className="slides-overview-field">
           <AppIcon name="search" size={14} />
@@ -110,8 +129,8 @@ export function SlideOverview({ slides, activeIndex, previewOf, onPick, onClose 
             className="slides-overview-find"
             type="text"
             value={query}
-            placeholder="Slide number or title"
-            aria-label="Find a slide"
+            placeholder={t("Slide number or title")}
+            aria-label={t("Find a slide")}
             role="combobox"
             aria-expanded="true"
             aria-controls={gridId}
@@ -122,14 +141,14 @@ export function SlideOverview({ slides, activeIndex, previewOf, onPick, onClose 
           />
         </label>
         <span className="slides-overview-count" aria-live="polite">{count}</span>
-        <Tooltip content="Close (Esc)" placement="bottom" hoverOpenDelay={350}>
-          <Button className="slides-present-hud-button" size="small" variant="minimal" icon={<AppIcon name="close" size={15} />} aria-label="Close" onClick={onClose} />
+        <Tooltip content={t("Close (Esc)")} placement="bottom" hoverOpenDelay={350}>
+          <Button className="slides-present-hud-button" size="small" variant="minimal" icon={<AppIcon name="close" size={15} />} aria-label={t("Close")} onClick={onClose} />
         </Tooltip>
       </header>
-      <div ref={gridRef} id={gridId} className="slides-overview-grid" role="listbox" aria-label="Slides">
+      <div ref={gridRef} id={gridId} className="slides-overview-grid" role="listbox" aria-label={t("Slides")}>
         {shown.map(index => {
           const slide = slides[index]!;
-          const preview = previewOf?.(slide.id) ?? null;
+          const preview = slide.preview;
           return (
             <div
               key={slide.id}
@@ -137,7 +156,8 @@ export function SlideOverview({ slides, activeIndex, previewOf, onPick, onClose 
               className="slides-overview-cell"
               role="option"
               aria-selected={index === selected}
-              aria-label={slide.title ? `Slide ${index + 1}: ${slide.title}` : `Slide ${index + 1}`}
+              aria-current={index === activeIndex || undefined}
+              aria-label={slide.title ? t("Slide {number}: {title}", { number: index + 1, title: slide.title }) : t("Slide {number}", { number: index + 1 })}
               data-index={index}
               data-current={index === activeIndex || undefined}
               data-selected={index === selected || undefined}
@@ -154,7 +174,7 @@ export function SlideOverview({ slides, activeIndex, previewOf, onPick, onClose 
           );
         })}
       </div>
-      {shown.length === 0 && <p className="slides-overview-none">No slide matches</p>}
+      {shown.length === 0 && <p className="slides-overview-none">{t("No slide matches")}</p>}
     </div>
   );
 }

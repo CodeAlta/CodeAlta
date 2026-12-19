@@ -322,6 +322,10 @@ export type ArtifactPresentSpeakerSlide = Readonly<{
   stepCount: number;
   notesMarkdown?: string | null;
   transition: string;
+  previewUrl?: string | null;
+  width: number;
+  height: number;
+  mode: string;
 }>;
 
 /** Frozen audience-only presentation show started via `presentStart`. */

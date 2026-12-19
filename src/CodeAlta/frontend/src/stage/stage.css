@@ -1231,7 +1231,8 @@ button.slides-present-counter {
   grid-template-columns: repeat(auto-fill, minmax(216px, 1fr));
   align-content: start;
   gap: 20px 16px;
-  padding: 6px clamp(16px, 4vw, 56px) 76px;
+  margin-bottom: 64px;
+  padding: 6px clamp(16px, 4vw, 56px) 18px;
   scrollbar-width: thin;
   scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
 }
@@ -1294,7 +1295,7 @@ button.slides-present-counter {
 }
 
 .slides-overview-cell[data-current] .slides-overview-num {
-  background: var(--slides-present-accent);
+  background: #2563eb;
   color: #fff;
 }
 

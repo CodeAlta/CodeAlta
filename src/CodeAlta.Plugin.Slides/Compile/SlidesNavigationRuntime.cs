@@ -137,7 +137,7 @@ internal static class SlidesNavigationRuntime
                 touchStart = null;
                 // A zoomed page pans with the finger instead.
                 const touch = e.changedTouches[0];
-                if (!start || !touch || (window.visualViewport && window.visualViewport.scale > 1.01)) return;
+                if (!start || !touch || leftAlone(e.target) || (window.visualViewport && window.visualViewport.scale > 1.01)) return;
                 const dx = touch.clientX - start.x, dy = touch.clientY - start.y;
                 if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.5) {
                   swipedAt = Date.now();

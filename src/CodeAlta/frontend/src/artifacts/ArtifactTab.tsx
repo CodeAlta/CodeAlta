@@ -693,6 +693,8 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     }
     setPresentBusy(false);
     if (res.show) {
+      // The inline slide source includes private notes. Keep the current edit, not its editor DOM, during the show.
+      artboardEditorRef.current?.flush();
       setPresentShow(res.show);
     } else {
       setPresentNote(res.error || "Could not start presentation.");
@@ -926,7 +928,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
   const deckKeysRef = useRef<Readonly<{ present: () => void; step: (delta: 1 | -1) => boolean }> | null>(null);
   // Scoped Ctrl+Z / Ctrl+Shift+Z per-tab host Undo/Redo: only handles keys inside this artifact tab (never steals from chat prompt or other panes).
   const onArtifactTabKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (!visible) return;
+    if (!visible || presentShow) return;
     const target = event.target instanceof Element ? event.target : null;
     const typing = !!target && (
       (target instanceof HTMLElement && target.isContentEditable)
@@ -2185,7 +2187,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
       : problem && !kept ? <p className="artifact-notice" role="alert">{t(openProblem(problem))}</p>
       : !view && !kept ? <p className="artifact-notice"><ActivitySpinner size={16} /> {t("Opening the artifact…")}</p>
       // One frame for each token: a reload is a new document in a new frame, and the page before is gone with its frame.
-      : <div ref={bodyRef} className="artifact-body" data-resizing={resizingPane || undefined}>
+      : <div ref={bodyRef} className="artifact-body" inert={Boolean(presentShow)} data-resizing={resizingPane || undefined}>
           {board && view && (() => {
             const boundStage = stageAdapter?.bindActions({
               board,
@@ -2418,7 +2420,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
                 threads={threads}
                 onCommentPick={(pick, iframe, artboard, headerRect) => handleCommentPickRef.current(pick, iframe, artboard, headerRect)}
                 onThreadPinClick={(hit, iframe, artboard, headerRect) => handleThreadPinClickRef.current(hit, iframe, artboard, headerRect)}
-                editingBoardId={editingBoardId}
+                editingBoardId={presentShow ? null : editingBoardId}
                 editingMarkdown={editingMarkdown}
                 editingLoaded={editingLoaded}
                 editingDirty={editingDirty}
@@ -2511,6 +2513,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
           </div>
           {board && view && stageAdapter?.supportsSpeakerNotes && focusedBoard && (
             <NotesDrawer
+              presenting={Boolean(presentShow)}
               openRequest={notesOpenRequest}
               slideId={focusedBoard.id}
               slideTitle={focusedBoard.title}
@@ -2589,10 +2592,6 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
         title={name}
         show={presentShow}
         currentDraftRevision={view?.revision}
-        previewOf={slideId => {
-          const slide = view ? board?.artboards.find(b => b.id === slideId) : null;
-          return view && slide ? { src: `${view.prefix}${slide.file}`, width: slide.width, height: slide.height, mode: slide.mode } : null;
-        }}
         onListDisplays={host?.presentDisplays}
         onOpenAudienceWindow={host?.presentOpenAudienceWindow}
         onAudienceCommand={host?.presentCommand}

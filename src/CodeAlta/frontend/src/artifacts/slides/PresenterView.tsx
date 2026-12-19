@@ -1,13 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject } from "react";
 import { Button, Callout, Menu, MenuDivider, MenuItem, PopoverNext, PortalProvider, Tag, Tooltip } from "@blueprintjs/core";
 import { AppIcon, type IconName } from "../../AppIcon";
+import { useShellLanguage } from "../../shellLanguage";
 import { SlideThumb } from "../../stage/SlideThumb";
 import type { ArtifactPresentAudienceState, ArtifactPresentDisplay, ArtifactPresentShow } from "../artifactHost";
 import { SlideOverview, type SlideOverviewSlide } from "./SlideOverview";
 import { SpeakerFilmstrip } from "./SpeakerFilmstrip";
-
-/** What the speaker console needs to draw a slide: the compiled document of the draft and its size. */
-export type PresenterSlidePreview = Readonly<{ src: string; width: number; height: number; mode?: string | null }>;
 
 /** Live imperative controller exposed to `ArtifactTab` so agents and Code Mode can drive the active show. */
 export type PresenterControllerHandle = Readonly<{
@@ -33,8 +31,6 @@ export type PresenterViewProps = Readonly<{
   title: string;
   show: ArtifactPresentShow;
   currentDraftRevision?: string | null;
-  /** The compiled slide of the deck as the tab shows it, for the pictures of the speaker console; null when there is none. */
-  previewOf?: (slideId: string) => PresenterSlidePreview | null;
   onListDisplays?: () => Promise<readonly ArtifactPresentDisplay[]>;
   onOpenAudienceWindow?: (showId: string, audienceUrl: string, title: string, displayId?: string | null) => Promise<Readonly<{ ok: boolean; displayId?: string | null; error?: string }>>;
   onAudienceCommand?: (showId: string, command: Record<string, unknown>) => Promise<ArtifactPresentAudienceState | null>;
@@ -96,11 +92,15 @@ function HudButton({ icon, label, active, warning, disabled, onClick }: Readonly
  *   explicitly RPC-free OS Audience Window has been opened on a target display. Closing that audience window
  *   or disconnecting its external display revokes the frozen show token immediately.
  */
-export function PresenterView({
+export function PresenterView(props: PresenterViewProps) {
+  // A new show must never render with the previous show's speaker privileges, even for one frame.
+  return <PresentShow key={props.show.showId} {...props} />;
+}
+
+function PresentShow({
   title,
   show,
   currentDraftRevision,
-  previewOf,
   onListDisplays,
   onOpenAudienceWindow,
   onAudienceCommand,
@@ -108,6 +108,7 @@ export function PresenterView({
   onExit,
   controllerRef,
 }: PresenterViewProps) {
+  const { t } = useShellLanguage();
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const slides = show.slides ?? [];
   const [audienceWindowOpen, setAudienceWindowOpen] = useState(false);
@@ -143,24 +144,27 @@ export function PresenterView({
     paused: false,
   });
 
-  useEffect(() => {
-    frameReadyRef.current = false;
-    setAckState({
-      slideId: slides[0]?.id ?? "",
-      index: 0,
-      step: 0,
-      maxStep: slides[0]?.stepCount ?? 0,
-      slideCount: show.slideCount,
-      blackout: false,
-      paused: false,
-    });
-    setAudienceWindowOpen(false);
-    setAudienceWindowError(null);
-    setElapsedSec(0);
-    setTimerRunning(true);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    wakeHud();
+    return () => { mounted.current = false; };
+  }, [wakeHud]);
+
+  const overviewOpener = useRef<HTMLElement | null>(null);
+  const openOverview = useCallback(() => {
+    if (!slides.length || (!audienceWindowOpen && ackState.blackout)) return;
+    overviewOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setOverviewOpen(true);
+  }, [slides.length, audienceWindowOpen, ackState.blackout]);
+  const closeOverview = useCallback(() => {
     setOverviewOpen(false);
     wakeHud();
-  }, [show.showId, wakeHud]);
+    const opener = overviewOpener.current;
+    overviewOpener.current = null;
+    const target = frameRef.current ?? (opener?.isConnected ? opener : null);
+    target?.focus({ preventScroll: true });
+  }, [wakeHud]);
 
   useEffect(() => {
     if (!onListDisplays) return;
@@ -181,24 +185,20 @@ export function PresenterView({
   }, [timerRunning]);
 
   const applyAcknowledgedState = useCallback((next: Partial<ArtifactPresentAudienceState> | null | undefined) => {
-    if (!next) return;
-    setAckState(prev => {
-      const merged: ArtifactPresentAudienceState = {
-        slideId: typeof next.slideId === "string" ? next.slideId : prev.slideId,
-        index: typeof next.index === "number" && Number.isFinite(next.index) ? next.index : prev.index,
-        step: typeof next.step === "number" && Number.isFinite(next.step) ? next.step : prev.step,
-        maxStep: typeof next.maxStep === "number" && Number.isFinite(next.maxStep) ? next.maxStep : prev.maxStep,
-        slideCount: typeof next.slideCount === "number" && Number.isFinite(next.slideCount) ? next.slideCount : prev.slideCount,
-        blackout: typeof next.blackout === "boolean" ? next.blackout : prev.blackout,
-        paused: typeof next.paused === "boolean" ? next.paused : prev.paused,
-      };
-      ackStateRef.current = merged;
-      if (ackWaitersRef.current.length > 0) {
-        const waiters = ackWaitersRef.current.splice(0, ackWaitersRef.current.length);
-        for (const fn of waiters) fn(merged);
-      }
-      return merged;
-    });
+    if (!mounted.current || !next) return;
+    const prev = ackStateRef.current;
+    const merged: ArtifactPresentAudienceState = {
+      slideId: typeof next.slideId === "string" ? next.slideId : prev.slideId,
+      index: typeof next.index === "number" && Number.isFinite(next.index) ? next.index : prev.index,
+      step: typeof next.step === "number" && Number.isFinite(next.step) ? next.step : prev.step,
+      maxStep: typeof next.maxStep === "number" && Number.isFinite(next.maxStep) ? next.maxStep : prev.maxStep,
+      slideCount: typeof next.slideCount === "number" && Number.isFinite(next.slideCount) ? next.slideCount : prev.slideCount,
+      blackout: typeof next.blackout === "boolean" ? next.blackout : prev.blackout,
+      paused: typeof next.paused === "boolean" ? next.paused : prev.paused,
+    };
+    ackStateRef.current = merged;
+    setAckState(merged);
+    for (const resolve of ackWaitersRef.current.splice(0)) resolve(merged);
   }, []);
 
   // Poll the separate audience window lightly while in Dual-Window Speaker View so audience-side close/disconnect or
@@ -207,6 +207,7 @@ export function PresenterView({
     if (!audienceWindowOpen || !onAudienceCommand) return;
     const id = window.setInterval(() => {
       void onAudienceCommand(show.showId, { cmd: "state" }).then(state => {
+        if (!mounted.current) return;
         if (!state) {
           setAudienceWindowOpen(false);
           onExit();
@@ -219,19 +220,22 @@ export function PresenterView({
   }, [audienceWindowOpen, onAudienceCommand, show.showId, onExit, applyAcknowledgedState]);
 
   // Listen strictly to messages from our isolated single-window audience iframe.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const onMessage = (event: MessageEvent) => {
-      if (event.source !== frameRef.current?.contentWindow) return;
+      // The sandboxed player has an opaque origin; only this exact frame may drive the show.
+      const frame = frameRef.current?.contentWindow;
+      if (!frame || event.source !== frame || event.origin !== "null") return;
       const data = event.data as Record<string, unknown> | null;
       if (!data) return;
       if (data.type === "codealta.slides.present.exit") {
-        onExit();
+        if (overviewOpen) closeOverview();
+        else onExit();
       } else if (data.type === "codealta.slides.present.activity") {
         // The pointer moves over the slide, which is another document: the player says so.
         wakeHud();
       } else if (data.type === "codealta.slides.present.overview") {
         // G pressed on the slide, which has the focus of the keys.
-        setOverviewOpen(open => !open);
+        if (!overviewOpen) openOverview();
         wakeHud();
       } else if (data.type === "codealta.slides.present.state") {
         if (!frameReadyRef.current) {
@@ -254,11 +258,12 @@ export function PresenterView({
     return () => {
       window.removeEventListener("message", onMessage);
     };
-  }, [onExit, applyAcknowledgedState, wakeHud]);
+  }, [onExit, applyAcknowledgedState, wakeHud, overviewOpen, openOverview, closeOverview]);
 
   const sendCommand = useCallback(async (payload: Record<string, unknown>) => {
     if (audienceWindowOpen && onAudienceCommand) {
       const next = await onAudienceCommand(show.showId, payload);
+      if (!mounted.current) return;
       if (!next) {
         setAudienceWindowOpen(false);
         onExit();
@@ -278,8 +283,11 @@ export function PresenterView({
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       // The board of all slides has the keys while it is open.
-      if (overviewOpen) return;
-      const target = event.target as HTMLElement | null;
+      if (overviewOpen || displayMenuOpen || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+          event.ctrlKey || event.metaKey || event.altKey || (event.shiftKey && event.key.length > 1)) return;
+      if (event.repeat && ["Escape", "g", "G", "b", "B", "p", "P", "."].includes(event.key)) return;
+      const target = event.target instanceof HTMLElement ? event.target : null;
+      if (event.key === " " && target?.closest("button, a")) return;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) {
         if (event.key !== "Escape") return;
       }
@@ -304,18 +312,17 @@ export function PresenterView({
       } else if (event.key === "p" || event.key === "P") {
         event.preventDefault();
         void sendCommand({ cmd: "pauseMotion", paused: !ackState.paused });
-      } else if ((event.key === "g" || event.key === "G") && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      } else if (event.key === "g" || event.key === "G") {
         event.preventDefault();
-        setOverviewOpen(true);
+        openOverview();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onExit, sendCommand, slides.length, ackState.blackout, ackState.paused, overviewOpen]);
+  }, [onExit, sendCommand, slides.length, ackState.blackout, ackState.paused, overviewOpen, displayMenuOpen, openOverview]);
 
   const ackWaitersRef = useRef<Array<(state: ArtifactPresentAudienceState) => void>>([]);
   const ackStateRef = useRef(ackState);
-  ackStateRef.current = ackState;
   const frameReadyRef = useRef(false);
   const frameReadyWaitersRef = useRef<Array<() => void>>([]);
   const audienceWindowOpenRef = useRef(audienceWindowOpen);
@@ -351,7 +358,11 @@ export function PresenterView({
     setOpeningWindow(true);
     setAudienceWindowError(null);
     try {
-      const res = await onOpenAudienceWindow(show.showId, show.audienceUrl, title, displayId);
+      // A fresh player would otherwise show slide one, even when the presenter has already blanked the screen.
+      const { index, step, blackout, paused } = ackStateRef.current;
+      const url = `${show.audienceUrl}#index=${index}&step=${step}&blackout=${blackout}&paused=${paused}`;
+      const res = await onOpenAudienceWindow(show.showId, url, title, displayId);
+      if (!mounted.current) return { ok: false, error: "The show has ended." };
       if (res.ok) {
         audienceWindowOpenRef.current = true;
         setAudienceWindowOpen(true);
@@ -371,8 +382,10 @@ export function PresenterView({
   openDualWindowRef.current = openDualWindow;
 
   const sendCommandWithAck = useCallback(async (payload: Record<string, unknown>): Promise<ArtifactPresentAudienceState> => {
+    if (overviewOpen && (payload.cmd === "jump" || payload.cmd === "next" || payload.cmd === "prev")) closeOverview();
     if (audienceWindowOpenRef.current && onAudienceCommand) {
       const next = await onAudienceCommand(show.showId, payload);
+      if (!mounted.current) return ackStateRef.current;
       if (!next) {
         audienceWindowOpenRef.current = false;
         setAudienceWindowOpen(false);
@@ -402,7 +415,7 @@ export function PresenterView({
       return ackStateRef.current;
     }
     return await wait;
-  }, [onAudienceCommand, show.showId, onExit, applyAcknowledgedState, waitForFrameReady]);
+  }, [onAudienceCommand, show.showId, onExit, applyAcknowledgedState, waitForFrameReady, overviewOpen, closeOverview]);
 
   useEffect(() => {
     if (!controllerRef) return;
@@ -449,23 +462,22 @@ export function PresenterView({
   const nextSlide = slides[activeIdx + 1] ?? null;
   const draftChanged = Boolean(currentDraftRevision && show.frozenRevision && currentDraftRevision !== show.frozenRevision);
   const position = presentPosition(activeIdx, Math.max(slides.length, ackState.slideCount), ackState.step, ackState.maxStep);
-  const activePreview = activeSlide ? previewOf?.(activeSlide.id) ?? null : null;
-  const nextPreview = nextSlide ? previewOf?.(nextSlide.id) ?? null : null;
-  const notes = activeSlide?.notesMarkdown?.trim() ?? "";
+  // Only public metadata and the snapshot's script-free pictures go to the board and filmstrip.
+  const audienceSlides = useMemo<readonly SlideOverviewSlide[]>(() => slides.map(({ id, title, previewUrl, width, height, mode }) => ({
+    id, title, preview: previewUrl ? { src: previewUrl, width, height, mode } : null,
+  })), [slides]);
+  const activePreview = audienceSlides[activeIdx]?.preview;
+  const nextPreview = audienceSlides[activeIdx + 1]?.preview;
+  const notes = audienceWindowOpen ? activeSlide?.notesMarkdown?.trim() ?? "" : "";
 
   const slideCount = Math.max(slides.length, ackState.slideCount);
   const atStart = activeIdx === 0 && ackState.step === 0;
   const atEnd = activeIdx >= slideCount - 1 && ackState.step >= ackState.maxStep;
   const speaker = audienceWindowOpen;
 
-  // What the board and the filmstrip know of a slide: its id and its title, never its notes.
-  const audienceSlides = useMemo<readonly SlideOverviewSlide[]>(() => slides.map(({ id, title }) => ({ id, title })), [slides]);
-  const closeOverview = useCallback(() => {
-    setOverviewOpen(false);
-    wakeHud();
-    // The keys go back to the slide, which had them before the board opened.
-    frameRef.current?.focus();
-  }, [wakeHud]);
+  useLayoutEffect(() => {
+    if (overviewOpen && !speaker && ackState.blackout) closeOverview();
+  }, [overviewOpen, speaker, ackState.blackout, closeOverview]);
   const pickSlide = useCallback((index: number) => {
     const slide = slides[index];
     // The slide that already shows keeps its build step.
@@ -485,10 +497,10 @@ export function PresenterView({
     >
       <HudButton icon="chevronLeft" label="Previous (←)" disabled={atStart} onClick={() => { void sendCommand({ cmd: "prev" }); }} />
       {/* The button is the target itself: a tooltip takes `aria-expanded` and `aria-haspopup` away from a child it wraps. */}
-      <Tooltip content="All slides (G)" placement="top" hoverOpenDelay={350} disabled={overviewOpen}
+      <Tooltip content={t("All slides (G)")} placement="top" hoverOpenDelay={350} disabled={overviewOpen}
         renderTarget={({ isOpen: _open, ref, className, ...target }) => (
-          <button {...target} ref={ref} type="button" className={`${className ?? ""} slides-present-counter`} aria-label={`Slide ${position} — all slides`} aria-haspopup="dialog" aria-expanded={overviewOpen}
-            data-active={overviewOpen || undefined} disabled={slides.length === 0} onClick={() => { if (overviewOpen) closeOverview(); else setOverviewOpen(true); }}>
+          <button {...target} ref={ref} type="button" className={`${className ?? ""} slides-present-counter`} aria-label={t("Slide {position} — all slides", { position })} aria-haspopup="dialog" aria-expanded={overviewOpen}
+            data-active={overviewOpen || undefined} disabled={slides.length === 0 || (!speaker && ackState.blackout)} onClick={() => { if (overviewOpen) closeOverview(); else openOverview(); }}>
             <AppIcon name="grid" size={13} />
             <span>{presentCounter(activeIdx, slideCount)}</span>
             {ackState.maxStep > 0 && <span className="slides-present-step">· {ackState.step}/{ackState.maxStep}</span>}
@@ -560,7 +572,7 @@ export function PresenterView({
               sandbox="allow-scripts"
               allow=""
               referrerPolicy="no-referrer"
-              onLoad={() => { frameRef.current?.focus(); }}
+              onLoad={() => { if (!overviewOpen) frameRef.current?.focus(); }}
             />
           </>
         ) : (
@@ -611,12 +623,11 @@ export function PresenterView({
               </div>
             </section>
 
-            <SpeakerFilmstrip slides={audienceSlides} activeIndex={activeIdx} previewOf={previewOf}
-              onPick={index => { const slide = slides[index]; if (slide) void sendCommand({ cmd: "jump", slideId: slide.id, step: 0 }); }}
-              onOpenOverview={() => setOverviewOpen(true)} />
+            <SpeakerFilmstrip slides={audienceSlides} activeIndex={activeIdx}
+              onPick={pickSlide} onOpenOverview={openOverview} />
           </div>
         )}
-        {overviewOpen && <SlideOverview slides={audienceSlides} activeIndex={activeIdx} previewOf={previewOf} onPick={pickSlide} onClose={closeOverview} />}
+        {overviewOpen && <SlideOverview slides={audienceSlides} activeIndex={activeIdx} onPick={pickSlide} onClose={closeOverview} />}
         {hud}
       </PortalProvider>
     </div>

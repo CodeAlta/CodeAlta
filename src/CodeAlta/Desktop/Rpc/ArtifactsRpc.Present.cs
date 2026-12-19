@@ -38,7 +38,8 @@ internal sealed partial class ArtifactsService
                 if (string.Equals(after.Revision ?? string.Empty, revBefore, StringComparison.Ordinal))
                 {
                     var slides = show.Slides
-                        .Select(static s => new ArtifactPresentSpeakerSlideDto(s.Id, s.Title, s.StepCount, s.NotesMarkdown, s.Transition))
+                        .Select(static s => new ArtifactPresentSpeakerSlideDto(s.Id, s.Title, s.StepCount, s.NotesMarkdown, s.Transition,
+                            s.PreviewUrl, s.Width, s.Height, s.Mode))
                         .ToArray();
                     return new("ok", show.ShowId, show.FrozenRevision, show.SlideCount, show.AudienceUrl, Slides: slides);
                 }
@@ -124,7 +125,11 @@ internal sealed record ArtifactPresentSpeakerSlideDto(
     string Title,
     int StepCount,
     string? NotesMarkdown,
-    string Transition);
+    string Transition,
+    string? PreviewUrl,
+    int Width,
+    int Height,
+    string Mode);
 
 /// <summary>Result of starting a frozen audience-only presentation show.</summary>
 internal sealed record ArtifactPresentStartResponse(

@@ -10,7 +10,11 @@ internal sealed record PresentationSpeakerSlide(
     string Title,
     int StepCount,
     string? NotesMarkdown,
-    string Transition);
+    string Transition,
+    string? PreviewUrl,
+    int Width,
+    int Height,
+    string Mode);
 
 /// <summary>Snapshot metadata for an active audience-safe presentation show.</summary>
 internal sealed record PresentationShowSnapshot(
@@ -90,12 +94,25 @@ internal sealed class PresentationShowController
             allowlisted[rel] = (bytes, SlidesHtmlBundler.MimeTypeForExtension(Path.GetExtension(rel)));
         }
 
-        var speakerSlides = compiled.Scene.Slides
-            .Where(static s => !s.Skipped)
-            .Select(static s => new PresentationSpeakerSlide(s.Id, s.Title, s.StepCount, s.NotesMarkdown, s.Transition))
-            .ToArray();
+        // A board thumbnail must never load mutable draft HTML. Freeze only visible, freshly compiled
+        // documents, after media: if the budget is tight the remaining slides use their title instead.
+        var visible = compiled.Scene.Slides.Where(static slide => !slide.Skipped).ToArray();
+        foreach (var slide in visible)
+        {
+            if (compiled.CompiledFiles is not { } files || !files.TryGetValue(slide.HtmlFile, out var bytes)
+                || capturedBytes + bytes.LongLength > DesktopArtifactViews.MaximumAudienceShowBytes)
+                continue;
+            allowlisted[slide.HtmlFile] = (bytes, ArtifactContent.ContentTypeOf(slide.HtmlFile));
+            capturedBytes += bytes.LongLength;
+        }
+
         if (_views.TryOpenAudienceSnapshot(view.Token, view.Folder, revision, allowlisted) is not { } snapshot)
             return null;
+
+        var speakerSlides = visible.Select(s => new PresentationSpeakerSlide(
+            s.Id, s.Title, s.StepCount, s.NotesMarkdown, s.Transition,
+            allowlisted.ContainsKey(s.HtmlFile) ? snapshot.Prefix + s.HtmlFile : null,
+            compiled.Scene.CanvasWidth, compiled.Scene.CanvasHeight, s.Mode)).ToArray();
 
         return new PresentationShowSnapshot(snapshot.Token, view.Token, revision, speakerSlides.Length, snapshot.IndexUrl, speakerSlides);
     }

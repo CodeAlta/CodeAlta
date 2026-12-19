@@ -45,6 +45,8 @@ public sealed class SlidesAudienceIsolationTests
             // Tampering with index.html on disk before Start MUST NOT leak into the frozen show because Start compiles in memory.
             File.WriteAllText(Path.Combine(folder, "index.html"), "<html><body>TAMPERED_INDEX_ON_DISK</body></html>", new UTF8Encoding(false));
 
+            File.WriteAllText(Path.Combine(folder, "generated", "slides", "intro.html"), NotesSentinel, new UTF8Encoding(false));
+
             var secret = new byte[32];
             var fakeHelper = Encoding.UTF8.GetBytes("/* DESKTOP_HELPER_BRIDGE_INJECTED */");
             var views = new DesktopArtifactViews(() => secret, fakeHelper);
@@ -80,6 +82,17 @@ public sealed class SlidesAudienceIsolationTests
             Assert.IsFalse(indexBody.Contains(ReviewSentinel, StringComparison.Ordinal), "Review comments must NEVER appear in audience HTML.");
             Assert.IsFalse(indexBody.Contains("window.prompt(", StringComparison.Ordinal), "Audience player must use in-page jump UI instead of sandbox-blocked window.prompt.");
 
+            // The board uses only visible slides compiled in memory, never the editable draft files.
+            var previewUrl = show.Slides.Single().PreviewUrl;
+            Assert.AreEqual(audiencePrefix + "generated/slides/intro.html", previewUrl);
+            var preview = views.GetResponse(Req(previewUrl!, NeoResourceKind.Document));
+            Assert.IsNotNull(preview);
+            Assert.AreEqual(200, preview.StatusCode);
+            var previewBody = Text(preview);
+            StringAssert.Contains(previewBody, "Frozen Public Title");
+            Assert.IsFalse(previewBody.Contains(NotesSentinel, StringComparison.Ordinal));
+            Assert.IsFalse(previewBody.Contains("DESKTOP_HELPER_BRIDGE_INJECTED", StringComparison.Ordinal));
+
             var assetResp = views.GetResponse(Req(audiencePrefix + "assets/pixel.png", NeoResourceKind.Image));
             Assert.IsNotNull(assetResp);
             Assert.AreEqual(200, assetResp!.StatusCode);
@@ -87,7 +100,7 @@ public sealed class SlidesAudienceIsolationTests
             Assert.AreEqual("*", assetResp.Headers["Access-Control-Allow-Origin"]);
 
             // 2. Source Markdown, review, unused assets, and Desktop helper path MUST all return 404 on the audience route.
-            foreach (var blocked in new[] { "deck.md", "slides/intro.md", "review/comments.json", "assets/unused-secret.txt", "_codealta/helper.js", "__codealta/helper.js", "generated/deck.json" })
+            foreach (var blocked in new[] { "deck.md", "slides/intro.md", "review/comments.json", "assets/unused-secret.txt", "_codealta/helper.js", "__codealta/helper.js", "generated/deck.json", "generated/slides/hidden.html" })
             {
                 var blockedResp = views.GetResponse(Req(audiencePrefix + blocked, NeoResourceKind.Fetch));
                 Assert.AreEqual(404, blockedResp!.StatusCode, $"Audience route MUST refuse `{blocked}` with 404.");
@@ -96,6 +109,7 @@ public sealed class SlidesAudienceIsolationTests
             // 3. Mutating deck.md and recompiling on disk AFTER starting the show does NOT alter the frozen audience snapshot.
             File.WriteAllText(Path.Combine(folder, "slides", "intro.md"), "<!-- slide id=\"intro\" -->\n# MUTATED_AFTER_START\n", new UTF8Encoding(false));
             SlidesCompiler.Compile(folder, writeOutputs: true);
+            Assert.AreEqual(previewBody, Text(views.GetResponse(Req(previewUrl!, NeoResourceKind.Document))!));
             var frozenAgain = views.GetResponse(Req(show.AudienceUrl, NeoResourceKind.Document));
             var frozenBody = Text(frozenAgain!);
             StringAssert.Contains(frozenBody, "Frozen Public Title");
@@ -105,6 +119,7 @@ public sealed class SlidesAudienceIsolationTests
             Assert.IsTrue(controller.Stop(show.ShowId));
             Assert.AreEqual(0, views.AudienceSnapshotCount);
             Assert.AreEqual(0, views.AudienceSnapshotTotalBytes);
+            Assert.AreEqual(404, views.GetResponse(Req(previewUrl!, NeoResourceKind.Document))!.StatusCode);
             var afterStop = views.GetResponse(Req(show.AudienceUrl, NeoResourceKind.Document));
             Assert.AreEqual(404, afterStop!.StatusCode, "Audience route must return 404 immediately after Stop.");
             Assert.AreEqual(NeoDecisionAction.Cancel, DesktopApplication.DecideNavigation(new NeoNavigationRequest(new Uri(show.AudienceUrl), false), views).Action);

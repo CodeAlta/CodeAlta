@@ -9,6 +9,7 @@ import {
 } from "./notesModel";
 
 export type NotesDrawerProps = Readonly<{
+  presenting?: boolean;
   slideId: string;
   slideTitle: string;
   slideNumber: number;
@@ -31,6 +32,7 @@ export type NotesDrawerProps = Readonly<{
  * draft that a change from elsewhere would replace is kept, and the bar offers to load what the deck now says.
  */
 export function NotesDrawer({
+  presenting,
   slideId,
   slideTitle,
   slideNumber,
@@ -168,6 +170,8 @@ export function NotesDrawer({
     });
   };
 
+  // Keep the draft in state, but no private editor text in the DOM behind the presentation.
+  if (presenting) return null;
   const speaking = estimateSpeakingDuration(draft);
   const shownHeight = clampNotesDrawerHeight(layout.height, columnHeight());
 

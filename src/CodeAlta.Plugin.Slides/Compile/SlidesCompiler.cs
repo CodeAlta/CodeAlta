@@ -86,7 +86,7 @@ public static class SlidesCompiler
     /// <param name="artifactFolder">Full path to the artifact folder.</param>
     /// <param name="writeOutputs">When true, writes changed generated outputs to disk (preserving last-good outputs on fatal syntax errors).</param>
     public static SlidesCompileResult Compile(string artifactFolder, bool writeOutputs = true)
-        => CompileCore(artifactFolder, writeOutputs, redistributableFontsOnly: false, SlidesPlayerNavigation.KeysOnly);
+        => CompileCore(artifactFolder, writeOutputs, forExport: false, SlidesPlayerNavigation.KeysOnly);
 
     /// <summary>
     /// Compiles an audience-safe offline <c>index.html</c> in memory (omitting non-redistributable local fonts
@@ -101,7 +101,7 @@ public static class SlidesCompiler
     /// </summary>
     public static (string IndexHtml, IReadOnlyList<ArtifactProblem> Diagnostics) BuildAudienceExportIndexHtml(string artifactFolder, SlidesPlayerNavigation navigation)
     {
-        var result = CompileCore(artifactFolder, writeOutputs: false, redistributableFontsOnly: true, navigation);
+        var result = CompileCore(artifactFolder, writeOutputs: false, forExport: true, navigation);
         var exportDiagnostics = new List<ArtifactProblem>(result.Diagnostics);
         foreach (var font in ArtifactFontCss.ReadCatalogFonts(artifactFolder))
         {
@@ -118,7 +118,7 @@ public static class SlidesCompiler
         return (result.AudienceHtml, exportDiagnostics);
     }
 
-    private static SlidesCompileResult CompileCore(string artifactFolder, bool writeOutputs, bool redistributableFontsOnly, SlidesPlayerNavigation navigation)
+    private static SlidesCompileResult CompileCore(string artifactFolder, bool writeOutputs, bool forExport, SlidesPlayerNavigation navigation)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(artifactFolder);
         var fullFolder = Path.GetFullPath(artifactFolder);
@@ -135,9 +135,9 @@ public static class SlidesCompiler
         var dsTokensCss = ReadOptionalThemeFile(fullFolder, "inputs/theme/tokens.css");
         var rawDsSlidesCss = ReadOptionalThemeFile(fullFolder, "inputs/theme/slides.css");
         var dsSlidesCss = rawDsSlidesCss is not null ? SlidesThemeBinding.SanitizeBoundSlidesCss(rawDsSlidesCss, diagnostics) : null;
-        var slideLocalFontsCss = ArtifactFontCss.EmitFontFaces(fullFolder, assetUrlPrefix: "../../", redistributableFontsOnly);
-        var generatedIndexLocalFontsCss = ArtifactFontCss.EmitFontFaces(fullFolder, assetUrlPrefix: "../", redistributableFontsOnly);
-        var indexLocalFontsCss = ArtifactFontCss.EmitFontFaces(fullFolder, assetUrlPrefix: "", redistributableFontsOnly);
+        var slideLocalFontsCss = ArtifactFontCss.EmitFontFaces(fullFolder, assetUrlPrefix: "../../", redistributableOnly: forExport);
+        var generatedIndexLocalFontsCss = ArtifactFontCss.EmitFontFaces(fullFolder, assetUrlPrefix: "../", redistributableOnly: forExport);
+        var indexLocalFontsCss = ArtifactFontCss.EmitFontFaces(fullFolder, assetUrlPrefix: "", redistributableOnly: forExport);
         var deckFontsKey = $"{ast.Frontmatter.Fonts?.Display ?? ""}|{ast.Frontmatter.Fonts?.Body ?? ""}|{ast.Frontmatter.Fonts?.Mono ?? ""}";
         var themeHash = SlidesMarkdownParser.ComputeSha256Hex(Utf8.GetBytes($"{theme.Id}|{deckFontsKey}|{deckCss ?? ""}|{dsTokensCss ?? ""}|{dsSlidesCss ?? ""}|{indexLocalFontsCss}"));
 
@@ -235,8 +235,8 @@ public static class SlidesCompiler
 
         // Emit standalone offline audience generated/index.html (strips notes, skipped slides, review, host RPC).
         // AudienceHtml stays root-relative for in-memory presentation shows, single-HTML export, and offline Web ZIP.
-        var indexHtml = BuildOfflineIndexHtml(scene, theme, visibleSlideHtmlFragments, deckCss, dsTokensCss, dsSlidesCss, indexLocalFontsCss, navigation, assetPrefix: "");
-        var generatedIndexHtml = BuildOfflineIndexHtml(scene, theme, generatedVisibleSlideHtmlFragments, deckCss, dsTokensCss, dsSlidesCss, generatedIndexLocalFontsCss, SlidesPlayerNavigation.KeysOnly, assetPrefix: "../");
+        var indexHtml = BuildOfflineIndexHtml(scene, theme, visibleSlideHtmlFragments, deckCss, dsTokensCss, dsSlidesCss, indexLocalFontsCss, navigation, assetPrefix: "", desktopShow: !forExport);
+        var generatedIndexHtml = BuildOfflineIndexHtml(scene, theme, generatedVisibleSlideHtmlFragments, deckCss, dsTokensCss, dsSlidesCss, generatedIndexLocalFontsCss, SlidesPlayerNavigation.KeysOnly, assetPrefix: "../", desktopShow: false);
         pendingFiles[GeneratedIndexDocument] = Utf8.GetBytes(generatedIndexHtml);
 
         // Build deterministic 3-way SHA-256 receipt (zero timestamps).
@@ -624,7 +624,8 @@ public static class SlidesCompiler
         string? dsSlidesCss,
         string? localFontsCss,
         SlidesPlayerNavigation navigation,
-        string assetPrefix = "")
+        string assetPrefix,
+        bool desktopShow)
     {
         var richFeatures = default(SlidesRichFeatures);
         foreach (var slide in visibleSlides)
@@ -671,7 +672,7 @@ public static class SlidesCompiler
           </style>
         </head>
         <body>
-          <main class="deck-viewport" id="deck-viewport" data-w="{{scene.CanvasWidth}}" data-h="{{scene.CanvasHeight}}">
+          <main class="deck-viewport" id="deck-viewport"{{(desktopShow ? " data-desktop-show" : "")}} data-w="{{scene.CanvasWidth}}" data-h="{{scene.CanvasHeight}}">
         """);
 
         for (var i = 0; i < visibleSlides.Count; i++)
@@ -680,7 +681,7 @@ public static class SlidesCompiler
             sb.Append("    <div class=\"deck-slide\" data-idx=\"").Append(i.ToString(CultureInfo.InvariantCulture))
               .Append("\" data-slide-id=\"").Append(Enc(m.Id))
               .Append("\" data-title=\"").Append(Enc(m.Title))
-              .Append("\" data-active=\"").Append(i == 0 ? "true" : "false").Append("\">\n")
+              .Append("\" data-active=\"").Append(i == 0 && !desktopShow ? "true" : "false").Append("\">\n")
               .Append(body).Append("\n    </div>\n");
         }
 
@@ -694,6 +695,8 @@ public static class SlidesCompiler
           (() => {
             const vp = document.getElementById('deck-viewport');
             const slides = Array.from(document.querySelectorAll('#deck-viewport > .deck-slide'));
+            const embedded = window.parent !== window;
+            const desktopShow = vp.hasAttribute('data-desktop-show');
             const hud = document.getElementById('deck-hud');
             const hudText = hud.querySelector('span');
             const blackout = document.getElementById('deck-blackout');
@@ -872,6 +875,7 @@ public static class SlidesCompiler
             };
             const setBlackout = (explicit) => {
               const next = typeof explicit === 'boolean' ? explicit : blackout.getAttribute('data-on') !== 'true';
+              if (next) overview.close();
               blackout.setAttribute('data-on', next ? 'true' : 'false');
               return publishState();
             };
@@ -880,8 +884,7 @@ public static class SlidesCompiler
             // The position and the pointer show while the pointer moves; two seconds later the slide is alone again.
             let idleTimer = 0;
             let toldAt = 0;
-            const embedded = window.parent && window.parent !== window;
-            if (embedded) hud.style.display = 'none';
+            if (embedded || desktopShow) hud.style.display = 'none';
             const wake = () => {
               // The window that shows the player has its own controls: it is told that the pointer moves, at most twice a second.
               if (embedded && Date.now() - toldAt > 400) {
@@ -910,7 +913,7 @@ public static class SlidesCompiler
             const handleCommand = (msg) => {
               if (!msg) return getState();
               if (msg.cmd === 'host') {
-                hostOverview = msg.overview === true;
+                hostOverview = embedded && (desktopShow || msg.overview === true);
                 if (hostOverview) overview.close();
                 return getState();
               }
@@ -930,20 +933,26 @@ public static class SlidesCompiler
                 const targetIdx = typeof msg.slideId === 'string'
                   ? slides.findIndex(s => s.dataset.slideId === msg.slideId)
                   : Number(msg.index);
-                if (targetIdx >= 0 && targetIdx < slides.length) return show(targetIdx, Number(msg.step) || 0);
+                if (Number.isInteger(targetIdx) && targetIdx >= 0 && targetIdx < slides.length) return show(targetIdx, Number(msg.step) || 0);
               }
               return publishState();
             };
             window.__codealtaPresentCommand = handleCommand;
             window.__codealtaPresentState = getState;
             window.addEventListener('message', (e) => {
-              if (e.source !== window.parent) return;
+              if (!embedded || e.source !== window.parent) return;
               const msg = e.data;
               if (!msg || msg.type !== 'codealta.slides.present.command') return;
               handleCommand(msg);
             });
             window.addEventListener('keydown', (e) => {
+              if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey) return;
+              if (e.shiftKey && e.key !== 'Tab' && e.key.length > 1) return;
+              if (e.repeat && (e.key === 'Escape' || e.key === 'Enter')) { e.preventDefault(); return; }
               if (overview.isOpen()) { overview.key(e); return; }
+              if (e.repeat && ['b', 'B', 'p', 'P', '.'].includes(e.key)) return;
+              if (e.target instanceof Element && vp.contains(e.target) &&
+                  e.target.closest('a,button,input,select,textarea,summary,video,audio,[contenteditable],[role="button"],[role="textbox"]')) return;
               if (e.key === 'Escape') {
                 e.preventDefault();
                 try { if (window.parent && window.parent !== window) window.parent.postMessage({ type: 'codealta.slides.present.exit' }, '*'); } catch {}
@@ -953,14 +962,23 @@ public static class SlidesCompiler
               else if (e.key === 'End') { e.preventDefault(); show(slides.length - 1, 0); }
               else if (e.key === 'b' || e.key === 'B' || e.key === '.') { setBlackout(); }
               else if (e.key === 'p' || e.key === 'P') { togglePauseMotion(); }
-              else if ((e.key === 'g' || e.key === 'G') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+              else if ((e.key === 'g' || e.key === 'G') && !e.repeat && !getState().blackout) {
                 e.preventDefault();
                 if (!hostOverview) overview.open();
                 else try { window.parent.postMessage({ type: 'codealta.slides.present.overview' }, '*'); } catch {}
               }
             });
             fit();
-            show(0, 0);
+            // The separate audience window starts at the acknowledged position, without playing a transition from slide one.
+            if (desktopShow && !embedded) {
+              const initial = new URLSearchParams(location.hash.slice(1));
+              const position = Number(initial.get('index')), build = Number(initial.get('step'));
+              if (Number.isInteger(position) && position >= 0 && position < slides.length) idx = position;
+              if (Number.isInteger(build)) step = build;
+              blackout.dataset.on = String(initial.get('blackout') === 'true');
+              document.documentElement.dataset.motionPaused = String(initial.get('paused') === 'true');
+            }
+            show(idx, step);
           })();
           </script>
         """);

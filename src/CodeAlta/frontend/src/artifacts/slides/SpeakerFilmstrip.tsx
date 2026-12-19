@@ -2,14 +2,13 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { Tooltip } from "@blueprintjs/core";
 import { AppIcon } from "../../AppIcon";
 import { SlideThumb } from "../../stage/SlideThumb";
-import type { PresenterSlidePreview } from "./PresenterView";
+import { useShellLanguage } from "../../shellLanguage";
+import type { SlideOverviewSlide } from "./SlideOverview";
 
 export type SpeakerFilmstripProps = Readonly<{
-  slides: readonly Readonly<{ id: string; title: string }>[];
+  slides: readonly SlideOverviewSlide[];
   /** The slide that shows. */
   activeIndex: number;
-  /** The compiled slide the audience sees, for its picture; null when there is none. */
-  previewOf?: (slideId: string) => PresenterSlidePreview | null;
   /** Goes to a slide, by its place in the deck. */
   onPick: (index: number) => void;
   /** Opens the board of all slides. */
@@ -20,7 +19,8 @@ export type SpeakerFilmstripProps = Readonly<{
  * The slides of the show in a row under the speaker console: their pictures, numbers and titles. The slide that shows
  * stays in the middle of the row; the wheel and the two buttons at its ends scroll it.
  */
-export function SpeakerFilmstrip({ slides, activeIndex, previewOf, onPick, onOpenOverview }: SpeakerFilmstripProps) {
+export function SpeakerFilmstrip({ slides, activeIndex, onPick, onOpenOverview }: SpeakerFilmstripProps) {
+  const { t } = useShellLanguage();
   const scrollRef = useRef<HTMLDivElement>(null);
   // Whether slides wait beyond each end of the row.
   const [more, setMore] = useState<Readonly<{ before: boolean; after: boolean }>>({ before: false, after: false });
@@ -77,17 +77,17 @@ export function SpeakerFilmstrip({ slides, activeIndex, previewOf, onPick, onOpe
   };
 
   return (
-    <nav className="slides-speaker-strip" aria-label="Slides">
-      <Tooltip content="All slides (G)" placement="top" hoverOpenDelay={350}>
+    <nav className="slides-speaker-strip" aria-label={t("Slides")}>
+      <Tooltip content={t("All slides (G)")} placement="top" hoverOpenDelay={350}>
         <button type="button" className="slides-speaker-strip-all" onClick={onOpenOverview}>
           <AppIcon name="grid" size={16} />
-          <span>All slides</span>
+          <span>{t("All slides")}</span>
         </button>
       </Tooltip>
       <div className="slides-speaker-strip-track" data-more-before={more.before || undefined} data-more-after={more.after || undefined}>
         <div ref={scrollRef} className="slides-speaker-strip-row" onScroll={measure}>
           {slides.map((slide, index) => {
-            const preview = previewOf?.(slide.id) ?? null;
+            const preview = slide.preview;
             return (
               <button
                 key={slide.id}
@@ -96,7 +96,7 @@ export function SpeakerFilmstrip({ slides, activeIndex, previewOf, onPick, onOpe
                 data-index={index}
                 data-active={index === activeIndex || undefined}
                 aria-current={index === activeIndex ? "true" : undefined}
-                aria-label={slide.title ? `Slide ${index + 1}: ${slide.title}` : `Slide ${index + 1}`}
+                aria-label={slide.title ? t("Slide {number}: {title}", { number: index + 1, title: slide.title }) : t("Slide {number}", { number: index + 1 })}
                 title={slide.title}
                 onClick={() => onPick(index)}
               >
@@ -112,12 +112,12 @@ export function SpeakerFilmstrip({ slides, activeIndex, previewOf, onPick, onOpe
           })}
         </div>
         {more.before && (
-          <button type="button" className="slides-speaker-strip-page" data-side="before" aria-label="Earlier slides" tabIndex={-1} onClick={() => page(-1)}>
+          <button type="button" className="slides-speaker-strip-page" data-side="before" aria-label={t("Earlier slides")} tabIndex={-1} onClick={() => page(-1)}>
             <AppIcon name="chevronLeft" size={16} />
           </button>
         )}
         {more.after && (
-          <button type="button" className="slides-speaker-strip-page" data-side="after" aria-label="Later slides" tabIndex={-1} onClick={() => page(1)}>
+          <button type="button" className="slides-speaker-strip-page" data-side="after" aria-label={t("Later slides")} tabIndex={-1} onClick={() => page(1)}>
             <AppIcon name="chevronRight" size={16} />
           </button>
         )}

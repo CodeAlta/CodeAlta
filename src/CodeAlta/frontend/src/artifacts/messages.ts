@@ -1,5 +1,19 @@
 // English source keys; translations in es, fr, de, ja, zh-CN order.
 export const artifactMessages = {
+  // The board and filmstrip of a slide show.
+  "All slides": ["Todas las diapositivas", "Toutes les diapositives", "Alle Folien", "すべてのスライド", "所有幻灯片"],
+  "All slides (G)": ["Todas las diapositivas (G)", "Toutes les diapositives (G)", "Alle Folien (G)", "すべてのスライド (G)", "所有幻灯片 (G)"],
+  "Slide {position} — all slides": ["Diapositiva {position} — todas las diapositivas", "Diapositive {position} — toutes les diapositives", "Folie {position} — alle Folien", "スライド {position} — すべてのスライド", "幻灯片 {position} — 所有幻灯片"],
+  "Slides": ["Diapositivas", "Diapositives", "Folien", "スライド", "幻灯片"],
+  "Slide {number}": ["Diapositiva {number}", "Diapositive {number}", "Folie {number}", "スライド {number}", "幻灯片 {number}"],
+  "Slide {number}: {title}": ["Diapositiva {number}: {title}", "Diapositive {number} : {title}", "Folie {number}: {title}", "スライド {number}: {title}", "幻灯片 {number}：{title}"],
+  "1 slide": ["1 diapositiva", "1 diapositive", "1 Folie", "1 枚のスライド", "1 张幻灯片"],
+  "{count} slides": ["{count} diapositivas", "{count} diapositives", "{count} Folien", "{count} 枚のスライド", "{count} 张幻灯片"],
+  "Slide number or title": ["Número o título de la diapositiva", "Numéro ou titre de la diapositive", "Foliennummer oder Titel", "スライド番号またはタイトル", "幻灯片编号或标题"],
+  "Find a slide": ["Buscar una diapositiva", "Rechercher une diapositive", "Folie suchen", "スライドを検索", "查找幻灯片"],
+  "No slide matches": ["No hay diapositivas coincidentes", "Aucune diapositive ne correspond", "Keine passende Folie", "一致するスライドはありません", "没有匹配的幻灯片"],
+  "Earlier slides": ["Diapositivas anteriores", "Diapositives précédentes", "Vorherige Folien", "前のスライド", "前面的幻灯片"],
+  "Later slides": ["Diapositivas siguientes", "Diapositives suivantes", "Weitere Folien", "次のスライド", "后面的幻灯片"],
   // The tab of an artifact: a page, slides or a design shown in a frame of its own.
   "Artifact": ["Artefacto", "Artefact", "Artefakt", "アーティファクト", "工件"],
   "Opening the artifact…": ["Abriendo el artefacto…", "Ouverture de l’artefact…", "Artefakt wird geöffnet…", "アーティファクトを開いています…", "正在打开工件…"],

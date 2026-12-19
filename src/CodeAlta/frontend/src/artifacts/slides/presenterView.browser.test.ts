@@ -12,7 +12,7 @@ const shownCount = 'document.querySelector(".slides-overview-count")?.textConten
 // What only the speaker may read is nowhere in the page: not in its text, not in an attribute, not in a picture of a slide.
 const notesInPage = `document.documentElement.outerHTML.includes(${fixture}.notesMark)`;
 
-const keyCodes: Readonly<Record<string, number>> = { ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, End: 35, Home: 36, g: 71 };
+const keyCodes: Readonly<Record<string, number>> = { Tab: 9, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, End: 35, Home: 36, g: 71 };
 /** Presses a key of the keyboard, which goes to what has the focus: the page, or the slide in its frame. */
 async function press(page: ReviewPage, key: string) {
   const code = keyCodes[key]!;
@@ -130,6 +130,104 @@ test("the board of a show goes to a slide by its picture, its number or its titl
   }
 });
 
+test("a replacement show never inherits notes, a pending speaker window or a draft preview", { skip: !browserExecutable, timeout: testLimit(120_000) }, async () => {
+  const page = await open();
+  try {
+    await page.evaluate(`${fixture}.delayOpening(); void ${fixture}.controller.current.openSpeaker()`);
+    await page.clickOn('document.querySelector(".slides-present-counter")');
+    await page.until(`!!${board}`);
+    await page.type("topic");
+    await page.evaluate(`${fixture}.mount(5)`);
+    await page.until(`!${board} && ${counter} === "1/5"`);
+    await page.evaluate(`${fixture}.finishOpening()`);
+    await page.frames();
+    assert.equal(await page.value(notesInPage), false);
+    assert.equal(await page.value(`${fixture}.controller.current.getState().speaker`), false);
+    await page.evaluate(`${fixture}.changeDraft(5)`);
+    await page.until('!!document.querySelector(\'.slides-present-hud [aria-label*="restart"]\')');
+    await page.clickOn('document.querySelector(".slides-present-counter")');
+    await page.until(`!!${board}`);
+    assert.equal(await page.value(shownCount), "5 slides");
+    await page.until('document.querySelectorAll(".slides-overview-thumb iframe").length === 4');
+    assert.equal(await page.value('document.querySelectorAll(".slides-overview-thumb-empty").length'), 1);
+    await page.type("private-notes");
+    await page.until(`${shownCount} === "0 of 5"`);
+    await page.key("Enter");
+    assert.equal(await page.value(`!!${board}`), true);
+    assert.deepEqual(page.errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
+test("board owns focus, respects composition, modifiers and repeats, and reveals selection on resize", { skip: !browserExecutable, timeout: testLimit(120_000) }, async () => {
+  const page = await open();
+  try {
+    const input = 'document.querySelector(".slides-overview-find")';
+    await page.clickOn('document.querySelector(".slides-present-counter")');
+    await page.until(`!!${board}`);
+    await page.evaluate(`for (const options of [{key:"Escape",isComposing:true},{key:"Enter",repeat:true},{key:"ArrowDown",shiftKey:true},{key:"Escape",ctrlKey:true}])
+      document.activeElement.dispatchEvent(new KeyboardEvent("keydown", {...options,bubbles:true}))`);
+    await page.frames();
+    assert.equal(await page.value(selected), 0);
+    await press(page, "Tab");
+    await press(page, "Tab");
+    assert.equal(await page.value(`document.activeElement === ${input}`), true);
+    await press(page, "End");
+    await page.until(`${selected} === 37`);
+    await size(page, 850, 600);
+    await page.until('document.querySelector(".slides-overview-cell[data-selected]").getBoundingClientRect().bottom <= document.querySelector(".slides-present-hud").getBoundingClientRect().top');
+    await page.key("Escape");
+    await page.until(`!${board}`);
+    await page.evaluate(`for (const options of [{key:"Escape",repeat:true},{key:"g",isComposing:true},{key:"g",metaKey:true},{key:"g",altKey:true}])
+      window.dispatchEvent(new KeyboardEvent("keydown", options))`);
+    await page.frames();
+    assert.equal(await page.value(`${fixture}.exits`), 0);
+    assert.equal(await page.value(`!!${board}`), false);
+    assert.deepEqual(page.errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
+test("the editor hides private notes while presenting; only the player can request the localized board", { skip: !browserExecutable, timeout: testLimit(120_000) }, async () => {
+  const page = await open();
+  try {
+    await page.evaluate(`${fixture}.drawer(false)`);
+    await page.until(notesInPage);
+    await page.evaluate(`${fixture}.drawer(true)`);
+    await page.until(`!${notesInPage}`);
+    await page.evaluate(`${fixture}.drawer(false)`);
+    await page.until(notesInPage);
+    await page.evaluate(`${fixture}.french()`);
+    await page.until(`${counter} === "1/38"`);
+    const send = `${fixture}.controller.current.sendCommand`;
+    await page.evaluate(`window.dispatchEvent(new MessageEvent('message', { source: window, origin: 'null', data: {type: 'codealta.slides.present.overview'} }));
+      window.dispatchEvent(new MessageEvent('message', { source: document.querySelector('.slides-present-frame').contentWindow, origin: 'https://other.invalid', data: {type: 'codealta.slides.present.overview'} }))`);
+    await page.frames();
+    assert.equal(await page.value(`!!${board}`), false);
+    await page.clickOn('document.querySelector(".slides-present-counter")');
+    await page.until(`!!${board}`);
+    assert.equal(await page.value(shownCount), "38 diapositives");
+    assert.equal(await page.value(`${board}.getAttribute("aria-label")`), "Toutes les diapositives");
+    await page.evaluate(`void ${send}({ cmd:"jump", index:7 })`);
+    await page.until(`!${board} && ${counter} === "8/38"`);
+    await press(page, "g");
+    await page.until(`!!${board} && ${selected} === 7`);
+    await page.evaluate(`void ${send}({ cmd:"blackout", on:true })`);
+    await page.until(`!${board} && document.querySelector(".slides-present-counter").disabled`);
+    await page.evaluate(`void ${send}({ cmd:"pauseMotion", paused:true })`);
+    await page.until(`${fixture}.controller.current.getState().paused`);
+    assert.equal(await page.value(notesInPage), false);
+    await page.evaluate(`void ${fixture}.controller.current.openSpeaker()`);
+    await page.until('!!document.querySelector(".slides-speaker")');
+    assert.equal(await page.value(`${fixture}.audienceHash`), "#index=7&step=0&blackout=true&paused=true");
+    assert.deepEqual(page.errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
 test("the speaker view shows the slides of the deck in a row of pictures and opens the board", { skip: !browserExecutable, timeout: testLimit(120_000) }, async () => {
   const page = await open();
   try {
@@ -173,6 +271,7 @@ test("the speaker view shows the slides of the deck in a row of pictures and ope
     await page.until('!!document.querySelector(\'.slides-speaker-strip-item[data-index="29"] iframe\')');
     await page.until(`!!document.querySelector('.slides-speaker-strip-page[data-side="before"]')`);
 
+    assert.equal(await page.value('document.activeElement?.classList.contains("slides-speaker-strip-all")'), true);
     // The wheel scrolls the row sideways, and the button at its end shows the slides before.
     const scrolled = `${row}.scrollLeft`;
     const start = await page.value<number>(scrolled);

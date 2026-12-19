@@ -2,7 +2,7 @@ namespace CodeAlta.Plugin.Slides.Compile;
 
 /// <summary>
 /// The board of all slides of the offline player: a grid of small copies of the slides, made from the slides of the page
-/// itself, with a box that finds a slide by its number or its title. <c>G</c> opens it in every deck; the position of
+/// itself, with a box that finds a slide by its number or its title. <c>G</c> opens it in an offline deck; the position of
 /// the player and the bar of <see cref="SlidesNavigationRuntime"/> open it with a click. A window that shows the player
 /// in a frame and has a board of its own says so (<c>cmd: 'host'</c>), and is told when <c>G</c> is pressed instead.
 /// </summary>
@@ -40,7 +40,7 @@ internal static class SlidesOverviewRuntime
             .deck-board-caption { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 9px 2px 0; color: #cbd5e1; font: 400 12.5px/1.3 system-ui, -apple-system, "Segoe UI", sans-serif; text-align: left; letter-spacing: normal; text-transform: none; }
             .deck-board-num { flex: none; min-width: 24px; padding: 2px 6px; border-radius: 6px; background: rgba(255,255,255,0.1); color: #e2e8f0; font-weight: 600; font-size: 11.5px; font-variant-numeric: tabular-nums; text-align: center; }
             .deck-board-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-            .deck-board-cell[data-current] .deck-board-num { background: #3b82f6; color: #fff; }
+            .deck-board-cell[data-current] .deck-board-num { background: #2563eb; color: #fff; }
             .deck-board-cell[data-current] .deck-board-title, .deck-board-cell[data-selected] .deck-board-title { color: #f8fafc; }
             .deck-board-none { position: absolute; top: 45%; left: 0; right: 0; margin: 0; color: #94a3b8; font: 400 15px/1.3 system-ui, -apple-system, "Segoe UI", sans-serif; text-align: center; }
             .deck-board-none[hidden] { display: none; }
@@ -67,13 +67,14 @@ internal static class SlidesOverviewRuntime
     /// <c>idx</c> and <c>show</c>, and before it defines <c>wake</c>: it defines <c>overview</c> and <c>hostOverview</c>.
     /// </summary>
     internal const string Script = """
-            // A window that shows the player in a frame and has its own board of slides says so: G is then its key.
-            let hostOverview = false;
+            // Desktop owns the board from the first keystroke. Other hosts can opt in with the host command.
+            let hostOverview = desktopShow && embedded;
             // The board of all slides: small copies of the slides in a grid, and a box that finds one by its number or its title.
             const overview = (() => {
               const root = document.documentElement;
               let board = null, grid = null, find = null, close = null, count = null, none = null, seen = null;
-              let cells = [], shown = [], selected = -1, stills = false;
+              let cells = [], shown = [], selected = -1, stills = false, opener = null;
+              const inertDocument = document.createElement('template').content.ownerDocument;
               const isOpen = () => root.dataset.deckBoard === 'true';
               const titleOf = (n) => slides[n].dataset.title || '';
               const make = (tag, className, text) => {
@@ -89,33 +90,53 @@ internal static class SlidesOverviewRuntime
                 const copy = make('div', 'deck-board-copy');
                 copy.inert = true;
                 copy.setAttribute('aria-hidden', 'true');
-                for (const child of slides[n].children) copy.appendChild(child.cloneNode(true));
-                for (const el of copy.querySelectorAll('script, iframe, object, embed, audio')) el.remove();
-                for (const media of copy.querySelectorAll('video')) {
+                // Import into a template document first: even detached media can start loading in a live document.
+                const fragment = inertDocument.createDocumentFragment();
+                for (const child of slides[n].children) fragment.appendChild(inertDocument.importNode(child, true));
+                const canvases = slides[n].querySelectorAll('canvas');
+                fragment.querySelectorAll('canvas').forEach((canvas, i) => {
+                  // Shader stills use the poster baked by the player. Other canvases need a bitmap, not just cloned markup.
+                  if (canvas.classList.contains('slide-shader-canvas')) canvas.remove();
+                  else if (canvas.width && canvas.height) canvas.getContext('2d')?.drawImage(canvases[i], 0, 0);
+                });
+                for (const el of fragment.querySelectorAll('script, iframe, object, embed, audio, source[src], track, animate, animateMotion, animateTransform, set')) el.remove();
+                for (const media of fragment.querySelectorAll('video')) {
+                  media.removeAttribute('src');
                   media.removeAttribute('autoplay');
                   media.removeAttribute('controls');
-                  media.muted = true;
-                  media.preload = 'metadata';
+                  media.preload = 'none';
                 }
-                for (const el of copy.querySelectorAll('[data-step-state]')) {
+                for (const el of fragment.querySelectorAll('[data-step-state]')) {
                   el.removeAttribute('data-step-state');
                   el.removeAttribute('aria-hidden');
                 }
                 const ids = new Map();
-                for (const el of copy.querySelectorAll('[id]')) {
-                  const id = `${el.id}-board-${n + 1}`;
-                  ids.set(el.id, id);
+                let serial = 0;
+                for (const el of fragment.querySelectorAll('[id]')) {
+                  let id;
+                  do { id = `deck-copy-${n}-${++serial}`; } while (document.getElementById(id));
+                  if (!ids.has(el.id)) ids.set(el.id, id);
                   el.id = id;
                 }
-                if (ids.size) {
-                  const renamed = (text) => text.replace(/#([^\s"'()<>{},;.:\[\]#]+)/g, (all, id) => ids.has(id) ? '#' + ids.get(id) : all);
-                  for (const el of copy.querySelectorAll('*')) {
-                    if (el.localName === 'style') { el.textContent = renamed(el.textContent); continue; }
-                    for (const attr of el.attributes) {
-                      if (attr.name !== 'id' && attr.name !== 'src' && attr.name !== 'srcset' && attr.value.includes('#')) attr.value = renamed(attr.value);
-                    }
+                const urls = text => text.replace(/url\(\s*(['"]?)#([^\s'"()]+)\1\s*\)/gi,
+                  (all, quote, id) => ids.has(id) ? 'url(#' + ids.get(id) + ')' : all);
+                for (const el of fragment.querySelectorAll('*')) {
+                  for (const attr of Array.from(el.attributes)) {
+                    const {name, value} = attr;
+                    if (/^on/i.test(name) || name === 'autofocus') el.removeAttributeNode(attr);
+                    else if (ids.size && /^(for|headers|list|aria-(labelledby|describedby|controls|owns|details|activedescendant|errormessage|flowto))$/.test(name))
+                      attr.value = value.replace(/\S+/g, id => ids.get(id) ?? id);
+                    else if ((name === 'href' || name === 'xlink:href') && value.startsWith('#') && ids.has(value.slice(1)))
+                      attr.value = '#' + ids.get(value.slice(1));
+                    else if (ids.size && value.includes('#') && /^(style|fill|stroke|clip-path|filter|mask|marker.*)$/.test(name))
+                      attr.value = urls(value);
+                  }
+                  if (ids.size && el.localName === 'style') {
+                    const css = el.textContent.replace(/#([\w-]+)(?=[^{}]*\{)/g, (all, id) => ids.has(id) ? '#' + ids.get(id) : all);
+                    el.textContent = urls(css);
                   }
                 }
+                copy.appendChild(fragment);
                 return copy;
               };
               // Only the slides near the visible part of the board hold a copy.
@@ -225,45 +246,57 @@ internal static class SlidesOverviewRuntime
                   const cell = e.target instanceof Element ? e.target.closest('.deck-board-cell') : null;
                   if (cell) pick(Number(cell.dataset.n));
                 });
-                if ('ResizeObserver' in window) new ResizeObserver(scale).observe(grid);
-                else window.addEventListener('resize', scale);
+                const resize = () => {
+                  if (!isOpen()) return;
+                  scale();
+                  if (selected >= 0) reveal(cells[selected], false);
+                };
+                if ('ResizeObserver' in window) new ResizeObserver(resize).observe(grid);
+                else window.addEventListener('resize', resize);
                 if ('IntersectionObserver' in window) {
                   seen = new IntersectionObserver((entries) => {
-                    for (const entry of entries) (entry.isIntersecting ? mount : unmount)(entry.target);
+                    if (isOpen()) for (const entry of entries) (entry.isIntersecting ? mount : unmount)(entry.target);
                   }, { root: grid, rootMargin: '60% 0px' });
-                  for (const cell of cells) seen.observe(cell);
                 }
               };
 
               const open = () => {
-                if (isOpen() || !slides.length) return;
+                if (desktopShow || hostOverview || isOpen() || !slides.length || getState().blackout) return;
+                opener = document.activeElement;
+                wake();
                 if (!board) build();
                 root.dataset.deckBoard = 'true';
                 cells.forEach((cell, n) => {
-                  if (n === idx) cell.setAttribute('data-current', 'true');
-                  else cell.removeAttribute('data-current');
+                  cell.toggleAttribute('data-current', n === idx);
+                  cell.setAttribute('aria-current', String(n === idx));
                 });
                 find.value = '';
                 filter();
-                if (!seen) cells.forEach(mount);
+                if (seen) cells.forEach(cell => seen.observe(cell));
+                else cells.forEach(mount);
                 // A finger gets the box when it asks for it: the keyboard of a phone would hide half of the slides.
                 (window.matchMedia && window.matchMedia('(pointer: coarse)').matches ? board : find).focus({ preventScroll: true });
                 // A moving background gives its slide a still picture, once: the copies made after it show it.
                 if (!stills && typeof window.__codealtaFreezeShadersAsync === 'function') {
                   stills = true;
-                  Promise.resolve(window.__codealtaFreezeShadersAsync(null)).then(() => {
-                    if (typeof window.__codealtaResumeShaders === 'function') window.__codealtaResumeShaders();
+                  Promise.resolve().then(() => window.__codealtaFreezeShadersAsync(null)).finally(() => {
+                    window.__codealtaResumeShaders?.();
+                  }).then(() => {
+                    if (!isOpen()) return;
                     for (const cell of cells) {
                       if (cell.firstChild.firstChild && slides[Number(cell.dataset.n)].querySelector('.slide-shader-bg')) { unmount(cell); mount(cell); }
                     }
-                  }).catch(() => {});
+                  }).catch(() => { stills = false; });
                 }
               };
               function hide() {
                 if (!isOpen()) return;
                 delete root.dataset.deckBoard;
-                if (!seen) cells.forEach(unmount);
-                if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+                seen?.disconnect();
+                seen?.takeRecords();
+                for (const cell of cells) if (cell.firstChild.firstChild) unmount(cell);
+                if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
+                opener = null;
                 wake();
               }
               function pick(n) {
@@ -299,7 +332,7 @@ internal static class SlidesOverviewRuntime
                 else if (e.key === 'End' && !find.value) to = last;
                 else {
                   // A letter or a digit typed beside the box goes into it.
-                  if (e.target !== find && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) find.focus({ preventScroll: true });
+                  if (e.target !== find && e.key.length === 1 && e.key !== ' ') find.focus({ preventScroll: true });
                   return;
                 }
                 e.preventDefault();
