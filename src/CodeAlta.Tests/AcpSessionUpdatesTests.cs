@@ -159,6 +159,8 @@ public sealed class AcpSessionUpdatesTests
         var commands = AcpSessionUpdates.AvailableCommands([new AvailableCommand { Name = "review", Description = "Review the diff" }]);
         var mode = AcpSessionUpdates.CurrentMode("plan");
         var usage = AcpSessionUpdates.Usage(1200, 200000, new Cost { Amount = 0.25, Currency = "USD" });
+        var tokenUsage = AcpSessionUpdates.TokenUsage(new Usage { TotalTokens = 1500, InputTokens = 1200, OutputTokens = 300, CachedReadTokens = 800, CachedWriteTokens = 100, ThoughtTokens = 50 }, "claude-opus-5-5");
+        var tokenUsageNoModel = AcpSessionUpdates.TokenUsage(new Usage { TotalTokens = 400 });
         var info = AcpSessionUpdates.SessionInfo("Fix the parser", updatedAt: null);
 
         Assert.AreEqual("available_commands_update", commands.Kind);
@@ -169,6 +171,17 @@ public sealed class AcpSessionUpdatesTests
         Assert.AreEqual(1200, AcpJson.GetInt64(usage.Value, "used"));
         Assert.AreEqual(200000, AcpJson.GetInt64(usage.Value, "size"));
         Assert.AreEqual(0.25, AcpJson.GetDouble(usage.Value.GetProperty("cost"), "amount"));
+        Assert.AreEqual("token_usage", tokenUsage.Kind);
+        Assert.AreEqual("claude-opus-5-5", AcpJson.GetString(tokenUsage.Value, "model"));
+        Assert.AreEqual(1500, AcpJson.GetInt64(tokenUsage.Value.GetProperty("usage"), "totalTokens"));
+        Assert.AreEqual(1200, AcpJson.GetInt64(tokenUsage.Value.GetProperty("usage"), "inputTokens"));
+        Assert.AreEqual(300, AcpJson.GetInt64(tokenUsage.Value.GetProperty("usage"), "outputTokens"));
+        Assert.AreEqual(800, AcpJson.GetInt64(tokenUsage.Value.GetProperty("usage"), "cachedReadTokens"));
+        Assert.AreEqual(100, AcpJson.GetInt64(tokenUsage.Value.GetProperty("usage"), "cachedWriteTokens"));
+        Assert.AreEqual(50, AcpJson.GetInt64(tokenUsage.Value.GetProperty("usage"), "thoughtTokens"));
+        Assert.AreEqual("token_usage", tokenUsageNoModel.Kind);
+        Assert.IsFalse(tokenUsageNoModel.Value.TryGetProperty("model", out _));
+        Assert.AreEqual(400, AcpJson.GetInt64(tokenUsageNoModel.Value.GetProperty("usage"), "totalTokens"));
         Assert.AreEqual("session_info_update", info.Kind);
         Assert.AreEqual("Fix the parser", AcpJson.GetString(info.Value, "title"));
         Assert.IsFalse(info.Value.TryGetProperty("updatedAt", out _));

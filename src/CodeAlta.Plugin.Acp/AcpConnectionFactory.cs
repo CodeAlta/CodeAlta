@@ -145,8 +145,8 @@ internal static class AcpClientInfo
 
     /// <summary>
     /// The capabilities of CodeAlta as a client: no file system and no terminal of its own (the agent uses its own
-    /// tools, and asks before it runs them); a sign-in in a terminal; structured plans, boolean config options, notices
-    /// and compactions; and form elicitation when the session can present live questions to the user.
+    /// tools, and asks before it runs them); a sign-in in a terminal; structured plans, boolean config options, notices,
+    /// compactions and per-call token usage; and form elicitation when the session can present live questions to the user.
     /// Cursor offers its models with their parameters (effort, context, fast) as options of their own, the way the
     /// protocol names them, to a client that says <c>parameterizedModelPicker</c>; else one fixed variant of each model.
     /// </summary>
@@ -164,6 +164,7 @@ internal static class AcpClientInfo
                 Compaction = new CompactionCapabilities(),
                 ConfigOptions = new SessionConfigOptionsCapabilities { Boolean = new BooleanConfigOptionCapabilities() },
                 Notices = new NoticeCapabilities(),
+                TokenUsage = new TokenUsageCapabilities(),
             },
             Meta = new Dictionary<string, JsonElement>(StringComparer.Ordinal)
             {

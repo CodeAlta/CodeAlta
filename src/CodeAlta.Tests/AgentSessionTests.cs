@@ -915,6 +915,46 @@ public sealed partial class AgentSessionTests
     }
 
     [TestMethod]
+    public async Task AgentSession_SendAsync_PersistsAndStampsDurablePerCallUsageUpdates()
+    {
+        using var temp = TestTempDirectory.Create();
+        var store = new FileSystemAgentSessionStore(new AgentRuntimePathLayout(Path.Combine(temp.Path, "machine", "agents")));
+        var provider = CreateProvider();
+        var summary = CreateSummary("session-durable-usage");
+        var state = CreateState("session-durable-usage");
+        await store.UpsertSessionAsync(summary).ConfigureAwait(false);
+        await store.UpsertStateAsync(state).ConfigureAwait(false);
+
+        var session = new AgentSession(
+            ModelProviderIds.OpenAIResponses,
+            provider,
+            summary,
+            state,
+            [],
+            store,
+            new DurableUsageTurnExecutor(),
+            new AgentSessionCreateOptions
+            {
+                ProviderKey = provider.ProviderKey,
+                Model = "gpt-5.4",
+                WorkingDirectory = temp.Path,
+                OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)),
+            });
+
+        await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("Multi-call turn") }).ConfigureAwait(false);
+
+        var persisted = (await store.ReadEventsAsync(provider.ProtocolFamily, provider.ProviderKey, summary.SessionId).ConfigureAwait(false))
+            .OfType<AgentSessionUpdateEvent>()
+            .Where(static evt => evt.Kind == AgentSessionUpdateKind.UsageUpdated && evt.Usage?.LastOperation is not null)
+            .ToArray();
+        Assert.HasCount(2, persisted);
+        Assert.AreEqual("gpt-5.4", persisted[0].Usage!.LastOperation!.Model, "Durable per-call usage with omitted model must be stamped with the active run model.");
+        Assert.AreEqual(400L, persisted[0].Usage!.LastOperation!.InputTokens);
+        Assert.AreEqual("override-model", persisted[1].Usage!.LastOperation!.Model);
+        Assert.AreEqual(600L, persisted[1].Usage!.LastOperation!.InputTokens);
+    }
+
+    [TestMethod]
     public async Task AgentSession_ToolCallThatKeepsToolsLoaded_JournalsThem_AndAResumedSessionHasThemFromItsJournal()
     {
         using var temp = TestTempDirectory.Create();
@@ -7414,6 +7454,46 @@ public sealed partial class AgentSessionTests
                         AgentConversationRole.Assistant,
                         [new AgentMessagePart.Text("Recovered after reconnect.")]),
                 });
+    }
+
+    private sealed class DurableUsageTurnExecutor : IModelProviderTurnExecutor
+    {
+        public Task<AgentTurnResponse> ExecuteTurnAsync(
+            AgentTurnRequest request,
+            Func<AgentTurnDelta, CancellationToken, ValueTask> onUpdate,
+            CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+
+        public async Task<AgentTurnResponse> ExecuteTurnAsync(
+            AgentTurnRequest request,
+            Func<AgentTurnDelta, CancellationToken, ValueTask> onUpdate,
+            Func<AgentTurnSessionUpdate, CancellationToken, ValueTask> onSessionUpdate,
+            CancellationToken cancellationToken = default)
+        {
+            await onSessionUpdate(
+                    new AgentTurnSessionUpdate
+                    {
+                        Kind = AgentSessionUpdateKind.UsageUpdated,
+                        Message = "Token usage updated.",
+                        Durable = true,
+                        Usage = new AgentSessionUsage(
+                            LastOperation: new AgentOperationUsageSnapshot(InputTokens: 400, OutputTokens: 80),
+                            Scope: AgentUsageScope.LastOperation,
+                            Source: AgentUsageSource.ProviderUsage,
+                            UpdatedAt: DateTimeOffset.UtcNow),
+                    },
+                    cancellationToken)
+                .ConfigureAwait(false);
+            return new AgentTurnResponse
+            {
+                AssistantMessage = new AgentConversationMessage(AgentConversationRole.Assistant, [new AgentMessagePart.Text("Done.")]),
+                Usage = new AgentSessionUsage(
+                    LastOperation: new AgentOperationUsageSnapshot(Model: "override-model", InputTokens: 600, OutputTokens: 120),
+                    Scope: AgentUsageScope.LastOperation,
+                    Source: AgentUsageSource.ProviderUsage,
+                    UpdatedAt: DateTimeOffset.UtcNow),
+            };
+        }
     }
 
     private sealed class ScriptedTurnExecutor : IModelProviderTurnExecutor, IModelProviderModelCatalog, IAgentProviderScriptTools

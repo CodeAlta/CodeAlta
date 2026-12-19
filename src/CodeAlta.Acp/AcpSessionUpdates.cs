@@ -213,6 +213,32 @@ public static class AcpSessionUpdates
         });
     }
 
+    /// <summary>Creates a per-call token usage update (<c>token_usage</c>).</summary>
+    /// <param name="usage">The token counts reported by the model call.</param>
+    /// <returns>The update.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="usage"/> is <see langword="null"/>.</exception>
+    public static SessionUpdate TokenUsage(Usage usage) => TokenUsage(usage, model: null);
+
+    /// <summary>Creates a per-call token usage update (<c>token_usage</c>).</summary>
+    /// <param name="usage">The token counts reported by the model call.</param>
+    /// <param name="model">The optional model identifier that processed the call.</param>
+    /// <returns>The update.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="usage"/> is <see langword="null"/>.</exception>
+    public static SessionUpdate TokenUsage(Usage usage, string? model)
+    {
+        ArgumentNullException.ThrowIfNull(usage);
+        return Create("token_usage", writer =>
+        {
+            if (!string.IsNullOrWhiteSpace(model))
+            {
+                writer.WriteString("model", model);
+            }
+
+            writer.WritePropertyName("usage");
+            JsonSerializer.Serialize(writer, usage, AcpJsonSerializerContext.Default.Usage);
+        });
+    }
+
     /// <summary>Creates a change of the title or of the time of the last change of the session (<c>session_info_update</c>).</summary>
     /// <param name="title">The title, or <see langword="null"/> when it does not change.</param>
     /// <param name="updatedAt">The time of the last change in ISO 8601, or <see langword="null"/> when it does not change.</param>

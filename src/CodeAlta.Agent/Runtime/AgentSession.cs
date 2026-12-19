@@ -3387,22 +3387,9 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             response.Usage,
             usageIsIncremental: response.UsageIsIncremental);
 
-        if (effectiveUsage?.LastOperation is { } recordedOperation)
+        if (effectiveUsage?.LastOperation is not null)
         {
-            var effectiveModelForUsage = !string.IsNullOrWhiteSpace(recordedOperation.Model)
-                ? recordedOperation.Model
-                : _activeRunModelId ?? (_summary.ModelId ?? _options.Model);
-            var effectiveContextForUsage = _activeRunContextSize ?? _contextSize ?? recordedOperation.ContextSize;
-            var stampedOperation = recordedOperation with
-            {
-                Model = effectiveModelForUsage,
-                IsTemporaryOverride = _activeRunIsTemporaryOverride ? true : recordedOperation.IsTemporaryOverride,
-                ContextSize = effectiveContextForUsage,
-            };
-            effectiveUsage = effectiveUsage with { LastOperation = stampedOperation };
-            _lastUsageModelId = effectiveModelForUsage;
-            _lastUsageContextSize = effectiveContextForUsage;
-            _lastUsageWasTemporaryOverride = _activeRunIsTemporaryOverride;
+            effectiveUsage = StampOperationUsage(effectiveUsage, updateLastUsageTracking: true);
         }
 
         if (effectiveUsage is not null)
@@ -3594,6 +3581,33 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         await AppendEventsAsync([@event], AgentEventPersistenceMode.TransientOnly, cancellationToken).ConfigureAwait(false);
     }
 
+    private AgentSessionUsage StampOperationUsage(AgentSessionUsage usage, bool updateLastUsageTracking)
+    {
+        if (usage.LastOperation is not { } recordedOperation)
+        {
+            return usage;
+        }
+
+        var effectiveModelForUsage = !string.IsNullOrWhiteSpace(recordedOperation.Model)
+            ? recordedOperation.Model
+            : _activeRunModelId ?? (_summary.ModelId ?? _options.Model);
+        var effectiveContextForUsage = _activeRunContextSize ?? _contextSize ?? recordedOperation.ContextSize;
+        var stampedOperation = recordedOperation with
+        {
+            Model = effectiveModelForUsage,
+            IsTemporaryOverride = _activeRunIsTemporaryOverride ? true : recordedOperation.IsTemporaryOverride,
+            ContextSize = effectiveContextForUsage,
+        };
+        if (updateLastUsageTracking)
+        {
+            _lastUsageModelId = effectiveModelForUsage;
+            _lastUsageContextSize = effectiveContextForUsage;
+            _lastUsageWasTemporaryOverride = _activeRunIsTemporaryOverride;
+        }
+
+        return usage with { LastOperation = stampedOperation };
+    }
+
     private async ValueTask OnSessionUpdateAsync(
         AgentRunId runId,
         AgentTurnSessionUpdate update,
@@ -3606,6 +3620,10 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             RemoveTransientDraftDeltas(discardedAttemptId);
         }
 
+        var durable = update.Durable || update.Kind is AgentSessionUpdateKind.Reconnecting;
+        var usage = durable && update.Kind == AgentSessionUpdateKind.UsageUpdated && update.Usage?.LastOperation is not null
+            ? StampOperationUsage(update.Usage, updateLastUsageTracking: false)
+            : update.Usage;
         var @event = new AgentSessionUpdateEvent(
             ProviderId,
             SessionId,
@@ -3614,11 +3632,10 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             update.Kind,
             update.Message,
             update.Details,
-            Usage: update.Usage);
+            Usage: usage);
         // A retry or a fallback of the provider says what went wrong before the run ended (or recovered): the journal
         // keeps it for whoever reads the session later, and the log has it too. Other warnings stay transient.
-        var durable = update.Durable || update.Kind is AgentSessionUpdateKind.Reconnecting;
-        if (durable && LogManager.IsInitialized)
+        if (durable && update.Kind is not AgentSessionUpdateKind.UsageUpdated && LogManager.IsInitialized)
         {
             Logger.Warn($"Provider {update.Kind} session={SessionId} run={runId.Value} provider={_providerKey}: {AgentErrorData.RedactText(update.Message ?? string.Empty)} {FormatLogDetails(update.Details)}");
         }

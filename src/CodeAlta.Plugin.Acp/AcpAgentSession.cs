@@ -694,6 +694,24 @@ internal sealed partial class AcpAgentSession : IAsyncDisposable
                             cancellationToken)
                         .ConfigureAwait(false);
                     break;
+                case TokenUsageEvent tokenUsage:
+                    connection.SawTokenUsage = true;
+                    if (connection.PendingTokenUsage is { } earlier)
+                    {
+                        await onSessionUpdate(
+                                new AgentTurnSessionUpdate
+                                {
+                                    Kind = AgentSessionUpdateKind.UsageUpdated,
+                                    Message = "Token usage updated.",
+                                    Usage = CreateUsage(connection, _conversationCount, earlier.Usage, model: earlier.Model, includeWindow: false),
+                                    Durable = true,
+                                },
+                                cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+
+                    connection.PendingTokenUsage = tokenUsage;
+                    break;
                 case PlanEvent plan:
                     await onSessionUpdate(new AgentTurnSessionUpdate { Kind = AgentSessionUpdateKind.PlanUpdated, Message = plan.Text }, cancellationToken).ConfigureAwait(false);
                     break;
@@ -731,6 +749,20 @@ internal sealed partial class AcpAgentSession : IAsyncDisposable
                     _bridge.FailOutstanding($"{_options.AgentName} ended its turn before the tool call completed.");
                     if (ended.Failure is { } failure)
                     {
+                        if (connection.TakePendingTokenUsage() is { } pendingOnFailure && !cancellationToken.IsCancellationRequested)
+                        {
+                            await onSessionUpdate(
+                                    new AgentTurnSessionUpdate
+                                    {
+                                        Kind = AgentSessionUpdateKind.UsageUpdated,
+                                        Message = "Token usage updated.",
+                                        Usage = CreateUsage(connection, _conversationCount, pendingOnFailure.Usage, model: pendingOnFailure.Model, includeWindow: false),
+                                        Durable = true,
+                                    },
+                                    cancellationToken)
+                                .ConfigureAwait(false);
+                        }
+
                         throw MapFailure(failure, connection);
                     }
 
@@ -743,6 +775,20 @@ internal sealed partial class AcpAgentSession : IAsyncDisposable
 
                     return CreateResponse(segment.Parts, segment.ContentIds, requiresFollowUp: _unsent.Count > 0, connection, ended.Response);
                 case ClosedEvent closed:
+                    if (connection.TakePendingTokenUsage() is { } pendingOnClose && !cancellationToken.IsCancellationRequested)
+                    {
+                        await onSessionUpdate(
+                                new AgentTurnSessionUpdate
+                                {
+                                    Kind = AgentSessionUpdateKind.UsageUpdated,
+                                    Message = "Token usage updated.",
+                                    Usage = CreateUsage(connection, _conversationCount, pendingOnClose.Usage, model: pendingOnClose.Model, includeWindow: false),
+                                    Durable = true,
+                                },
+                                cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+
                     throw new AgentProviderFailureException(closed.Message, new AgentFailureInfo(AgentFailureKind.Unavailable));
             }
         }
@@ -757,12 +803,16 @@ internal sealed partial class AcpAgentSession : IAsyncDisposable
         }
 
         var cost = prompt is null ? null : TakePromptCost(connection?.Cost);
+        var pending = connection?.TakePendingTokenUsage();
+        // When an agent emits ACP v1.39+ `token_usage` notifications, never fall back to legacy
+        // `PromptResponse.Usage` for the same prompt, preventing double-counting on dual-reporting agents.
+        var operationUsage = pending?.Usage ?? (prompt is not null && connection is { SawTokenUsage: false } ? prompt.Usage : null);
         return new AgentTurnResponse
         {
             AssistantMessage = new AgentConversationMessage(AgentConversationRole.Assistant, [.. parts]),
             AssistantPartContentIds = contentIds.Exists(static id => id is not null) ? [.. contentIds] : null,
             RequiresProviderFollowUp = requiresFollowUp,
-            Usage = connection is null ? null : CreateUsage(connection, _conversationCount + (durable ? 1 : 0), prompt?.Usage, cost),
+            Usage = connection is null ? null : CreateUsage(connection, _conversationCount + (durable ? 1 : 0), operationUsage, cost, pending?.Model),
             ProviderSessionId = _agentSessionId,
             ProviderState = _agentSessionId is { } sessionId
                 ? new AcpProviderState(sessionId, _syncedUsers, _syncedAssistants, _instructionsHash, InstructionsChannel) { SessionCost = _accountedCost }.ToJson()
@@ -783,23 +833,24 @@ internal sealed partial class AcpAgentSession : IAsyncDisposable
             : null;
     }
 
-    // Only usage_update measures the window. The prompt result totals all model calls, and belongs
-    // to the final segment only, not to the tool calls or updates of a later prompt.
-    private static AgentSessionUsage? CreateUsage(Connection connection, int messageCount, Usage? usage = null, Cost? cost = null)
+    // Only usage_update measures the window. Per-call `token_usage` updates (or legacy prompt-end usage)
+    // supply LastOperation; cumulativeUsage on usage_update is never turned into a per-call operation.
+    private static AgentSessionUsage? CreateUsage(Connection connection, int messageCount, Usage? usage = null, Cost? cost = null, string? model = null, bool includeWindow = true)
     {
-        if (usage is null && cost is null && connection.ContextUsed is null)
+        var windowUsed = includeWindow ? connection.ContextUsed : null;
+        if (usage is null && cost is null && windowUsed is null)
         {
             return null;
         }
 
         return new AgentSessionUsage(
-            Window: connection.ContextUsed is { } current
+            Window: windowUsed is { } current
                 ? new AgentWindowUsageSnapshot(current, connection.ContextSize, messageCount, Label: "Active context window", TotalContextEnvelope: connection.ContextSize)
                 : null,
             LastOperation: usage is null && cost is null
                 ? null
                 : new AgentOperationUsageSnapshot(
-                    Model: connection.CurrentModel,
+                    Model: !string.IsNullOrWhiteSpace(model) ? model : connection.CurrentModel,
                     InputTokens: (long?)usage?.InputTokens,
                     OutputTokens: (long?)usage?.OutputTokens,
                     CacheReadTokens: (long?)usage?.CachedReadTokens,
@@ -808,7 +859,7 @@ internal sealed partial class AcpAgentSession : IAsyncDisposable
                     ReasoningTokens: (long?)usage?.ThoughtTokens,
                     Cost: cost?.Amount,
                     CostUnit: cost?.Currency),
-            Scope: connection.ContextUsed is null ? AgentUsageScope.LastOperation : AgentUsageScope.CurrentWindow,
+            Scope: windowUsed is null ? AgentUsageScope.LastOperation : AgentUsageScope.CurrentWindow,
             Source: AgentUsageSource.ProviderUsage,
             UpdatedAt: DateTimeOffset.UtcNow);
     }

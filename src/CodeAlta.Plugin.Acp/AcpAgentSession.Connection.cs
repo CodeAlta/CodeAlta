@@ -22,6 +22,8 @@ internal sealed partial class AcpAgentSession
 
     private sealed record UsageEvent(long? Used, long? Size, Cost? Cost) : TurnEvent;
 
+    private sealed record TokenUsageEvent(Usage Usage, string? Model) : TurnEvent;
+
     private sealed record CompactionAbortedEvent(string? Error) : TurnEvent;
 
     private sealed record PlanEvent(string Text) : TurnEvent;
@@ -189,12 +191,27 @@ internal sealed partial class AcpAgentSession
 
         public Cost? Cost { get; set; }
 
+        /// <summary>Gets or sets whether this prompt received at least one <c>token_usage</c> notification.</summary>
+        public bool SawTokenUsage { get; set; }
+
+        /// <summary>Gets or sets the most recent <c>token_usage</c> notification waiting to be attached to the segment or prompt end.</summary>
+        public TokenUsageEvent? PendingTokenUsage { get; set; }
+
+        public TokenUsageEvent? TakePendingTokenUsage()
+        {
+            var pending = PendingTokenUsage;
+            PendingTokenUsage = null;
+            return pending;
+        }
+
         public int NextSegmentId() => Interlocked.Increment(ref _segments);
 
         public void BeginPrompt()
         {
             ContextUsed = null;
             Cost = null;
+            SawTokenUsage = false;
+            PendingTokenUsage = null;
             lock (_promptGate)
             {
                 _promptCts?.Dispose();
@@ -715,6 +732,13 @@ internal sealed partial class AcpAgentSession
                 connection.Post(new UsageEvent(AcpJson.GetInt64(update, "used"), AcpJson.GetInt64(update, "size"),
                     AcpProviderState.ReadCost(update)));
                 break;
+            case "token_usage":
+                if (ReadTokenUsage(update) is { } tokenUsage)
+                {
+                    connection.Post(tokenUsage);
+                }
+
+                break;
             case "available_commands_update":
                 if (AcpJson.TryGetArray(update, "availableCommands", out var commands))
                 {
@@ -753,6 +777,59 @@ internal sealed partial class AcpAgentSession
 
                 break;
         }
+    }
+
+    private static TokenUsageEvent? ReadTokenUsage(JsonElement update)
+    {
+        if (!AcpJson.TryGetObject(update, "usage", out var usageObject))
+        {
+            return null;
+        }
+
+        if (!TryReadOptionalCount(usageObject, "totalTokens", required: true, out var totalTokens) ||
+            !TryReadOptionalCount(usageObject, "inputTokens", required: false, out var inputTokens) ||
+            !TryReadOptionalCount(usageObject, "outputTokens", required: false, out var outputTokens) ||
+            !TryReadOptionalCount(usageObject, "cachedReadTokens", required: false, out var cachedReadTokens) ||
+            !TryReadOptionalCount(usageObject, "cachedWriteTokens", required: false, out var cachedWriteTokens) ||
+            !TryReadOptionalCount(usageObject, "thoughtTokens", required: false, out var thoughtTokens))
+        {
+            return null;
+        }
+
+        var model = AcpJson.GetString(update, "model")?.Trim();
+        if (string.IsNullOrEmpty(model))
+        {
+            model = null;
+        }
+
+        return new TokenUsageEvent(
+            new Usage
+            {
+                TotalTokens = totalTokens!.Value,
+                InputTokens = inputTokens,
+                OutputTokens = outputTokens,
+                CachedReadTokens = cachedReadTokens,
+                CachedWriteTokens = cachedWriteTokens,
+                ThoughtTokens = thoughtTokens,
+            },
+            model);
+    }
+
+    private static bool TryReadOptionalCount(JsonElement element, string name, bool required, out ulong? value)
+    {
+        value = null;
+        if (!element.TryGetProperty(name, out var property) || property.ValueKind == JsonValueKind.Null)
+        {
+            return !required;
+        }
+
+        if (property.ValueKind != JsonValueKind.Number || !property.TryGetUInt64(out var count) || count > long.MaxValue)
+        {
+            return false;
+        }
+
+        value = count;
+        return true;
     }
 
     private void OnToolCall(Connection connection, JsonElement update)

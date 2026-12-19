@@ -700,6 +700,166 @@ public sealed class AcpTurnExecutorTests
     }
 
     [TestMethod]
+    public async Task TokenUsage_AdvertisesCapability_TracksPerCallModelAndSuppressesLegacyDoubleCounting()
+    {
+        var agent = new AcpFakeAgent { ReportPromptUsage = false };
+        agent.OnPrompt = async prompt =>
+        {
+            await prompt.SendUpdateAsync(new JsonObject
+            {
+                ["sessionUpdate"] = "usage_update",
+                ["used"] = 12_000,
+                ["size"] = 200_000,
+                ["cumulativeUsage"] = new JsonObject { ["totalTokens"] = 1_500, ["inputTokens"] = 1_200, ["outputTokens"] = 300 },
+                ["cost"] = new JsonObject { ["amount"] = 0.04, ["currency"] = "USD" },
+            });
+            await prompt.SendUpdateAsync(new JsonObject
+            {
+                ["sessionUpdate"] = "token_usage",
+                ["usage"] = new JsonObject
+                {
+                    ["totalTokens"] = 1_500,
+                    ["inputTokens"] = 1_200,
+                    ["outputTokens"] = 300,
+                    ["cachedReadTokens"] = 800,
+                    ["cachedWriteTokens"] = 100,
+                    ["thoughtTokens"] = 45,
+                },
+            });
+            await prompt.SendTextAsync("first");
+            return "end_turn";
+        };
+        await using var fixture = new Fixture(agent);
+        var conversation = await fixture.RunAsync([User("one")]);
+
+        Assert.IsNotNull(agent.ClientCapabilities?["session"]?["tokenUsage"], "initialize must advertise session.tokenUsage");
+        var single = fixture.Usages.Single()!;
+        Assert.AreEqual(12_000L, single.CurrentTokens);
+        Assert.AreEqual(200_000L, single.TokenLimit);
+        Assert.AreEqual(1_200L, single.LastOperation!.InputTokens);
+        Assert.AreEqual(300L, single.LastOperation.OutputTokens);
+        Assert.AreEqual(800L, single.LastOperation.CacheReadTokens);
+        Assert.AreEqual(100L, single.LastOperation.CacheWriteTokens);
+        Assert.AreEqual(800L, single.LastOperation.CachedInputTokens);
+        Assert.AreEqual(45L, single.LastOperation.ReasoningTokens);
+        Assert.AreEqual(0.04, single.LastOperation.Cost);
+        Assert.AreEqual("USD", single.LastOperation.CostUnit);
+        var durableUpdates1 = fixture.SessionUpdates.Where(static u => u.Kind == AgentSessionUpdateKind.UsageUpdated && u.Durable).ToArray();
+        Assert.HasCount(0, durableUpdates1, "A single-call turn reports its operation once on the turn response.");
+
+        // Multi-call turn with per-call model overrides AND a dual-reporting legacy PromptResponse.Usage:
+        // earlier calls flush as durable session updates, final call rides on response.Usage, legacy prompt usage is ignored.
+        agent.ReportPromptUsage = true;
+        agent.OnPrompt = async prompt =>
+        {
+            await prompt.SendUpdateAsync(new JsonObject
+            {
+                ["sessionUpdate"] = "token_usage",
+                ["model"] = "fast-helper",
+                ["usage"] = new JsonObject { ["totalTokens"] = 600, ["inputTokens"] = 500, ["outputTokens"] = 100 },
+            });
+            await prompt.SendUpdateAsync(new JsonObject
+            {
+                ["sessionUpdate"] = "token_usage",
+                ["usage"] = new JsonObject { ["totalTokens"] = 900, ["inputTokens"] = 700, ["outputTokens"] = 200, ["thoughtTokens"] = 30 },
+            });
+            await prompt.SendUpdateAsync(new JsonObject
+            {
+                ["sessionUpdate"] = "usage_update",
+                ["used"] = 18_000,
+                ["size"] = 200_000,
+                ["cumulativeUsage"] = new JsonObject { ["totalTokens"] = 4_000, ["inputTokens"] = 3_200, ["outputTokens"] = 800 },
+                ["cost"] = new JsonObject { ["amount"] = 0.10, ["currency"] = "USD" },
+            });
+            await prompt.SendUpdateAsync(new JsonObject
+            {
+                ["sessionUpdate"] = "token_usage",
+                ["model"] = "deep-reasoner",
+                ["usage"] = new JsonObject { ["totalTokens"] = 2_500, ["inputTokens"] = 2_000, ["outputTokens"] = 500, ["cachedReadTokens"] = 1_500 },
+            });
+            await prompt.SendTextAsync("second");
+            return "end_turn";
+        };
+        conversation.Add(User("two"));
+        conversation = await fixture.RunAsync(conversation);
+
+        var durableUpdates2 = fixture.SessionUpdates.Where(static u => u.Kind == AgentSessionUpdateKind.UsageUpdated && u.Durable).ToArray();
+        Assert.HasCount(2, durableUpdates2, "Calls 1 and 2 of a 3-call prompt flush as durable UsageUpdated session updates.");
+        Assert.AreEqual("fast-helper", durableUpdates2[0].Usage!.LastOperation!.Model);
+        Assert.AreEqual(500L, durableUpdates2[0].Usage!.LastOperation!.InputTokens);
+        Assert.AreEqual(100L, durableUpdates2[0].Usage!.LastOperation!.OutputTokens);
+        Assert.IsNull(durableUpdates2[0].Usage!.CurrentTokens, "Per-call token_usage updates do not stamp a window measurement.");
+        Assert.AreEqual(AgentUsageScope.LastOperation, durableUpdates2[0].Usage!.Scope);
+        Assert.AreEqual(700L, durableUpdates2[1].Usage!.LastOperation!.InputTokens);
+        Assert.AreEqual(200L, durableUpdates2[1].Usage!.LastOperation!.OutputTokens);
+        Assert.AreEqual(30L, durableUpdates2[1].Usage!.LastOperation!.ReasoningTokens);
+
+        var finalCall = fixture.Usages[^1]!;
+        Assert.AreEqual("deep-reasoner", finalCall.LastOperation!.Model);
+        Assert.AreEqual(2_000L, finalCall.LastOperation.InputTokens, "Final response must carry call 3, not legacy PromptResponse.Usage (120).");
+        Assert.AreEqual(500L, finalCall.LastOperation.OutputTokens);
+        Assert.AreEqual(1_500L, finalCall.LastOperation.CacheReadTokens);
+        Assert.AreEqual(0.06, finalCall.LastOperation.Cost!.Value, 1e-6);
+        Assert.AreEqual(18_000L, finalCall.CurrentTokens);
+
+        // Multi-segment turn with a tool call and legacy PromptResponse.Usage: tool segment consumes call 1,
+        // final segment has no new token_usage and must NOT fall back to legacy PromptResponse.Usage.
+        agent.OnPrompt = async prompt =>
+        {
+            await prompt.SendUpdateAsync(new JsonObject
+            {
+                ["sessionUpdate"] = "token_usage",
+                ["model"] = "tool-caller",
+                ["usage"] = new JsonObject { ["totalTokens"] = 1_100, ["inputTokens"] = 900, ["outputTokens"] = 200 },
+            });
+            await prompt.StartToolAsync("run-1", "Run check", "execute");
+            await prompt.EndToolAsync("run-1", "ok");
+            await prompt.SendTextAsync("done");
+            return "end_turn";
+        };
+        var beforeToolTurn = fixture.Usages.Count;
+        conversation.Add(User("three"));
+        conversation = await fixture.RunAsync(conversation);
+        Assert.AreEqual(2, fixture.Usages.Count - beforeToolTurn);
+        Assert.AreEqual("tool-caller", fixture.Usages[beforeToolTurn]!.LastOperation!.Model);
+        Assert.AreEqual(900L, fixture.Usages[beforeToolTurn]!.LastOperation!.InputTokens);
+        Assert.IsNull(fixture.Usages[beforeToolTurn + 1]?.LastOperation, "Legacy PromptResponse.Usage must stay suppressed once token_usage was seen in the prompt.");
+    }
+
+    [TestMethod]
+    public async Task TokenUsage_IgnoresMalformedPayloads_PreservesLegacyFallback_AndFlushesOnFailure()
+    {
+        var agent = new AcpFakeAgent { ReportPromptUsage = true };
+        agent.OnPrompt = async prompt =>
+        {
+            await prompt.SendUpdateAsync(new JsonObject { ["sessionUpdate"] = "token_usage", ["usage"] = new JsonObject { ["inputTokens"] = 500 } });
+            await prompt.SendUpdateAsync(new JsonObject { ["sessionUpdate"] = "token_usage", ["usage"] = new JsonObject { ["totalTokens"] = 100, ["inputTokens"] = -1 } });
+            await prompt.SendTextAsync("legacy");
+            return "end_turn";
+        };
+        await using var fixture = new Fixture(agent);
+        var conversation = await fixture.RunAsync([User("one")]);
+        Assert.AreEqual(120L, fixture.Usages.Single()!.LastOperation!.InputTokens, "Malformed token_usage notifications must not disable legacy PromptResponse.Usage fallback.");
+
+        agent.OnPrompt = async prompt =>
+        {
+            await prompt.SendUpdateAsync(new JsonObject
+            {
+                ["sessionUpdate"] = "token_usage",
+                ["model"] = "before-crash",
+                ["usage"] = new JsonObject { ["totalTokens"] = 750, ["inputTokens"] = 600, ["outputTokens"] = 150 },
+            });
+            throw new AcpFakeConnection.FakeRpcException(-32000, "Rate limit exceeded");
+        };
+        conversation.Add(User("two"));
+        await Assert.ThrowsExactlyAsync<AgentProviderFailureException>(() => fixture.RunAsync(conversation));
+        var flushed = fixture.SessionUpdates.Single(static u => u.Kind == AgentSessionUpdateKind.UsageUpdated && u.Durable);
+        Assert.AreEqual("before-crash", flushed.Usage!.LastOperation!.Model);
+        Assert.AreEqual(600L, flushed.Usage!.LastOperation!.InputTokens);
+        Assert.AreEqual(150L, flushed.Usage!.LastOperation!.OutputTokens);
+    }
+
+    [TestMethod]
     public async Task AgentThatResumes_IsAskedToResume()
     {
         var agent = new AcpFakeAgent { ResumeSession = true };
