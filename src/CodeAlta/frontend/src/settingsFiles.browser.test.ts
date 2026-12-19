@@ -52,11 +52,25 @@ test("a settings page says where its files are, and opens, copies and shows them
     };
     // An action, then the answers of the host and what React shows of them.
     const act = (script: string) => evaluate(`(async () => { ${script}; for (let turn = 0; turn < 4; turn++) await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0))); return true; })()`);
-    const until = async (expression: string, label = expression) => assert.equal(await evaluate(`new Promise(resolve => { const end = Date.now() + ${pageWaitLimit}; (function check() {
-      if (${expression}) resolve(true); else if (Date.now() > end) resolve(false); else setTimeout(check, 20); })(); })`), true, label);
+    const until = async (expression: string, label = expression) => assert.equal(await evaluate(`new Promise((resolve, reject) => { const end = Date.now() + ${pageWaitLimit}; (function check() {
+      try { if (${expression}) resolve(true); else if (Date.now() > end) resolve(false); else setTimeout(check, 20); } catch (error) { reject(error); } })(); })`), true, label);
     await command("Page.enable");
+    const navigate = async (url: string) => {
+      const loaded = new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => { socket!.removeEventListener("message", onLoad); reject(Error(testLimitRanOut(devToolsAnswerLimit, "Page.loadEventFired"))); }, devToolsAnswerLimit);
+        const onLoad = (event: MessageEvent) => {
+          if ((JSON.parse(String(event.data)) as { method?: string }).method !== "Page.loadEventFired") return;
+          socket!.removeEventListener("message", onLoad);
+          clearTimeout(timer);
+          resolve();
+        };
+        socket!.addEventListener("message", onLoad);
+      });
+      await command("Page.navigate", { url });
+      await loaded;
+    };
     await command("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
-    await command("Page.navigate", { url: pathToFileURL(page).href });
+    await navigate(pathToFileURL(page).href);
     await until(`${rows}.length === 2`, "the folders of the plugins are listed above the list");
 
     // Each row has its scope, its whole path, and its buttons; a folder CodeAlta creates is opened before it exists.
@@ -246,7 +260,7 @@ test("a settings page says where its files are, and opens, copies and shows them
 
     // The Skills page, when the configuration file of the user does not parse: the skills are listed all the same,
     // and the file is named in red above the list, where it is opened in the code editor.
-    await command("Page.navigate", { url: pathToFileURL(page).href + "?skills" });
+    await navigate(pathToFileURL(page).href + "?skills");
     await until(`document.querySelectorAll('.skill-settings .settings-editor-rows .bp6-card').length === 2`, "the skills are listed although a configuration file was not read");
     // The list is in groups by origin, the project first: each heading counts the skills of its group that are enabled.
     assert.deepEqual(await evaluate(`[...document.querySelectorAll('.skill-settings .settings-editor-rows .bp6-card strong')].map(value => value.textContent)`), ["triage", "release-notes"]);
@@ -262,7 +276,7 @@ test("a settings page says where its files are, and opens, copies and shows them
     assert.equal(await evaluate(`${fixture}.state.opened`), 1, "the window leaves Settings for the code editor");
 
     // Malformed metadata must not collapse rows, suppress their details or send an empty name to removal.
-    await command("Page.navigate", { url: pathToFileURL(page).href + "?skills=invalid" });
+    await navigate(pathToFileURL(page).href + "?skills=invalid");
     const skillRows = "[...document.querySelectorAll('.skill-settings .settings-editor-rows .bp6-card')]";
     const skillRow = (name: string) => `${skillRows}.find(value => value.querySelector('strong').textContent === ${JSON.stringify(name)})`;
     const skillDetail = "document.querySelector('.skill-detail')";
@@ -327,7 +341,7 @@ test("a settings page says where its files are, and opens, copies and shows them
     // A thousand skills listed, and thirty the host left out, in a window of 900×650: the list draws only the rows in view, every
     // row can still be reached, nothing overflows, and the bulk switches name the filter, so they reach the skills left out too.
     await command("Emulation.setDeviceMetricsOverride", { width: 900, height: 650, deviceScaleFactor: 1, mobile: false });
-    await command("Page.navigate", { url: pathToFileURL(page).href + "?skills=many" });
+    await navigate(pathToFileURL(page).href + "?skills=many");
     await until(`${skillRows}.length > 0`, "the many skills are listed");
     await act(`${fixture}.setHeight(650)`);
     const drawn = () => evaluate(`${skillRows}.length`) as Promise<number>;
@@ -364,7 +378,7 @@ test("a settings page says where its files are, and opens, copies and shows them
     // The skills of the MCP servers, below the local ones: a group per server, which its heading names, each skill with a
     // mark when it has the name of a local skill, and its switch, which writes to the scope chosen on the page.
     await command("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
-    await command("Page.navigate", { url: pathToFileURL(page).href + "?skills=mcp" });
+    await navigate(pathToFileURL(page).href + "?skills=mcp");
     const localRows = "[...document.querySelectorAll('.skill-settings .settings-editor-rows:not(.skill-settings-mcp) > .bp6-card')]";
     const mcpRows = "[...document.querySelectorAll('.skill-settings-mcp [data-mcp-skill]')]";
     const mcpRow = (name: string) => `${mcpRows}.find(value => value.querySelector('strong').textContent === ${JSON.stringify(name)})`;
@@ -457,7 +471,7 @@ test("a settings page says where its files are, and opens, copies and shows them
 
     // A host that could not list the skills of the servers: the local list stays whole and usable, and says it.
     await command("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
-    await command("Page.navigate", { url: pathToFileURL(page).href + "?skills=mcp-failed" });
+    await navigate(pathToFileURL(page).href + "?skills=mcp-failed");
     await until(`${localRows}.length === 2 && !!document.querySelector('.skill-settings-mcp-failed')`, "the local skills are listed although the servers' could not be read");
     assert.deepEqual(await evaluate("[document.querySelector('.skill-settings-mcp'), document.querySelector('.skill-settings-mcp-failed').textContent]"),
       [null, "The skills of the MCP servers could not be read."]);
@@ -466,7 +480,7 @@ test("a settings page says where its files are, and opens, copies and shows them
     assert.deepEqual(await evaluate(calls("skills.setEnabled")), [{ expectedEpoch: "epoch", projectId: "p", scope: "Global", name: "triage", enabled: false }]);
 
     // Skills of every origin: the overview counts them by origin and by state, and each count filters the list.
-    await command("Page.navigate", { url: pathToFileURL(page).href + "?skills=origins" });
+    await navigate(pathToFileURL(page).href + "?skills=origins");
     const chips = (group: string) => `[...document.querySelectorAll('.skill-overview .skill-chip[data-skill-${group}]')]`;
     const chip = (group: string, value: string) => `document.querySelector('.skill-overview .skill-chip[data-skill-${group}=${JSON.stringify(value)}]')`;
     const headings = "[...document.querySelectorAll('.skill-settings-lists .skill-group-heading')]";
@@ -598,7 +612,7 @@ test("a settings page says where its files are, and opens, copies and shows them
     // The list of the Agent prompts page, in its column of 300 px: the tags of a row with spaces go under its name, which
     // keeps the width of the row; a row with a single tag keeps it beside its name.
     await command("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
-    await command("Page.navigate", { url: pathToFileURL(page).href + "?prompts" });
+    await navigate(pathToFileURL(page).href + "?prompts");
     const promptRows = "[...document.querySelectorAll('.prompt-settings .settings-editor-list > .bp6-card')]";
     await until(`${promptRows}.length === 3 && !!document.querySelector('.prompt-settings .space-scope')`, "the prompts are listed with their spaces");
     assert.deepEqual(await evaluate(`${promptRows}.map(row => { const name = row.querySelector('.settings-editor-name strong'), tags = row.querySelector('.settings-editor-tags');
@@ -607,7 +621,7 @@ test("a settings page says where its files are, and opens, copies and shows them
       [["Implementation", false, true, false], ["Planning", false, true, false], ["default", false, false, false]]);
 
     await t.test("MCP details explain removal and target the selected definition's file without hiding the form", async () => {
-      await command("Page.navigate", { url: pathToFileURL(page).href + "?mcp" });
+      await navigate(pathToFileURL(page).href + "?mcp");
       const list = "document.querySelectorAll('.mcp-settings .settings-editor-list > .bp6-card')";
       const detail = "document.querySelector('.mcp-settings .settings-split-detail')";
       const note = "document.querySelector('.mcp-settings .settings-editor-note')";
@@ -653,7 +667,7 @@ test("a settings page says where its files are, and opens, copies and shows them
     });
 
     await t.test("a repository definition is inline, read-only, and explains each locked switch", async () => {
-      await command("Page.navigate", { url: pathToFileURL(page).href + "?mcp&repository" });
+      await navigate(pathToFileURL(page).href + "?mcp&repository");
       const row = "[...document.querySelectorAll('.mcp-settings .settings-editor-list > .bp6-card')].find(card => card.querySelector('strong')?.textContent === 'shared')";
       await until(`${row}?.textContent.includes('Inherited from shop')`);
       assert.ok(await evaluate(`${row}.querySelector('input').disabled && ${row}.textContent.includes('Disabled by shop')`));
@@ -665,10 +679,10 @@ test("a settings page says where its files are, and opens, copies and shows them
 
     await t.test("the tools of an MCP server are listed with a switch each, and its test lists them", async () => {
       await command("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
-      await command("Page.navigate", { url: pathToFileURL(page).href + "?mcp" });
+      await navigate(pathToFileURL(page).href + "?mcp");
       const list = "document.querySelectorAll('.mcp-settings .settings-editor-list > .bp6-card')";
       const detail = "document.querySelector('.mcp-settings .settings-split-detail')";
-      const tools = `[...${detail}.querySelectorAll('.mcp-tools-list > li')]`;
+      const tools = `[...(${detail}?.querySelectorAll('.mcp-tools-list > li') ?? [])]`;
       const tool = (name: string) => `${tools}.find(row => row.querySelector('.mcp-tool-name code').textContent === ${JSON.stringify(name)})`;
       const testButton = `[...${detail}.querySelectorAll('.mcp-tools-bar button')].find(value => value.textContent === 'Test')`;
       const type = (selector: string, text: string) => `(() => { const input = ${detail}.querySelector(${JSON.stringify(selector)});
@@ -734,7 +748,7 @@ test("a settings page says where its files are, and opens, copies and shows them
       await act(`${testButton}.click()`);
       await until(`${testButton}.classList.contains('bp6-loading')`, "the test runs");
       await act(`${fixture}.mcp.holdTest = false; ${fixture}.mcp.pendingTests.splice(0).forEach(resolve => resolve())`);
-      await until(`${tools}.length === 2 && ${detail}.querySelector('.mcp-tools-bar [role=status]').textContent.startsWith('Tools listed ')`, "the tools the test listed are shown");
+      await until(`${tools}.length === 2 && ${detail}?.querySelector('.mcp-tools-bar [role=status]')?.textContent?.startsWith('Tools listed ')`, "the tools the test listed are shown");
       assert.equal(await evaluate(`${detail}.querySelector('.mcp-tools > .bp6-callout[role=status]')?.textContent`), "The server lists 2 tools.");
       assert.deepEqual(await evaluate(`${tools}.map(row => [row.querySelector('.mcp-tool-name code').textContent, row.querySelector('.mcp-tool-alias').textContent, row.querySelector('input').checked])`),
         [["fetch", "mcp__docs__fetch", true], ["index", "mcp__docs__index", true]]);
@@ -774,7 +788,7 @@ test("a settings page says where its files are, and opens, copies and shows them
     });
 
     await t.test("a repository-disabled user skill is eligible only for Global bulk changes", async () => {
-      await command("Page.navigate", { url: pathToFileURL(page).href + "?skills=inherited" });
+      await navigate(pathToFileURL(page).href + "?skills=inherited");
       await until(`${skillRows}.length === 1`);
       assert.equal(await evaluate(`${skillRows}[0].querySelector('input').disabled`), true, "The individual switch shows the effective state.");
       assert.deepEqual(await evaluate(`[${bulk("Enable all")}.disabled, ${bulk("Disable all")}.disabled]`), [false, false], "The global setting is independent.");
