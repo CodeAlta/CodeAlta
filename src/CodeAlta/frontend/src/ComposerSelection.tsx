@@ -134,7 +134,7 @@ export function ComposerSelectionFields({ sessionId, onOpenCatalog, agent, provi
       <div className="composer-provider-row">
         <div className="composer-provider-field">{provider}</div>
         {showUpdateButton && <Button variant="outlined" intent="primary" className="composer-provider-update-button"
-          disabled={updating}
+          disabled={updating || locked}
           icon={updating ? <ActivitySpinner size={12} /> : <AppIcon name="download" size={14} />}
           aria-label={updateLabel ?? undefined} title={updateLabel ?? undefined}
           onClick={() => providerUpdate?.onUpdate()} />}

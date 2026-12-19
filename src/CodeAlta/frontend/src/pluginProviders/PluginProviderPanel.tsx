@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Button, Callout, Tag } from "@blueprintjs/core";
 import { globalConfig, type GlobalConfigPluginProviderDetailsResponse, type GlobalConfigPluginSignInMethod, type ModelCatalogCapability } from "#neoastra";
 import { AppIcon } from "../AppIcon";
@@ -7,17 +7,21 @@ import { PaintedProgressBar } from "../PaintedProgressBar";
 import { Copyable } from "../ProviderAccount";
 import { useShellLanguage } from "../shellLanguage";
 import { downloadSize } from "./pluginProviderForm";
-import { providerUpdates } from "./providerUpdates";
+import { emptyProviderUpdate, providerUpdates, type ProviderUpdateStore } from "./providerUpdates";
 import { terminalCommandLine } from "./terminalCommand";
 
 export type PluginProviderApi = Pick<typeof globalConfig, "pluginProviderDetails" | "updatePluginProvider" | "pluginProviderSignIn">;
+
+const noopSubscribe = () => () => {};
 
 /**
  * The account of a provider of a plugin and what it runs: its sign-in first, then its command as its plugin says it (the
  * command of an ACP agent) with the update its catalog offers, and what it can and cannot do once tested.
  */
-export function PluginProviderPanel({ epoch, providerKey, api = globalConfig, capabilities, signedOut, blocked, onChanged, onSignedIn, runInTerminal }: {
+export function PluginProviderPanel({ epoch, providerKey, api = globalConfig, updateStore, capabilities, signedOut, blocked, onChanged, onSignedIn, runInTerminal }: {
   epoch: string; providerKey: string; api?: PluginProviderApi;
+  /** Shared update store synced with composers; defaults to the global store when using the live RPC api. */
+  updateStore?: ProviderUpdateStore | null;
   /** What the provider can and cannot do, from its last test; null before one. */
   capabilities: readonly ModelCatalogCapability[] | null;
   /** Whether its last test found it signed out: its sign-in shows at once. */
@@ -44,14 +48,50 @@ export function PluginProviderPanel({ epoch, providerKey, api = globalConfig, ca
   const [signingMethod, setSigningMethod] = useState<string | null>(null);
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; signingIn.current?.abort(); }; }, []);
+  const sharedStore = updateStore === undefined ? (api === globalConfig ? providerUpdates : null) : updateStore;
+  const sharedUpdate = useSyncExternalStore(
+    sharedStore ? sharedStore.subscribe : noopSubscribe,
+    () => (sharedStore ? sharedStore.get(epoch, providerKey) : emptyProviderUpdate),
+    () => emptyProviderUpdate,
+  );
+  const sharedUpdating = sharedStore !== null && sharedUpdate.phase === "updating";
+  const sharedProbing = sharedStore !== null && sharedUpdate.phase === "probing";
+  const sharedBusy = sharedUpdating || sharedProbing;
+  const effectiveBusy = busy !== null || sharedBusy;
+  const onChangedRef = useRef(onChanged);
+  onChangedRef.current = onChanged;
+  const storeKey = `${epoch}\n${providerKey.toLowerCase()}`;
+  const handledRevision = useRef<Readonly<{ key: string; revision: number }> | null>(null);
 
   useEffect(() => {
     const abort = new AbortController();
     setDetails(null); setMethods(null); setNotice(null);
     void api.pluginProviderDetails({ expectedEpoch: epoch, key: providerKey, signIn: false }, { signal: abort.signal, timeoutMilliseconds: 30000 })
-      .then(reply => { if (!abort.signal.aborted) setDetails(reply); }, () => undefined);
+      .then(reply => {
+        if (abort.signal.aborted) return;
+        setDetails(reply);
+        if (reply.status === "ok") sharedStore?.observeDetails(epoch, providerKey, reply.update);
+      }, () => undefined);
     return () => abort.abort();
-  }, [api, epoch, providerKey]);
+  }, [api, epoch, providerKey, sharedStore]);
+
+  // Refresh the command and update button when a composer finished updating this provider while Settings was open.
+  useEffect(() => {
+    if (!sharedStore) { handledRevision.current = null; return; }
+    if (!handledRevision.current || handledRevision.current.key !== storeKey) {
+      handledRevision.current = { key: storeKey, revision: sharedUpdate.probeRevision };
+      return;
+    }
+    if (sharedUpdate.probeRevision === handledRevision.current.revision) return;
+    handledRevision.current = { key: storeKey, revision: sharedUpdate.probeRevision };
+    onChangedRef.current();
+    void api.pluginProviderDetails({ expectedEpoch: epoch, key: providerKey, signIn: false }, { timeoutMilliseconds: 30000 })
+      .then(reply => {
+        if (!alive.current) return;
+        setDetails(reply);
+        if (reply.status === "ok") sharedStore.observeDetails(epoch, providerKey, reply.update);
+      }, () => undefined);
+  }, [api, epoch, providerKey, sharedStore, sharedUpdate.probeRevision, storeKey]);
 
   async function readMethods() {
     if (loadingMethods || blocked) return;
@@ -67,7 +107,7 @@ export function PluginProviderPanel({ epoch, providerKey, api = globalConfig, ca
   }
 
   async function signIn(method: GlobalConfigPluginSignInMethod) {
-    if (busy) return;
+    if (effectiveBusy) return;
     const abort = new AbortController();
     signingIn.current = abort;
     setBusy("signIn"); setSigningMethod(method.id); setNotice(null); setPrompt(null);
@@ -96,20 +136,47 @@ export function PluginProviderPanel({ epoch, providerKey, api = globalConfig, ca
   }
 
   async function update() {
-    if (busy || !details?.update) return;
-    const version = details.update;
-    setBusy("update"); setNotice(null); setProgress({ message: null, received: null, total: null });
+    const version = details?.update ?? (sharedStore ? sharedUpdate.version : null);
+    if (effectiveBusy || !version) return;
+    setNotice(null);
+    if (sharedStore) {
+      sharedStore.observeDetails(epoch, providerKey, version);
+      const expectedRevision = sharedStore.get(epoch, providerKey).probeRevision;
+      const outcome = await sharedStore.startUpdate(epoch, providerKey, () => {
+        if (handledRevision.current?.key === storeKey) {
+          handledRevision.current = { key: storeKey, revision: expectedRevision + 1 };
+        }
+      });
+      if (!alive.current || outcome.status === "skipped") return;
+      if (outcome.status === "ok") {
+        setNotice({ text: t("Updated to {version}.", { version }), intent: "success" }); onChanged();
+        // The update changed what the provider runs and what it can be updated to.
+        void api.pluginProviderDetails({ expectedEpoch: epoch, key: providerKey, signIn: false }, { timeoutMilliseconds: 30000 })
+          .then(reply => {
+            if (!alive.current) return;
+            setDetails(reply);
+            if (reply.status === "ok") sharedStore.observeDetails(epoch, providerKey, reply.update);
+          }, () => undefined);
+      } else {
+        setNotice({ text: t("The update did not complete: {reason}", { reason: outcome.error }), intent: "danger" });
+      }
+      return;
+    }
+    setBusy("update"); setProgress({ message: null, received: null, total: null });
     try {
       const events = await api.updatePluginProvider({ expectedEpoch: epoch, key: providerKey }, { timeoutMilliseconds: 900000 });
       for await (const event of events) {
         if (!alive.current) return;
         if (event.state === "progress") setProgress({ message: event.message, received: event.received, total: event.total });
         else if (event.state === "done") {
-          providerUpdates.markUpdated(epoch, providerKey);
-          setNotice({ text: t("Updated to {version}.", { version }), intent: "success" }); onChanged();
-          // The update changed what the provider runs and what it can be updated to.
-          void api.pluginProviderDetails({ expectedEpoch: epoch, key: providerKey, signIn: false }, { timeoutMilliseconds: 30000 })
-            .then(reply => { if (alive.current) setDetails(reply); }, () => undefined);
+          if (event.status && event.status !== "ok") {
+            setNotice({ text: t("The update did not complete: {reason}", { reason: event.message ?? event.status }), intent: "danger" });
+          } else {
+            setNotice({ text: t("Updated to {version}.", { version }), intent: "success" }); onChanged();
+            // The update changed what the provider runs and what it can be updated to.
+            void api.pluginProviderDetails({ expectedEpoch: epoch, key: providerKey, signIn: false }, { timeoutMilliseconds: 30000 })
+              .then(reply => { if (alive.current) setDetails(reply); }, () => undefined);
+          }
         }
         else setNotice({ text: t("The update did not complete: {reason}", { reason: event.message ?? event.status ?? "failed" }), intent: "danger" });
       }
@@ -117,6 +184,12 @@ export function PluginProviderPanel({ epoch, providerKey, api = globalConfig, ca
     finally { if (alive.current) { setBusy(null); setProgress(null); } }
   }
 
+  const shownProgress = sharedUpdating
+    ? { message: sharedUpdate.message, received: sharedUpdate.received, total: sharedUpdate.total }
+    : progress;
+  const shownUpdateVersion = details?.update ?? (sharedStore ? sharedUpdate.version : null);
+  const showUpdateButton = !!shownUpdateVersion || sharedBusy;
+  const updatingNow = busy === "update" || sharedUpdating;
   const windows = typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
   return <div className="provider-settings-wide plugin-provider-panel">
     <div className="plugin-provider-sign-in">
@@ -124,7 +197,7 @@ export function PluginProviderPanel({ epoch, providerKey, api = globalConfig, ca
       {signedOut && <Tag minimal intent="warning">{t("Not signed in")}</Tag>}
       <span className="provider-settings-spacer" />
       {methods === null
-        ? <Button size="small" intent={signedOut ? "primary" : "none"} disabled={loadingMethods || !!busy || !!blocked} title={blocked ?? undefined}
+        ? <Button size="small" intent={signedOut ? "primary" : "none"} disabled={loadingMethods || effectiveBusy || !!blocked} title={blocked ?? undefined}
             icon={loadingMethods ? <ActivitySpinner size={12} /> : <AppIcon name="user" size={13} />} onClick={() => void readMethods()}>{t("Sign in")}</Button>
         : methods.map(method => method.terminalCommand
           ? <div key={method.id} className="plugin-provider-terminal-method">
@@ -133,20 +206,20 @@ export function PluginProviderPanel({ epoch, providerKey, api = globalConfig, ca
               {runInTerminal && <Button size="small" icon={<AppIcon name="terminal" size={13} />}
                 onClick={() => runInTerminal(terminalCommandLine(method.terminalCommand!, method.terminalEnvironment ?? [], windows))}>{t("Run in a terminal")}</Button>}
             </div>
-          : <Button key={method.id} size="small" intent="primary" disabled={!!busy} title={method.description ?? undefined}
+          : <Button key={method.id} size="small" intent="primary" disabled={effectiveBusy} title={method.description ?? undefined}
               icon={signingMethod === method.id ? <ActivitySpinner size={12} /> : <AppIcon name="user" size={13} />} onClick={() => void signIn(method)}>
               {signingMethod === method.id ? t("Signing in…") : method.label}</Button>)}
     </div>
     <div className="plugin-provider-command">
       <AppIcon name="terminal" size={16} /><span className="plugin-provider-label">{t("Command")}</span>
       {details?.summary ? <code title={details.summary}>{details.summary}</code> : details ? <span className="bp6-text-muted">—</span> : <ActivitySpinner size={12} />}
-      {details?.update && <Button size="small" intent="primary" variant="outlined" disabled={!!busy} icon={busy === "update" ? <ActivitySpinner size={12} /> : <AppIcon name="download" size={13} />}
-        onClick={() => void update()}>{busy === "update" ? t("Updating…") : t("Update to {version}", { version: details.update })}</Button>}
+      {showUpdateButton && <Button size="small" intent="primary" variant="outlined" disabled={effectiveBusy} icon={updatingNow || sharedProbing ? <ActivitySpinner size={12} /> : <AppIcon name="download" size={13} />}
+        onClick={() => void update()}>{updatingNow ? t("Updating…") : sharedProbing ? t("Probing…") : t("Update to {version}", { version: shownUpdateVersion! })}</Button>}
     </div>
     {details?.detail && <small className="plugin-provider-detail">{details.detail}</small>}
-    {progress && <div className="plugin-provider-progress" role="status">
-      <span>{progress.message}{progress.total ? ` — ${t("{received} of {total}", { received: downloadSize(progress.received), total: downloadSize(progress.total) })}` : ""}</span>
-      <PaintedProgressBar value={progress.total ? (progress.received ?? 0) / progress.total : undefined} />
+    {shownProgress && <div className="plugin-provider-progress" role="status">
+      <span>{shownProgress.message}{shownProgress.total ? ` — ${t("{received} of {total}", { received: downloadSize(shownProgress.received), total: downloadSize(shownProgress.total) })}` : ""}</span>
+      <PaintedProgressBar value={shownProgress.total ? (shownProgress.received ?? 0) / shownProgress.total : undefined} />
     </div>}
     <div className="plugin-provider-capabilities" aria-label={t("What it can do")}>
       {capabilities && capabilities.length > 0

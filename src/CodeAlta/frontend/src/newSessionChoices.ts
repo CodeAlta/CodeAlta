@@ -3,7 +3,7 @@ import { modelCatalog, workspace, type ConfigurationSnapshot, type ModelCatalogM
 import type { createMutationCapability } from "./sessionOperations";
 import { chosenNewSessionPreference, newSessionPreferencesKey, newSessionProvider, newSessionSelection, newSessionTier, providersInSpace, newSessionTierProvider, rememberNewSessionPreference,
   restoreNewSessionPreferences, tierNewSessionPreference, type NewSessionChoiceField } from "./newSessionPreferences";
-import { adaptiveChoice, adaptiveTier, adaptiveTierOf, tierChoice, useTiers } from "./modelTiers";
+import { adaptiveChoice, adaptiveTier, adaptiveTierOf, tierChoice, tierStore, useTiers } from "./modelTiers";
 
 // Catalogs only. Draft choices are preferences, never send or provider-switch authority.
 export function useNewSessionChoices(epoch: string | undefined | null, projectId: string | null, projectPath: string | null,
@@ -77,8 +77,10 @@ export function useNewSessionChoices(epoch: string | undefined | null, projectId
     if (!current() || listed.status !== "ok" || listed.epoch !== epoch || listed.providerId !== targetProvider) return;
     const ready = listed.availability === "Ready";
     const rows = ready ? listed.models : [];
-    setModels(shown => shown?.key !== key || !shown.failed === ready && JSON.stringify(shown.rows) === JSON.stringify(rows)
-      ? shown : { key, rows, order: ready ? listed.modelsOrder : null, loading: false, failed: !ready });
+    const order = ready ? listed.modelsOrder : null;
+    setModels(shown => shown?.key !== key || !shown.loading && !shown.failed === ready && (shown.order ?? null) === (order ?? null) && JSON.stringify(shown.rows) === JSON.stringify(rows)
+      ? shown : { key, rows, order, loading: false, failed: !ready });
+    return rows.length;
   }
   async function refreshModels(maxAgeSeconds: number) {
     if (!enabled || !epoch || !provider || !capability?.canMutate()) return;
@@ -110,7 +112,8 @@ export function useNewSessionChoices(epoch: string | undefined | null, projectId
     reads.refresh = controller;
     const generation = reads.generation;
     try {
-      await applyListedModels(controller, generation, provider);
+      const count = await applyListedModels(controller, generation, provider);
+      if (count && count > 0) void tierStore.refresh(epoch, spaceId ? { spaceId } : null);
     } catch {
       // The list stays as it was; reopening or refreshing retries.
     } finally {

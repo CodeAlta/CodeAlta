@@ -1,4 +1,4 @@
-import { Fragment, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Button, InputGroup, Menu, MenuItem, PopoverNext } from "@blueprintjs/core";
 import { ActivitySpinner } from "./ActivitySpinner";
 import { AppIcon } from "./AppIcon";
@@ -73,6 +73,7 @@ export function ComposerModelPicker({ id, value, models, order = null, providerK
   const missing = !!value && !current && !loading && models.length > 0;
   const label = probing ? t("Probing…") : current?.name ?? (value ? loading ? t("Loading…") : `${value} · ${t(missing ? "Not offered" : "Unverified")}` : t(loading ? "Loading…" : "No model"));
   const usable = !disabled && !loading && !probing;
+  useEffect(() => { if (!usable && open) setOpen(false); }, [usable, open]);
   const option = (index: number) => `${listId}-${index}`;
   const reveal = () => list.current?.querySelector(".bp6-active")?.scrollIntoView({ block: "nearest" });
   // The active model stays in view while the arrows move it and while the search changes what is listed.

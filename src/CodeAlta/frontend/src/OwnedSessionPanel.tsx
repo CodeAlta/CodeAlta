@@ -1956,7 +1956,7 @@ ${value}` : value);
         tiers={composerTiers} currentTier={onAdaptive ? adaptiveTier : activeChoices?.tier ?? null} onChooseTier={tier => void chooseTier(tier)}
         adaptive={composerAdaptive} onChooseAdaptive={level => void chooseAdaptive(level)}
         currentAdaptiveLevel={onAdaptive ? adaptiveLevelOf(tierState?.adaptive, activeChoices.adaptiveLevel)?.level ?? null : null}
-        title={onAdaptive ? t("CodeAlta chooses the models of each turn") : modelNotOffered(activeChoices, selected?.modelId) ? t("The provider does not offer this model now. Choose another one.")
+        title={providerProbing ? t("Probing…") : onAdaptive ? t("CodeAlta chooses the models of each turn") : modelNotOffered(activeChoices, selected?.modelId) ? t("The provider does not offer this model now. Choose another one.")
           : selected?.modelId && !activeChoices?.models.some(m => m.id === selected.modelId) ? t("Saved selection; not verified by this host's observed model catalog.") : t("Model for the next Send · {provider}", { provider: selected?.providerKey ?? t("session provider") })} />
         <AdaptiveSetupDialog spaceId={tierState?.adaptiveSpaceId} isOpen={adaptiveSetup} onClose={() => setAdaptiveSetup(false)} /></>}
       reasoning={<ReasoningSlider value={selected?.reasoningEffort ?? null} efforts={efforts} complete={!!selectedModel?.effortsComplete} model={selectedModel?.name} disabled={selectionDisabled}

@@ -16,17 +16,30 @@ test("composer chip and card surface a provider update, show progress without la
     const rectOf = (selector: string) => page.evaluate<{ top: number; left: number; width: number; height: number }>(
       `(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { top: r.top, left: r.left, width: r.width, height: r.height }; })()`,
     );
+    const chipBefore = await rectOf('.composer-selection');
+    const chipBadgeBefore = await rectOf('.composer-selection-update');
     const providerBefore = await rectOf('#composer-provider-test');
     const modelBefore = await rectOf('#composer-model-test');
     const buttonBefore = await rectOf('.composer-provider-update-button');
     assert.ok(buttonBefore.left >= providerBefore.left + providerBefore.width - 1, "update button sits right next to the provider dropdown");
 
+    // Failed attempt shows an alert, keeps the button enabled for retry, and clears the error on retry.
+    await page.evaluate(`providerUpdateFixture.failNext = true`);
     await page.click('.composer-provider-update-button');
-    await page.until(`providerUpdateFixture.updateCalls === 1 && !!document.querySelector('.composer-provider-update-progress')`, "thin progress bar under provider dropdown");
+    await page.until(`providerUpdateFixture.updateCalls === 1 && document.querySelector('.composer-selection-notice[role="alert"]')?.textContent?.includes('network reset')`, "error alert after failed update");
+    assert.equal(await page.evaluate(`document.querySelector('.composer-provider-update-button')?.hasAttribute('disabled')`), false, "button re-enables for retry after failure");
 
+    await page.click('.composer-provider-update-button');
+    await page.until(`providerUpdateFixture.updateCalls === 2 && !!document.querySelector('.composer-provider-update-progress')`, "thin progress bar under provider dropdown");
+    assert.equal(await page.evaluate(`document.querySelector('.composer-selection-notice[role="alert"]')`), null, "previous error clears on retry");
+
+    const chipDuring = await rectOf('.composer-selection');
+    const chipBadgeDuring = await rectOf('.composer-selection-update');
     const providerDuring = await rectOf('#composer-provider-test');
     const modelDuring = await rectOf('#composer-model-test');
     const progressDuring = await rectOf('.composer-provider-update-progress');
+    assert.equal(chipDuring.width, chipBefore.width, "collapsed chip does not shift width when download icon turns to spinner");
+    assert.equal(chipBadgeDuring.width, chipBadgeBefore.width, "chip update badge keeps fixed width for icon and spinner");
     assert.deepEqual(providerDuring, providerBefore, "provider dropdown does not shift during update");
     assert.deepEqual(modelDuring, modelBefore, "model dropdown does not shift during update");
     assert.ok(progressDuring.height <= 4, `progress line must be thin, got ${progressDuring.height}px`);

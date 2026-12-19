@@ -201,3 +201,72 @@ test("markUpdated clears pending version and progress text formats message and s
   assert.equal(providerUpdateProgressText({ message: "Extracting", received: null, total: null }, t as never), "Extracting");
   assert.equal(providerUpdateProgressText({ message: null, received: null, total: null }, t as never), "Updating…");
 });
+
+test("stale in-flight checks cannot overwrite markUpdated, observeDetails, or a completed update", async () => {
+  const firstCheck = deferred<{ status: string; summary: null; detail: null; update: string | null; signInMethods: [] }>();
+  const postUpdateCheck = deferred<{ status: string; summary: null; detail: null; update: string | null; signInMethods: [] }>();
+  let detailsCalls = 0;
+  const store = createProviderUpdateStore({
+    details: () => {
+      detailsCalls++;
+      return (detailsCalls === 1 ? firstCheck.promise : postUpdateCheck.promise) as never;
+    },
+    update: async () => (async function* () {
+      yield { state: "done", message: null, received: null, total: null, key: "agy", status: "ok" };
+    })() as never,
+    revalidate: async () => ({ status: "ok", epoch: "ep-1", providerId: "agy", availability: "Ready", current: true }) as never,
+  });
+
+  // In-flight check must not resurrect version after markUpdated.
+  const stale = store.check("ep-1", "agy");
+  store.markUpdated("ep-1", "agy");
+  firstCheck.resolve({ status: "ok", summary: null, detail: null, update: "1.4.0", signInMethods: [] });
+  await stale;
+  assert.equal(store.get("ep-1", "agy").version, null);
+
+  // observeDetails populates state directly and lets startUpdate run; concurrent startUpdate is skipped.
+  store.observeDetails("ep-1", "agy", "1.4.0");
+  assert.equal(store.get("ep-1", "agy").version, "1.4.0");
+  const run1 = store.startUpdate("ep-1", "agy");
+  const run2 = store.startUpdate("ep-1", "agy");
+  assert.deepEqual(await run2, { status: "skipped" });
+  assert.deepEqual(await run1, { status: "ok" });
+  // Post-update forced check ran a fresh details call instead of reusing the earlier one.
+  assert.equal(detailsCalls, 2);
+  postUpdateCheck.resolve({ status: "ok", summary: null, detail: null, update: null, signInMethods: [] });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(store.get("ep-1", "agy").version, null);
+});
+
+test("read_failed without update and unavailable use error backoff instead of long or permanent caching", async () => {
+  let time = 10_000;
+  let calls = 0;
+  const store = createProviderUpdateStore({
+    details: async () => {
+      calls++;
+      if (calls === 1) return { status: "read_failed", summary: null, detail: "offline", update: null, signInMethods: [] } as never;
+      if (calls === 2) return { status: "unavailable", summary: null, detail: null, update: null, signInMethods: [] } as never;
+      return { status: "ok", summary: null, detail: null, update: "2.1.0", signInMethods: [] } as never;
+    },
+    update: async () => { throw new Error("unexpected"); },
+    revalidate: async () => { throw new Error("unexpected"); },
+  }, () => time);
+
+  await store.check("ep-1", "agy");
+  assert.equal(calls, 1);
+  assert.equal(store.get("ep-1", "agy").version, null);
+
+  // Within backoff: skipped.
+  await store.check("ep-1", "agy");
+  assert.equal(calls, 1);
+
+  // After 5m backoff: retries (returns unavailable -> another 5m backoff, not Infinity).
+  time += 5 * 60_000 + 1;
+  await store.check("ep-1", "agy");
+  assert.equal(calls, 2);
+
+  time += 5 * 60_000 + 1;
+  await store.check("ep-1", "agy");
+  assert.equal(calls, 3);
+  assert.equal(store.get("ep-1", "agy").version, "2.1.0");
+});

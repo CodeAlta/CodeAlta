@@ -60,14 +60,22 @@ export function providerUpdateProgressText(
   return state.message || size || t("Updating…");
 }
 
+export type ProviderUpdateOutcome =
+  | Readonly<{ status: "ok" }>
+  | Readonly<{ status: "failed"; error: string }>
+  | Readonly<{ status: "skipped" }>;
+
+export type ProviderUpdateStore = ReturnType<typeof createProviderUpdateStore>;
+
 /**
  * Shared per-(epoch, provider) store for pending plugin-provider updates and in-flight updates/probes, so multiple
- * composers share one details check and stay in sync while an update runs.
+ * composers and Settings share one details check and stay in sync while an update runs.
  */
 export function createProviderUpdateStore(api: ProviderUpdateApi = defaultApi, now: () => number = Date.now) {
   const states = new Map<string, ProviderUpdateState>();
   const checked = new Map<string, number>();
   const checking = new Map<string, Promise<void>>();
+  const checkGeneration = new Map<string, number>();
   const listeners = new Set<() => void>();
 
   const emit = () => {
@@ -75,6 +83,13 @@ export function createProviderUpdateStore(api: ProviderUpdateApi = defaultApi, n
   };
 
   const getByKey = (key: string): ProviderUpdateState => states.get(key) ?? emptyProviderUpdate;
+
+  const bumpCheck = (key: string) => {
+    const next = (checkGeneration.get(key) ?? 0) + 1;
+    checkGeneration.set(key, next);
+    checking.delete(key);
+    return next;
+  };
 
   const setByKey = (key: string, next: ProviderUpdateState) => {
     const previous = getByKey(key);
@@ -105,23 +120,37 @@ export function createProviderUpdateStore(api: ProviderUpdateApi = defaultApi, n
     if (!epoch || !providerKey) return Promise.resolve();
     const key = keyOf(epoch, providerKey);
     if (getByKey(key).phase !== "idle") return Promise.resolve();
-    const existing = checking.get(key);
-    if (existing) return existing;
-    const checkedAt = checked.get(key);
-    if (!force && checkedAt !== undefined && (checkedAt === Infinity || now() - checkedAt < checkTtlMs)) {
-      return Promise.resolve();
+    if (!force) {
+      const existing = checking.get(key);
+      if (existing) return existing;
+      const checkedAt = checked.get(key);
+      if (checkedAt !== undefined && (checkedAt === Infinity || now() - checkedAt < checkTtlMs)) {
+        return Promise.resolve();
+      }
     }
+    const generation = force ? bumpCheck(key) : (checkGeneration.get(key) ?? 0);
     const work = api.details({ expectedEpoch: epoch, key: providerKey, signIn: false }, { timeoutMilliseconds: 30_000 })
       .then(reply => {
-        if (getByKey(key).phase !== "idle") return;
-        if (reply.status === "ok" || reply.status === "read_failed") {
+        if ((checkGeneration.get(key) ?? 0) !== generation || getByKey(key).phase !== "idle") return;
+        const version = reply.update?.trim() || null;
+        if (reply.status === "ok") {
           checked.set(key, now());
-          setByKey(key, { ...getByKey(key), version: reply.update?.trim() || null });
-        } else {
+          setByKey(key, { ...getByKey(key), version });
+        } else if (reply.status === "read_failed") {
+          if (version) {
+            checked.set(key, now());
+            setByKey(key, { ...getByKey(key), version });
+          } else {
+            checked.set(key, now() - checkTtlMs + errorBackoffMs);
+          }
+        } else if (reply.status === "not_found") {
           checked.set(key, Infinity);
           setByKey(key, { ...getByKey(key), version: null });
+        } else {
+          checked.set(key, now() - checkTtlMs + errorBackoffMs);
         }
       }, () => {
+        if ((checkGeneration.get(key) ?? 0) !== generation) return;
         // Retry after backoff instead of hammering on every render or focus change.
         checked.set(key, now() - checkTtlMs + errorBackoffMs);
       })
@@ -132,9 +161,22 @@ export function createProviderUpdateStore(api: ProviderUpdateApi = defaultApi, n
     return work;
   }
 
+  /** Shares a fresh details reading (e.g. from Settings) so composers stay in sync without an extra check. */
+  function observeDetails(epoch: string, providerKey: string, update: string | null | undefined) {
+    if (!epoch || !providerKey) return;
+    const key = keyOf(epoch, providerKey);
+    bumpCheck(key);
+    checked.set(key, now());
+    const current = getByKey(key);
+    if (current.phase === "idle") {
+      setByKey(key, { ...current, version: update?.trim() || null });
+    }
+  }
+
   function markUpdated(epoch: string, providerKey: string) {
     if (!epoch || !providerKey) return;
     const key = keyOf(epoch, providerKey);
+    bumpCheck(key);
     checked.delete(key);
     const current = getByKey(key);
     if (current.phase === "idle") {
@@ -142,15 +184,16 @@ export function createProviderUpdateStore(api: ProviderUpdateApi = defaultApi, n
     }
   }
 
-  async function startUpdate(epoch: string, providerKey: string, onProbed?: (providerKey: string) => Promise<void> | void): Promise<void> {
-    if (!epoch || !providerKey) return;
+  async function startUpdate(epoch: string, providerKey: string, onProbed?: (providerKey: string) => Promise<void> | void): Promise<ProviderUpdateOutcome> {
+    if (!epoch || !providerKey) return { status: "skipped" };
     const key = keyOf(epoch, providerKey);
     const initial = getByKey(key);
-    if (initial.phase !== "idle" || !initial.version) return;
+    if (initial.phase !== "idle" || !initial.version) return { status: "skipped" };
+    bumpCheck(key);
     setByKey(key, { ...initial, phase: "updating", message: null, received: null, total: null, error: null });
     try {
       const events = await api.update({ expectedEpoch: epoch, key: providerKey }, { timeoutMilliseconds: 900_000 });
-      let outcome: "none" | "done" | "failed" = "none";
+      let outcome: ProviderUpdateOutcome | null = null;
       for await (const event of events) {
         if (event.state === "progress") {
           const current = getByKey(key);
@@ -161,12 +204,13 @@ export function createProviderUpdateStore(api: ProviderUpdateApi = defaultApi, n
             total: event.total ?? null,
           });
         } else if (event.state === "done") {
-          if (event.status === "apply_failed") {
-            outcome = "failed";
+          if (event.status && event.status !== "ok") {
+            const error = event.message ?? event.status;
+            outcome = { status: "failed", error };
             checked.delete(key);
-            setByKey(key, { ...getByKey(key), phase: "idle", message: null, received: null, total: null, error: event.message ?? event.status });
+            setByKey(key, { ...getByKey(key), phase: "idle", message: null, received: null, total: null, error });
           } else {
-            outcome = "done";
+            outcome = { status: "ok" };
             checked.delete(key);
             setByKey(key, { ...getByKey(key), version: null, phase: "probing", message: null, received: null, total: null, error: null });
             try {
@@ -194,27 +238,31 @@ export function createProviderUpdateStore(api: ProviderUpdateApi = defaultApi, n
           }
           break;
         } else {
-          outcome = "failed";
+          const error = event.message ?? event.status ?? "failed";
+          outcome = { status: "failed", error };
           setByKey(key, {
             ...getByKey(key),
             phase: "idle",
             message: null,
             received: null,
             total: null,
-            error: event.message ?? event.status ?? "failed",
+            error,
           });
           break;
         }
       }
-      if (outcome === "none") {
+      if (!outcome) {
         setByKey(key, { ...getByKey(key), phase: "idle", message: null, received: null, total: null, error: "failed" });
+        return { status: "failed", error: "failed" };
       }
+      return outcome;
     } catch {
       setByKey(key, { ...getByKey(key), phase: "idle", message: null, received: null, total: null, error: "failed" });
+      return { status: "failed", error: "failed" };
     }
   }
 
-  return { get, subscribe, check, markUpdated, startUpdate };
+  return { get, subscribe, check, observeDetails, markUpdated, startUpdate };
 }
 
 export const providerUpdates = createProviderUpdateStore();
@@ -239,6 +287,8 @@ export function useProviderUpdate(
   );
   const onProbedRef = useRef(onProbed);
   onProbedRef.current = onProbed;
+  const alive = useRef(true);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const handled = useRef<Readonly<{ key: string; revision: number }> | null>(null);
 
   useEffect(() => {
@@ -246,7 +296,7 @@ export function useProviderUpdate(
     void store.check(epoch, providerKey);
   }, [active, epoch, providerKey, store]);
 
-  // Refresh models when another composer finished updating and probing this same provider.
+  // Refresh models when another composer or Settings finished updating and probing this same provider.
   useEffect(() => {
     if (!active) {
       handled.current = null;
@@ -266,6 +316,7 @@ export function useProviderUpdate(
     const expectedKey = key;
     const expectedRevision = store.get(epoch, providerKey).probeRevision;
     void store.startUpdate(epoch, providerKey, async probedProvider => {
+      if (!alive.current) return;
       if (handled.current?.key === expectedKey) {
         handled.current = { key: expectedKey, revision: expectedRevision + 1 };
       }

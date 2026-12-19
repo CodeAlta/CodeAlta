@@ -19,6 +19,7 @@ const state = {
   finishProgress: deferred<void>(),
   finishUpdate: deferred<void>(),
   finishProbe: deferred<void>(),
+  failNext: false,
   updated: false,
   probed: false,
   updateCalls: 0,
@@ -29,6 +30,11 @@ const store = createProviderUpdateStore({
   details: async () => ({ status: "ok", summary: "agy acp", detail: null, update: state.updated ? null : "1.4.0", signInMethods: [] }) as never,
   update: async () => (async function* () {
     state.updateCalls++;
+    if (state.failNext) {
+      state.failNext = false;
+      yield { state: "failed", message: "network reset", received: null, total: null, status: "install_failed" };
+      return;
+    }
     yield { state: "progress", message: "Downloading", received: 500_000, total: 1_000_000 };
     await state.finishProgress.promise;
     yield { state: "progress", message: "Installing", received: 1_000_000, total: 1_000_000 };
