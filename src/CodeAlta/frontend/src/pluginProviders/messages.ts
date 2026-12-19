@@ -21,6 +21,7 @@ export const pluginProviderMessages = {
   "ACP agent": ["Agente ACP", "Agent ACP", "ACP-Agent", "ACP エージェント", "ACP 代理"],
   "Update to {version}": ["Actualizar a {version}", "Mettre à jour vers {version}", "Auf {version} aktualisieren", "{version} に更新", "更新到 {version}"],
   "Updating…": ["Actualizando…", "Mise à jour…", "Wird aktualisiert…", "更新中…", "正在更新…"],
+  "Probing…": ["Probando…", "Détection…", "Wird geprüft…", "プローブ中…", "正在探测…"],
   "Sign in": ["Iniciar sesión", "Se connecter", "Anmelden", "サインイン", "登录"],
   "Signing in…": ["Iniciando sesión…", "Connexion…", "Anmeldung…", "サインイン中…", "正在登录…"],
   "Run in a terminal": ["Ejecutar en un terminal", "Exécuter dans un terminal", "In einem Terminal ausführen", "ターミナルで実行", "在终端中运行"],

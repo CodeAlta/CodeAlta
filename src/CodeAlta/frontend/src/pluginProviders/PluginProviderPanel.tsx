@@ -7,6 +7,7 @@ import { PaintedProgressBar } from "../PaintedProgressBar";
 import { Copyable } from "../ProviderAccount";
 import { useShellLanguage } from "../shellLanguage";
 import { downloadSize } from "./pluginProviderForm";
+import { providerUpdates } from "./providerUpdates";
 import { terminalCommandLine } from "./terminalCommand";
 
 export type PluginProviderApi = Pick<typeof globalConfig, "pluginProviderDetails" | "updatePluginProvider" | "pluginProviderSignIn">;
@@ -104,6 +105,7 @@ export function PluginProviderPanel({ epoch, providerKey, api = globalConfig, ca
         if (!alive.current) return;
         if (event.state === "progress") setProgress({ message: event.message, received: event.received, total: event.total });
         else if (event.state === "done") {
+          providerUpdates.markUpdated(epoch, providerKey);
           setNotice({ text: t("Updated to {version}.", { version }), intent: "success" }); onChanged();
           // The update changed what the provider runs and what it can be updated to.
           void api.pluginProviderDetails({ expectedEpoch: epoch, key: providerKey, signIn: false }, { timeoutMilliseconds: 30000 })

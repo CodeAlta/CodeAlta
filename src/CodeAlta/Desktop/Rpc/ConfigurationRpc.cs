@@ -113,6 +113,7 @@ internal sealed class ConfigurationService(
                     {
                         IconData = GlobalConfigService.IconData(contribution, settings),
                         Tag = BoundOptional(contribution.Tag),
+                        HasCatalog = contribution.Catalog is not null,
                     });
                 }
             }
@@ -158,6 +159,10 @@ internal sealed record ConfigurationProviderBrand(string Key, string Type, strin
     /// <summary>The short tag of the type of a provider of a plugin, such as <c>ACP</c>; absent for a built-in type.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Tag { get; init; }
+
+    /// <summary>Whether the provider's plugin exposes a catalog that may offer updates; absent when false.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool HasCatalog { get; init; }
 }
 internal sealed record ConfigurationProvider(
     string Id,

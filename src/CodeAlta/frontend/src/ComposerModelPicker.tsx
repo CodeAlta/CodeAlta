@@ -1,5 +1,6 @@
 import { Fragment, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Button, InputGroup, Menu, MenuItem, PopoverNext } from "@blueprintjs/core";
+import { ActivitySpinner } from "./ActivitySpinner";
 import { AppIcon } from "./AppIcon";
 import { sectionModels } from "./modelOrder";
 import { matchingModels, modelAfterKey, modelPickerPreferences, useModelPickerRows, type ModelPickerChoice, type ModelPickerPreferenceStore } from "./modelPicker";
@@ -28,13 +29,16 @@ export type ComposerAdaptive = Readonly<{ ready: boolean; detail: string; title?
  * lists nothing (not ready, still read), "Not offered" in the color of a warning when it lists its models and not this one.
  * `onOpen` is told when the list opens, and `onRefresh` adds a button in the search box that reads the models again.
  */
-export function ComposerModelPicker({ id, value, models, order = null, providerKey, disabled = false, loading = false, title, onChange, preferences = modelPickerPreferences,
+export function ComposerModelPicker({ id, value, models, order = null, providerKey, disabled = false, loading = false, probing = false, title, onChange, preferences = modelPickerPreferences,
   tiers, currentTier = null, onChooseTier, adaptive = null, onChooseAdaptive, currentAdaptiveLevel = null, onOpen, onRefresh, refreshing = false }: {
   id: string; value: string | null; models: readonly ModelPickerChoice[];
   /** The order the settings of the provider put the models in (`provider`, `name`, `name_version`); null when not known, which keeps it. */
   order?: string | null;
   providerKey?: string | null;
-  disabled?: boolean; loading?: boolean; title?: string; onChange: (modelId: string) => void;
+  disabled?: boolean; loading?: boolean;
+  /** Whether the provider is being probed after an update: shows "Probing…" with a spinner until its models arrive. */
+  probing?: boolean;
+  title?: string; onChange: (modelId: string) => void;
   /** Told when the list opens: the owner can read the models again when they are old. */
   onOpen?: () => void;
   /** Reads the models of the provider again, from a button of the search box; none without it. */
@@ -67,8 +71,8 @@ export function ComposerModelPicker({ id, value, models, order = null, providerK
   const current = models.find(model => model.id === value);
   // The provider lists its models, and not this one: it does not offer it now.
   const missing = !!value && !current && !loading && models.length > 0;
-  const label = current?.name ?? (value ? loading ? t("Loading…") : `${value} · ${t(missing ? "Not offered" : "Unverified")}` : t(loading ? "Loading…" : "No model"));
-  const usable = !disabled && !loading;
+  const label = probing ? t("Probing…") : current?.name ?? (value ? loading ? t("Loading…") : `${value} · ${t(missing ? "Not offered" : "Unverified")}` : t(loading ? "Loading…" : "No model"));
+  const usable = !disabled && !loading && !probing;
   const option = (index: number) => `${listId}-${index}`;
   const reveal = () => list.current?.querySelector(".bp6-active")?.scrollIntoView({ block: "nearest" });
   // The active model stays in view while the arrows move it and while the search changes what is listed.
@@ -152,9 +156,9 @@ export function ComposerModelPicker({ id, value, models, order = null, providerK
       if (next && !open) { const all = sectionModels(models, order); setQuery(""); setActive(Math.max(0, [...all.frontier, ...all.other].findIndex(model => model.id === value))); onOpen?.(); }
       setOpen(next);
     }} onOpened={() => { focusSearch(); reveal(); }}>
-    <Button id={id} className="composer-model-select" data-model-selector data-missing={missing || undefined} alignText="start" aria-haspopup="listbox" aria-expanded={open && usable}
-      aria-label={`${t("Model")}: ${label}`} title={title ?? (missing ? t("The provider does not offer this model now. Choose another one.") : undefined)} disabled={!usable}
-      icon={missing ? <AppIcon name="warning" size={14} /> : undefined}
+    <Button id={id} className="composer-model-select" data-model-selector data-missing={(!probing && missing) || undefined} data-probing={probing || undefined} alignText="start" aria-haspopup="listbox" aria-expanded={open && usable}
+      aria-label={`${t("Model")}: ${label}`} title={title ?? (!probing && missing ? t("The provider does not offer this model now. Choose another one.") : undefined)} disabled={!usable}
+      icon={probing ? <ActivitySpinner size={12} /> : missing ? <AppIcon name="warning" size={14} /> : undefined}
       endIcon={<AppIcon name="chevronDown" size={14} />}>{label}</Button>
   </PopoverNext>;
 }

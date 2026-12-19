@@ -1172,6 +1172,12 @@ input.scheme-color-well:disabled { cursor: not-allowed; opacity: .6; }
 .automation-runs-with .composer-selection.bp6-button, .work-runs-with .composer-selection.bp6-button { border-color: var(--line); }
 .composer-selection-form .bp6-label { color: var(--muted); font-size: 11px; letter-spacing: .06em; text-transform: uppercase; }
 .composer-selection-form .provider-chooser { display: flex; }
+.composer-provider-row { position: relative; display: flex; align-items: flex-start; gap: 6px; min-width: 0; }
+.composer-provider-field { flex: 1 1 auto; min-width: 0; }
+.composer-provider-update-button.bp6-button { flex: none; min-width: 30px; min-height: 30px; padding: 0 7px; }
+/* Centered inside the 12px FormGroup gap below the provider dropdown so showing progress causes no layout shift. */
+.composer-provider-update-progress { position: absolute; left: 0; right: 0; bottom: -6px; pointer-events: none; }
+.composer-provider-update-progress .bp6-progress-bar { height: 2px; min-height: 2px; border-radius: 999px; }
 /* The model of the next Send: a button as wide as its field, and a searchable list that shows the chosen number of models. */
 .composer-model-target { min-width: 0; }
 .composer-model-select .bp6-button-text { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -3729,6 +3735,10 @@ dialog.mcp-session-dialog[open] > .app-window > .app-window-body { padding: 0; }
 .composer-selection-no-sub-sessions { position: relative; margin-left: 6px; color: var(--muted); }
 .composer-selection-no-sub-sessions svg { color: var(--muted); }
 .composer-selection-no-sub-sessions::after { content: ""; position: absolute; top: 50%; left: -1px; right: -1px; border-top: 1.5px solid currentColor; transform: rotate(-45deg); }
+/* Pending or in-progress update for the selected provider, shown at the end of the collapsed chip. */
+.prompt-surface .composer-selection-update { flex-shrink: 0; }
+.composer-selection-update::before { content: none !important; }
+.composer-selection-update { justify-content: center; width: 14px; height: 14px; margin-left: 6px; color: var(--accent); }
 .prompt-surface .context-usage.bp6-button { height: 28px; min-height: 28px; padding: 0 8px; }
 .prompt-cache-countdown { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 6px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; cursor: default; }
 .prompt-cache-countdown[data-state="ending"] { color: var(--yellow); }

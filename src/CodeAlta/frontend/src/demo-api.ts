@@ -428,6 +428,8 @@ export const globalConfig = Object.freeze({
   saveSessionTitles: async () => ({ status: "unavailable", mode: null }),
   disabledTools: async () => ({ status: "unavailable", tools: [], known: [] }),
   saveDisabledTools: async () => ({ status: "unavailable", tools: [], known: [] }),
+  pluginProviderDetails: async () => ({ status: "unavailable", summary: null, detail: null, update: null, signInMethods: [] }),
+  updatePluginProvider: unavailable,
 });
 
 // The demo has no host to edit: every Settings editor reports itself unavailable.

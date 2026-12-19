@@ -52,7 +52,8 @@ import { holdsShellOutput, useShellPrompt } from "./shellCommands/useShellPrompt
 import { createPromptHistory, noPromptRecall, recallPrompt } from "./promptHistory";
 import { changeSelection, modelNotOffered, sameModels, validSelection } from "./sessionSelection";
 import { ProviderChooser } from "./ProviderChooser";
-import { useProviderName } from "./ProviderIcon";
+import { useProviderHasCatalog, useProviderName } from "./ProviderIcon";
+import { useProviderUpdate } from "./pluginProviders/providerUpdates";
 import { sessionProviderName } from "./machines/machineProviderNames";
 import type { createNextSendSelectionStore } from "./nextSendSelection";
 import { ComposerModelPicker } from "./ComposerModelPicker";
@@ -1385,6 +1386,31 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
   // provider of the session, else its key. A session of another machine runs with a provider of that machine: the
   // name that machine gives it, never the one of a provider of this computer that has the same key.
   const configuredProviderName = useProviderName(selected?.providerKey);
+  const selectedProviderHasCatalog = useProviderHasCatalog(selected?.providerKey);
+  const selectedProviderRef = useRef<string | null>(null);
+  selectedProviderRef.current = selected?.providerKey ?? null;
+  async function refreshChoicesAfterProbe(probedProvider: string) {
+    const signal = scope.current?.signal;
+    if (!signal || signal.aborted || !capability.canMutate()) return;
+    if (!selectedProviderRef.current || selectedProviderRef.current.toLowerCase() !== probedProvider.toLowerCase()) return;
+    try {
+      const value = await sessions.choices({ expectedEpoch: epoch, sessionId }, { signal });
+      capability.observe(value);
+      if (signal.aborted || value.status !== "ok" || value.epoch !== epoch || value.sessionId !== sessionId
+        || value.current?.providerKey?.toLowerCase() !== probedProvider.toLowerCase()) return;
+      setChoices(value);
+      if (!headless && value.models.length) void tierStore.refresh(epoch, { sessionId });
+    } catch {
+      // Reopening or refreshing the model list retries.
+    }
+  }
+  const providerUpdate = useProviderUpdate(
+    epoch,
+    activeChoices?.machineProvider ? null : selected?.providerKey,
+    watching && !invalidEpoch && selectedProviderHasCatalog && !activeChoices?.machineProvider,
+    refreshChoicesAfterProbe,
+  );
+  const providerProbing = providerUpdate.phase === "probing";
   const selectedProviderName = sessionProviderName(selected?.providerKey, activeChoices, configuredProviderName) ?? t("session provider");
   const spaceProblem = activeChoices?.providerOutsideSpace
     ? t("{provider} is not available in the space of this session: choose another provider to send.", { provider: activeChoices.providerName ?? activeChoices.current?.providerKey ?? t("session provider") })
@@ -1884,18 +1910,20 @@ ${value}` : value);
     onDropFolders={!pending && !invalidEpoch ? addFolders : null}
     options={<><AttachMenu id={`attach-files-${sessionId}`} disabled={!acceptsFiles || !!pending || invalidEpoch} {...attachActions} />
       <ComposerSelectionFields sessionId={sessionId} onOpenCatalog={onOpenCatalog} locked={providerBusy} openRequest={selectionOpenRequest} notice={spaceProblem}
+      providerUpdate={selectedProviderHasCatalog && !activeChoices?.machineProvider ? providerUpdate : null}
       summary={{ agent: activeChoices?.prompts.find(p => p.id === selected?.agentPromptId)?.name ?? "…",
         provider: selectedProviderName, providerKey: selected?.providerKey, modelId: selected?.modelId,
         // A session on Adaptive names the model its next turn runs on, the one of its level.
-        model: (onAdaptive ? `${t("Adaptive")} · ` : "") + (adaptiveModel?.modelName
-          ?? (selected?.modelId ? activeChoices?.models.find(m => m.id === selected.modelId)?.name ?? selected.modelId : t(loadingChoices ? "Loading…" : "No model"))),
+        model: providerProbing ? t("Probing…")
+          : (onAdaptive ? `${t("Adaptive")} · ` : "") + (adaptiveModel?.modelName
+            ?? (selected?.modelId ? activeChoices?.models.find(m => m.id === selected.modelId)?.name ?? selected.modelId : t(loadingChoices ? "Loading…" : "No model"))),
         reasoning: reasoning.effort ?? (loadingChoices ? t("Loading…") : null), permission: permissionSummary, review: shownReview?.effective ?? null,
         sandbox: sessionSandboxSummary(shownSandbox?.reply), subSessions: shownOptions?.subSessions ?? null, memory: sessionMemory.state?.effective ?? null,
         fastMode: sessionFastMode(selectedModel, shownOptions, reportedFastMode),
         fastModeFellBack: sessionFastModeFellBack(selectedModel, shownOptions, reportedFastMode),
         reasoningNote: reasoning.note === "none" ? t("{model} has no reasoning effort", { model: selectedModel!.name })
           : reasoning.note === "unused" ? `${t("Reasoning")}: ${selected?.reasoningEffort} · ${t("Not used")}` : null,
-        modelMissing: modelNotOffered(activeChoices, selected?.modelId) }}
+        modelMissing: !providerProbing && modelNotOffered(activeChoices, selected?.modelId) }}
       agent={<HTMLSelect fill id={`composer-agent-${sessionId}`} aria-label={t("Agent prompt")}
         value={activeChoices?.prompts.some(p => p.id === selected?.agentPromptId) ? (selected?.agentPromptId ?? "") : ""}
         disabled={selectionDisabled} onChange={event => select("agentPromptId", event.target.value)} title={t("Agent prompt for the next Send")}>
@@ -1921,7 +1949,7 @@ ${value}` : value);
           if (value.tier) void recordTier(null);
         }} />}
       model={<><ComposerModelPicker id={`composer-model-${sessionId}`} value={selected?.modelId ?? null} models={activeChoices?.models ?? noModels} order={activeChoices?.modelsOrder} providerKey={selected?.providerKey}
-        disabled={invalidEpoch || !!pending} loading={loadingChoices} onChange={modelId => select("modelId", modelId)}
+        disabled={invalidEpoch || !!pending} loading={loadingChoices} probing={providerProbing} onChange={modelId => select("modelId", modelId)}
         // The models an endpoint lists can change while CodeAlta runs: they are read again when the list opens, if older than two minutes.
         onOpen={activeChoices?.machineProvider ? undefined : () => void revalidateModels(120)}
         onRefresh={activeChoices?.machineProvider ? undefined : () => void revalidateModels(0)} refreshing={revalidating}
