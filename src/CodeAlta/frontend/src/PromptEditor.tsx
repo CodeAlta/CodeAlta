@@ -6,7 +6,7 @@ import { equationKey, equationKeybinding, useEquationEditing } from "./equationE
 import { keepEditContextSelection, MarkdownPromptEditor, type MarkdownPromptEditorHandle } from "./monaco/MarkdownPromptEditor";
 import { monaco } from "./monaco/monacoEnvironment";
 import { attachPromptMath } from "./promptMath";
-import { isModelReferenceKey } from "./promptKeys";
+import { isModelReferenceKey, promptKeysHint } from "./promptKeys";
 import { promptPickerOpenEvent } from "./promptPicker";
 import { promptTypeEvent } from "./promptTyping";
 import { useShellLanguage } from "./shellLanguage";
@@ -40,10 +40,10 @@ export type PromptInput = Omit<MarkdownPromptEditorHandle, "reset"> & {
   openModelPicker: () => void;
 };
 
-export function PromptEditor({ ref, value, onChange, disabled = false, expanded = false, id, label, placeholder,
+export function PromptEditor({ ref, value, onChange, disabled = false, expanded = false, id, label, placeholder, showKeys = false,
   suggested = false, attachmentReferences, onPaste, onKeyDown, onCompositionStart, onType, covered = false, shell = false, allowSnippetCreate = true }: {
   ref?: Ref<PromptInput>; value: string; onChange: (text: string) => void; disabled?: boolean; expanded?: boolean;
-  id?: string; label: string; placeholder?: string; onPaste?: ClipboardEventHandler<HTMLElement>;
+  id?: string; label: string; placeholder?: string; showKeys?: boolean; onPaste?: ClipboardEventHandler<HTMLElement>;
   /** Whether the placeholder is a prompt suggested to the user, which a key takes, and not the usual hint. */
   suggested?: boolean;
   attachmentReferences?: AttachmentReferences;
@@ -344,6 +344,7 @@ export function PromptEditor({ ref, value, onChange, disabled = false, expanded 
     replaceRange: (start, end, text) => base.current?.replaceRange(start, end, text),
     replaceText: text => base.current?.replaceText(text),
   }), [insertSnippetText, cancelSnippetDraft]);
+  const hint = !value && placeholder === undefined && showKeys ? t(promptKeysHint) : undefined;
   return <>
     {quickDraft && snippets && (
       <QuickCreateBar
@@ -364,7 +365,8 @@ export function PromptEditor({ ref, value, onChange, disabled = false, expanded 
       expanded={expanded}
       covered={covered}
       label={label}
-      placeholder={placeholder}
+      placeholder={hint ? `${t("Ask CodeAlta to work on this project…")}\n${hint}` : placeholder}
+      compactPlaceholder={hint}
       minHeight={promptEditorMinimum}
       maxHeight={248}
       padding={12}

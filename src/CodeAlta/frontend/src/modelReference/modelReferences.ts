@@ -31,7 +31,7 @@ export type ModelReferenceRow =
     model: ModelCatalogModel;
     /** Lowercase efforts supported by this model, deduplicated in catalog order. */
     efforts: readonly string[];
-    /** Starting effort when this row is highlighted (from recent choice, defaultEffort, high, or first). */
+    /** Starting effort when this row is highlighted (from recent choice, provider default, high, model default, or first). */
     initialEffort: string | null;
     isDefaultModel: boolean;
     /** Optional match score when searching (lower is better). */
@@ -81,19 +81,30 @@ export function modelEfforts(model: Pick<ModelCatalogModel, "efforts">): readonl
 export const modelIdContainsAt = (modelId: string): boolean => modelId.includes("@");
 
 /**
- * Starting reasoning effort for a model: the remembered/recent effort when still offered, else `defaultEffort`,
- * else `high` if offered, else the first offered effort, or `null` when the model lists none.
+ * Starting reasoning effort for a model, in precedence order:
+ * 1. `preferred` — the user's remembered/recent choice for this `(provider, model)` when still offered
+ *    (explicit `null` keeps "no effort" when the user last inserted the model without `@effort`).
+ * 2. `providerDefaultEffort` — the provider's explicitly configured default reasoning effort when offered.
+ * 3. `"high"` when offered by the model.
+ * 4. `model.defaultEffort` when offered by the model.
+ * 5. First non-`"persistent"` offered effort, else the first offered effort, or `null` when the model lists none.
  */
-export function startingEffort(model: Pick<ModelCatalogModel, "efforts" | "defaultEffort">, preferred?: string | null): string | null {
+export function startingEffort(
+  model: Pick<ModelCatalogModel, "efforts" | "defaultEffort">,
+  preferred?: string | null,
+  providerDefaultEffort?: string | null,
+): string | null {
   const efforts = modelEfforts(model);
   if (efforts.length === 0) return null;
   if (preferred === null) return null;
   const wanted = normalizeEffort(preferred);
   if (wanted && efforts.includes(wanted)) return wanted;
+  const configured = normalizeEffort(providerDefaultEffort);
+  if (configured && efforts.includes(configured)) return configured;
+  if (efforts.includes("high")) return "high";
   const fallback = normalizeEffort(model.defaultEffort);
   if (fallback && efforts.includes(fallback)) return fallback;
-  if (efforts.includes("high")) return "high";
-  return efforts[0];
+  return efforts.find(effort => effort !== "persistent") ?? efforts[0];
 }
 
 /**
@@ -295,54 +306,47 @@ export function buildModelReferenceSections(input: BuildModelReferenceSectionsIn
   const promptsById = new Map<string, AgentPromptEntry>();
   for (const prompt of prompts) promptsById.set(prompt.id.toLowerCase(), prompt);
 
-  // Recent efforts remembered per provider+model so catalog rows inherit the user's last-used effort for that model.
+  // Remember the newest still-valid choice, even when searching or beyond the visible Recent section.
   const recentEffortByModel = new Map<string, string | null>();
-  for (const item of input.recent) {
-    if (item.kind !== "model") continue;
-    const key = `${item.provider.toLowerCase()}\n${item.model.toLowerCase()}`;
-    if (!recentEffortByModel.has(key)) recentEffortByModel.set(key, item.effort);
-  }
-
-  // Build Recent section (shown only when not actively filtering by text/operators).
   const recentRows: ModelReferenceRow[] = [];
-  if (!searching) {
-    for (const item of input.recent) {
-      if (recentRows.length >= recentLimit) break;
-      if (item.kind === "model") {
-        if (!input.kinds.has("model")) continue;
-        const provider = providersById.get(item.provider.toLowerCase());
-        if (!provider) continue;
-        const list = input.models.get(provider.id) ?? [];
-        const model = list.find(candidate => candidate.id.toLowerCase() === item.model.toLowerCase());
-        if (!model) continue;
-        const efforts = modelEfforts(model);
-        // A combination no longer offered is not a recent choice of the replacement effort.
-        if (item.effort !== null ? !efforts.includes(item.effort) : efforts.length && modelIdContainsAt(model.id)) continue;
-        const initialEffort = item.effort;
-        recentRows.push({
-          kind: "model",
-          key: `recent:model:${provider.id}\n${model.id}\n${initialEffort ?? ""}`,
-          recent: true,
-          provider,
-          favoriteProvider: isFavoriteProvider(input.providerPreferences, provider.id),
-          model,
-          efforts,
-          initialEffort,
-          isDefaultModel: !!provider.defaultModel && provider.defaultModel.toLowerCase() === model.id.toLowerCase(),
-          score: 0,
-        });
-      } else {
-        if (!input.kinds.has("agent")) continue;
-        const prompt = promptsById.get(item.id.toLowerCase());
-        if (!prompt) continue;
-        recentRows.push({
-          kind: "agent",
-          key: `recent:agent:${prompt.id}`,
-          recent: true,
-          prompt,
-          score: 0,
-        });
-      }
+  for (const item of input.recent) {
+    if (item.kind === "model") {
+      if (!input.kinds.has("model")) continue;
+      const provider = providersById.get(item.provider.toLowerCase());
+      if (!provider) continue;
+      const list = input.models.get(provider.id) ?? [];
+      const id = item.model.toLowerCase();
+      const model = list.find(candidate => candidate.id.toLowerCase() === id);
+      if (!model) continue;
+      const efforts = modelEfforts(model);
+      const initialEffort = normalizeEffort(item.effort);
+      if (initialEffort !== null ? !efforts.includes(initialEffort) : efforts.length && modelIdContainsAt(model.id)) continue;
+      const key = `${provider.id}\n${model.id}`;
+      if (!recentEffortByModel.has(key)) recentEffortByModel.set(key, initialEffort);
+      if (searching || recentRows.length >= recentLimit) continue;
+      recentRows.push({
+        kind: "model",
+        key: `recent:model:${key}\n${initialEffort ?? ""}`,
+        recent: true,
+        provider,
+        favoriteProvider: isFavoriteProvider(input.providerPreferences, provider.id),
+        model,
+        efforts,
+        initialEffort,
+        isDefaultModel: !!provider.defaultModel && provider.defaultModel.toLowerCase() === model.id.toLowerCase(),
+        score: 0,
+      });
+    } else {
+      if (searching || recentRows.length >= recentLimit || !input.kinds.has("agent")) continue;
+      const prompt = promptsById.get(item.id.toLowerCase());
+      if (!prompt) continue;
+      recentRows.push({
+        kind: "agent",
+        key: `recent:agent:${prompt.id}`,
+        recent: true,
+        prompt,
+        score: 0,
+      });
     }
   }
 
@@ -374,12 +378,11 @@ export function buildModelReferenceSections(input: BuildModelReferenceSectionsIn
         [model.description ?? "", 30],
       ], parsed.words);
       if (score === null) continue;
-      const modelKey = `${provider.id.toLowerCase()}\n${model.id.toLowerCase()}`;
-      const remembered = recentEffortByModel.has(modelKey) ? recentEffortByModel.get(modelKey) : undefined;
-      const initialEffort = effortOverride ?? startingEffort(model, remembered === null && modelIdContainsAt(model.id) ? undefined : remembered);
+      const key = `${provider.id}\n${model.id}`;
+      const initialEffort = effortOverride ?? startingEffort(model, recentEffortByModel.get(key), provider.defaultReasoningEffort);
       matched.push({
         kind: "model",
-        key: `model:${provider.id}\n${model.id}`,
+        key: `model:${key}`,
         recent: false,
         provider,
         favoriteProvider: favorite,

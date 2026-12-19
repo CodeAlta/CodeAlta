@@ -1924,12 +1924,12 @@ export const messages = dictionary({
   "Retry exact request": ["Reintentar la solicitud exacta", "Réessayer la requête exacte", "Exakte Anfrage erneut versuchen", "元のリクエストを再試行", "重试原始请求"],
   "Message": ["Mensaje", "Message", "Nachricht", "メッセージ", "消息"],
   "Message composer": ["Editor de mensajes", "Éditeur de messages", "Nachrichteneingabe", "メッセージ入力", "消息编辑器"],
-  "? for help, / for commands, ! for a shell command, @ for a project file, # for an issue, task, plan or session, Ctrl+M for a model or agent prompt.": [
-    "? para la ayuda, / para los comandos, ! para un comando de shell, @ para un archivo del proyecto, # para una incidencia, tarea, plan o sesión, Ctrl+M para un modelo o un prompt de agente.",
-    "? aide · / commandes · ! shell · @ fichier du projet · # ticket, tâche, plan ou session · Ctrl+M modèle ou prompt d’agent",
-    "? für Hilfe, / für Befehle, ! für einen Shell-Befehl, @ für eine Projektdatei, # für ein Issue, eine Aufgabe, einen Plan oder eine Sitzung, Ctrl+M für ein Modell oder einen Agenten-Prompt.",
-    "? でヘルプ、/ でコマンド、! でシェルコマンド、@ でプロジェクトのファイル、# で Issue・タスク・プラン・セッション、Ctrl+M でモデルやエージェントプロンプト。",
-    "? 查看帮助，/ 打开命令，! 运行 Shell 命令，@ 插入项目文件，# 插入议题、任务、计划或会话，Ctrl+M 插入模型或代理提示。",
+  "? help · / commands · ! shell · @ file · # reference · Ctrl+M model/agent · Ctrl+Shift+S snippets": [
+    "? ayuda · / comandos · ! shell · @ archivo · # referencia · Ctrl+M modelo/agente · Ctrl+Shift+S fragmentos",
+    "? aide · / commandes · ! shell · @ fichier · # référence · Ctrl+M modèle/agent · Ctrl+Shift+S extraits",
+    "? Hilfe · / Befehle · ! Shell · @ Datei · # Verweis · Ctrl+M Modell/Agent · Ctrl+Shift+S Snippets",
+    "? ヘルプ · / コマンド · ! シェル · @ ファイル · # 参照 · Ctrl+M モデル/プロンプト · Ctrl+Shift+S スニペット",
+    "? 帮助 · / 命令 · ! Shell · @ 文件 · # 引用 · Ctrl+M 模型/代理 · Ctrl+Shift+S 片段",
   ],
   "Ask CodeAlta to work on this project…": ["Pide a CodeAlta que trabaje en este proyecto…", "Demandez à CodeAlta de travailler sur ce projet…", "CodeAlta mit der Arbeit an diesem Projekt beauftragen…", "このプロジェクトの作業を CodeAlta に依頼…", "请 CodeAlta 处理此项目…"],
   "Draft only": ["Solo borrador", "Brouillon uniquement", "Nur Entwurf", "下書きのみ", "仅草稿"],

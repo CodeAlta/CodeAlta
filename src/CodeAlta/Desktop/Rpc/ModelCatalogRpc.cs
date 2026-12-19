@@ -89,6 +89,7 @@ internal sealed class ModelCatalogService(
                 Type = Bound(descriptor.ProviderType, 256),
                 IsDefault = defaultProvider is null ? descriptor.IsDefault : string.Equals(descriptor.ProviderId.Value, startsWith, StringComparison.Ordinal),
                 DefaultModel = descriptor.DefaultModelId is null ? null : Bound(descriptor.DefaultModelId, 256),
+                DefaultReasoningEffort = descriptor.DefaultReasoningEffort?.ToString(),
                 ObservedAt = state is { Availability: not ModelProviderAvailability.Unknown } ? state.ObservedAt : null,
                 Reason = state is null ? null : Reason(state),
                 Capabilities = state is { Capabilities.Count: > 0 }
@@ -492,6 +493,9 @@ internal sealed record ModelCatalogProvider(string Id, string Name, bool Enabled
     public string Type { get; init; } = "Unknown";
     public bool IsDefault { get; init; }
     public string? DefaultModel { get; init; }
+    // The provider's configured default reasoning effort, when the user set one in Settings; absent otherwise.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DefaultReasoningEffort { get; init; }
     public DateTimeOffset? ObservedAt { get; init; }
     // Why the provider is not ready, as one of the codes of the probe (claude-code-signed-out...); absent otherwise.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

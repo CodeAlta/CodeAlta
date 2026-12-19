@@ -1,5 +1,5 @@
 import { Fragment, useContext, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { Button, InputGroup } from "@blueprintjs/core";
+import { Button, HTMLSelect, InputGroup } from "@blueprintjs/core";
 import { ActivitySpinner } from "../ActivitySpinner";
 import { AppIcon } from "../AppIcon";
 import { AppWindowSurface } from "../AppWindow";
@@ -255,11 +255,15 @@ export function ModelReferencePicker({ input, api, cache, readFavorites = readPr
       onKeyDown={event => {
         event.stopPropagation();
         if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+        // A dismissed native menu can leave its closed select focused. Only an open menu owns its keys.
+        const dropdown = event.target instanceof HTMLSelectElement ? event.target : null;
+        if (dropdown && CSS.supports("selector(:open)") && dropdown.matches(":open")) return;
         const primary = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
         const digit = event.key === "1" || event.key === "2" ? event.key : /^Digit[12]$/u.test(event.code) && event.key.length === 1 ? event.code.slice(-1) : null;
         if (primary && !event.altKey && digit) {
           event.preventDefault();
           if (!event.repeat) toggleKind(digit === "1" ? "model" : "agent", event.shiftKey);
+          if (dropdown) search.current?.focus();
           return;
         }
         // Physical Ctrl+M inside the dialog cycles All -> Models -> Agent prompts -> All.
@@ -268,11 +272,17 @@ export function ModelReferencePicker({ input, api, cache, readFavorites = readPr
           if (event.repeat) return;
           setKinds(current => cycledModelKinds(current));
           first();
+          if (dropdown) search.current?.focus();
           return;
         }
         if (event.metaKey || event.ctrlKey || event.altKey) return;
-        // Let window header buttons keep Enter/Tab when focused directly; Escape always closes.
-        if (event.target instanceof HTMLButtonElement && !event.target.classList.contains("model-reference-effort-pill") && event.key !== "Escape") return;
+        if (event.target instanceof HTMLButtonElement && event.key !== "Escape") return;
+        if (dropdown && query && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+          event.preventDefault();
+          search.current?.focus();
+          return;
+        }
+        const canArrowCycleEffort = activeCanCycleEffort && query.length === 0;
         const handled = event.key === "ArrowDown" ? (move(1), true)
           : event.key === "ArrowUp" ? (move(-1), true)
           : event.key === "PageDown" ? (move(pageStep), true)
@@ -280,14 +290,19 @@ export function ModelReferencePicker({ input, api, cache, readFavorites = readPr
           : event.key === "Home" && event.target !== search.current ? (count > 0 && select(0), true)
           : event.key === "End" && event.target !== search.current ? (count > 0 && select(count - 1), true)
           : event.key === "Tab" ? (stepEffort(event.shiftKey ? -1 : 1), true)
+          : event.key === "ArrowRight" && canArrowCycleEffort ? (stepEffort(1), true)
+          : event.key === "ArrowLeft" && canArrowCycleEffort ? (stepEffort(-1), true)
           : event.key === "Enter" ? (choose(index), true)
           : event.key === "Escape" ? (close(), true)
           : false;
-        if (handled) event.preventDefault();
+        if (handled) {
+          event.preventDefault();
+          if (dropdown && event.key !== "Enter" && event.key !== "Escape") search.current?.focus();
+        }
       }}>
       <AppWindowSurface storageKey="codealta.desktop.window.model-reference.v1" titleId={`${listId}-title`}
         title={<><AppIcon name="model" size={14} /> {t("Insert a model or an agent prompt")}</>}
-        preferredSize={viewport => ({ width: Math.min(780, viewport.width - 40), height: Math.min(560, viewport.height - 40) })}
+        preferredSize={viewport => ({ width: Math.min(880, viewport.width - 40), height: Math.min(580, viewport.height - 40) })}
         minimumSize={{ width: 460, height: 300 }} onClose={() => close()} closeLabel={t("Close")}
         headerActions={<span className="reference-status" role="status">
           {(catalog.loading || catalog.refreshing) && <ActivitySpinner size={12} />}
@@ -361,12 +376,10 @@ export function ModelReferencePicker({ input, api, cache, readFavorites = readPr
               if (row.kind === "model") {
                 const chosenEffort = effectiveEffort(row);
                 const allowNone = !modelIdContainsAt(row.model.id);
-                const stops: readonly (string | null)[] = row.efforts.length > 0 ? (allowNone ? [null, ...row.efforts] : row.efforts) : [];
                 return <div key={row.key} role="option" id={`${listId}-${at}`} aria-selected={isSelected}
                   className="model-reference-row" data-kind="model" data-recent={row.recent || undefined}
                   data-provider={row.provider.id} data-model={row.model.id} data-deprecated={row.model.deprecated || undefined}
                   title={modelReferenceToken(row.provider.id, row.model.id, chosenEffort)}
-                  onMouseMove={() => { if (at !== index) select(at); }}
                   onClick={() => choose(at)}>
                   <span className="model-reference-icon">
                     {row.recent
@@ -378,33 +391,31 @@ export function ModelReferencePicker({ input, api, cache, readFavorites = readPr
                     <span className="model-reference-name">{row.model.name}</span>
                     {row.model.name !== row.model.id && <span className="model-reference-id">{row.model.id}</span>}
                   </span>
-                  <span className="model-reference-effort-cell" onClick={event => event.stopPropagation()}>
-                    {stops.length > 0 && (isSelected
-                      ? <span className="model-reference-efforts" role="group" aria-label={t("Reasoning effort")}>
-                        {stops.map(stop => {
-                          const pressed = chosenEffort === stop;
-                          return <button key={stop ?? ""} type="button" className="model-reference-effort-pill" tabIndex={-1}
-                            data-effort={stop ?? ""} aria-pressed={pressed}
-                            title={stop === null ? t("No effort") : `@${stop}`}
-                            onClick={event => {
-                              event.stopPropagation();
-                              select(at);
-                              setRowEffort(row, stop);
-                              search.current?.focus();
-                            }}>
-                            {stop ?? "—"}
-                          </button>;
-                        })}
-                      </span>
-                      : <span className="model-reference-effort-badge" data-empty={chosenEffort === null || undefined}>
-                        {chosenEffort ? `@${chosenEffort}` : "—"}
-                      </span>)}
-                  </span>
                   <span className="model-reference-tags">
                     {row.recent && row.favoriteProvider && <span className="model-reference-star" title={t("Favorite provider")}><AppIcon name="star" size={11} fill="currentColor" /></span>}
                     {row.isDefaultModel && <span className="model-reference-tag" data-tone="default">{t("Default")}</span>}
                     {row.model.deprecated && <span className="model-reference-tag">{t("Deprecated")}</span>}
                   </span>
+                  {row.efforts.length > 0 && <span className="model-reference-effort-cell" onClick={event => event.stopPropagation()}>
+                    <HTMLSelect
+                      minimal
+                      className="model-reference-effort-select"
+                      data-empty={chosenEffort === null || undefined}
+                      aria-label={t("Reasoning effort")}
+                      title={chosenEffort ? `@${chosenEffort}` : t("No suffix")}
+                      value={chosenEffort ?? ""}
+                      tabIndex={-1}
+                      onFocus={() => { if (at !== index) select(at); }}
+                      onChange={event => {
+                        event.stopPropagation();
+                        select(at);
+                        setRowEffort(row, event.currentTarget.value || null);
+                        search.current?.focus();
+                      }}>
+                      {allowNone && <option value="">{t("No suffix")}</option>}
+                      {row.efforts.map(effort => <option key={effort} value={effort}>{effort}</option>)}
+                    </HTMLSelect>
+                  </span>}
                 </div>;
               }
               const copilot = copilotPromptScope(row.prompt.scope);
@@ -413,7 +424,6 @@ export function ModelReferencePicker({ input, api, cache, readFavorites = readPr
               return <div key={row.key} role="option" id={`${listId}-${at}`} aria-selected={isSelected}
                 className="model-reference-row" data-kind="agent" data-recent={row.recent || undefined} data-agent={row.prompt.id}
                 title={`${agentReferenceToken(row.prompt.id)}${row.prompt.description ? `\n${row.prompt.description}` : ""}`}
-                onMouseMove={() => { if (at !== index) select(at); }}
                 onClick={() => choose(at)}>
                 <span className="model-reference-icon">
                   {claude ? <BrandIcon name="claudecode" size={14} /> : copilot ? <BrandIcon name="githubcopilot" size={14} /> : <AppIcon name="assistant" size={15} />}
@@ -424,7 +434,6 @@ export function ModelReferencePicker({ input, api, cache, readFavorites = readPr
                   {displayName.toLowerCase() !== row.prompt.id.toLowerCase() && <span className="model-reference-id">{row.prompt.id}</span>}
                   {row.prompt.description && <span className="model-reference-desc">{row.prompt.description}</span>}
                 </span>
-                <span className="model-reference-effort-cell" />
                 <span className="model-reference-tags">
                   <span className="model-reference-tag">{t(scopeLabel(row.prompt.scope))}</span>
                 </span>
@@ -443,9 +452,9 @@ export function ModelReferencePicker({ input, api, cache, readFavorites = readPr
           <span><kbd>↑</kbd><kbd>↓</kbd> {t("move")}</span>
           {activeCanCycleEffort && <span><kbd>Tab</kbd> {t("effort")}</span>}
           <span><kbd>Enter</kbd> {t("insert")}</span>
-          <span><kbd>{control}</kbd><kbd>1</kbd>–<kbd>2</kbd> {t("kinds")}</span>
-          <span><kbd>Ctrl</kbd><kbd>M</kbd> {t("switch")}</span>
-          <span><kbd>Esc</kbd> {t("close")}</span>
+          <span data-hint="secondary"><kbd>{control}</kbd><kbd>1</kbd>–<kbd>2</kbd> {t("kinds")}</span>
+          <span data-hint="secondary"><kbd>Ctrl</kbd><kbd>M</kbd> {t("switch")}</span>
+          <span data-hint="secondary"><kbd>Esc</kbd> {t("close")}</span>
           {previewRef && <span className="model-reference-preview">
             <button type="button" className="model-reference-preview-button" tabIndex={-1}
               title={t("Insert {ref}", { ref: previewRef })} onClick={() => choose(index)}>

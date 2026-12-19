@@ -26,7 +26,6 @@ import { ArtifactTypeChoice } from "./artifacts/ArtifactTypeChoice";
 import { SkillPromptPicker } from "./SkillPromptPicker";
 import { caretAfterEdit, skillCallAtCaret, SkillChoicesContext, textAtCaret } from "./skillMentions";
 import { pluginComposerEvent, type PluginComposerRequest } from "./pluginUi";
-import { promptKeysHint } from "./promptKeys";
 import { MicButton } from "./speech/MicButton";
 import { DraftUsage } from "./promptSurface/PromptSurfaceParts";
 import { useShellLanguage } from "./shellLanguage";
@@ -197,7 +196,7 @@ export function ReadOnlyComposer({ sessionId, provider, draftIndicators, reason,
           && event.nativeEvent.keyCode !== 229 && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey) {
           event.preventDefault(); setExpanded(true);
         }
-      }, placeholder: shellPrompt.editor.placeholder ?? placeholder ?? (localDraft ? `${t("Ask CodeAlta to work on this project…")}\n${t(promptKeysHint)}` : t("Ask CodeAlta to work on this project…")) }}>
+      }, placeholder: shellPrompt.editor.placeholder ?? placeholder ?? (localDraft ? undefined : t("Ask CodeAlta to work on this project…")), showKeys: !!localDraft }}>
         {/* The pickers of `@` and `#` insert Markdown for the agent: a shell command takes these characters as they are. */}
         {localDraft && !expanded && !shellPrompt.mode && <ProjectReferencePicker text={text} edit={edit} input={promptInput} />}
         {localDraft && !expanded && !shellPrompt.mode && <ReferencePicker edit={edit} input={promptInput} openRequest={issueRequest} onAttach={attachIssues} />}

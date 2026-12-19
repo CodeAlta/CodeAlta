@@ -299,7 +299,7 @@ public sealed class ModelCatalogRpcTests
     {
         await using var registry = new ModelProviderRegistry();
         var descriptor = new ModelProviderDescriptor(new("selected"), "Selected", "literal-type")
-        { IsDefault = true, DefaultModelId = "configured-not-inventory" };
+        { IsDefault = true, DefaultModelId = "configured-not-inventory", DefaultReasoningEffort = AgentReasoningEffort.XHigh };
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var count = 0;
@@ -311,9 +311,12 @@ public sealed class ModelCatalogRpcTests
         var list = service.Providers(new("epoch"));
         Assert.HasCount(2, list.Providers);
         var selected = list.Providers.Single(value => value.Id == "selected");
+        var plain = list.Providers.Single(value => value.Id == "other");
         Assert.AreEqual("Unknown", selected.Availability);
         Assert.AreEqual("literal-type", selected.Type);
         Assert.AreEqual("configured-not-inventory", selected.DefaultModel);
+        Assert.AreEqual("XHigh", selected.DefaultReasoningEffort);
+        Assert.IsNull(plain.DefaultReasoningEffort);
         Assert.IsTrue(selected.IsDefault);
         Assert.IsNull(selected.ObservedAt);
         Assert.AreEqual(0, count);

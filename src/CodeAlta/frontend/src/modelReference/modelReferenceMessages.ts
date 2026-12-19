@@ -30,7 +30,7 @@ export const modelReferenceMessages = {
   ],
   "1 prompt": ["1 prompt", "1 prompt", "1 Prompt", "1 件のプロンプト", "1 个提示"],
   "{count} prompts": ["{count} prompts", "{count} prompts", "{count} Prompts", "{count} 件のプロンプト", "{count} 个提示"],
-  "No effort": ["Sin razonamiento", "Sans effort", "Ohne Aufwand", "強度なし", "不指定强度"],
+  "No suffix": ["Sin sufijo", "Sans suffixe", "Ohne Zusatz", "接尾辞なし", "无后缀"],
   "effort": ["esfuerzo", "effort", "Aufwand", "強度", "强度"],
   "switch": ["cambiar", "basculer", "wechseln", "切替", "切换"],
   "Favorite provider": ["Proveedor favorito", "Fournisseur favori", "Bevorzugter Anbieter", "お気に入りのプロバイダー", "收藏的提供商"],

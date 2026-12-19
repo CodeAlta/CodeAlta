@@ -42,7 +42,7 @@ test("Ctrl+M opens the model & agent prompt picker, pre-selects recent, cycles e
       + await readFile(new URL("../style.css", import.meta.url), "utf8")
       + await readFile(new URL("./modelReference.css", import.meta.url), "utf8"));
     const page = join(root, "fixture.html");
-    await writeFile(page, '<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="style.css"></head><body><div id="root"></div><script src="fixture.js"></script></body></html>');
+    await writeFile(page, '<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="style.css"></head><body><div id="root" class="owned-session prompt-surface"></div><script src="fixture.js"></script></body></html>');
 
     browser = spawn(browserExecutable!, [...browserBaseArgs, `--user-data-dir=${join(root, "profile")}`, "--remote-debugging-port=0", "about:blank"], { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
     const port = await waitForBrowserPort(join(root, "profile"), browser);
@@ -96,27 +96,197 @@ test("Ctrl+M opens the model & agent prompt picker, pre-selects recent, cycles e
     assert.equal(await evaluate(`!!${dialog}`), false);
     await evaluate("other.close(); other.remove(); fixture.input.current.focus()");
 
-    // 1. Ctrl+M opens pre-selected on the recent combo; Enter inserts immediately.
+    const locales: string[] = await evaluate("fixture.locales");
+    const language = async (locale: string) => {
+      await evaluate(`fixture.setLocale('${locale}')`);
+      assert.equal(await until(`fixture.locale === '${locale}'`), true);
+    };
+    for (const locale of locales) {
+      await language(locale);
+      const sizes = await evaluate(`(() => {
+        const el = document.getElementById('prompt');
+        const result = [900, 690, 460].map(width => {
+          el.style.width = width + 'px';
+          const style = getComputedStyle(el, '::after');
+          return { width, text: style.content, lines: parseFloat(style.height) / parseFloat(style.lineHeight) };
+        });
+        el.style.width = '';
+        return result;
+      })()`);
+      for (const { width, text, lines } of sizes) {
+        assert.ok(text.includes("Ctrl+M") && text.includes("Ctrl+Shift+S"), `${locale} at ${width}px: ${text}`);
+        assert.ok(lines > 0 && lines <= 2, `${locale} at ${width}px uses ${lines} placeholder lines`);
+      }
+    }
+    await language("en");
+
+    // 1. Ctrl+M opens pre-selected on the recent combo; Blueprint dropdown replaces pill strip; rows have strictly uniform height;
+    //    default effort is high when there is no remembered or configured choice; hover stays distinct from active selection; long preview stays single-line.
     await command("Input.insertText", { text: "Run with" });
     await ctrlM();
-    assert.equal(await until(`!!${dialog} && ${dialog}.querySelectorAll('[role=option]').length >= 4`), true, "picker opens with loaded catalog");
+    assert.equal(await until(`!!${dialog} && ${dialog}.querySelectorAll('[role=option]').length >= 5`), true, "picker opens with loaded catalog");
     assert.equal(await evaluate(`${dialog}.querySelector('[aria-selected="true"]')?.dataset.recent`), "true", "recent row is pre-selected");
     assert.equal(await evaluate(`${dialog}.querySelector('.model-reference-preview-button')?.textContent`), "`claude-code:opus@high`");
+    // Model with vendor defaultEffort="Low" and no recent/provider preference defaults to "high" in its Blueprint dropdown.
+    assert.equal(await evaluate(`${dialog}.querySelector('[data-provider="codex"][data-model="gpt-6.1-sol"] select')?.value`), "high", "defaults to high when available");
     // Favorite provider (claude-code) appears before non-favorite (codex).
     assert.deepEqual(
       await evaluate(`[...${dialog}.querySelectorAll('[data-section="provider"]')].map(el => el.dataset.provider)`),
       ["claude-code", "codex", "ollama"],
     );
+
+    // Uniform row height & zero vertical shift across selection moves and mouse hover.
+    const measureLayout = () => evaluate(`(() => {
+      const d = ${dialog};
+      const rows = [...d.querySelectorAll('[role=option]')];
+      const footer = d.querySelector('footer.reference-hint');
+      const preview = d.querySelector('.model-reference-preview-button');
+      return {
+        heights: rows.map(r => Math.round(r.getBoundingClientRect().height * 10) / 10),
+        tops: rows.map(r => Math.round(r.getBoundingClientRect().top * 10) / 10),
+        selectedIndex: rows.findIndex(r => r.getAttribute('aria-selected') === 'true'),
+        footerHeight: Math.round(footer.getBoundingClientRect().height * 10) / 10,
+        previewHeight: preview ? Math.round(preview.getBoundingClientRect().height * 10) / 10 : 0,
+        previewInsideFooter: preview ? (preview.getBoundingClientRect().top >= footer.getBoundingClientRect().top - 0.5 && preview.getBoundingClientRect().bottom <= footer.getBoundingClientRect().bottom + 0.5) : true,
+        previewTitle: preview?.getAttribute('title') ?? '',
+      };
+    })()`);
+    const beforeMove = await measureLayout();
+    assert.ok(beforeMove.heights.every((h: number) => h === 36), `all rows have identical height: ${JSON.stringify(beforeMove.heights)}`);
+    // Hovering an unselected row must not hijack active selection nor shift any row vertically.
+    const thirdRowPoint = await evaluate(`(() => {
+      const r = ${dialog}.querySelectorAll('[role=option]')[2].getBoundingClientRect();
+      return { x: r.left + 40, y: r.top + r.height / 2 };
+    })()`);
+    await command("Input.dispatchMouseEvent", { type: "mouseMoved", x: thirdRowPoint.x, y: thirdRowPoint.y });
+    await frame();
+    const afterHover = await measureLayout();
+    assert.equal(afterHover.selectedIndex, 0, "hovering does not steal active selection");
+    assert.deepEqual(afterHover.tops, beforeMove.tops, "hovering causes 0 px vertical shift");
+    assert.deepEqual(afterHover.heights, beforeMove.heights, "hovering keeps identical row heights");
+
+    const longIndex = await evaluate(`[...${dialog}.querySelectorAll('[role=option]')].findIndex(row => row.dataset.model?.startsWith("very-long-"))`);
+    assert.ok(longIndex > 0);
+    for (let step = 0; step < longIndex; step++) {
+      await press("ArrowDown", "ArrowDown", 40);
+      await frame();
+      const snap = await measureLayout();
+      assert.deepEqual(snap.heights, beforeMove.heights, `step ${step + 1}: uniform row heights`);
+      assert.deepEqual(snap.tops, beforeMove.tops, `step ${step + 1}: 0 px vertical shift on selection move`);
+      assert.equal(snap.footerHeight, beforeMove.footerHeight, `step ${step + 1}: footer height stays strictly single-line`);
+      assert.equal(snap.previewInsideFooter, true, `step ${step + 1}: preview button stays inside single-line footer`);
+    }
+    const longSnap = await measureLayout();
+    assert.ok(longSnap.previewTitle.includes("very-long-enterprise-model-identifier-for-single-line-footer-verification-2026"), `long ref exposed in tooltip: ${longSnap.previewTitle}`);
+    assert.equal(longSnap.footerHeight, beforeMove.footerHeight, "very long model ref does not wrap footer onto a second line");
+
+    // Verify unmistakable active selection styling in both dark and light themes.
+    const checkSelectionContrast = () => evaluate(`(() => {
+      const d = ${dialog};
+      const active = d.querySelector('[role=option][aria-selected="true"]');
+      const inactive = d.querySelector('[role=option][aria-selected="false"]');
+      const aStyle = getComputedStyle(active);
+      const iStyle = getComputedStyle(inactive);
+      return {
+        bgDiffers: aStyle.backgroundColor !== iStyle.backgroundColor,
+        borderDiffers: aStyle.borderColor !== iStyle.borderColor,
+        hasAccentBar: aStyle.boxShadow !== 'none',
+      };
+    })()`);
+    const settleSelection = () => evaluate(`Promise.all([...${dialog}.querySelectorAll('[role=option]')].flatMap(row => row.getAnimations()).map(a => a.finished)).then(() => true)`);
+    await settleSelection();
+    const darkContrast = await checkSelectionContrast();
+    assert.deepEqual(darkContrast, { bgDiffers: true, borderDiffers: true, hasAccentBar: true }, "dark theme selected row is clearly highlighted");
+    await evaluate(`document.documentElement.classList.remove('bp6-dark'); document.documentElement.setAttribute('data-theme', 'light')`);
+    await settleSelection();
+    const lightContrast = await checkSelectionContrast();
+    assert.deepEqual(lightContrast, { bgDiffers: true, borderDiffers: true, hasAccentBar: true }, "light theme selected row is clearly highlighted");
+    await evaluate(`document.documentElement.removeAttribute('data-theme'); document.documentElement.classList.add('bp6-dark')`);
+    await frame();
+
+    for (const locale of locales) {
+      await language(locale);
+      const failures = await evaluate(`(() => {
+        const d = ${dialog}, surface = d.querySelector('.app-window'), footer = d.querySelector('footer');
+        const original = surface.style.width, errors = [];
+        for (const width of [880, 690, 680, 560, 460]) {
+          surface.style.width = width + 'px';
+          const button = footer.querySelector('button'), preview = button.getBoundingClientRect();
+          if (button.scrollHeight > button.clientHeight || button.firstChild.scrollWidth <= button.firstChild.clientWidth)
+            errors.push([width, 'preview not ellipsized or clipped vertically', button.scrollHeight, button.clientHeight]);
+          const bounds = footer.getBoundingClientRect();
+          if (preview.width < 60 || preview.y < bounds.y || preview.bottom > bounds.bottom || footer.scrollWidth > footer.clientWidth)
+            errors.push([width, 'preview', preview.width, preview.y - bounds.y]);
+          const list = d.querySelector('.reference-list');
+          if (list.scrollWidth > list.clientWidth) errors.push([width, 'list overflow']);
+          const selects = [...list.querySelectorAll('select')].map(el => el.getBoundingClientRect());
+          if (!selects.every(r => r.height === 24 && r.right === selects[0].right)) errors.push([width, 'dropdowns']);
+          if (width > 560) {
+            const tags = [...list.querySelectorAll('.model-reference-tag[data-tone=default]')].map(el => el.getBoundingClientRect().right);
+            if (tags.length < 2 || tags[0] !== tags[1]) errors.push([width, 'default tags', tags]);
+          }
+        }
+        surface.style.width = original;
+        return errors;
+      })()`);
+      assert.deepEqual(failures, [], locale);
+    }
+    await language("en");
+
+    const versioned = `${dialog}.querySelector('[data-model$="@001"] select')`;
+    assert.equal(await evaluate(`${versioned}.querySelector('option[value=""]')`), null);
+    await press("Tab", "Tab", 9);
+    await press("Tab", "Tab", 9);
+    assert.equal(await evaluate(`${versioned}.value`), "low", "cycling a versioned id skips the empty suffix");
+
+    // A native popup dismissed without changing the value leaves the closed select focused.
+    const effortSelect = `${dialog}.querySelector('[data-model="gpt-6.1-sol"] select')`;
+    const searchFocused = `document.activeElement === ${dialog}.querySelector('input[role="combobox"]')`;
+    await evaluate(`${effortSelect}.focus()`);
+    await press("Tab", "Tab", 9);
+    assert.equal(await evaluate(`${effortSelect}.value`), "xhigh", "Tab cycles after leaving a dropdown unchanged");
+    assert.equal(await evaluate(searchFocused), true);
+    await press("Tab", "Tab", 9, 8);
+    assert.equal(await evaluate(`${effortSelect}.value`), "high");
+    await press("ArrowRight", "ArrowRight", 39);
+    assert.equal(await evaluate(`${effortSelect}.value`), "xhigh");
+    await press("ArrowLeft", "ArrowLeft", 37);
+    assert.equal(await evaluate(`${effortSelect}.value`), "high");
+
+    await press("ArrowRight", "ArrowRight", 39);
+    await press("ArrowRight", "ArrowRight", 39);
+    const previewText = `${dialog}.querySelector('.model-reference-preview-button').textContent`;
+    assert.equal(await evaluate(previewText), "`codex:gpt-6.1-sol`", "omitting the suffix is not @none");
+    await press("ArrowRight", "ArrowRight", 39);
+    assert.equal(await evaluate(previewText), "`codex:gpt-6.1-sol@none`");
+
+    // Selecting an effort directly via the Blueprint dropdown updates the row without inserting or closing, and restores search focus.
+    await evaluate(`(() => {
+      const sel = ${effortSelect};
+      sel.focus();
+      sel.value = 'xhigh';
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+      sel.click();
+    })()`);
+    await frame();
+    assert.equal(await evaluate(`!!${dialog}`), true, "dropdown change does not close or insert");
+    assert.equal(await evaluate(`${dialog}.querySelector('.model-reference-preview-button')?.textContent`), "`codex:gpt-6.1-sol@xhigh`");
+    assert.equal(await evaluate(searchFocused), true);
+
+    // Return to the recent row by focusing its dropdown without changing it.
+    await evaluate(`${dialog}.querySelector('[data-recent] select').focus()`);
     await press("Enter", "Enter", 13);
     assert.equal(await until(`!${dialog} && ${prompt} === "Run with \`claude-code:opus@high\` "`), true, "inserts recent model ref with clean spacing");
     assert.equal(await until(focused), true, "restores focus to prompt");
 
-    // 2. Ctrl+M -> filter with `codex: @lo` -> Tab cycles effort -> Enter inserts updated ref & updates recent.
+    // 2. Ctrl+M -> filter with `codex: sol @lo` -> Tab cycles effort -> Enter inserts updated ref & updates recent.
     await ctrlM();
     assert.equal(await until(`!!${dialog}`), true);
-    await command("Input.insertText", { text: "codex: @lo" });
+    await command("Input.insertText", { text: "codex: sol @lo" });
     assert.equal(await until(`${dialog}.querySelectorAll('[role=option]').length === 1`), true, "provider and effort filters narrow to 1 model");
     assert.equal(await evaluate(`${dialog}.querySelector('.model-reference-preview-button')?.textContent`), "`codex:gpt-6.1-sol@low`");
+    await press("ArrowLeft", "ArrowLeft", 37);
+    assert.equal(await evaluate(`${effortSelect}.value`), "low", "left arrow edits non-empty search");
     await press("Tab", "Tab", 9);
     assert.equal(await until(`${dialog}.querySelector('.model-reference-preview-button')?.textContent === "\`codex:gpt-6.1-sol@medium\`"`), true, "Tab cycles effort inline");
     await press("Enter", "Enter", 13);
@@ -153,6 +323,7 @@ test("Ctrl+M opens the model & agent prompt picker, pre-selects recent, cycles e
     await evaluate(`{ const p = fixture.input.current; p.focus(); p.setSelectionRange(0, 3); }`);
     await ctrlM();
     assert.equal(await until(`!!${dialog}`), true);
+    await evaluate(`${effortSelect}.focus()`);
     await press("Escape", "Escape", 27);
     assert.equal(await until(`!${dialog}`), true);
     assert.equal(await evaluate(`${prompt}.startsWith("Run with ")`), true, "Escape leaves prompt untouched");

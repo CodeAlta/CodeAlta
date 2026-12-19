@@ -36,6 +36,8 @@ export type MarkdownPromptEditorProps = {
   className?: string;
   label: string;
   placeholder?: string;
+  /** Alternate placeholder for a narrow editor. */
+  compactPlaceholder?: string;
   /** Minimum auto-sized height in pixels when not expanded. */
   minHeight?: number;
   /** Maximum auto-sized height in pixels when not expanded; content scrolls beyond this height. */
@@ -73,6 +75,7 @@ export function MarkdownPromptEditor({
   className,
   label,
   placeholder,
+  compactPlaceholder,
   minHeight = 40,
   maxHeight = 160,
   padding = 8,
@@ -256,6 +259,7 @@ export function MarkdownPromptEditor({
     data-shell={shell ? "" : undefined}
     data-empty={!value ? "" : undefined}
     data-placeholder={!value ? placeholder : undefined}
+    data-compact-placeholder={!value ? compactPlaceholder : undefined}
     data-suggested={!value && placeholder && suggested ? "" : undefined}
     // The placeholder is drawn by a style: a suggested prompt is also said to who does not see it.
     aria-description={!value && placeholder && suggested ? placeholder : undefined}>

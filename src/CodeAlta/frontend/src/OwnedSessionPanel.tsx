@@ -6,7 +6,6 @@ import { AttachMenu, AttachMenuItems, PromptImageAttachments } from "./PromptIma
 import { folderPickNotice, folderTitle, pickFolder } from "./folderPicker";
 import { folderLink } from "./projectReferences";
 import { insertIssueReferences } from "./issueReferences";
-import { promptKeysHint } from "./promptKeys";
 import { formatThinkingElapsed, useThinkingElapsed } from "./thinkingElapsed";
 import { BackgroundJobDialog } from "./BackgroundJobDialog";
 import { BackgroundTasksStatus } from "./BackgroundTaskViews";
@@ -1836,8 +1835,7 @@ ${value}` : value);
     expandedEditor={expanded && !pending && !invalidEpoch && <ExpandedPromptEditor allowModelReferences={!shell.mode} input={expandedInput} attachmentReferences={imageOwner.references(imageKey)} text={text} onChange={editText} onPaste={pasteImages} onCompositionStart={() => { inputRevision.current++; }} attachments={attachmentStrip} onClose={() => { inputRevision.current++; setExpanded(false); }} />}
     editor={{ id: active ? "session-prompt" : `session-prompt-${sessionId}`, ref: promptInput, attachmentReferences: imageOwner.references(imageKey), onPaste: pastePrompt, onType: shell.takeText, label: t("Message"), value: pending?.request.text ?? text, disabled: !!pending || invalidEpoch || expanded,
       onChange: editText, onCompositionStart: () => { inputRevision.current++; }, shell: shell.mode && !pending,
-      placeholder: !pending && shell.editor.placeholder
-        || suggestion || `${t("Ask CodeAlta to work on this project…")}\n${t(promptKeysHint)}`, suggested: !shell.mode && !!suggestion, onKeyDown: event => {
+      placeholder: !pending && shell.editor.placeholder || suggestion || undefined, showKeys: true, suggested: !shell.mode && !!suggestion, onKeyDown: event => {
         if (shell.keyDown(event)) return;
         if (!shell.mode && suggestion && takesPromptSuggestion({ key: event.key, ctrlKey: event.ctrlKey, shiftKey: event.shiftKey, altKey: event.altKey,
           metaKey: event.metaKey, isComposing: event.nativeEvent.isComposing, keyCode: event.nativeEvent.keyCode })) {

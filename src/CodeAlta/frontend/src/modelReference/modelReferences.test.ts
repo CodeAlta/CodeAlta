@@ -66,11 +66,22 @@ test("formatting and effort helpers normalize casing and handle @ in model ids",
   assert.equal(formatAgentReference("plan"), "`agent:plan`");
 
   const m = model("opus", "Claude Opus", { efforts: ["Low", "Medium", "High", "Max"], defaultEffort: "Medium" });
-  assert.equal(startingEffort(m), "medium");
+  // Precedence: remembered/recent choice > provider configured default > high > model catalog default > first non-persistent.
+  assert.equal(startingEffort(m), "high");
   assert.equal(startingEffort(m, "Max"), "max");
   assert.equal(startingEffort(m, null), null);
+  assert.equal(startingEffort(m, undefined, "Medium"), "medium");
+  assert.equal(startingEffort(m, "Max", "Medium"), "max");
+  assert.equal(startingEffort(m, undefined, "XHigh"), "high");
   assert.equal(startingEffort(model("sonnet", "Sonnet", { efforts: ["Low", "High"] })), "high");
+  assert.equal(startingEffort(model("mid", "Mid", { efforts: ["Low", "Medium"], defaultEffort: "Medium" })), "medium");
+  assert.equal(startingEffort(model("pers", "Pers", { efforts: ["Persistent", "Low"] })), "low");
   assert.equal(startingEffort(model("fast", "Fast", { efforts: [] })), null);
+  const optional = model("optional", "Optional", { efforts: ["None", "Low", "Medium", "High"], defaultEffort: "None" });
+  assert.equal(startingEffort(optional), "high");
+  assert.equal(startingEffort(optional, "removed", "NONE"), "none");
+  assert.equal(startingEffort(optional, null, "None"), null);
+  assert.equal(startingEffort(optional, " None ", "High"), "none");
 
   assert.equal(matchEffortPrefix(["low", "medium", "high", "xhigh"], "hi"), "high");
   assert.equal(matchEffortPrefix(["low", "medium", "high", "xhigh"], "xh"), "xhigh");
@@ -168,10 +179,32 @@ test("buildModelReferenceSections surfaces recent first, favorite providers next
   assert.equal(initial.rows[1].kind, "agent");
   assert.equal(initial.rows[1].recent, true);
 
-  // Deprecated model sinks to the end of its provider section.
+  // Deprecated model sinks to the end of its provider section; models without recent/provider defaults start at `high`.
   const openaiSection = initial.sections.find(s => s.key === "provider:openai");
   assert.ok(openaiSection && openaiSection.kind === "provider");
   assert.deepEqual(openaiSection.rows.map(r => r.kind === "model" ? r.model.id : ""), ["gpt-6", "gpt-4o-old"]);
+  assert.equal(openaiSection.rows[0].kind === "model" && openaiSection.rows[0].initialEffort, "high");
+
+  // Provider configured defaultReasoningEffort applies when no recent choice exists for that model, while recent wins.
+  const configuredView = buildModelReferenceSections({
+    providers: [provider("openai", "OpenAI", { defaultReasoningEffort: "Low" })],
+    models: new Map([["openai", [
+      model("gpt-6", "GPT-6", { efforts: ["Low", "Medium", "High"], defaultEffort: "Medium" }),
+      model("gpt-7", "GPT-7", { efforts: ["Low", "Medium", "High"], defaultEffort: "Medium" }),
+    ]]]),
+    problems: new Map(),
+    prompts: [],
+    recent: [{ kind: "model", ref: "openai:gpt-7@medium", provider: "openai", model: "gpt-7", effort: "medium", at: 100 }],
+    providerPreferences: { enabledFirst: true, favorites: [] },
+    kinds: defaultModelReferenceKinds,
+    query: "",
+  });
+  const configuredOpenai = configuredView.sections.find(s => s.key === "provider:openai");
+  assert.ok(configuredOpenai && configuredOpenai.kind === "provider");
+  assert.deepEqual(
+    configuredOpenai.rows.map(r => r.kind === "model" ? [r.model.id, r.initialEffort] : []),
+    [["gpt-6", "low"], ["gpt-7", "medium"]],
+  );
 
   // Searching with `claude-code:` + `@max` filters out non-matching providers, models without max, and agent prompts.
   const filtered = buildModelReferenceSections({
@@ -220,12 +253,24 @@ test("search distinguishes literal model identifiers from provider and effort op
 
 test("stale recent efforts never duplicate rows nor omit a required effort on versioned models", () => {
   const view = buildModelReferenceSections({
-    providers: [provider("p", "P")], models: new Map([["p", [model("m@1", "M", { efforts: ["High"] })]]]),
+    providers: [provider("p", "P", { defaultReasoningEffort: "Medium" })],
+    models: new Map([["p", [model("m@1", "M", { efforts: ["Medium", "High", "Max"] })]]]),
     problems: new Map(), prompts: [], query: "", kinds: defaultModelReferenceKinds,
-    recent: [null, "low", "high"].map(effort => ({ kind: "model", ref: "p:m@1" + (effort ? "@" + effort : ""), provider: "p", model: "m@1", effort, at: 1 })),
+    recent: [null, "low", "Max"].map(effort => ({ kind: "model", ref: "p:m@1" + (effort ? "@" + effort : ""), provider: "p", model: "m@1", effort, at: 1 })),
     providerPreferences: { favorites: [], enabledFirst: true },
   });
-  assert.deepEqual(view.rows.map(row => row.kind === "model" && row.initialEffort), ["high", "high"]);
+  assert.deepEqual(view.rows.map(row => row.kind === "model" && row.initialEffort), ["max", "max"]);
+});
+
+test("search inherits only the newest supported choice for the same provider and model", () => {
+  const shared = model("m", "Shared", { efforts: ["Low", "High", "Max"] });
+  const view = buildModelReferenceSections({
+    providers: [provider("p", "P"), provider("q", "Q")], models: new Map([["p", [shared]], ["q", [shared]]]),
+    problems: new Map(), prompts: [], query: "shared", kinds: defaultModelReferenceKinds,
+    recent: ["medium", "low", "max"].map(effort => ({ kind: "model", ref: "P:M@" + effort, provider: "P", model: "M", effort, at: 1 })),
+    providerPreferences: { favorites: [], enabledFirst: true },
+  });
+  assert.deepEqual(view.rows.map(row => row.kind === "model" && row.initialEffort), ["low", "high"]);
 });
 
 test("replacement stays inside quotes and before a line break", () => {

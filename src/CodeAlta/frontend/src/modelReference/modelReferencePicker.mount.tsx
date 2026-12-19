@@ -2,6 +2,8 @@
 import { StrictMode, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { PromptEditor, type PromptInput } from "../PromptEditor";
+import { locales, type Locale } from "../localization";
+import { ShellLanguageContext } from "../shellLanguage";
 import { dismissDialogsOnOutsidePress } from "../modalDialogs";
 import { ComposerQueueStrip } from "../ComposerQueueStrip";
 import { createComposerQueue } from "../composerQueue";
@@ -26,7 +28,7 @@ const api: ModelReferenceCatalogApi = {
     truncated: false,
     providers: [
       { id: "codex", name: "Codex", enabled: true, availability: "Ready", type: "codex", isDefault: false, defaultModel: "gpt-6.1-sol", observedAt: null },
-      { id: "claude-code", name: "Claude Code", enabled: true, availability: "Ready", type: "claude-code", isDefault: true, defaultModel: "opus", observedAt: null },
+      { id: "claude-code", name: "Claude Code", enabled: true, availability: "Ready", type: "claude-code", isDefault: true, defaultModel: "haiku", observedAt: null },
       { id: "ollama", name: "Ollama", enabled: true, availability: "Failed", type: "openai", isDefault: false, defaultModel: null, observedAt: null, reason: "claude-code-signed-out" },
     ],
   }),
@@ -44,7 +46,8 @@ const api: ModelReferenceCatalogApi = {
       return {
         status: "ok", epoch: request.expectedEpoch, providerId: "codex", availability: "Ready", truncated: false,
         models: [
-          { id: "gpt-6.1-sol", name: "GPT-6.1 Sol", description: "Coding specialist", efforts: ["None", "Low", "Medium", "High", "XHigh"], defaultEffort: "High", contextTokens: 400000, inputTokens: 400000, outputTokens: 64000, reasoning: true, tools: true, structuredOutput: true, imageInput: true },
+          { id: "gpt-6.1-sol", name: "GPT-6.1 Sol", description: "Coding specialist", efforts: ["None", "Low", "Medium", "High", "XHigh"], defaultEffort: "Low", contextTokens: 400000, inputTokens: 400000, outputTokens: 64000, reasoning: true, tools: true, structuredOutput: true, imageInput: true },
+          { id: "very-long-enterprise-model-identifier-for-single-line-footer-verification-2026@001", name: "Enterprise Long Identifier Model 2026 Preview", description: "Long identifier model", efforts: ["Low", "Medium", "High", "Persistent"], defaultEffort: "Medium", contextTokens: 400000, inputTokens: 400000, outputTokens: 64000, reasoning: true, tools: true, structuredOutput: true, imageInput: true },
         ],
       };
     }
@@ -56,7 +59,7 @@ const api: ModelReferenceCatalogApi = {
     omitted: 0,
     prompts: [
       { id: "default", name: "Default", description: "Implementation mode", kind: "Agent", scope: "BuiltIn", readOnly: true, shadowed: false, shadowedByScope: null, systemPromptId: null, append: false, inherits: [] },
-      { id: "plan", name: "Plan", description: "Read-only planning mode", kind: "Agent", scope: "BuiltIn", readOnly: true, shadowed: false, shadowedByScope: null, systemPromptId: null, append: false, inherits: [] },
+      { id: "plan", name: "Plan", description: "Read-only planning mode. ".repeat(20), kind: "Agent", scope: "BuiltIn", readOnly: true, shadowed: false, shadowedByScope: null, systemPromptId: null, append: false, inherits: [] },
       { id: "reviewer", name: "Reviewer", description: "Code review instructions", kind: "Agent", scope: "Project", readOnly: false, shadowed: false, shadowedByScope: null, systemPromptId: null, append: false, inherits: [] },
     ],
   }),
@@ -68,12 +71,15 @@ queue.add("Queue", "epoch-1", "s", "Queued");
 function Fixture() {
   const input = useRef<PromptInput>(null);
   const [text, setText] = useState("");
-  Object.assign(window, { fixture: { input, queued: () => queue.list("epoch-1", "s")[0].text } });
-  return <ModelReferenceContext.Provider value={{ epoch: "epoch-1", projectId: "proj-1" }}>
-    <ComposerQueueStrip owner={queue} epoch="epoch-1" sessionId="s" disabled={false} running={false} retry={() => {}} withdraw={() => {}} />
-    <PromptEditor id="prompt" ref={input} value={text} onChange={setText} label="Message" />
-    <ModelReferencePicker input={input} api={api} />
-  </ModelReferenceContext.Provider>;
+  const [locale, setLocale] = useState<Locale>("en");
+  Object.assign(window, { fixture: { input, locale, locales, setLocale, queued: () => queue.list("epoch-1", "s")[0].text } });
+  return <ShellLanguageContext value={{ locale, choice: locale, setLanguage: () => {} }}>
+    <ModelReferenceContext.Provider value={{ epoch: "epoch-1", projectId: "proj-1" }}>
+      <ComposerQueueStrip owner={queue} epoch="epoch-1" sessionId="s" disabled={false} running={false} retry={() => {}} withdraw={() => {}} />
+      <PromptEditor id="prompt" ref={input} value={text} onChange={setText} label="Message" showKeys />
+      <ModelReferencePicker input={input} api={api} />
+    </ModelReferenceContext.Provider>
+  </ShellLanguageContext>;
 }
 
 createRoot(document.getElementById("root")!).render(<StrictMode><Fixture /></StrictMode>);

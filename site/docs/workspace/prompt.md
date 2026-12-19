@@ -22,7 +22,7 @@ The prompt is where you write to a session; the timeline above it shows what the
 | `Ctrl+M` | Insert a [model or agent prompt reference](#insert-a-model-or-agent-prompt) (CodeAlta Desktop) |
 | `Ctrl+Shift+S` | Open the [Prompt Snippets](../snippets.md) popup; `Ctrl+1`–`Ctrl+9` inserts a snippet and `Ctrl+Shift+1`–`Ctrl+Shift+9` opens the confirmation bar to save the selection as one (CodeAlta Desktop) |
 
-An empty prompt names the keys that are its own: `?` opens the help, `/` the commands and `!` takes a [shell command](#shell-commands), at the start of a word `@` inserts a link to a file of the project and `#` an issue, a task, a plan or a session (see [Insert a reference](#insert-a-reference)), and `Ctrl+M` inserts a model (with its reasoning effort) or an agent prompt.
+The empty prompt in CodeAlta Desktop shows its shortcuts. Use `?` for help, `/` for commands and `!` for a [shell command](#shell-commands). At the start of a word, `@` links a project file and `#` inserts [a reference](#insert-a-reference) to an issue, task, plan or session. `Ctrl+M` opens the model and agent prompt picker, and `Ctrl+Shift+S` opens [Prompt Snippets](../snippets.md).
 
 <figure class="alta-figure my-4">
   <img src="{{site.basepath}}/img/alta-desktop-prompt-hints.webp" alt="An empty prompt of CodeAlta Desktop: Ask CodeAlta to work on this project, then Type ? for help, / for commands, ! to run a shell command, @ to insert a link to a project file, # to insert an issue, a task, a plan or a session" loading="lazy">
@@ -218,7 +218,8 @@ Choose a model to insert `` `provider:model@effort` `` or `` `provider:model` ``
 
 - The last three combinations still available appear first. Press `Enter` to reuse the first one. Favorite providers come before other enabled providers, followed by agent prompts.
 - Search by name or id. Type `codex:` to show one provider, `@hi` to select an effort by prefix, or `agent:` to find an agent prompt.
-- Move with `↑` and `↓`. When the model offers reasoning efforts, cycle through them with `Tab` or `Shift+Tab`.
+- Move with `↑` and `↓`. Choose a reasoning effort from the dropdown or cycle with `Tab` and `Shift+Tab`. When the search is empty, `←` and `→` also cycle efforts.
+- The picker reuses your last available choice for that provider and model. Otherwise it tries the provider’s configured effort, then `high`, then the model’s default. **No suffix** omits the effort; `none` explicitly inserts `@none`.
 - `Ctrl+1` and `Ctrl+2` (`⌘1` and `⌘2` on macOS) show or hide **Models** and **Agent prompts**. `Ctrl+M` cycles through models, agent prompts and both.
 - Press `Enter` to insert or `Esc` to return to the prompt without changing it.
 

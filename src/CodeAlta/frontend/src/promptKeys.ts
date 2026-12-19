@@ -1,9 +1,8 @@
 /**
- * The second line of the placeholder of an empty prompt: the keys the prompt gives a meaning of its own, `?`, `/` and `!` in
- * an empty prompt, `@` and `#` at the start of a word, and `Ctrl+M` for models and agent prompts. A message to translate,
- * kept short enough for one line of the two the editor shows at its least height.
+ * Shortcuts shown in the empty prompt, below the invitation to type or on their own in a narrow editor.
+ * Keep each translation short enough for the two lines available at minimum height.
  */
-export const promptKeysHint = "? for help, / for commands, ! for a shell command, @ for a project file, # for an issue, task, plan or session, Ctrl+M for a model or agent prompt." as const;
+export const promptKeysHint = "? help · / commands · ! shell · @ file · # reference · Ctrl+M model/agent · Ctrl+Shift+S snippets" as const;
 
 /** Use the layout's M, falling back to the physical key for non-Latin letters, not punctuation or dead keys. */
 export function isModelReferenceKey(event: Readonly<{ key: string; code?: string; ctrlKey?: boolean; shiftKey?: boolean;
