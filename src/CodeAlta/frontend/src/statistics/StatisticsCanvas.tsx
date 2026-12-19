@@ -68,7 +68,7 @@ function Canvas({ fleet }: Readonly<{ fleet?: FleetStatisticsApi | null }>) {
   const { t } = useText();
   const { frame, dispatch, status, visible, header, context } = useStatistics();
   const view = historyView(status);
-  const showCharts = view !== "choice" || (status?.savedSessions ?? 0) > 0;
+  const showCharts = status !== null && (view !== "choice" || (status.savedSessions ?? 0) > 0);
   const root = useRef<HTMLDivElement>(null);
   // Several canvases stay mounted in one window (the one of the application, the one of a project): the ids of the tabs are per canvas.
   const tabsId = useId();
