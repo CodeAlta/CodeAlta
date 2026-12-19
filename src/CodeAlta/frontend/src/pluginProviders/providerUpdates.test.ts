@@ -278,3 +278,39 @@ test("read_failed without update and unavailable use error backoff instead of lo
   assert.equal(calls, 3);
   assert.equal(store.get("ep-1", "agy").version, "2.1.0");
 });
+
+test("updates of different providers cannot overlap in the same epoch, even during probing", async () => {
+  const probing = deferred<void>();
+  const finish = deferred<void>();
+  const store = createProviderUpdateStore({
+    details: async () => ({ status: "ok", update: null } as never),
+    update: async () => (async function* () { yield { state: "done", status: "ok" }; })() as never,
+    revalidate: async () => { probing.resolve(); await finish.promise; return {} as never; },
+  });
+  for (const key of ["a", "b"]) store.observeDetails("ep", key, { status: "ok", update: "2" });
+  const first = store.startUpdate("ep", "a");
+  await probing.promise;
+  const second = store.startUpdate("ep", "b");
+  finish.resolve();
+  assert.equal((await second).status, "skipped");
+  await first;
+  assert.equal((await store.startUpdate("ep", "b")).status, "ok");
+});
+
+test("getRevision increments only when observed provider update state changes", () => {
+  const store = createProviderUpdateStore({
+    details: async () => ({ status: "ok", summary: null, detail: null, update: null, signInMethods: [] } as never),
+    update: async () => { throw new Error("unexpected"); },
+    revalidate: async () => { throw new Error("unexpected"); },
+  });
+  const initial = store.getRevision();
+  store.observeDetails("ep-1", "agy", { status: "ok", update: null });
+  assert.equal(store.getRevision(), initial, "no-op observation does not bump revision");
+  store.observeDetails("ep-1", "agy", { status: "ok", update: "1.4.0" });
+  const afterUpdate = store.getRevision();
+  assert.ok(afterUpdate > initial, "new version bumps revision");
+  store.observeDetails("ep-1", "agy", { status: "ok", update: "1.4.0" });
+  assert.equal(store.getRevision(), afterUpdate, "identical version does not bump revision");
+  store.markUpdated("ep-1", "agy");
+  assert.ok(store.getRevision() > afterUpdate, "clearing version bumps revision");
+});

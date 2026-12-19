@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { claudeLoginCommand, cliInstallFailure, cliInstalling, cliInstallView, quotePath, sameConfigDir, shellTakesCliCommand, validConfigDir, withConfigDir } from "./claudeCli";
+import { claudeCliNeedsUpdate, claudeLoginCommand, cliInstallFailure, cliInstalling, cliInstallView, quotePath, sameConfigDir, shellTakesCliCommand, validConfigDir, withConfigDir } from "./claudeCli";
 
 const windows = { windows: true, home: "C:\\Users\\me" };
 const posix = { windows: false, home: "/Users/me" };
@@ -61,4 +61,19 @@ test("the download is read from the host and its failure is said", () => {
   assert.match(cliInstallFailure("checksum"), /does not match/);
   assert.match(cliInstallFailure("busy_elsewhere"), /Another CodeAlta/);
   assert.equal(cliInstallFailure("whatever"), "Claude Code could not be installed.");
+});
+
+test("claudeCliNeedsUpdate flags only managed Claude Code providers whose pinned CLI is not installed", () => {
+  const base = { status: "ok", supported: true, version: "2.1.347", pinnedPath: null, installedPath: "C:\\Users\\me\\.local\\bin\\claude.exe", installedVersion: "2.1.292" };
+  assert.equal(claudeCliNeedsUpdate(base, null), true, "older system CLI needs pinned version");
+  assert.equal(claudeCliNeedsUpdate({ ...base, installedVersion: "2.1.350" }, null), true, "different system CLI needs pinned version");
+  assert.equal(claudeCliNeedsUpdate({ ...base, installedVersion: null }, null), true, "unknown system CLI version needs pinned version");
+  assert.equal(claudeCliNeedsUpdate({ ...base, installedPath: null, installedVersion: null }, null), true, "missing CLI needs download");
+  assert.equal(claudeCliNeedsUpdate({ ...base, installedVersion: "2.1.347" }, null), false, "matching system CLI is already at pinned version");
+  assert.equal(claudeCliNeedsUpdate({ ...base, pinnedPath: "C:\\cache\\claude.exe" }, null), false, "pinned CLI already downloaded");
+  assert.equal(claudeCliNeedsUpdate(base, "D:\\custom\\claude.exe"), false, "custom configured command bypasses managed CLI");
+  assert.equal(claudeCliNeedsUpdate(base, "   "), true, "whitespace-only command is not a custom binary");
+  assert.equal(claudeCliNeedsUpdate({ ...base, supported: false }, null), false, "unsupported platform offers no download");
+  assert.equal(claudeCliNeedsUpdate({ ...base, status: "unavailable" }, null), false, "unavailable status offers no download");
+  assert.equal(claudeCliNeedsUpdate(null, null), false, "missing status offers no download");
 });

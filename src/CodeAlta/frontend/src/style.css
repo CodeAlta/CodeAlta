@@ -1398,7 +1398,7 @@ dialog.app-window-layer { position: fixed; inset: 0; width: 100vw; height: 100dv
 .provider-settings-heading { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; margin: 0; }
 .provider-settings-heading h1 { margin: 2px 0 4px; }
 .provider-settings-heading p { margin: 0; color: var(--muted); }
-.provider-settings-actions { display: flex; align-items: center; gap: 8px; }
+.provider-settings-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .provider-settings-layout { display: grid; grid-template-columns: minmax(220px, 300px) minmax(0, 1fr); gap: 16px; align-items: start; }
 /* The providers take a third of the page: their names, tags and spaces are read without wrapping, and the form beside
    them has the room for three columns of fields at the size Settings opens with. */
@@ -1444,9 +1444,14 @@ dialog.app-window-layer { position: fixed; inset: 0; width: 100vw; height: 100dv
 .provider-color-swatch[data-unset]::-webkit-color-swatch { background: repeating-linear-gradient(45deg, transparent 0 4px, var(--line) 4px 5px) !important; }
 .composer-selection-label, .with-logo { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .session-provider { display: inline-flex; }
+button.provider-settings-name { border: 0; padding: 0; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+button.provider-settings-name:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .provider-settings-name strong, .provider-settings-name small { overflow-wrap: anywhere; }
 .provider-settings-name small { color: var(--muted); }
 .provider-settings-tags { flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.provider-settings-update-tag.bp6-tag { font-size: 11px; white-space: nowrap; }
+.provider-settings-list .provider-settings-update-tag.bp6-tag.bp6-minimal.bp6-intent-primary { color: var(--text); }
+.provider-settings-update-tag.bp6-tag .activity-spinner { margin-inline-end: 2px; }
 /* The form of a provider: its state beside its name, then tabs. A tab is a column of groups of fields, each under a title
    with an icon, and of the cards of its account and its usage; the fields of every group share one grid of columns. */
 .provider-settings-form .provider-settings-state.bp6-tag { margin-inline-end: 12px; }

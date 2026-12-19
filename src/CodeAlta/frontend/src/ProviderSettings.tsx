@@ -1,6 +1,6 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Button, Callout, Card, CardList, Checkbox, FormGroup, HTMLSelect, InputGroup, Menu, MenuDivider, MenuItem, NonIdealState, PopoverNext, Section, SectionCard, Switch, Tab, Tabs, Tag, type Intent } from "@blueprintjs/core";
-import { globalConfig, managedPolicy, modelCatalog, providerLogin, providerUsage, sandboxSettings, type GlobalConfigProviderDefaults, type GlobalConfigProvidersResponse, type ModelCatalogCapability, type ModelCatalogProbeRequest, type ModelCatalogProbeResponse,
+import { claudeCli as claudeCliClient, globalConfig, managedPolicy, modelCatalog, providerLogin, providerUsage, sandboxSettings, type GlobalConfigProviderDefaults, type GlobalConfigProvidersResponse, type ModelCatalogCapability, type ModelCatalogProbeRequest, type ModelCatalogProbeResponse,
   type ModelCatalogModel, type ModelCatalogProvidersRequest, type ModelCatalogProvidersResponse } from "#neoastra";
 import { ProviderAccount } from "./ProviderAccount";
 import { ProviderKeySecret } from "./secrets/ProviderKeySecret";
@@ -27,11 +27,14 @@ import { useSettingsFiles, type SettingsFilesApi } from "./settingsFiles";
 import { useShellLanguage } from "./shellLanguage";
 import { ClaudeCodeCli, type ClaudeCliApi } from "./claudeCli/ClaudeCodeCli";
 import { sameConfigDir } from "./claudeCli/claudeCli";
+import { useClaudeCli } from "./claudeCli/cliDownload";
 import { ResourceSpaceChip, type ResourceSpaces } from "./spaces/SpaceChips";
 import { PluginProviderFields, pluginSettingsOf } from "./pluginProviders/PluginProviderFields";
 import { PluginProviderPanel } from "./pluginProviders/PluginProviderPanel";
 import { ProviderCatalogDialog } from "./pluginProviders/ProviderCatalogDialog";
 import { pluginFieldsProblem, pluginSettingValues, pluginType } from "./pluginProviders/pluginProviderForm";
+import { createProviderUpdateStore, emptyProviderUpdate, providerUpdates, type ProviderUpdateStore } from "./pluginProviders/providerUpdates";
+import { planProviderUpdates, pluginRuntimeKey, providerRowUpdate, providerRowUpdateBadge, providerUpdateBatchNotice, runProviderUpdateBatch, type ProviderUpdateBatchProgress } from "./pluginProviders/providerUpdateBatch";
 import { groupProviders, isFavoriteProvider, orderProviders, renameFavoriteProvider, setFavoriteProvider, useProviderListPreferences,
   type ProviderGroupKind, type ProviderListPreferences } from "./providerListOrder";
 import type { MessageKey } from "./localization";
@@ -43,6 +46,7 @@ import { compactTokens } from "./contextUsage";
 
 type CallOptions = { signal: AbortSignal; timeoutMilliseconds: number };
 const newProvider = "\u0000new";
+const noopSubscribe = () => () => {};
 const groupTitles: Readonly<Record<ProviderGroupKind, MessageKey>> = { favorites: "Favorites", enabled: "Enabled", disabled: "Disabled", others: "Other providers" };
 
 // A text field that can be left to its default: blank shows the default as its placeholder with a "Default"
@@ -119,12 +123,14 @@ export const providerSettingTabs: Readonly<Record<string, ProviderFormTab>> = Ob
  * Settings page for model providers: the configured definitions on the left, an edit form on the right.
  * Saving writes the global configuration and re-registers the providers in the running host.
  */
-export function ProviderSettings({ epoch, config = globalConfig, plugins = globalConfig, login = providerLogin, usage = providerUsage, cli, readRuntime, readModels = modelCatalog.models, probe, onOpenModels, onOpenConfiguration, onApplied, guide = false, onGuideClosed, onOpenFile, filesApi, providerSessions, spaceScope = null, runInTerminal, sandbox = sandboxSettings, codeMode = globalConfig, initialProvider = null, focusTab = null, secretKeys = globalConfig, policy = managedPolicy }: {
+export function ProviderSettings({ epoch, config = globalConfig, plugins = globalConfig, updateStore, login = providerLogin, usage = providerUsage, cli, readRuntime, readModels = modelCatalog.models, probe, onOpenModels, onOpenConfiguration, onApplied, guide = false, onGuideClosed, onOpenFile, filesApi, providerSessions, spaceScope = null, runInTerminal, sandbox = sandboxSettings, codeMode = globalConfig, initialProvider = null, focusTab = null, secretKeys = globalConfig, policy = managedPolicy }: {
   epoch: string; config?: Pick<typeof globalConfig, "providers" | "saveProvider" | "deleteProvider" | "addBuiltInProvider" | "duplicateProvider"> & Partial<Pick<typeof globalConfig, "setCodexUsageProvider">>;
   /** Moves the key of a provider into a secret of this machine; the host by default. */
   secretKeys?: Pick<typeof globalConfig, "keepKeyAsSecret" | "useSecretForKey">;
   /** The providers whose type a plugin runs (ACP agents): their form, their catalog and their sign-in; the host by default. */
   plugins?: Pick<typeof globalConfig, "savePluginProvider" | "pluginCatalog" | "installPluginProvider" | "pluginProviderDetails" | "updatePluginProvider" | "pluginProviderSignIn">;
+  /** Shared plugin-provider update store synced with composers; defaults to the global store when using live RPCs. */
+  updateStore?: ProviderUpdateStore | null;
   /** Runs a command in a terminal of the window: the sign-in of an agent that signs in in a terminal. */
   runInTerminal?: (command: string) => void;
   login?: Pick<typeof providerLogin, "status" | "login" | "logout">;
@@ -157,7 +163,7 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
   /** The tab and optional provider-specific setting opened when Settings navigates to a provider setting. */
   focusTab?: Readonly<{ tab: ProviderFormTab; setting?: string | null; ticket: number }> | null;
 }) {
-  const { t } = useShellLanguage();
+  const { t, locale } = useShellLanguage();
   const page = useRef<HTMLElement>(null);
   const [tour, setTour] = useState(false);
   const guided = useRef(false);
@@ -177,57 +183,96 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [probing, setProbing] = useState(false);
-  const [confirmRemove, setConfirmRemove] = useState(false);  const [generation, setGeneration] = useState(0);
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  const [generation, setGeneration] = useState(0);
+  const [reloadCheckToken, setReloadCheckToken] = useState(0);
+  const reloadRequested = useRef(false);
+  const batchActive = useRef<{ changed: boolean } | null>(null);
+  const [updatingAll, setUpdatingAll] = useState<ProviderUpdateBatchProgress | null>(null);
   const alive = useRef(true);
+  const epochRef = useRef(epoch);
+  epochRef.current = epoch;
   // After a save, select the saved provider once the refreshed listing arrives.
   const selectAfterLoad = useRef<string | null>(initialProvider);
-  const beforePluginUpdate = useRef<ProviderForm | null>(null);
+  const listingEpoch = useRef<string | null>(null);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  useEffect(() => { batchActive.current = null; setUpdatingAll(null); }, [epoch]);
+  const effectiveUpdateStore = useMemo(() => {
+    if (updateStore !== undefined) return updateStore;
+    if (plugins === globalConfig) return providerUpdates;
+    return createProviderUpdateStore({
+      details: (request, options) => plugins.pluginProviderDetails(request, options),
+      update: (request, options) => plugins.updatePluginProvider(request, options),
+      revalidate: (request, options) => modelCatalog.revalidate(request, options),
+    });
+  }, [updateStore, plugins.pluginProviderDetails, plugins.updatePluginProvider, plugins === globalConfig]);
+  useSyncExternalStore(
+    effectiveUpdateStore ? effectiveUpdateStore.subscribe : noopSubscribe,
+    () => (effectiveUpdateStore ? effectiveUpdateStore.getRevision() : 0),
+    () => 0,
+  );
+  const pluginBusy = !!effectiveUpdateStore?.isBusy(epoch);
+  const writesBlocked = busy || loading || pluginBusy || !!updatingAll;
   // The order of the list: the favorite providers first, and the enabled ones before the disabled ones.
   const [listPreferences, changeList] = useProviderListPreferences();
-  const listOrder = useRef(listPreferences);
-  listOrder.current = listPreferences;
 
+  // A background reload can outlive a provider switch or further edits. Rebase the current draft on
+  // the fresh listing, not the selection captured when the update or the request started.
+  const applyListing = useEffectEvent((value: GlobalConfigProvidersResponse) => {
+    const wanted = selectAfterLoad.current;
+    selectAfterLoad.current = null;
+    const preserve = listingEpoch.current === epoch && !wanted && !reloadRequested.current;
+    listingEpoch.current = epoch;
+    if (reloadRequested.current) {
+      reloadRequested.current = false;
+      setReloadCheckToken(token => token + 1);
+    }
+    setListing(value);
+    if (preserve && selected === newProvider) return;
+    const key = wanted ?? selected;
+    const next = value.providers.find(provider => provider.key === key) ?? orderProviders(value.providers, listPreferences)[0];
+    const refreshed = next ? providerForm(next, value.defaultProvider, value.providerTypes) : null;
+    setSelected(next?.key ?? null);
+    if (preserve && baseline && refreshed && selected === next?.key && baseline.type === refreshed.type) {
+      setForm(edited => edited ? providerFormAfterUpdate(baseline, edited, refreshed) : refreshed);
+    } else setForm(refreshed);
+  });
+  const loadProviders = useEffectEvent((signal: AbortSignal) => Promise.all([
+    config.providers({ expectedEpoch: epoch }, { signal, timeoutMilliseconds: 15000 }),
+    // Runtime availability is decoration: a failed read only leaves the status tags unknown.
+    readRuntime({ expectedEpoch: epoch }, { signal, timeoutMilliseconds: 15000 }).catch(() => null),
+  ]));
   useEffect(() => {
     const controller = new AbortController();
-    const beforeUpdate = beforePluginUpdate.current;
-    beforePluginUpdate.current = null;
+    const failed = (notice: ConfigNotice | null) => {
+      if (listingEpoch.current !== epoch || reloadRequested.current) setListing(null);
+      reloadRequested.current = false;
+      setNotice(notice);
+    };
     setLoading(true);
-    void Promise.all([
-      config.providers({ expectedEpoch: epoch }, { signal: controller.signal, timeoutMilliseconds: 15000 }),
-      // Runtime availability is decoration: a failed read only leaves the status tags unknown.
-      readRuntime({ expectedEpoch: epoch }, { signal: controller.signal, timeoutMilliseconds: 15000 }).catch(() => null),
-    ]).then(([value, runtime]) => {
+    void loadProviders(controller.signal).then(([value, runtime]) => {
       if (controller.signal.aborted) return;
       const failure = configReadNotice(value.status);
-      if (failure) { setListing(null); setNotice(failure); return; }
-      setListing(value);
+      if (failure) { failed(failure); return; }
+      applyListing(value);
       setAvailability(new Map(runtime?.status === "ok" && runtime.epoch === epoch ? runtime.providers.map(provider => [provider.id.toLowerCase(), { availability: provider.availability, reason: provider.reason ?? null, capabilities: provider.capabilities ?? null }]) : []));
-      const wanted = selectAfterLoad.current; selectAfterLoad.current = null;
-      setSelected(current => {
-        const key = wanted ?? current;
-        const next = key && key !== newProvider && value.providers.some(provider => provider.key === key) ? key : orderProviders(value.providers, listOrder.current)[0]?.key ?? null;
-        const refreshed = next ? providerForm(value.providers.find(provider => provider.key === next)!, value.defaultProvider, value.providerTypes) : null;
-        if (beforeUpdate && !wanted && current !== beforeUpdate.key) return current;
-        setForm(edited => beforeUpdate && !wanted && edited && refreshed && refreshed.key === beforeUpdate.key && refreshed.type === beforeUpdate.type
-          ? providerFormAfterUpdate(beforeUpdate, edited, refreshed) : refreshed);
-        return next;
-      });
-    }).catch(() => { if (!controller.signal.aborted) { setListing(null); setNotice(configReadNotice("read_failed")); } })
+    }).catch(() => { if (!controller.signal.aborted) failed(configReadNotice("read_failed")); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [config, readRuntime, epoch, generation]);
+  }, [epoch, generation]);
 
-  const providers = listing?.providers ?? [];
+  const providers = listingEpoch.current === epoch ? listing?.providers ?? [] : [];
+  const focusedTicket = useRef<number | null>(null);
   useEffect(() => {
     const targetSetting = focusTab?.setting;
-    if (!targetSetting || !listing || !providers.length) return;
+    if (!targetSetting || !listing || !providers.length || focusedTicket.current === focusTab.ticket) return;
+    focusedTicket.current = focusTab.ticket;
     const matches = targetSetting === "providers.claude_cli" ? (type: string) => runsOwnCli(type)
       : targetSetting === "providers.codex_cli" ? (type: string) => type === "codex-cli"
       : targetSetting === "providers.acp_agent" ? (type: string) => type === "acp"
       : null;
     if (!matches || (form && matches(form.type))) return;
-    const candidate = orderProviders(providers, listOrder.current).find(provider => matches(provider.type));
+    const candidate = orderProviders(providers, listPreferences).find(provider => matches(provider.type));
     if (!candidate) return;
     setSelected(candidate.key);
     setForm(providerForm(candidate, listing.defaultProvider, listing.providerTypes));
@@ -236,6 +281,60 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
   const groups = groupProviders(providers, listPreferences);
   const pluginTypes = listing?.pluginTypes ?? [];
   const catalogs = pluginTypes.filter(type => type.hasCatalog);
+  const cliApi = cli ?? claudeCliClient;
+  const needsClaudeCli = providers.some(provider => provider.enabled && runsOwnCli(provider.type) && !provider.command?.trim()) || (form !== null && runsOwnCli(form.type));
+  const onClaudeInstalled = useCallback(() => {
+    if (batchActive.current) { batchActive.current.changed = true; return; }
+    const runEpoch = epochRef.current;
+    void readRuntime({ expectedEpoch: runEpoch }, { signal: new AbortController().signal, timeoutMilliseconds: 15000 })
+      .then(runtime => {
+        if (!alive.current || epochRef.current !== runEpoch || runtime.status !== "ok" || runtime.epoch !== runEpoch) return;
+        setAvailability(new Map(runtime.providers.map(provider => [provider.id.toLowerCase(), { availability: provider.availability, reason: provider.reason ?? null, capabilities: provider.capabilities ?? null }])));
+      }, () => undefined);
+    onApplied?.();
+  }, [readRuntime, onApplied]);
+  const claudeCliState = useClaudeCli(cliApi, epoch, needsClaudeCli, onClaudeInstalled);
+  const catalogProviderKeys = useMemo(
+    () => providers
+      .filter(provider => provider.enabled && pluginType(pluginTypes, provider.type)?.hasCatalog)
+      .map(provider => provider.key),
+    [providers, pluginTypes],
+  );
+  const handledReloadToken = useRef(0);
+  const selectedPluginPanelKey = selected && selected !== newProvider && form
+    && providers.some(provider => provider.key === selected && provider.type === form.type && !!pluginType(pluginTypes, provider.type))
+    ? selected.toLowerCase()
+    : null;
+  // Proactively check enabled catalog-backed plugin providers on open (using the shared store TTL/backoff) and force-recheck on Reload.
+  useEffect(() => {
+    if (!effectiveUpdateStore || !listing || listingEpoch.current !== epoch) return;
+    const force = reloadCheckToken > handledReloadToken.current;
+    handledReloadToken.current = reloadCheckToken;
+    for (const key of catalogProviderKeys) {
+      if (selectedPluginPanelKey === key.toLowerCase()) continue;
+      void effectiveUpdateStore.check(epoch, key, force);
+    }
+  }, [epoch, effectiveUpdateStore, listing, catalogProviderKeys, selectedPluginPanelKey, reloadCheckToken]);
+  // One notification per write or batch even if the initiating panel has since unmounted.
+  const pluginChanged = useCallback(() => {
+    if (batchActive.current) { batchActive.current.changed = true; return; }
+    setGeneration(value => value + 1);
+    onApplied?.();
+  }, [onApplied]);
+  const refreshPlugins = useEffectEvent((changedEpoch: string, keys: readonly string[]) => {
+    if (changedEpoch !== epoch) return;
+    if (!batchActive.current) {
+      // An individual install can also satisfy other accounts' cached offers.
+      const changed = new Set(keys.map(key => key.toLowerCase()));
+      const runtimes = new Set(providers.filter(provider => changed.has(provider.key.toLowerCase())).map(pluginRuntimeKey));
+      for (const provider of providers) {
+        if (provider.enabled && !changed.has(provider.key.toLowerCase()) && runtimes.has(pluginRuntimeKey(provider))
+          && pluginType(pluginTypes, provider.type)?.hasCatalog) void effectiveUpdateStore?.check(epoch, provider.key, true);
+      }
+    }
+    pluginChanged();
+  });
+  useEffect(() => effectiveUpdateStore?.onChanged(refreshPlugins), [effectiveUpdateStore]);
   // Once the providers are listed, and only the first time nothing is enabled.
   useEffect(() => {
     if (!guide || !listing || guided.current) return;
@@ -254,7 +353,22 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
   useEffect(() => {
     if (!selected || selected === newProvider) return;
     page.current?.querySelector(`[data-provider-key="${CSS.escape(selected)}"]`)?.scrollIntoView({ block: "nearest" });
-  }, [selected, listing]);  const baseline = listing && selected ? providerForm(original, listing.defaultProvider, listing.providerTypes) : null;
+  }, [selected, listing]);
+  const baseline = listing && selected ? providerForm(original, listing.defaultProvider, listing.providerTypes) : null;
+  const orderedProviders = orderProviders(providers, listPreferences);
+  const getPluginUpdate = (key: string) => (effectiveUpdateStore ? effectiveUpdateStore.get(epoch, key) : emptyProviderUpdate);
+  const updatePlan = planProviderUpdates(orderedProviders, pluginTypes, getPluginUpdate, claudeCliState.status, claudeCliState.install);
+  const showUpdateAll = updatePlan.totalProviders > 0 || updatingAll !== null;
+  const updateAllLabel = updatingAll
+    ? (updatingAll.totalTasks > 1
+        ? t("Updating {current}/{total}…", { current: String(updatingAll.current), total: String(updatingAll.total) })
+        : t("Updating…"))
+    : updatePlan.totalProviders > 1
+      ? t("Update all ({count})", { count: String(updatePlan.totalProviders) })
+      : t("Update all");
+  const updateAllTitle = updatingAll
+    ? t("Updating {provider}…", { provider: updatingAll.currentLabel ?? t("Claude Code CLI") })
+    : t("Update {providers}", { providers: updatePlan.providers.map(provider => provider.name).join(", ") });
   const dirty = !!form && !!baseline && providerFormDirty(form, baseline);
   const modelProvider = original?.enabled && form && baseline
     && (["key", "type", "enabled", "apiUrl", "apiKeyEnv", "apiKey", "clearApiKey"] as const).every(field => form[field] === baseline[field]) ? original.key : null;
@@ -312,7 +426,7 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
     ? providerSessions?.(original.key) ?? 0 : 0;
   const [confirmFolder, setConfirmFolder] = useState(false);
   function save() {
-    if (!form || !listing || problem || busy) return;
+    if (!form || !listing || problem || writesBlocked) return;
     setConfirmFolder(false);
     // A favorite given another key stays a favorite.
     const renamed = (key: string | null) => () => { if (original && key) changeList(current => renameFavoriteProvider(current, original.key, key)); };
@@ -379,6 +493,41 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
     finally { if (alive.current) setProbing(false); }
   }
 
+  async function updateAll() {
+    if (batchActive.current || writesBlocked || probing || claudeCliState.running || updatePlan.totalProviders === 0) return;
+    const batch = { changed: false };
+    batchActive.current = batch;
+    const runEpoch = epoch;
+    const isCurrent = () => alive.current && epochRef.current === runEpoch && batchActive.current === batch;
+    setNotice(null);
+    setDiagnostic(null);
+    try {
+      const result = await runProviderUpdateBatch({
+        plan: updatePlan,
+        epoch: runEpoch,
+        store: effectiveUpdateStore,
+        installClaudeCli: claudeCliState.installAndWait,
+        onProgress: progress => { if (isCurrent()) setUpdatingAll(progress); },
+        shouldContinue: isCurrent,
+      });
+      if (!isCurrent()) return;
+      if (batch.changed || result.pluginUpdated || result.claudeUpdated) {
+        setGeneration(value => value + 1);
+        onApplied?.();
+      }
+      const summary = providerUpdateBatchNotice(result, t);
+      if (summary) {
+        setNotice(summary.notice);
+        setDiagnostic(summary.diagnostic);
+      }
+    } finally {
+      if (isCurrent()) {
+        batchActive.current = null;
+        setUpdatingAll(null);
+      }
+    }
+  }
+
   const tourSteps: GuidedTourStep[] = !tour || !listing ? [] : providerTourSteps(providers).map(step => ({
     id: step.id, title: t(step.title, step.parameters), body: t(step.body, step.parameters), placement: step.target === "account" ? "top" : "right",
     // The provider and its sign-in are on the first tab.
@@ -393,7 +542,7 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
       linkedProvider: original.codexCliProvider ?? null,
       cliProviders: codexCliProviders,
       canAddCliProvider: catalogs.some(type => type.type === "codex-cli"),
-      disabled: busy,
+      disabled: writesBlocked,
       onLink: async cliProviderKey => {
         if (!listing || !config.setCodexUsageProvider) return false;
         const reply = await config.setCodexUsageProvider({ expectedEpoch: epoch, expectedRevision: listing.revision, key: original.key, codexCliProvider: cliProviderKey }, { timeoutMilliseconds: 30000 });
@@ -438,23 +587,31 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
       <div className="provider-settings-actions">
         {(loading || busy) && <ActivitySpinner size={14} />}
         <Button variant="minimal" icon={<AppIcon name="question" size={15} />} disabled={!listing || tour} aria-label={t("Setup guide")} title={t("Setup guide")} onClick={() => setTour(true)} />
-        <Button icon={<AppIcon name="refresh" size={15} />} disabled={loading || busy} onClick={() => { setGeneration(value => value + 1); spaceScope?.refresh?.(); }}>{t("Reload")}</Button>
+        {showUpdateAll && <Button intent="primary" variant="outlined" className="provider-settings-update-all"
+          icon={updatingAll ? <ActivitySpinner size={14} /> : <AppIcon name="download" size={15} />}
+          disabled={writesBlocked || probing || claudeCliState.running || updatePlan.totalProviders === 0}
+          aria-live="polite" title={updateAllTitle} onClick={event => {
+            if (event.detail === 0) page.current?.querySelector<HTMLElement>("[aria-current] .provider-settings-name")?.focus({ preventScroll: true });
+            void updateAll();
+          }}>{updateAllLabel}</Button>}
+        <Button icon={<AppIcon name="refresh" size={15} />} disabled={writesBlocked}
+          onClick={() => { setGeneration(value => value + 1); reloadRequested.current = true; if (needsClaudeCli) claudeCliState.refresh(); spaceScope?.refresh?.(); }}>{t("Reload")}</Button>
         {listing && (listing.builtIn.length > 0 || catalogs.length > 0)
           // The providers CodeAlta knows and the user does not have yet are offered first: one click adds one with its key and type.
           ? <PopoverNext placement="bottom-end" content={<Menu className="provider-add-menu" aria-label={t("Add provider")}>
               {listing.builtIn.length > 0 && <MenuDivider title={t("Built-in providers")} />}
-              {listing.builtIn.map(entry => <MenuItem key={entry.key} icon={<ProviderIcon providerKey={entry.key} known={{ type: entry.type, name: entry.name }} size={15} fallback="model" />} text={entry.name} label={entry.type} disabled={busy}
+              {listing.builtIn.map(entry => <MenuItem key={entry.key} icon={<ProviderIcon providerKey={entry.key} known={{ type: entry.type, name: entry.name }} size={15} fallback="model" />} text={entry.name} label={entry.type} disabled={writesBlocked}
                 onClick={() => addBuiltIn(entry.key)} />)}
               {/* The catalogs of the plugins: the agents of the ACP registry, added in one step. */}
               {catalogs.length > 0 && <MenuDivider title={t("Agents")} />}
               {catalogs.map(type => <MenuItem key={type.type} icon={<AppIcon name="plugin" size={15} />} text={t("{title}…", { title: type.catalogTitle ?? type.name })}
-                label={type.tag ?? undefined} disabled={busy} onClick={() => setCatalogType(type.type)} />)}
+                label={type.tag ?? undefined} disabled={writesBlocked} onClick={() => setCatalogType(type.type)} />)}
               <MenuDivider />
-              <MenuItem icon={<AppIcon name="plus" size={15} />} text={t("Custom provider…")} disabled={busy} onClick={() => choose(newProvider)} />
+              <MenuItem icon={<AppIcon name="plus" size={15} />} text={t("Custom provider…")} disabled={writesBlocked} onClick={() => choose(newProvider)} />
             </Menu>}>
-              <Button intent="primary" icon={<AppIcon name="plus" size={15} />} endIcon={<AppIcon name="chevronDown" size={14} />} disabled={busy} aria-haspopup="menu">{t("Add provider")}</Button>
+              <Button intent="primary" icon={<AppIcon name="plus" size={15} />} endIcon={<AppIcon name="chevronDown" size={14} />} disabled={writesBlocked} aria-haspopup="menu">{t("Add provider")}</Button>
             </PopoverNext>
-          : <Button intent="primary" icon={<AppIcon name="plus" size={15} />} disabled={!listing || busy} onClick={() => choose(newProvider)}>{t("Add provider")}</Button>}
+          : <Button intent="primary" icon={<AppIcon name="plus" size={15} />} disabled={!listing || writesBlocked} onClick={() => choose(newProvider)}>{t("Add provider")}</Button>}
       </div>
     </header>
     {notice && <Callout intent={notice.intent} compact role={notice.intent === "success" ? "status" : "alert"}>
@@ -477,14 +634,21 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
           {/* A title only where there is more than one group: a list of enabled providers alone needs none. */}
           {groups.length > 1 && <div className="provider-settings-group" role="presentation">{group.kind === "favorites" && <AppIcon name="star" size={11} />}<span>{t(groupTitles[group.kind])}</span></div>}
           {group.providers.map(provider => { const state = status(provider.key, provider.enabled); const favorite = isFavoriteProvider(listPreferences, provider.key);
+            const rowUpdate = providerRowUpdate(provider, pluginTypes, getPluginUpdate(provider.key), claudeCliState.status, claudeCliState.install);
+            const rowBadge = rowUpdate ? providerRowUpdateBadge(rowUpdate, t, locale) : null;
             return <Card key={provider.key} interactive selected={selected === provider.key}
             data-provider-key={provider.key} aria-current={selected === provider.key ? "true" : undefined} onClick={() => choose(provider.key)}>
             <span className="provider-settings-logo"><ProviderIcon providerKey={provider.key} size={20} fallback="model"
               known={{ type: provider.type, name: provider.effectiveName, apiUrl: provider.effectiveApiUrl, icon: provider.icon, color: provider.color, iconData: provider.plugin?.iconData }} /></span>
-            <span className="provider-settings-name"><strong>{provider.effectiveName}</strong><small>{provider.key} · {provider.type}</small></span>
+            <button type="button" className="provider-settings-name settings-own-button" disabled={busy} aria-current={selected === provider.key || undefined}
+              aria-label={[provider.effectiveName, provider.key, provider.type, state.label, rowBadge?.title].filter(Boolean).join(", ")}>
+              <strong>{provider.effectiveName}</strong><small>{provider.key} · {provider.type}</small></button>
             <span className="provider-settings-tags">{provider.key === (listing.startingProvider ?? listing.defaultProvider) && <Tag minimal round intent="primary" title={t("New sessions start with this provider.")}>{t("Default")}</Tag>}
               {provider.plugin?.tag && <Tag minimal round className="provider-plugin-tag">{provider.plugin.tag}</Tag>}
-              <Tag minimal round intent={state.intent}>{state.label}</Tag></span>
+              <Tag minimal round intent={state.intent}>{state.label}</Tag>
+              {rowBadge && <Tag minimal round intent="primary" className="provider-settings-update-tag" data-provider-update={rowBadge.phase}
+                icon={rowBadge.phase === "available" ? <AppIcon name="download" size={11} /> : <ActivitySpinner size={11} />}
+                title={rowBadge.title} aria-label={rowBadge.title}>{rowBadge.label}</Tag>}</span>
             {/* A favorite is a preference of this window: it saves nothing, so it is never blocked by a save. */}
             <Button variant="minimal" size="small" className="provider-settings-favorite" data-on={favorite} aria-pressed={favorite} icon={<AppIcon name="star" size={14} />}
               aria-label={t(favorite ? "Remove {name} from favorites" : "Add {name} to favorites", { name: provider.effectiveName })}
@@ -526,10 +690,10 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
               {formPlugin
                 ? <>
                   {original && original.type === form.type
-                    && <PluginProviderPanel key={`${epoch}:${original.key}:plugin`} epoch={epoch} providerKey={original.key} api={plugins}
+                    && <PluginProviderPanel key={`${epoch}:${original.key}:plugin`} epoch={epoch} providerKey={original.key} api={plugins} updateStore={effectiveUpdateStore} refreshToken={reloadCheckToken}
                         capabilities={availability.get(original.key.toLowerCase())?.capabilities ?? null} signedOut={!!signedOut}
-                        blocked={dirty ? t("Save before signing in.") : null} runInTerminal={runInTerminal}
-                        onChanged={() => { beforePluginUpdate.current = baseline; setGeneration(value => value + 1); onApplied?.(); }}
+                        blocked={dirty ? t("Save before signing in.") : updatingAll ? t("Updating…") : null} runInTerminal={runInTerminal}
+                        onChanged={effectiveUpdateStore ? undefined : pluginChanged}
                         // Signed in: the test shows its state, and the rest of the window (new sessions, the tiers) reads the providers again.
                         onSignedIn={() => void test().finally(() => onApplied?.())} />}
                   {pluginSettingsOf(formPlugin, "main").length > 0 && <FormSection icon="terminal" title={t("Agent")}>
@@ -538,11 +702,11 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
                   {!(original && original.type === form.type) && <Callout compact icon={<AppIcon name="plugin" size={16} />}>{t("Save the provider, then sign in and test it here.")}</Callout>}
                 </>
                 : runsOwnCli(form.type)
-                ? <div data-setting="providers.account"><ClaudeCodeCli epoch={epoch} api={cli} providerKey={original?.type === form.type ? original.key : null} configDir={form.configDir}
+                ? <div data-setting="providers.account"><ClaudeCodeCli epoch={epoch} api={cliApi} shared={claudeCliState} updateBlocked={!!updatingAll} providerKey={original?.type === form.type ? original.key : null} configDir={form.configDir}
                     command={original?.type === form.type ? original.command : null} /></div>
                 : usesAccountSignIn(form.type)
                 ? original && original.type === form.type
-                  ? <div data-setting="providers.account"><ProviderAccount epoch={epoch} providerKey={original.key} api={login} blocked={dirty ? "Save before signing in." : null}
+                  ? <div data-setting="providers.account"><ProviderAccount epoch={epoch} providerKey={original.key} api={login} blocked={dirty ? "Save before signing in." : updatingAll ? "Updating…" : null}
                     onChanged={() => { selectAfterLoad.current = original.key; setGeneration(value => value + 1); onApplied?.(); }} /></div>
                   : <Callout compact icon={<AppIcon name="user" size={16} />} data-setting="providers.account">{t("This provider signs in with its account. Save it, then sign in here.")}</Callout>
                 : <FormSection icon="globe" title={t("Connection")} setting="providers.connection">
@@ -561,10 +725,10 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
                       onChange={event => edit({ clearApiKey: event.currentTarget.checked, apiKey: "" })} />}</FormGroup>
                   {!original && <p className="provider-settings-wide provider-form-note"><AppIcon name="secret" size={13} /> {t("Once the provider is saved, its key can be kept as a secret or taken from a vault here.")}</p>}
                   {original && original.type === form.type && <div className="provider-key-sources">
-                    <ProviderKeySecret key={original.key} provider={original} disabled={busy || dirty}
+                    <ProviderKeySecret key={original.key} provider={original} disabled={writesBlocked || dirty}
                       onKeep={name => void settle(() => secretKeys.keepKeyAsSecret({ expectedEpoch: epoch, expectedRevision: listing!.revision, key: original.key, secretName: name },
                         { timeoutMilliseconds: 60000 }), original.key)} />
-                    <ProviderKeyVault key={`${original.key}:vault`} epoch={epoch} provider={original} disabled={busy || dirty}
+                    <ProviderKeyVault key={`${original.key}:vault`} epoch={epoch} provider={original} disabled={writesBlocked || dirty}
                       onUse={name => settle(() => secretKeys.useSecretForKey({ expectedEpoch: epoch, expectedRevision: listing!.revision, key: original.key, secretName: name },
                         { timeoutMilliseconds: 60000 }), original.key)} /></div>}
                 </FormSection>}
@@ -692,20 +856,20 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
               ? <PopoverNext isOpen={confirmFolder} placement="top-start" onClose={() => setConfirmFolder(false)} content={<div className="provider-settings-confirm">
                   <p>{movedSessions === 1 ? t("1 session uses this provider. Its conversation stays in the old folder, where Claude Code will no longer find it.")
                     : t("{count} sessions use this provider. Their conversations stay in the old folder, where Claude Code will no longer find them.", { count: String(movedSessions) })}</p>
-                  <Button intent="primary" disabled={busy} onClick={save}>{t("Change the folder")}</Button></div>}>
-                  <Button intent="primary" disabled={!dirty || !!problem || busy} onClick={() => setConfirmFolder(true)}>{t("Save and apply")}</Button>
+                  <Button intent="primary" disabled={writesBlocked} onClick={save}>{t("Change the folder")}</Button></div>}>
+                  <Button intent="primary" disabled={!dirty || !!problem || writesBlocked} onClick={() => setConfirmFolder(true)}>{t("Save and apply")}</Button>
                 </PopoverNext>
-              : <Button intent="primary" disabled={!dirty || !!problem || busy} onClick={save}>{t("Save and apply")}</Button>}
+              : <Button intent="primary" disabled={!dirty || !!problem || writesBlocked} onClick={save}>{t("Save and apply")}</Button>}
             <Button disabled={!dirty || busy} onClick={() => { if (baseline) setForm(baseline); }}>{t("Revert")}</Button>
             <span className="provider-settings-spacer" />
-            {original && <Button icon={probing ? <ActivitySpinner size={14} /> : <AppIcon name="check" size={15} />} disabled={!original.enabled || probing || busy || dirty}
+            {original && <Button icon={probing ? <ActivitySpinner size={14} /> : <AppIcon name="check" size={15} />} disabled={!original.enabled || probing || writesBlocked || dirty}
               title={dirty ? t("Save before testing.") : undefined} onClick={() => void test()}>{t(probing ? "Testing selected provider…" : "Test selected provider")}</Button>}
-            {original && <Button variant="minimal" icon={<AppIcon name="duplicate" size={15} />} disabled={busy || dirty}
+            {original && <Button variant="minimal" icon={<AppIcon name="duplicate" size={15} />} disabled={writesBlocked || dirty}
               title={t(dirty ? "Save before duplicating." : "Another account of the same type: a copy of this provider with a folder of its own.")} onClick={duplicate}>{t("Duplicate")}</Button>}
             {/* The question is of one provider: it closes once answered, and when another provider is selected. */}
             {original && <PopoverNext placement="top-end" isOpen={confirmRemove} onInteraction={setConfirmRemove} content={<div className="provider-settings-confirm"><p>{t("Remove {name} from the configuration? Sessions that use it keep their history.", { name: original.effectiveName })}</p>
-              <Button intent="danger" disabled={busy} onClick={remove}>{t("Remove provider")}</Button></div>}>
-              <Button variant="minimal" intent="danger" icon={<AppIcon name="trash" size={15} />} disabled={busy} aria-label={t("Remove provider")} title={t("Remove provider")} />
+              <Button intent="danger" disabled={writesBlocked} onClick={remove}>{t("Remove provider")}</Button></div>}>
+              <Button variant="minimal" intent="danger" icon={<AppIcon name="trash" size={15} />} disabled={writesBlocked} aria-label={t("Remove provider")} title={t("Remove provider")} />
             </PopoverNext>}
           </SectionCard>
         </Section>}

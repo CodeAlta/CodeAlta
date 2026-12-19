@@ -62,7 +62,7 @@ export function providerUpdateProgressText(
 
 export type ProviderUpdateOutcome =
   | Readonly<{ status: "ok" }>
-  | Readonly<{ status: "failed"; error: string }>
+  | Readonly<{ status: "failed"; error: string; configurationChanged?: boolean }>
   | Readonly<{ status: "skipped" }>;
 
 export type ProviderUpdateStore = ReturnType<typeof createProviderUpdateStore>;
@@ -78,6 +78,7 @@ export function createProviderUpdateStore(api: ProviderUpdateApi = defaultApi, n
   const checkGeneration = new Map<string, number>();
   const listeners = new Set<() => void>();
   const reloaders = new Set<{ key: string; reload: () => void | Promise<void> }>();
+  let revision = 0;
 
   function onProbed(epoch: string, providerKey: string, reload: () => void | Promise<void>) {
     const entry = { key: keyOf(epoch, providerKey), reload };
@@ -86,8 +87,11 @@ export function createProviderUpdateStore(api: ProviderUpdateApi = defaultApi, n
   }
 
   const emit = () => {
+    revision++;
     for (const listener of listeners) listener();
   };
+
+  const getRevision = () => revision;
 
   const getByKey = (key: string): ProviderUpdateState => states.get(key) ?? emptyProviderUpdate;
 
@@ -180,9 +184,87 @@ export function createProviderUpdateStore(api: ProviderUpdateApi = defaultApi, n
     }
   }
 
+  // All plugin installs write the same configuration. Hold the reservation through the probe, including
+  // gaps between batch items, so a different composer or panel cannot start a competing update.
+  const updating = new Set<string>();
+  const isBusy = (epoch: string) => updating.has(epoch);
+  const changes = new Set<(epoch: string, keys: readonly string[]) => void>();
+  function onChanged(listener: (epoch: string, keys: readonly string[]) => void) {
+    changes.add(listener);
+    return () => { changes.delete(listener); };
+  }
+
+  function beginUpdates(epoch: string) {
+    if (!epoch || isBusy(epoch)) return null;
+    updating.add(epoch);
+    emit();
+    const changed: string[] = [];
+    return {
+      update: async (providerKey: string, recheck = false, shouldContinue = () => true): Promise<ProviderUpdateOutcome> => {
+        const outcome = await performUpdate(epoch, providerKey, recheck, shouldContinue);
+        // apply_failed means the configuration was written even though it could not be applied.
+        if (outcome.status === "ok" || outcome.status === "failed" && outcome.configurationChanged) changed.push(providerKey);
+        return outcome;
+      },
+      release: () => {
+        updating.delete(epoch);
+        emit();
+        if (changed.length) for (const listener of changes) listener(epoch, changed);
+      },
+    };
+  }
+
   async function startUpdate(epoch: string, providerKey: string): Promise<ProviderUpdateOutcome> {
-    if (!epoch || !providerKey) return { status: "skipped" };
+    const run = beginUpdates(epoch);
+    if (!run) return { status: "skipped" };
+    try { return await run.update(providerKey); }
+    finally { run.release(); }
+  }
+
+  async function probe(epoch: string, providerKey: string, key: string) {
+    checkAfter.delete(key);
+    setByKey(key, { ...getByKey(key), version: null, phase: "probing", message: null, received: null, total: null, error: null });
+    try {
+      await api.revalidate({ expectedEpoch: epoch, providerId: providerKey, maxAgeSeconds: 0 }, { timeoutMilliseconds: 60_000 });
+    } catch {
+      // Refresh choices anyway so the dropdown reflects whatever state the host observed.
+    }
+    // Keep every picker disabled through its own model read, even when Settings started the update.
+    // A failed read in one pane must not end the others' probing early.
+    await Promise.allSettled([...reloaders].filter(entry => entry.key === key).map(async entry => entry.reload()));
+    const after = getByKey(key);
+    setByKey(key, {
+      ...after,
+      version: null,
+      phase: "idle",
+      message: null,
+      received: null,
+      total: null,
+      error: null,
+      probeRevision: after.probeRevision + 1,
+    });
+  }
+
+  async function performUpdate(epoch: string, providerKey: string, recheck: boolean, shouldContinue: () => boolean): Promise<ProviderUpdateOutcome> {
+    if (!providerKey) return { status: "skipped" };
     const key = keyOf(epoch, providerKey);
+    if (recheck) {
+      // A shared binary may already be current, but another account may still need a config write.
+      // Only a successful details response with no offer proves the update was satisfied.
+      bumpCheck(key);
+      const reply = await api.details({ expectedEpoch: epoch, key: providerKey, signIn: false }, { timeoutMilliseconds: 30_000 }).catch(() => null);
+      if (!shouldContinue()) return { status: "skipped" };
+      if (reply) applyDetails(key, reply);
+      if (!reply || reply.status !== "ok" && !(reply.status === "read_failed" && reply.update?.trim())) {
+        const error = reply?.detail ?? reply?.status ?? "failed";
+        setByKey(key, { ...getByKey(key), error });
+        return { status: "failed", error };
+      }
+      if (!reply.update?.trim()) {
+        await probe(epoch, providerKey, key);
+        return { status: "ok" };
+      }
+    }
     const initial = getByKey(key);
     if (initial.phase !== "idle" || !initial.version) return { status: "skipped" };
     bumpCheck(key);
@@ -202,32 +284,16 @@ export function createProviderUpdateStore(api: ProviderUpdateApi = defaultApi, n
         } else if (event.state === "done") {
           if (event.status && event.status !== "ok") {
             const error = event.message ?? event.status;
-            outcome = { status: "failed", error };
+            const configurationChanged = event.status === "apply_failed";
+            outcome = { status: "failed", error, configurationChanged };
             checkAfter.delete(key);
-            setByKey(key, { ...getByKey(key), phase: "idle", message: null, received: null, total: null, error });
+            const current = getByKey(key);
+            setByKey(key, { ...current, phase: "idle", message: null, received: null, total: null, error,
+              probeRevision: configurationChanged ? current.probeRevision + 1 : current.probeRevision });
+            if (configurationChanged) void check(epoch, providerKey, true);
           } else {
             outcome = { status: "ok" };
-            checkAfter.delete(key);
-            setByKey(key, { ...getByKey(key), version: null, phase: "probing", message: null, received: null, total: null, error: null });
-            try {
-              await api.revalidate({ expectedEpoch: epoch, providerId: providerKey, maxAgeSeconds: 0 }, { timeoutMilliseconds: 60_000 });
-            } catch {
-              // Refresh choices anyway so the dropdown reflects whatever state the host observed.
-            }
-            // Keep every picker disabled through its own model read, even when Settings started the update.
-            // A failed read in one pane must not end the others' probing early.
-            await Promise.allSettled([...reloaders].filter(entry => entry.key === key).map(async entry => entry.reload()));
-            const after = getByKey(key);
-            setByKey(key, {
-              ...after,
-              version: null,
-              phase: "idle",
-              message: null,
-              received: null,
-              total: null,
-              error: null,
-              probeRevision: after.probeRevision + 1,
-            });
+            await probe(epoch, providerKey, key);
             void check(epoch, providerKey, true);
           }
           break;
@@ -256,7 +322,7 @@ export function createProviderUpdateStore(api: ProviderUpdateApi = defaultApi, n
     }
   }
 
-  return { get, subscribe, onProbed, check, observeDetails, markUpdated, startUpdate };
+  return { get, getRevision, subscribe, onProbed, onChanged, check, observeDetails, markUpdated, startUpdate, beginUpdates, isBusy };
 }
 
 export const providerUpdates = createProviderUpdateStore();
@@ -271,7 +337,7 @@ export function useProviderUpdate(
   enabled: boolean,
   onProbed?: (providerKey: string) => Promise<void> | void,
   store = providerUpdates,
-): ProviderUpdateState & Readonly<{ onUpdate: () => void }> {
+): ProviderUpdateState & Readonly<{ onUpdate: () => void; updateBlocked: boolean }> {
   const active = enabled && !!epoch && !!providerKey;
   const state = useSyncExternalStore(
     store.subscribe,
@@ -292,5 +358,6 @@ export function useProviderUpdate(
     if (active) void store.startUpdate(epoch, providerKey);
   };
 
-  return { ...state, onUpdate };
+  const updateBlocked = useSyncExternalStore(store.subscribe, () => active && store.isBusy(epoch), () => false);
+  return { ...state, onUpdate, updateBlocked };
 }

@@ -1,4 +1,4 @@
-import type { ClaudeCliInstallState } from "#neoastra";
+import type { ClaudeCliInstallState, ClaudeCliStatusResponse } from "#neoastra";
 import type { MessageKey } from "../localization";
 
 /** The shell the commands to copy are written for, and the home folder they write as $HOME. */
@@ -91,6 +91,22 @@ export const cliBytes = bytes;
 
 /** Whether the download runs. */
 export const cliInstalling = (view: CliInstallView | null) => view?.state === "downloading" || view?.state === "installing";
+
+/**
+ * Whether a Claude Code provider using the managed CLI needs the pinned version downloaded or updated:
+ * false when a custom executable command is configured, when the pinned version is already cached, when the platform
+ * is unsupported, or when the user's installed Claude Code already matches the pinned version.
+ */
+export function claudeCliNeedsUpdate(
+  status: Pick<ClaudeCliStatusResponse, "status" | "supported" | "version" | "pinnedPath" | "installedPath" | "installedVersion"> | null | undefined,
+  command: string | null | undefined,
+): boolean {
+  if (!status || status.status !== "ok" || !status.supported || !status.version) return false;
+  if (command?.trim()) return false;
+  if (status.pinnedPath) return false;
+  if (status.installedPath && status.installedVersion === status.version) return false;
+  return true;
+}
 
 const failures: Readonly<Record<string, MessageKey>> = Object.freeze({
   network: "Claude Code could not be downloaded: check the network connection.",

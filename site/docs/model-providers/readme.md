@@ -51,6 +51,7 @@ The provider editor can:
 
 - add, delete, enable and disable providers;
 - in CodeAlta Desktop, **Add provider** lists the built-in providers you do not have yet; **Custom provider…** adds an entry of your own, and **ACP registry…** adds a [coding agent](acp-agents.md);
+- in CodeAlta Desktop, enabled providers with a pending CLI or agent update show an **Update** (or **Download**) badge on their row, and **Update all** in the header updates them in one go;
 - in CodeAlta Desktop, **Duplicate** a provider to add another account of the same type;
 - in CodeAlta Desktop, set the **Icon** and **Icon color** of a provider, and its **Spaces** with the chip of its row (see [Providers of a space](../spaces.md#providers-of-a-space));
 - in CodeAlta Desktop, run the sessions of a provider, or of one of its models, in a **Sandbox**, for example a provider of local models you trust less (see [Sandbox](../sessions/sandbox.md));

@@ -18,10 +18,11 @@ const noopSubscribe = () => () => {};
  * The account of a provider of a plugin and what it runs: its sign-in first, then its command as its plugin says it (the
  * command of an ACP agent) with the update its catalog offers, and what it can and cannot do once tested.
  */
-export function PluginProviderPanel({ epoch, providerKey, api = globalConfig, updateStore, capabilities, signedOut, blocked, onChanged, onSignedIn, runInTerminal }: {
+export function PluginProviderPanel({ epoch, providerKey, api = globalConfig, updateStore, refreshToken, capabilities, signedOut, blocked, onChanged, onSignedIn, runInTerminal }: {
   epoch: string; providerKey: string; api?: PluginProviderApi;
   /** Shared update store synced with composers; defaults to the global store when using the live RPC api. */
   updateStore?: ProviderUpdateStore | null;
+  refreshToken?: number;
   /** What the provider can and cannot do, from its last test; null before one. */
   capabilities: readonly ModelCatalogCapability[] | null;
   /** Whether its last test found it signed out: its sign-in shows at once. */
@@ -29,7 +30,7 @@ export function PluginProviderPanel({ epoch, providerKey, api = globalConfig, up
   /** Why it cannot be signed in now (unsaved changes), or null. */
   blocked: string | null;
   /** Called when the provider was updated: the page reads it again. */
-  onChanged: () => void;
+  onChanged?: () => void;
   /** Called when the provider was signed in: the page tests it again. */
   onSignedIn: () => void;
   /** Runs a command in a terminal of the window, when the window can. */
@@ -54,6 +55,7 @@ export function PluginProviderPanel({ epoch, providerKey, api = globalConfig, up
     () => (sharedStore ? sharedStore.get(epoch, providerKey) : emptyProviderUpdate),
     () => emptyProviderUpdate,
   );
+  const updateBlocked = useSyncExternalStore(sharedStore?.subscribe ?? noopSubscribe, () => !!sharedStore?.isBusy(epoch), () => false);
   const sharedUpdating = sharedStore !== null && sharedUpdate.phase === "updating";
   const sharedProbing = sharedStore !== null && sharedUpdate.phase === "probing";
   const sharedBusy = sharedUpdating || sharedProbing;
@@ -78,7 +80,7 @@ export function PluginProviderPanel({ epoch, providerKey, api = globalConfig, up
         }
       }, () => undefined);
     return () => abort.abort();
-  }, [api, epoch, providerKey, sharedStore, sharedUpdate.probeRevision]);
+  }, [api, epoch, providerKey, sharedStore, sharedUpdate.probeRevision, refreshToken]);
 
   // Both entry points invalidate the provider listing once, without relying on the initiating panel staying open.
   useEffect(() => {
@@ -89,7 +91,7 @@ export function PluginProviderPanel({ epoch, providerKey, api = globalConfig, up
     }
     if (sharedUpdate.probeRevision === handledRevision.current.revision) return;
     handledRevision.current = { key: storeKey, revision: sharedUpdate.probeRevision };
-    onChanged();
+    onChanged?.();
   }, [onChanged, sharedStore, sharedUpdate.probeRevision, storeKey]);
 
   async function readMethods() {
@@ -157,7 +159,7 @@ export function PluginProviderPanel({ epoch, providerKey, api = globalConfig, up
           if (event.status && event.status !== "ok") {
             setNotice({ text: t("The update did not complete: {reason}", { reason: event.message ?? event.status }), intent: "danger" });
           } else {
-            setNotice({ text: t("Updated to {version}.", { version }), intent: "success" }); onChanged();
+            setNotice({ text: t("Updated to {version}.", { version }), intent: "success" }); onChanged?.();
             // The update changed what the provider runs and what it can be updated to.
             void api.pluginProviderDetails({ expectedEpoch: epoch, key: providerKey, signIn: false }, { timeoutMilliseconds: 30000 })
               .then(reply => { if (alive.current) setDetails(reply); }, () => undefined);
@@ -190,14 +192,14 @@ export function PluginProviderPanel({ epoch, providerKey, api = globalConfig, up
               {runInTerminal && <Button size="small" icon={<AppIcon name="terminal" size={13} />}
                 onClick={() => runInTerminal(terminalCommandLine(method.terminalCommand!, method.terminalEnvironment ?? [], windows))}>{t("Run in a terminal")}</Button>}
             </div>
-          : <Button key={method.id} size="small" intent="primary" disabled={effectiveBusy} title={method.description ?? undefined}
+          : <Button key={method.id} size="small" intent="primary" disabled={effectiveBusy || !!blocked} title={blocked ?? method.description ?? undefined}
               icon={signingMethod === method.id ? <ActivitySpinner size={12} /> : <AppIcon name="user" size={13} />} onClick={() => void signIn(method)}>
               {signingMethod === method.id ? t("Signing in…") : method.label}</Button>)}
     </div>
     <div className="plugin-provider-command">
       <AppIcon name="terminal" size={16} /><span className="plugin-provider-label">{t("Command")}</span>
       {details?.summary ? <code title={details.summary}>{details.summary}</code> : details ? <span className="bp6-text-muted">—</span> : <ActivitySpinner size={12} />}
-      {showUpdateButton && <Button size="small" intent="primary" variant="outlined" disabled={effectiveBusy} icon={updatingNow || sharedProbing ? <ActivitySpinner size={12} /> : <AppIcon name="download" size={13} />}
+      {showUpdateButton && <Button size="small" intent="primary" variant="outlined" disabled={effectiveBusy || updateBlocked} icon={updatingNow || sharedProbing ? <ActivitySpinner size={12} /> : <AppIcon name="download" size={13} />}
         onClick={() => void update()}>{updatingNow ? t("Updating…") : sharedProbing ? t("Probing…") : t("Update to {version}", { version: shownUpdateVersion! })}</Button>}
     </div>
     {details?.detail && <small className="plugin-provider-detail">{details.detail}</small>}

@@ -32,7 +32,7 @@ const cli = {
   cancelInstall: async () => ({ status: "ok" }),
   // The states the test tells, as the host streams them.
   watch: async (_request: object, options?: { signal?: AbortSignal }) => {
-    const waiting: ClaudeCliInstallState[] = [{ state: "idle", receivedBytes: "0", totalBytes: "0", error: null }];
+    const waiting: ClaudeCliInstallState[] = [{ state: state.installs ? "downloading" : "idle", receivedBytes: "0", totalBytes: "0", error: null }];
     let wake = () => { };
     state.tell = value => { waiting.push(value); wake(); };
     options?.signal?.addEventListener("abort", () => wake(), { once: true });

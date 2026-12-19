@@ -60,6 +60,7 @@ export type ComposerProviderUpdate = Readonly<{
   total: number | null;
   error: string | null;
   onUpdate: () => void;
+  updateBlocked?: boolean;
 }>;
 
 // Both draft and owned composers present their selection as one chip, the Agent chip, that opens this form; so do the
@@ -134,7 +135,7 @@ export function ComposerSelectionFields({ sessionId, onOpenCatalog, agent, provi
       <div className="composer-provider-row">
         <div className="composer-provider-field">{provider}</div>
         {showUpdateButton && <Button variant="outlined" intent="primary" className="composer-provider-update-button"
-          disabled={updating || locked}
+          disabled={updating || providerUpdate?.updateBlocked || locked}
           icon={updating ? <ActivitySpinner size={12} /> : <AppIcon name="download" size={14} />}
           aria-label={updateLabel ?? undefined} title={updateLabel ?? undefined}
           onClick={event => {
