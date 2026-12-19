@@ -19,7 +19,7 @@ const edge = browserExecutable;
 // removed from the configuration takes the default provider by itself. The model whose provider offers options (its
 // context, a fast mode) shows them in the form of the Agent chip, and the host is asked for each change.
 const scenarios = [
-  { name: "selection comments follow only their own send, retry, receipt, queue and steer", mac: false, permission: false, outside: false, removed: false, options: false, comments: true },
+  { name: "quoting a selection inserts a Markdown blockquote into the prompt with the caret below it", mac: false, permission: false, outside: false, removed: false, options: false, quote: true },
   { name: "queued Send survives a missed run and a busy exact retry", mac: false, permission: false, outside: false, removed: false, options: false, retry: true },
   { name: "composer sends, enqueues and explicitly steers on Windows", mac: false, permission: false, outside: false, removed: false, options: false },
   { name: "composer sends, enqueues and explicitly steers on macOS", mac: true, permission: false, outside: false, removed: false, options: false },
@@ -36,7 +36,7 @@ const scenarios = [
   { name: "text typed and sent in the same moment is the text the prompt sends or queues", mac: false, permission: false, outside: false, removed: false, options: false, burst: true },
   { name: "a model its provider no longer lists is read again before a Send, which goes once and only as it was asked", mac: false, permission: false, outside: false, removed: false, options: false, gone: true },
 ];
-for (const { name, mac, permission, outside, removed, options, compaction = false, comments = false, retry = false, remount = false, audio = false, hostDrop = false, side = false, shell = false, burst = false, gone = false } of scenarios) test(name, { skip: !edge, timeout: testLimit(90_000) }, async () => {
+for (const { name, mac, permission, outside, removed, options, compaction = false, quote = false, retry = false, remount = false, audio = false, hostDrop = false, side = false, shell = false, burst = false, gone = false } of scenarios) test(name, { skip: !edge, timeout: testLimit(90_000) }, async () => {
   const root = await mkdtemp(join(tmpdir(), "codealta-composer-"));
   let browser: ReturnType<typeof spawn> | undefined;
   let socket: WebSocket | undefined;
@@ -57,7 +57,6 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
       } }] });
     await writeFile(join(root, "style.css"), readFileSync(new URL("../node_modules/@blueprintjs/core/lib/css/blueprint.css", import.meta.url), "utf8")
       + readFileSync(new URL("./style.css", import.meta.url), "utf8") + readFileSync(new URL("./sideQuestion/sideQuestion.css", import.meta.url), "utf8")
-      + readFileSync(new URL("./selectionComments/selectionComments.css", import.meta.url), "utf8")
       + readFileSync(new URL("./timelineEmphasis/timelineEmphasis.css", import.meta.url), "utf8") + readFileSync(new URL("./shellCommands/shellCommands.css", import.meta.url), "utf8"));
     const page = join(root, "fixture.html");
     const policy = audio ? JSON.parse(await readFile(new URL("../../neoastra.json", import.meta.url), "utf8")).assets.csp : null;
@@ -136,57 +135,86 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
     await command("Page.navigate", { url: pathToFileURL(page).href });
     assert.equal(await wait(`!!document.querySelector('#session-prompt') && ${idle}`), true, exceptions.join("\n"));
 
-    if (comments) {
-      const send = 'document.querySelector(".composer-toolbar [data-composer-command=send]")';
-      const retryButton = 'document.querySelector(\'.composer-toolbar [aria-label="Retry exact request"]\')';
-      await evaluate("fixture.sendMode('lost'); fixture.comment('first')");
-      assert.equal(await wait(`!${send}.disabled`), true);
-      await evaluate(`${send}.click()`);
-      assert.equal(await wait(`${retryButton} && !${retryButton}.disabled`), true);
-      await evaluate(`fixture.comment('second'); fixture.sendMode('accept'); ${retryButton}.click()`);
-      assert.equal(await wait(`fixture.sendCalls.length===2 && !${retryButton} && ${running}`), true);
-      assert.deepEqual(await sends(), ["> passage\n\nfirst", "> passage\n\nfirst"]);
-      assert.deepEqual(await evaluate("fixture.comments()"), ["second"]);
+    if (quote) {
+      // Even an empty Windows model uses CRLF. A quote one unit too long must not touch the model or undo stack.
+      assert.equal(await evaluate("fixture.promptModel().getEOL()"), "\r\n");
+      const version = await evaluate("fixture.promptModel().getVersionId()");
+      assert.equal(await evaluate("fixture.quote('x'.repeat(32763))"), false);
+      assert.equal(await evaluate("fixture.promptModel().getVersionId()"), version);
+      assert.equal(await evaluate("fixture.quote('x'.repeat(32762))"), true);
+      assert.equal(await evaluate("fixture.promptModel().getValueLength()"), 32768);
+      await key("z", "KeyZ", 90, true);
+      assert.equal(await wait("fixture.promptModel().getValueLength()===0"), true);
 
-      await write("typed"); await enter();
-      assert.equal(await wait("fixture.rows().length===1 && !fixture.comments().length"), true);
-      assert.deepEqual(await rows(), ["Queue:waiting:1:> passage\n\nsecond\n\n---\n\ntyped"]);
-      await evaluate("fixture.comment('third')");
-      assert.equal(await wait(`!document.querySelector('.composer-toolbar [aria-label="Steer the running turn"]').disabled`), true);
-      await steer();
-      assert.equal(await wait("fixture.steerCalls.length===1 && !fixture.comments().length"), true);
-      assert.deepEqual(await steers(), ["> passage\n\nthird"]);
-      await evaluate("fixture.finishRun()");
-      assert.equal(await wait("fixture.sendCalls.length===3 && fixture.rows().length===0"), true);
+      // No quote may target the hidden compact editor while the expanded editor is open.
+      await evaluate("document.querySelector('#expand-session-prompt').click()");
+      assert.equal(await wait("!!document.activeElement?.closest('.expanded-prompt-dialog .prompt-editor')"), true);
+      assert.equal(await evaluate("fixture.canQuote()"), false);
+      await evaluate("document.querySelector('.expanded-prompt-dialog .app-window-close').click()");
+      assert.equal(await wait("fixture.canQuote() && !document.querySelector('.expanded-prompt-dialog')"), true);
+
+      // Quoting replaces the page selection with Monaco's caret, ready to type and paste.
+      await evaluate(`(() => {
+        const passage = document.createElement('p');
+        passage.textContent = 'We need both sides.';
+        passage.tabIndex = -1;
+        document.body.append(passage);
+        passage.focus();
+        getSelection().selectAllChildren(passage);
+      })()`);
+      assert.equal(await evaluate("fixture.quote('We need **both sides**.')"), true);
+      assert.equal(await wait("!!document.activeElement?.closest('#session-prompt')"), true);
+      assert.equal(await evaluate("getSelection().isCollapsed && (!document.activeElement.editContext || document.activeElement.contains(getSelection().anchorNode))"), true);
+      await command("Input.insertText", { text: "Only on generator side." });
+
+      // A second quote appends cleanly with blank-line separation; a third immediately after avoids triple blank lines.
+      assert.equal(await evaluate("fixture.quote('Line 1\\n\\nLine 2')"), true);
+      assert.equal(await evaluate("fixture.quote('Third passage')"), true);
+      // Ctrl+Z undoes the last quote in one undo step.
+      await key("z", "KeyZ", 90, true);
+      await command("Input.insertText", { text: "Second reply." });
+
+      // Sending emits the exact Markdown. The pending send is not an editable prompt.
+      await evaluate("fixture.sendMode('hold')");
+      await enter();
+      assert.equal(await wait("fixture.sendCalls.length===1 && !fixture.canQuote()"), true);
+      await evaluate("fixture.releaseSend()");
+      assert.equal(await wait("promptText()==='' && fixture.canQuote()"), true);
+      assert.deepEqual(
+        (await sends()).map(text => text.replace(/\r\n/g, "\n")),
+        ["> We need **both sides**.\n\nOnly on generator side.\n\n> Line 1\n>\n> Line 2\n\nSecond reply."],
+      );
       await evaluate("fixture.finishRun()");
       assert.equal(await wait(idle), true);
 
-      // A receipt for an ordinary send must not consume a later comment.
-      await evaluate("fixture.sendMode('lost')");
-      await write("plain"); await enter();
-      assert.equal(await wait(`${retryButton} && !${retryButton}.disabled`), true);
-      await evaluate(`fixture.comment('later'); window.fixtureReceiptRows = [{kind:'Send', state:'terminal',
-        operationId:crypto.randomUUID(), targetOperationId:null, outcome:'Completed', code:null, runId:null,
-        sessionId:fixture.sendCalls.at(-1).sessionId, clientRequestId:fixture.sendCalls.at(-1).clientRequestId}]`);
-      assert.equal(await wait(`!${retryButton} && promptText()===''`), true);
-      assert.deepEqual(await evaluate("fixture.comments()"), ["later"]);
+      // Over-limit quotes are rejected without mutating the prompt.
+      assert.equal(await evaluate("fixture.quote('x'.repeat(32770))"), false);
+      assert.equal(await evaluate("promptText()"), "");
 
-      // A Send racing with a run becomes one queue item, not an extra draft.
-      await evaluate(`fixture.sendMode('busy'); ${send}.click()`);
-      assert.equal(await wait("fixture.rows().length===1 && !fixture.comments().length"), true);
-      assert.deepEqual(await rows(), ["Queue:waiting:1:> passage\n\nlater"]);
-      await evaluate("fixture.sendMode('accept')");
-      assert.equal(await wait("fixture.rows().length===0"), true);
-      assert.deepEqual((await sends()).slice(-2), ["> passage\n\nlater", "> passage\n\nlater"]);
+      // Shell mode (`!`) rejects Markdown quote insertion and keeps the shell command intact.
+      await evaluate("document.querySelector('#session-prompt').focus()");
+      await key("!", "Digit1", 49);
+      assert.equal(await wait("document.querySelector('#session-prompt')?.hasAttribute('data-shell')"), true);
+      await command("Input.insertText", { text: "git status" });
+      assert.equal(await evaluate("fixture.canQuote()"), false);
+      assert.equal(await evaluate("fixture.quote('ignored in shell')"), false);
+      assert.equal(await evaluate("fixture.promptModel().getValue()"), "git status");
 
-      // Too large even before typing: local commands still use just their own text.
-      await evaluate("fixture.comment('a'.repeat(16384)); fixture.comment('b'.repeat(16384))");
-      assert.equal(await wait(`${send}.disabled && !!document.querySelector('.selection-comment-strip-error')`), true);
-      await write("/fork separate");
-      assert.equal(await wait(`!${send}.disabled`), true);
-      await evaluate(`${send}.click()`);
-      assert.equal(await wait("fixture.forkCalls[0]==='separate' && promptText()===''"), true);
-      assert.equal(await evaluate("fixture.comments().length"), 2);
+      // Repeat with Monaco's textarea fallback and a live IME composition.
+      await command("Page.addScriptToEvaluateOnNewDocument", { source: "delete window.EditContext" });
+      await evaluate("fixture.clearDraft()");
+      await command("Page.reload");
+      assert.equal(await wait("!!document.querySelector('#session-prompt textarea.inputarea') && fixture.canQuote()"), true);
+      await evaluate("document.querySelector('#session-prompt').focus()");
+      await command("Input.imeSetComposition", { text: "あ", selectionStart: 1, selectionEnd: 1 });
+      assert.equal(await evaluate("fixture.quote('ignored during composition')"), false);
+      await command("Input.insertText", { text: "あ" });
+      const singleLineVersion = await evaluate("fixture.promptModel().getVersionId()");
+      assert.equal(await evaluate("fixture.quote('x'.repeat(32758))"), false);
+      assert.equal(await evaluate("fixture.promptModel().getVersionId()"), singleLineVersion);
+      assert.equal(await evaluate("fixture.quote('next')"), true);
+      await command("Input.insertText", { text: "reply" });
+      assert.equal(await evaluate("fixture.promptModel().getValue()"), "あ\r\n\r\n> next\r\n\r\nreply");
       assert.deepEqual(exceptions, []);
       return;
     }

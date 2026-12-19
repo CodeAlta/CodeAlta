@@ -15,7 +15,7 @@ test("markdownOfRange recovers Markdown accurately across inline, partial, block
     await page.evaluate("window.selectionCommentsFixture.injectMermaidBlock()");
 
     const selectAndRead = async (setupJs: string) =>
-      page.value<{ messageKey: string; messageRole: string; messageTitle: string; markdown: string; anchor: { start: number; end: number } | null } | null>(
+      page.value<{ markdown: string } | null>(
         `(() => { ${setupJs}; return window.selectionCommentsFixture.markdownForSelection(); })()`,
       );
 
@@ -264,16 +264,6 @@ test("markdownOfRange recovers Markdown accurately across inline, partial, block
       const s = window.getSelection(); s.removeAllRanges(); s.addRange(r);
     `);
     assert.equal(crossMessage, null);
-
-    // 15. Anchor round-trip accurately locates the exact selected range text.
-    const anchorTrip = await page.value<{ original: string; rebuilt: string | null } | null>(`(() => {
-      const strong = document.querySelector('article[data-row-offset="10"] .markdown-content > p strong');
-      const r = document.createRange(); r.selectNodeContents(strong);
-      const s = window.getSelection(); s.removeAllRanges(); s.addRange(r);
-      return window.selectionCommentsFixture.roundTripAnchor("10");
-    })()`);
-    assert.equal(anchorTrip?.original, "both sides");
-    assert.equal(anchorTrip?.rebuilt, "both sides");
 
     const recovery = await page.value<Record<string, string>>(`(() => {
       const content = document.querySelector('article[data-row-offset="10"] .markdown-content');

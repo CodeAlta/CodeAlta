@@ -2,23 +2,24 @@
 // Pure DOM-in, string-out: knows every tag and dressed widget emitted by `markdownBoundary.ts`.
 import { footnoteAttribute, containerAttribute } from "../markdown";
 import { localImageAltClass, localImageClass } from "../markdownBoundary";
-import { isRendererChrome, rendererChromeSelector } from "./selectionAnchors";
-import type { SelectionRole } from "./selectionComments";
+import { quoteMarkdownLines } from "./selectionComments";
 
-/** Selector for journal-held conversation messages that accept selection comments. */
-export const commentableMessageSelector = "article.timeline-message[data-row-offset]:not(.timeline-compact)";
+/** Selector matching renderer-injected chrome whose text is skipped by Markdown recovery. */
+const rendererChromeSelector = "button.markdown-copy, button.markdown-terminal, .markdown-block-tools, button.markdown-footnote-back, .katex-html, span.markdown-task, .markdown-diagram-refused, .markdown-container-header, .markdown-alert-title, [hidden]";
 
-const excludedContentSelector = ".review-prompt-card, .timeline-inline-preview, dialog, .timeline-details, .selection-comment-popover, .selection-comment-pill";
+/** Whether a node belongs to renderer-injected UI chrome rather than message content. */
+function isRendererChrome(node: Node): boolean {
+  const element = node instanceof Element ? node : node.parentElement;
+  return !!element?.closest(rendererChromeSelector);
+}
+
+/** Selector for journal-held conversation messages that accept selection quoting. */
+const commentableMessageSelector = "article.timeline-message[data-row-offset]:not(.timeline-compact)";
+
+const excludedContentSelector = ".review-prompt-card, .timeline-inline-preview, dialog, .timeline-details, .selection-comment-pill";
 
 /** A validated, clamped selection inside one commentable timeline message. */
-export type CommentableSelection = Readonly<{
-  article: HTMLElement;
-  content: HTMLElement;
-  range: Range;
-  messageKey: string;
-  messageRole: SelectionRole;
-  messageTitle: string;
-}>;
+type CommentableSelection = Readonly<{ content: HTMLElement; range: Range }>;
 
 function elementOf(node: Node | null): Element | null {
   return node instanceof Element ? node : node?.parentElement ?? null;
@@ -33,7 +34,7 @@ function mainMessageContent(article: HTMLElement): HTMLElement | null {
 
 /**
  * Checks whether `selection` lies within a single commentable timeline message inside `root`
- * and returns the clamped range (within the message's `.markdown-content`) plus message metadata.
+ * and returns the clamped range within the message's `.markdown-content`.
  */
 export function commentableSelection(selection: Selection | null, root: ParentNode): CommentableSelection | null {
   if (!selection || selection.isCollapsed || selection.rangeCount === 0) return null;
@@ -53,16 +54,18 @@ export function commentableSelection(selection: Selection | null, root: ParentNo
   if (!raw.intersectsNode(content)) return null;
   const clamped = clampRangeToElement(raw, content);
   if (!clamped || clamped.collapsed) return null;
-  const messageKey = startArticle.getAttribute("data-row-offset");
-  if (!messageKey) return null;
-  const messageRole: SelectionRole = startArticle.classList.contains("message-user") ? "user" : "assistant";
-  const messageTitle = startArticle.querySelector(".message-heading strong")?.textContent?.trim()
-    || (messageRole === "user" ? "You" : "Assistant");
-  return { article: startArticle, content, range: clamped, messageKey, messageRole, messageTitle };
+  return { content, range: clamped };
+}
+
+/** The pill and the edit menu must agree on whether there is anything to quote. */
+export function selectedMarkdown(selection: Selection | null, root: HTMLElement): string | null {
+  if (root.closest("[inert], [hidden]")) return null;
+  const found = commentableSelection(selection, root);
+  return found ? markdownOfRange(found.range, found.content) : null;
 }
 
 /** Clamps `range` so both endpoints lie inside `element`. */
-export function clampRangeToElement(range: Range, element: HTMLElement): Range | null {
+function clampRangeToElement(range: Range, element: HTMLElement): Range | null {
   const doc = element.ownerDocument;
   const bounds = doc.createRange();
   bounds.selectNodeContents(element);
@@ -414,20 +417,6 @@ function serializeList(list: Element): string {
   return rendered.join("\n");
 }
 
-function serializeBlockquote(quote: Element, includeAlertHeader = true): string {
-  const alertKind = quote.classList.contains("markdown-alert") ? quote.getAttribute("data-alert") : null;
-  const innerBlocks: string[] = [];
-  if (alertKind && includeAlertHeader) innerBlocks.push(`[!${alertKind.toUpperCase()}]`);
-  const inner = serializeBlockChildren(quote);
-  if (inner) innerBlocks.push(inner);
-  const joined = innerBlocks.join("\n");
-  if (!joined) return "";
-  return joined
-    .split("\n")
-    .map(line => (line.length === 0 ? ">" : `> ${line}`))
-    .join("\n");
-}
-
 function serializeFootnoteItems(notes: readonly Element[]): string {
   const out: string[] = [];
   for (const note of notes) {
@@ -511,7 +500,7 @@ function serializeBlockNode(node: Node): string {
     case "PRE":
       return serializePre(node);
     case "BLOCKQUOTE":
-      return serializeBlockquote(node);
+      return prefixBlockquote(serializeBlockChildren(node), node);
     case "UL":
     case "OL":
       return serializeList(node);
@@ -543,9 +532,7 @@ function serializeBlockNode(node: Node): string {
  * Recovers the Markdown representation of `range` within `content` (`.markdown-content`),
  * preserving inline styles, links, lists, tables, fenced code blocks, math, diagrams, alerts, and footnotes.
  */
-export function markdownOfRange(range: Range, content: HTMLElement): string {
-  const clamped = clampRangeToElement(range, content);
-  if (!clamped) return "";
+function markdownOfRange(clamped: Range, content: HTMLElement): string {
   const doc = content.ownerDocument;
   const inside = elementOf(clamped.commonAncestorContainer);
   if (!inside || !content.contains(inside)) return "";
@@ -696,12 +683,9 @@ export function markdownOfRange(range: Range, content: HTMLElement): string {
   return output.replace(/\r\n?/gu, "\n").trim();
 }
 
-function prefixBlockquote(content: string, quote: Element, range: Range): string {
+function prefixBlockquote(content: string, quote: Element, range?: Range): string {
   const alertKind = quote.classList.contains("markdown-alert") ? quote.getAttribute("data-alert") : null;
-  const includeAlert = !!alertKind && !hasVisibleTextBefore(range, quote);
-  const full = includeAlert ? `[!${alertKind!.toUpperCase()}]\n${content}` : content;
-  return full
-    .split("\n")
-    .map(line => (line.length === 0 ? ">" : `> ${line}`))
-    .join("\n");
+  const full = alertKind && (!range || !hasVisibleTextBefore(range, quote))
+    ? `[!${alertKind.toUpperCase()}]\n${content}` : content;
+  return quoteMarkdownLines(full);
 }

@@ -1,136 +1,119 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  composeSelectionCommentsPrompt,
-  createSelectionComments,
-  maximumSelectionCommentBody,
-  maximumSelectionComments,
+  maximumPromptLength,
+  planPromptQuoteInsertion,
   quoteMarkdownLines,
-  selectionSnippet,
 } from "./selectionComments";
 
-test("quoteMarkdownLines prefixes lines, blanks, nested quotes, and code fences", () => {
+test("quoteMarkdownLines prefixes lines, blanks, nested quotes, alerts, tables, and code fences", () => {
   assert.equal(quoteMarkdownLines("Hello **world**"), "> Hello **world**");
   assert.equal(
     quoteMarkdownLines("Line 1\r\n\r\nLine 2\n> nested"),
     "> Line 1\n>\n> Line 2\n> > nested",
   );
   assert.equal(
+    quoteMarkdownLines("> [!WARNING]\n> Watch out"),
+    "> > [!WARNING]\n> > Watch out",
+  );
+  assert.equal(
     quoteMarkdownLines("```ts\nconst x = 1;\n```"),
     "> ```ts\n> const x = 1;\n> ```",
   );
-  assert.equal(quoteMarkdownLines("\n\n  \n"), ">   ");
+  assert.equal(
+    quoteMarkdownLines("| A | B |\n| --- | --- |\n| 1 | 2 |"),
+    "> | A | B |\n> | --- | --- |\n> | 1 | 2 |",
+  );
+  assert.equal(quoteMarkdownLines("```\nx\n  \t\n\ny\n```"), "> ```\n> x\n>   \t\n>\n> y\n> ```");
+  assert.equal(quoteMarkdownLines("\n\n  \n"), "");
+  assert.equal(quoteMarkdownLines("   \t  "), "");
   assert.equal(quoteMarkdownLines(""), "");
 });
 
-test("selectionSnippet collapses whitespace and cuts without splitting surrogate pairs", () => {
-  assert.equal(selectionSnippet("  hello \n\t  world  "), "hello world");
-  const emojiText = "a".repeat(18) + "😀😀😀";
-  const cut = selectionSnippet(emojiText, 20);
-  assert.ok(cut.endsWith("…"));
-  // No lone high surrogate before the ellipsis.
-  const beforeEllipsis = cut.charCodeAt(cut.length - 2);
-  assert.ok(beforeEllipsis < 0xd800 || beforeEllipsis > 0xdbff);
+test("planPromptQuoteInsertion inserts into empty and whitespace-only prompts with caret below the quote", () => {
+  const fromEmpty = planPromptQuoteInsertion("", "We need **both sides**.");
+  assert.deepEqual(fromEmpty, {
+    start: 0,
+    end: 0,
+    insertion: "> We need **both sides**.\n\n",
+    text: "> We need **both sides**.\n\n",
+    caret: "> We need **both sides**.\n\n".length,
+  });
+
+  const fromWhitespace = planPromptQuoteInsertion("  \n\t ", "Hello");
+  assert.deepEqual(fromWhitespace, {
+    start: 0,
+    end: 5,
+    insertion: "> Hello\n\n",
+    text: "> Hello\n\n",
+    caret: "> Hello\n\n".length,
+  });
 });
 
-test("composeSelectionCommentsPrompt formats single, multiple, user-origin, and composer text cleanly", () => {
-  const store = createSelectionComments();
-  assert.equal(composeSelectionCommentsPrompt([], "Plain message"), "Plain message");
+test("planPromptQuoteInsertion separates quotes cleanly from existing text and repeated quotes", () => {
+  // Existing text without trailing newline gets a blank-line separator.
+  const afterText = planPromptQuoteInsertion("First thought", "Quoted line");
+  assert.equal(afterText?.text, "First thought\n\n> Quoted line\n\n");
+  assert.equal(afterText?.caret, afterText?.text.length);
 
-  const c1 = store.add("s1", {
-    messageKey: "10",
-    messageRole: "assistant",
-    messageTitle: "Assistant",
-    quote: "The problem needs info from **both sides**.",
-    anchor: { start: 0, end: 40 },
-    body: "Only on the generator side.",
-  })!;
-  assert.equal(
-    composeSelectionCommentsPrompt([c1], ""),
-    "> The problem needs info from **both sides**.\n\nOnly on the generator side.",
-  );
+  // Trailing spaces on the last line are cleaned before the blank line.
+  const afterTrailingSpaces = planPromptQuoteInsertion("First thought   ", "Quoted line");
+  assert.equal(afterTrailingSpaces?.text, "First thought\n\n> Quoted line\n\n");
 
-  const c2 = store.add("s1", {
-    messageKey: "5",
-    messageRole: "user",
-    messageTitle: "You",
-    quote: "| A | B |\n| --- | --- |\n| 1 | 2 |",
-    anchor: null,
-    body: "Actually ignore column B.",
-  })!;
+  // Single trailing newline gets one extra newline so there is one blank line.
+  const afterOneBreak = planPromptQuoteInsertion("First thought\n", "Quoted line");
+  assert.equal(afterOneBreak?.text, "First thought\n\n> Quoted line\n\n");
+
+  // Single trailing newline plus stray spaces on the empty line.
+  const afterOneBreakSpaces = planPromptQuoteInsertion("First thought\n   ", "Quoted line");
+  assert.equal(afterOneBreakSpaces?.text, "First thought\n\n> Quoted line\n\n");
+
+  // Repeated quote right after a previous quote (already ends with \n\n) avoids triple blank lines.
+  const first = planPromptQuoteInsertion("", "First passage")!;
+  const second = planPromptQuoteInsertion(first.text, "Second passage")!;
+  assert.equal(second.text, "> First passage\n\n> Second passage\n\n");
+  assert.equal(second.caret, second.text.length);
+
+  // Stray spaces on the blank line after a previous quote are stripped so the second `>` starts at column 1.
+  const secondAfterSpaces = planPromptQuoteInsertion("> First passage\n\n  ", "Second passage")!;
+  assert.equal(secondAfterSpaces.text, "> First passage\n\n> Second passage\n\n");
+
+  // Multi-quote conversation: quote 1 + reply + quote 2 + code block.
+  const withReply = `${first.text}Only on the generator side.`;
+  const third = planPromptQuoteInsertion(withReply, "```ts\nconst x = 1;\n```")!;
   assert.equal(
-    composeSelectionCommentsPrompt([c1, c2], "Please update the proposal."),
+    third.text,
     [
-      "> The problem needs info from **both sides**.",
+      "> First passage",
       "",
       "Only on the generator side.",
       "",
-      "From my earlier message:",
+      "> ```ts",
+      "> const x = 1;",
+      "> ```",
       "",
-      "> | A | B |",
-      "> | --- | --- |",
-      "> | 1 | 2 |",
       "",
-      "Actually ignore column B.",
-      "",
-      "---",
-      "",
-      "Please update the proposal.",
     ].join("\n"),
   );
+  assert.equal(third.caret, third.text.length);
 });
 
-test("createSelectionComments isolates sessions, enforces caps, and supports partial removeIds", () => {
-  const store = createSelectionComments();
-  let notifications = 0;
-  const unsub = store.subscribe(() => { notifications++; });
+test("planPromptQuoteInsertion supports CRLF line endings and enforces maxLength", () => {
+  const first = planPromptQuoteInsertion("", "Line 1\nLine 2", maximumPromptLength, "\r\n")!;
+  assert.equal(first.text, "> Line 1\r\n> Line 2\r\n\r\n");
+  assert.equal(first.caret, first.text.length);
 
-  const empty1 = store.list("a");
-  const empty2 = store.list("a");
-  assert.equal(empty1, empty2, "empty list keeps referential stability");
+  const second = planPromptQuoteInsertion(first.text, "Next", maximumPromptLength, "\r\n")!;
+  assert.equal(second.text, "> Line 1\r\n> Line 2\r\n\r\n> Next\r\n\r\n");
+  assert.equal(second.caret, second.text.length);
 
-  // Rejects empty quote or body.
-  assert.equal(store.add("a", { messageKey: "1", messageRole: "assistant", messageTitle: "Assistant", quote: "   ", anchor: null, body: "hi" }), null);
-  assert.equal(store.add("a", { messageKey: "1", messageRole: "assistant", messageTitle: "Assistant", quote: "hi", anchor: null, body: "   " }), null);
-  assert.equal(notifications, 0);
+  const afterSingleCrlf = planPromptQuoteInsertion("Hello\r\n", "Next", maximumPromptLength, "\r\n")!;
+  assert.equal(afterSingleCrlf.text, "Hello\r\n\r\n> Next\r\n\r\n");
 
-  const first = store.add("a", { messageKey: "1", messageRole: "assistant", messageTitle: "Assistant", quote: "one", anchor: { start: 0, end: 3 }, body: "first" })!;
-  const second = store.add("a", { messageKey: "2", messageRole: "assistant", messageTitle: "Assistant", quote: "two", anchor: { start: 4, end: 7 }, body: "second" })!;
-  const other = store.add("b", { messageKey: "1", messageRole: "assistant", messageTitle: "Assistant", quote: "other", anchor: null, body: "in session b" })!;
-  assert.equal(store.list("a").length, 2);
-  assert.equal(store.list("b").length, 1);
-  assert.equal(store.list("a"), store.list("a"), "unchanged session list keeps reference");
-
-  // Edit updates body and rejects blank edits.
-  assert.equal(store.edit("a", first.id, "   "), false);
-  assert.equal(store.edit("a", first.id, "first edited"), true);
-  assert.equal(store.list("a")[0].body, "first edited");
-  assert.equal(store.edit("a", "missing", "x"), false);
-
-  // Body length cap.
-  const longBody = "x".repeat(maximumSelectionCommentBody + 50);
-  const longItem = store.add("b", { messageKey: "2", messageRole: "assistant", messageTitle: "Assistant", quote: "q", anchor: null, body: longBody })!;
-  assert.equal(longItem.body.length, maximumSelectionCommentBody);
-
-  // removeIds removes only sent comments and preserves comments added concurrently.
-  const third = store.add("a", { messageKey: "3", messageRole: "assistant", messageTitle: "Assistant", quote: "three", anchor: null, body: "added during send" })!;
-  assert.equal(store.removeIds("a", [first.id, second.id]), true);
-  assert.deepEqual(store.list("a").map(c => c.id), [third.id]);
-  assert.deepEqual(store.list("b").map(c => c.id), [other.id, longItem.id]);
-
-  // Remove and clear.
-  assert.equal(store.remove("a", third.id), true);
-  assert.equal(store.list("a").length, 0);
-  assert.equal(store.clear("a"), false);
-  assert.equal(store.clear("b"), true);
-  assert.equal(store.list("b").length, 0);
-
-  // Per-session cap of 32 comments.
-  for (let i = 0; i < maximumSelectionComments; i++) {
-    assert.ok(store.add("cap", { messageKey: String(i), messageRole: "assistant", messageTitle: "Assistant", quote: `q${i}`, anchor: null, body: `b${i}` }));
-  }
-  assert.equal(store.add("cap", { messageKey: "33", messageRole: "assistant", messageTitle: "Assistant", quote: "overflow", anchor: null, body: "overflow" }), null);
-  assert.equal(store.list("cap").length, maximumSelectionComments);
-
-  unsub();
+  assert.equal(planPromptQuoteInsertion("a\r\n \t\r\n  ", "Next", maximumPromptLength, "\r\n")?.text, "a\r\n \t\r\n> Next\r\n\r\n");
+  const draft = "first" + "\r\n".repeat(64) + "last";
+  assert.equal(planPromptQuoteInsertion(draft, "Next", maximumPromptLength, "\r\n")?.text, draft + "\r\n\r\n> Next\r\n\r\n");
+  assert.equal(planPromptQuoteInsertion("", "   "), null);
+  assert.equal(planPromptQuoteInsertion("a".repeat(10), "12345", 15), null);
+  assert.ok(planPromptQuoteInsertion("a".repeat(10), "12345", 22));
 });

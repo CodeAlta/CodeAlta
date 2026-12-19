@@ -231,6 +231,8 @@ export function MarkdownPromptEditor({
       instance.executeEdits("attachment", [{ range, text, forceMoveMarkers: true }], inverse =>
         [monaco.Selection.fromPositions(inverse[0].range.getEndPosition())]);
       instance.pushUndoStop();
+      const caret = instance.getPosition();
+      if (caret) instance.revealPosition(caret);
     },
     replaceText: text => {
       const instance = editor.current, model = instance?.getModel();

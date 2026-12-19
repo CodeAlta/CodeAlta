@@ -119,6 +119,49 @@ test("a selection in a session or its side answer opens a question with the sele
   }, options);
 });
 
+test("a right-click on text selected in a quotable timeline message offers Quote selection", { skip: !edge, timeout: testLimit(120_000) }, async () => {
+  await withCanvas(async page => {
+    await page.evaluate(`(() => {
+      const ws = document.createElement("div");
+      ws.id = "quote-ws";
+      ws.className = "session-workspace";
+      ws.dataset.quoteTarget = "true";
+      ws.style.cssText = "position:fixed;top:16px;right:16px;width:240px;background:#fff;z-index:10;";
+      ws.innerHTML = '<div class="timeline-scroll"><article class="timeline-message" data-row-offset="1"><div class="message-body"><div class="markdown-content"><p id="qtext">Quotable passage.</p></div></div></article></div>';
+      document.body.append(ws);
+      getSelection().selectAllChildren(document.getElementById("qtext"));
+    })()`);
+    const { x, y } = await page.evaluate<{ x: number; y: number }>(`textFieldFixture.point("qtext")`);
+    for (const type of ["mousePressed", "mouseReleased"]) await page.command("Input.dispatchMouseEvent", { type, x, y, button: "right", buttons: 2, clickCount: 1 });
+    await shown(page);
+    assert.deepEqual((await menu(page))?.map(entry => entry.text), ["Copy", "Quote selection"]);
+    await choose(page, "Quote selection");
+    await page.until(`textFieldFixture.state.quoted === "quote-ws"`, "quote callback fired for workspace");
+
+    // A selection in renderer controls is not a Markdown passage.
+    await page.evaluate(`(() => {
+      const text = document.getElementById("qtext");
+      text.className = "markdown-alert-title";
+      getSelection().selectAllChildren(text);
+    })()`);
+    for (const type of ["mousePressed", "mouseReleased"]) await page.command("Input.dispatchMouseEvent", { type, x, y, button: "right", buttons: 2, clickCount: 1 });
+    await shown(page);
+    assert.deepEqual((await menu(page))?.map(entry => entry.text), ["Copy"]);
+    await page.key("Escape", 27);
+    await page.evaluate('document.getElementById("qtext").className = ""');
+
+    // Without data-quote-target (read-only / archived), Quote selection is omitted.
+    await page.evaluate(`(() => {
+      delete document.getElementById("quote-ws").dataset.quoteTarget;
+      getSelection().selectAllChildren(document.getElementById("qtext"));
+    })()`);
+    for (const type of ["mousePressed", "mouseReleased"]) await page.command("Input.dispatchMouseEvent", { type, x, y, button: "right", buttons: 2, clickCount: 1 });
+    await shown(page);
+    assert.deepEqual((await menu(page))?.map(entry => entry.text), ["Copy"]);
+    await page.key("Escape", 27);
+  }, options);
+});
+
 test("a right-click on text selected in the page copies it", { skip: !edge, timeout: testLimit(120_000) }, async () => {
   await withCanvas(async page => {
     await page.evaluate("textFieldFixture.selectText()");

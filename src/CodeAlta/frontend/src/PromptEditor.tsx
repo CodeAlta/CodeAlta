@@ -10,6 +10,7 @@ import { promptPickerOpenEvent } from "./promptPicker";
 import { promptTypeEvent } from "./promptTyping";
 import { useShellLanguage } from "./shellLanguage";
 import { SkillChoicesContext, skillMentionSpans, skillNames, type SkillChoices, type SkillMentionSpan } from "./skillMentions";
+import { maximumPromptLength, planPromptQuoteInsertion } from "./selectionComments/selectionComments";
 import { spokenInsertion } from "./speech/spokenText";
 
 export { equationKey } from "./equationEditing";
@@ -19,6 +20,8 @@ export type PromptInput = Omit<MarkdownPromptEditorHandle, "reset"> & {
    * it. It is separated by a space from the word it follows. False when the editor took nothing.
    */
   insertAtCaret: (text: string) => boolean;
+  /** Append a timeline quote as one undoable edit and focus the reply line. */
+  insertQuote: (quote: string) => boolean;
   /** Shows a text greyed at the caret that is no part of the prompt, of its draft or of undo; an empty text removes it. */
   setInterimText: (text: string) => void;
   /** Opens the equation editor on the formula at the caret, or on the selection, to write it back as LaTeX. */
@@ -128,6 +131,22 @@ export function PromptEditor({ ref, value, onChange, disabled = false, expanded 
       if (caret) instance.revealPosition(caret);
       return done;
     },
+    insertQuote: quote => {
+      const instance = editor.current, model = instance?.getModel(), input = base.current, node = host.current;
+      if (!model || !instance || instance.inComposition || !input || input.disabled || !node?.isConnected) return false;
+      // Even an empty or single-line draft has a model EOL. Count it before recording an undoable edit.
+      const eol = model.getEOL() === "\r\n" ? "\r\n" : "\n";
+      const plan = planPromptQuoteInsertion(model.getValue(), quote, maximumPromptLength, eol);
+      if (!plan) return false;
+      input.replaceRange(plan.start, plan.end, plan.insertion);
+      if (model.getValue() !== plan.text) return false;
+      const page = node.ownerDocument;
+      const selection = page.getSelection();
+      if (selection && !selection.isCollapsed && !node.contains(selection.anchorNode)) selection.removeAllRanges();
+      instance.focus();
+      keepEditContextSelection(page, page.activeElement);
+      return true;
+    },
     setInterimText: text => { interim.current.text = text; showInterim(); },
     editEquation: () => equations.open(),
     openModelPicker: () => { if (!latest.current.disabled) host.current?.dispatchEvent(new CustomEvent(promptPickerOpenEvent, { detail: "model" })); },
@@ -148,7 +167,7 @@ export function PromptEditor({ ref, value, onChange, disabled = false, expanded 
       minHeight={promptEditorMinimum}
       maxHeight={248}
       padding={12}
-      maxLength={32768}
+      maxLength={maximumPromptLength}
       suggested={suggested}
       shell={shell}
       onPaste={onPaste}
