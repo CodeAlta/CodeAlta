@@ -16,6 +16,8 @@ import type { DisplayState } from "./sessionDisplay";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from "react";
 import { ProjectReferenceContext, ProjectReferencePicker } from "./ProjectReferencePicker";
 import { ReferencePicker } from "./ReferencePicker";
+import { ModelReferenceContext } from "./modelReference/modelReferenceCatalog";
+import { ModelReferencePicker } from "./modelReference/ModelReferencePicker";
 import { PluginPromptPickers } from "./PluginPromptPicker";
 import { SkillPromptPicker } from "./SkillPromptPicker";
 import { caretAfterEdit, skillCallAtCaret, SkillChoicesContext, textAtCaret } from "./skillMentions";
@@ -275,6 +277,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
     return true;
   }
   const referenceScope = useContext(ProjectReferenceContext);
+  const modelReferenceScope = useContext(ModelReferenceContext);
   const [expanded, setExpanded] = useState(false);
   const [enqueue, setEnqueue] = useState(false);
   const [providerBusy, setProviderBusy] = useState(false);
@@ -1871,7 +1874,7 @@ ${value}` : value);
         </Button>;
       })()}
       <ObservationStatus unavailable={!invalidEpoch && (receiptUnavailable || runtimeState?.kind === "error")} /></>}
-    expandedEditor={expanded && !pending && !invalidEpoch && <ExpandedPromptEditor input={expandedInput} attachmentReferences={imageOwner.references(imageKey)} text={text} onChange={editText} onPaste={pasteImages} onCompositionStart={() => { inputRevision.current++; }} attachments={attachmentStrip} onClose={() => { inputRevision.current++; setExpanded(false); }} />}
+    expandedEditor={expanded && !pending && !invalidEpoch && <ExpandedPromptEditor allowModelReferences={!shell.mode} input={expandedInput} attachmentReferences={imageOwner.references(imageKey)} text={text} onChange={editText} onPaste={pasteImages} onCompositionStart={() => { inputRevision.current++; }} attachments={attachmentStrip} onClose={() => { inputRevision.current++; setExpanded(false); }} />}
     editor={{ id: active ? "session-prompt" : `session-prompt-${sessionId}`, ref: promptInput, attachmentReferences: imageOwner.references(imageKey), onPaste: pastePrompt, onType: shell.takeText, label: t("Message"), value: pending?.request.text ?? text, disabled: !!pending || invalidEpoch || expanded,
       onChange: editText, onCompositionStart: () => { inputRevision.current++; }, shell: shell.mode && !pending,
       placeholder: !pending && shell.editor.placeholder
@@ -2011,6 +2014,9 @@ ${value}` : value);
       <Button id={active ? "insert-equation" : `insert-equation-${sessionId}`} variant="minimal" icon={<AppIcon name="sigma" size={16} />} disabled={!!pending || invalidEpoch || expanded}
         aria-label={t("Insert equation")} title={t("Write an equation and insert it in the prompt (Alt+=)")} onClick={() => promptInput.current?.editEquation()}
         endIcon={<kbd>{equationKey}</kbd>}>{t("Insert equation")}</Button>
+      {modelReferenceScope && !shell.mode && <Button id={active ? "insert-model" : `insert-model-${sessionId}`} variant="minimal" icon={<AppIcon name="model" size={16} />} disabled={!!pending || invalidEpoch || expanded}
+        aria-label={t("Insert model or agent prompt")} title={`${t("Insert model or agent prompt")} (Ctrl+M)`} onClick={() => promptInput.current?.openModelPicker()}
+        endIcon={<kbd>Ctrl+M</kbd>}>{t("Insert model or agent prompt")}</Button>}
       {/* A type of artifact starts the prompt for one: a command of a shell names none. */}
       {!shell.mode && <ArtifactTypeChoice projectPath={referenceScope?.projectPath ?? null} disabled={!!pending || invalidEpoch || expanded} onSkill={insertAtCaret} onText={value => { insertTextAtCaret(value); }} />}
       {(!activeChoices?.models.length || choicesNotice.includes("could not")) && <Button variant="minimal" icon={<AppIcon name="refresh" size={16} />}
@@ -2020,6 +2026,7 @@ ${value}` : value);
       {/* The pickers of `@` and `#` insert Markdown for the agent: a shell command takes these characters as they are. */}
       {!pending && !expanded && !invalidEpoch && !shell.mode && <ProjectReferencePicker text={text} edit={editText} input={promptInput} />}
       {!pending && !expanded && !invalidEpoch && !shell.mode && <ReferencePicker edit={editText} input={promptInput} openRequest={issueRequest} onAttach={attachIssues} />}
+      {modelReferenceScope && !pending && !expanded && !invalidEpoch && !shell.mode && <ModelReferencePicker input={promptInput} />}
       {!pending && !expanded && !invalidEpoch && !shell.mode && <PluginPromptPickers edit={editText} input={promptInput} sessionId={sessionId} />}
       {!pending && !expanded && !invalidEpoch && !shell.mode && <SkillPromptPicker edit={editText} input={promptInput} />}
       <span className="sr-only">{t("Enter to send or enqueue while busy · Shift+Enter for a new line · {shortcut} to send now (steer)", { shortcut: navigator.platform.startsWith("Mac") ? "Cmd+Enter" : "Ctrl+Enter" })}</span>

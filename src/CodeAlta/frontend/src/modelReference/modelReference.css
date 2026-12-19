@@ -1,0 +1,67 @@
+/* Ctrl+M picker: models across all configured providers (with inline reasoning effort) and agent prompts. */
+dialog.model-reference-palette { width: min(780px, calc(100vw - 32px)); }
+dialog.model-reference-palette .app-window-body { container-type: inline-size; }
+
+.model-reference-search-row { display: flex; align-items: center; gap: 8px; padding: 10px 12px 6px; }
+.model-reference-search-row > .reference-search.bp6-input-group { flex: 1 1 0; margin: 0; }
+.model-reference-refresh.bp6-button { min-width: 24px; min-height: 24px; }
+
+.model-reference-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 12px 8px; border-bottom: 1px solid var(--line); }
+.model-reference-toolbar .reference-kinds { padding: 0; border-bottom: 0; }
+.model-reference-chips { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-inline-start: auto; }
+.model-reference-chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line)); border-radius: 999px;
+  background: var(--accent-soft); color: var(--text); font: 500 11px/1.6 var(--code-font); white-space: nowrap; }
+
+.model-reference-list { padding: 4px 6px 8px; }
+
+.model-reference-group { display: flex; align-items: center; gap: 7px; padding: 10px 10px 4px; color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; }
+.model-reference-group:first-child { padding-top: 5px; }
+.model-reference-group-name { color: var(--text); opacity: .82; }
+.model-reference-group-id { font: 400 11px var(--code-font); letter-spacing: 0; text-transform: none; opacity: .7; }
+.model-reference-group-star { display: inline-flex; color: var(--bp-palette-gold-4, #f0b726); }
+.model-reference-group-count { min-width: 16px; padding: 0 5px; border-radius: 999px; background: color-mix(in srgb, var(--text) 8%, transparent); font-size: 10.5px; font-weight: 500;
+  font-variant-numeric: tabular-nums; letter-spacing: 0; line-height: 16px; text-align: center; text-transform: none; }
+.model-reference-group-note { margin-inline-start: auto; color: var(--muted); font-size: 11.5px; font-weight: 400; letter-spacing: 0; text-transform: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.model-reference-row { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto auto; align-items: center; gap: 8px; min-height: 32px; padding: 4px 10px; border-radius: 6px;
+  cursor: default; font-size: 13px; }
+.model-reference-row[aria-selected="true"] { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); }
+.model-reference-row[data-deprecated="true"]:not([aria-selected="true"]) { opacity: .68; }
+
+.model-reference-icon { display: inline-flex; align-items: center; justify-content: center; width: 20px; color: var(--muted); }
+.model-reference-main { display: flex; align-items: baseline; gap: 7px; min-width: 0; overflow: hidden; }
+.model-reference-provider-prefix { flex: none; color: var(--muted); font-size: 11.5px; font-weight: 500; white-space: nowrap; }
+.model-reference-name { flex: 0 1 auto; min-width: 0; overflow: hidden; font-weight: 550; text-overflow: ellipsis; white-space: nowrap; }
+.model-reference-id { flex: 0 2 auto; min-width: 0; overflow: hidden; color: var(--muted); font: 400 11.5px var(--code-font); text-overflow: ellipsis; white-space: nowrap; }
+.model-reference-desc { flex: 1 2 0; min-width: 0; overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+
+.model-reference-effort-cell { display: inline-flex; align-items: center; justify-content: flex-end; gap: 3px; }
+/* The effort a row inserts, as quiet text: the pills of the selected row are the only control. */
+.model-reference-effort-badge { display: inline-flex; align-items: center; padding: 1px 4px; color: var(--muted); font: 500 11px/1.5 var(--code-font); white-space: nowrap; }
+.model-reference-effort-badge[data-empty="true"] { opacity: .45; }
+
+.model-reference-efforts { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 7px;
+  background: color-mix(in srgb, var(--panel) 85%, transparent); }
+.model-reference-effort-pill { appearance: none; border: 0; border-radius: 5px; padding: 1px 6px; background: transparent; color: var(--muted);
+  font: 500 11px/1.55 var(--code-font); cursor: pointer; white-space: nowrap; transition: background-color 80ms ease, color 80ms ease; }
+.model-reference-effort-pill:hover { background: color-mix(in srgb, var(--text) 9%, transparent); color: var(--text); }
+.model-reference-effort-pill[aria-pressed="true"] { background: var(--accent); color: #fff; font-weight: 600; }
+
+.model-reference-tags { display: inline-flex; align-items: center; justify-content: flex-end; gap: 5px; min-width: 0; white-space: nowrap; }
+.model-reference-tag { padding: 0 6px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: 10.5px; line-height: 18px; }
+.model-reference-tag[data-tone="default"] { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); color: var(--accent); }
+.model-reference-star { display: inline-flex; color: var(--bp-palette-gold-4, #f0b726); }
+
+dialog.model-reference-palette footer.reference-hint { flex-wrap: wrap; gap: 6px 14px; }
+.model-reference-preview { display: inline-flex; align-items: center; gap: 6px; margin-inline-start: auto; max-width: 44%; }
+.model-reference-preview-button { appearance: none; display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 2px 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line)); border-radius: 5px; background: var(--accent-soft); color: var(--text);
+  font: 500 11.5px/1.5 var(--code-font); cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-reference-preview-button:hover { border-color: var(--accent); }
+.model-reference-preview-button > span { overflow: hidden; text-overflow: ellipsis; }
+
+@container (max-width: 560px) {
+  .model-reference-row { grid-template-columns: 20px minmax(0, 1fr) auto; gap: 6px; padding: 4px 8px; }
+  .model-reference-id, .model-reference-desc, .model-reference-tags { display: none; }
+  .model-reference-preview { max-width: 100%; margin-inline-start: 0; }
+}

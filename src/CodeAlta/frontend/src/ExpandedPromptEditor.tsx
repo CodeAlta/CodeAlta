@@ -4,14 +4,15 @@ import { AppWindow } from "./AppWindow";
 import { dispatchExpandedComposerKey } from "./composerKeyboard";
 import { ProjectReferencePicker } from "./ProjectReferencePicker";
 import { ReferencePicker } from "./ReferencePicker";
+import { ModelReferencePicker } from "./modelReference/ModelReferencePicker";
 import { useShellLanguage } from "./shellLanguage";
 import { PromptEditor, type PromptInput } from "./PromptEditor";
 
-export function ExpandedPromptEditor({ text, onChange, onClose, onPaste, attachments, input, attachmentReferences, onCompositionStart }: {
+export function ExpandedPromptEditor({ text, onChange, onClose, onPaste, attachments, input, attachmentReferences, onCompositionStart, allowModelReferences = true }: {
   text: string; onChange: (text: string) => void; onClose: () => void;
   onPaste?: ClipboardEventHandler<HTMLElement>; attachments?: ReactNode;
   input?: RefObject<PromptInput | null>; attachmentReferences?: AttachmentReferences;
-  onCompositionStart?: () => void;
+  onCompositionStart?: () => void; allowModelReferences?: boolean;
 }) {
   const { t } = useShellLanguage();
   const ownInput = useRef<PromptInput>(null);
@@ -19,7 +20,9 @@ export function ExpandedPromptEditor({ text, onChange, onClose, onPaste, attachm
 
   return <AppWindow storageKey="codealta.desktop.window.prompt-editor.v1" className="expanded-prompt-dialog" titleId="expanded-prompt-title" title={t("Edit prompt")}
     preferredSize={viewport => ({ width: Math.min(1000, viewport.width - 40), height: Math.min(760, viewport.height - 40) })}
-    minimumSize={{ width: 420, height: 280 }} onClose={onClose} closeLabel={t("Close")} onOpened={() => editor.current?.focus()}
+    minimumSize={{ width: 420, height: 280 }} onClose={onClose} closeLabel={t("Close")}
+    // StrictMode remounts Monaco after the dialog opens. Focus the editor that survives that commit.
+    onOpened={() => queueMicrotask(() => editor.current?.focus())}
     onCancel={event => { event.preventDefault(); onClose(); }} onKeyDown={event => {
       // Modal editing must never fall through to shell shortcuts or the regular composer's Send/Steer.
       event.stopPropagation();
@@ -43,6 +46,7 @@ export function ExpandedPromptEditor({ text, onChange, onClose, onPaste, attachm
     </div>
     <ProjectReferencePicker text={text} edit={onChange} input={editor} />
     <ReferencePicker edit={onChange} input={editor} />
+    {allowModelReferences && <ModelReferencePicker input={editor} />}
     <p id="expanded-prompt-hint">{t("Escape / Ctrl+Enter close · Enter new line · Draft preserved; nothing is sent.")}</p>
   </AppWindow>;
 }

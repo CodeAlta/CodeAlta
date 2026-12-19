@@ -5,6 +5,8 @@ import { equationKey, equationKeybinding, useEquationEditing } from "./equationE
 import { keepEditContextSelection, MarkdownPromptEditor, type MarkdownPromptEditorHandle } from "./monaco/MarkdownPromptEditor";
 import { monaco } from "./monaco/monacoEnvironment";
 import { attachPromptMath } from "./promptMath";
+import { isModelReferenceKey } from "./promptKeys";
+import { promptPickerOpenEvent } from "./promptPicker";
 import { promptTypeEvent } from "./promptTyping";
 import { useShellLanguage } from "./shellLanguage";
 import { SkillChoicesContext, skillMentionSpans, skillNames, type SkillChoices, type SkillMentionSpan } from "./skillMentions";
@@ -21,6 +23,8 @@ export type PromptInput = Omit<MarkdownPromptEditorHandle, "reset"> & {
   setInterimText: (text: string) => void;
   /** Opens the equation editor on the formula at the caret, or on the selection, to write it back as LaTeX. */
   editEquation: () => void;
+  /** Opens the model and agent prompt picker at the caret or selection. */
+  openModelPicker: () => void;
 };
 
 export function PromptEditor({ ref, value, onChange, disabled = false, expanded = false, id, label, placeholder,
@@ -126,6 +130,7 @@ export function PromptEditor({ ref, value, onChange, disabled = false, expanded 
     },
     setInterimText: text => { interim.current.text = text; showInterim(); },
     editEquation: () => equations.open(),
+    openModelPicker: () => { if (!latest.current.disabled) host.current?.dispatchEvent(new CustomEvent(promptPickerOpenEvent, { detail: "model" })); },
     replaceRange: (start, end, text) => base.current?.replaceRange(start, end, text),
     replaceText: text => base.current?.replaceText(text),
   }), []);
@@ -147,7 +152,16 @@ export function PromptEditor({ ref, value, onChange, disabled = false, expanded 
       suggested={suggested}
       shell={shell}
       onPaste={onPaste}
-      onKeyDown={onKeyDown}
+      onKeyDown={event => {
+        // Expanded and queued editors are modal: the window command leaves their keys to them.
+        if (isModelReferenceKey(event.nativeEvent) && !event.repeat && !latest.current.disabled && !shell &&
+            host.current?.dispatchEvent(new CustomEvent(promptPickerOpenEvent, { detail: "model", cancelable: true })) === false) {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
+        onKeyDown?.(event);
+      }}
       onCompositionStart={onCompositionStart}
       onContentChange={(next, previous, changes) => {
         latest.current.attachmentReferences?.follow(previous, next, changes);

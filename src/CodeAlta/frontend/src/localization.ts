@@ -48,6 +48,7 @@ import { windowMessages } from "./windows/messages";
 import { turnAlertMessages } from "./turnAlertMessages";
 import { sessionLinkMessages } from "./sessionLinkMessages";
 import { referencePickerMessages } from "./referencePickerMessages";
+import { modelReferenceMessages } from "./modelReference/modelReferenceMessages";
 import { fontMessages } from "./fonts/messages";
 import { timelineActivityMessages } from "./timelineActivity/messages";
 import { titleBarMessages } from "./titleBar/messages";
@@ -1922,7 +1923,13 @@ export const messages = dictionary({
   "Retry exact request": ["Reintentar la solicitud exacta", "Réessayer la requête exacte", "Exakte Anfrage erneut versuchen", "元のリクエストを再試行", "重试原始请求"],
   "Message": ["Mensaje", "Message", "Nachricht", "メッセージ", "消息"],
   "Message composer": ["Editor de mensajes", "Éditeur de messages", "Nachrichteneingabe", "メッセージ入力", "消息编辑器"],
-  "Type ? for help, / for commands, ! to run a shell command, @ to insert a link to a project file, # to insert an issue, a task, a plan or a session.": ["Escribe ? para la ayuda, / para los comandos, ! para ejecutar un comando de shell, @ para insertar un enlace a un archivo del proyecto, # para insertar una incidencia, una tarea, un plan o una sesión.", "? aide · / commandes · ! shell · @ fichier du projet · # ticket, tâche, plan ou session", "? für Hilfe, / für Befehle, ! führt einen Shell-Befehl aus, @ fügt einen Link zu einer Projektdatei ein, # ein Issue, eine Aufgabe, einen Plan oder eine Sitzung.", "? でヘルプ、/ でコマンド、! でシェルコマンドを実行、@ でプロジェクトのファイルへのリンク、# で Issue・タスク・プラン・セッションを挿入。", "输入 ? 查看帮助，/ 打开命令，! 运行 Shell 命令，@ 插入项目文件的链接，# 插入议题、任务、计划或会话。"],
+  "? for help, / for commands, ! for a shell command, @ for a project file, # for an issue, task, plan or session, Ctrl+M for a model or agent prompt.": [
+    "? para la ayuda, / para los comandos, ! para un comando de shell, @ para un archivo del proyecto, # para una incidencia, tarea, plan o sesión, Ctrl+M para un modelo o un prompt de agente.",
+    "? aide · / commandes · ! shell · @ fichier du projet · # ticket, tâche, plan ou session · Ctrl+M modèle ou prompt d’agent",
+    "? für Hilfe, / für Befehle, ! für einen Shell-Befehl, @ für eine Projektdatei, # für ein Issue, eine Aufgabe, einen Plan oder eine Sitzung, Ctrl+M für ein Modell oder einen Agenten-Prompt.",
+    "? でヘルプ、/ でコマンド、! でシェルコマンド、@ でプロジェクトのファイル、# で Issue・タスク・プラン・セッション、Ctrl+M でモデルやエージェントプロンプト。",
+    "? 查看帮助，/ 打开命令，! 运行 Shell 命令，@ 插入项目文件，# 插入议题、任务、计划或会话，Ctrl+M 插入模型或代理提示。",
+  ],
   "Ask CodeAlta to work on this project…": ["Pide a CodeAlta que trabaje en este proyecto…", "Demandez à CodeAlta de travailler sur ce projet…", "CodeAlta mit der Arbeit an diesem Projekt beauftragen…", "このプロジェクトの作業を CodeAlta に依頼…", "请 CodeAlta 处理此项目…"],
   "Draft only": ["Solo borrador", "Brouillon uniquement", "Nur Entwurf", "下書きのみ", "仅草稿"],
   "Send unavailable": ["Envío no disponible", "Envoi indisponible", "Senden nicht verfügbar", "送信不可", "无法发送"],
@@ -3316,6 +3323,7 @@ export const messages = dictionary({
   ...turnAlertMessages,
   ...sessionLinkMessages,
   ...referencePickerMessages,
+  ...modelReferenceMessages,
   ...fontMessages,
   ...timelineActivityMessages,
   ...titleBarMessages,

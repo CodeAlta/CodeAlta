@@ -19,8 +19,9 @@ The prompt is where you write to a session; the timeline above it shows what the
 | `F6` | Open the larger prompt editor; `Esc` or `Ctrl+Enter` closes it and keeps the draft |
 | `F10` | Clear the queue |
 | `Alt+=` (`Ctrl+Alt+=` on macOS) | Write or edit an [equation](#equations) (CodeAlta Desktop) |
+| `Ctrl+M` | Insert a [model or agent prompt reference](#insert-a-model-or-agent-prompt) (CodeAlta Desktop) |
 
-An empty prompt names the keys that are its own: `?` opens the help, `/` the commands and `!` takes a [shell command](#shell-commands), and at the start of a word `@` inserts a link to a file of the project and `#` an issue, a task, a plan or a session (see [Insert a reference](#insert-a-reference)).
+An empty prompt names the keys that are its own: `?` opens the help, `/` the commands and `!` takes a [shell command](#shell-commands), at the start of a word `@` inserts a link to a file of the project and `#` an issue, a task, a plan or a session (see [Insert a reference](#insert-a-reference)), and `Ctrl+M` inserts a model (with its reasoning effort) or an agent prompt.
 
 <figure class="alta-figure my-4">
   <img src="{{site.basepath}}/img/alta-desktop-prompt-hints.webp" alt="An empty prompt of CodeAlta Desktop: Ask CodeAlta to work on this project, then Type ? for help, / for commands, ! to run a shell command, @ to insert a link to a project file, # to insert an issue, a task, a plan or a session" loading="lazy">
@@ -94,7 +95,7 @@ Click the project or the branch for the **Workspace** popover: switch the branch
 - **The Agent chip**, on the left: the agent prompt, the provider and model, the reasoning effort, a shield for the [permission mode](#permission-modes), and an eye when [review before commit](../reviews.md#review-before-commit) is on. Click it to change them (see [Agent and model](#agent-and-model)).
 - On the right: the sub-agents at work (click to open or [stop them](../sessions/delegation.md#stopping-sub-agents)), the context ring with the tokens used and the window size (click for [context usage](#context-usage)), the prompt cache timer, a warning when the sign-in of the provider ends soon, the **⋯** menu, Stop, the [microphone](../speech.md) and Send.
 
-The **⋯** menu holds **Session info** (a report of the session for troubleshooting or handoff), **Reminders**, [Attachments…](#attachments-of-a-session), [Remote Control](#remote-control), **Compact the conversation**, **Archive**, **Expand prompt editor**, **Insert equation**, **New artifact**, **N active providers** and, while the session works, **Steer the running turn** and **Enqueue for the next turn**. A number or a dot on **⋯** says something inside needs you.
+The **⋯** menu holds **Session info** (a report of the session for troubleshooting or handoff), **Reminders**, [Attachments…](#attachments-of-a-session), [Remote Control](#remote-control), **Compact the conversation**, **Archive**, **Expand prompt editor**, **Insert equation**, **Insert model or agent prompt**, **New artifact**, **N active providers** and, while the session works, **Steer the running turn** and **Enqueue for the next turn**. A number or a dot on **⋯** says something inside needs you.
 
 <figure class="alta-figure my-4" style="max-width: 30rem;">
   <img src="{{site.basepath}}/img/alta-desktop-more-menu.webp" alt="The ⋯ menu of the prompt: Session info, Reminders, Attachments, Remote Control, Compact the conversation, Archive, Expand prompt editor, Insert equation, New artifact and the providers" loading="lazy">
@@ -209,6 +210,18 @@ In CodeAlta Desktop, type `#` at the start of a word to insert a reference. One 
 The buttons above the list show or hide each kind: **Issues** (`Ctrl+1`), **Tasks** (`Ctrl+2`), **Plans** (`Ctrl+3`) and **Sessions** (`Ctrl+4`; `Cmd` on macOS). The sessions are hidden at first. With `Shift`, or `Alt`+click, a kind is shown alone. What you choose stays for the next `#` of that prompt. **Include closed** (`Ctrl+I`) shows or hides closed issues, done tasks and plans.
 
 When **Sessions** is on, the selector next to it changes only the sessions listed. **This repository** includes the parent and sibling projects but never other projects whose sessions write only their own folder. It is the default in a monorepo; a folder-isolated or standalone project starts at **This project** instead. Choose **This Space** for sessions and chats in the current Space, or **All projects** to include other Spaces. A label beside the title names a session’s other project or marks it as a chat.
+
+### Insert a model or agent prompt
+
+In CodeAlta Desktop, press `Ctrl+M` or choose **Insert model or agent prompt** in the **⋯** menu. The picker also works in the expanded editor, including when you edit a queued prompt.
+
+Choose a model to insert `` `provider:model@effort` `` or `` `provider:model` ``, or an agent prompt to insert `` `agent:plan` ``, for example. The reference replaces the selection or goes at the caret. Use it to tell the agent which model or prompt to use for a sub-session. It leaves the current session’s choices alone.
+
+- The last three combinations still available appear first. Press `Enter` to reuse the first one. Favorite providers come before other enabled providers, followed by agent prompts.
+- Search by name or id. Type `codex:` to show one provider, `@hi` to select an effort by prefix, or `agent:` to find an agent prompt.
+- Move with `↑` and `↓`. When the model offers reasoning efforts, cycle through them with `Tab` or `Shift+Tab`.
+- `Ctrl+1` and `Ctrl+2` (`⌘1` and `⌘2` on macOS) show or hide **Models** and **Agent prompts**. `Ctrl+M` cycles through models, agent prompts and both.
+- Press `Enter` to insert or `Esc` to return to the prompt without changing it.
 
 ## Equations
 

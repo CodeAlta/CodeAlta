@@ -1,4 +1,5 @@
 import type { MessageKey } from "./localization";
+import { isModelReferenceKey } from "./promptKeys";
 
 /**
  * The application's commands: one list drives the commands of the search window, the shortcut help and the
@@ -9,7 +10,7 @@ export type CommandId =
   | "providers" | "models" | "logs" | "mcp" | "config" | "focusSidebar" | "toggleNavigator" | "focusPrompt" | "focusAskFile" | "modelSelector"
   | "usage" | "sessionInfo" | "reminders" | "messagePrevious" | "messageNext" | "messageFirst" | "messageLatest" | "bookmarkPrevious" | "bookmarkNext" | "bookmarkSession" | "sessionAttachments"
   | "attachFiles" | "attachFolder" | "attachIssues"
-  | "expandPrompt" | "insertEquation" | "dictate" | "sideQuestion" | "shellCommand" | "releaseNotes" | "send" | "steer" | "abort" | "closeTab" | "previousTab" | "nextTab" | "switchTabs" | "reopenTab" | "moveTabToNewWindow" | "clearQueue" | "compact" | "fork" | "rewind" | "archiveSession" | "renameSession" | "deleteSession"
+  | "expandPrompt" | "insertEquation" | "insertModel" | "dictate" | "sideQuestion" | "shellCommand" | "releaseNotes" | "send" | "steer" | "abort" | "closeTab" | "previousTab" | "nextTab" | "switchTabs" | "reopenTab" | "moveTabToNewWindow" | "clearQueue" | "compact" | "fork" | "rewind" | "archiveSession" | "renameSession" | "deleteSession"
   | "newSession" | "browseSessions" | "searchSessions" | "findInSession" | "toggleNotes" | "previousSession" | "nextSession"
   | "previousProject" | "nextProject" | "renameProject" | "refreshStatuses" | "zoomIn" | "zoomOut" | "resetZoom" | "exit"
   | "spaces" | "newSpace" | "goToSpace" | "previousSpace" | "nextSpace" | "moveSession" | "viewChanges" | "reviewChanges"
@@ -98,6 +99,9 @@ export const commandDefinitions: readonly CommandDefinition[] = Object.freeze([
   // Word's key for an equation; Option+= types ≠ on macOS, where Ctrl+Alt+= takes its place.
   { id: "insertEquation", name: "equation", label: "Insert equation", description: "Write an equation visually and insert its LaTeX in the prompt.", category: "Prompt",
     keys: ["Alt+="], macKeys: ["Ctrl+Alt+="], search: "math maths formula latex katex mathlive tex equation editor symbol" },
+  { id: "insertModel", name: "insert_model", label: "Insert model or agent prompt",
+    description: "Insert a reference to a model of any provider, with its reasoning effort, or to an agent prompt: for a sub-session or a new session, without changing this session.",
+    category: "Prompt", keys: ["Ctrl+M"], search: "model reference provider reasoning effort agent prompt sub-session delegate provider:model" },
   { id: "dictate", name: "dictate", label: "Dictate", description: "Dictate the prompt with the microphone, or stop the dictation.", category: "Prompt", keys: ["F9"], search: "speech voice microphone speak talk transcribe stt" },
   { id: "nextPrompt", name: "next_prompt", label: "Next Prompt", description: "Switch to the next agent prompt.", category: "Prompt", keys: ["Ctrl+T"], search: "agent prompt cycle switch next_agent_prompt" },
   { id: "sideQuestion", name: "ask", label: "Side question", description: "Ask a question about this session without adding it to the conversation.", category: "Prompt", search: "question aside ephemeral" },
@@ -172,7 +176,7 @@ export const commandDefinitions: readonly CommandDefinition[] = Object.freeze([
   { id: "refreshStatuses", name: "refresh_statuses", label: "Refresh Statuses", description: "Refresh the running state of open sessions.", category: "Inspection" },
 ] satisfies CommandDefinition[]);
 
-export type CommandKey = Readonly<{ key: string; ctrlKey?: boolean; altKey?: boolean; shiftKey?: boolean; metaKey?: boolean;
+export type CommandKey = Readonly<{ key: string; code?: string; ctrlKey?: boolean; altKey?: boolean; shiftKey?: boolean; metaKey?: boolean;
   isComposing?: boolean; keyCode?: number; defaultPrevented?: boolean; repeat?: boolean }>;
 /** Where keyboard focus is: the prompt editor, another text field, or not in text at all. */
 export type CommandFocus = "prompt" | "text" | "none";
@@ -234,7 +238,8 @@ export function resolveCommandKey(event: CommandKey, chord: boolean, focus: Comm
     const command = !chord && !event.repeat ? single.get(stroke(event)) : undefined;
     return command && appliesAt(command, stroke(event), focus) ? { command: command.id, chord: false, handled: true } : none;
   }
-  const key = event.key.toLowerCase();
+  const modelKey = isModelReferenceKey(event);
+  const key = modelKey ? "m" : event.key.toLowerCase();
   if (["control", "shift", "alt", "meta"].includes(key)) return { command: null, chord, handled: false };
   if (chord) {
     if (event.altKey || event.shiftKey) return none;
@@ -242,7 +247,7 @@ export function resolveCommandKey(event: CommandKey, chord: boolean, focus: Comm
     // An unknown second stroke ends the chord and is swallowed, so it is not typed into the prompt.
     return { command: command?.id ?? null, chord: false, handled: true };
   }
-  const pressed = stroke(event);
+  const pressed = modelKey ? "ctrl+m" : stroke(event);
   if (pressed === chordPrefix) return event.repeat ? none : { command: null, chord: true, handled: true };
   const command = single.get(pressed);
   if (!command || !appliesAt(command, pressed, focus)) return none;

@@ -5,6 +5,8 @@ import { Fragment, StrictMode, createContext, useCallback, useContext, useEffect
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { ProjectReferenceContext } from "./ProjectReferencePicker";
+import { ModelReferenceContext, sharedModelReferenceCatalogCache } from "./modelReference/modelReferenceCatalog";
+import { promptPickerOpenEvent } from "./promptPicker";
 import { ComposerStatus } from "./ComposerStatus";
 import { settingsNavigation, type SettingsTarget } from "./settingsNavigation";
 import { createSettingsHelp, SettingsHelpContext } from "./settingsHelp";
@@ -962,6 +964,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   useEffect(() => () => focusRestoration.cancel(), [focusRestoration]);
   function closeSettings() {
     invalidateCreation();
+    // Providers and agent prompts can both have changed, even when the host epoch did not.
+    sharedModelReferenceCatalogCache.reset();
+    if (status?.hostEpoch) hostReads.providers.forget({ expectedEpoch: status.hostEpoch });
     settingsVisible.current = false;
     setSettingsOpen(false);
     setProviderGuide(false);
@@ -4853,6 +4858,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       // The Workspace chip of the composer in front decides: the command opens what a press on its changes would.
       case "viewChanges": return view === "workspace" && !fileTabs.active && !!changesControl();
       case "expandPrompt": case "insertEquation": case "focusPrompt": return view === "workspace" && !fileTabs.active;
+      case "insertModel": return view === "workspace" && !fileTabs.active && !!composerInFront()?.querySelector("[data-model-picker]:not([data-disabled])");
       // The composer in front attaches, when it can (an editable session or a new-session draft).
       case "attachFiles": case "attachFolder": case "attachIssues":
         return view === "workspace" && !fileTabs.active && !!composerInFront()?.querySelector("input[data-attach-input]:not(:disabled)");
@@ -5019,6 +5025,11 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
           input.dispatchEvent(new CustomEvent(attachEvent, { detail: command === "attachFiles" ? "files" : command === "attachFolder" ? "folder" : "issues" }));
         break;
       }
+      case "insertModel": {
+        const editor = composerInFront()?.querySelector<HTMLElement>(".prompt-editor");
+        if (editor && !dialog && !modalDialogOpen()) editor.dispatchEvent(new CustomEvent(promptPickerOpenEvent, { detail: "model" }));
+        break;
+      }
       case "usage": invokeComposerControl(activeComposerControl("#session-usage-trigger")); break;
       // The microphone of the composer in front starts, or stops what it records.
       case "dictate": invokeComposerControl(workspaceShell.current?.querySelector<HTMLButtonElement>("#dictate-prompt")); break;
@@ -5140,7 +5151,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       if (plugin) { event.preventDefault(); event.stopPropagation(); pluginShortcuts.current.run(plugin.id); return; }
       if (!resolved.handled) return;
       // A key whose command has nothing to act on now (or belongs to the focused editor, like Alt+= for equations) is the editor's.
-      if (editing && resolved.command && !chorded && (!commandAvailable(resolved.command) || resolved.command === "insertEquation")) return;
+      if (editing && resolved.command && !chorded && (!commandAvailable(resolved.command) || resolved.command === "insertEquation" || resolved.command === "insertModel")) return;
       event.preventDefault(); event.stopPropagation();
       if (resolved.command === "switchTabs") tabSwitcher.current?.step(event.shiftKey ? -1 : 1);
       else if (resolved.command) runCommand(resolved.command);
@@ -7369,6 +7380,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     ? { expectedEpoch: referenceEpoch, projectId: referenceProject, projectPath: referencePath, sessionId, lifetime: referenceLifetime,
       capturePopup: captureReferencePopup, observe: observeReference } : null,
   [referenceAvailable, referenceEpoch, referenceProject, referencePath, sessionId, referenceLifetime, captureReferencePopup, observeReference]);
+  const selectedModelReference = useMemo(() => owned && referenceEpoch && (projectId === null || selectedProject && !selectedProject.archived)
+    ? { epoch: referenceEpoch, projectId } : null,
+  [owned, referenceEpoch, projectId, selectedProject?.id, selectedProject?.archived]);
   const presented = sessionTabPresentation(tabs, snapshot, projectId, sessionId, tabMode(openingMode(sessionId)));
   // A secondary window starts no session: it has no tab for the prompt of a new one, but while it holds nothing else.
   const tabView = secondary && presented.open.length + fileTabs.open.length > 0 ? { ...presented, noPrompt: true } : presented;
@@ -7895,7 +7909,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
               && <Fragment key={`claude-code:${entry.projectId}`}>{claudeCodeGroup(entry.projectId)}</Fragment>)}
           </div>
         </aside>}
-          content={<ProjectReferenceContext.Provider value={selectedReference}><main className="content">
+          content={<ModelReferenceContext.Provider value={selectedModelReference}><ProjectReferenceContext.Provider value={selectedReference}><main className="content">
           <SessionTabStrip key={tabsReady ? spaceId : `${spaceId}:loading`} layout={spaceLayout(spaceId, tabView)} layoutChanged={dockLayoutChanged} state={tabView} snapshot={snapshot}
             background={backgroundTabs}
             draftLabel={draft => { const project = draft.projectId === null ? null : snapshot?.projects.find(value => value.id === draft.projectId);
@@ -7928,6 +7942,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
               };
               return <SessionRetentionGate key={ownerKey} available={admitted()}
                 fallback={visible && <NonIdealState className="session-unavailable" icon={<AppIcon name="error" size={32} />} title={t("Session unavailable")} />}>
+                <ModelReferenceContext.Provider value={admitted() && owned && status?.hostEpoch && !row.archived && !archivedProjectScope(listing, tab.projectId)
+                  ? { epoch: status.hostEpoch, projectId: tab.projectId } : null}>
                 <ProjectReferenceContext.Provider value={admitted() && owned && status?.hostEpoch && tab.projectId !== null
                 && listing.projects.some(project => project.id === tab.projectId && project.path === tab.path && !project.archived)
                 ? owners.reference({ expectedEpoch: status.hostEpoch, projectId: tab.projectId, projectPath: tab.path!, sessionId: row.id,
@@ -7974,7 +7990,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                 submissions={submissions} timelineImages={timelineImages} toolRecords={toolRecords} steering={steering} compaction={compaction} abortRuns={abortRuns} queue={queue} selectionComments={selectionComments} draftIndicators={draftIndicators}
                 askActions={askActions} display={owners.display} scrollMemory={scrollMemory} runtimeReader={owners.runtimeReader}
                 permissionReviewer={owners.permissionReviewer} heldReviewer={owners.heldReviewer} inputReviewer={owners.inputReviewer} configuration={configurationState.snapshot}
-                selections={nextSendSelections} timelineCommand={timelineCommand} />}</ProjectReferenceContext.Provider></SessionRetentionGate>;
+                selections={nextSendSelections} timelineCommand={timelineCommand} />}</ProjectReferenceContext.Provider></ModelReferenceContext.Provider></SessionRetentionGate>;
             }}
             capture={captureTabLifetime} drafts={tabDrafts} observations={runtimeObservationControls()} waiting={waitingSessions} waitingBelow={waitingBelow} unread={unreadSessions}
             elsewhere={elsewhereSessions}
@@ -8204,7 +8220,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
               ? <NonIdealState className="session-unavailable" icon={<AppIcon name="error" size={32} />} title={t("Session unavailable")}
                   description={t("This session was recorded for another project or folder than the one it is listed under.")} />
             : null}
-          </div></SessionTabStrip></main></ProjectReferenceContext.Provider>} />
+          </div></SessionTabStrip></main></ProjectReferenceContext.Provider></ModelReferenceContext.Provider>} />
       </div>
     {settingsOpen && <SettingsHelpContext.Provider value={settingsHelp}><SettingsOverlay section={settingsSection} onSection={navigate} onClose={closeSettings}
       spaces={spacesState.available ? spacesState.spaces : []} spacePage={spacePage} onSpacePage={setSpacePage}

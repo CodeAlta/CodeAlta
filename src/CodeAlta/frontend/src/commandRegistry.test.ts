@@ -235,3 +235,21 @@ test("the attach commands have their gestures in the prompt and their slash name
   assert.equal(key("i", { ctrlKey: true, altKey: true }), "attachIssues");
   assert.deepEqual(commandDefinitions.filter(command => command.id.startsWith("attach")).map(command => command.name), ["attach_files", "attach_folder", "attach_issues"]);
 });
+
+test("the model and agent prompt picker opens with Ctrl+M on every platform without conflicting with Ctrl+G Ctrl+M", () => {
+  const command = commandDefinitions.find(entry => entry.id === "insertModel")!;
+  assert.deepEqual([command.name, command.category, commandKeys(command, false), commandKeys(command, true)],
+    ["insert_model", "Prompt", ["Ctrl+M"], ["Ctrl+M"]]);
+  for (const mac of [false, true]) for (const focus of ["prompt", "text", "none"] as const) {
+    assert.deepEqual(resolveCommandKey(ctrl("m"), false, focus, mac), { command: "insertModel", chord: false, handled: true }, `${focus} ${mac}`);
+    assert.deepEqual(resolveCommandKey(ctrl("m"), true, focus, mac), { command: "automations", chord: false, handled: true }, `${focus} chord ${mac}`);
+  }
+  for (const key of [ctrl("m", { isComposing: true }), ctrl("m", { keyCode: 229 }), ctrl("Dead", { code: "KeyM" }), ctrl("m", { altKey: true }), ctrl(",", { code: "KeyM" })]) {
+    assert.notEqual(resolveCommandKey(key, false, "prompt").command, "insertModel");
+  }
+  assert.equal(resolveCommandKey(ctrl("ь", { code: "KeyM" }), false, "prompt").command, "insertModel");
+  assert.equal(resolveCommandKey(ctrl("ь", { code: "KeyM" }), true, "prompt").command, "automations");
+  const label = (entry: { label: string }) => entry.label;
+  const description = (entry: { description: string }) => entry.description;
+  assert.equal(searchCommands("/insert_model", label, description)[0]?.id, "insertModel");
+});

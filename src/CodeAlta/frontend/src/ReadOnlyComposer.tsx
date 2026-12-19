@@ -19,6 +19,8 @@ import { ProjectReferenceContext } from "./ProjectReferencePicker";
 import { ExpandedPromptEditor } from "./ExpandedPromptEditor";
 import { ProjectReferencePicker } from "./ProjectReferencePicker";
 import { ReferencePicker } from "./ReferencePicker";
+import { ModelReferenceContext } from "./modelReference/modelReferenceCatalog";
+import { ModelReferencePicker } from "./modelReference/ModelReferencePicker";
 import { ArtifactTypeChoice } from "./artifacts/ArtifactTypeChoice";
 import { SkillPromptPicker } from "./SkillPromptPicker";
 import { caretAfterEdit, skillCallAtCaret, SkillChoicesContext, textAtCaret } from "./skillMentions";
@@ -88,6 +90,7 @@ export function ReadOnlyComposer({ sessionId, provider, draftIndicators, reason,
   // A draft in shell mode runs its command on Enter, whatever its Send would do.
   const submitDraft = () => { if (!shellPrompt.take() && localDraft && !localDraft.disabled) localDraft.submit(); };
   const referenceScope = useContext(ProjectReferenceContext);
+  const modelReferenceScope = useContext(ModelReferenceContext);
   const skillChoices = useContext(SkillChoicesContext);
   const [issueRequest, setIssueRequest] = useState(0);
   // As the composer of a session: a folder of the project is a project reference, any other a link to its full path.
@@ -147,7 +150,7 @@ export function ReadOnlyComposer({ sessionId, provider, draftIndicators, reason,
       {localDraft?.busy ? <ActivitySpinner size={14} /> : <AppIcon name="prompt" size={14} />}
       <span className="composer-foreground-text">{localDraft?.busy && busyStatus ? busyStatus : t(localDraft?.busy ? "Creating session…" : localDraft ? "Prompt ready" : "Draft only")}</span>
     </span>}
-    expandedEditor={expanded && <ExpandedPromptEditor input={localImages?.expandedInput} attachmentReferences={localImages?.references} text={text} onChange={edit} onPaste={refuseImagePaste} onCompositionStart={localImages?.invalidate} attachments={localDraft && localImages ? localImages.attachments : imageNotice && <p role="status">{t("Images cannot be pasted or transferred from a local/read-only draft. Open an owned session with a supported model first; nothing was transferred.")}</p>} onClose={() => { localImages?.invalidate(); setExpanded(false); }} />}
+    expandedEditor={expanded && <ExpandedPromptEditor allowModelReferences={!!localDraft && !localDraft.busy && !shellPrompt.mode} input={localImages?.expandedInput} attachmentReferences={localImages?.references} text={text} onChange={edit} onPaste={refuseImagePaste} onCompositionStart={localImages?.invalidate} attachments={localDraft && localImages ? localImages.attachments : imageNotice && <p role="status">{t("Images cannot be pasted or transferred from a local/read-only draft. Open an owned session with a supported model first; nothing was transferred.")}</p>} onClose={() => { localImages?.invalidate(); setExpanded(false); }} />}
     notice={<>{localDraft?.notice}{shellNotice && <p role="status">{shellNotice}</p>}{!expanded && imageNotice && <p role="status">{t("Images cannot be pasted or transferred from a local/read-only draft. Open an owned session with a supported model first; nothing was transferred.")}</p>}</>}
     options={localDraft && localImages ? <><AttachMenu id={`attach-files-${sessionId}`} disabled={localDraft.busy} onFiles={localImages.attach} {...attachActions} />{localDraft.options}</> : localDraft?.options}
     onDropFiles={localDraft && localImages && !localDraft.busy ? localImages.attach : null}
@@ -164,6 +167,9 @@ export function ReadOnlyComposer({ sessionId, provider, draftIndicators, reason,
       {localDraft && <Button id={active ? "insert-equation" : `insert-equation-${sessionId}`} variant="minimal" icon={<AppIcon name="sigma" size={16} />} disabled={expanded || localDraft.busy}
         aria-label={t("Insert equation")} title={t("Write an equation and insert it in the prompt (Alt+=)")} onClick={() => promptInput.current?.editEquation()}
         endIcon={<kbd>{equationKey}</kbd>}>{t("Insert equation")}</Button>}
+      {modelReferenceScope && localDraft && !shellPrompt.mode && <Button id={active ? "insert-model" : `insert-model-${sessionId}`} variant="minimal" icon={<AppIcon name="model" size={16} />} disabled={expanded || localDraft.busy}
+        aria-label={t("Insert model or agent prompt")} title={`${t("Insert model or agent prompt")} (Ctrl+M)`} onClick={() => promptInput.current?.openModelPicker()}
+        endIcon={<kbd>Ctrl+M</kbd>}>{t("Insert model or agent prompt")}</Button>}
       {/* A type of artifact starts the prompt for one, also the prompt of a session to start: a command of a shell names none. */}
       {localDraft && !shellPrompt.mode && <ArtifactTypeChoice projectPath={folder} disabled={expanded || localDraft.busy}
         onSkill={call => write(skillChoices ? skillCallAtCaret(promptInput.current, localDraft.read(), call) : null)}
@@ -190,6 +196,7 @@ export function ReadOnlyComposer({ sessionId, provider, draftIndicators, reason,
         {/* The pickers of `@` and `#` insert Markdown for the agent: a shell command takes these characters as they are. */}
         {localDraft && !expanded && !shellPrompt.mode && <ProjectReferencePicker text={text} edit={edit} input={promptInput} />}
         {localDraft && !expanded && !shellPrompt.mode && <ReferencePicker edit={edit} input={promptInput} openRequest={issueRequest} onAttach={attachIssues} />}
+        {modelReferenceScope && localDraft && !localDraft.busy && !expanded && !shellPrompt.mode && <ModelReferencePicker input={promptInput} />}
         {localDraft && !expanded && !shellPrompt.mode && <SkillPromptPicker edit={edit} input={promptInput} />}
         <p id={`catalog-draft-status-${sessionId}`} className="sr-only">{reason ?? t("Sending requires the desktop app.")}</p>
         {localDraft && <MicButton owner={`draft:${sessionId}`} input={promptInput} disabled={expanded || localDraft.busy} visible={active}
