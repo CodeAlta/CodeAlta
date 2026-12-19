@@ -23,6 +23,9 @@
     <ProjectReference Include="..\CodeAlta.Artifacts\CodeAlta.Artifacts.csproj" />
     <ProjectReference Include="..\CodeAlta.Browser.Cdp.Generator\CodeAlta.Browser.Cdp.Generator.csproj" />
     <ProjectReference Include="..\CodeAlta.Plugin.Browser\CodeAlta.Plugin.Browser.csproj" />
+    <!-- The decks the board of an exported deck is tested on are exported by the plugins themselves. -->
+    <ProjectReference Include="..\CodeAlta.Plugin.Artifacts\CodeAlta.Plugin.Artifacts.csproj" />
+    <ProjectReference Include="..\CodeAlta.Plugin.Slides\CodeAlta.Plugin.Slides.csproj" />
     <!-- The proxy of a sandbox, which the browser of a sandboxed session goes through. -->
     <ProjectReference Include="..\CodeAlta.Sandbox\CodeAlta.Sandbox.csproj" />
   </ItemGroup>

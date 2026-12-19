@@ -654,18 +654,19 @@ public static class SlidesCompiler
             .deck-slide[data-active="true"] { display: block; }
             .deck-blackout { position: fixed; inset: 0; background: #000; z-index: 9999; display: none; }
             .deck-blackout[data-on="true"] { display: block; }
-            .deck-hud { position: fixed; bottom: 16px; right: 20px; z-index: 100; background: rgba(15,23,42,0.78); color: #f8fafc; padding: 6px 12px; border-radius: 999px; font: 13px/1.2 system-ui, sans-serif; font-variant-numeric: tabular-nums; opacity: 0; transition: opacity 240ms ease; user-select: none; pointer-events: none; }
-            .deck-hud[data-show="true"] { opacity: 0.85; }
+            /* The position, while the pointer moves: a click on it opens the board of all slides. */
+            .deck-hud { position: fixed; bottom: 16px; right: 20px; z-index: 100; display: inline-flex; align-items: center; gap: 7px; margin: 0; border: 0; background: rgba(15,23,42,0.78); color: #f8fafc; padding: 6px 12px; border-radius: 999px; font: 13px/1.2 system-ui, sans-serif; font-variant-numeric: tabular-nums; opacity: 0; transition: opacity 240ms ease, background-color 120ms ease; user-select: none; -webkit-user-select: none; pointer-events: none; cursor: pointer; }
+            .deck-hud[data-show="true"] { opacity: 0.85; pointer-events: auto; }
+            .deck-hud[data-show="true"]:hover { opacity: 1; background: rgba(30,41,59,0.94); }
+            .deck-hud svg { flex: none; width: 12px; height: 12px; fill: currentColor; }
             html[data-pointer-idle="true"], html[data-pointer-idle="true"] * { cursor: none !important; }
-            .deck-jump { position: fixed; top: 20px; left: 50%; transform: translateX(-50%); z-index: 10000; display: none; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 10px; background: rgba(15,23,42,0.92); color: #f8fafc; border: 1px solid rgba(255,255,255,0.18); font: 13px/1.2 system-ui, sans-serif; box-shadow: 0 10px 30px rgba(0,0,0,0.45); }
-            .deck-jump[data-open="true"] { display: flex; }
-            .deck-jump input { width: 64px; padding: 4px 6px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.25); background: rgba(255,255,255,0.08); color: #f8fafc; font: inherit; }
+        {{SlidesOverviewRuntime.Css}}
             @media print {
               html, body { display: block; width: auto; height: auto; background: none; overflow: visible; }
               .deck-viewport { width: auto; height: auto; transform: none !important; }
               .deck-slide { position: static; display: block !important; page-break-after: always; break-after: page; }
               .deck-slide:last-child { page-break-after: auto; break-after: auto; }
-              .deck-hud, .deck-blackout, .deck-jump { display: none !important; }
+              .deck-hud, .deck-blackout, .deck-board { display: none !important; }
             }
           </style>
         </head>
@@ -678,6 +679,7 @@ public static class SlidesCompiler
             var (m, body) = visibleSlides[i];
             sb.Append("    <div class=\"deck-slide\" data-idx=\"").Append(i.ToString(CultureInfo.InvariantCulture))
               .Append("\" data-slide-id=\"").Append(Enc(m.Id))
+              .Append("\" data-title=\"").Append(Enc(m.Title))
               .Append("\" data-active=\"").Append(i == 0 ? "true" : "false").Append("\">\n")
               .Append(body).Append("\n    </div>\n");
         }
@@ -685,19 +687,16 @@ public static class SlidesCompiler
         sb.Append("""
           </main>
           <div class="deck-blackout" id="deck-blackout" data-on="false"></div>
-          <div class="deck-jump" id="deck-jump" data-open="false" role="dialog" aria-label="Jump to slide">
-            <label for="deck-jump-input">Go to slide</label>
-            <input id="deck-jump-input" type="number" min="1" step="1" />
-          </div>
-          <div class="deck-hud" id="deck-hud"></div>
+          <button type="button" class="deck-hud" id="deck-hud" tabindex="-1" aria-label="All slides" title="All slides (G)">
+        """).Append(SlidesOverviewRuntime.GridIcon).Append("""
+        <span></span></button>
           <script>
           (() => {
             const vp = document.getElementById('deck-viewport');
-            const slides = Array.from(document.querySelectorAll('.deck-slide'));
+            const slides = Array.from(document.querySelectorAll('#deck-viewport > .deck-slide'));
             const hud = document.getElementById('deck-hud');
+            const hudText = hud.querySelector('span');
             const blackout = document.getElementById('deck-blackout');
-            const jumpBox = document.getElementById('deck-jump');
-            const jumpInput = document.getElementById('deck-jump-input');
             const w = Number(vp.dataset.w) || 1920, h = Number(vp.dataset.h) || 1080;
             let idx = 0, step = 0;
 
@@ -835,7 +834,7 @@ public static class SlidesCompiler
               vp.style.transform = `scale(${s})`;
             };
             const show = (nextIdx, nextStep = 0) => {
-              if (!slides.length) { hud.textContent = '0 / 0'; return publishState(); }
+              if (!slides.length) { hudText.textContent = '0 / 0'; return publishState(); }
               const prevIdx = idx;
               const prevSlide = slides[prevIdx];
               // Measure outgoing geometry BEFORE changing visibility so Magic Move FLIP has real non-zero bounds!
@@ -850,7 +849,7 @@ public static class SlidesCompiler
                 runTransition(prevSlide, active, prevRects, idx >= prevIdx ? 1 : -1);
               }
               document.dispatchEvent(new CustomEvent('codealta:slide-changed', { detail: { index: idx, slideId: active.dataset.slideId } }));
-              hud.textContent = maxS > 0 ? `${idx + 1} / ${slides.length} · step ${step}/${maxS}` : `${idx + 1} / ${slides.length}`;
+              hudText.textContent = maxS > 0 ? `${idx + 1} / ${slides.length} · step ${step}/${maxS}` : `${idx + 1} / ${slides.length}`;
               return publishState();
             };
             const advance = () => {
@@ -876,32 +875,8 @@ public static class SlidesCompiler
               blackout.setAttribute('data-on', next ? 'true' : 'false');
               return publishState();
             };
-            const closeJump = () => {
-              jumpBox.setAttribute('data-open', 'false');
-              jumpInput.blur();
-            };
-            const openJump = () => {
-              if (!slides.length) return;
-              jumpInput.max = String(slides.length);
-              jumpInput.value = String(idx + 1);
-              jumpBox.setAttribute('data-open', 'true');
-              jumpInput.focus();
-              jumpInput.select();
-            };
-            jumpInput.addEventListener('keydown', (e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                const n = Number(jumpInput.value);
-                if (Number.isInteger(n) && n >= 1 && n <= slides.length) show(n - 1, 0);
-                closeJump();
-              } else if (e.key === 'Escape') {
-                e.preventDefault();
-                e.stopPropagation();
-                closeJump();
-              }
-            });
-            jumpInput.addEventListener('blur', closeJump);
             window.addEventListener('resize', fit);
+        """).Append('\n').Append(SlidesOverviewRuntime.Script).Append("""
             // The position and the pointer show while the pointer moves; two seconds later the slide is alone again.
             let idleTimer = 0;
             let toldAt = 0;
@@ -917,14 +892,36 @@ public static class SlidesCompiler
               document.documentElement.dataset.pointerIdle = 'false';
               clearTimeout(idleTimer);
               idleTimer = setTimeout(() => {
+                // The board of all slides keeps the pointer.
+                if (overview.isOpen()) return;
                 hud.setAttribute('data-show', 'false');
                 document.documentElement.dataset.pointerIdle = 'true';
               }, 2000);
             };
+            // A click opens the board when the position already showed: the tap that brings the position up does no more.
+            let hudShown = false;
+            window.addEventListener('pointerdown', () => { hudShown = hud.getAttribute('data-show') === 'true'; }, { capture: true, passive: true });
+            hud.addEventListener('click', (e) => {
+              e.stopPropagation();
+              if (hudShown) overview.open();
+            });
             window.addEventListener('pointermove', wake, { passive: true });
             window.addEventListener('pointerdown', wake, { passive: true });
             const handleCommand = (msg) => {
               if (!msg) return getState();
+              if (msg.cmd === 'host') {
+                hostOverview = msg.overview === true;
+                if (hostOverview) overview.close();
+                return getState();
+              }
+              if (msg.cmd === 'overview') {
+                if (hostOverview || msg.open === false) overview.close();
+                else if (msg.open === true) overview.open();
+                else overview.toggle();
+                return publishState();
+              }
+              // What moves the show from outside (the console of the speaker) closes the board: the audience sees the slide.
+              if (msg.cmd === 'next' || msg.cmd === 'prev' || msg.cmd === 'jump') overview.close();
               if (msg.cmd === 'next') return advance();
               if (msg.cmd === 'prev') return retreat();
               if (msg.cmd === 'blackout') return setBlackout(typeof msg.on === 'boolean' ? msg.on : undefined);
@@ -946,7 +943,7 @@ public static class SlidesCompiler
               handleCommand(msg);
             });
             window.addEventListener('keydown', (e) => {
-              if (jumpBox.getAttribute('data-open') === 'true') return;
+              if (overview.isOpen()) { overview.key(e); return; }
               if (e.key === 'Escape') {
                 e.preventDefault();
                 try { if (window.parent && window.parent !== window) window.parent.postMessage({ type: 'codealta.slides.present.exit' }, '*'); } catch {}
@@ -956,7 +953,11 @@ public static class SlidesCompiler
               else if (e.key === 'End') { e.preventDefault(); show(slides.length - 1, 0); }
               else if (e.key === 'b' || e.key === 'B' || e.key === '.') { setBlackout(); }
               else if (e.key === 'p' || e.key === 'P') { togglePauseMotion(); }
-              else if (e.key === 'g' || e.key === 'G') { e.preventDefault(); openJump(); }
+              else if ((e.key === 'g' || e.key === 'G') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                e.preventDefault();
+                if (!hostOverview) overview.open();
+                else try { window.parent.postMessage({ type: 'codealta.slides.present.overview' }, '*'); } catch {}
+              }
             });
             fit();
             show(0, 0);

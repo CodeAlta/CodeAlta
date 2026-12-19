@@ -238,6 +238,14 @@ public sealed class SlidesPluginTests
             var buttonsHtml = File.ReadAllText(buttonsHtmlOut, Encoding.UTF8);
             StringAssert.Contains(buttonsHtml, "<nav class=\"deck-nav\" id=\"deck-nav\"");
             StringAssert.Contains(buttonsHtml, "const use = { buttons: true, tap: false, swipe: false, address: false };");
+            // The position between the buttons opens the board of all slides. Every deck has the board (G), and the title of
+            // each slide for it; the skipped slide and the notes are not in it.
+            StringAssert.Contains(buttonsHtml, "class=\"deck-nav-board\"");
+            Assert.IsFalse(exportedHtml.Contains("class=\"deck-nav-board\"", StringComparison.Ordinal));
+            StringAssert.Contains(exportedHtml, "data-title=\"Public Slide\"");
+            StringAssert.Contains(indexHtml, "data-title=\"Public Slide\"");
+            Assert.IsFalse(exportedHtml.Contains("data-title=\"Hidden Slide\"", StringComparison.Ordinal));
+            Assert.IsFalse(buttonsHtml.Contains(NotesSentinel, StringComparison.Ordinal));
 
             using (var zip = ZipFile.OpenRead(zipOut))
             {

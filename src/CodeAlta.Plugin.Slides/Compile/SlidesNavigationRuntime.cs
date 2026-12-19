@@ -7,7 +7,7 @@ namespace CodeAlta.Plugin.Slides.Compile;
 /// a published deck works on a phone; the player of CodeAlta itself (<c>generated/index.html</c>, presentation shows)
 /// keeps the keys only.
 /// </summary>
-/// <param name="Buttons">Buttons for the previous and the next slide under the slide, with the position.</param>
+/// <param name="Buttons">Buttons for the previous and the next slide under the slide, with the position, which opens the board of all slides.</param>
 /// <param name="Tap">A tap or a click on the slide: the left third goes back, the rest goes on.</param>
 /// <param name="Swipe">A swipe to the left goes on, to the right goes back.</param>
 /// <param name="Address">The address shows the slide (<c>#5</c>), and opens the slide it names.</param>
@@ -28,7 +28,7 @@ public readonly record struct SlidesPlayerNavigation(bool Buttons, bool Tap, boo
 /// </summary>
 internal static class SlidesNavigationRuntime
 {
-    private const string ButtonsMarkup = """
+    private const string ButtonsMarkup = $$"""
           <style>
             .deck-nav { position: fixed; left: 50%; bottom: max(14px, env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 100; display: none; align-items: center; gap: 4px; padding: 4px; border-radius: 999px; background: rgba(15,23,42,0.8); color: #f8fafc; font: 600 14px/1 system-ui, sans-serif; font-variant-numeric: tabular-nums; transition: opacity 240ms ease; user-select: none; -webkit-user-select: none; }
             html[data-deck-nav="true"] .deck-nav { display: flex; }
@@ -39,20 +39,25 @@ internal static class SlidesNavigationRuntime
             /* With Tap or click: the button that a click where the pointer is would press stands out, the other steps back. */
             .deck-nav[data-aim="prev"] button[data-go="prev"]:not(:disabled), .deck-nav[data-aim="next"] button[data-go="next"]:not(:disabled) { background: rgba(255,255,255,0.18); }
             .deck-nav[data-aim="prev"] button[data-go="next"]:not(:disabled), .deck-nav[data-aim="next"] button[data-go="prev"]:not(:disabled) { opacity: 0.45; }
-            .deck-nav span { min-width: 62px; text-align: center; }
+            /* The position: a click on it opens the board of all slides. */
+            .deck-nav button.deck-nav-board { display: inline-flex; align-items: center; justify-content: center; gap: 8px; width: auto; min-width: 62px; height: 36px; padding: 0 12px; border-radius: 999px; font: inherit; }
+            .deck-nav-board svg { flex: none; width: 13px; height: 13px; fill: currentColor; opacity: 0.72; }
+            .deck-nav-board:hover svg { opacity: 1; }
             @media (hover: hover) { html[data-pointer-idle="true"] .deck-nav { opacity: 0.3; } }
-            /* A phone held sideways: the slide fills the height, so the buttons go to its sides, in the strips beside it, as in a slider; the slide shows its own number. */
+            /* A phone held sideways: the slide fills the height, so the buttons go to its sides, in the strips beside it, as in a slider; the slide shows its own number, and the board of all slides opens from the corner. */
             @media (max-height: 500px) {
               .deck-nav { left: max(6px, env(safe-area-inset-left)); right: max(6px, env(safe-area-inset-right)); top: 50%; bottom: auto; transform: translateY(-50%); justify-content: space-between; padding: 0; background: transparent; pointer-events: none; }
-              .deck-nav span { display: none; }
               .deck-nav button { width: 40px; height: 40px; padding: 0 0 3px; font-size: 24px; background: rgba(15,23,42,0.8); pointer-events: auto; }
               .deck-nav button:hover:not(:disabled) { background: rgba(30,41,59,0.9); }
+              .deck-nav button.deck-nav-board { position: absolute; left: 0; top: calc(50vh - 28px); top: calc(50dvh - 28px); width: 40px; min-width: 0; height: 40px; padding: 0; border-radius: 50%; }
+              .deck-nav-board span { display: none; }
+              .deck-nav-board svg { width: 15px; height: 15px; }
               html[data-pointer-idle="true"] .deck-nav { opacity: 0.3; }
             }
             @media print { .deck-nav { display: none !important; } }
           </style>
           <nav class="deck-nav" id="deck-nav" aria-label="Slides">
-            <button type="button" data-go="prev" aria-label="Previous slide">&#8249;</button><span></span><button type="button" data-go="next" aria-label="Next slide">&#8250;</button>
+            <button type="button" data-go="prev" aria-label="Previous slide">&#8249;</button><button type="button" class="deck-nav-board" data-go="overview" aria-label="All slides" title="All slides (G)">{{SlidesOverviewRuntime.GridIcon}}<span></span></button><button type="button" data-go="next" aria-label="Next slide">&#8250;</button>
           </nav>
 
         """;
@@ -62,8 +67,8 @@ internal static class SlidesNavigationRuntime
             const command = window.__codealtaPresentCommand, state = window.__codealtaPresentState;
             if (!command || !state || window.parent !== window) return;
             const nav = use.buttons ? document.getElementById('deck-nav') : null;
-            const [prev, next] = nav ? nav.querySelectorAll('button') : [];
-            const label = nav ? nav.querySelector('span') : null;
+            const prev = nav ? nav.querySelector('[data-go="prev"]') : null, next = nav ? nav.querySelector('[data-go="next"]') : null;
+            const label = nav ? nav.querySelector('.deck-nav-board span') : null;
             if (nav) document.documentElement.dataset.deckNav = 'true';
 
             const sync = () => {
@@ -85,11 +90,10 @@ internal static class SlidesNavigationRuntime
               const n = m ? Number(m[1]) : 0;
               return n >= 1 && n <= state().slideCount ? n - 1 : -1;
             }
-            const jumpBox = document.getElementById('deck-jump');
             const elementOf = (target) => target instanceof Element ? target : target?.parentElement ?? null;
-            // What a tap or a swipe leaves alone: the controls of the slide and of the page, and the box that goes to a slide.
-            const leftAlone = (target) => (jumpBox && jumpBox.getAttribute('data-open') === 'true')
-              || !!elementOf(target)?.closest('a, button, input, select, textarea, label, summary, video, audio, iframe, [contenteditable], [role="button"], .deck-jump, .deck-nav');
+            // What a tap or a swipe leaves alone: the controls of the slide and of the page, and the board of all slides.
+            const leftAlone = (target) => document.documentElement.dataset.deckBoard === 'true'
+              || !!elementOf(target)?.closest('a, button, input, select, textarea, label, summary, video, audio, iframe, [contenteditable], [role="button"], .deck-board, .deck-nav');
             // The keys stay the player's: the bar and the address follow every change of slide or step.
             document.addEventListener('codealta:slide-changed', sync);
 
