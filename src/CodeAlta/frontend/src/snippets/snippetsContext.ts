@@ -29,8 +29,6 @@ export type SnippetsController = Readonly<{
     expectedRevision?: string | null;
     replaceShortcut?: boolean;
   }) => Promise<SnippetMutationResponse>;
-  remove: (snippet: SnippetItem, displaced: SnippetItem | null) => Promise<SnippetMutationResponse>;
-  move: (snippet: SnippetItem, displaced: SnippetItem | null, targetScope: SnippetScope, title: string) => Promise<SnippetMutationResponse>;
   openSettings: () => void;
   openPopup: (options?: SnippetsPopupOptions) => void;
 }>;

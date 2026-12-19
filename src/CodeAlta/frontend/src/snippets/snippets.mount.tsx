@@ -30,8 +30,13 @@ const held = {
     { id: "global-plain", scope: "global", spaceId: null, title: "Plain template", body: "Explain step by step.", shortcut: null, revision: 1 },
   ] as Stored[],
   forceConflict: false,
+  failNextSave: null as string | null,
+  deferNextSave: false,
+  saveCalls: [] as { scope: string; title: string; body: string; shortcut: number | null; replaceShortcut: boolean }[],
   openedSettings: 0,
 };
+
+let releaseDeferredSave: (() => void) | null = null;
 
 const watchers = new Set<() => void>();
 const notify = () => { for (const fn of watchers) fn(); };
@@ -76,6 +81,23 @@ function release(item: Stored, request: { expectedRevision: string; restoreId: s
 const api: SnippetsApi = {
   list: async (): Promise<SnippetsListResponse> => ({ status: "ok", items: resolveAll(), orphanSpaceIds: [] }),
   save: async (request): Promise<SnippetMutationResponse> => {
+    held.saveCalls.push({
+      scope: request.scope,
+      title: request.title,
+      body: request.body,
+      shortcut: request.shortcut,
+      replaceShortcut: request.replaceShortcut,
+    });
+    if (held.deferNextSave) {
+      held.deferNextSave = false;
+      await new Promise<void>(resolve => { releaseDeferredSave = resolve; });
+      releaseDeferredSave = null;
+    }
+    if (held.failNextSave) {
+      const message = held.failNextSave;
+      held.failNextSave = null;
+      return { status: "write_failed", snippet: null, displaced: null, message };
+    }
     const scope = request.scope as Stored["scope"];
     const existing = request.id ? held.items.find(i => i.scope === scope && i.id === request.id) ?? null : null;
     if (request.expectedRevision) {
@@ -184,8 +206,12 @@ function Harness() {
   const [text, setText] = useState("Draft before selection");
   const [popup, setPopup] = useState<{ open: boolean; options: SnippetsPopupOptions | null }>({ open: false, options: null });
   const [view, setView] = useState<"prompt" | "settings">("prompt");
-  const [expanded, setExpanded] = useState(false);
-  const [projectId, setProjectId] = useState("project-1");
+  const [expanded, setExpandedState] = useState<{ open: boolean; allowCreate: boolean }>({ open: false, allowCreate: false });
+  const setExpanded = useCallback((open: boolean, allowCreate = false) => setExpandedState({ open, allowCreate }), []);
+  const [projectId, setProjectId] = useState<string | null>("project-1");
+  const [spaceId, setSpaceId] = useState<string | null>("work");
+  const [epoch, setEpoch] = useState<string | null>("epoch-1");
+  const [covered, setCovered] = useState(false);
   const promptRef = useRef<PromptInput>(null);
   const expandedRef = useRef<PromptInput>(null);
 
@@ -193,10 +219,10 @@ function Harness() {
   const openSettings = useCallback(() => { held.openedSettings++; setView("settings"); }, []);
 
   const controller = useSnippets({
-    epoch: "epoch-1",
+    epoch,
     projectId,
     projectName: "CodeAlta",
-    spaceId: "work",
+    spaceId,
     spaceName: "Work",
     openSettings,
     openPopup,
@@ -210,12 +236,20 @@ function Harness() {
       watcherCount: () => watchers.size,
       setExpanded,
       setProjectId,
+      setSpaceId,
+      setEpoch,
+      setCovered,
       setView,
       openPopup,
       setText,
+      resolveDeferredSave: () => { releaseDeferredSave?.(); },
       selectRange: (start: number, end: number) => {
         promptRef.current?.focus();
         promptRef.current?.setSelectionRange(start, end);
+      },
+      selectExpandedRange: (start: number, end: number) => {
+        expandedRef.current?.focus();
+        expandedRef.current?.setSelectionRange(start, end);
       },
       getText: () => (expandedRef.current ?? promptRef.current)?.value ?? "",
     },
@@ -226,14 +260,18 @@ function Harness() {
       <div style={{ padding: 16 }}>
         {view === "prompt" ? (
           <div className="session-workspace" data-active="true">
-            <PromptEditor ref={promptRef} id="session-prompt" label="Message" disabled={expanded} value={text} onChange={setText} />
-            {expanded && <ExpandedPromptEditor input={expandedRef} text={text} onChange={setText} onClose={() => setExpanded(false)} allowSnippetCreate={false} />}
+            <div className="composer-region">
+              <section className="owned-session prompt-surface">
+                <PromptEditor ref={promptRef} id="session-prompt" label="Message" disabled={expanded.open} covered={covered} value={text} onChange={setText} />
+              </section>
+            </div>
+            {expanded.open && <ExpandedPromptEditor input={expandedRef} text={text} onChange={setText} onClose={() => setExpanded(false)} allowSnippetCreate={expanded.allowCreate} />}
             <SnippetsDialog
               open={popup.open}
               options={popup.options}
               controller={controller}
               onInsert={body => {
-                document.querySelector<HTMLElement>(expanded ? ".expanded-prompt-dialog .prompt-editor" : "#session-prompt")?.dispatchEvent(new CustomEvent(snippetInsertEvent, { detail: body, cancelable: true }));
+                document.querySelector<HTMLElement>(expanded.open ? ".expanded-prompt-dialog .prompt-editor" : "#session-prompt")?.dispatchEvent(new CustomEvent(snippetInsertEvent, { detail: body, cancelable: true }));
               }}
               onClose={() => setPopup({ open: false, options: null })}
             />

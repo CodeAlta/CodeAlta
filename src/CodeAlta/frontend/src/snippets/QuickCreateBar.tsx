@@ -1,191 +1,242 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { Button, Card, InputGroup, SegmentedControl, Tag } from "@blueprintjs/core";
-import type { SnippetItem } from "#neoastra";
 import { showToast } from "../appToaster";
 import { AppIcon } from "../AppIcon";
 import { useShellLanguage } from "../shellLanguage";
-import type { SnippetScope } from "./snippetModel";
+import { matchSnippetGesture, scopeLabelKey, shortcutSlotStatus, type SnippetScope } from "./snippetModel";
 import type { SnippetsController } from "./snippetsContext";
 
-export type QuickCreatedSnippet = Readonly<{
-  snippet: SnippetItem;
-  displaced: SnippetItem | null;
+export type QuickCreateDraft = Readonly<{
+  id: number;
+  slot: number;
+  body: string;
+  defaultTitle: string;
+  defaultScope: SnippetScope;
 }>;
 
-const autoDismissMs = 10_000;
-
 /**
- * Compact floating confirmation bar shown right after quick-creating a snippet from selected text (`Ctrl+Shift+1..9`
- * or `Ctrl+Alt+1..9`). Allows immediate title edit, live scope switching (`Project | Space | Global`), or Undo while
- * the selected range remains highlighted in the prompt editor.
+ * Compact inline confirmation bar shown when quick-creating a snippet from selected text (`Ctrl+Shift+1..9`
+ * or `Ctrl+Alt+1..9`). Nothing is written to disk until the user confirms with `Enter` or Save; `Esc` or Cancel
+ * discards the draft cleanly while the selected range remains highlighted in the prompt editor.
  */
 export function QuickCreateBar({
-  created,
+  draft,
   controller,
-  onUpdate,
+  onChangeSlot,
+  savingRef,
   onDismiss,
 }: {
-  created: QuickCreatedSnippet;
+  draft: QuickCreateDraft;
   controller: SnippetsController;
-  onUpdate: (next: QuickCreatedSnippet) => void;
-  onDismiss: () => void;
+  onChangeSlot: (slot: number) => void;
+  savingRef: RefObject<boolean>;
+  onDismiss: (restoreFocus: boolean) => void;
 }) {
   const { t } = useShellLanguage();
-  const [title, setTitle] = useState(created.snippet.title);
-  const [busy, setBusy] = useState(false);
-  const [paused, setPaused] = useState(false);
-  const rootRef = useRef<HTMLDivElement>(null);
+  const [title, setTitle] = useState(draft.defaultTitle);
+  const [scope, setScope] = useState<SnippetScope>(draft.defaultScope);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const titleInputRef = useRef<HTMLInputElement>(null);
+  const cancelButtonRef = useRef<HTMLButtonElement>(null);
+  const barRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const input = titleInputRef.current;
+    if (input) {
+      input.focus();
+      input.select();
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!saving && barRef.current === document.activeElement) titleInputRef.current?.focus();
+  }, [saving, error]);
 
   useEffect(() => {
-    setTitle(created.snippet.title);
-  }, [created.snippet.id, created.snippet.title]);
+    setError(null);
+  }, [draft.slot, scope]);
 
-  useEffect(() => {
-    if (paused || busy) return;
-    const timer = window.setTimeout(onDismiss, autoDismissMs); // not a limit
-    return () => window.clearTimeout(timer);
-  }, [paused, busy, created.snippet.id, created.snippet.scope, created.snippet.title, onDismiss]);
+  const trimmedTitle = title.trim();
+  const slotStatus = shortcutSlotStatus(controller.items, scope, draft.slot, null);
 
-  const currentScope = created.snippet.scope as SnippetScope;
-
-  function failed(status: string) {
-    showToast({ intent: "danger", message: status === "conflict" || status === "not_found"
-      ? t("This snippet changed on disk. Reload to see the latest version.") : t("The operation did not complete.") }, "snippet-change-failed");
-  }
-
-  async function commitTitle() {
-    const trimmed = title.trim();
-    if (!trimmed || trimmed === created.snippet.title || busy) {
-      setTitle(created.snippet.title);
+  async function confirmSave() {
+    if (savingRef.current || !controller.available) return;
+    if (!trimmedTitle) {
+      setError(t("Enter a title for the snippet."));
+      titleInputRef.current?.focus();
       return;
     }
-    setBusy(true);
+    if ((scope === "project" && !controller.projectId) || (scope === "space" && !controller.spaceId)) return;
+    savingRef.current = true;
+    // Disabled controls lose focus to the page. Keep Escape here until the write settles.
+    barRef.current?.focus({ preventScroll: true });
+    setSaving(true);
+    setError(null);
     try {
       const reply = await controller.save({
-        scope: currentScope,
-        id: created.snippet.id,
-        title: trimmed,
-        body: created.snippet.body,
-        shortcut: created.snippet.shortcut,
-        expectedRevision: created.snippet.revision,
-        replaceShortcut: false,
+        scope,
+        title: trimmedTitle,
+        body: draft.body,
+        shortcut: draft.slot,
+        // A stale or incomplete list must not authorize displacement without a warning.
+        replaceShortcut: !!slotStatus.sameScopeHolder,
       });
+      if (!barRef.current || !savingRef.current) return;
       if (reply.status === "ok" && reply.snippet) {
-        onUpdate({ ...created, snippet: reply.snippet });
+        showToast({
+          intent: "success",
+          icon: <AppIcon name="check" size={16} />,
+          message: t("Saved {title} on Ctrl+{slot}", { title: `“${reply.snippet.title}”`, slot: draft.slot }),
+          timeout: 3500,
+        }, "snippet-saved");
+        onDismiss(barRef.current.contains(document.activeElement));
       } else {
-        setTitle(created.snippet.title);
-        failed(reply.status);
+        setError(reply.message || t("Could not save the snippet."));
       }
+    } catch {
+      if (barRef.current) setError(t("Could not save the snippet."));
     } finally {
-      setBusy(false);
-    }
-  }
-
-  async function changeScope(nextScope: string) {
-    if (nextScope === currentScope || busy) return;
-    const target = nextScope as SnippetScope;
-    setBusy(true);
-    try {
-      const reply = await controller.move(created.snippet, created.displaced, target, title.trim() || created.snippet.title);
-      if (reply.status === "ok" && reply.snippet) {
-        onUpdate({ snippet: reply.snippet, displaced: reply.displaced });
-      } else failed(reply.status);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function undo() {
-    if (busy) return;
-    setBusy(true);
-    try {
-      const reply = await controller.remove(created.snippet, created.displaced);
-      // A newer quick-create may have replaced this bar while Undo was in flight.
-      if (!rootRef.current) return;
-      if (reply.status === "ok") onDismiss();
-      else failed(reply.status);
-    } finally {
-      setBusy(false);
+      // A context change may have unmounted us and given the editor's lock to a new draft.
+      if (barRef.current) {
+        savingRef.current = false;
+        setSaving(false);
+      }
     }
   }
 
   return <Card
-    ref={rootRef}
+    ref={barRef}
+    tabIndex={-1}
     elevation={2}
     compact
     className="snippet-quick-bar"
-    role="status"
-    aria-label={t("Saved as snippet")}
-    onMouseEnter={() => setPaused(true)}
-    onMouseLeave={() => { if (!rootRef.current?.contains(document.activeElement)) setPaused(false); }}
-    onFocusCapture={() => setPaused(true)}
-    onBlurCapture={event => {
-      if (!rootRef.current?.contains(event.relatedTarget as Node | null)) {
-        setPaused(false);
-        if (!busy) void commitTitle();
-      }
+    role="region"
+    aria-label={t("Save as snippet")}
+    onKeyUpCapture={event => {
+      // Blueprint buttons synthesize a click on Enter key-up, even after an ignored key-down.
+      if (event.key === "Enter") event.stopPropagation();
     }}
-    onKeyDown={event => {
-      if (event.key === "Escape" && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+    onKeyDownCapture={event => {
+      const composing = event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
+      if (event.key === "Enter") {
+        if (composing && event.target === titleInputRef.current) return;
+        const confirm = !event.defaultPrevented && !composing && !event.repeat && !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey;
         event.preventDefault();
         event.stopPropagation();
-        onDismiss();
+        if (!confirm || savingRef.current) return;
+        if (cancelButtonRef.current?.contains(event.target as Node)) onDismiss(true);
+        else void confirmSave();
+        return;
+      }
+      if (event.defaultPrevented || composing) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!savingRef.current) onDismiss(true);
+        return;
+      }
+      const gesture = matchSnippetGesture({
+        key: event.key,
+        code: event.code,
+        ctrlKey: event.ctrlKey,
+        altKey: event.altKey,
+        shiftKey: event.shiftKey,
+        metaKey: event.metaKey,
+        repeat: event.repeat,
+        isComposing: event.nativeEvent.isComposing,
+        keyCode: event.nativeEvent.keyCode,
+        defaultPrevented: event.defaultPrevented,
+        getModifierState: key => event.nativeEvent.getModifierState(key),
+      });
+      if (gesture?.kind === "quickCreate") {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!savingRef.current) onChangeSlot(gesture.slot);
       }
     }}>
     <div className="snippet-quick-bar-row">
       <span className="snippet-quick-bar-lead">
         <AppIcon name="snippet" size={14} />
-        <strong>{t("Saved as snippet")}</strong>
-        {created.snippet.shortcut && <Tag minimal intent="primary" className="snippet-key-tag">Ctrl+{created.snippet.shortcut}</Tag>}
-        {created.displaced && created.snippet.shortcut && (
-          <Tag minimal intent="warning" className="snippet-displaced-tag">
-            {t("Replaces Ctrl+{slot} of {title}", { slot: created.snippet.shortcut, title: `“${created.displaced.title}”` })}
-          </Tag>
-        )}
+        <strong>{t("Save as snippet")}</strong>
+        <Tag minimal intent="primary" className="snippet-key-tag">Ctrl+{draft.slot}</Tag>
       </span>
       <InputGroup
+        inputRef={titleInputRef}
         small
         className="snippet-quick-bar-title"
         value={title}
         maxLength={80}
-        disabled={busy}
+        disabled={saving}
+        placeholder={t("Snippet title")}
         aria-label={t("Snippet title")}
-        onChange={event => setTitle(event.target.value)}
-        onKeyDown={event => {
-          if (event.key === "Enter" && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229 && !event.repeat) {
-            event.preventDefault();
-            void commitTitle();
-          }
+        onChange={event => {
+          setTitle(event.target.value);
+          if (error) setError(null);
         }}
       />
       <SegmentedControl
         small
         className="snippet-quick-bar-scope"
-        value={currentScope}
-        disabled={busy}
-        onValueChange={value => void changeScope(value)}
+        value={scope}
+        disabled={saving}
+        onValueChange={value => setScope(value as SnippetScope)}
         options={[
           { label: t("Project"), value: "project", disabled: !controller.projectId },
           { label: t("Space"), value: "space", disabled: !controller.spaceId },
           { label: t("Global"), value: "global" },
         ]}
       />
-      <Button
-        small
-        variant="minimal"
-        intent="warning"
-        icon={<AppIcon name="rewind" size={13} />}
-        disabled={busy}
-        onClick={() => void undo()}>
-        {t("Undo")}
-      </Button>
-      <Button
-        small
-        variant="minimal"
-        icon={<AppIcon name="close" size={13} />}
-        aria-label={t("Close")}
-        onClick={onDismiss}
-      />
+      <span className="snippet-quick-bar-actions">
+        <Button
+          size="small"
+          intent="primary"
+          loading={saving}
+          disabled={saving || !trimmedTitle}
+          endIcon={<kbd>Enter</kbd>}
+          onClick={() => void confirmSave()}>
+          {t("Save")}
+        </Button>
+        <Button
+          ref={cancelButtonRef}
+          size="small"
+          variant="minimal"
+          disabled={saving}
+          endIcon={<kbd>Esc</kbd>}
+          onClick={() => onDismiss(true)}>
+          {t("Cancel")}
+        </Button>
+      </span>
     </div>
+    {slotStatus.sameScopeHolder && (
+      <div className="snippet-quick-bar-notice">
+        <Tag
+          minimal
+          intent="warning"
+          className="snippet-displaced-tag"
+          icon={<AppIcon name="warning" size={12} />}
+          title={t("Replaces Ctrl+{slot} of {title}", { slot: draft.slot, title: `“${slotStatus.sameScopeHolder.title}”` })}>
+          {t("Replaces Ctrl+{slot} of {title}", { slot: draft.slot, title: `“${slotStatus.sameScopeHolder.title}”` })}
+        </Tag>
+      </div>
+    )}
+    {slotStatus.higherScopeHolder && (
+      <div className="snippet-quick-bar-notice">
+        <Tag
+          minimal
+          intent="none"
+          className="snippet-override-tag"
+          icon={<AppIcon name="info" size={12} />}
+          title={t("Overridden by {scope}", { scope: `${t(scopeLabelKey(slotStatus.higherScopeHolder.scope))} (${slotStatus.higherScopeHolder.title})` })}>
+          {t("Overridden by {scope}", { scope: t(scopeLabelKey(slotStatus.higherScopeHolder.scope)) })}
+        </Tag>
+      </div>
+    )}
+    {error && (
+      <div className="snippet-quick-bar-error" role="alert">
+        <AppIcon name="error" size={13} />
+        <span>{error}</span>
+      </div>
+    )}
   </Card>;
 }

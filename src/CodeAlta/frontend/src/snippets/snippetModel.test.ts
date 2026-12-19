@@ -41,6 +41,10 @@ test("matchSnippetGesture matches Ctrl+1..9 recall, Ctrl+Shift+1..9 quick-create
   assert.deepEqual(matchSnippetGesture({ key: "3", code: "Digit3", ctrlKey: true, altKey: true, getModifierState: () => false }), { kind: "quickCreate", slot: 3 });
   // European AltGr+3 (typing `#` or `{`) must NEVER be intercepted.
   assert.equal(matchSnippetGesture({ key: "#", code: "Digit3", ctrlKey: true, altKey: true, getModifierState: mod => mod === "AltGraph" }), null);
+  // Windows can expose AltGr as Ctrl+Alt alone. Leave printable symbols and dead keys to the layout.
+  for (const key of ["#", "{", "Dead"]) {
+    assert.equal(matchSnippetGesture({ key, code: "Digit3", ctrlKey: true, altKey: true, getModifierState: () => false }), null);
+  }
   // Repeat, composing, metaKey, and defaultPrevented are ignored.
   assert.equal(matchSnippetGesture({ key: "1", code: "Digit1", ctrlKey: true, repeat: true }), null);
   assert.equal(matchSnippetGesture({ key: "1", code: "Digit1", ctrlKey: true, isComposing: true }), null);

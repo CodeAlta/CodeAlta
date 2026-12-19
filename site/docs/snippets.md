@@ -15,8 +15,10 @@ Prompt snippets store reusable text that you insert at the cursor in the prompt 
 
 Select text in the prompt editor and press `Ctrl+Shift+1` through `Ctrl+Shift+9` (or `Ctrl+Alt+1`–`Ctrl+Alt+9` on keyboards without AltGr).
 
-- The selected text is saved immediately in the current **Project** scope (or **Global** in chats without a project) and assigned to that shortcut slot.
-- Use the bar above the prompt to rename the snippet, move it to another scope, or click **Undo**. Moving or undoing restores the previous shortcut in the scope you leave. If either snippet has changed, open **Settings > Snippets** to review it.
+- A confirmation bar opens above the prompt while the selected text stays highlighted; nothing is saved yet.
+- Edit the title and choose **Project**, **Space**, or **Global**. The default is **Project**, or **Global** in a chat without a project. To change the shortcut, press another `Ctrl+Shift+1`–`Ctrl+Shift+9` combination in the bar.
+- The bar shows which snippet will lose the shortcut in that scope and whether a higher-priority scope overrides it. Reassigning a shortcut keeps the previous snippet.
+- Press `Enter` or click **Save** to create the snippet. To discard the draft before saving, press `Esc` or click **Cancel**.
 - Pressing `Ctrl+Shift+1`–`Ctrl+Shift+9` with no text selected opens the Snippets popup in **Add snippet** mode with that shortcut preselected.
 
 ## Scopes and shortcut overrides

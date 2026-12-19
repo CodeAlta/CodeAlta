@@ -59,7 +59,7 @@ export function useSnippets({
     if (!epoch) return { status: "unavailable", snippet: null, displaced: null, message: null };
     try {
       const reply = await call(epoch);
-      if (reply.status === "ok" || reply.status === "conflict") refresh();
+      if (reply.status === "ok" || reply.status === "conflict" || reply.status === "shortcut_taken") refresh();
       return reply;
     } catch {
       return { status: "write_failed", snippet: null, displaced: null, message: null };
@@ -79,33 +79,13 @@ export function useSnippets({
     replaceShortcut: input.replaceShortcut ?? false,
   })), [api, mutate, projectId, spaceId]);
 
-  const remove: SnippetsController["remove"] = useCallback((snippet, displaced) => mutate(expectedEpoch => api.delete({
-    expectedEpoch, projectId, spaceId, scope: snippet.scope, ...removalOf(snippet, displaced),
-  })), [api, mutate, projectId, spaceId]);
-
-  const move: SnippetsController["move"] = useCallback((snippet, displaced, targetScope, title) => mutate(expectedEpoch => api.move({
-    expectedEpoch, projectId, spaceId, sourceScope: snippet.scope, targetScope,
-    targetProjectId: targetScope === "project" ? projectId : null,
-    targetSpaceId: targetScope === "space" ? spaceId : null,
-    replaceShortcut: true,
-    edits: { title, body: snippet.body, shortcut: snippet.shortcut },
-    ...removalOf(snippet, displaced),
-  })), [api, mutate, projectId, spaceId]);
-
   return useMemo(() => ({
     available: !!epoch,
     epoch, projectId, projectName, spaceId, spaceName,
     items: listing?.context === context ? listing.items : [],
     loading: !!epoch && loading,
-    refresh, save, remove, move, openSettings, openPopup,
-  }), [epoch, projectId, projectName, spaceId, spaceName, listing, context, loading, refresh, save, remove, move, openSettings, openPopup]);
-}
-
-function removalOf(snippet: SnippetItem, displaced: SnippetItem | null) {
-  return {
-    id: snippet.id, expectedRevision: snippet.revision,
-    restoreId: displaced?.id ?? null, restoreRevision: displaced?.revision ?? null,
-  };
+    refresh, save, openSettings, openPopup,
+  }), [epoch, projectId, projectName, spaceId, spaceName, listing, context, loading, refresh, save, openSettings, openPopup]);
 }
 
 export function useSnippetWatch(api: SnippetsApi, epoch: string | null, refresh: () => void) {

@@ -37,8 +37,8 @@
 .snippet-quick-bar {
   margin-bottom: 6px;
   padding: 6px 10px;
-  border: 1px solid color-mix(in srgb, var(--accent, #2d72d2) 40%, var(--border, rgba(128, 128, 128, 0.3)));
-  background: var(--surface-elevated, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line));
+  background: var(--panel-2);
 }
 
 .snippet-quick-bar-row {
@@ -66,6 +66,60 @@
   flex: 0 0 auto;
 }
 
+.snippet-quick-bar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+
+.snippet-quick-bar-actions kbd {
+  margin-left: 2px;
+  padding: 0 5px;
+  border: 1px solid var(--line-strong, rgba(128, 128, 128, 0.35));
+  border-bottom-width: 1px;
+  border-radius: 4px;
+  background: var(--panel, transparent);
+  color: inherit;
+  font-size: 0.7rem;
+  line-height: 1.5;
+}
+
+.snippet-quick-bar-actions .bp6-intent-primary kbd {
+  border-color: rgb(255 255 255 / 0.45);
+  background: transparent;
+  color: inherit;
+}
+
+.snippet-quick-bar-notice {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.snippet-quick-bar-error {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+  color: var(--red);
+}
+
+.expanded-prompt-panes:has(> .snippet-quick-bar) {
+  /* Let the dialog body scroll rather than collapse Monaco below two lines. */
+  min-height: min-content;
+  grid-template-rows: auto minmax(64px, 1fr);
+  gap: 8px;
+}
+
+.expanded-prompt-panes > .snippet-quick-bar {
+  margin-bottom: 0;
+}
+
 .snippet-key-tag {
   font-family: var(--font-mono, monospace);
   font-size: 0.75rem;
@@ -81,9 +135,10 @@
   font-size: 0.74rem;
 }
 
-/* The snippet that lost its shortcut: its title is cut rather than letting the bar grow a line. */
-.snippet-displaced-tag.bp6-tag {
-  max-width: 300px;
+/* The snippet that will lose its shortcut: cut long titles rather than wrapping awkwardly. */
+.snippet-displaced-tag.bp6-tag,
+.snippet-override-tag.bp6-tag {
+  max-width: 100%;
 }
 
 /* Session Snippets popup dialog */

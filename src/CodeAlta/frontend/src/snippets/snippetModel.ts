@@ -46,7 +46,8 @@ export function matchSnippetGesture(event: SnippetKeyEvent): SnippetGesture | nu
   if (slot === null) return null;
   if (!event.shiftKey && !event.altKey) return { kind: "recall", slot };
   if (event.shiftKey && !event.altKey) return { kind: "quickCreate", slot };
-  if (event.altKey && !event.shiftKey && !event.getModifierState?.("AltGraph")) {
+  // Windows can report AltGr as Ctrl+Alt alone. Only take an actual digit, never a layout symbol or dead key.
+  if (event.altKey && !event.shiftKey && event.key === String(slot) && !event.getModifierState?.("AltGraph")) {
     return { kind: "quickCreate", slot };
   }
   return null;

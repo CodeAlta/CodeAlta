@@ -20,7 +20,7 @@ The prompt is where you write to a session; the timeline above it shows what the
 | `F10` | Clear the queue |
 | `Alt+=` (`Ctrl+Alt+=` on macOS) | Write or edit an [equation](#equations) (CodeAlta Desktop) |
 | `Ctrl+M` | Insert a [model or agent prompt reference](#insert-a-model-or-agent-prompt) (CodeAlta Desktop) |
-| `Ctrl+Shift+S` | Open the [Prompt Snippets](../snippets.md) popup; `Ctrl+1`–`Ctrl+9` inserts a snippet and `Ctrl+Shift+1`–`Ctrl+Shift+9` saves the selection as one (CodeAlta Desktop) |
+| `Ctrl+Shift+S` | Open the [Prompt Snippets](../snippets.md) popup; `Ctrl+1`–`Ctrl+9` inserts a snippet and `Ctrl+Shift+1`–`Ctrl+Shift+9` opens the confirmation bar to save the selection as one (CodeAlta Desktop) |
 
 An empty prompt names the keys that are its own: `?` opens the help, `/` the commands and `!` takes a [shell command](#shell-commands), at the start of a word `@` inserts a link to a file of the project and `#` an issue, a task, a plan or a session (see [Insert a reference](#insert-a-reference)), and `Ctrl+M` inserts a model (with its reasoning effort) or an agent prompt.
 

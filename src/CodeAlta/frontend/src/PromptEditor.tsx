@@ -12,7 +12,7 @@ import { promptTypeEvent } from "./promptTyping";
 import { useShellLanguage } from "./shellLanguage";
 import { SkillChoicesContext, skillMentionSpans, skillNames, type SkillChoices, type SkillMentionSpan } from "./skillMentions";
 import { maximumPromptLength, planPromptQuoteInsertion } from "./selectionComments/selectionComments";
-import { QuickCreateBar, type QuickCreatedSnippet } from "./snippets/QuickCreateBar";
+import { QuickCreateBar, type QuickCreateDraft } from "./snippets/QuickCreateBar";
 import { deriveSnippetTitle, findEffectiveSnippet, matchSnippetGesture, snippetInsertionText, type SnippetScope } from "./snippets/snippetModel";
 import { useSnippetsContext } from "./snippets/snippetsContext";
 import { spokenInsertion } from "./speech/spokenText";
@@ -30,6 +30,8 @@ export type PromptInput = Omit<MarkdownPromptEditorHandle, "reset"> & {
   insertQuote: (quote: string) => boolean;
   /** Inserts a reusable snippet at the caret/selection as one undoable edit with a brief visual highlight. */
   insertSnippet: (text: string) => boolean;
+  /** Consume Escape for a pending snippet, even when focus has moved to the dialog chrome. */
+  cancelSnippetDraft: () => boolean;
   /** Shows a text greyed at the caret that is no part of the prompt, of its draft or of undo; an empty text removes it. */
   setInterimText: (text: string) => void;
   /** Opens the equation editor on the formula at the caret, or on the selection, to write it back as LaTeX. */
@@ -65,8 +67,12 @@ export function PromptEditor({ ref, value, onChange, disabled = false, expanded 
   const editor = useRef<monaco.editor.IStandaloneCodeEditor>(null);
   const latest = useRef({ value, disabled, onType, attachmentReferences, snippets, allowSnippetCreate });
   latest.current = { value, disabled, onType, attachmentReferences, snippets, allowSnippetCreate };
-  const [quickCreated, setQuickCreated] = useState<QuickCreatedSnippet | null>(null);
-  const quickRequest = useRef(0);
+  const [quickDraft, setQuickDraft] = useState<QuickCreateDraft | null>(null);
+  const quickDraftRef = useRef<QuickCreateDraft | null>(null);
+  quickDraftRef.current = quickDraft;
+  const nextDraftId = useRef(0);
+  const quickSaving = useRef(false);
+  const quickRange = useRef<{ startOffset: number; endOffset: number } | null>(null);
   const snippetPulse = useRef<{ shown: monaco.editor.IEditorDecorationsCollection | null; timer: number | null }>({ shown: null, timer: null });
   const snippetMark = useRef<monaco.editor.IEditorDecorationsCollection | null>(null);
   // The formula at the caret (or the one given), or the selection, in the equation editor.
@@ -122,21 +128,28 @@ export function PromptEditor({ ref, value, onChange, disabled = false, expanded 
     snippetMark.current?.set([]);
   }, []);
 
-  const dismissQuickCreate = useCallback(() => {
-    quickRequest.current++;
-    setQuickCreated(null);
+  const dismissQuickCreate = useCallback((restoreFocus = false) => {
+    quickSaving.current = false;
+    quickRange.current = null;
+    setQuickDraft(null);
     clearSnippetMark();
+    if (restoreFocus) base.current?.focus();
   }, [clearSnippetMark]);
 
-  // A kept-alive editor can change project while a save is in flight.
-  useLayoutEffect(() => {
-    dismissQuickCreate();
-    return () => { quickRequest.current++; };
-  }, [snippets?.epoch, snippets?.projectId, snippets?.spaceId, allowSnippetCreate, id, dismissQuickCreate]);
+  const cancelSnippetDraft = useCallback(() => {
+    if (!quickDraftRef.current) return false;
+    // Once confirmed, Escape cannot undo the write. Keep its progress or retry UI visible.
+    if (!quickSaving.current) dismissQuickCreate(true);
+    return true;
+  }, [dismissQuickCreate]);
 
-  // Dismiss quick-create visual when the prompt is cleared (e.g. after sending).
+  useLayoutEffect(() => {
+    dismissQuickCreate(false);
+  }, [snippets?.available, snippets?.epoch, snippets?.projectId, snippets?.spaceId, allowSnippetCreate, disabled, covered, expanded, id, dismissQuickCreate]);
+
+  // Dismiss quick-create draft when the prompt is cleared (e.g. after sending).
   useEffect(() => {
-    if (!value) dismissQuickCreate();
+    if (!value) dismissQuickCreate(false);
   }, [value, dismissQuickCreate]);
 
   const insertSnippetText = useCallback((body: string): boolean => {
@@ -194,9 +207,16 @@ export function PromptEditor({ ref, value, onChange, disabled = false, expanded 
     else snippetMark.current = instance.createDecorationsCollection(decorations);
   }, []);
 
+  const updateQuickDraftSlot = useCallback((slot: number) => {
+    const current = quickDraftRef.current;
+    if (!current || current.slot === slot) return;
+    if (quickRange.current) markSelectionAsSnippet(quickRange.current.startOffset, quickRange.current.endOffset, slot);
+    setQuickDraft(prev => prev && prev.id === current.id ? { ...prev, slot } : prev);
+  }, [markSelectionAsSnippet]);
+
   const handlePromptKeyDown: KeyboardEventHandler<HTMLDivElement> = event => {
     const controller = latest.current.snippets;
-    if (controller?.available && !latest.current.disabled) {
+    if (controller?.available && !latest.current.disabled && !covered) {
       if (!event.defaultPrevented && !event.repeat && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229
         && event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey && event.key.toLowerCase() === "s") {
         event.preventDefault();
@@ -217,10 +237,9 @@ export function PromptEditor({ ref, value, onChange, disabled = false, expanded 
         defaultPrevented: event.defaultPrevented,
         getModifierState: key => event.nativeEvent.getModifierState(key),
       });
-      if (event.key === "Escape" && quickCreated && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229 && !event.defaultPrevented) {
+      if (event.key === "Escape" && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229 && !event.defaultPrevented && cancelSnippetDraft()) {
         event.preventDefault();
         event.stopPropagation();
-        dismissQuickCreate();
         return;
       }
       if (gesture && (gesture.kind === "recall" || latest.current.allowSnippetCreate)) {
@@ -243,27 +262,26 @@ export function PromptEditor({ ref, value, onChange, disabled = false, expanded 
           return;
         }
         if (gesture.kind === "quickCreate") {
+          if (quickSaving.current) return;
           const instance = editor.current, model = instance?.getModel();
           const selection = instance?.getSelection();
           const startOffset = selection && model ? model.getOffsetAt(selection.getStartPosition()) : 0;
           const endOffset = selection && model ? model.getOffsetAt(selection.getEndPosition()) : 0;
           const selectedText = selection && model && startOffset !== endOffset ? model.getValueInRange(selection) : "";
           if (selectedText.trim().length > 0) {
-            const scope: SnippetScope = controller.projectId ? "project" : "global";
-            const title = deriveSnippetTitle(selectedText);
-            dismissQuickCreate();
-            const request = quickRequest.current;
-            const version = model?.getVersionId();
-            void controller.save({ scope, title, body: selectedText, shortcut: gesture.slot, replaceShortcut: true }).then(reply => {
-              if (request !== quickRequest.current || editor.current !== instance) return;
-              if (reply.status === "ok" && reply.snippet) {
-                if (version === model?.getVersionId()) markSelectionAsSnippet(startOffset, endOffset, gesture.slot);
-                setQuickCreated({ snippet: reply.snippet, displaced: reply.displaced });
-              } else {
-                showToast({ intent: "danger", message: reply.message || t("Could not save the snippet."), timeout: 5000 }, "snippet-save-failed");
-              }
+            const defaultScope: SnippetScope = controller.projectId ? "project" : "global";
+            const defaultTitle = deriveSnippetTitle(selectedText);
+            quickRange.current = { startOffset, endOffset };
+            markSelectionAsSnippet(startOffset, endOffset, gesture.slot);
+            setQuickDraft({
+              id: ++nextDraftId.current,
+              slot: gesture.slot,
+              body: selectedText,
+              defaultTitle,
+              defaultScope,
             });
           } else {
+            dismissQuickCreate(false);
             controller.openPopup({ mode: "add", presetShortcut: gesture.slot, presetBody: latest.current.value });
           }
           return;
@@ -319,19 +337,21 @@ export function PromptEditor({ ref, value, onChange, disabled = false, expanded 
       return true;
     },
     insertSnippet: insertSnippetText,
+    cancelSnippetDraft,
     setInterimText: text => { interim.current.text = text; showInterim(); },
     editEquation: () => equations.open(),
     openModelPicker: () => { if (!latest.current.disabled) host.current?.dispatchEvent(new CustomEvent(promptPickerOpenEvent, { detail: "model" })); },
     replaceRange: (start, end, text) => base.current?.replaceRange(start, end, text),
     replaceText: text => base.current?.replaceText(text),
-  }), [insertSnippetText]);
+  }), [insertSnippetText, cancelSnippetDraft]);
   return <>
-    {quickCreated && snippets && (
+    {quickDraft && snippets && (
       <QuickCreateBar
-        key={quickRequest.current}
-        created={quickCreated}
+        key={quickDraft.id}
+        draft={quickDraft}
         controller={snippets}
-        onUpdate={next => setQuickCreated(current => current === quickCreated ? next : current)}
+        onChangeSlot={updateQuickDraftSlot}
+        savingRef={quickSaving}
         onDismiss={dismissQuickCreate}
       />
     )}
@@ -365,6 +385,7 @@ export function PromptEditor({ ref, value, onChange, disabled = false, expanded 
       onCompositionStart={onCompositionStart}
       onContentChange={(next, previous, changes) => {
         latest.current.attachmentReferences?.follow(previous, next, changes);
+        if (quickDraftRef.current) dismissQuickCreate(false);
         markSkills();
       }}
       onSelectionChange={() => {
@@ -408,7 +429,7 @@ export function PromptEditor({ ref, value, onChange, disabled = false, expanded 
           node.removeEventListener(snippetInsertEvent, insertFromEvent);
           if (snippetPulse.current.timer !== null) window.clearTimeout(snippetPulse.current.timer);
           snippetPulse.current = { shown: null, timer: null };
-          quickRequest.current++;
+          quickRange.current = null;
           snippetMark.current = null;
           detachMath();
           equationAction.dispose();
