@@ -79,8 +79,9 @@ dialog.model-reference-palette[open] > .app-window > .app-window-body > footer.r
   height: 36px; min-height: 36px; max-height: 36px; box-sizing: border-box; overflow: hidden; }
 dialog.model-reference-palette footer.reference-hint > span:not(.model-reference-preview) { flex: none; white-space: nowrap; }
 .model-reference-preview { display: inline-flex; flex: 1 1 0; align-items: center; justify-content: flex-end; min-width: 0; margin-inline-start: auto; overflow: hidden; }
+/* The composer the picker opens from gives its plain buttons a taller minimum: the preview keeps the height of an effort dropdown. */
 dialog.model-reference-palette[open] footer.reference-hint button.model-reference-preview-button { appearance: none; margin: 0; display: inline-flex; align-items: center; gap: 5px; max-width: 100%; min-width: 0;
-  height: 24px; padding: 0 8px; border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--line)); border-radius: 5px;
+  height: 24px; min-height: 24px; padding: 0 8px; border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--line)); border-radius: 5px;
   box-sizing: border-box; background: var(--accent-soft); color: var(--text);
   font: 500 11.5px/22px var(--code-font); cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 dialog.model-reference-palette[open] footer.reference-hint .model-reference-preview-button:hover { border-color: var(--accent); }

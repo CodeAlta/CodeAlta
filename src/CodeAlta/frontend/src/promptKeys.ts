@@ -4,6 +4,12 @@
  */
 export const promptKeysHint = "? help · / commands · ! shell · @ file · # reference · Ctrl+M model/agent · Ctrl+Shift+S snippets" as const;
 
+/**
+ * The hint as a narrow editor wraps it: a line breaks only after a separator, so that a key stays with its word and no
+ * line starts with a separator.
+ */
+export function wrappingPromptKeysHint(hint: string): string { return hint.replace(/(?<!·) /gu, "\u00a0"); }
+
 /** Use the layout's M, falling back to the physical key for non-Latin letters, not punctuation or dead keys. */
 export function isModelReferenceKey(event: Readonly<{ key: string; code?: string; ctrlKey?: boolean; shiftKey?: boolean;
   altKey?: boolean; metaKey?: boolean; isComposing?: boolean; keyCode?: number; defaultPrevented?: boolean }>) {

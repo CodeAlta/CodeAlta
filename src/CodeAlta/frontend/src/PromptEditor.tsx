@@ -6,7 +6,7 @@ import { equationKey, equationKeybinding, useEquationEditing } from "./equationE
 import { keepEditContextSelection, MarkdownPromptEditor, type MarkdownPromptEditorHandle } from "./monaco/MarkdownPromptEditor";
 import { monaco } from "./monaco/monacoEnvironment";
 import { attachPromptMath } from "./promptMath";
-import { isModelReferenceKey, promptKeysHint } from "./promptKeys";
+import { isModelReferenceKey, promptKeysHint, wrappingPromptKeysHint } from "./promptKeys";
 import { promptPickerOpenEvent } from "./promptPicker";
 import { promptTypeEvent } from "./promptTyping";
 import { useShellLanguage } from "./shellLanguage";
@@ -366,7 +366,7 @@ export function PromptEditor({ ref, value, onChange, disabled = false, expanded 
       covered={covered}
       label={label}
       placeholder={hint ? `${t("Ask CodeAlta to work on this project…")}\n${hint}` : placeholder}
-      compactPlaceholder={hint}
+      compactPlaceholder={hint && wrappingPromptKeysHint(hint)}
       minHeight={promptEditorMinimum}
       maxHeight={248}
       padding={12}
