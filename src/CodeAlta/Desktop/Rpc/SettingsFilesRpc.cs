@@ -2,7 +2,9 @@ using CodeAlta.Catalog;
 using CodeAlta.Catalog.Issues;
 using CodeAlta.Catalog.PullRequests;
 using CodeAlta.Catalog.Skills;
+using CodeAlta.Catalog.Snippets;
 using CodeAlta.Catalog.StartPrompts;
+using CodeAlta.Core.IO;
 using NeoAstra.Rpc;
 
 namespace CodeAlta.Desktop.Rpc;
@@ -79,6 +81,9 @@ internal sealed class SettingsFilesService
     /// <summary>Gets the texts of the start prompts, whose files the page of prompts opens; null when it has none.</summary>
     internal StartPromptCatalog? StartPrompts { get; init; }
 
+    /// <summary>Gets the catalog of prompt snippets, whose files the page of snippets opens; null when it has none.</summary>
+    internal SnippetCatalog? Snippets { get; init; }
+
     /// <summary>
     /// Lists the files and the folders a page reads: <c>config</c>, <c>mcp</c>, <c>prompts</c>, <c>skills</c>,
     /// <c>plugins</c>, <c>colorSchemes</c> or <c>pullRequests</c>. Those of a project are listed with that project.
@@ -95,7 +100,7 @@ internal sealed class SettingsFilesService
         try
         {
             var platform = !DesktopFileReveal.Available ? null : OperatingSystem.IsWindows() ? "windows" : OperatingSystem.IsMacOS() ? "macos" : "linux";
-            return new("ok", [.. Page(request.Page, project.Root).Select(Location)], platform);
+            return new("ok", [.. Page(request.Page, project.Root, request.SpaceId).Select(Location)], platform);
         }
         catch (Exception exception) when (IsStorageFailure(exception))
         {
@@ -165,7 +170,7 @@ internal sealed class SettingsFilesService
         if (_projects is null || _folders is null || _view is null) return ("unavailable", null);
         if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return ("stale_epoch", null);
         if (request.Kind is not { Length: > 0 and <= 32 } kind || request.Scope is not { Length: > 0 and <= 32 } scope
-            || request.Id is { Length: > MaximumNameLength } || request.Part is { Length: > 32 }) return ("invalid", null);
+            || request.Id is { Length: > MaximumNameLength } || request.Part?.Length > (kind == "snippet" ? 64 : 32)) return ("invalid", null);
         var project = await SettingsProjectScope.ResolveAsync(_projects, request.ProjectId, cancellationToken).ConfigureAwait(false);
         if (project.Status != "ok") return (project.Status, null);
         try
@@ -175,8 +180,9 @@ internal sealed class SettingsFilesService
                 "prompt" => Prompt(request.Part, scope, request.Id, project),
                 "pullRequest" => PullRequest(scope, request.Id, project.Root),
                 "startPrompt" => StartPromptFile(scope, request.Id, project.Root),
+                "snippet" => SnippetFile(scope, request.Id, request.Part, project),
                 // "config" is a page and the kind of its files; the kind of the others is the name of their page.
-                _ => Page(kind, project.Root).Where(entry => entry.Kind == kind && entry.Scope == scope && string.Equals(entry.Id, request.Id, StringComparison.Ordinal))
+                _ => Page(kind, project.Root, scope == "Space" ? request.Id : null).Where(entry => entry.Kind == kind && entry.Scope == scope && string.Equals(entry.Id, request.Id, StringComparison.Ordinal))
                     .Select(static entry => (Entry?)entry).FirstOrDefault(),
             };
             return entry is null ? ("invalid", null) : ("ok", entry);
@@ -188,7 +194,7 @@ internal sealed class SettingsFilesService
     }
 
     // The files and the folders of a page, in the order the page shows them.
-    private IEnumerable<Entry> Page(string? page, string? projectRoot)
+    private IEnumerable<Entry> Page(string? page, string? projectRoot, string? spaceId)
     {
         var global = _projects!.Options.GlobalRoot;
         switch (page)
@@ -241,6 +247,23 @@ internal sealed class SettingsFilesService
                 yield return new("pullRequests", Global, null, _pullRequests.GlobalFolder, Folder: true, Owned: true);
                 if (projectRoot is not null) yield return new("pullRequests", Project, null, PullRequestPromptCatalog.ProjectFolder(projectRoot), Folder: true, Owned: true);
                 break;
+            case "snippets":
+                if (Snippets is null) break;
+                LinkFreePath.Check(global, Snippets.GlobalFolder);
+                yield return new("snippets", Global, "global", Snippets.GlobalFolder, Folder: true, Owned: true);
+                if (SnippetCatalog.IsValidSpaceId(spaceId))
+                {
+                    var folder = Snippets.SpaceFolder(spaceId!);
+                    LinkFreePath.Check(global, folder);
+                    yield return new("snippets", "Space", spaceId, folder, Folder: true, Owned: true);
+                }
+                if (projectRoot is not null)
+                {
+                    var folder = SnippetCatalog.ProjectFolder(projectRoot);
+                    LinkFreePath.Check(projectRoot, folder);
+                    yield return new("snippets", Project, "project", folder, Folder: true, Owned: true);
+                }
+                break;
             case "memory":
                 var memoryRoot = Path.Combine(global, "memory");
                 yield return new("memory", Global, "root", memoryRoot, Folder: true, Owned: true);
@@ -280,6 +303,33 @@ internal sealed class SettingsFilesService
             ? new("startPrompt", scope, key, path, Folder: false, Root: project ? StartPromptCatalog.ProjectFolder(projectRoot!) : StartPrompts.GlobalFolder) : null;
     }
 
+    // The file of a prompt snippet in global, space (`part` holds spaceId), or project scope.
+    private Entry? SnippetFile(string scope, string? id, string? part, SettingsProjectScope.Resolution project)
+    {
+        var projectRoot = project.Root;
+        if (Snippets is null || !SnippetCatalog.IsValidId(id) || !SnippetCatalog.TryParseScope(scope, out var parsedScope)) return null;
+        if (parsedScope == SnippetScope.Project && projectRoot is null) return null;
+        if (parsedScope == SnippetScope.Space && !SnippetCatalog.IsValidSpaceId(part)) return null;
+        var snippet = Snippets.Get(parsedScope, id!, parsedScope == SnippetScope.Space ? part : null, parsedScope == SnippetScope.Project ? projectRoot : null);
+        if (snippet is null && parsedScope == SnippetScope.Project)
+        {
+            foreach (var inherited in ProjectResourceRoots.Inherited(project.Project))
+            {
+                if (Snippets.Get(parsedScope, id!, projectPath: inherited) is { } parent)
+                    return new("snippet", scope, parent.Id, parent.FilePath, Folder: false, ReadOnly: true, Root: SnippetCatalog.ProjectFolder(inherited));
+            }
+        }
+        if (snippet is null) return null;
+        var root = parsedScope switch
+        {
+            SnippetScope.Global => Snippets.GlobalFolder,
+            SnippetScope.Space => Snippets.SpaceFolder(part!),
+            SnippetScope.Project => SnippetCatalog.ProjectFolder(projectRoot!),
+            _ => null,
+        };
+        return root is null ? null : new("snippet", scope, snippet.Id, snippet.FilePath, Folder: false, Root: root);
+    }
+
     private static SettingsFileLocation Location(Entry entry)
     {
         var exists = entry.Folder ? Directory.Exists(entry.Path) : File.Exists(entry.Path);
@@ -301,8 +351,9 @@ internal sealed class SettingsFilesService
 /// <summary>Asks for the files and the folders of a page of Settings.</summary>
 /// <param name="ExpectedEpoch">The host epoch the page believes it is talking to.</param>
 /// <param name="ProjectId">The selected project, whose files are listed too; null for those of the user alone.</param>
-/// <param name="Page"><c>config</c>, <c>mcp</c>, <c>prompts</c>, <c>skills</c>, <c>plugins</c>, <c>colorSchemes</c> or <c>pullRequests</c>.</param>
-internal sealed record SettingsFilesListRequest(string? ExpectedEpoch, string? ProjectId, string? Page);
+/// <param name="Page"><c>config</c>, <c>mcp</c>, <c>prompts</c>, <c>skills</c>, <c>plugins</c>, <c>colorSchemes</c>, <c>snippets</c> or <c>pullRequests</c>.</param>
+/// <param name="SpaceId">The active space, for the snippets folder.</param>
+internal sealed record SettingsFilesListRequest(string? ExpectedEpoch, string? ProjectId, string? Page, string? SpaceId = null);
 
 /// <summary>The files and the folders of a page.</summary>
 /// <param name="Status"><c>ok</c>, <c>unavailable</c>, <c>stale_epoch</c>, <c>read_failed</c>, or why the project is not available.</param>
@@ -327,7 +378,7 @@ internal sealed record SettingsFileLocation(string Kind, string Scope, string? I
 /// <param name="Kind">The kind, as a listing gives it, or <c>prompt</c>, <c>startPrompt</c> or <c>pullRequest</c>.</param>
 /// <param name="Scope">The scope, as a listing gives it; the scope of the prompt or the source of the kind of pull request.</param>
 /// <param name="Id">The id, as a listing gives it; the id of the prompt or of the kind of pull request.</param>
-/// <param name="Part">For a prompt, <c>Agent</c> or <c>System</c>.</param>
+/// <param name="Part">For a prompt, <c>Agent</c> or <c>System</c>; for space snippets, the space id.</param>
 internal sealed record SettingsFileRequest(string? ExpectedEpoch, string? ProjectId, string? Kind, string? Scope, string? Id = null, string? Part = null);
 
 /// <summary>The answer to a request to open or to show: <c>ok</c>, <c>not_found</c>, <c>invalid</c>, <c>failed</c>, or why the host or the project is not available.</summary>

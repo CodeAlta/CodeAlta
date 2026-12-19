@@ -131,6 +131,7 @@ internal static class DesktopAltaTools
             .Add(host.Previews)
             .Add(host.ArtifactFonts)
             .Add(host.SpaceCatalog)
+            .Add(host.SnippetCatalog)
             .Add(host.SessionViewCatalog)
             .Add(host.RuntimeService)
             .Add(host.RuntimeService.SkillCatalog)

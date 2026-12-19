@@ -54,7 +54,7 @@ export function SettingsFileLocation({ path, label, missing = false, readOnly = 
 }
 
 const scopeLabel = (location: HostLocation): MessageKey => location.kind === "issues" ? (location.scope === "Local" ? "For me" : "For the team")
-  : location.scope === "Project" ? "Project" : location.scope === "BuiltIn" ? "Built-in" : "Global";
+  : location.scope === "Space" ? "Space" : location.scope === "Project" ? "Project" : location.scope === "BuiltIn" ? "Built-in" : "Global";
 const targetOf = (location: HostLocation): SettingsFileTarget => ({ kind: location.kind, scope: location.scope, id: location.id });
 
 /** The files of a page as the host lists them, and the two things a page does with one of them. */

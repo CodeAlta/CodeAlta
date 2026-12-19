@@ -519,3 +519,10 @@ export const reminder = Object.freeze({
 export const gitIssues = Object.freeze({
   search: async () => ({ status: "no_repository", epoch: "demo", provider: null, repository: null, issues: [], message: null }),
 });
+export const snippets = Object.freeze({
+  list: async () => ({ status: "unavailable", items: [], orphanSpaceIds: [] }),
+  save: async () => ({ status: "unavailable", snippet: null, displaced: null, message: null }),
+  delete: async () => ({ status: "unavailable", snippet: null, displaced: null, message: null }),
+  move: async () => ({ status: "unavailable", snippet: null, displaced: null, message: null }),
+  watch: async () => (async function* () { })(),
+});

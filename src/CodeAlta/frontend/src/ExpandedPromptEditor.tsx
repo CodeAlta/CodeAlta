@@ -8,11 +8,12 @@ import { ModelReferencePicker } from "./modelReference/ModelReferencePicker";
 import { useShellLanguage } from "./shellLanguage";
 import { PromptEditor, type PromptInput } from "./PromptEditor";
 
-export function ExpandedPromptEditor({ text, onChange, onClose, onPaste, attachments, input, attachmentReferences, onCompositionStart, allowModelReferences = true }: {
+export function ExpandedPromptEditor({ text, onChange, onClose, onPaste, attachments, input, attachmentReferences, onCompositionStart, allowModelReferences = true, allowSnippetCreate }: {
   text: string; onChange: (text: string) => void; onClose: () => void;
   onPaste?: ClipboardEventHandler<HTMLElement>; attachments?: ReactNode;
   input?: RefObject<PromptInput | null>; attachmentReferences?: AttachmentReferences;
   onCompositionStart?: () => void; allowModelReferences?: boolean;
+  allowSnippetCreate?: boolean;
 }) {
   const { t } = useShellLanguage();
   const ownInput = useRef<PromptInput>(null);
@@ -37,7 +38,7 @@ export function ExpandedPromptEditor({ text, onChange, onClose, onPaste, attachm
     }}>
     {attachments}
     <div className="expanded-prompt-panes">
-      <PromptEditor ref={editor} attachmentReferences={attachmentReferences} expanded label={t("Expanded prompt")}
+      <PromptEditor ref={editor} allowSnippetCreate={allowSnippetCreate} attachmentReferences={attachmentReferences} expanded label={t("Expanded prompt")}
         value={text} onChange={onChange} onPaste={onPaste} onCompositionStart={onCompositionStart}
         onKeyDown={event => {
           if (dispatchExpandedComposerKey({ ...event, isComposing: event.nativeEvent.isComposing,

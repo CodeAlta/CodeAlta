@@ -665,6 +665,70 @@ internal static class AltaScriptAnnotations
             Stdin = AltaStdinKind.None,
             Result = "MemoryPromotionPreview | MemoryPromoted",
         },
+        ["snippet list"] = new()
+        {
+            Values = new Dictionary<string, AltaValue>(StringComparer.Ordinal)
+            {
+                ["scope"] = AltaValue.Enum("project", "space", "global"),
+            },
+            Stdin = AltaStdinKind.None,
+            Result = "Snippet | Snippet[] | undefined",
+        },
+        ["snippet show"] = new()
+        {
+            Values = new Dictionary<string, AltaValue>(StringComparer.Ordinal)
+            {
+                ["scope"] = AltaValue.Enum("project", "space", "global"),
+            },
+            Required = ["id"],
+            Stdin = AltaStdinKind.None,
+            Result = "Snippet",
+        },
+        ["snippet create"] = new()
+        {
+            Values = new Dictionary<string, AltaValue>(StringComparer.Ordinal)
+            {
+                ["scope"] = AltaValue.Enum("project", "space", "global"),
+                ["shortcut"] = AltaValue.Enum("1", "2", "3", "4", "5", "6", "7", "8", "9"),
+            },
+            Required = ["title"],
+            Stdin = AltaStdinKind.Text,
+            StdinDescription = "Body text of the snippet (in place of `text`).",
+            Result = "Snippet",
+        },
+        ["snippet update"] = new()
+        {
+            Values = new Dictionary<string, AltaValue>(StringComparer.Ordinal)
+            {
+                ["scope"] = AltaValue.Enum("project", "space", "global"),
+                ["shortcut"] = AltaValue.Enum("1", "2", "3", "4", "5", "6", "7", "8", "9", "none"),
+            },
+            Required = ["id"],
+            Stdin = AltaStdinKind.Text,
+            StdinDescription = "Updated body text of the snippet (in place of `text`).",
+            Result = "Snippet",
+        },
+        ["snippet move"] = new()
+        {
+            Values = new Dictionary<string, AltaValue>(StringComparer.Ordinal)
+            {
+                ["to"] = AltaValue.Enum("project", "space", "global"),
+                ["from"] = AltaValue.Enum("project", "space", "global"),
+            },
+            Required = ["id", "to"],
+            Stdin = AltaStdinKind.None,
+            Result = "SnippetMoved",
+        },
+        ["snippet delete"] = new()
+        {
+            Values = new Dictionary<string, AltaValue>(StringComparer.Ordinal)
+            {
+                ["scope"] = AltaValue.Enum("project", "space", "global"),
+            },
+            Required = ["id"],
+            Stdin = AltaStdinKind.None,
+            Result = "SnippetDeleted",
+        },
     }.ToFrozenDictionary(StringComparer.Ordinal);
 
     /// <summary>The TypeScript declarations of the records.</summary>
@@ -1531,6 +1595,46 @@ internal static class AltaScriptAnnotations
           applied: true;
           targetPath: string;
           diff?: string;
+        }
+
+        type SnippetScope = "project" | "space" | "global";
+
+        interface Snippet extends AltaRecord {
+          type: "alta.snippet";
+          id: string;
+          scope: SnippetScope;
+          spaceId?: string | null;
+          title: string;
+          shortcut?: number | null;
+          effectiveShortcut?: number | null;
+          overriddenBy?: SnippetScope | null;
+          revision: string;
+          file: string;
+          updated: string;
+          body?: string;
+          displacedId?: string;
+          displacedTitle?: string;
+        }
+
+        interface SnippetMoved extends AltaRecord {
+          type: "alta.snippet.moved";
+          id: string;
+          fromScope: SnippetScope;
+          toScope: SnippetScope;
+          spaceId?: string | null;
+          title: string;
+          shortcut?: number | null;
+          revision: string;
+          file: string;
+          displacedId?: string | null;
+        }
+
+        interface SnippetDeleted extends AltaRecord {
+          type: "alta.snippet.deleted";
+          id: string;
+          scope: SnippetScope;
+          spaceId?: string | null;
+          title?: string;
         }
         """;
 }

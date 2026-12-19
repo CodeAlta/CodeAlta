@@ -70,6 +70,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
         RetentionProtection = retentionProtection;
         ProjectCatalog = projectCatalog;
         SpaceCatalog = new SpaceCatalog(projectCatalog);
+        SnippetCatalog = new CodeAlta.Catalog.Snippets.SnippetCatalog(catalogOptions);
         SessionViewCatalog = sessionViewCatalog;
         SessionJournals = sessionViewCatalog.JournalStore.CreateJournalCatalog();
         SkillCatalog = skillCatalog;
@@ -406,6 +407,11 @@ public sealed class CodeAltaHost : IAsyncDisposable
     /// Gets the catalog of the spaces: the groups of projects the user works on together.
     /// </summary>
     public SpaceCatalog SpaceCatalog { get; }
+
+    /// <summary>
+    /// Gets the catalog of reusable prompt snippets across global, space, and project scopes.
+    /// </summary>
+    public CodeAlta.Catalog.Snippets.SnippetCatalog SnippetCatalog { get; }
 
     /// <summary>
     /// Gets what gives the sessions of the host the identity of their space; it gives the usual settings in a host

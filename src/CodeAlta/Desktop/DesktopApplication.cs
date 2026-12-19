@@ -1904,6 +1904,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         builder.AddPullRequestPromptsService(new PullRequestPromptsService(pullRequestPrompts, host.ProjectCatalog, epoch));
         var startPrompts = new CodeAlta.Catalog.StartPrompts.StartPromptCatalog(host.CatalogOptions);
         builder.AddStartPromptsService(new StartPromptsService(startPrompts, host.ProjectCatalog, epoch));
+        builder.AddSnippetsService(new SnippetsService(host.SnippetCatalog, host.ProjectCatalog, host.SpaceCatalog, epoch));
         builder.AddSpacesService(new SpacesService(host.SpaceCatalog, spaceView, host.RuntimeService.ListOverview, () => SessionsWaitingAsync(host), epoch, id => host.Commands.MoveSpaceChatsAsync(id, CodeAlta.Catalog.SpaceDescriptor.DefaultId))
         {
             Fallbacks = () => host.Commands.LastFallbacks,
@@ -2010,6 +2011,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         builder.AddSettingsFilesService(new SettingsFilesService(host.ProjectCatalog, epoch, diskFolders, state.EditorView!, agentPrompts, skills, state.McpServers, pullRequestPrompts)
         {
             StartPrompts = startPrompts,
+            Snippets = host.SnippetCatalog,
         });
         // A link of the Markdown that the window shows: an address of the web for the system browser, a
         // file for the code editor. A relative path starts from the folder the session works in.

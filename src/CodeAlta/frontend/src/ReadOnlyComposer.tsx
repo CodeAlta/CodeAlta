@@ -5,6 +5,7 @@ import { ActivitySpinner } from "./ActivitySpinner";
 import { createDraftIndicators, persistDraft, restoreDraft } from "./promptDraft";
 import type { useLocalDraftImages } from "./useLocalDraftImages";
 import { equationKey, type PromptInput } from "./PromptEditor";
+import { useSnippetsContext } from "./snippets/useSnippets";
 import { dispatchComposerKey, dispatchTransientComposerKey } from "./composerKeyboard";
 import { AppIcon } from "./AppIcon";
 import { ComposerSurface } from "./ComposerSurface";
@@ -61,6 +62,7 @@ export function ReadOnlyComposer({ sessionId, provider, draftIndicators, reason,
   shell?: Readonly<{ store: ShellCommands; target: ShellCommandTarget | null; slot: HTMLElement | null }>;
 }) {
   const { t } = useShellLanguage();
+  const snippets = useSnippetsContext();
   const [draft, setDraft] = useState(() => ({ text: restoreDraft(key => localStorage.getItem(key), sessionId), editGeneration: null as number | null }));
   const readLocal = () => localDraft ? localDraft.read() : null;
   const text = useSyncExternalStore(localDraft?.subscribe ?? noSubscription, readLocal, readLocal) ?? draft.text;
@@ -150,7 +152,7 @@ export function ReadOnlyComposer({ sessionId, provider, draftIndicators, reason,
       {localDraft?.busy ? <ActivitySpinner size={14} /> : <AppIcon name="prompt" size={14} />}
       <span className="composer-foreground-text">{localDraft?.busy && busyStatus ? busyStatus : t(localDraft?.busy ? "Creating session…" : localDraft ? "Prompt ready" : "Draft only")}</span>
     </span>}
-    expandedEditor={expanded && <ExpandedPromptEditor allowModelReferences={!!localDraft && !localDraft.busy && !shellPrompt.mode} input={localImages?.expandedInput} attachmentReferences={localImages?.references} text={text} onChange={edit} onPaste={refuseImagePaste} onCompositionStart={localImages?.invalidate} attachments={localDraft && localImages ? localImages.attachments : imageNotice && <p role="status">{t("Images cannot be pasted or transferred from a local/read-only draft. Open an owned session with a supported model first; nothing was transferred.")}</p>} onClose={() => { localImages?.invalidate(); setExpanded(false); }} />}
+    expandedEditor={expanded && <ExpandedPromptEditor allowModelReferences={!!localDraft && !localDraft.busy && !shellPrompt.mode} allowSnippetCreate={!!localDraft && !localDraft.busy} input={localImages?.expandedInput} attachmentReferences={localImages?.references} text={text} onChange={edit} onPaste={refuseImagePaste} onCompositionStart={localImages?.invalidate} attachments={localDraft && localImages ? localImages.attachments : imageNotice && <p role="status">{t("Images cannot be pasted or transferred from a local/read-only draft. Open an owned session with a supported model first; nothing was transferred.")}</p>} onClose={() => { localImages?.invalidate(); setExpanded(false); }} />}
     notice={<>{localDraft?.notice}{shellNotice && <p role="status">{shellNotice}</p>}{!expanded && imageNotice && <p role="status">{t("Images cannot be pasted or transferred from a local/read-only draft. Open an owned session with a supported model first; nothing was transferred.")}</p>}</>}
     options={localDraft && localImages ? <><AttachMenu id={`attach-files-${sessionId}`} disabled={localDraft.busy} onFiles={localImages.attach} {...attachActions} />{localDraft.options}</> : localDraft?.options}
     onDropFiles={localDraft && localImages && !localDraft.busy ? localImages.attach : null}
@@ -170,13 +172,16 @@ export function ReadOnlyComposer({ sessionId, provider, draftIndicators, reason,
       {modelReferenceScope && localDraft && !shellPrompt.mode && <Button id={active ? "insert-model" : `insert-model-${sessionId}`} variant="minimal" icon={<AppIcon name="model" size={16} />} disabled={expanded || localDraft.busy}
         aria-label={t("Insert model or agent prompt")} title={`${t("Insert model or agent prompt")} (Ctrl+M)`} onClick={() => promptInput.current?.openModelPicker()}
         endIcon={<kbd>Ctrl+M</kbd>}>{t("Insert model or agent prompt")}</Button>}
+      {snippets?.available && <Button id={active ? "open-snippets" : `open-snippets-${sessionId}`} variant="minimal" icon={<AppIcon name="snippet" size={16} />} disabled={!!localDraft?.busy}
+        aria-label={t("Snippets")} title={t("Insert a reusable prompt snippet at the cursor.")} onClick={() => snippets.openPopup()}
+        endIcon={<kbd>Ctrl+Shift+S</kbd>}>{t("Snippets…")}</Button>}
       {/* A type of artifact starts the prompt for one, also the prompt of a session to start: a command of a shell names none. */}
       {localDraft && !shellPrompt.mode && <ArtifactTypeChoice projectPath={folder} disabled={expanded || localDraft.busy}
         onSkill={call => write(skillChoices ? skillCallAtCaret(promptInput.current, localDraft.read(), call) : null)}
         onText={value => { write(textAtCaret(promptInput.current, localDraft.read(), value)); }} />}
       {localDraft?.surface && <ActiveProviderStatus epoch={localDraft.surface.epoch} onOpen={localDraft.surface.onOpenProviders} />}
     </> }}
-    editor={{ id: active ? "catalog-prompt" : `catalog-prompt-${sessionId}`, ref: promptInput, attachmentReferences: localImages?.references, onPaste: refuseImagePaste, onType: shellPrompt.takeText, label: t("Message"), disabled: expanded,
+    editor={{ id: active ? "catalog-prompt" : `catalog-prompt-${sessionId}`, ref: promptInput, attachmentReferences: localImages?.references, onPaste: refuseImagePaste, onType: shellPrompt.takeText, label: t("Message"), disabled: expanded, allowSnippetCreate: !!localDraft && !localDraft.busy,
       onCompositionStart: () => localImages?.invalidate(), value: text, onChange: value => { setShellNotice(""); edit(value); }, shell: shellPrompt.mode, onKeyDown: event => {
         if (shellPrompt.keyDown(event)) return;
         if (!shellPrompt.mode && dispatchTransientComposerKey({ key: event.key, ctrlKey: event.ctrlKey, shiftKey: event.shiftKey,

@@ -318,6 +318,7 @@ const icons = {
   tool: SquareTerminal,
   terminal: Terminal,
   paste: ClipboardPaste,
+  snippet: ClipboardPaste,
   cut: Scissors,
   eraser: Eraser,
   selectAll: TextSelect,

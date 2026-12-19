@@ -14,6 +14,7 @@
       { "id": "secrets", "label": "Secrets and environment", "icon": "secret", "keywords": ["secret", "vault", "variable", "environment variable", "env", "token", "api key", "password", "rotate", "sign-in", "1password", "bitwarden", "keepassxc", "keychain", "cli profile", "ask before use", "windows hello", "touch id", "developer instance", "site grant", "recent uses"] },
       { "id": "models", "label": "Models", "icon": "model", "keywords": ["tier", "fallback", "adaptive", "quota", "model list", "inventory", "catalog", "refresh models", "pricing", "columns", "group by provider", "context", "reasoning effort", "next send", "critics", "default level"] },
       { "id": "prompts", "label": "Agent prompts", "icon": "assistant", "keywords": ["agent", "system prompt", "start prompt", "pull request review", "instructions", "mode", "inheritance", "abstract", "composed prompt", "session targets", "bound skills", "tools turned off", "spaces"] },
+      { "id": "snippets", "label": "Snippets", "icon": "snippet", "keywords": ["snippet", "prompt snippet", "shortcut", "ctrl+1", "insert", "template", "reusable text", "scope", "quick create"] },
       { "id": "skills", "label": "Skills", "icon": "skill", "keywords": ["skill", "enable", "disable", "skill folders", "skill.md", "external skills", "mcp", "server skills", "approval", "spaces"] },
       { "id": "otherTools", "label": "Other tools", "icon": "folder", "keywords": ["claude", "copilot", "agents", "skills", "instructions", "mcp", "shared"] },
       { "id": "memory", "label": "Memory", "icon": "memory", "keywords": ["memories", "remember", "recall", "forget", "learn", "pending review", "trash", "restore", "promote", "agents.md", "rules", "hygiene", "consolidate", "extract", "claude code import", "index", "read only", "glass box"] },
@@ -348,6 +349,11 @@
     { "id": "prompts.start", "page": "prompts", "section": "Start prompts", "label": "Start prompts",
       "keywords": ["start prompt", "pull request review", "pr review", "template", "issues"],
       "kind": "collection", "owner": "host", "agents": "read", "writable": false },
+
+    { "id": "snippets.list", "page": "snippets", "section": "Snippets", "label": "Snippets",
+      "help": "Reusable text inserted into the prompt with a shortcut or from the snippets dialog.",
+      "keywords": ["snippet", "prompt snippet", "shortcut", "ctrl+1", "template", "reusable text", "project", "space", "global"],
+      "kind": "collection", "owner": "host", "agents": "readWrite", "writable": false, "managedBy": "alta snippet" },
 
     { "id": "skills.list", "page": "skills", "section": "Skills", "label": "Skills", "keywords": ["skill", "enable", "disable", "create", "enable all", "disable all", "skill.md", "spaces"],
       "kind": "collection", "owner": "host", "agents": "read", "writable": false, "managedBy": "alta skill" },

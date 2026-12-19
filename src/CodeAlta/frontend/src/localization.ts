@@ -100,6 +100,7 @@ import { managedPolicyMessages } from "./managedPolicy/messages";
 import { memoryMessages } from "./memory/messages";
 import { deepLinkMessages } from "./deepLinks/messages";
 import { selectionCommentMessages } from "./selectionComments/messages";
+import { snippetMessages } from "./snippets/messages";
 // English source keys follow SR's fallback convention. Order: es, fr, de, ja, zh-CN.
 type Row = readonly [string, string, string, string, string];
 function dictionary<T extends Record<string, Row>>(rows: T): Readonly<T> {
@@ -3397,6 +3398,7 @@ export const messages = dictionary({
   ...managedPolicyMessages,
   ...memoryMessages,
   ...deepLinkMessages,
+  ...snippetMessages,
 } satisfies Record<string, Row>);
 
 export type MessageKey = keyof typeof messages;

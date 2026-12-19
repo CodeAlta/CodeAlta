@@ -10,7 +10,7 @@ export type CommandId =
   | "providers" | "models" | "logs" | "mcp" | "config" | "focusSidebar" | "toggleNavigator" | "focusPrompt" | "focusAskFile" | "modelSelector"
   | "usage" | "sessionInfo" | "reminders" | "messagePrevious" | "messageNext" | "messageFirst" | "messageLatest" | "bookmarkPrevious" | "bookmarkNext" | "bookmarkSession" | "sessionAttachments"
   | "attachFiles" | "attachFolder" | "attachIssues"
-  | "expandPrompt" | "insertEquation" | "insertModel" | "dictate" | "sideQuestion" | "shellCommand" | "releaseNotes" | "send" | "steer" | "abort" | "closeTab" | "previousTab" | "nextTab" | "switchTabs" | "reopenTab" | "moveTabToNewWindow" | "clearQueue" | "compact" | "fork" | "rewind" | "archiveSession" | "renameSession" | "deleteSession"
+  | "expandPrompt" | "insertEquation" | "insertModel" | "snippets" | "dictate" | "sideQuestion" | "shellCommand" | "releaseNotes" | "send" | "steer" | "abort" | "closeTab" | "previousTab" | "nextTab" | "switchTabs" | "reopenTab" | "moveTabToNewWindow" | "clearQueue" | "compact" | "fork" | "rewind" | "archiveSession" | "renameSession" | "deleteSession"
   | "newSession" | "browseSessions" | "searchSessions" | "findInSession" | "toggleNotes" | "previousSession" | "nextSession"
   | "previousProject" | "nextProject" | "renameProject" | "refreshStatuses" | "zoomIn" | "zoomOut" | "resetZoom" | "exit"
   | "spaces" | "newSpace" | "goToSpace" | "previousSpace" | "nextSpace" | "moveSession" | "viewChanges" | "reviewChanges"
@@ -36,6 +36,8 @@ export type CommandDefinition = Readonly<{
   search?: string;
   /** Gestures that only apply while focus is not in a text field (they are ordinary typing or caret keys there). */
   outsideText?: boolean;
+  /** The gesture belongs to the prompt, not to other editors or embedded pages. */
+  promptOnly?: boolean;
   /** The gestures of an `outsideText` command that are no typing or caret key, and apply in a text field too. */
   textKeys?: readonly string[];
   /** Hidden from the search window (still listed in help when it has a gesture). */
@@ -102,6 +104,8 @@ export const commandDefinitions: readonly CommandDefinition[] = Object.freeze([
   { id: "insertModel", name: "insert_model", label: "Insert model or agent prompt",
     description: "Insert a reference to a model of any provider, with its reasoning effort, or to an agent prompt: for a sub-session or a new session, without changing this session.",
     category: "Prompt", keys: ["Ctrl+M"], search: "model reference provider reasoning effort agent prompt sub-session delegate provider:model" },
+  { id: "snippets", name: "snippets", label: "Snippets", description: "Insert a reusable prompt snippet at the cursor.", category: "Prompt",
+    keys: ["Ctrl+Shift+S"], promptOnly: true, hints: ["Ctrl+1-9", "Ctrl+Shift+1-9"], search: "snippet template reusable text shortcut insert ctrl+1" },
   { id: "dictate", name: "dictate", label: "Dictate", description: "Dictate the prompt with the microphone, or stop the dictation.", category: "Prompt", keys: ["F9"], search: "speech voice microphone speak talk transcribe stt" },
   { id: "nextPrompt", name: "next_prompt", label: "Next Prompt", description: "Switch to the next agent prompt.", category: "Prompt", keys: ["Ctrl+T"], search: "agent prompt cycle switch next_agent_prompt" },
   { id: "sideQuestion", name: "ask", label: "Side question", description: "Ask a question about this session without adding it to the conversation.", category: "Prompt", search: "question aside ephemeral" },
@@ -223,7 +227,9 @@ export function commandGestures(mac = isMacPlatform()): string[] {
   return [...single.map(([pressed]) => pressed), chordPrefix];
 }
 // Whether a pressed gesture of a command applies where the keyboard is.
-const appliesAt = (command: CommandDefinition, pressed: string, focus: CommandFocus) => !command.outsideText || focus === "none" || !!command.textKeys?.some(gesture => normalize(gesture) === pressed);
+const appliesAt = (command: CommandDefinition, pressed: string, focus: CommandFocus) => command.promptOnly
+  ? focus === "prompt"
+  : !command.outsideText || focus === "none" || !!command.textKeys?.some(gesture => normalize(gesture) === pressed);
 
 /**
  * Maps a key press to a command. `chord` is true after Ctrl+G, when the next key (with or without

@@ -47,6 +47,7 @@ import { createAnsweredSuggestions, observedPromptSuggestion, shownPromptSuggest
 import { createDraftIndicators, createSessionComposerOwner, type PromptAutoSend } from "./promptDraft";
 import { AppIcon } from "./AppIcon";
 import { equationKey, type PromptInput } from "./PromptEditor";
+import { useSnippetsContext } from "./snippets/useSnippets";
 import { parseForkCommand } from "./sessionBranch/branchRequests";
 import { parseSideQuestion } from "./sideQuestion/sideQuestions";
 import { shellAttachment, type ShellCommandEntry, type ShellCommands } from "./shellCommands/shellCommands";
@@ -200,6 +201,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
   const text = draft.text;
   const inputRevision = useRef(0);
   const { t } = useShellLanguage();
+  const snippets = useSnippetsContext();
   const imageOwner = submissions.imageDrafts;
   useSyncExternalStore(imageOwner.subscribe, imageOwner.getSnapshot);
   const imageKey = composerImageKey(epoch, sessionId, projectId, usageTarget?.expectedProjectPath ?? null);
@@ -1974,6 +1976,9 @@ ${value}` : value);
       {modelReferenceScope && !shell.mode && <Button id={active ? "insert-model" : `insert-model-${sessionId}`} variant="minimal" icon={<AppIcon name="model" size={16} />} disabled={!!pending || invalidEpoch || expanded}
         aria-label={t("Insert model or agent prompt")} title={`${t("Insert model or agent prompt")} (Ctrl+M)`} onClick={() => promptInput.current?.openModelPicker()}
         endIcon={<kbd>Ctrl+M</kbd>}>{t("Insert model or agent prompt")}</Button>}
+      {snippets?.available && <Button id={active ? "open-snippets" : `open-snippets-${sessionId}`} variant="minimal" icon={<AppIcon name="snippet" size={16} />} disabled={!!pending || invalidEpoch}
+        aria-label={t("Snippets")} title={t("Insert a reusable prompt snippet at the cursor.")} onClick={() => snippets.openPopup()}
+        endIcon={<kbd>Ctrl+Shift+S</kbd>}>{t("Snippets…")}</Button>}
       {/* A type of artifact starts the prompt for one: a command of a shell names none. */}
       {!shell.mode && <ArtifactTypeChoice projectPath={referenceScope?.projectPath ?? null} disabled={!!pending || invalidEpoch || expanded} onSkill={insertAtCaret} onText={value => { insertTextAtCaret(value); }} />}
       {(!activeChoices?.models.length || choicesNotice.includes("could not")) && <Button variant="minimal" icon={<AppIcon name="refresh" size={16} />}

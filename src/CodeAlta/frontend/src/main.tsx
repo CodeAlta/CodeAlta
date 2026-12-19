@@ -51,7 +51,7 @@ import {
   type ReminderDetailRequest,
   type ConfigurationSnapshot, type WorkspaceClaudeCodeConversation, type WorkspaceMovedSession, type WorkspaceProject, type WorkspaceSession, type WorkspaceSnapshot, type WorkspaceWantedSearch,
   desktopShell, type DesktopShellDeepLinkConfirm, type DesktopShellNewSession, type DesktopShellPreferences, appUpdate, type AppRuntimeResponse, type AppUpdateResponse, terminals, type TerminalItem, automations, workflows as workflowsApi, workItems as workItemsApi, reviews as reviewsApi, issues as issuesApi, pullRequestPrompts, markdownLinks, settingsFiles,
-  skills as skillsApi,
+  skills as skillsApi, snippets as snippetsApi,
 } from "#neoastra";
 import type { SkillChoice } from "./search/skillResults";
 import { SkillChoicesContext, type SkillChoices } from "./skillMentions";
@@ -115,6 +115,10 @@ import { ModelCatalogPanel, type ModelsTabFocus } from "./ModelCatalogPanel";
 import { modelsTabs, readModelsPageLink } from "./modelCatalog/modelsTabs";
 import { ProvidersPanel } from "./ProvidersPanel";
 import { AgentPromptSettings } from "./AgentPromptSettings";
+import { SnippetSettings } from "./snippets/SnippetSettings";
+import { SnippetsDialog } from "./snippets/SnippetsDialog";
+import { SnippetsContext, useSnippets, type SnippetsPopupOptions } from "./snippets/useSnippets";
+import { snippetInsertEvent } from "./PromptEditor";
 import { McpServerSettings } from "./McpServerSettings";
 import { PluginSettings } from "./PluginSettings";
 import { SkillSettings } from "./SkillSettings";
@@ -463,6 +467,7 @@ import "./pluginProviders/pluginProviders.css";
 import "./plugins/plugins.css";
 import "./review/review.css";
 import "./selectionComments/selectionComments.css";
+import "./snippets/snippets.css";
 import "./windows/windows.css";
 import "./explorer/explorer.css";
 import "./explorer/sessionCards.css";
@@ -3849,6 +3854,14 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const [openPullRequestSettings] = useState(() => () => navigateLatest.current("pullRequests"));
   // What a memory note of the timeline, an alta memory call and the Agent chip open: the memories of Settings > Memory.
   const [openMemorySettings] = useState(() => () => settingsNavigation.open(memoryPageLink("memories")));
+  const [openSnippetsSettings] = useState(() => () => settingsNavigation.open("snippets"));
+  const [snippetsPopup, setSnippetsPopup] = useState<{ target: HTMLElement; options: SnippetsPopupOptions | null } | null>(null);
+  const openSnippetsPopup = useCallback((options?: SnippetsPopupOptions) => {
+    const target = document.querySelector<HTMLElement>(".expanded-prompt-dialog[open] .prompt-editor")
+      ?? document.querySelector<HTMLElement>('.session-workspace[data-active="true"] .prompt-editor:not([aria-disabled="true"])');
+    if (target) setSnippetsPopup({ target, options: options ?? null });
+  }, []);
+  useLayoutEffect(() => { setSnippetsPopup(null); }, [sessionId, projectId, spaceId, owned, status?.hostEpoch]);
   // What a message between agents needs of the sessions: the title of the one it names, and a way to open it.
   const openLinkedSession = useRef<(id: string) => void>(() => { });
   // A message can name a session of a project that is in another space: every session of the catalog has its title here.
@@ -4857,6 +4870,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       case "viewChanges": return view === "workspace" && !fileTabs.active && !!changesControl();
       case "expandPrompt": case "insertEquation": case "focusPrompt": return view === "workspace" && !fileTabs.active;
       case "insertModel": return view === "workspace" && !fileTabs.active && !!composerInFront()?.querySelector("[data-model-picker]:not([data-disabled])");
+      case "snippets": return view === "workspace" && !fileTabs.active && owned && !!composerInFront();
       // The composer in front attaches, when it can (an editable session or a new-session draft).
       case "attachFiles": case "attachFolder": case "attachIssues":
         return view === "workspace" && !fileTabs.active && !!composerInFront()?.querySelector("input[data-attach-input]:not(:disabled)");
@@ -4989,6 +5003,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       case "canvases": openFile(canvasesTab); break;
       case "documentation": openDocumentation(); break;
       case "bookmarks": openFile(bookmarksTab); break;
+      case "snippets": openSnippetsPopup(); break;
       case "reviews": openWorkItems({ projectId: null, kind: "review" }); break;
       case "bookmarkSession": if (selectedSession) void toggleSessionBookmark(selectedSession.id); break;
       case "sessionAttachments": if (selectedSession) openSessionAttachments(selectedSession); break;
@@ -7357,6 +7372,22 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   // The space the window shows: the Skills page lists and changes the folders of skills added for it.
   const shownSpaceEntry = spacesState.spaces.find(space => space.id === spaceId);
   const settingsSpace = shownSpaceEntry ? { id: shownSpaceEntry.id, name: shownSpaceEntry.name } : null;
+  const snippetsController = useSnippets({
+    epoch: owned ? status?.hostEpoch ?? null : null,
+    projectId: settingsProject?.id ?? null,
+    projectName: settingsProject?.name ?? null,
+    spaceId,
+    spaceName: settingsSpace?.name ?? null,
+    openSettings: openSnippetsSettings,
+    openPopup: openSnippetsPopup,
+    api: snippetsApi,
+  });
+  function closeSnippetsPopup() {
+    const target = snippetsPopup?.target;
+    setSnippetsPopup(null);
+    // The prompt is inert until the modal has closed, especially inside the expanded editor.
+    requestAnimationFrame(() => { if (target?.isConnected && target.getClientRects().length) target.focus(); });
+  }
   // The folder of the color schemes of the user, in the code editor: the host finds it, and the window leaves Settings.
   function openColorSchemeFolder() {
     const failed = () => showToast({ message: translate(shownLocale.current, "The file could not be opened."), intent: "danger", icon: "error", timeout: 8000 });
@@ -7405,7 +7436,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     if (snapshot) pruneSessionPaneOwners(sessionPaneOwners, wholeCatalog ?? snapshot, status?.hostEpoch, [...tabView.open, ...backgroundTabs ?? []], paneRewinds,
       owner => owner.composer.mutations.abort());
   });
-  return <ShellLanguageContext.Provider value={language}><OpenMemorySettingsContext.Provider value={owned ? openMemorySettings : null}><MemorySpaceContext.Provider value={spaceId}><DiagramSourceEditorContext.Provider value={DiagramSourceEditor}><HostReadsContext.Provider value={hostReads}><SpeechContext.Provider value={speech}><ProviderBrandsContext.Provider value={providerLogos}><PluginUiContext.Provider value={pluginUiValue}><PluginHostBridgeContext.Provider value={pluginHostBridge}><PluginButtonsContext.Provider value={pluginButtonsHost}><PluginButtonsActiveContext.Provider value={fileTabs.active ?? null}><PullRequestSettingsContext.Provider value={owned ? openPullRequestSettings : null}><SessionLinksContext.Provider value={sessionLinks}><SessionLinkHostContext.Provider value={sessionLinkHost}><ReferenceSourcesContext.Provider value={referenceSources}><TaskReferencesContext.Provider value={taskReferences}><ArtifactTypesContext.Provider value={artifactTypes}><ArtifactShellContext.Provider value={artifactShell}><SkillChoicesContext.Provider value={skillChoices}><MessageLinksContext.Provider value={messageLinkEpoch ? openMessageLink : null}><MarkdownImagesContext.Provider value={markdownImages}><MarkdownChartDataContext.Provider value={markdownChartData}><MarkdownLinkFilesContext.Provider value={markdownLinkFiles}><SessionWidthContext.Provider value={sessionWidthControl}><ShowChangesContext.Provider value={owned ? showProjectChanges : null}><OpenTerminalContext.Provider value={owned ? openSessionTerminal : null}><TerminalPasteContext.Provider value={owned ? pasteSessionTerminal : null}><OpenEditorContext.Provider value={owned ? openSessionEditor : null}><OpenBrowserContext.Provider value={owned && browserSupported === true ? openBuiltInBrowser : null}><OpenRunContext.Provider value={owned ? openRun : null}><ExternalOpenerContext.Provider value={owned ? externalOpener : null}><SessionListRefreshContext.Provider value={owned ? refreshSessionList : null}><SessionFolderSwitchContext.Provider value={owned ? switchSessionFolder : null}><NewSessionBesideContext.Provider value={owned && !secondary ? newSessionBeside : null}><LocalSearchContext.Provider value={owned ? localSearchHub : null}><ReviewsHubContext.Provider value={owned ? reviewsHub : null}><ReviewOpenerContext.Provider value={owned ? reviewOpener : null}><ReviewsListOpenerContext.Provider value={owned ? openReviewsList : null}><ShellAppearance appearance={appearance} preview={appearancePreview} /><EditMenu editors={monacoEditTarget} ask={(id, text) => { shellCommands.close(id); sideQuestions.compose(id, text); }} quote={workspace => { workspace.dispatchEvent(new CustomEvent(quoteSelectionEvent)); }} /><div className={`app-shell ide-shell${secondary ? " secondary-window" : ""}`}
+  return <ShellLanguageContext.Provider value={language}><SnippetsContext.Provider value={snippetsController}><OpenMemorySettingsContext.Provider value={owned ? openMemorySettings : null}><MemorySpaceContext.Provider value={spaceId}><DiagramSourceEditorContext.Provider value={DiagramSourceEditor}><HostReadsContext.Provider value={hostReads}><SpeechContext.Provider value={speech}><ProviderBrandsContext.Provider value={providerLogos}><PluginUiContext.Provider value={pluginUiValue}><PluginHostBridgeContext.Provider value={pluginHostBridge}><PluginButtonsContext.Provider value={pluginButtonsHost}><PluginButtonsActiveContext.Provider value={fileTabs.active ?? null}><PullRequestSettingsContext.Provider value={owned ? openPullRequestSettings : null}><SessionLinksContext.Provider value={sessionLinks}><SessionLinkHostContext.Provider value={sessionLinkHost}><ReferenceSourcesContext.Provider value={referenceSources}><TaskReferencesContext.Provider value={taskReferences}><ArtifactTypesContext.Provider value={artifactTypes}><ArtifactShellContext.Provider value={artifactShell}><SkillChoicesContext.Provider value={skillChoices}><MessageLinksContext.Provider value={messageLinkEpoch ? openMessageLink : null}><MarkdownImagesContext.Provider value={markdownImages}><MarkdownChartDataContext.Provider value={markdownChartData}><MarkdownLinkFilesContext.Provider value={markdownLinkFiles}><SessionWidthContext.Provider value={sessionWidthControl}><ShowChangesContext.Provider value={owned ? showProjectChanges : null}><OpenTerminalContext.Provider value={owned ? openSessionTerminal : null}><TerminalPasteContext.Provider value={owned ? pasteSessionTerminal : null}><OpenEditorContext.Provider value={owned ? openSessionEditor : null}><OpenBrowserContext.Provider value={owned && browserSupported === true ? openBuiltInBrowser : null}><OpenRunContext.Provider value={owned ? openRun : null}><ExternalOpenerContext.Provider value={owned ? externalOpener : null}><SessionListRefreshContext.Provider value={owned ? refreshSessionList : null}><SessionFolderSwitchContext.Provider value={owned ? switchSessionFolder : null}><NewSessionBesideContext.Provider value={owned && !secondary ? newSessionBeside : null}><LocalSearchContext.Provider value={owned ? localSearchHub : null}><ReviewsHubContext.Provider value={owned ? reviewsHub : null}><ReviewOpenerContext.Provider value={owned ? reviewOpener : null}><ReviewsListOpenerContext.Provider value={owned ? openReviewsList : null}><ShellAppearance appearance={appearance} preview={appearancePreview} /><EditMenu editors={monacoEditTarget} ask={(id, text) => { shellCommands.close(id); sideQuestions.compose(id, text); }} quote={workspace => { workspace.dispatchEvent(new CustomEvent(quoteSelectionEvent)); }} /><div className={`app-shell ide-shell${secondary ? " secondary-window" : ""}`}
       data-developer={status?.developerMode ? "" : undefined} data-window-zoom={!secondary && shellPreferences ? "" : undefined}
       style={secondary && windowsState.current?.color ? { "--window-color": windowsState.current.color } as CSSProperties : undefined}>
     <TabSwitcher key={spaceId} ref={tabSwitcher} current={dockReady && !settingsOpen && !searchOpen && !dialog ? frontTab : null} items={switcherItems} show={showRecentDockTab} />
@@ -8332,6 +8363,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
         onEdit={owned ? folder => { closeSettings(); openSkillEditor(folder); } : undefined} onOpenFile={owned ? closeSettings : undefined} />
       : settingsSection === "mcp" ? <McpServerSettings epoch={owned ? status!.hostEpoch : null} project={settingsProject} onOpenFile={owned ? closeSettings : undefined} spaceScope={resourceScope} />
       : settingsSection === "prompts" ? <AgentPromptSettings epoch={owned ? status!.hostEpoch : null} project={settingsProject} onOpenFile={owned ? closeSettings : undefined} spaceScope={resourceScope} />
+      : settingsSection === "snippets" ? <SnippetSettings epoch={owned ? status!.hostEpoch : null} spaceId={spaceId} spaceName={settingsSpace?.name ?? null}
+        project={settingsProject} projects={(catalog.current?.projects ?? []).filter(entry => !entry.archived).map(entry => ({ id: entry.id, name: entry.name }))}
+        onOpenFile={owned ? closeSettings : undefined} api={snippetsApi} />
       : settingsSection === "config" ? <ConfigEditorPanel epoch={owned ? status!.hostEpoch : null} project={settingsProject} onApplied={() => void refreshConfiguration()}
         onOpenFile={owned ? closeSettings : undefined} />
       : settingsSection === "logs" ? <>
@@ -8580,6 +8614,13 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       onClose={() => setNewArtifactRequest(null)} />}
     {meaningDialog && <MeaningDialogHost offered={meaningNow?.offer === true} onClose={() => setMeaningDialog(false)} onTurnedOn={() => setFollowMeaning(true)}
       onKeepOut={() => { setMeaningDialog(false); navigate("search"); }} />}
+    {snippetsPopup && <SnippetsDialog
+      open
+      options={snippetsPopup.options}
+      controller={snippetsController}
+      onInsert={body => snippetsPopup.target.dispatchEvent(new CustomEvent(snippetInsertEvent, { detail: body, cancelable: true }))}
+      onClose={closeSnippetsPopup}
+    />}
     <PluginUiHost epoch={pluginEpoch}
       onPrompt={(request, signal) => {
         if (!["send", "enqueue", "steer", "compact"].includes(request.mode ?? "") || signal.aborted) return false;
@@ -8590,7 +8631,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       }}
       onDraft={request => { void withPluginComposer(request.sessionId ?? null, () => askPluginComposer("draft", request.sessionId ?? null, request.text ?? "")); }}
       onOpenSession={sessionId => showHostSession.current(sessionId)} />
-  </div></ReviewsListOpenerContext.Provider></ReviewOpenerContext.Provider></ReviewsHubContext.Provider></LocalSearchContext.Provider></NewSessionBesideContext.Provider></SessionFolderSwitchContext.Provider></SessionListRefreshContext.Provider></ExternalOpenerContext.Provider></OpenRunContext.Provider></OpenBrowserContext.Provider></OpenEditorContext.Provider></TerminalPasteContext.Provider></OpenTerminalContext.Provider></ShowChangesContext.Provider></SessionWidthContext.Provider></MarkdownLinkFilesContext.Provider></MarkdownChartDataContext.Provider></MarkdownImagesContext.Provider></MessageLinksContext.Provider></SkillChoicesContext.Provider></ArtifactShellContext.Provider></ArtifactTypesContext.Provider></TaskReferencesContext.Provider></ReferenceSourcesContext.Provider></SessionLinkHostContext.Provider></SessionLinksContext.Provider></PullRequestSettingsContext.Provider></PluginButtonsActiveContext.Provider></PluginButtonsContext.Provider></PluginHostBridgeContext.Provider></PluginUiContext.Provider></ProviderBrandsContext.Provider></SpeechContext.Provider></HostReadsContext.Provider></DiagramSourceEditorContext.Provider></MemorySpaceContext.Provider></OpenMemorySettingsContext.Provider></ShellLanguageContext.Provider>;
+  </div></ReviewsListOpenerContext.Provider></ReviewOpenerContext.Provider></ReviewsHubContext.Provider></LocalSearchContext.Provider></NewSessionBesideContext.Provider></SessionFolderSwitchContext.Provider></SessionListRefreshContext.Provider></ExternalOpenerContext.Provider></OpenRunContext.Provider></OpenBrowserContext.Provider></OpenEditorContext.Provider></TerminalPasteContext.Provider></OpenTerminalContext.Provider></ShowChangesContext.Provider></SessionWidthContext.Provider></MarkdownLinkFilesContext.Provider></MarkdownChartDataContext.Provider></MarkdownImagesContext.Provider></MessageLinksContext.Provider></SkillChoicesContext.Provider></ArtifactShellContext.Provider></ArtifactTypesContext.Provider></TaskReferencesContext.Provider></ReferenceSourcesContext.Provider></SessionLinkHostContext.Provider></SessionLinksContext.Provider></PullRequestSettingsContext.Provider></PluginButtonsActiveContext.Provider></PluginButtonsContext.Provider></PluginHostBridgeContext.Provider></PluginUiContext.Provider></ProviderBrandsContext.Provider></SpeechContext.Provider></HostReadsContext.Provider></DiagramSourceEditorContext.Provider></MemorySpaceContext.Provider></OpenMemorySettingsContext.Provider></SnippetsContext.Provider></ShellLanguageContext.Provider>;
 }
 
 // The archived sessions of a catalog, as a text that tells two sets of them apart.

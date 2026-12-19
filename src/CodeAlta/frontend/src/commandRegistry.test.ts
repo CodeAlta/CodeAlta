@@ -5,6 +5,14 @@ import { commandCategories, commandDefinitions, commandKeys, rankCommands, resol
 const key = (value: string, modifiers: Partial<CommandKey> = {}): CommandKey => ({ key: value, ...modifiers });
 const ctrl = (value: string, modifiers: Partial<CommandKey> = {}) => key(value, { ctrlKey: true, ...modifiers });
 
+test("the snippets popup keeps Ctrl+Shift+S local to the prompt, not another text editor", () => {
+  const gesture = ctrl("S", { shiftKey: true });
+  assert.equal(resolveCommandKey(gesture, false, "prompt").command, "snippets");
+  assert.equal(resolveCommandKey(gesture, false, "text").handled, false);
+  assert.equal(resolveCommandKey({ ...gesture, repeat: true }, false, "prompt").command, null);
+  assert.equal(resolveCommandKey({ ...gesture, isComposing: true }, false, "prompt").handled, false);
+});
+
 test("every command has a unique id, slash name and gesture, and a known category", () => {
   const ids = commandDefinitions.map(command => command.id);
   const names = commandDefinitions.map(command => command.name);

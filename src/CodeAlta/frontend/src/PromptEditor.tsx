@@ -1,5 +1,6 @@
-import { useContext, useImperativeHandle, useLayoutEffect, useMemo, useRef, type ClipboardEventHandler, type KeyboardEventHandler, type Ref } from "react";
+import { useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ClipboardEventHandler, type KeyboardEventHandler, type Ref } from "react";
 import type { AttachmentReferences } from "./promptImages";
+import { showToast } from "./appToaster";
 import { promptEditorMinimum } from "./composerHeight";
 import { equationKey, equationKeybinding, useEquationEditing } from "./equationEditing";
 import { keepEditContextSelection, MarkdownPromptEditor, type MarkdownPromptEditorHandle } from "./monaco/MarkdownPromptEditor";
@@ -11,9 +12,14 @@ import { promptTypeEvent } from "./promptTyping";
 import { useShellLanguage } from "./shellLanguage";
 import { SkillChoicesContext, skillMentionSpans, skillNames, type SkillChoices, type SkillMentionSpan } from "./skillMentions";
 import { maximumPromptLength, planPromptQuoteInsertion } from "./selectionComments/selectionComments";
+import { QuickCreateBar, type QuickCreatedSnippet } from "./snippets/QuickCreateBar";
+import { deriveSnippetTitle, findEffectiveSnippet, matchSnippetGesture, snippetInsertionText, type SnippetScope } from "./snippets/snippetModel";
+import { useSnippetsContext } from "./snippets/snippetsContext";
 import { spokenInsertion } from "./speech/spokenText";
 
 export { equationKey } from "./equationEditing";
+/** Event dispatched onto the active `.prompt-editor` element to insert a snippet at its caret. */
+export const snippetInsertEvent = "codealta:insert-snippet";
 export type PromptInput = Omit<MarkdownPromptEditorHandle, "reset"> & {
   /**
    * Writes a spoken piece at the caret, in place of the selection, as one step of undo; the caret ends after
@@ -22,6 +28,8 @@ export type PromptInput = Omit<MarkdownPromptEditorHandle, "reset"> & {
   insertAtCaret: (text: string) => boolean;
   /** Append a timeline quote as one undoable edit and focus the reply line. */
   insertQuote: (quote: string) => boolean;
+  /** Inserts a reusable snippet at the caret/selection as one undoable edit with a brief visual highlight. */
+  insertSnippet: (text: string) => boolean;
   /** Shows a text greyed at the caret that is no part of the prompt, of its draft or of undo; an empty text removes it. */
   setInterimText: (text: string) => void;
   /** Opens the equation editor on the formula at the caret, or on the selection, to write it back as LaTeX. */
@@ -31,7 +39,7 @@ export type PromptInput = Omit<MarkdownPromptEditorHandle, "reset"> & {
 };
 
 export function PromptEditor({ ref, value, onChange, disabled = false, expanded = false, id, label, placeholder,
-  suggested = false, attachmentReferences, onPaste, onKeyDown, onCompositionStart, onType, covered = false, shell = false }: {
+  suggested = false, attachmentReferences, onPaste, onKeyDown, onCompositionStart, onType, covered = false, shell = false, allowSnippetCreate = true }: {
   ref?: Ref<PromptInput>; value: string; onChange: (text: string) => void; disabled?: boolean; expanded?: boolean;
   id?: string; label: string; placeholder?: string; onPaste?: ClipboardEventHandler<HTMLElement>;
   /** Whether the placeholder is a prompt suggested to the user, which a key takes, and not the usual hint. */
@@ -47,13 +55,20 @@ export function PromptEditor({ ref, value, onChange, disabled = false, expanded 
   covered?: boolean;
   /** The text is a command for a shell (a prompt started with `!`): the editor says so. */
   shell?: boolean;
+  /** Whether `Ctrl+Shift+1..9` / `Ctrl+Alt+1..9` may quick-create a snippet from the selection. */
+  allowSnippetCreate?: boolean;
 }) {
   const { t } = useShellLanguage();
+  const snippets = useSnippetsContext();
   const base = useRef<MarkdownPromptEditorHandle>(null);
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<monaco.editor.IStandaloneCodeEditor>(null);
-  const latest = useRef({ value, disabled, onType, attachmentReferences });
-  latest.current = { value, disabled, onType, attachmentReferences };
+  const latest = useRef({ value, disabled, onType, attachmentReferences, snippets, allowSnippetCreate });
+  latest.current = { value, disabled, onType, attachmentReferences, snippets, allowSnippetCreate };
+  const [quickCreated, setQuickCreated] = useState<QuickCreatedSnippet | null>(null);
+  const quickRequest = useRef(0);
+  const snippetPulse = useRef<{ shown: monaco.editor.IEditorDecorationsCollection | null; timer: number | null }>({ shown: null, timer: null });
+  const snippetMark = useRef<monaco.editor.IEditorDecorationsCollection | null>(null);
   // The formula at the caret (or the one given), or the selection, in the equation editor.
   const equations = useEquationEditing(editor, () => !latest.current.disabled);
   // What a dictation is hearing: a decoration at the caret, which the text of the model never holds.
@@ -102,6 +117,162 @@ export function PromptEditor({ ref, value, onChange, disabled = false, expanded 
     else if (decorations.length) interim.current.shown = instance.createDecorationsCollection(decorations);
   }
   useLayoutEffect(markSkills, [knownSkills, skillChoices?.mentions]);
+
+  const clearSnippetMark = useCallback(() => {
+    snippetMark.current?.set([]);
+  }, []);
+
+  const dismissQuickCreate = useCallback(() => {
+    quickRequest.current++;
+    setQuickCreated(null);
+    clearSnippetMark();
+  }, [clearSnippetMark]);
+
+  // A kept-alive editor can change project while a save is in flight.
+  useLayoutEffect(() => {
+    dismissQuickCreate();
+    return () => { quickRequest.current++; };
+  }, [snippets?.epoch, snippets?.projectId, snippets?.spaceId, allowSnippetCreate, id, dismissQuickCreate]);
+
+  // Dismiss quick-create visual when the prompt is cleared (e.g. after sending).
+  useEffect(() => {
+    if (!value) dismissQuickCreate();
+  }, [value, dismissQuickCreate]);
+
+  const insertSnippetText = useCallback((body: string): boolean => {
+    const instance = editor.current, model = instance?.getModel();
+    if (!instance || !model || latest.current.disabled || !body) return false;
+    const selection = instance.getSelection() ?? monaco.Selection.fromPositions(model.getFullModelRange().getEndPosition());
+    const startOffset = model.getOffsetAt(selection.getStartPosition());
+    const endOffset = model.getOffsetAt(selection.getEndPosition());
+    const insertion = snippetInsertionText(beforeCaret(model, selection.getStartPosition()), body, startOffset !== endOffset);
+    if (!insertion) return false;
+    const range = monaco.Range.fromPositions(selection.getStartPosition(), selection.getEndPosition());
+    instance.pushUndoStop();
+    const done = instance.executeEdits("snippet", [{ range, text: insertion, forceMoveMarkers: true }], inverse => {
+      const end = inverse[0].range.getEndPosition();
+      return [new monaco.Selection(end.lineNumber, end.column, end.lineNumber, end.column)];
+    });
+    instance.pushUndoStop();
+    if (done) {
+      const caret = instance.getPosition();
+      if (caret) instance.revealPosition(caret);
+      const highlightRange = monaco.Range.fromPositions(model.getPositionAt(startOffset), model.getPositionAt(startOffset + insertion.length));
+      const decorations = [{
+        range: highlightRange,
+        options: {
+          description: "snippet-inserted",
+          inlineClassName: "snippet-inserted",
+          stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges,
+        },
+      }];
+      if (snippetPulse.current.shown) snippetPulse.current.shown.set(decorations);
+      else snippetPulse.current.shown = instance.createDecorationsCollection(decorations);
+      if (snippetPulse.current.timer !== null) window.clearTimeout(snippetPulse.current.timer);
+      snippetPulse.current.timer = window.setTimeout(() => {
+        snippetPulse.current.shown?.set([]);
+        snippetPulse.current.timer = null;
+      }, 650); // not a limit
+    }
+    return done;
+  }, []);
+
+  const markSelectionAsSnippet = useCallback((startOffset: number, endOffset: number, slot: number) => {
+    const instance = editor.current, model = instance?.getModel();
+    if (!instance || !model) return;
+    const range = monaco.Range.fromPositions(model.getPositionAt(startOffset), model.getPositionAt(endOffset));
+    const decorations = [{
+      range,
+      options: {
+        description: "snippet-marked",
+        inlineClassName: "snippet-marked",
+        after: { content: ` Ctrl+${slot} `, inlineClassName: "snippet-marked-badge", cursorStops: monaco.editor.InjectedTextCursorStops.None },
+        stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges,
+      },
+    }];
+    if (snippetMark.current) snippetMark.current.set(decorations);
+    else snippetMark.current = instance.createDecorationsCollection(decorations);
+  }, []);
+
+  const handlePromptKeyDown: KeyboardEventHandler<HTMLDivElement> = event => {
+    const controller = latest.current.snippets;
+    if (controller?.available && !latest.current.disabled) {
+      if (!event.defaultPrevented && !event.repeat && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229
+        && event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey && event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        event.stopPropagation();
+        controller.openPopup();
+        return;
+      }
+      const gesture = matchSnippetGesture({
+        key: event.key,
+        code: event.code,
+        ctrlKey: event.ctrlKey,
+        altKey: event.altKey,
+        shiftKey: event.shiftKey,
+        metaKey: event.metaKey,
+        repeat: event.repeat,
+        isComposing: event.nativeEvent.isComposing,
+        keyCode: event.nativeEvent.keyCode,
+        defaultPrevented: event.defaultPrevented,
+        getModifierState: key => event.nativeEvent.getModifierState(key),
+      });
+      if (event.key === "Escape" && quickCreated && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229 && !event.defaultPrevented) {
+        event.preventDefault();
+        event.stopPropagation();
+        dismissQuickCreate();
+        return;
+      }
+      if (gesture && (gesture.kind === "recall" || latest.current.allowSnippetCreate)) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (gesture.kind === "recall") {
+          const hit = findEffectiveSnippet(controller.items, gesture.slot);
+          if (hit) {
+            insertSnippetText(hit.body);
+          } else {
+            showToast({
+              message: t("No snippet on Ctrl+{slot}", { slot: gesture.slot }),
+              timeout: 4500,
+              action: latest.current.allowSnippetCreate ? {
+                text: t("Add snippet"),
+                onClick: () => latest.current.snippets?.openPopup({ mode: "add", presetShortcut: gesture.slot }),
+              } : undefined,
+            }, `snippet-unbound-${gesture.slot}`);
+          }
+          return;
+        }
+        if (gesture.kind === "quickCreate") {
+          const instance = editor.current, model = instance?.getModel();
+          const selection = instance?.getSelection();
+          const startOffset = selection && model ? model.getOffsetAt(selection.getStartPosition()) : 0;
+          const endOffset = selection && model ? model.getOffsetAt(selection.getEndPosition()) : 0;
+          const selectedText = selection && model && startOffset !== endOffset ? model.getValueInRange(selection) : "";
+          if (selectedText.trim().length > 0) {
+            const scope: SnippetScope = controller.projectId ? "project" : "global";
+            const title = deriveSnippetTitle(selectedText);
+            dismissQuickCreate();
+            const request = quickRequest.current;
+            const version = model?.getVersionId();
+            void controller.save({ scope, title, body: selectedText, shortcut: gesture.slot, replaceShortcut: true }).then(reply => {
+              if (request !== quickRequest.current || editor.current !== instance) return;
+              if (reply.status === "ok" && reply.snippet) {
+                if (version === model?.getVersionId()) markSelectionAsSnippet(startOffset, endOffset, gesture.slot);
+                setQuickCreated({ snippet: reply.snippet, displaced: reply.displaced });
+              } else {
+                showToast({ intent: "danger", message: reply.message || t("Could not save the snippet."), timeout: 5000 }, "snippet-save-failed");
+              }
+            });
+          } else {
+            controller.openPopup({ mode: "add", presetShortcut: gesture.slot, presetBody: latest.current.value });
+          }
+          return;
+        }
+      }
+    }
+    onKeyDown?.(event);
+  };
+
   useImperativeHandle(ref, () => ({
     get value() { return base.current?.value ?? latest.current.value; },
     get disabled() { return latest.current.disabled; },
@@ -147,13 +318,23 @@ export function PromptEditor({ ref, value, onChange, disabled = false, expanded 
       keepEditContextSelection(page, page.activeElement);
       return true;
     },
+    insertSnippet: insertSnippetText,
     setInterimText: text => { interim.current.text = text; showInterim(); },
     editEquation: () => equations.open(),
     openModelPicker: () => { if (!latest.current.disabled) host.current?.dispatchEvent(new CustomEvent(promptPickerOpenEvent, { detail: "model" })); },
     replaceRange: (start, end, text) => base.current?.replaceRange(start, end, text),
     replaceText: text => base.current?.replaceText(text),
-  }), []);
+  }), [insertSnippetText]);
   return <>
+    {quickCreated && snippets && (
+      <QuickCreateBar
+        key={quickRequest.current}
+        created={quickCreated}
+        controller={snippets}
+        onUpdate={next => setQuickCreated(current => current === quickCreated ? next : current)}
+        onDismiss={dismissQuickCreate}
+      />
+    )}
     <MarkdownPromptEditor
       ref={base}
       id={id}
@@ -179,7 +360,7 @@ export function PromptEditor({ ref, value, onChange, disabled = false, expanded 
           event.stopPropagation();
           return;
         }
-        onKeyDown?.(event);
+        handlePromptKeyDown(event);
       }}
       onCompositionStart={onCompositionStart}
       onContentChange={(next, previous, changes) => {
@@ -212,10 +393,23 @@ export function PromptEditor({ ref, value, onChange, disabled = false, expanded 
           const caret = instance.getPosition();
           if (caret) instance.revealPosition(caret);
         };
+        const insertFromEvent = (event: Event) => {
+          const text = (event as CustomEvent<unknown>).detail;
+          if (typeof text !== "string" || !text || latest.current.disabled) return;
+          event.preventDefault();
+          instance.focus();
+          insertSnippetText(text);
+        };
         node.addEventListener(promptTypeEvent, typed);
+        node.addEventListener(snippetInsertEvent, insertFromEvent);
         markSkills();
         return () => {
           node.removeEventListener(promptTypeEvent, typed);
+          node.removeEventListener(snippetInsertEvent, insertFromEvent);
+          if (snippetPulse.current.timer !== null) window.clearTimeout(snippetPulse.current.timer);
+          snippetPulse.current = { shown: null, timer: null };
+          quickRequest.current++;
+          snippetMark.current = null;
           detachMath();
           equationAction.dispose();
           editor.current = null;

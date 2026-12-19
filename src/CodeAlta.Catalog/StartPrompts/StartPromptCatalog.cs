@@ -218,22 +218,7 @@ public sealed class StartPromptCatalog
     // A link in the folders below the root, or the file itself as a link, could lead a read, a write or a delete to
     // any file of whoever opens the project. The root and what is above it are the user's own folders.
     private static void CheckNotLinked(string root, string path)
-    {
-        var top = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
-        for (var component = Path.GetFullPath(path); component.Length > top.Length; component = Path.GetDirectoryName(component)!)
-        {
-            try
-            {
-                if ((File.GetAttributes(component) & FileAttributes.ReparsePoint) != 0) throw new UnauthorizedAccessException("A start prompt is not read or written through a link.");
-            }
-            catch (FileNotFoundException)
-            {
-            }
-            catch (DirectoryNotFoundException)
-            {
-            }
-        }
-    }
+        => LinkFreePath.Check(root, path, "A start prompt is not read or written through a link.");
 
     private StartPrompt? Read(string? projectPath, string id)
     {

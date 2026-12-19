@@ -163,6 +163,7 @@ public sealed class HeadlessAltaTools : IAsyncDisposable
             .Add(host.SessionViewCatalog)
             .Add(host.RuntimeService)
             .Add(host.RuntimeService.SkillCatalog)
+            .Add(host.SnippetCatalog)
             .Add(host.AgentHub)
             .Add(host.ModelProviderInitializationService)
             .Add(host.ModelProviderRegistry)

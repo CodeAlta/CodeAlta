@@ -216,6 +216,10 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         yield return CreateProviderCommand(context.Invocation);
         yield return CreateModelCommand(context.Invocation);
         yield return CreatePromptCommand(context.Invocation);
+        if (context.Invocation.Services.Get<CodeAlta.Catalog.Snippets.SnippetCatalog>() is not null)
+        {
+            yield return CreateSnippetCommand(context.Invocation);
+        }
         yield return CreatePluginCommand(context.Invocation);
         // Only a host with a view for changed files (the desktop window) has the command.
         if (context.Invocation.Services.Get<IAltaChangesView>() is not null)
@@ -362,6 +366,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         var llama = context.Services.Get<IAltaModelServers>() is not null;
         var policies = new List<AltaCommandPolicy>(Policies);
         if (context.Services.Get<SessionRuntimeService>() is not null) policies.AddRange(MemoryPolicies);
+        if (context.Services.Get<CodeAlta.Catalog.Snippets.SnippetCatalog>() is not null) policies.AddRange(SnippetPolicies);
         if (spaces) policies.AddRange(SpacePolicies);
         if (spaces) policies.AddRange(LabelPolicies);
         if (context.Services.Get<CodeAlta.Artifacts.ArtifactService>() is not null) policies.AddRange(ArtifactPolicies);

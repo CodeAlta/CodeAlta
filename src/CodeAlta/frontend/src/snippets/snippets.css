@@ -1,0 +1,413 @@
+/* Prompt snippets: Monaco decorations, quick-create bar, session popup dialog, and Settings page */
+
+@keyframes snippet-insert-flash {
+  0% {
+    background-color: color-mix(in srgb, var(--accent, #2d72d2) 34%, transparent);
+    border-radius: 3px;
+  }
+  100% {
+    background-color: transparent;
+    border-radius: 3px;
+  }
+}
+
+.snippet-inserted {
+  animation: snippet-insert-flash 650ms ease-out forwards;
+}
+
+.snippet-marked {
+  background-color: color-mix(in srgb, var(--accent, #2d72d2) 22%, transparent);
+  border-bottom: 2px solid color-mix(in srgb, var(--accent, #2d72d2) 78%, transparent);
+  border-radius: 2px;
+}
+
+.snippet-marked-badge {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 5px;
+  border-radius: 3px;
+  font-size: 0.78em;
+  font-weight: 600;
+  background-color: color-mix(in srgb, var(--accent, #2d72d2) 24%, transparent);
+  color: var(--accent-strong, var(--accent, #4c90f0));
+  vertical-align: baseline;
+}
+
+/* Compact floating quick-create confirmation bar */
+.snippet-quick-bar {
+  margin-bottom: 6px;
+  padding: 6px 10px;
+  border: 1px solid color-mix(in srgb, var(--accent, #2d72d2) 40%, var(--border, rgba(128, 128, 128, 0.3)));
+  background: var(--surface-elevated, var(--surface));
+}
+
+.snippet-quick-bar-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.snippet-quick-bar-lead {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.86rem;
+  white-space: nowrap;
+}
+
+.snippet-quick-bar-title {
+  flex: 1 1 160px;
+  min-width: 120px;
+  max-width: 260px;
+}
+
+.snippet-quick-bar-scope {
+  flex: 0 0 auto;
+}
+
+.snippet-key-tag {
+  font-family: var(--font-mono, monospace);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.snippet-key-overridden {
+  text-decoration: line-through;
+  opacity: 0.65;
+}
+
+.snippet-scope-tag {
+  font-size: 0.74rem;
+}
+
+/* The snippet that lost its shortcut: its title is cut rather than letting the bar grow a line. */
+.snippet-displaced-tag.bp6-tag {
+  max-width: 300px;
+}
+
+/* Session Snippets popup dialog */
+.snippets-dialog .app-window-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  gap: 8px;
+  padding: 10px 12px 8px;
+}
+
+.snippets-dialog-search-bar {
+  flex: 0 0 auto;
+}
+
+.snippets-dialog-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(220px, 1.05fr) minmax(200px, 1fr);
+  gap: 10px;
+}
+
+.snippets-dialog-list {
+  min-height: 0;
+  overflow-y: auto;
+  border: 1px solid var(--border-subtle, rgba(128, 128, 128, 0.22));
+  border-radius: 6px;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.snippets-dialog-section-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  padding: 6px 8px 3px;
+}
+
+.snippets-dialog-row {
+  padding: 7px 9px;
+  border-radius: 5px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  border: 1px solid transparent;
+}
+
+.snippets-dialog-row:hover {
+  background: var(--surface-hover, rgba(128, 128, 128, 0.1));
+}
+
+.snippets-dialog-row[aria-selected="true"] {
+  background: color-mix(in srgb, var(--accent, #2d72d2) 16%, transparent);
+  border-color: color-mix(in srgb, var(--accent, #2d72d2) 45%, transparent);
+}
+
+.snippets-dialog-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.snippets-dialog-row-title {
+  font-weight: 600;
+  font-size: 0.88rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.snippets-dialog-row-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.snippets-dialog-row-preview {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.snippets-dialog-preview {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-subtle, rgba(128, 128, 128, 0.22));
+  border-radius: 6px;
+  padding: 10px 12px;
+  gap: 8px;
+  background: var(--surface-subtle, rgba(128, 128, 128, 0.04));
+}
+
+.snippets-dialog-preview-header {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.snippets-dialog-preview-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.snippets-dialog-preview-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 4px;
+  background: var(--surface, transparent);
+  border: 1px solid var(--border-subtle, rgba(128, 128, 128, 0.18));
+  font-family: var(--font-mono, monospace);
+  font-size: 0.84rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.snippets-dialog-preview-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.snippets-dialog-preview-empty {
+  margin: auto;
+  color: var(--text-muted);
+  font-size: 0.86rem;
+}
+
+.snippets-dialog-empty {
+  padding: 20px 12px;
+}
+
+/* Add mode inside session popup */
+.snippets-dialog-add {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+}
+
+.snippets-dialog-add-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-end;
+}
+
+.snippets-dialog-add-scope {
+  margin-bottom: 0;
+}
+
+.snippets-dialog-add-shortcut {
+  flex: 1 1 200px;
+  max-width: 340px;
+  margin-bottom: 0;
+}
+
+.snippets-dialog-add-body-group {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  margin-bottom: 0;
+}
+
+.snippets-dialog-add-body-group .bp6-form-content {
+  flex: 1 1 auto;
+  display: flex;
+}
+
+.snippets-dialog-add-textarea {
+  flex: 1 1 auto;
+  min-height: 110px;
+  resize: vertical;
+  font-family: var(--font-mono, monospace);
+  font-size: 0.85rem;
+}
+
+.snippets-dialog-add-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.snippets-dialog-footer {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle, rgba(128, 128, 128, 0.2));
+}
+
+.snippets-dialog-hints {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.snippets-dialog-hints kbd {
+  font-size: 0.72rem;
+}
+
+/* Settings -> Snippets page */
+.snippet-settings-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.snippet-settings-search {
+  flex: 0 1 260px;
+  min-width: 180px;
+}
+
+.snippet-settings-row-main {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.snippet-settings-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.snippet-settings-row-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.snippet-settings-row-tags {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.snippet-settings-row-preview {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.snippet-settings-empty {
+  padding: 20px 10px;
+}
+
+/* The form is a column whose text editor takes the room left under the fields: Monaco measures its host, so the host
+   needs a height of its own (a block with only a min-height gives it none). */
+.snippet-settings .settings-editor-layout {
+  align-items: stretch;
+}
+
+.snippet-settings .settings-editor-list {
+  align-self: start;
+  max-height: 100%;
+  overflow: auto;
+}
+
+.snippet-settings-form.bp6-section {
+  display: flex;
+  flex-direction: column;
+  min-height: 460px;
+}
+
+.snippet-settings-form > .bp6-section-header,
+.snippet-settings-form > .settings-editor-file,
+.snippet-settings-form > .settings-editor-fields,
+.snippet-settings-form > .settings-editor-footer {
+  flex: 0 0 auto;
+}
+
+.snippet-settings-editor.bp6-section-card {
+  display: flex;
+  flex: 1 1 260px;
+  min-height: 260px;
+  padding: 0;
+  overflow: hidden;
+}
+
+.snippet-settings-editor > .code-editor {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+@media (max-width: 680px) {
+  .snippets-dialog-body {
+    grid-template-columns: 1fr;
+  }
+  .snippets-dialog-preview {
+    max-height: 180px;
+  }
+  .snippets-dialog-hints {
+    display: none;
+  }
+}
