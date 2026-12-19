@@ -106,12 +106,17 @@ internal sealed partial class AutomationService
     internal async Task<(string Status, string? Message)> FinishWorkAsync(string runId, bool succeeded)
     {
         WorkRun? work;
+        var starting = false;
         lock (_gate)
         {
-            if (!_work.TryGetValue(runId, out work) || work.Finishing) work = null;
+            if (!_work.TryGetValue(runId, out work)) work = null;
+            else if (!work.Started) (work, starting) = (null, true);
+            else if (work.Finishing) work = null;
             else work.Finishing = true;
         }
 
+        if (starting)
+            return ("refused", "This run is still starting: wait until its session has started before ending it.");
         if (work is null)
             return _state.Run(runId) is null ? ("not_found", null) : ("refused", "This run holds no issue: it was completed or failed already, it is being ended, or CodeAlta stopped during it.");
         var (problem, unread) = await TrySettleAsync(work, succeeded ? DoneLabel : FailedLabel).ConfigureAwait(false);
@@ -242,6 +247,7 @@ internal sealed partial class AutomationService
         if (owner.Outcome is IssueWorkOutcome.Taken or IssueWorkOutcome.Gone) return (null, false);
         if (owner.Outcome != IssueWorkOutcome.Done) return (Stuck(provider, number, owner.Problem), false);
         var work = new WorkRun(issues, claim, provider, entry.Id, trigger.ReadyLabel);
+        var markedAny = false;
         foreach (var step in new Func<ValueTask<IssueWorkResult>>[]
         {
             () => issues.AddLabelsAsync(number, [WorkingLabel, work.HolderLabel], cancellationToken),
@@ -251,10 +257,18 @@ internal sealed partial class AutomationService
         })
         {
             var marked = await step().ConfigureAwait(false);
-            // Refused, nothing changed: the issue is put back. Unclear: what changed is not known, and nothing is undone blindly.
+            // Refused, nothing changed: before any label was written, release the claim directly without touching labels;
+            // after labels changed, put the issue back under its claim. Unclear: what changed is not known, and nothing is undone blindly.
             if (marked.Outcome == IssueWorkOutcome.Failed)
-                return (With($"#{number} could not be marked as taken: {marked.Problem}", await SettleAsync(work, work.ReadyLabel).ConfigureAwait(false)), false);
+            {
+                var left = markedAny
+                    ? await SettleAsync(work, work.ReadyLabel).ConfigureAwait(false)
+                    : await ReleaseUnmarkedAsync(work).ConfigureAwait(false);
+                return (With($"#{number} could not be marked as taken: {marked.Problem}", left), false);
+            }
+
             if (marked.Outcome != IssueWorkOutcome.Done) return (Stuck(provider, number, marked.Problem), false);
+            markedAny = true;
         }
 
         // What starts is the automation as it is now: changed, disabled or no longer allowed meanwhile, the issue waits again.
@@ -277,17 +291,42 @@ internal sealed partial class AutomationService
     // disabled meanwhile, puts it back as ready. Once CodeAlta closes, nothing more can be sent: the issue then keeps its claim.
     private async Task<string> ReturnWorkAsync(string runId, AutomationEntry entry, string problem, bool transient)
     {
-        WorkRun? work;
+        WorkRun? work = null;
         bool closed;
         lock (_gate)
         {
-            _work.Remove(runId, out work);
+            if (_work.TryGetValue(runId, out var held) && !held.Finishing && !held.Ended)
+            {
+                _work.Remove(runId);
+                work = held;
+            }
+
             closed = _closed;
         }
 
         if (work is null) return problem;
         var interrupted = transient || closed || _state.Paused || Snapshot.Find(entry.Id) is not { } current || !Armed(current) || Allowance(current) != Allowance(entry);
         return With(problem, await SettleAsync(work, interrupted ? work.ReadyLabel : FailedLabel).ConfigureAwait(false));
+    }
+
+    // Marks a work run as started once its session exists and its guard is attached, allowing FinishWorkAsync to end it.
+    private void MarkWorkStarted(string runId)
+    {
+        lock (_gate) if (_work.TryGetValue(runId, out var work)) work.Started = true;
+    }
+
+    // Releases a claim when the first label write was refused and no label on the issue was changed.
+    private async Task<string?> ReleaseUnmarkedAsync(WorkRun work)
+    {
+        try
+        {
+            var released = await work.Issues.ReleaseAsync(work.Claim, _stop.Token).ConfigureAwait(false);
+            return released.Outcome == IssueWorkOutcome.Done ? null : Stuck(work.Provider, work.Claim.Number, released.Problem);
+        }
+        catch (OperationCanceledException)
+        {
+            return Stuck(work.Provider, work.Claim.Number, "CodeAlta closed.");
+        }
     }
 
     // Under the claim of a run, once it checked that it still holds the issue: puts a label on it (ready to put it back, done
@@ -387,7 +426,8 @@ internal sealed partial class AutomationService
         public string AutomationId { get; } = automationId;
         public string ReadyLabel { get; } = readyLabel;
         public string HolderLabel => "alta-" + Claim.Holder;
-        // Under the gate: being completed or failed; Ended once it is. A run that ended and whose turn ended is forgotten.
+        // Under the gate: Started once its session exists; Finishing while being completed or failed; Ended once it is.
+        public bool Started { get; set; }
         public bool Finishing { get; set; }
         public bool Ended { get; set; }
         public bool TurnEnded { get; set; }

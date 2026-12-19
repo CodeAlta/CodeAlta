@@ -2323,7 +2323,7 @@ public sealed partial class CodeAltaConfigStore
         if (InstanceIds.GetError(id) is not { } error) return id;
         throw new InvalidDataException(
             $"The instance id '{text}' of the CodeAlta configuration ('{_options.ConfigPath}') cannot be used: {error} " +
-            "Correct it in Settings › General › This instance, or with `alta settings set instance.id <id>`.");
+            "Correct it in Settings › General › This instance, or edit [instance] id in that file.");
     }
 
     /// <summary>Saves global storage choices, omitting default fields and retaining unknown TOML settings.</summary>

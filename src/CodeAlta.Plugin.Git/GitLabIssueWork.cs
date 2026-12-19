@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
@@ -23,7 +24,7 @@ internal sealed class GitLabIssueWork : IssueWorkHttp, IIssueWork
     private const string ClaimPrefix = "alta-claim-issue-";
     private const int DeveloperAccess = 30;
 
-    private readonly Dictionary<long, bool> _trust = [];
+    private readonly ConcurrentDictionary<long, bool> _trust = new();
     private long? _projectId;
 
     /// <summary>Works on a project with the GitLab account of the space the caller names.</summary>

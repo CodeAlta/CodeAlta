@@ -167,10 +167,17 @@ internal sealed partial class BuiltInAltaCommandContributor
             return UsageError(context, "usage.missingRun", "A run id is required.", "alta automation work " + (succeeded ? "complete" : "fail"));
         }
 
-        // A session ends the work of its own run, never another's: what it was told cannot end the work of others.
-        if (NormalizeOptionalText(context.Caller.SourceSessionId) is { } session && automations.FindRunOfSession(session)?.Id != runId)
+        // A session ends the work of its own run, never another's; outside a session, only the user (CLI, host, or on their behalf) ends any run.
+        if (NormalizeOptionalText(context.Caller.SourceSessionId) is { } session)
         {
-            return PermissionDenied(context, "automation.notOwnRun", "A session ends only the run that started it. Tell the user which run to end.");
+            if (automations.FindRunOfSession(session)?.Id != runId)
+            {
+                return PermissionDenied(context, "automation.notOwnRun", "A session ends only the run that started it. Tell the user which run to end.");
+            }
+        }
+        else if (!IsUserCaller(context) && !context.Caller.OnBehalfOfUser)
+        {
+            return PermissionDenied(context, "automation.notOwnRun", "Only the run's own session or the user can end a work run.");
         }
 
         var result = await automations.FinishWorkAsync(runId, succeeded, context.CancellationToken).ConfigureAwait(false);

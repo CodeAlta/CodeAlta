@@ -55,7 +55,7 @@ public sealed class InstanceIdentityTests
         StringAssert.Contains(error.Message, "'not valid!'");
         StringAssert.Contains(error.Message, "only the letters a to z");
         StringAssert.Contains(error.Message, "Settings › General › This instance");
-        StringAssert.Contains(error.Message, "alta settings set instance.id");
+        StringAssert.Contains(error.Message, "[instance] id");
         Assert.ThrowsExactly<InvalidDataException>(() => store.LoadGlobalInstanceId());
         Assert.ThrowsExactly<InvalidDataException>(() => store.LoadOrCreateGlobalInstanceId());
         Assert.AreEqual(config, File.ReadAllText(profile.ConfigPath), "The file stays as it is.");

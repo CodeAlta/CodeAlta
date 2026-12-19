@@ -124,6 +124,16 @@ public sealed class GitHubIssueWorkTests
         Assert.AreEqual(IssueWorkOutcome.Done, (await github.Work().RemoveLabelAsync(3, "not-there", CancellationToken.None)).Outcome);
         Assert.AreEqual(IssueWorkOutcome.Failed, (await github.Work().RemoveLabelAsync(99, "ready", CancellationToken.None)).Outcome);
 
+        // 200 OK on label removal confirms the label is absent from the returned array.
+        github.DeleteLabelResponse = (HttpStatusCode.OK, "[{\"name\":\"other\"}]");
+        Assert.AreEqual(IssueWorkOutcome.Done, (await github.Work().RemoveLabelAsync(3, "agent-working", CancellationToken.None)).Outcome);
+        github.DeleteLabelResponse = (HttpStatusCode.OK, "[{\"name\":\"agent-working\"}]");
+        Assert.AreEqual(IssueWorkOutcome.Unclear, (await github.Work().RemoveLabelAsync(3, "agent-working", CancellationToken.None)).Outcome);
+        // A 4xx refusal with malformed JSON starting with '{' stays Failed, never Unclear.
+        github.DeleteLabelResponse = (HttpStatusCode.Forbidden, "{broken json");
+        Assert.AreEqual(IssueWorkOutcome.Failed, (await github.Work().RemoveLabelAsync(3, "agent-working", CancellationToken.None)).Outcome);
+        github.DeleteLabelResponse = null;
+
         // "." and ".." would name the list of labels or the issue in the path: refused before anything is sent.
         var sent = github.Requests.Count;
         foreach (var name in new[] { ".", " .. " })
@@ -144,6 +154,17 @@ public sealed class GitHubIssueWorkTests
         await work.ReadAsync(3, CancellationToken.None);
         Assert.AreEqual("Bearer space-token", github.Authorizations.Single());
         Assert.ThrowsExactly<ArgumentException>(() => new GitHubIssueWork(client, GitRepositoryReference.GitLab("gitlab.com", "team", "app"), AgentProcessEnvironment.Empty));
+
+        // After 401 Unauthorized, the next call re-reads credentials so a refreshed token recovers a long-lived work handle.
+        var signIns = 0;
+        var refreshing = new GitHubIssueWork(client, GitRepositoryReference.GitHub("team", "app"), _ => ValueTask.FromResult<System.Net.Http.Headers.AuthenticationHeaderValue?>(
+            new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", "token-" + ++signIns)));
+        github.ReadStatus = HttpStatusCode.Unauthorized;
+        Assert.AreEqual(IssueWorkOutcome.Failed, (await refreshing.ReadAsync(3, CancellationToken.None)).Outcome);
+        github.ReadStatus = null;
+        Assert.AreEqual(IssueWorkOutcome.Done, (await refreshing.ReadAsync(3, CancellationToken.None)).Outcome);
+        Assert.AreEqual(2, signIns);
+        Assert.AreEqual("Bearer token-2", github.Authorizations[^1]);
     }
 
     // GitHub as far as the worker uses it: refs that are created only where there is none, blobs, labels and issues.
@@ -158,6 +179,8 @@ public sealed class GitHubIssueWorkTests
         public List<string> Authorizations { get; } = [];
         public HttpStatusCode BlobStatus { get; set; } = HttpStatusCode.Created;
         public HttpStatusCode MakeLabel { get; set; } = HttpStatusCode.Created;
+        public HttpStatusCode? ReadStatus { get; set; }
+        public (HttpStatusCode Status, string Body)? DeleteLabelResponse { get; set; }
         public int KeepLabels { get; set; } = int.MaxValue;
 
         /// <summary>Answers the creation of a ref, and whether it is written; null to create it only where there is none.</summary>
@@ -206,7 +229,7 @@ public sealed class GitHubIssueWorkTests
                     case ("GET", "/repos/team/app/issues"):
                         return Answer(HttpStatusCode.OK, $"[{Issue(3, "OWNER")},{{\"number\":4,\"pull_request\":{{}}}}]");
                     case ("GET", "/repos/team/app/issues/3"):
-                        return Answer(HttpStatusCode.OK, Issue(3, "NONE"));
+                        return ReadStatus is { } readStatus ? Answer(readStatus, "{\"message\":\"Bad credentials\"}") : Answer(HttpStatusCode.OK, Issue(3, "NONE"));
                     case ("GET", "/repos/team/app/issues/6"):
                         return Answer(HttpStatusCode.OK, Issue(6, "OWNER").Replace("team/app/issues/6", "team/other/issues/6", StringComparison.Ordinal));
                     case ("GET", "/repos/team/app/issues/8"):
@@ -223,7 +246,7 @@ public sealed class GitHubIssueWorkTests
                         var carried = json!.RootElement.GetProperty("labels").EnumerateArray().Take(KeepLabels).Select(label => $"{{\"name\":\"{label.GetString()}\"}}");
                         return Answer(HttpStatusCode.OK, $"[{string.Join(',', carried)}]");
                     case ("DELETE", _) when path.StartsWith("/repos/team/app/issues/3/labels/", StringComparison.Ordinal):
-                        return Answer(HttpStatusCode.NotFound, "{\"message\":\"Label does not exist\"}");
+                        return DeleteLabelResponse is { } deleteReply ? Answer(deleteReply.Status, deleteReply.Body) : Answer(HttpStatusCode.NotFound, "{\"message\":\"Label does not exist\"}");
                     default:
                         return Answer(HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}");
                 }

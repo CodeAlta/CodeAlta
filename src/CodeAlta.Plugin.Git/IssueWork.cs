@@ -190,10 +190,14 @@ internal abstract class IssueWorkHttp
             if (response.StatusCode == HttpStatusCode.TooManyRequests) _pacer?.Hold(Repository.Host, response.Headers.RetryAfter);
             // A page in place of an answer means that the request was not signed in: nothing was done.
             if (response.IsSuccessStatusCode && !IsAnswer(response))
+            {
+                _signedIn = false;
                 return new(HttpStatusCode.Unauthorized, null, null, $"{Provider} answered its sign-in page: the account of the space has no valid token.");
+            }
+            if (response.StatusCode == HttpStatusCode.Unauthorized) _signedIn = false;
             var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
             if (response.IsSuccessStatusCode) return new(response.StatusCode, text.Length == 0 ? null : JsonNode.Parse(text), null, null);
-            var message = text.StartsWith('{') ? Message(JsonNode.Parse(text)) : null;
+            var message = TryMessage(text);
             return new(response.StatusCode, null, message, Problem(response, message));
         }
         catch (Exception exception) when (exception is HttpRequestException or IOException or JsonException
@@ -223,7 +227,15 @@ internal abstract class IssueWorkHttp
     }
 
     // The message of a refusal: GitHub, GitLab and Azure DevOps write "message", a text or, for GitLab, the problems of each field;
-    // GitLab writes "error" for some.
+    // GitLab writes "error" for some. Invalid JSON in an error body is ignored so the HTTP status code is preserved.
+    private static string? TryMessage(string text)
+    {
+        var trimmed = text.TrimStart();
+        if (!trimmed.StartsWith('{')) return null;
+        try { return Message(JsonNode.Parse(trimmed)); }
+        catch (JsonException) { return null; }
+    }
+
     private static string? Message(JsonNode? json)
         => Get(json, "message") is JsonObject fields ? fields.ToJsonString() : Text(Get(json, "message")) ?? Text(Get(json, "error"));
 

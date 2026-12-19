@@ -451,6 +451,67 @@ public sealed class AutomationWorkTests
         Assert.IsFalse(hub.Refs.ContainsKey(2));
     }
 
+    [TestMethod]
+    public async Task FinishWork_WhileARunIsStillStarting_IsRefusedWithoutDoubleSettlingOrSlotCorruption()
+    {
+        var hub = new FakeGitHub();
+        hub.Add(1, Ready);
+        await using var worker = await Worker.CreateAsync(hub);
+        (string Status, string? Message) early = default;
+        worker.Runner.Refuse = "No model provider is enabled.";
+        worker.Runner.BeforeStartAsync = async runId => early = await worker.Service.FinishWorkAsync(runId, succeeded: true);
+
+        await worker.Service.LookAsync(default);
+        await worker.UntilAsync(() => worker.Service.Runs(Id, 1).FirstOrDefault()?.EndedAt is not null);
+
+        Assert.AreEqual("refused", early.Status);
+        StringAssert.Contains(early.Message, "still starting");
+        CollectionAssert.AreEqual(new[] { AutomationService.FailedLabel }, hub.Labels(1));
+        Assert.AreEqual(0, hub.Refs.Count);
+        Assert.AreEqual(0, hub.Calls.Count(static call => call == "+" + AutomationService.DoneLabel), "early finish wrote nothing");
+        Assert.AreEqual(1, hub.Calls.Count(static call => call == "+" + AutomationService.FailedLabel), "refused start settled once");
+        Assert.IsFalse(worker.Service.IsRunning(Id));
+        Assert.AreEqual(0, worker.Service.HeldWork);
+    }
+
+    [TestMethod]
+    public async Task AFirstLabelRefusal_ReleasesTheClaimDirectlyWithoutTouchingLabels()
+    {
+        var hub = new FakeGitHub { FailedLabel = "+" + AutomationService.WorkingLabel };
+        hub.Add(1, Ready);
+        await using var worker = await Worker.CreateAsync(hub);
+
+        await worker.Service.LookAsync(default);
+
+        StringAssert.Contains(worker.Service.WatchProblem(Id), "#1 could not be marked as taken");
+        Assert.IsFalse(worker.Service.WatchProblem(Id)!.Contains("keeps the claim", StringComparison.Ordinal));
+        Assert.AreEqual(0, hub.Refs.Count, "the claim is released even when label writes are refused");
+        CollectionAssert.AreEqual(new[] { Ready }, hub.Labels(1), "labels stayed untouched");
+        Assert.IsFalse(hub.Calls.Contains("+" + Ready), "no redundant label write was attempted");
+        Assert.IsFalse(worker.Service.IsRunning(Id));
+    }
+
+    [TestMethod]
+    public async Task AReadyTrigger_WorksWithoutAnEventFeed_AndIsRejectedWithDirectScriptMode()
+    {
+        var hub = new FakeGitHub();
+        hub.Add(1, Ready);
+        await using var worker = await Worker.CreateAsync(hub, withFeed: false);
+
+        await worker.Service.LookAsync(default);
+        StringAssert.Contains((await worker.Runner.NextAsync()).Prompt, "issue #1");
+
+        var direct = new AutomationDefinition(AutomationDefinition.NewId(), "Direct worker")
+        {
+            Script = "triage",
+            ScriptMode = AutomationDefinition.DirectMode,
+            Triggers = [new AutomationTrigger(AutomationTriggerKind.Issue) { Event = "ready" }],
+        };
+        var problem = AutomationConfig.Validate(direct);
+        Assert.IsNotNull(problem);
+        StringAssert.Contains(problem, "session");
+    }
+
     private static bool Git(string directory, params string[] arguments)
     {
         var start = new ProcessStartInfo("git") { WorkingDirectory = directory, RedirectStandardOutput = true, RedirectStandardError = true };
@@ -472,22 +533,22 @@ public sealed class AutomationWorkTests
         private readonly AutomationTempRoot _root = new();
         private readonly string _config;
 
-        private Worker(FakeGitHub hub, string holder, string trigger)
+        private Worker(FakeGitHub hub, string holder, string trigger, bool withFeed)
         {
             var project = new ProjectDescriptor { Id = "id-p", Slug = "p", Name = "p", DisplayName = "p", ProjectPath = Directory.CreateDirectory(Path.Combine(_root.Path, "p")).FullName };
             var config = _config = Path.Combine(_root.Path, "config.toml");
             File.WriteAllText(config, $"[automations.{Id}]\nname = \"Work\"\nprompt = \"Do it.\"\nproject = '{project.ProjectPath}'\nmax_runs = 1\ntriggers = [{trigger}]\n");
             Service = new AutomationService(config, _ => Task.FromResult<IReadOnlyList<ProjectDescriptor>>([project]), new AutomationStateStore(Path.Combine(_root.Path, "state.json"), false),
-                Runner, new AutomationClock { Now = DateTimeOffset.UtcNow }, TimeZoneInfo.Utc, new FakeAutomationFeed()) { Work = new Source(holder, hub) };
+                Runner, new AutomationClock { Now = DateTimeOffset.UtcNow }, TimeZoneInfo.Utc, withFeed ? new FakeAutomationFeed() : null) { Work = new Source(holder, hub) };
         }
 
         internal FakeAutomationRunner Runner { get; } = new();
 
         internal AutomationService Service { get; }
 
-        internal static async Task<Worker> CreateAsync(FakeGitHub hub, string holder = "w1", string trigger = """{ type = "issue", event = "ready" }""")
+        internal static async Task<Worker> CreateAsync(FakeGitHub hub, string holder = "w1", string trigger = """{ type = "issue", event = "ready" }""", bool withFeed = true)
         {
-            var worker = new Worker(hub, holder, trigger);
+            var worker = new Worker(hub, holder, trigger, withFeed);
             await worker.Service.RefreshAsync();
             Assert.IsNull(worker.Service.Snapshot.Find(Id)?.Problem, "the automation is read");
             return worker;
@@ -549,8 +610,9 @@ public sealed class AutomationWorkTests
         // What happens while the owner of a claim is read, such as a second end of the run or the end of its turn.
         internal Func<Task>? BeforeCheck { get; set; }
 
-        // The label change (+name, -name) whose answer does not confirm it.
+        // The label change (+name, -name) whose answer does not confirm it, or is refused.
         internal string? Unclear { get; set; }
+        internal string? FailedLabel { get; set; }
 
         internal WorkIssue Add(int number, params string[] labels)
             => Issues[number] = new(number, "Issue " + number, $"https://github.com/org/repo/issues/{number}", "maintainer", true, DateTimeOffset.UnixEpoch.AddDays(number), true, labels, []);
@@ -617,6 +679,7 @@ public sealed class AutomationWorkTests
             lock (_gate)
             {
                 Calls.AddRange(changes);
+                if (changes.Contains(FailedLabel)) return new(new IssueWorkResult(IssueWorkOutcome.Failed, "GitHub answered 403."));
                 if (changes.Contains(Unclear)) return new(new IssueWorkResult(IssueWorkOutcome.Unclear, "GitHub answered 502."));
                 var labels = Issues[number].Labels.ToList();
                 foreach (var change in changes)

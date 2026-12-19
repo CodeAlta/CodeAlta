@@ -432,10 +432,15 @@ public sealed partial class AltaLiveToolTests
 
         Assert.AreEqual(AltaExitCodes.PolicyDenied, (await dispatcher.InvokeAsync(["automation", "work", "complete", "run-other"], caller: FleetAgent)).ExitCode);
         Assert.AreEqual(AltaExitCodes.PolicyDenied, (await dispatcher.InvokeAsync(["automation", "work", "fail", "run-here"], caller: FleetAgent with { SourceSessionId = "child-of-a" })).ExitCode);
+        Assert.AreEqual(AltaExitCodes.PolicyDenied, (await dispatcher.InvokeAsync(["automation", "work", "complete", "run-other"], caller: new AltaCallerIdentity { Kind = "agent" })).ExitCode);
+        Assert.AreEqual(AltaExitCodes.PolicyDenied, (await dispatcher.InvokeAsync(["automation", "work", "complete", "run-other"], caller: new AltaCallerIdentity { Kind = "plugin" })).ExitCode);
+        Assert.AreEqual(AltaExitCodes.PolicyDenied, (await dispatcher.InvokeAsync(["automation", "work", "complete", "run-other"], caller: new AltaCallerIdentity { Kind = "mcp" })).ExitCode);
         var own = await dispatcher.InvokeAsync(["automation", "work", "complete", "run-here"], caller: FleetAgent);
         Assert.AreEqual(AltaExitCodes.Success, own.ExitCode, own.Stderr);
         Assert.AreEqual(AltaExitCodes.Success, (await dispatcher.InvokeAsync(["automation", "work", "fail", "run-other"], caller: AltaCallerIdentity.Cli)).ExitCode);
-        CollectionAssert.AreEqual(new[] { ("run-here", true), ("run-other", false) }, automations.Finished);
+        Assert.AreEqual(AltaExitCodes.Success, (await dispatcher.InvokeAsync(["automation", "work", "complete", "run-other"], caller: AltaCallerIdentity.Host)).ExitCode);
+        Assert.AreEqual(AltaExitCodes.Success, (await dispatcher.InvokeAsync(["automation", "work", "fail", "run-other"], caller: new AltaCallerIdentity { Kind = "plugin", OnBehalfOfUser = true })).ExitCode);
+        CollectionAssert.AreEqual(new[] { ("run-here", true), ("run-other", false), ("run-other", true), ("run-other", false) }, automations.Finished);
     }
 
     private sealed class FakeAutomations : IAltaAutomations

@@ -77,6 +77,9 @@ internal sealed class FakeAutomationRunner : IAutomationRunner
     /// <summary>Gets or sets what happens while a run starts, before it is refused or started, such as the user pausing.</summary>
     internal Action? BeforeStart { get; set; }
 
+    /// <summary>Gets or sets an asynchronous action awaited while a run starts, receiving its run id.</summary>
+    internal Func<string, Task>? BeforeStartAsync { get; set; }
+
     /// <summary>Gets or sets who answers the approvals of a run with autonomy; null gives its runs no guard.</summary>
     internal Func<CodeAlta.Agent.AgentPermissionRequest, CancellationToken, Task<CodeAlta.Agent.AgentPermissionDecision>>? Ask { get; set; }
 
@@ -86,7 +89,7 @@ internal sealed class FakeAutomationRunner : IAutomationRunner
     public Task<AutomationStart> StartAsync(AutomationEntry entry, string runId, string prompt, string? detail, CancellationToken cancellationToken)
         => StartAsync(entry, runId, prompt, detail, false, null, cancellationToken);
 
-    public Task<AutomationStart> StartAsync(AutomationEntry entry, string runId, string prompt, string? detail, bool dryRun, string? eventJson, CancellationToken cancellationToken,
+    public async Task<AutomationStart> StartAsync(AutomationEntry entry, string runId, string prompt, string? detail, bool dryRun, string? eventJson, CancellationToken cancellationToken,
         bool preferTextForUntypedEvent = false)
     {
         var start = new FakeAutomationStart(entry, runId, prompt) { Detail = detail, EventJson = eventJson };
@@ -94,10 +97,11 @@ internal sealed class FakeAutomationRunner : IAutomationRunner
         _pending.Enqueue(start);
         _signal.Release();
         BeforeStart?.Invoke();
-        if (Fault is { } fault) return Task.FromException<AutomationStart>(fault);
-        if (Refuse is { } problem) return Task.FromResult(new AutomationStart(null, problem, null) { Transient = Transient });
+        if (BeforeStartAsync is { } beforeAsync) await beforeAsync(runId);
+        if (Fault is { } fault) throw fault;
+        if (Refuse is { } problem) return new AutomationStart(null, problem, null) { Transient = Transient };
         var guard = Ask is { } ask && entry.Definition.Autonomy is not null ? Guard = new AutomationRunGuard(entry, new AutomationCallBreaker(), ask, TimeProvider.System, false) : null;
-        return Task.FromResult(new AutomationStart("session-" + Starts.Count, null, start.Completion) { Guard = guard });
+        return new AutomationStart("session-" + Starts.Count, null, start.Completion) { Guard = guard };
     }
 
     internal async Task<FakeAutomationStart> NextAsync()

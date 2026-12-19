@@ -265,8 +265,8 @@ internal sealed class AzureDevOpsIssueWork : IssueWorkHttp, IIssueWork
         var claims = Claims(item);
         if (claims.Length > 0 ? held is null || claims is not [var only] || !only.Equals(held, StringComparison.OrdinalIgnoreCase) : held is not null)
             return new(IssueWorkOutcome.Failed, $"The claim of #{number} is no longer the one of this run: its tags were left as they are.");
+        if (shows(item)) return IssueWorkResult.Done;
         var tags = change([.. item.Issue.Labels]);
-        if (shows(item with { Issue = item.Issue with { Labels = tags } }) && tags.Length == item.Issue.Labels.Count) return IssueWorkResult.Done;
         // Sent once: refused, 412 included, nothing was written; otherwise what was written is not known.
         var patched = await PatchAsync(item, tags, cancellationToken).ConfigureAwait(false);
         if (Confirmed(patched, item, now => shows(now) && Claims(now).SequenceEqual(claims, StringComparer.OrdinalIgnoreCase))) return IssueWorkResult.Done;

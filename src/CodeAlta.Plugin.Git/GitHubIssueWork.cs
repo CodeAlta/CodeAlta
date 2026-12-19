@@ -86,7 +86,8 @@ internal sealed class GitHubIssueWork : IssueWorkHttp, IIssueWork
         var name = LabelName(label);
         // Not found with this message: the issue does not carry the label. Any other not found is a problem.
         return new(WriteAsync(HttpMethod.Delete, FormattableString.Invariant($"{Root}/issues/{Positive(number)}/labels/") + Uri.EscapeDataString(name), null, cancellationToken,
-            static answer => answer.Status == HttpStatusCode.OK || answer.Status == HttpStatusCode.NotFound && answer.Message == "Label does not exist"));
+            answer => answer.Status == HttpStatusCode.OK && answer.Json is JsonArray && !Names(answer.Json, "name").Contains(name, StringComparer.OrdinalIgnoreCase)
+                || answer.Status == HttpStatusCode.NotFound && answer.Message == "Label does not exist"));
     }
 
     /// <inheritdoc />

@@ -127,7 +127,7 @@ internal sealed partial class AutomationService
     /// </summary>
     internal async Task LookAsync(CancellationToken cancellationToken)
     {
-        if (_feed is null && _trackers is null && Integrations is null) return;
+        if (_feed is null && _trackers is null && Integrations is null && Work is null) return;
         AutomationSnapshot snapshot;
         lock (_gate)
         {
@@ -450,7 +450,7 @@ internal sealed partial class AutomationService
     {
         lock (_gate)
         {
-            if (_feed is null && _trackers is null && Integrations is null || _closed || _state.Paused || _look is { IsCompleted: false }) return null;
+            if (_feed is null && _trackers is null && Integrations is null && Work is null || _closed || _state.Paused || _look is { IsCompleted: false }) return null;
             if (!_snapshot.Entries.Any(entry => entry.Definition.Triggers.Any(static trigger => trigger.IsEvent || IsPolled(trigger)) && Armed(entry)))
             {
                 // A trigger that comes back later starts from then.

@@ -451,7 +451,7 @@ export function inputOf(form: AutomationForm): AutomationInput {
     catchUp: form.catchUp && form.triggers.length > 0,
     triggers: form.triggers.map(trigger => {
       const { label: rawLabel, ...rest } = trigger;
-      const label = (trigger.type === "issue" || trigger.type === "pull_request") && (trigger.event === "labeled" || trigger.event === "ready") ? (rawLabel ?? "").trim() : "";
+      const label = (trigger.type === "issue" && (trigger.event === "labeled" || trigger.event === "ready") || trigger.type === "pull_request" && trigger.event === "labeled") ? (rawLabel ?? "").trim() : "";
       return { ...rest, at: [...trigger.at].sort(), expression: trigger.type === "cron" ? (trigger.expression ?? "").trim() : null,
         command: trigger.type === "command" ? (trigger.command ?? "").trim() : null, folder: trigger.type === "command" ? (trigger.folder ?? "").trim() || null : null,
         ...(label ? { label } : {}) };

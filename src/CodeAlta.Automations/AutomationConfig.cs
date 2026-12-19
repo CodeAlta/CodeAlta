@@ -175,6 +175,10 @@ internal static class AutomationConfig
             {
                 return trigger.Kind == AutomationTriggerKind.Issue ? "An issue trigger starts when an issue is opened, labeled or ready." : "A pull request trigger starts when one is opened, updated or labeled.";
             }
+            else if (trigger.IsReady && definition.IsDirect)
+            {
+                return "A ready trigger needs a session to finish its work, not a script without a model.";
+            }
             else if (trigger.Event == "labeled" || trigger.IsReady && trigger.Label is not null)
             {
                 if (string.IsNullOrWhiteSpace(trigger.Label)) return "A labeled trigger names the label to watch.";

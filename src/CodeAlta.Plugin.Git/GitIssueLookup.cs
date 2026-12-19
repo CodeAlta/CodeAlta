@@ -133,7 +133,10 @@ public sealed class GitIssueLookup
                 var token = SelectGitLabToken(repository.Host, environment is null ? null : environment.Get, Environment.GetEnvironmentVariable);
                 // glab answers the token of its variables for any host: they are emptied, so that it answers the token of this host.
                 token ??= await GitCommandLine.TryReadTokenAsync("glab", ["config", "get", "token", "--host", repository.Host], TimeSpan.FromSeconds(5), cancellationToken,
-                    new AgentProcessEnvironment([.. environment?.Variables ?? [], .. GitLabTokenVariables.Select(static name => new KeyValuePair<string, string>(name, string.Empty))])).ConfigureAwait(false);
+                    new AgentProcessEnvironment([
+                        .. (environment?.Variables ?? []).Where(static pair => !GitLabTokenVariables.Contains(pair.Key, StringComparer.OrdinalIgnoreCase)),
+                        .. GitLabTokenVariables.Select(static name => new KeyValuePair<string, string>(name, string.Empty)),
+                    ])).ConfigureAwait(false);
                 return GitRemoteCredential.TryBearer(token);
             }
 

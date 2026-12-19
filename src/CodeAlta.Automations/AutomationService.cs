@@ -908,7 +908,11 @@ internal sealed partial class AutomationService : IAsyncDisposable
         {
             if (_closed)
             {
-                if (runId is not null) _claims?.Release(runId, _time.GetUtcNow());
+                if (runId is not null)
+                {
+                    _claims?.Release(runId, _time.GetUtcNow());
+                    _work.Remove(runId);
+                }
                 if (reserved) Unreserve(entry.Id);
                 return null;
             }
@@ -990,10 +994,12 @@ internal sealed partial class AutomationService : IAsyncDisposable
                     ? current with { SessionId = begun.SessionId, Status = AutomationRun.Running, Message = null }
                     : current with { SessionId = begun.SessionId }) ?? run with { SessionId = begun.SessionId };
             if (begun.Guard is { } guard) Follow(entry, run.Id, guard);
+            MarkWorkStarted(run.Id);
             Changed?.Invoke();
         }
         finally
         {
+            MarkWorkStarted(run.Id);
             // The run started: its observer takes its place over, even when telling of the start failed.
             var observer = ObserveAsync(run.Id, entry, completion, reply);
             lock (_gate)
