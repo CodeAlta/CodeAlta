@@ -93,16 +93,23 @@ Select **Present** or press `F5`. The slides fill the window. A small bar of con
 | `→` `↓` `Space` `Page Down` | Next step or slide |
 | `←` `↑` `Page Up` `Backspace` | Previous step or slide |
 | `Home`, `End` | First or last slide |
-| `G` | Go to a slide by its number |
+| `G` | Show all slides |
 | `B` or `.` | Blank the screen |
 | `P` | Pause animations |
 | `Esc` | End the show |
 
-**Speaker view**, in the controls, opens the slides in a second window for the audience, on the display you choose, and keeps for you the current and the next slide, your notes and a timer. Share the audience window in a call: your notes are only in the main window. The show presents the deck as it was when it started; when the deck changes meanwhile, the bar offers to restart.
+To go to any slide, press `G` or select the position in the controls: all the slides of the deck show as pictures, with their number and title. Select one, or type its number or a part of its title and press `Enter`; the arrow keys move between the slides, and `Esc` goes back to the show without changing the slide.
 
 <figure class="alta-figure my-4">
-  <img src="{{site.basepath}}/img/alta-desktop-slides-speaker.webp" alt="CodeAlta Desktop dual-window Speaker View showing the current slide, next slide preview, elapsed timer, private speaker notes, slide jumper strip, and presentation controls." loading="lazy">
-  <figcaption class="small text-secondary mt-2">Dual-window Speaker View keeps the current and next slides, elapsed timer, private speaker notes, and navigation HUD in your window while the audience window shows only the clean slides.</figcaption>
+  <img src="{{site.basepath}}/img/alta-desktop-slides-overview.webp" alt="CodeAlta Desktop presenting a deck with all its slides shown as a grid of pictures with numbers and titles, slide 12 highlighted, under a box to type a slide number or title." loading="lazy">
+  <figcaption class="small text-secondary mt-2">All the slides of the deck during a show: type a number or a title, or select a picture.</figcaption>
+</figure>
+
+**Speaker view**, in the controls, opens the slides in a second window for the audience, on the display you choose, and keeps for you the current and the next slide, your notes, a timer and a row of pictures of the slides, where a click goes to a slide and **All slides** shows the whole deck. Share the audience window in a call: your notes are only in the main window. The show presents the deck as it was when it started; when the deck changes meanwhile, the bar offers to restart.
+
+<figure class="alta-figure my-4">
+  <img src="{{site.basepath}}/img/alta-desktop-slides-speaker.webp" alt="CodeAlta Desktop dual-window Speaker View showing the current slide, next slide preview, elapsed timer, private speaker notes, a row of slide pictures with the All slides button, and presentation controls." loading="lazy">
+  <figcaption class="small text-secondary mt-2">Dual-window Speaker View keeps the current and next slides, elapsed timer, private speaker notes, the slides of the deck, and navigation HUD in your window while the audience window shows only the clean slides.</figcaption>
 </figure>
 
 ## Export
@@ -114,7 +121,7 @@ Select **Export** in the header of the artifact: a dialog asks for the format an
 | **PowerPoint deck** (`.pptx`) | Editable text, syntax-highlighted code, tables, shapes, native charts, click builds and Morph transitions. The **Visual copy** profile writes each slide as one exact picture instead; **Strict** refuses an export in which anything would become a picture |
 | **Word document** (`.docx`) | Landscape 1-slide-per-page Word document with native editable text, tables, charts and pictures (or exact visual-copy pages) and optional speaker notes |
 | **PDF slides** (`.pdf`) | One 16:9 page per slide |
-| **Offline HTML deck** (`.html`) | One file that plays the deck in a browser, without CodeAlta. The keys move between slides; under **Navigation** you add **Buttons** under the slide, **Tap or click** (the left third goes back) and **Swipe**, for a phone too, and **Slide in the address**, so that `#5` links to the fifth |
+| **Offline HTML deck** (`.html`) | One file that plays the deck in a browser, without CodeAlta. The keys move between slides, and `G` shows all the slides to pick one, as in a show; under **Navigation** you add **Buttons** under the slide (the position between them shows all the slides too), **Tap or click** (the left third goes back) and **Swipe**, for a phone too, and **Slide in the address**, so that `#5` links to the fifth |
 | **Offline web bundle** (`.zip`) | The same player with its media as separate files, for large decks or hosting |
 | **Speaker notes** (`.md`) | The titles of the slides with their notes |
 

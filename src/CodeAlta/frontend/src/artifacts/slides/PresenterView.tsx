@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject } from "react";
 import { Button, Callout, Menu, MenuDivider, MenuItem, PopoverNext, PortalProvider, Tag, Tooltip } from "@blueprintjs/core";
 import { AppIcon, type IconName } from "../../AppIcon";
 import { SlideThumb } from "../../stage/SlideThumb";
 import type { ArtifactPresentAudienceState, ArtifactPresentDisplay, ArtifactPresentShow } from "../artifactHost";
+import { SlideOverview, type SlideOverviewSlide } from "./SlideOverview";
+import { SpeakerFilmstrip } from "./SpeakerFilmstrip";
 
 /** What the speaker console needs to draw a slide: the compiled document of the draft and its size. */
 export type PresenterSlidePreview = Readonly<{ src: string; width: number; height: number; mode?: string | null }>;
@@ -89,6 +91,7 @@ function HudButton({ icon, label, active, warning, disabled, onClick }: Readonly
  *
  * Security boundary:
  * - Single-window mode is STRICTLY audience-only (sandbox="allow-scripts", no allow-same-origin, zero speaker notes).
+ *   The board of all slides and the filmstrip get the number, the title and the audience picture of a slide, nothing else.
  * - Private Speaker Notes and the Speaker Console are ONLY shown in this Desktop window AFTER a separate,
  *   explicitly RPC-free OS Audience Window has been opened on a target display. Closing that audience window
  *   or disconnecting its external display revokes the frozen show token immediately.
@@ -117,6 +120,8 @@ export function PresenterView({
   // The controls show when the show starts and while the pointer moves, then leave the slide alone.
   const [hudVisible, setHudVisible] = useState(true);
   const [displayMenuOpen, setDisplayMenuOpen] = useState(false);
+  // The board of all slides, over the slide or the speaker console: it keeps the controls shown while it is open.
+  const [overviewOpen, setOverviewOpen] = useState(false);
   const hudTimer = useRef(0);
   // Tooltips and the menu of the controls are drawn inside the overlay, which covers the layer they are drawn in otherwise.
   const [overlay, setOverlay] = useState<HTMLDivElement | null>(null);
@@ -153,6 +158,7 @@ export function PresenterView({
     setAudienceWindowError(null);
     setElapsedSec(0);
     setTimerRunning(true);
+    setOverviewOpen(false);
     wakeHud();
   }, [show.showId, wakeHud]);
 
@@ -223,9 +229,19 @@ export function PresenterView({
       } else if (data.type === "codealta.slides.present.activity") {
         // The pointer moves over the slide, which is another document: the player says so.
         wakeHud();
+      } else if (data.type === "codealta.slides.present.overview") {
+        // G pressed on the slide, which has the focus of the keys.
+        setOverviewOpen(open => !open);
+        wakeHud();
       } else if (data.type === "codealta.slides.present.state") {
         if (!frameReadyRef.current) {
           frameReadyRef.current = true;
+          // The board of all slides is this window's: the player gives it the key instead of opening its own.
+          try {
+            frameRef.current?.contentWindow?.postMessage({ type: "codealta.slides.present.command", cmd: "host", overview: true }, "*");
+          } catch {
+            // Best-effort one-way command to sandboxed audience iframe.
+          }
           if (frameReadyWaitersRef.current.length > 0) {
             const readyWaiters = frameReadyWaitersRef.current.splice(0, frameReadyWaitersRef.current.length);
             for (const fn of readyWaiters) fn();
@@ -261,6 +277,8 @@ export function PresenterView({
   // Forward presentation keyboard shortcuts even when parent Desktop window holds focus (both single-window & Speaker Console).
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      // The board of all slides has the keys while it is open.
+      if (overviewOpen) return;
       const target = event.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) {
         if (event.key !== "Escape") return;
@@ -286,11 +304,14 @@ export function PresenterView({
       } else if (event.key === "p" || event.key === "P") {
         event.preventDefault();
         void sendCommand({ cmd: "pauseMotion", paused: !ackState.paused });
+      } else if ((event.key === "g" || event.key === "G") && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        event.preventDefault();
+        setOverviewOpen(true);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onExit, sendCommand, slides.length, ackState.blackout, ackState.paused]);
+  }, [onExit, sendCommand, slides.length, ackState.blackout, ackState.paused, overviewOpen]);
 
   const ackWaitersRef = useRef<Array<(state: ArtifactPresentAudienceState) => void>>([]);
   const ackStateRef = useRef(ackState);
@@ -437,21 +458,42 @@ export function PresenterView({
   const atEnd = activeIdx >= slideCount - 1 && ackState.step >= ackState.maxStep;
   const speaker = audienceWindowOpen;
 
+  // What the board and the filmstrip know of a slide: its id and its title, never its notes.
+  const audienceSlides = useMemo<readonly SlideOverviewSlide[]>(() => slides.map(({ id, title }) => ({ id, title })), [slides]);
+  const closeOverview = useCallback(() => {
+    setOverviewOpen(false);
+    wakeHud();
+    // The keys go back to the slide, which had them before the board opened.
+    frameRef.current?.focus();
+  }, [wakeHud]);
+  const pickSlide = useCallback((index: number) => {
+    const slide = slides[index];
+    // The slide that already shows keeps its build step.
+    if (slide && index !== activeIdx) void sendCommand({ cmd: "jump", slideId: slide.id, step: 0 });
+    closeOverview();
+  }, [slides, activeIdx, sendCommand, closeOverview]);
+
   // The controls: a counter and icons, at the bottom center, away from the buttons of the window.
   const hud = (
     <div
       className="slides-present-hud"
       role="toolbar"
       aria-label="Presentation controls"
-      data-visible={speaker || hudVisible || displayMenuOpen || undefined}
+      data-visible={speaker || hudVisible || displayMenuOpen || overviewOpen || undefined}
       onPointerMove={wakeHud}
       onFocus={wakeHud}
     >
       <HudButton icon="chevronLeft" label="Previous (←)" disabled={atStart} onClick={() => { void sendCommand({ cmd: "prev" }); }} />
-      <span className="slides-present-counter" title={position} aria-label={`Slide ${position}`}>
-        {presentCounter(activeIdx, slideCount)}
-        {ackState.maxStep > 0 && <span className="slides-present-step"> · {ackState.step}/{ackState.maxStep}</span>}
-      </span>
+      {/* The button is the target itself: a tooltip takes `aria-expanded` and `aria-haspopup` away from a child it wraps. */}
+      <Tooltip content="All slides (G)" placement="top" hoverOpenDelay={350} disabled={overviewOpen}
+        renderTarget={({ isOpen: _open, ref, className, ...target }) => (
+          <button {...target} ref={ref} type="button" className={`${className ?? ""} slides-present-counter`} aria-label={`Slide ${position} — all slides`} aria-haspopup="dialog" aria-expanded={overviewOpen}
+            data-active={overviewOpen || undefined} disabled={slides.length === 0} onClick={() => { if (overviewOpen) closeOverview(); else setOverviewOpen(true); }}>
+            <AppIcon name="grid" size={13} />
+            <span>{presentCounter(activeIdx, slideCount)}</span>
+            {ackState.maxStep > 0 && <span className="slides-present-step">· {ackState.step}/{ackState.maxStep}</span>}
+          </button>
+        )} />
       <HudButton icon="chevronRight" label={ackState.step < ackState.maxStep ? "Next step (→ or Space)" : "Next (→ or Space)"} disabled={atEnd} onClick={() => { void sendCommand({ cmd: "next" }); }} />
       <span className="slides-present-hud-sep" aria-hidden="true" />
       <HudButton icon={ackState.blackout ? "eye" : "hide"} active={ackState.blackout} label={ackState.blackout ? "End blackout (B)" : "Blackout (B)"}
@@ -497,7 +539,7 @@ export function PresenterView({
   );
 
   return (
-    <div ref={setOverlay} className="slides-present-overlay" role="dialog" aria-modal="true" aria-label={`Presenting ${title}`} data-speaker={speaker || undefined}
+    <div ref={setOverlay} className="slides-present-overlay bp6-dark" role="dialog" aria-modal="true" aria-label={`Presenting ${title}`} data-speaker={speaker || undefined}
       onPointerMove={wakeHud}>
       <PortalProvider portalContainer={overlay ?? undefined}>
         {/* Security boundary: single-window mode shows ONLY the sandboxed audience iframe (zero speaker notes).
@@ -522,28 +564,32 @@ export function PresenterView({
             />
           </>
         ) : (
-          <div className="slides-speaker" aria-label="Speaker console">
+          <div className="slides-speaker" aria-label="Speaker console"
+            style={{ "--slides-speaker-ratio": activePreview ? activePreview.width / Math.max(1, activePreview.height) : 16 / 9 } as CSSProperties}>
             <section className="slides-speaker-now" aria-label="Current slide">
               <header className="slides-speaker-label">
                 <span>Now · slide {activeIdx + 1}</span>
                 <Tag minimal intent="primary" title="Share the audience window in a call: this window holds your notes">Notes are private to this window</Tag>
                 {ackState.blackout && <Tag minimal intent="warning">Audience screen is blank</Tag>}
               </header>
-              {activePreview
-                ? <SlideThumb slide={{ title: activeSlide?.title ?? "", ...activePreview }} src={activePreview.src} className="slides-speaker-preview" />
-                : <div className="slides-speaker-preview slides-speaker-preview-empty">{activeSlide?.title ?? "No slide"}</div>}
               <h2 className="slides-speaker-title">{activeSlide?.title ?? "No slide"}</h2>
+              {/* The slide takes the room of the column, as wide and as high as it leaves. */}
+              <div className="slides-speaker-stage">
+                {activePreview
+                  ? <SlideThumb slide={{ title: activeSlide?.title ?? "", ...activePreview }} src={activePreview.src} className="slides-speaker-preview" />
+                  : <div className="slides-speaker-preview slides-speaker-preview-empty">{activeSlide?.title ?? "No slide"}</div>}
+              </div>
             </section>
 
             <section className="slides-speaker-side">
               <div className="slides-speaker-timer">
                 <span className="slides-speaker-elapsed" data-paused={!timerRunning || undefined}>{formatElapsed(elapsedSec)}</span>
                 <Tooltip content={timerRunning ? "Pause the timer" : "Resume the timer"} placement="top">
-                  <Button size="small" variant="minimal" icon={<AppIcon name={timerRunning ? "pause" : "play"} size={14} />} aria-label={timerRunning ? "Pause the timer" : "Resume the timer"}
+                  <Button className="slides-present-hud-button" size="small" variant="minimal" icon={<AppIcon name={timerRunning ? "pause" : "play"} size={14} />} aria-label={timerRunning ? "Pause the timer" : "Resume the timer"}
                     onClick={() => setTimerRunning(running => !running)} />
                 </Tooltip>
                 <Tooltip content="Reset the timer" placement="top">
-                  <Button size="small" variant="minimal" icon={<AppIcon name="reset" size={14} />} aria-label="Reset the timer" onClick={() => setElapsedSec(0)} />
+                  <Button className="slides-present-hud-button" size="small" variant="minimal" icon={<AppIcon name="reset" size={14} />} aria-label="Reset the timer" onClick={() => setElapsedSec(0)} />
                 </Tooltip>
               </div>
 
@@ -558,30 +604,19 @@ export function PresenterView({
                   </>
                 ) : <span className="slides-speaker-next-title">End of the deck</span>}
               </div>
+
+              <div className="slides-speaker-notes" role="region" aria-label="Speaker notes">
+                <header className="slides-speaker-label">Notes</header>
+                <div className="slides-speaker-notes-text" data-empty={!notes || undefined}>{notes || "No notes for this slide."}</div>
+              </div>
             </section>
 
-            <section className="slides-speaker-notes" aria-label="Speaker notes">
-              <header className="slides-speaker-label">Notes</header>
-              <div className="slides-speaker-notes-text" data-empty={!notes || undefined}>{notes || "No notes for this slide."}</div>
-            </section>
-
-            <nav className="slides-speaker-jump" aria-label="Jump to slide">
-              {slides.map((s, idx) => (
-                <button
-                  key={s.id}
-                  type="button"
-                  className="slides-speaker-jump-item"
-                  data-active={idx === activeIdx || undefined}
-                  title={s.title}
-                  onClick={() => { void sendCommand({ cmd: "jump", slideId: s.id, step: 0 }); }}
-                >
-                  <span className="slides-speaker-jump-num">{idx + 1}</span>
-                  <span className="slides-speaker-jump-title">{s.title}</span>
-                </button>
-              ))}
-            </nav>
+            <SpeakerFilmstrip slides={audienceSlides} activeIndex={activeIdx} previewOf={previewOf}
+              onPick={index => { const slide = slides[index]; if (slide) void sendCommand({ cmd: "jump", slideId: slide.id, step: 0 }); }}
+              onOpenOverview={() => setOverviewOpen(true)} />
           </div>
         )}
+        {overviewOpen && <SlideOverview slides={audienceSlides} activeIndex={activeIdx} previewOf={previewOf} onPick={pickSlide} onClose={closeOverview} />}
         {hud}
       </PortalProvider>
     </div>
