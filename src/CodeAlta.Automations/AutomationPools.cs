@@ -12,7 +12,7 @@ internal static class AutomationPools
     internal static bool Takes(AutomationTrigger trigger)
     {
         ArgumentNullException.ThrowIfNull(trigger);
-        return trigger.Event != "labeled" && trigger.Kind is AutomationTriggerKind.Hourly or AutomationTriggerKind.Daily or AutomationTriggerKind.Weekly or AutomationTriggerKind.Cron
+        return trigger.Event is not ("labeled" or "ready") && trigger.Kind is AutomationTriggerKind.Hourly or AutomationTriggerKind.Daily or AutomationTriggerKind.Weekly or AutomationTriggerKind.Cron
             or AutomationTriggerKind.Issue or AutomationTriggerKind.PullRequest or AutomationTriggerKind.Jira or AutomationTriggerKind.JiraVersion or AutomationTriggerKind.JiraQuery;
     }
 
@@ -23,6 +23,7 @@ internal static class AutomationPools
     {
         ArgumentNullException.ThrowIfNull(trigger);
         if (trigger.Event == "labeled") return "label polling observes the current state on one machine.";
+        if (trigger.IsReady) return "each machine takes ready issues as a worker of its own.";
         return trigger.Kind switch
         {
             AutomationTriggerKind.Command => "a command trigger runs on this computer only.",

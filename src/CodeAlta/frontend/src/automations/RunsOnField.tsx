@@ -74,7 +74,7 @@ export function RunsOnField({ hub, form, reachable, disabled, edit }: {
       {refused.length > 0 && <p className="automation-pool-refused" role="alert">
         {t("Machines with tags do not take these triggers: {triggers}.", { triggers: refused.map(type => t(triggerLabel(type))).join(", ") })}
       </p>}
-      {form.triggers.some(trigger => trigger.event === "labeled") && <p className="automation-pool-refused" role="alert">
+      {form.triggers.some(trigger => trigger.event === "labeled" || trigger.event === "ready") && <p className="automation-pool-refused" role="alert">
         {t("Label triggers run on one machine. Choose a machine to run this automation.")}
       </p>}
     </FormGroup>}

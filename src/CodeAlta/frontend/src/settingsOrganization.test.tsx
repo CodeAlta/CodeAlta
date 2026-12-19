@@ -7,6 +7,8 @@ import type { ColorSchemeLibrary } from "./colorSchemeLibrary";
 import { colorSchemeOf, defaultColorScheme } from "./colorSchemes";
 import { GeneralSettings } from "./GeneralSettings";
 import { PermissionSettings } from "./PermissionSettings";
+import { builtInSettings } from "./settings/settingsCatalog";
+import type { SettingValueSource } from "./settings/settingValues";
 
 const library: ColorSchemeLibrary = { status: "ok", directory: null, problems: [], reload: async () => {},
   reveal: async () => ({ status: "unavailable", message: null }), save: async () => ({ status: "unavailable", id: null, message: null }),
@@ -52,6 +54,17 @@ test("General leaves unavailable shell controls out without hiding local welcome
   assert.match(general, /settings-language/);
   assert.match(general, /settings-landing-startup/);
   assert.match(general, /settings-landing-animation/);
+  assert.doesNotMatch(general, /settings-instance-title/);
+});
+
+test("General shows the id of this instance with the warning that it is public", () => {
+  const entry = builtInSettings.find(setting => setting.id === "instance.id")!;
+  const source: SettingValueSource = { get: async () => ({ status: "ok", value: "worker-ab12", source: "user", message: null, choices: null }),
+    set: async () => ({ status: "ok", value: null, previous: null, message: null }) };
+  const general = renderToStaticMarkup(<GeneralSettings instance={{ entry, source }} />);
+  assert.match(general, />This instance<\/h2>/);
+  assert.match(general, /data-setting="instance.id"/);
+  assert.match(general, /It is public: everyone who can see the repository sees it in its labels and git refs\./);
 });
 
 test("the alerts of the sessions name the mark of the application as each platform shows it", () => {

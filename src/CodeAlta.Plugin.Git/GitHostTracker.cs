@@ -466,7 +466,7 @@ internal sealed partial class AzureDevOpsApi : GitHostApi
 
     private const string Accept = "application/json";
     private const string ApiVersion = "7.1";
-    private const string Closed = "'Closed', 'Done', 'Removed', 'Completed'";
+    internal const string Closed = "'Closed', 'Done', 'Removed', 'Completed'";
     private const string Fields = "System.Id,System.Title,System.State,System.WorkItemType,System.AssignedTo,System.CreatedBy,System.CreatedDate,System.ChangedDate,System.Tags,System.CommentCount,System.TeamProject,Microsoft.VSTS.Common.Priority";
 
     // The long texts of a work item, in the order its form shows them: a bug has no description, its text is in Repro Steps.

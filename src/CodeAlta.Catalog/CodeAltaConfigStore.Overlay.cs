@@ -64,6 +64,13 @@ public sealed partial class CodeAltaConfigStore
         }
     }
 
+    // A process told to leave the user's file alone neither reads it nor writes it.
+    private void ThrowIfUserConfigIgnored()
+    {
+        if (_config.IgnoreUserConfig)
+            throw new InvalidOperationException($"The user's configuration file is ignored in this process: '{_options.ConfigPath}' is not written.");
+    }
+
     // The user's configuration as the reads of the store see it, shared by them: never changed, never handed out.
     private CodeAltaConfigDocument ReadSharedGlobalDocument()
     {

@@ -50,6 +50,12 @@ public sealed record GitRepositoryReference(GitRemoteProvider Provider, string H
     /// <summary>Gets the Azure DevOps project that owns the repository and its work items; null for the other providers.</summary>
     public string? Project { get; init; }
 
+    /// <summary>
+    /// Gets the origin of the http(s) remote of a GitLab project when its port is not the default of its scheme, such as
+    /// <c>https://gitlab.example.com:8443</c>; null for the other remotes, SSH included, whose port is no web port.
+    /// </summary>
+    internal string? WebOrigin { get; init; }
+
     /// <summary>Gets the <c>owner/name</c> form (<c>organization/project/name</c> for Azure DevOps).</summary>
     public string FullName => Project is null ? Owner + "/" + Name : Owner + "/" + Project + "/" + Name;
 
@@ -99,12 +105,15 @@ internal static class GitRemoteUrl
     /// Reads the hosts glab is configured for through <c>GITLAB_HOST</c>, <c>GITLAB_URI</c> and <c>GL_HOST</c>:
     /// the self-managed instances whose name does not say they are GitLab.
     /// </summary>
-    public static IReadOnlyList<string> ReadGitLabHostsFromEnvironment()
+    public static IReadOnlyList<string> ReadGitLabHostsFromEnvironment() => ReadGitLabHosts(Environment.GetEnvironmentVariable);
+
+    /// <summary>Reads the hosts glab is configured for, as <see cref="ReadGitLabHostsFromEnvironment"/>, from the variables <paramref name="read"/> gives.</summary>
+    public static IReadOnlyList<string> ReadGitLabHosts(Func<string, string?> read)
     {
         var hosts = new List<string>();
         foreach (var variable in (ReadOnlySpan<string>)["GITLAB_HOST", "GITLAB_URI", "GL_HOST"])
         {
-            if (TryNormalizeHost(Environment.GetEnvironmentVariable(variable), out var host))
+            if (TryNormalizeHost(read(variable), out var host))
             {
                 hosts.Add(host);
             }
@@ -149,7 +158,7 @@ internal static class GitRemoteUrl
     public static bool TryParse(string? remoteUrl, IReadOnlyCollection<string> gitLabHosts, [NotNullWhen(true)] out GitRepositoryReference? repository)
     {
         repository = null;
-        if (!TrySplit(remoteUrl, out var host, out var segments))
+        if (!TrySplit(remoteUrl, out var host, out var segments, out var webOrigin))
         {
             return false;
         }
@@ -198,17 +207,21 @@ internal static class GitRemoteUrl
         if (gitLabHost == GitLabHost || gitLabHost.StartsWith("gitlab.", StringComparison.Ordinal) ||
             gitLabHosts.Contains(gitLabHost, StringComparer.OrdinalIgnoreCase))
         {
-            return TryParseGitLab(gitLabHost, segments, out repository);
+            if (!TryParseGitLab(gitLabHost, segments, out repository)) return false;
+            if (webOrigin is not null) repository = repository with { WebOrigin = webOrigin };
+            return true;
         }
 
         return false;
     }
 
-    // Splits a remote into its lower-case host and its unescaped path segments.
-    private static bool TrySplit(string? remoteUrl, out string host, out string[] segments)
+    // Splits a remote into its lower-case host and its unescaped path segments, with the origin of an http(s) remote
+    // whose port is not the default of its scheme.
+    private static bool TrySplit(string? remoteUrl, out string host, out string[] segments, out string? webOrigin)
     {
         host = string.Empty;
         segments = [];
+        webOrigin = null;
         var text = remoteUrl?.Trim();
         if (string.IsNullOrEmpty(text))
         {
@@ -225,6 +238,9 @@ internal static class GitRemoteUrl
 
             host = uri.Host;
             path = uri.AbsolutePath;
+            // Scheme, host and port only: the user and password a remote may hold never go into a message.
+            if (uri.Scheme is "https" or "http" && !uri.IsDefaultPort)
+                webOrigin = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{uri.Scheme}://{uri.Host.ToLowerInvariant()}:{uri.Port}");
         }
         else
         {

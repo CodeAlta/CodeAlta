@@ -540,6 +540,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         public DesktopUnreadSessions UnreadSessions = null!;
         public CodeAlta.Catalog.Bookmarks.BookmarkService Bookmarks = null!;
         public CodeAltaConfigStore WorktreeConfig = null!;
+        public InstanceIdentity InstanceIdentity = null!;
         public CodeAlta.Catalog.Worktrees.GitWorktreeService Worktrees = null!;
         public CodeAlta.Catalog.Reviews.ReviewService ReviewService = null!;
         public DesktopSpaceView SpaceView = null!;
@@ -1544,9 +1545,13 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         // The settings of the plugins: their values in config.toml, their changes told to them.
         var pluginSettings = new Settings.DesktopPluginSettings(() => host.PluginRuntime.ActivePlugins, state.PluginSettingsStore);
         host.PluginRuntime.Changed += (_, _) => pluginSettings.OnPluginsChanged();
+        // Who this instance is to the others that share a repository.
+        var instanceIdentity = state.InstanceIdentity = new InstanceIdentity(new CodeAltaConfigStore(host.CatalogOptions));
+        // Under that id, the ready triggers take issues of GitHub and GitLab, and work items of Azure DevOps, with the account of the space of their runs.
+        automations.Work = new Automations.RepositoryAutomationWork(() => instanceIdentity.InstanceId, automationRunner.EnvironmentAsync);
         var desktopSettings = state.DesktopSettings = new Settings.DesktopSettings(Settings.DesktopSettingsCatalog.Load(), Settings.DesktopSettingBindings.Create(new Settings.DesktopSettingSources
         {
-            Config = new CodeAltaConfigStore(host.CatalogOptions), Shell = shell, Windows = windows, Search = search.Host, WorkItems = workItems,
+            Config = new CodeAltaConfigStore(host.CatalogOptions), Shell = shell, Windows = windows, Search = search.Host, WorkItems = workItems, Instance = instanceIdentity,
             Credentials = host.Credentials, FleetMoves = fleet?.Moves, FleetNode = desktopNode,
             LoggingSaved = () => state.LoggingSaved?.Invoke(),
             ProxySaved = options.Network is { Sandboxed: false } savedNetwork ? () => savedNetwork.Refresh() : null,

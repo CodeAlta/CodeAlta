@@ -114,6 +114,38 @@ public sealed class AutomationPlacementTests
     }
 
     [TestMethod]
+    public async Task AClaimThatThrows_GivesThePlaceOfItsTriggerBackOnce()
+    {
+        using var root = new AutomationTempRoot();
+        var global = Path.Combine(root.Path, "config.toml");
+        File.WriteAllText(global, $$"""
+            [automations.{{First}}]
+            name = "Half past"
+            prompt = "hello"
+            triggers = [{ type = "hourly", minute = 30 }]
+            """);
+        var claims = new ThrowingClaims { Throws = true };
+        var runner = new FakeAutomationRunner();
+        await using var service = Create(root.Path, "state", global, runner, new AutomationClock { Now = Noon }, claims);
+        await service.RefreshAsync();
+        var entry = service.Snapshot.Find(First)!;
+        var trigger = entry.Definition.Triggers.Single();
+        var occurrence = AutomationService.Occurrence(trigger, Noon.AddMinutes(30));
+
+        Assert.ThrowsExactly<IOException>(() => service.Trigger(entry, trigger.KindName, null, entry.Definition.Prompt, occurrence: occurrence));
+        Assert.IsFalse(service.IsRunning(First), "the place taken for the trigger is given back");
+
+        // The place is free once, not twice: the next trigger takes it, and its run holds it until it ends.
+        claims.Throws = false;
+        Assert.IsTrue(service.Trigger(entry, trigger.KindName, null, entry.Definition.Prompt, occurrence: occurrence));
+        var started = await runner.NextAsync();
+        Assert.IsTrue(service.IsRunning(First));
+        Assert.IsFalse(service.Trigger(entry, trigger.KindName, null, entry.Definition.Prompt, waits: true), "max_runs = 1 is still kept");
+        started.Complete(new(AutomationRun.Completed));
+        await UntilAsync(() => !service.IsRunning(First));
+    }
+
+    [TestMethod]
     public async Task RunsOn_LeavesTheTriggersToTheOtherMachine_AndRunsByHandThroughThePlacement()
     {
         using var root = new AutomationTempRoot();
@@ -248,6 +280,23 @@ public sealed class AutomationPlacementTests
     {
         for (var attempt = 0; attempt < 500 && !condition(); attempt++) await Task.Delay(10);
         Assert.IsTrue(condition());
+    }
+
+    // Claims whose storage throws while Throws is set, and grants every claim otherwise.
+    private sealed class ThrowingClaims : IAutomationClaims
+    {
+        internal bool Throws { get; set; }
+
+        public AutomationClaimOutcome TryClaim(string automationId, string occurrence, string runId, DateTimeOffset now)
+            => Throws ? throw new IOException("The claims could not be read.") : AutomationClaimOutcome.Granted;
+
+        public void Renew(DateTimeOffset now)
+        {
+        }
+
+        public void Release(string runId, DateTimeOffset now)
+        {
+        }
     }
 
     private sealed class FakePlacement : IAutomationPlacement

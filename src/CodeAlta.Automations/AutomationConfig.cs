@@ -171,15 +171,20 @@ internal static class AutomationConfig
             {
                 if (trigger.Event is not ("created" or "updated")) return "A Jira trigger starts when an issue is created or updated.";
             }
-            else if (trigger.Kind == AutomationTriggerKind.Issue ? trigger.Event is not ("opened" or "labeled") : trigger.Event is not ("opened" or "updated" or "labeled"))
+            else if (trigger.Kind == AutomationTriggerKind.Issue ? trigger.Event is not ("opened" or "labeled" or "ready") : trigger.Event is not ("opened" or "updated" or "labeled"))
             {
-                return trigger.Kind == AutomationTriggerKind.Issue ? "An issue trigger starts when an issue is opened or labeled." : "A pull request trigger starts when one is opened, updated or labeled.";
+                return trigger.Kind == AutomationTriggerKind.Issue ? "An issue trigger starts when an issue is opened, labeled or ready." : "A pull request trigger starts when one is opened, updated or labeled.";
             }
-            else if (trigger.Event == "labeled")
+            else if (trigger.IsReady && definition.IsDirect)
+            {
+                return "A ready trigger needs a session to finish its work, not a script without a model.";
+            }
+            else if (trigger.Event == "labeled" || trigger.IsReady && trigger.Label is not null)
             {
                 if (string.IsNullOrWhiteSpace(trigger.Label)) return "A labeled trigger names the label to watch.";
                 if (trigger.Label.Length > AutomationTrigger.MaximumLabelLength || trigger.Label.Any(char.IsControl) || !IsWellFormed(trigger.Label) || trigger.Label.Trim() != trigger.Label)
                     return $"The label of a trigger is one line of at most {AutomationTrigger.MaximumLabelLength} characters.";
+                if (trigger.IsReady && AutomationService.ReadyLabelProblem(trigger.Label) is { } ready) return ready;
             }
             else if (trigger.Label is not null)
             {

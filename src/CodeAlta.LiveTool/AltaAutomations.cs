@@ -90,6 +90,14 @@ public interface IAltaAutomations
     /// <param name="cancellationToken">Cancels the reads of the servers.</param>
     /// <returns>The runs, the newest first.</returns>
     Task<IReadOnlyList<AltaWaitingRun>> ListWaitingAsync(CancellationToken cancellationToken) => Task.FromResult<IReadOnlyList<AltaWaitingRun>>([]);
+
+    /// <summary>Ends a run that holds an issue of an <c>issue@ready</c> trigger, once: its work is done or it failed.</summary>
+    /// <param name="runId">The run.</param>
+    /// <param name="succeeded">Whether its work is done.</param>
+    /// <param name="cancellationToken">Cancels the call; what was sent to GitHub, GitLab or Azure DevOps is finished all the same.</param>
+    /// <returns><c>ok</c>; <c>failed</c> with what was left on the issue; <c>refused</c> for a run that holds none; <c>not_found</c>.</returns>
+    Task<AltaAutomationChange> FinishWorkAsync(string runId, bool succeeded, CancellationToken cancellationToken)
+        => Task.FromResult(new AltaAutomationChange("refused", null, "This host takes no issues as work."));
 }
 
 /// <summary>A run that waits for the person: an approval of a call it may not make by itself.</summary>

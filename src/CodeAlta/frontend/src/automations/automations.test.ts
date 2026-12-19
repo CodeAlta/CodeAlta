@@ -28,6 +28,8 @@ test("a trigger reads as a sentence, and several as one line", () => {
   assert.equal(read(trigger("issue")), "When an issue is opened");
   assert.equal(read(trigger("issue", { event: "labeled" })), "When an issue is labeled");
   assert.equal(read(trigger("issue", { event: "labeled", label: "create-plan" })), "When an issue is labeled “create-plan”");
+  assert.equal(read(trigger("issue", { event: "ready" })), "When an issue is ready for an agent (“ready-for-agent”)");
+  assert.equal(read(trigger("issue", { event: "ready", label: "queued" })), "When an issue is ready for an agent (“queued”)");
   assert.equal(read(trigger("pull_request")), "When a pull request is opened");
   assert.equal(read(trigger("pull_request", { event: "updated" })), "When a pull request is updated");
   assert.equal(read(trigger("pull_request", { event: "labeled" })), "When a pull request is labeled");
@@ -147,7 +149,8 @@ test("what is sent for a form is trimmed, and names a model only with its provid
     trigger("issue", { event: "labeled", label: " create-plan " }),
     trigger("issue", { event: "opened", label: "left over" }),
     trigger("pull_request", { event: "labeled", label: " review " }),
-  ] }).triggers.map(value => value.label), ["create-plan", undefined, "review"]);
+    trigger("issue", { event: "ready", label: " queued " }),
+  ] }).triggers.map(value => value.label), ["create-plan", undefined, "review", "queued"]);
 });
 
 test("an automation of yours can run on a paired machine; one of a project, and a command trigger, stay here", () => {

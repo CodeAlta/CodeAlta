@@ -222,7 +222,7 @@ public sealed class AutomationHostTests
         await using var fixture = await Fixture.CreateAsync();
         var input = Input("Track an issue") with { Triggers = [new("issue", 0, 1, [], [], null, "updated", "trusted", null, null)] };
 
-        Assert.AreEqual(("refused", "An issue trigger starts when an issue is opened or labeled."), Outcome(await fixture.Rpc.SaveAsync(new(Epoch, input, null), default)));
+        Assert.AreEqual(("refused", "An issue trigger starts when an issue is opened, labeled or ready."), Outcome(await fixture.Rpc.SaveAsync(new(Epoch, input, null), default)));
         Assert.AreEqual(0, fixture.Service.Snapshot.Entries.Count);
     }
 
@@ -931,7 +931,7 @@ public sealed class AutomationHostTests
                  {
                      "daily@09:00", "daily@09:00,17:30", "hourly@15", "hourly@0/6", "weekly@mon,thu@08:30", "weekly@sun@00:00,12:00", "cron@0 9 * * 1-5",
                      "issue@opened", "issue@opened+anyone", "issue@labeled:create-plan", "issue@labeled:create Plan", "issue@labeled:type:bug+anyone",
-                     "pull_request@opened", "pull_request@updated", "pull_request@updated+anyone", "pull_request@labeled:review", "pull_request@labeled:review+anyone",
+                     "issue@ready", "issue@ready:queued+anyone", "pull_request@opened", "pull_request@updated", "pull_request@updated+anyone", "pull_request@labeled:review", "pull_request@labeled:review+anyone",
                  })
         {
             Assert.IsTrue(AutomationTriggerText.TryParse(text, out var trigger, out var problem), text + ": " + problem);
@@ -960,7 +960,7 @@ public sealed class AutomationHostTests
                  {
                      "", "sometimes", "daily", "daily@25:00", "daily@noon", "hourly@60", "hourly@x", "hourly@1/2/3", "hourly@0/13", "weekly@mon", "weekly@funday@09:00",
                      "weekly@mon@", "cron@* * *", "cron@61 * * * *", "issue@closed", "issue@updated", "issue@labeled", "issue@labeled:", "issue@opened:bug",
-                     "pull_request@merged", "pull_request@labeled", "pull_request@updated:review",
+                     "pull_request@ready", "issue@ready:agent-done", "issue@ready:Alta-w1", "issue@ready:a,b", "issue@ready:..", "pull_request@merged", "pull_request@labeled", "pull_request@updated:review",
                  })
         {
             Assert.IsFalse(AutomationTriggerText.TryParse(wrong, out var trigger, out var problem), wrong);
@@ -1018,6 +1018,10 @@ public sealed class AutomationHostTests
             var source = new AutomationSource(Path.Combine(global, "config.toml"), null, null);
             const string Id = "0199f4c2-6d1e-7c3a-b5f0-2f9c8e4a1d77";
             AutomationEntry Entry(AutomationDefinition definition, bool inProject = true) => new(definition, source, inProject ? project.Id : null, inProject ? project.ProjectPath : null, null);
+
+            // A stale worker must not sign in with the default account after its project or space disappeared.
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => runner.EnvironmentAsync(Entry(new(Id, "x")) with { ProjectId = "unknown-project" }, default));
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => runner.EnvironmentAsync(Entry(new(Id, "x") { Space = "gone" }), default));
 
             // What an automation names is checked before a session exists.
             foreach (var (entry, expected) in new (AutomationEntry, string)[]
@@ -1146,13 +1150,15 @@ public sealed class AutomationHostTests
             }
 
             var start = await runner.StartAsync(Entry(new(Id, "Triage") { Script = "triage", ScriptArguments = "{\"days\": 1}" }), "run-1",
-                "\n\n---\nThis automation was started by its command.", null, default);
+                "\n\n---\nThis automation was started by its issue.", null, false, null, default, canStartWork: static () => true);
             Assert.IsNull(start.Problem);
             var (sessionId, sent) = await provider.Sends.Reader.ReadAsync().AsTask().WithinAsync(Patience);
             Assert.AreEqual(start.SessionId, sessionId);
             var text = string.Concat(sent.Input.Items.OfType<AgentInputItem.Text>().Select(static item => item.Value));
             StringAssert.Contains(text, "Run the script `triage` of the library with `exec`");
-            StringAssert.Contains(text, "return await workflow(\"triage\", {\"days\":1,\"event\":\"This automation was started by its command.\"});");
+            StringAssert.Contains(text, "return await workflow(\"triage\", {\"days\":1,\"event\":\"This automation was started by its issue.\"});");
+            StringAssert.Contains(text, "`alta automation work complete run-1`");
+            StringAssert.Contains(text, "`alta automation work fail run-1`");
             Assert.IsTrue(host.CodeModeRuns.RequiresCodeMode(sessionId), "Its session has exec whatever the setting of Code Mode says.");
             provider.Release.SetResult();
             Assert.AreEqual(AutomationRun.Completed, (await start.Completion!.WithinAsync(Patience)).Status);

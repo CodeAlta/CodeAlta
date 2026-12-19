@@ -134,7 +134,8 @@ internal sealed partial class AutomationService
         };
         guard.Stopped += why =>
         {
-            lock (_gate) _stoppedWhy[runId] = why;
+            // A stop after its run ended (a run that holds an issue ends before its turn) has nothing left to say why for.
+            lock (_gate) if (_guards.ContainsKey(runId)) _stoppedWhy[runId] = why;
         };
     }
 }

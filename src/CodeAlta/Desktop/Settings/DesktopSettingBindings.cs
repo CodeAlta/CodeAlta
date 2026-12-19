@@ -51,6 +51,9 @@ internal sealed class DesktopSettingSources
     /// <summary>Gets the desktop node of the fleet; null where fleet node is not there.</summary>
     public Fleet.DesktopNode? FleetNode { get; init; }
 
+    /// <summary>Gets who this instance is to the others that share a repository; null where it takes no shared work.</summary>
+    public InstanceIdentity? Instance { get; init; }
+
     /// <summary>Gets what applies log levels once they are saved; null where the log takes them at the next start.</summary>
     public Action? LoggingSaved { get; init; }
 
@@ -147,6 +150,10 @@ internal static class DesktopSettingBindings
             value => config.UpdateGlobal(() => config.SaveGlobalAttributionSettings(config.LoadGlobalAttributionSettings() with { ExternalWriting = value })));
         Add("external_writing.instruction", () => SettingValues.Of(config.LoadGlobalAttributionSettings().ExternalWritingInstruction),
             value => SaveAttribution(config, settings => settings with { ExternalWritingInstruction = value.GetString()! }));
+        // The id of this instance ([instance] id), made up the first time it is read; the identity checks a new one. An id
+        // that is not valid reads as it is written, so that the page shows it and a valid one can replace it.
+        var instance = sources.Instance;
+        Add("instance.id", () => SettingValues.Of(ReadInstanceId(instance!, config)), value => instance!.SetInstanceId(value.GetString()), () => instance is not null);
         Add("code_mode.mode", () => SettingValues.Of(config.LoadCodeModeMode()), value => Do(() => config.SaveCodeModeMode(value.GetString()!)));
         Add("tools.disabled", () => SettingValues.Of(config.LoadGlobalDisabledTools().Order(StringComparer.Ordinal)),
             value => Do(() => config.SaveGlobalDisabledTools(value.EnumerateArray().Select(static item => item.GetString()!))));
@@ -355,6 +362,18 @@ internal static class DesktopSettingBindings
         string? refused = null;
         config.UpdateGlobal(() => refused = change());
         return refused;
+    }
+
+    private static string ReadInstanceId(InstanceIdentity instance, CodeAltaConfigStore config)
+    {
+        try
+        {
+            return instance.InstanceId;
+        }
+        catch (InvalidDataException) when (config.LoadGlobalInstanceIdText() is { } written)
+        {
+            return written;
+        }
     }
 
     // Runs a save; the refusal of the store is the reason a change did not happen.

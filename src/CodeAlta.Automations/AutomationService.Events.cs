@@ -127,7 +127,7 @@ internal sealed partial class AutomationService
     /// </summary>
     internal async Task LookAsync(CancellationToken cancellationToken)
     {
-        if (_feed is null && _trackers is null && Integrations is null) return;
+        if (_feed is null && _trackers is null && Integrations is null && Work is null) return;
         AutomationSnapshot snapshot;
         lock (_gate)
         {
@@ -141,6 +141,7 @@ internal sealed partial class AutomationService
         var repositories = new Dictionary<string, string>(StringComparer.Ordinal);
         var watched = new List<(AutomationEntry Entry, AutomationTrigger Trigger)>();
         var polled = new List<(AutomationEntry Entry, AutomationTrigger Trigger)>();
+        var ready = new List<(AutomationEntry Entry, AutomationTrigger Trigger)>();
         foreach (var entry in snapshot.Entries)
         {
             if (!Armed(entry)) continue;
@@ -156,6 +157,8 @@ internal sealed partial class AutomationService
 
                 if (!trigger.IsEvent) continue;
                 if (entry.ProjectPath is null) problems[entry.Id] = "A trigger on issues or pull requests needs a project.";
+                // An issue that waits for a worker is state, not an event: it is read afresh at every look.
+                else if (trigger.IsReady) ready.Add((entry, trigger));
                 else watched.Add((entry, trigger));
             }
         }
@@ -213,6 +216,13 @@ internal sealed partial class AutomationService
             cancellationToken.ThrowIfCancellationRequested();
             if (_state.Paused) return;
             waiting |= await HandleTrackerAsync(entry, trigger, now, problems, repositories, cancellationToken).ConfigureAwait(false);
+        }
+
+        foreach (var (entry, trigger) in ready)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (_state.Paused) return;
+            waiting |= await HandleReadyAsync(entry, trigger, problems, repositories, cancellationToken).ConfigureAwait(false);
         }
 
         foreach (var (entry, trigger) in polled)
@@ -440,7 +450,7 @@ internal sealed partial class AutomationService
     {
         lock (_gate)
         {
-            if (_feed is null && _trackers is null && Integrations is null || _closed || _state.Paused || _look is { IsCompleted: false }) return null;
+            if (_feed is null && _trackers is null && Integrations is null && Work is null || _closed || _state.Paused || _look is { IsCompleted: false }) return null;
             if (!_snapshot.Entries.Any(entry => entry.Definition.Triggers.Any(static trigger => trigger.IsEvent || IsPolled(trigger)) && Armed(entry)))
             {
                 // A trigger that comes back later starts from then.
@@ -490,6 +500,7 @@ internal sealed partial class AutomationService
         var what = trigger switch
         {
             { Kind: AutomationTriggerKind.PullRequest, Event: "updated" } => "received new commits",
+            { IsReady: true } => "is ready for an agent and was taken by this run",
             { Event: "labeled" } when (matchedLabel ?? trigger.Label) is { } label => $"was labeled \"{AutomationText.Line(label, AutomationTrigger.MaximumLabelLength)}\"",
             _ => "was opened",
         };

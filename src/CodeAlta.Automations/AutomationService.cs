@@ -654,6 +654,9 @@ internal sealed partial class AutomationService : IAsyncDisposable
         // The next start tells from this what was missed while the application was closed.
         _state.Flush();
         (_feed as IDisposable)?.Dispose();
+        // Observers have stopped. A late completion must not touch the disposed provider or end a run a second time.
+        lock (_gate) _work.Clear();
+        (Work as IDisposable)?.Dispose();
         if (Integrations is { DisposesHttp: true } integrations) integrations.Http.Dispose();
         _stop.Dispose();
     }
@@ -766,19 +769,24 @@ internal sealed partial class AutomationService : IAsyncDisposable
         string? eventJson = null, string? cause = null)
         => Trigger(entry, trigger, detail, prompt, waits, occurrence, reply, eventJson, cause, claimedRunId: null);
 
-    // As above; claimedRunId is the run an event of a pool was claimed for already (ClaimEventAsync), which then claims nothing more.
+    // As above; claimedRunId is the run an event of a pool was claimed for already (ClaimEventAsync), which then claims nothing
+    // more. reserved says that the caller took the place of the run already (Reserve, under the gate with IsBusy), and gives it
+    // back itself when this returns false or throws; once BeginAsync is called, BeginAsync gives it back.
     private bool Trigger(AutomationEntry entry, string trigger, string? detail, string prompt, bool waits, string? occurrence, AutomationReplyTarget? reply,
-        string? eventJson, string? cause, string? claimedRunId)
+        string? eventJson, string? cause, string? claimedRunId, bool reserved = false)
     {
+        // A look at a repository that was in progress when the user paused starts nothing more.
+        if (_state.Paused) return false;
         bool busy;
         lock (_gate)
         {
             if (_closed) return false;
-            busy = IsBusy(entry);
+            // The place is taken with the check: two triggers at once never both take the last one.
+            busy = !reserved && IsBusy(entry);
+            if (!busy && !reserved) Reserve(entry.Id);
         }
 
-        // A look at a repository that was in progress when the user paused starts nothing more.
-        if (_state.Paused || busy && waits) return false;
+        if (busy && waits) return false;
         // A machine of a pool that runs as many as it may lets the others take the time: nothing is recorded here.
         if (busy && occurrence is not null && _claims?.IsPooled(entry.Id) == true) return false;
         if (busy)
@@ -794,9 +802,21 @@ internal sealed partial class AutomationService : IAsyncDisposable
         }
 
         var runId = claimedRunId ?? NewRunId();
-        var claim = claimedRunId is null && occurrence is not null ? _claims?.TryClaim(entry.Id, occurrence, runId, _time.GetUtcNow()) : null;
+        AutomationClaimOutcome? claim;
+        try
+        {
+            claim = claimedRunId is null && occurrence is not null ? _claims?.TryClaim(entry.Id, occurrence, runId, _time.GetUtcNow()) : null;
+        }
+        catch
+        {
+            // The place taken here goes back once; a caller that took it gives it back itself.
+            if (!reserved) lock (_gate) Unreserve(entry.Id);
+            throw;
+        }
+
         if (claim is not null and not AutomationClaimOutcome.Granted)
         {
+            if (!reserved) lock (_gate) Unreserve(entry.Id);
             var now = _time.GetUtcNow();
             _state.Add(new AutomationRun(runId, entry.Id, now, trigger)
             {
@@ -808,7 +828,7 @@ internal sealed partial class AutomationService : IAsyncDisposable
             return false;
         }
 
-        var start = BeginAsync(entry, trigger, detail, prompt, _stop.Token, runId, occurrence, reply, eventJson, cause, confirmed: claimedRunId is not null);
+        var start = BeginAsync(entry, trigger, detail, prompt, _stop.Token, runId, occurrence, reply, eventJson, cause, confirmed: claimedRunId is not null, reserved: true);
         lock (_gate)
         {
             _observers.RemoveAll(static task => task.IsCompleted);
@@ -820,6 +840,16 @@ internal sealed partial class AutomationService : IAsyncDisposable
 
     // Under the gate. Whether an automation runs already as many runs as it lets work at once (max_runs, one by default).
     private bool IsBusy(AutomationEntry entry) => _running.GetValueOrDefault(entry.Id) >= (entry.Definition.MaxRuns ?? 1);
+
+    // Under the gate. Takes a place of an automation for a run, and gives it back.
+    private void Reserve(string id) => _running[id] = _running.GetValueOrDefault(id) + 1;
+
+    private void Unreserve(string id)
+    {
+        var count = _running.GetValueOrDefault(id) - 1;
+        if (count > 0) _running[id] = count;
+        else _running.Remove(id);
+    }
 
     /// <summary>What starting the run of an event gave.</summary>
     internal enum EventStart
@@ -870,88 +900,151 @@ internal sealed partial class AutomationService : IAsyncDisposable
         return EventStart.Held;
     }
 
-    // Records the run, starts its session and returns once the session exists; what follows is observed apart.
+    // Records the run, starts its session and returns once the session exists; what follows is observed apart. reserved says that
+    // the place of the run was taken already (a trigger); a run by hand takes one whatever max_runs says.
     private async Task<AutomationRun?> BeginAsync(AutomationEntry entry, string trigger, string? detail, string prompt, CancellationToken cancellationToken, string? runId = null,
-        string? occurrence = null, AutomationReplyTarget? reply = null, string? eventJson = null, string? cause = null, bool confirmed = false)
+        string? occurrence = null, AutomationReplyTarget? reply = null, string? eventJson = null, string? cause = null, bool confirmed = false, bool reserved = false)
     {
         var run = new AutomationRun(runId ?? NewRunId(), entry.Id, _time.GetUtcNow(), trigger) { Name = entry.Definition.Name, ProjectId = entry.ProjectId, Detail = detail, Cause = cause };
         lock (_gate)
         {
             if (_closed)
             {
-                if (runId is not null) _claims?.Release(runId, _time.GetUtcNow());
+                if (runId is not null)
+                {
+                    _claims?.Release(runId, _time.GetUtcNow());
+                    _work.Remove(runId);
+                }
+                if (reserved) Unreserve(entry.Id);
                 return null;
             }
 
-            _running[entry.Id] = _running.GetValueOrDefault(entry.Id) + 1;
+            if (!reserved) Reserve(entry.Id);
         }
 
-        // A time of a pool is claimed at the server before its run is recorded: the machines that do not get it record nothing.
         string? taken = null;
-        if (!confirmed && occurrence is not null && _claims is { } pool && pool.IsPooled(entry.Id))
+        AutomationStart? start = null;
+        string? notStarted = null;
+        var recorded = false;
+        // Until End or the observer of the run takes the place over, this start holds it: a fault ends what it began, once.
+        try
         {
-            try { taken = await pool.ConfirmAsync(entry.Id, occurrence, run.Id, cancellationToken).ConfigureAwait(false); }
-            catch (OperationCanceledException) { taken = "The application closed before the run started."; }
-            // A machine of a pool runs nothing without the claim of its server.
-            catch (Exception exception) when (exception is not OutOfMemoryException) { taken = "The server of its pool did not answer its claim: " + FirstLine(exception.Message); }
-            if (taken == AutomationClaimAnswers.TakenInPool)
+            // A time of a pool is claimed at the server before its run is recorded: the machines that do not get it record nothing.
+            if (!confirmed && occurrence is not null && _claims is { } pool && pool.IsPooled(entry.Id))
             {
-                // The claim of this machine ends, so that it is neither renewed nor kept unfinished; it still says the time was seen.
-                pool.Release(run.Id, _time.GetUtcNow());
-                lock (_gate)
+                try { taken = await pool.ConfirmAsync(entry.Id, occurrence, run.Id, cancellationToken).ConfigureAwait(false); }
+                catch (OperationCanceledException) { taken = "The application closed before the run started."; }
+                // A machine of a pool runs nothing without the claim of its server.
+                catch (Exception exception) when (exception is not OutOfMemoryException) { taken = "The server of its pool did not answer its claim: " + FirstLine(exception.Message); }
+                if (taken == AutomationClaimAnswers.TakenInPool)
                 {
-                    var count = _running.GetValueOrDefault(entry.Id) - 1;
-                    if (count > 0) _running[entry.Id] = count;
-                    else _running.Remove(entry.Id);
+                    // The claim of this machine ends, so that it is neither renewed nor kept unfinished; it still says the time was seen.
+                    pool.Release(run.Id, _time.GetUtcNow());
+                    lock (_gate) Unreserve(entry.Id);
+
+                    return null;
                 }
 
-                return null;
+                confirmed = true;
             }
 
-            confirmed = true;
-        }
+            _state.Add(run);
+            recorded = true;
+            Changed?.Invoke();
+            // A time claimed here may be taken elsewhere already (the automation ran on another machine before it came here).
+            if (!confirmed && occurrence is not null && _claims is not null)
+            {
+                try { taken = await _claims.ConfirmAsync(entry.Id, occurrence, run.Id, cancellationToken).ConfigureAwait(false); }
+                catch (OperationCanceledException) { taken = "The application closed before the run started."; }
+                // A confirmation that fails is no answer: the claim of this host holds.
+                catch (Exception exception) when (exception is not OutOfMemoryException) { taken = null; }
+            }
 
-        _state.Add(run);
-        Changed?.Invoke();
-        // A time claimed here may be taken elsewhere already (the automation ran on another machine before it came here).
-        if (!confirmed && occurrence is not null && _claims is not null)
+            if (taken is null)
+            {
+                await ReadOnCallAsync(entry, run.Id, cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    // The on-call lookup and notifications can take time. A ready run must still be allowed at handoff.
+                    bool holdsIssue;
+                    lock (_gate) holdsIssue = _work.ContainsKey(run.Id);
+                    Func<bool>? canStartWork = holdsIssue ? () => !cancellationToken.IsCancellationRequested && CanStartWork(entry) : null;
+                    start = canStartWork?.Invoke() == false
+                        ? new(null, "The automation was paused or changed before the run started.", null) { Transient = true }
+                        : await _runner.StartAsync(entry, run.Id, prompt, detail, trigger == TryTrigger, eventJson, cancellationToken,
+                            preferTextForUntypedEvent: trigger is "issue" or "pull_request" or "jira", canStartWork: canStartWork).ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is not OutOfMemoryException)
+                {
+                    start = exception is OperationCanceledException ? new(null, "The run was cancelled before it started.", null) { Transient = true }
+                        : new(null, FirstLine(exception.Message), null);
+                }
+
+                // A start refused for a reason of the moment puts its issue back; one refused for good, or that failed, fails it.
+                if (start.Completion is null)
+                    notStarted = await ReturnWorkAsync(run.Id, entry, start.Problem ?? "The run did not start.", start.Transient || cancellationToken.IsCancellationRequested).ConfigureAwait(false);
+            }
+        }
+        catch (Exception fault)
         {
-            try { taken = await _claims.ConfirmAsync(entry.Id, occurrence, run.Id, cancellationToken).ConfigureAwait(false); }
-            catch (OperationCanceledException) { taken = "The application closed before the run started."; }
-            // A confirmation that fails is no answer: the claim of this host holds.
-            catch (Exception exception) when (exception is not OutOfMemoryException) { taken = null; }
+            await AbandonAsync(run.Id, entry, recorded, fault).ConfigureAwait(false);
+            throw;
         }
 
         if (taken is not null) return End(run.Id, entry.Id, new(AutomationRun.Skipped, taken), null);
-        await ReadOnCallAsync(entry, run.Id, cancellationToken).ConfigureAwait(false);
-        AutomationStart start;
+        if (start is not { Completion: { } completion } begun) return End(run.Id, entry.Id, new(AutomationRun.Failed, notStarted ?? "The run did not start."), start?.SessionId);
+        AutomationRun started;
         try
         {
-            // A try is a dry run: the tools its autonomy allows are fakes.
-            start = await _runner.StartAsync(entry, run.Id, prompt, detail, trigger == TryTrigger, eventJson, cancellationToken,
-                preferTextForUntypedEvent: trigger is "issue" or "pull_request" or "jira").ConfigureAwait(false);
+            // A run that waited for its owner, or for a seat, goes on as running.
+            started = _state.Update(run.Id, current => current.Status is AutomationRun.Held or AutomationRun.Queued
+                    ? current with { SessionId = begun.SessionId, Status = AutomationRun.Running, Message = null }
+                    : current with { SessionId = begun.SessionId }) ?? run with { SessionId = begun.SessionId };
+            if (begun.Guard is { } guard) Follow(entry, run.Id, guard);
+            MarkWorkStarted(run.Id);
+            Changed?.Invoke();
         }
-        catch (Exception exception) when (exception is not OutOfMemoryException)
+        finally
         {
-            start = new(null, exception is OperationCanceledException ? "The run was cancelled before it started." : FirstLine(exception.Message), null);
-        }
-
-        if (start.Completion is null)
-            return End(run.Id, entry.Id, new(AutomationRun.Failed, start.Problem ?? "The run did not start."), start.SessionId);
-        // A run that waited for its owner, or for a seat, goes on as running.
-        var started = _state.Update(run.Id, current => current.Status is AutomationRun.Held or AutomationRun.Queued
-                ? current with { SessionId = start.SessionId, Status = AutomationRun.Running, Message = null }
-                : current with { SessionId = start.SessionId }) ?? run with { SessionId = start.SessionId };
-        if (start.Guard is { } guard) Follow(entry, run.Id, guard);
-        Changed?.Invoke();
-        var observer = ObserveAsync(run.Id, entry, start.Completion, reply);
-        lock (_gate)
-        {
-            _observers.RemoveAll(static task => task.IsCompleted);
-            _observers.Add(observer);
+            MarkWorkStarted(run.Id);
+            // The run started: its observer takes its place over, even when telling of the start failed.
+            var observer = ObserveAsync(run.Id, entry, completion, reply);
+            lock (_gate)
+            {
+                _observers.RemoveAll(static task => task.IsCompleted);
+                _observers.Add(observer);
+            }
         }
 
         return started;
+    }
+
+    // Ends what a start began before it failed, before its runner was asked or while it answered: the issue a worker took is
+    // settled under its claim, the recorded run ends as failed, and the place and the local claim of the run go, once. A fault
+    // of this cleanup is dropped: the caller rethrows the fault of the start.
+    private async Task AbandonAsync(string runId, AutomationEntry entry, bool recorded, Exception fault)
+    {
+        var message = FirstLine(fault.Message);
+        try
+        {
+            message = await ReturnWorkAsync(runId, entry, message, fault is OperationCanceledException).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // The issue keeps what it has for a person; the run and its place still end.
+        }
+
+        if (!recorded)
+        {
+            lock (_gate) Unreserve(entry.Id);
+            try { _claims?.Release(runId, _time.GetUtcNow()); }
+            catch (Exception exception) when (exception is not OutOfMemoryException) { }
+            return;
+        }
+
+        // End gives the place back first, then the local claim: what fails after that is only telling of it.
+        try { End(runId, entry.Id, new(AutomationRun.Failed, message), null); }
+        catch (Exception exception) when (exception is not OutOfMemoryException) { }
     }
 
     private async Task ObserveAsync(string runId, AutomationEntry entry, Task<AutomationOutcome> completion, AutomationReplyTarget? reply)
@@ -972,6 +1065,7 @@ internal sealed partial class AutomationService : IAsyncDisposable
             outcome = new(AutomationRun.Failed, FirstLine(exception.Message));
         }
 
+        if (HoldsWork(runId, outcome)) return;
         // The answer goes back where the event came from before the run is recorded as ended, with what was done.
         if (reply is not null)
         {
@@ -987,9 +1081,7 @@ internal sealed partial class AutomationService : IAsyncDisposable
         bool waiting;
         lock (_gate)
         {
-            var count = _running.GetValueOrDefault(automationId) - 1;
-            if (count > 0) _running[automationId] = count;
-            else _running.Remove(automationId);
+            Unreserve(automationId);
             // An event that waited for this run is looked for again soon.
             waiting = _waiting;
             _lookSoon |= waiting;

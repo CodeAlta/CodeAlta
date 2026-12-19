@@ -1930,9 +1930,7 @@ public sealed partial class CodeAltaConfigStore
         Func<List<CodeAltaSessionArchivePolicyDocument>, IReadOnlyList<SessionArchivePolicyEntry>, (string Status, CodeAltaSessionArchivePolicyDocument? Changed)> edit)
     {
         ThrowIfReadOnly();
-        // A process told to leave the user's file alone neither reads it nor writes it.
-        if (_config.IgnoreUserConfig && IsGlobalConfigPath(path))
-            throw new InvalidOperationException($"The user's configuration file is ignored in this process: '{_options.ConfigPath}' is not written.");
+        if (IsGlobalConfigPath(path)) ThrowIfUserConfigIgnored();
         using var writing = ConfigFileLock.Acquire(path);
         var document = LoadDocument(path);
         NormalizeDocument(document);
@@ -2254,6 +2252,78 @@ public sealed partial class CodeAltaConfigStore
         document.Commits = new CodeAltaCommitSettingsDocument { CoAuthor = settings.CoAuthor ? null : false, CoAuthorTrailer = settings.CoAuthorTrailer };
         document.ExternalWriting = new CodeAltaExternalWritingSettingsDocument { Attribution = settings.ExternalWriting ? null : false, Instruction = settings.ExternalWritingInstruction };
         Save(_options.ConfigPath, document);
+    }
+
+    /// <summary>Reads the id of this instance (<c>[instance] id</c>) from the user's configuration, normalized.</summary>
+    /// <returns>The id; null when the configuration has none.</returns>
+    /// <exception cref="InvalidDataException">The configuration is invalid, or its id is one that <see cref="InstanceIds.GetError"/> refuses.</exception>
+    /// <exception cref="IOException">The configuration cannot be read.</exception>
+    /// <exception cref="UnauthorizedAccessException">Access to the configuration is denied.</exception>
+    public string? LoadGlobalInstanceId() => ValidInstanceId(ReadSharedGlobalDocument());
+
+    /// <summary>Reads the id of this instance (<c>[instance] id</c>) as the configuration has it, valid or not.</summary>
+    /// <returns>The text of the id; null when the configuration has none.</returns>
+    /// <exception cref="InvalidDataException">The configuration is invalid.</exception>
+    /// <exception cref="IOException">The configuration cannot be read.</exception>
+    /// <exception cref="UnauthorizedAccessException">Access to the configuration is denied.</exception>
+    public string? LoadGlobalInstanceIdText() => ReadSharedGlobalDocument().Instance?.Id;
+
+    /// <summary>
+    /// Reads the id of this instance, and makes one up and saves it when the file has none.
+    /// Two processes that do it at once save one id: the second reads the one of the first under the lock of the file.
+    /// </summary>
+    /// <remarks>
+    /// An id that is there but not valid is never replaced: a new one would make what the instance holds under its id
+    /// (such as git locks) look like the work of another instance. The user corrects it.
+    /// </remarks>
+    /// <returns>The id, normalized.</returns>
+    /// <exception cref="InvalidDataException">The configuration is invalid, or its id is one that <see cref="InstanceIds.GetError"/> refuses.</exception>
+    /// <exception cref="IOException">The configuration cannot be read or written.</exception>
+    /// <exception cref="UnauthorizedAccessException">Access to the configuration is denied.</exception>
+    /// <exception cref="InvalidOperationException">The store is read-only (<see cref="CodeAltaConfigOptions.ReadOnly"/>), or ignores the user's file (<see cref="CodeAltaConfigOptions.IgnoreUserConfig"/>).</exception>
+    public string LoadOrCreateGlobalInstanceId()
+    {
+        if (LoadGlobalInstanceId() is { } known) return known;
+        ThrowIfReadOnly();
+        ThrowIfUserConfigIgnored();
+        using var writing = ConfigFileLock.Acquire(_options.ConfigPath);
+        var document = LoadDocument(_options.ConfigPath);
+        if (ValidInstanceId(document) is { } saved) return saved;
+        var id = InstanceIds.Create();
+        NormalizeDocument(document);
+        document.Instance = new CodeAltaInstanceSettingsDocument { Id = id };
+        Save(_options.ConfigPath, document);
+        return id;
+    }
+
+    /// <summary>Saves the id of this instance (<c>[instance] id</c>) to the user's configuration.</summary>
+    /// <param name="id">The id; it is trimmed and put in lowercase.</param>
+    /// <exception cref="ArgumentException">The id is not valid; the message says why.</exception>
+    /// <exception cref="InvalidDataException">The existing configuration is invalid.</exception>
+    /// <exception cref="IOException">The configuration cannot be read or written.</exception>
+    /// <exception cref="UnauthorizedAccessException">Access to the configuration is denied.</exception>
+    /// <exception cref="InvalidOperationException">The store is read-only (<see cref="CodeAltaConfigOptions.ReadOnly"/>), or ignores the user's file (<see cref="CodeAltaConfigOptions.IgnoreUserConfig"/>).</exception>
+    public void SaveGlobalInstanceId(string id)
+    {
+        if (InstanceIds.GetError(id) is { } error) throw new ArgumentException(error, nameof(id));
+        ThrowIfReadOnly();
+        ThrowIfUserConfigIgnored();
+        using var writing = ConfigFileLock.Acquire(_options.ConfigPath);
+        var document = LoadDocument(_options.ConfigPath);
+        NormalizeDocument(document);
+        (document.Instance ??= new CodeAltaInstanceSettingsDocument()).Id = InstanceIds.Normalize(id);
+        Save(_options.ConfigPath, document);
+    }
+
+    // The id of the document, normalized; null when it has none. One that is there but not valid is an error to correct.
+    private string? ValidInstanceId(CodeAltaConfigDocument document)
+    {
+        var text = document.Instance?.Id;
+        if (InstanceIds.Normalize(text) is not { } id) return null;
+        if (InstanceIds.GetError(id) is not { } error) return id;
+        throw new InvalidDataException(
+            $"The instance id '{text}' of the CodeAlta configuration ('{_options.ConfigPath}') cannot be used: {error} " +
+            "Correct it in Settings › General › This instance, or edit [instance] id in that file.");
     }
 
     /// <summary>Saves global storage choices, omitting default fields and retaining unknown TOML settings.</summary>

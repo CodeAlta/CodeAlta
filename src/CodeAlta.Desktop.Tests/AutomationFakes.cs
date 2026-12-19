@@ -68,6 +68,18 @@ internal sealed class FakeAutomationRunner : IAutomationRunner
 
     internal string? Refuse { get; set; }
 
+    /// <summary>Gets or sets whether a refusal is for a reason of the moment, as a cancelled start or no capacity.</summary>
+    internal bool Transient { get; set; }
+
+    /// <summary>Gets or sets what starting a run throws, after the start is recorded; null for nothing.</summary>
+    internal Exception? Fault { get; set; }
+
+    /// <summary>Gets or sets what happens while a run starts, before it is refused or started, such as the user pausing.</summary>
+    internal Action? BeforeStart { get; set; }
+
+    /// <summary>Gets or sets an asynchronous action awaited while a run starts, receiving its run id.</summary>
+    internal Func<string, Task>? BeforeStartAsync { get; set; }
+
     /// <summary>Gets or sets who answers the approvals of a run with autonomy; null gives its runs no guard.</summary>
     internal Func<CodeAlta.Agent.AgentPermissionRequest, CancellationToken, Task<CodeAlta.Agent.AgentPermissionDecision>>? Ask { get; set; }
 
@@ -77,16 +89,19 @@ internal sealed class FakeAutomationRunner : IAutomationRunner
     public Task<AutomationStart> StartAsync(AutomationEntry entry, string runId, string prompt, string? detail, CancellationToken cancellationToken)
         => StartAsync(entry, runId, prompt, detail, false, null, cancellationToken);
 
-    public Task<AutomationStart> StartAsync(AutomationEntry entry, string runId, string prompt, string? detail, bool dryRun, string? eventJson, CancellationToken cancellationToken,
-        bool preferTextForUntypedEvent = false)
+    public async Task<AutomationStart> StartAsync(AutomationEntry entry, string runId, string prompt, string? detail, bool dryRun, string? eventJson, CancellationToken cancellationToken,
+        bool preferTextForUntypedEvent = false, Func<bool>? canStartWork = null)
     {
-        var start = new FakeAutomationStart(entry, runId, prompt) { Detail = detail, EventJson = eventJson };
+        var start = new FakeAutomationStart(entry, runId, prompt) { Detail = detail, EventJson = eventJson, HoldsIssue = canStartWork is not null };
         Starts.Add(start);
         _pending.Enqueue(start);
         _signal.Release();
-        if (Refuse is { } problem) return Task.FromResult(new AutomationStart(null, problem, null));
+        BeforeStart?.Invoke();
+        if (BeforeStartAsync is { } beforeAsync) await beforeAsync(runId);
+        if (Fault is { } fault) throw fault;
+        if (Refuse is { } problem) return new AutomationStart(null, problem, null) { Transient = Transient };
         var guard = Ask is { } ask && entry.Definition.Autonomy is not null ? Guard = new AutomationRunGuard(entry, new AutomationCallBreaker(), ask, TimeProvider.System, false) : null;
-        return Task.FromResult(new AutomationStart("session-" + Starts.Count, null, start.Completion) { Guard = guard });
+        return new AutomationStart("session-" + Starts.Count, null, start.Completion) { Guard = guard };
     }
 
     internal async Task<FakeAutomationStart> NextAsync()
@@ -111,6 +126,8 @@ internal sealed class FakeAutomationStart(AutomationEntry entry, string runId, s
 
     /// <summary>The event that started the run as a JSON object for its script; null for none.</summary>
     internal string? EventJson { get; init; }
+
+    internal bool HoldsIssue { get; init; }
 
     internal Task<AutomationOutcome> Completion => _completion.Task;
 

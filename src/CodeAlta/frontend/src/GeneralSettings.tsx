@@ -6,9 +6,12 @@ import { SettingsField as Field } from "./SettingsField";
 import { useShellLanguage } from "./shellLanguage";
 import type { ExternalEditorsResponse } from "#neoastra";
 import { ExternalEditorSettings, type ExternalEditorSettingsApi } from "./externalEditors/ExternalEditorSettings";
+import { SettingControl } from "./settings/SettingControl";
+import type { SettingEntry } from "./settings/settingsCatalog";
+import type { SettingValueSource } from "./settings/settingValues";
 
 /** Window behavior preferences; their existing stores and shell callbacks remain owned by the window. */
-export function GeneralSettings({ remoteControl, closing, keepAwake, deepLinks, turnAlerts, externalEditor }: {
+export function GeneralSettings({ remoteControl, closing, keepAwake, deepLinks, turnAlerts, externalEditor, instance }: {
   /** Whether the sessions that had Remote Control on have it turned on again when CodeAlta starts. */
   remoteControl?: { reconnect: boolean; set: (value: boolean) => void } | null;
   /** What closing the window does; absent where the application cannot stay anywhere without it. */
@@ -21,6 +24,8 @@ export function GeneralSettings({ remoteControl, closing, keepAwake, deepLinks, 
   turnAlerts?: { mode: TurnAlertMode; platform: string; set: (value: TurnAlertMode) => void } | null;
   /** The editor folders are opened in beside the code editor; absent where the window has no host to ask. */
   externalEditor?: { api: ExternalEditorSettingsApi; onChanged?: (reply: ExternalEditorsResponse) => void } | null;
+  /** The id of this instance (`instance.id`), read and changed through the settings of the host; absent where the window has no host to ask. */
+  instance?: { entry: SettingEntry; source: SettingValueSource; revision?: unknown } | null;
 }) {
   const { t, locale, choice, issue, setLanguage } = useShellLanguage();
   return <div className="configuration-page settings-card-page" aria-label={t("General")}>
@@ -85,6 +90,13 @@ export function GeneralSettings({ remoteControl, closing, keepAwake, deepLinks, 
         </Field>
       </Card>}
       {externalEditor && <ExternalEditorSettings api={externalEditor.api} onChanged={externalEditor.onChanged} />}
+      {instance && <Card className="appearance-settings" aria-labelledby="settings-instance-title">
+        <h2 id="settings-instance-title">{t("This instance")}</h2>
+        <Field setting="instance.id" label={t("Instance ID")}
+          notice={<p className="settings-field-help">{t("The name this CodeAlta uses when automations take issues shared with other instances: a to z, 0 to 9 and -, up to 40 characters. It is public: everyone who can see the repository sees it in its labels and git refs.")}</p>}>
+          <SettingControl entry={instance.entry} source={instance.source} revision={instance.revision} label={t("Instance ID")} />
+        </Field>
+      </Card>}
     </div>
   </div>;
 }

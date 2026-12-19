@@ -21,7 +21,7 @@ internal enum AutomationTriggerKind
     /// <summary>When a five-field cron expression matches the local time.</summary>
     Cron,
 
-    /// <summary>When an issue of the project's repository is opened or labeled.</summary>
+    /// <summary>When an issue of the project's repository is opened or labeled, or while one is ready for a worker (GitHub, GitLab, Azure DevOps).</summary>
     Issue,
 
     /// <summary>When a pull request of the project's repository is opened, receives commits or is labeled.</summary>
@@ -182,15 +182,26 @@ internal sealed record AutomationTrigger(AutomationTriggerKind Kind)
 
     /// <summary>
     /// An event trigger: <c>opened</c> or <c>labeled</c>, or <c>updated</c> for a pull request that receives commits;
-    /// <c>created</c> or <c>updated</c> for an issue of Jira.
+    /// <c>ready</c> for an issue of GitHub, GitLab or Azure DevOps that waits for a worker (<see cref="ReadyLabel"/>); <c>created</c> or
+    /// <c>updated</c> for an issue of Jira.
     /// </summary>
     public string Event { get; init; } = "opened";
 
     /// <summary>
     /// An issue or pull request trigger with <see cref="Event"/> set to <c>labeled</c>: the label whose addition starts
-    /// the automation, matched ignoring case; null for other events.
+    /// the automation, matched ignoring case; with <c>ready</c>, the label of the issues that wait, null for
+    /// <see cref="DefaultReadyLabel"/>; null for other events.
     /// </summary>
     public string? Label { get; init; }
+
+    /// <summary>The label of the issues a <c>ready</c> trigger takes when it names none.</summary>
+    internal const string DefaultReadyLabel = "ready-for-agent";
+
+    /// <summary>A <c>ready</c> trigger: an issue of GitHub, GitLab or Azure DevOps with this label (a tag on Azure DevOps) waits for a free place of a worker.</summary>
+    public bool IsReady => Kind == AutomationTriggerKind.Issue && Event == "ready";
+
+    /// <summary>The label of the issues a <c>ready</c> trigger takes.</summary>
+    public string ReadyLabel => Label ?? DefaultReadyLabel;
 
     /// <summary>An event trigger: whose items start the automation.</summary>
     public AutomationAuthors Authors { get; init; }
@@ -299,7 +310,7 @@ internal sealed record AutomationTrigger(AutomationTriggerKind Kind)
         AutomationTriggerKind.IncidentIo => ["declared", "updated"],
         AutomationTriggerKind.Webhook => ["received"],
         AutomationTriggerKind.Jira => ["created", "updated"],
-        AutomationTriggerKind.Issue => ["opened", "labeled"],
+        AutomationTriggerKind.Issue => ["opened", "labeled", "ready"],
         _ => ["opened", "updated", "labeled"],
     };
 
