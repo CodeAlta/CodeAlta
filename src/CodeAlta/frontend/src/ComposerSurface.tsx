@@ -10,8 +10,8 @@ import { useShellLanguage } from "./shellLanguage";
 
 // The Agent chip and its form live apart from the editor, so that the places that start a session of their own
 // (an automation, a task, an issue) use them without loading the editor.
-export { ComposerSelectionFields, ModelOptionFields, ReasoningSlider, type ComposerModelOption, type ComposerSelectionDefaults,
-  type ComposerSelectionSummary } from "./ComposerSelection";
+export { ComposerSelectionFields, ModelOptionFields, ReasoningSlider, type ComposerModelOption, type ComposerProviderUpdate,
+  type ComposerSelectionDefaults, type ComposerSelectionSummary } from "./ComposerSelection";
 
 /** The controls used less often, in the `⋯` menu, and what among them needs the user. */
 export type ComposerMore = Readonly<{ items: ReactNode; attention?: ComponentProps<typeof MoreMenu>["attention"]; label?: string;

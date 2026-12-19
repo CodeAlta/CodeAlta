@@ -58,11 +58,28 @@ export function providerForm(provider: GlobalConfigProvider | null, defaultProvi
       modelsHide: [], modelsShow: [], contextSize: null, maxConcurrentRequests: "", plugin: {} };
 }
 
+function fieldChanged(field: keyof ProviderForm, form: ProviderForm, baseline: ProviderForm): boolean {
+  if (field === "plugin") return !samePluginFieldValues(form.plugin, baseline.plugin);
+  // A row left empty changes nothing: it is not saved.
+  if (field === "modelsHide" || field === "modelsShow") return !sameRules(form[field], baseline[field]);
+  return form[field] !== baseline[field];
+}
+
 export function providerFormDirty(form: ProviderForm, baseline: ProviderForm): boolean {
-  return (Object.keys(form) as (keyof ProviderForm)[]).some(field => field === "plugin" ? !samePluginFieldValues(form.plugin, baseline.plugin)
-    // A row left empty changes nothing: it is not saved.
-    : field === "modelsHide" || field === "modelsShow" ? !sameRules(form[field], baseline[field])
-    : form[field] !== baseline[field]);
+  return (Object.keys(form) as (keyof ProviderForm)[]).some(field => fieldChanged(field, form, baseline));
+}
+
+/** A plugin update can finish while the user is editing. Keep only the edits over the new saved values. */
+export function providerFormAfterUpdate(before: ProviderForm, edited: ProviderForm, updated: ProviderForm): ProviderForm {
+  const result = { ...updated, plugin: { ...updated.plugin } };
+  for (const field of Object.keys(edited) as (keyof ProviderForm)[]) {
+    if (field !== "plugin" && fieldChanged(field, edited, before)) Object.assign(result, { [field]: edited[field] });
+  }
+  for (const key of new Set([...Object.keys(before.plugin), ...Object.keys(edited.plugin)])) {
+    const editedValue = edited.plugin[key] ?? "";
+    if (editedValue !== (before.plugin[key] ?? "")) result.plugin[key] = editedValue;
+  }
+  return result;
 }
 
 /** The first problem that prevents saving, or null. `originalKey` is null for a new provider. */

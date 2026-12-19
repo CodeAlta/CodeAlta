@@ -3,7 +3,7 @@ import { modelCatalog, workspace, type ConfigurationSnapshot, type ModelCatalogM
 import type { createMutationCapability } from "./sessionOperations";
 import { chosenNewSessionPreference, newSessionPreferencesKey, newSessionProvider, newSessionSelection, newSessionTier, providersInSpace, newSessionTierProvider, rememberNewSessionPreference,
   restoreNewSessionPreferences, tierNewSessionPreference, type NewSessionChoiceField } from "./newSessionPreferences";
-import { adaptiveChoice, adaptiveTier, adaptiveTierOf, tierChoice, useTiers } from "./modelTiers";
+import { adaptiveChoice, adaptiveTier, adaptiveTierOf, tierChoice, tierStore, useTiers } from "./modelTiers";
 
 // Catalogs only. Draft choices are preferences, never send or provider-switch authority.
 export function useNewSessionChoices(epoch: string | undefined | null, projectId: string | null, projectPath: string | null,
@@ -46,51 +46,44 @@ export function useNewSessionChoices(epoch: string | undefined | null, projectId
       }).catch(() => { if (!controller.signal.aborted) setPrompts({ key, rows: [], defaultId: null, loading: false, failed: true }); });
     return () => controller.abort();
   }, [epoch, projectId, projectPath, spaceId, sessionKind, key, enabled, capability, revision]);
-  // The reads of the models, the first one and those the list asks for again (refreshModels): only the latest may apply
-  // its rows or end the turning of the button.
-  const modelReads = useRef<{ generation: number; refresh: AbortController | null }>({ generation: 0, refresh: null });
-  useEffect(() => {
-    if (!enabled || !epoch || !provider || !capability?.canMutate()) return;
-    const controller = new AbortController();
-    modelReads.current.generation++;
-    modelReads.current.refresh?.abort();
-    setModels({ key, rows: [], loading: true, failed: false });
-    void modelCatalog.models({ expectedEpoch: epoch, providerId: provider }, { signal: controller.signal, timeoutMilliseconds: 15000 })
-      .then(reply => {
-        capability.observe(reply);
-        if (controller.signal.aborted || !capability.canMutate()) return;
-        const valid = reply.status === "ok" && reply.epoch === epoch && reply.providerId === provider && reply.availability === "Ready";
-        setModels({ key, rows: valid ? reply.models : [], order: valid ? reply.modelsOrder : null, loading: false, failed: !valid });
-      }).catch(() => { if (!controller.signal.aborted) setModels({ key, rows: [], loading: false, failed: true }); });
-    return () => controller.abort();
-  }, [epoch, provider, key, enabled, capability, revision]);
-  // The models read again from the list of the composer (refreshModels): the list keeps what it shows meanwhile.
+  // Initial loads, manual refreshes and post-update reads compete for the same list. Only the newest
+  // request may publish rows or finish the spinner, even if the host answers an aborted read.
+  const modelRead = useRef<AbortController | null>(null);
   const [refreshingModels, setRefreshingModels] = useState(false);
-  async function refreshModels(maxAgeSeconds: number) {
+  useEffect(() => {
+    void readModels("initial");
+    return () => { modelRead.current?.abort(); modelRead.current = null; };
+  }, [epoch, provider, key, enabled, capability, revision]);
+
+  async function readModels(reason: "initial" | "updated" | number) {
     if (!enabled || !epoch || !provider || !capability?.canMutate()) return;
-    const reads = modelReads.current;
-    reads.refresh?.abort();
+    modelRead.current?.abort();
     const controller = new AbortController();
-    reads.refresh = controller;
-    const generation = reads.generation;
-    const current = () => !controller.signal.aborted && reads.generation === generation && capability.canMutate();
-    setRefreshingModels(true);
+    modelRead.current = controller;
+    const { signal } = controller;
+    setRefreshingModels(typeof reason === "number");
+    if (reason === "initial") setModels({ key, rows: [], loading: true, failed: false });
     try {
-      const reply = await modelCatalog.revalidate({ expectedEpoch: epoch, providerId: provider, maxAgeSeconds }, { signal: controller.signal });
-      capability.observe(reply);
-      // The models are read also when the provider was read before: the host reads it after a run failed on its model.
-      if (!current() || reply.status !== "ok" || reply.epoch !== epoch) return;
-      const listed = await modelCatalog.models({ expectedEpoch: epoch, providerId: provider }, { signal: controller.signal });
-      capability.observe(listed);
-      if (!current() || listed.status !== "ok" || listed.epoch !== epoch || listed.providerId !== provider) return;
+      if (typeof reason === "number") {
+        const reply = await modelCatalog.revalidate({ expectedEpoch: epoch, providerId: provider, maxAgeSeconds: reason }, { signal });
+        if (signal.aborted || !capability.observe(reply) || reply.status !== "ok" || reply.epoch !== epoch) return;
+      }
+      const listed = await modelCatalog.models({ expectedEpoch: epoch, providerId: provider }, { signal, timeoutMilliseconds: 15000 });
+      if (signal.aborted || !capability.observe(listed) || listed.status !== "ok" || listed.epoch !== epoch || listed.providerId !== provider) return;
       const ready = listed.availability === "Ready";
       const rows = ready ? listed.models : [];
-      setModels(shown => shown?.key !== key || !shown.failed === ready && JSON.stringify(shown.rows) === JSON.stringify(rows)
-        ? shown : { key, rows, order: ready ? listed.modelsOrder : null, loading: false, failed: !ready });
+      const order = ready ? listed.modelsOrder : null;
+      setModels(shown => shown?.key !== key || !shown.loading && !shown.failed === ready && (shown.order ?? null) === (order ?? null) && JSON.stringify(shown.rows) === JSON.stringify(rows)
+        ? shown : { key, rows, order, loading: false, failed: !ready });
+      if (reason === "updated" && rows.length) void tierStore.refresh(epoch, spaceId ? { spaceId } : null);
     } catch {
-      // The list stays as it was; its button asks again.
+      // A failed refresh keeps a previously loaded list.
     } finally {
-      if (reads.refresh === controller) { reads.refresh = null; setRefreshingModels(false); }
+      if (modelRead.current === controller) {
+        modelRead.current = null;
+        setRefreshingModels(false);
+        setModels(shown => shown?.key === key && shown.loading ? { ...shown, loading: false, failed: true } : shown);
+      }
     }
   }
   // The permission modes the session can be started in, as the composer of a session of that provider offers them.
@@ -165,7 +158,9 @@ export function useNewSessionChoices(epoch: string | undefined | null, projectId
     },
     refresh: () => setRevision(previous => previous + 1),
     /** Reads the models of the provider again when older than `maxAgeSeconds`, keeping the list shown meanwhile. */
-    refreshModels,
+    refreshModels: (maxAgeSeconds: number) => readModels(maxAgeSeconds),
+    /** Reads the models of the provider directly after an external probe, keeping the list shown meanwhile. */
+    reloadModels: () => readModels("updated"),
     /** Whether the models are being read again. */
     refreshingModels,
   };

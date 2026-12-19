@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { GlobalConfigPluginProviderType, GlobalConfigProvider } from "#neoastra";
-import { providerForm, providerFormDirty, providerProblem, isSignedOut } from "../providerForm";
+import { providerForm, providerFormAfterUpdate, providerFormDirty, providerProblem, isSignedOut } from "../providerForm";
 import { providerBrand } from "../brands";
 import { downloadSize, pluginFieldValues, pluginFieldsProblem, pluginSettingValues, pluginType, samePluginFieldValues } from "./pluginProviderForm";
 import { terminalCommandLine } from "./terminalCommand";
@@ -56,6 +56,14 @@ test("a form of a provider of a plugin is dirty only when a value changed", () =
   assert.equal(providerFormDirty({ ...form, plugin: { ...form.plugin } }, form), false);
   assert.equal(providerFormDirty({ ...form, plugin: { ...form.plugin, command: "copilot" } }, form), true);
   assert.equal(samePluginFieldValues({ a: "" }, {}), true);
+});
+
+test("a provider update preserves edits but takes the newly installed command and version", () => {
+  const before = providerForm(copilot, null, ["acp"]);
+  const edited = { ...before, displayName: "My provider", plugin: { ...before.plugin, env: "DEBUG=0", data_directory: "" } };
+  const updated = { ...before, plugin: { ...before.plugin, arguments: "--yes\n@github/copilot@1.0.104\n--acp", agent_version: "1.0.104", data_directory: "/cache/new" } };
+  assert.deepEqual(providerFormAfterUpdate(before, edited, updated),
+    { ...updated, displayName: "My provider", plugin: { ...updated.plugin, env: "DEBUG=0" } });
 });
 
 test("an agent that is not signed in or not installed is said so", () => {

@@ -180,6 +180,7 @@ import { DiagramSourceEditorContext } from "./DiagramViewer";
 import { DiagramSourceEditor } from "./monaco/DiagramSourceEditor";
 import { ProviderSettings, providerSettingTabs, type ProviderFormTab } from "./ProviderSettings";
 import { ClaudeCliFirstUse } from "./claudeCli/ClaudeCliFirstUse";
+import { useProviderUpdate } from "./pluginProviders/providerUpdates";
 import { ClaudeCliEpochContext } from "./claudeCli/timelineCard";
 import { sessionTime } from "./sessionTime";
 import { createProjectOpening } from "./projectOpening";
@@ -4127,6 +4128,14 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   // A session that runs in the cloud runs with an account of Claude Code: the prompt moves to one, the account last
   // used for the cloud, else the first one of the space.
   const draftProviderKey = draftChoices.value.providerKey;
+  const draftProviderHasCatalog = !!draftProviderKey && providerLogos.get(draftProviderKey.toLowerCase())?.hasCatalog === true;
+  const draftProviderUpdate = useProviderUpdate(
+    status?.hostEpoch,
+    draftProviderKey || null,
+    owned && (sessionId === null || creatingVisible) && view === "workspace" && !settingsOpen
+      && !draftCloud && !draftMachine && draftProviderHasCatalog,
+    draftChoices.reloadModels,
+  );
   useEffect(() => {
     // Not waiting for the provider being left to be ready: its catalog may never load.
     if (!draftCloud || cloudAccounts.some(account => account.id === draftProviderKey)) return;
@@ -6443,14 +6452,17 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     const efforts = draftModel?.efforts ?? null;
     const reasoning = reasoningShown(value.reasoningEffort ?? null, draftModel);
     const choiceId = inPopover ? "create" : "new";
+    const providerProbing = draftProviderUpdate.phase === "probing";
     // The permission mode the session starts in, shown as an existing session shows its own, where the provider offers modes.
     const permissionModes = draftChoices.permissionModes;
     const shownPermission = permissionModes.length > 0 ? value.permissionMode ?? draftChoices.defaultPermissionMode : undefined;
     return <ComposerSelectionFields sessionId={choiceId} onOpenCatalog={page => { if (inPopover) setCreatingVisible(false); navigate(page); }}
+      providerUpdate={draftProviderHasCatalog && !draftCloud && !draftMachine ? draftProviderUpdate : null}
       summary={{ agent: draftChoices.prompts.find(prompt => prompt.id === value.agentPromptId)?.name ?? t(draftChoices.loadingPrompts ? "Loading…" : "Host default"),
         provider: usedProvider ? providerName(providerLogos, usedProvider) ?? usedProvider : t("No provider"), providerKey: usedProvider || null, modelId: value.modelId || null,
-        model: (readAdaptiveTier(draftChoices.tier).adaptive ? `${t("Adaptive")} · ` : "")
-          + (value.modelId ? draftChoices.models.find(model => model.id === value.modelId)?.name ?? value.modelId : t(draftChoices.loadingModels ? "Loading…" : "No model")),
+        model: providerProbing ? t("Probing…")
+          : (readAdaptiveTier(draftChoices.tier).adaptive ? `${t("Adaptive")} · ` : "")
+            + (value.modelId ? draftChoices.models.find(model => model.id === value.modelId)?.name ?? value.modelId : t(draftChoices.loadingModels ? "Loading…" : "No model")),
         reasoning: reasoning.effort ?? (draftChoices.loadingModels ? t("Loading…") : null),
         reasoningNote: reasoning.note === "none" ? t("{model} has no reasoning effort", { model: draftModel!.name })
           : reasoning.note === "unused" ? `${t("Reasoning")}: ${value.reasoningEffort} · ${t("Not used")}` : null,
@@ -6478,7 +6490,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
         {draftChoices.prompts.map(prompt => <option key={prompt.id} value={prompt.id}>{prompt.name}</option>)}
       </HTMLSelect>} provider={select}
       model={<><ComposerModelPicker id={`composer-model-${choiceId}`} value={value.modelId || null} models={draftChoices.models} order={draftChoices.modelsOrder} providerKey={usedProvider || null}
-        disabled={locked} loading={draftChoices.loadingModels} onChange={modelId => change("modelId", modelId)}
+        disabled={locked} loading={draftChoices.loadingModels} probing={providerProbing} onChange={modelId => change("modelId", modelId)}
         onOpen={() => void draftChoices.refreshModels(120)} onRefresh={() => void draftChoices.refreshModels(0)} refreshing={draftChoices.refreshingModels}
         tiers={composerTierEntries(draftChoices.tiers, t)} currentTier={draftChoices.tier}
         onChooseTier={tier => { invalidateCreation(); draftChoices.chooseTier(tier); }}

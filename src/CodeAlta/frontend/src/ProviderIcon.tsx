@@ -6,7 +6,7 @@ import { modelBrand, providerBrand, type Brand, type ProviderBrandSource } from 
 import { symbolIcons } from "./symbolIcons";
 
 /** What the configuration says of each provider, by its key in lower case. */
-export type ProviderBrands = ReadonlyMap<string, ProviderBrandSource>;
+export type ProviderBrands = ReadonlyMap<string, ProviderBrandSource & Readonly<{ tag?: string | null; hasCatalog?: boolean }>>;
 
 const empty: ProviderBrands = new Map();
 
@@ -19,10 +19,15 @@ export const ProviderBrandsContext = createContext<ProviderBrands>(empty);
  */
 export function providerBrands(snapshot: ConfigurationSnapshot | null | undefined): ProviderBrands {
   if (!snapshot) return empty;
-  const brands = new Map<string, ProviderBrandSource>();
+  const brands = new Map<string, ProviderBrandSource & Readonly<{ tag?: string | null; hasCatalog?: boolean }>>();
   for (const provider of snapshot.providers) brands.set(provider.id.toLowerCase(), { key: provider.id, type: provider.type, name: provider.name });
   for (const provider of snapshot.providerBrands ?? []) brands.set(provider.key.toLowerCase(), provider);
   return brands;
+}
+
+/** Whether the provider's plugin exposes a catalog that may offer updates. */
+export function useProviderHasCatalog(providerKey: string | null | undefined): boolean {
+  return useContext(ProviderBrandsContext).get(providerKey?.toLowerCase() ?? "")?.hasCatalog === true;
 }
 
 /** The name of a provider as Settings shows it ("Claude Business"), by its key; null when the configuration does not name it. */

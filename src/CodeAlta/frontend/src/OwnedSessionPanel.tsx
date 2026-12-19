@@ -52,7 +52,8 @@ import { holdsShellOutput, useShellPrompt } from "./shellCommands/useShellPrompt
 import { createPromptHistory, noPromptRecall, recallPrompt } from "./promptHistory";
 import { changeSelection, modelNotOffered, sameModels, validSelection } from "./sessionSelection";
 import { ProviderChooser } from "./ProviderChooser";
-import { useProviderName } from "./ProviderIcon";
+import { useProviderHasCatalog, useProviderName } from "./ProviderIcon";
+import { useProviderUpdate } from "./pluginProviders/providerUpdates";
 import { sessionProviderName } from "./machines/machineProviderNames";
 import type { createNextSendSelectionStore } from "./nextSendSelection";
 import { ComposerModelPicker } from "./ComposerModelPicker";
@@ -1049,6 +1050,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
     const provider = activeChoices?.current?.providerKey;
     const signal = scope.current?.signal;
     if (!provider || activeChoices?.machineProvider || !signal || signal.aborted || !capability.canMutate()) return null;
+    const revision = selectionRevision.current;
     setRevalidating(true);
     try {
       const reply = await modelCatalog.revalidate({ expectedEpoch: epoch, providerId: provider, maxAgeSeconds }, { signal });
@@ -1056,7 +1058,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
       if (signal.aborted) return null;
       const value = await sessions.choices({ expectedEpoch: epoch, sessionId }, { signal });
       capability.observe(value);
-      if (signal.aborted || value.status !== "ok" || value.epoch !== epoch || value.sessionId !== sessionId || value.current?.providerKey !== provider) return null;
+      if (signal.aborted || revision !== selectionRevision.current || value.status !== "ok" || value.epoch !== epoch || value.sessionId !== sessionId || value.current?.providerKey !== provider) return null;
       if (apply && !sameModels(value, activeChoices)) setChoices(value);
       return reply.status === "ok" && reply.current ? value : "unavailable";
     } catch {
@@ -1385,6 +1387,29 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
   // provider of the session, else its key. A session of another machine runs with a provider of that machine: the
   // name that machine gives it, never the one of a provider of this computer that has the same key.
   const configuredProviderName = useProviderName(selected?.providerKey);
+  const selectedProviderHasCatalog = useProviderHasCatalog(selected?.providerKey);
+  const outsideSpace = !!activeChoices?.providerOutsideSpace;
+  const providerGone = outsideSpace || !!activeChoices?.providerUnavailable;
+  const canUpdateProvider = watching && !headless && !remote && !invalidEpoch && !!activeChoices
+    && !activeChoices.machineProvider && !providerGone && selectedProviderHasCatalog;
+  async function refreshChoicesAfterProbe(probedProvider: string) {
+    const signal = scope.current?.signal;
+    if (!signal || signal.aborted || !capability.canMutate()) return;
+    const revision = ++selectionRevision.current;
+    try {
+      const value = await sessions.choices({ expectedEpoch: epoch, sessionId }, { signal, timeoutMilliseconds: 15000 });
+      if (signal.aborted || revision !== selectionRevision.current) return;
+      capability.observe(value);
+      if (!capability.canMutate() || value.status !== "ok" || value.epoch !== epoch || value.sessionId !== sessionId
+        || value.current?.providerKey?.toLowerCase() !== probedProvider.toLowerCase()) return;
+      setChoices(value);
+      if (value.models.length) void tierStore.refresh(epoch, { sessionId });
+    } catch {
+      // Reopening or refreshing the model list retries.
+    }
+  }
+  const providerUpdate = useProviderUpdate(epoch, selected?.providerKey, canUpdateProvider, refreshChoicesAfterProbe);
+  const providerProbing = providerUpdate.phase === "probing";
   const selectedProviderName = sessionProviderName(selected?.providerKey, activeChoices, configuredProviderName) ?? t("session provider");
   const spaceProblem = activeChoices?.providerOutsideSpace
     ? t("{provider} is not available in the space of this session: choose another provider to send.", { provider: activeChoices.providerName ?? activeChoices.current?.providerKey ?? t("session provider") })
@@ -1394,8 +1419,6 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
   // Such a session opens the provider chooser once when it is shown: it sends nothing before it has another provider.
   // One whose provider was removed from the configuration takes the default provider instead, when one is configured.
   const outsideOpened = useRef<string | null>(null);
-  const outsideSpace = !!activeChoices?.providerOutsideSpace;
-  const providerGone = outsideSpace || !!activeChoices?.providerUnavailable;
   const replacement = outsideSpace ? null : activeChoices?.replacementProvider ?? null;
   const switchable = runtimeState?.kind === "ready" && !runtimeState.snapshot.coordinatorTransitionInProgress && !runtimeState.snapshot.entry?.activeRunId
     && !runtimeState.snapshot.entry?.queueDrainInProgress && !runtimeState.snapshot.entry?.isRetiring;
@@ -1884,18 +1907,20 @@ ${value}` : value);
     onDropFolders={!pending && !invalidEpoch ? addFolders : null}
     options={<><AttachMenu id={`attach-files-${sessionId}`} disabled={!acceptsFiles || !!pending || invalidEpoch} {...attachActions} />
       <ComposerSelectionFields sessionId={sessionId} onOpenCatalog={onOpenCatalog} locked={providerBusy} openRequest={selectionOpenRequest} notice={spaceProblem}
+      providerUpdate={canUpdateProvider ? providerUpdate : null}
       summary={{ agent: activeChoices?.prompts.find(p => p.id === selected?.agentPromptId)?.name ?? "…",
         provider: selectedProviderName, providerKey: selected?.providerKey, modelId: selected?.modelId,
         // A session on Adaptive names the model its next turn runs on, the one of its level.
-        model: (onAdaptive ? `${t("Adaptive")} · ` : "") + (adaptiveModel?.modelName
-          ?? (selected?.modelId ? activeChoices?.models.find(m => m.id === selected.modelId)?.name ?? selected.modelId : t(loadingChoices ? "Loading…" : "No model"))),
+        model: providerProbing ? t("Probing…")
+          : (onAdaptive ? `${t("Adaptive")} · ` : "") + (adaptiveModel?.modelName
+            ?? (selected?.modelId ? activeChoices?.models.find(m => m.id === selected.modelId)?.name ?? selected.modelId : t(loadingChoices ? "Loading…" : "No model"))),
         reasoning: reasoning.effort ?? (loadingChoices ? t("Loading…") : null), permission: permissionSummary, review: shownReview?.effective ?? null,
         sandbox: sessionSandboxSummary(shownSandbox?.reply), subSessions: shownOptions?.subSessions ?? null, memory: sessionMemory.state?.effective ?? null,
         fastMode: sessionFastMode(selectedModel, shownOptions, reportedFastMode),
         fastModeFellBack: sessionFastModeFellBack(selectedModel, shownOptions, reportedFastMode),
         reasoningNote: reasoning.note === "none" ? t("{model} has no reasoning effort", { model: selectedModel!.name })
           : reasoning.note === "unused" ? `${t("Reasoning")}: ${selected?.reasoningEffort} · ${t("Not used")}` : null,
-        modelMissing: modelNotOffered(activeChoices, selected?.modelId) }}
+        modelMissing: !providerProbing && modelNotOffered(activeChoices, selected?.modelId) }}
       agent={<HTMLSelect fill id={`composer-agent-${sessionId}`} aria-label={t("Agent prompt")}
         value={activeChoices?.prompts.some(p => p.id === selected?.agentPromptId) ? (selected?.agentPromptId ?? "") : ""}
         disabled={selectionDisabled} onChange={event => select("agentPromptId", event.target.value)} title={t("Agent prompt for the next Send")}>
@@ -1921,14 +1946,14 @@ ${value}` : value);
           if (value.tier) void recordTier(null);
         }} />}
       model={<><ComposerModelPicker id={`composer-model-${sessionId}`} value={selected?.modelId ?? null} models={activeChoices?.models ?? noModels} order={activeChoices?.modelsOrder} providerKey={selected?.providerKey}
-        disabled={invalidEpoch || !!pending} loading={loadingChoices} onChange={modelId => select("modelId", modelId)}
+        disabled={invalidEpoch || !!pending} loading={loadingChoices} probing={providerProbing} onChange={modelId => select("modelId", modelId)}
         // The models an endpoint lists can change while CodeAlta runs: they are read again when the list opens, if older than two minutes.
         onOpen={activeChoices?.machineProvider ? undefined : () => void revalidateModels(120)}
         onRefresh={activeChoices?.machineProvider ? undefined : () => void revalidateModels(0)} refreshing={revalidating}
         tiers={composerTiers} currentTier={onAdaptive ? adaptiveTier : activeChoices?.tier ?? null} onChooseTier={tier => void chooseTier(tier)}
         adaptive={composerAdaptive} onChooseAdaptive={level => void chooseAdaptive(level)}
         currentAdaptiveLevel={onAdaptive ? adaptiveLevelOf(tierState?.adaptive, activeChoices.adaptiveLevel)?.level ?? null : null}
-        title={onAdaptive ? t("CodeAlta chooses the models of each turn") : modelNotOffered(activeChoices, selected?.modelId) ? t("The provider does not offer this model now. Choose another one.")
+        title={providerProbing ? t("Probing…") : onAdaptive ? t("CodeAlta chooses the models of each turn") : modelNotOffered(activeChoices, selected?.modelId) ? t("The provider does not offer this model now. Choose another one.")
           : selected?.modelId && !activeChoices?.models.some(m => m.id === selected.modelId) ? t("Saved selection; not verified by this host's observed model catalog.") : t("Model for the next Send · {provider}", { provider: selected?.providerKey ?? t("session provider") })} />
         <AdaptiveSetupDialog spaceId={tierState?.adaptiveSpaceId} isOpen={adaptiveSetup} onClose={() => setAdaptiveSetup(false)} /></>}
       reasoning={<ReasoningSlider value={selected?.reasoningEffort ?? null} efforts={efforts} complete={!!selectedModel?.effortsComplete} model={selectedModel?.name} disabled={selectionDisabled}

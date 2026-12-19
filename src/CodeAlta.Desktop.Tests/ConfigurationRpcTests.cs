@@ -124,4 +124,66 @@ public sealed class ConfigurationRpcTests
             Directory.Delete(root, recursive: true);
         }
     }
+
+    [TestMethod]
+    public async Task Snapshot_MarksPluginProvidersWithCatalogs()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"CodeAlta-desktop-configuration-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        try
+        {
+            File.WriteAllText(Path.Combine(root, "config.toml"), """
+                [providers.with-catalog]
+                type = "catalog-agent"
+
+                [providers.disabled-agent]
+                type = "catalog-agent"
+                enabled = false
+
+                [providers.no-catalog]
+                type = "plain-agent"
+                """);
+            await using var endpoints = new CodeAlta.Agent.Harness.LoopbackHarnessToolEndpoints();
+            var types = new CodeAlta.Hosting.PluginModelProviderTypes(endpoints);
+            types.Attach(() =>
+            [
+                new CodeAlta.Plugins.Abstractions.PluginModelProviderContribution
+                {
+                    ProviderType = "catalog-agent",
+                    DisplayName = "Catalog agent",
+                    Catalog = new StubCatalog(),
+                    CreateRuntime = static _ => throw new AssertFailedException("Snapshot must not start a provider runtime."),
+                },
+                new CodeAlta.Plugins.Abstractions.PluginModelProviderContribution
+                {
+                    ProviderType = "plain-agent",
+                    DisplayName = "Plain agent",
+                    CreateRuntime = static _ => throw new AssertFailedException("Snapshot must not start a provider runtime."),
+                },
+            ]);
+
+            var result = new ConfigurationService(root) { PluginProviderTypes = types }.Snapshot(new ConfigurationRequest());
+
+            Assert.IsTrue(result.ProviderBrands.Single(brand => brand.Key == "with-catalog").HasCatalog);
+            Assert.IsFalse(result.ProviderBrands.Single(brand => brand.Key == "no-catalog").HasCatalog);
+            Assert.IsFalse(result.ProviderBrands.Single(brand => brand.Key == "disabled-agent").HasCatalog);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private sealed class StubCatalog : CodeAlta.Plugins.Abstractions.IPluginProviderCatalog
+    {
+        public string Title => "Stub";
+        public Task<CodeAlta.Plugins.Abstractions.PluginProviderCatalogSnapshot> ListAsync(bool refresh, CancellationToken cancellationToken)
+            => throw new NotSupportedException();
+        public Task<CodeAlta.Plugins.Abstractions.PluginProviderInstallResult> InstallAsync(string entryId, IProgress<CodeAlta.Plugins.Abstractions.PluginProviderInstallProgress> progress, CancellationToken cancellationToken)
+            => throw new NotSupportedException();
+        public Task<string?> GetUpdateAsync(CodeAlta.Plugins.Abstractions.PluginProviderSettings settings, CancellationToken cancellationToken)
+            => throw new NotSupportedException();
+        public Task<IReadOnlyDictionary<string, object?>> UpdateAsync(CodeAlta.Plugins.Abstractions.PluginProviderSettings settings, IProgress<CodeAlta.Plugins.Abstractions.PluginProviderInstallProgress> progress, CancellationToken cancellationToken)
+            => throw new NotSupportedException();
+    }
 }

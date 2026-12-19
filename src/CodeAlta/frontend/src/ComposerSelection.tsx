@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode, type SyntheticEvent } from "react";
 import { Button, FormGroup, HTMLSelect, PopoverNext, Slider, Switch } from "@blueprintjs/core";
+import { ActivitySpinner } from "./ActivitySpinner";
 import { AppIcon } from "./AppIcon";
 import { modelBrand } from "./brands";
+import { PaintedProgressBar } from "./PaintedProgressBar";
+import { providerUpdateProgressText, type ProviderUpdatePhase } from "./pluginProviders/providerUpdates";
 import { ModelIcon, ProviderIcon } from "./ProviderIcon";
 import { permissionModeTone } from "./permissionModes";
 import { modeName } from "./memory/memoryModel";
@@ -48,12 +51,23 @@ export type ComposerSelectionDefaults = Readonly<{ on: boolean; disabled?: boole
  */
 export type ComposerSelectionOptions = Readonly<{ content: ReactNode; changed: number }>;
 
+/** Pending or in-progress update for the selected provider, shown on the chip and beside the provider dropdown. */
+export type ComposerProviderUpdate = Readonly<{
+  version: string | null;
+  phase: ProviderUpdatePhase;
+  message: string | null;
+  received: number | null;
+  total: number | null;
+  error: string | null;
+  onUpdate: () => void;
+}>;
+
 // Both draft and owned composers present their selection as one chip, the Agent chip, that opens this form; so do the
 // places that start a session of their own (an automation, a task, an issue), with the switch of the defaults.
 // Supplied controls retain their own catalog/selection authority; `locked` keeps the form
 // open while a control owns an admitted change (a provider switch) that must not be orphaned.
 export function ComposerSelectionFields({ sessionId, onOpenCatalog, agent, provider, model, reasoning, modelOptions, permission, review, sandbox, memory, options = null, summary, locked = false, openRequest = 0, notice = null,
-  defaults = null, disabled = false }: {
+  defaults = null, disabled = false, providerUpdate = null }: {
   sessionId: string;
   /** Opens a page of the catalog; the links to it are left out without it. */
   onOpenCatalog?: (page: "prompts" | "models") => void;
@@ -79,6 +93,8 @@ export function ComposerSelectionFields({ sessionId, onOpenCatalog, agent, provi
   defaults?: ComposerSelectionDefaults | null;
   /** The chip does not open: what it would change is being used. */
   disabled?: boolean;
+  /** Pending or in-progress update for the selected provider; omitted where updates do not apply. */
+  providerUpdate?: ComposerProviderUpdate | null;
 }) {
   const { t } = useShellLanguage();
   const [open, setOpen] = useState(false);
@@ -100,12 +116,37 @@ export function ComposerSelectionFields({ sessionId, onOpenCatalog, agent, provi
   }, [shown, locked]);
   // Whether the model has a logo of its own (the family of its id), apart from the one of its provider.
   const modelLogo = modelBrand(summary.modelId).icon !== null;
+  const updateVersion = providerUpdate?.version ?? null;
+  const updating = providerUpdate?.phase === "updating";
+  const probing = providerUpdate?.phase === "probing";
+  const showUpdateButton = !!updateVersion || updating;
+  const progressText = updating && providerUpdate ? providerUpdateProgressText(providerUpdate, t) : "";
+  const progressValue = providerUpdate?.total && providerUpdate.total > 0 ? (providerUpdate.received ?? 0) / providerUpdate.total : undefined;
+  const updateLabel = updating ? progressText : probing ? t("Probing…") : updateVersion ? t("Update to {version}", { version: updateVersion }) : null;
+  const updateError = providerUpdate?.phase === "idle" ? providerUpdate.error : null;
+  const providerNotice = notice ?? (updateError ? t("The update did not complete: {reason}", { reason: updateError }) : null);
   const form = <div ref={content} className="composer-selection-form" role="group" aria-label={t("Session configuration")}>
     {defaults && <Switch className="composer-selection-defaults" checked={defaults.on} disabled={defaults.disabled} label={t("Use the defaults")}
       onChange={event => defaults.onChange(event.currentTarget.checked)} />}
     <FormGroup label={t("Agent prompt")} labelFor={`composer-agent-${sessionId}`}>{agent}</FormGroup>
     <FormGroup label={<span className="composer-selection-label"><ProviderIcon providerKey={summary.providerKey} size={14} />{t("Provider")}</span>}
-      intent={notice ? "danger" : "none"} helperText={notice ? <span className="composer-selection-notice" role="alert">{notice}</span> : undefined}>{provider}</FormGroup>
+      intent={providerNotice ? "danger" : "none"} helperText={providerNotice ? <span className="composer-selection-notice" role="alert">{providerNotice}</span> : undefined}>
+      <div className="composer-provider-row">
+        <div className="composer-provider-field">{provider}</div>
+        {showUpdateButton && <Button variant="outlined" intent="primary" className="composer-provider-update-button"
+          disabled={updating || locked}
+          icon={updating ? <ActivitySpinner size={12} /> : <AppIcon name="download" size={14} />}
+          aria-label={updateLabel ?? undefined} title={updateLabel ?? undefined}
+          onClick={event => {
+            // The button disables and then disappears. Keep keyboard navigation inside the card.
+            if (event.detail === 0) content.current?.querySelector<HTMLElement>(".composer-provider-select:enabled, .composer-selection-close button:enabled")?.focus({ preventScroll: true });
+            providerUpdate?.onUpdate();
+          }} />}
+        {updating && <div className="composer-provider-update-progress" role="status" aria-label={progressText} title={progressText}>
+          <PaintedProgressBar value={progressValue} label={progressText} />
+        </div>}
+      </div>
+    </FormGroup>
     <FormGroup label={<span className="composer-selection-label"><ModelIcon modelId={summary.modelId} providerKey={summary.providerKey} size={14} />{t("Model")}</span>} labelFor={`composer-model-${sessionId}`}
       intent={summary.modelMissing ? "warning" : "none"}
       helperText={summary.modelMissing ? <span className="composer-selection-notice" role="alert">{t("The provider does not offer this model now. Choose another one.")}</span> : undefined}>{model}</FormGroup>
@@ -135,8 +176,9 @@ export function ComposerSelectionFields({ sessionId, onOpenCatalog, agent, provi
   return <PopoverNext content={form} placement="top-start" popoverClassName="composer-selection-popover" middleware={{ shift: { crossAxis: true, padding: 8 } }}
     canEscapeKeyClose={!locked} isOpen={shown} disabled={disabled}
     onInteraction={(next: boolean, event?: SyntheticEvent<HTMLElement>) => { if (locked && !next) { event?.preventDefault(); return; } setOpen(next); }}>
-    <Button variant="minimal" className="composer-selection" aria-label={t("Session configuration")} disabled={disabled} data-defaults={defaults?.on || undefined}
+    <Button variant="minimal" className="composer-selection" aria-label={t("Session configuration")} aria-description={updateLabel ?? undefined} disabled={disabled} data-defaults={defaults?.on || undefined}
       title={[defaults?.on && t("Use the defaults"), `${t("Agent prompt")}: ${summary.agent}`, `${t("Provider")}: ${summary.provider}`,
+        updateLabel,
         `${t("Model")}: ${summary.model}` + (summary.modelMissing ? ` · ${t("Not offered")}` : ""),
         summary.fastMode && `${t("Fast mode")}: ${t("On")}` + (summary.fastModeFellBack ? ` · ${t("The last turn ran at standard speed.")}` : ""),
         summary.reasoning ? `${t("Reasoning")}: ${summary.reasoning}` : summary.reasoningNote,
@@ -179,6 +221,9 @@ export function ComposerSelectionFields({ sessionId, onOpenCatalog, agent, provi
       {/* The session starts no session of its own: the mark of the sub-agents, struck through. */}
       {summary.subSessions === false && <span className="composer-selection-part composer-selection-no-sub-sessions" title={`${t("Sub-sessions")}: ${t("Off")}`}>
         <AppIcon name="subAgents" size={14} /></span>}
+      {/* A pending or active update for the selected provider, surfaced right on the collapsed chip. */}
+      {providerUpdate && updateLabel && <span className="composer-selection-part composer-selection-update" data-phase={providerUpdate.phase} title={updateLabel}>
+        {providerUpdate.phase === "idle" ? <AppIcon name="download" size={13} /> : <ActivitySpinner size={11} />}</span>}
     </Button>
   </PopoverNext>;
 }

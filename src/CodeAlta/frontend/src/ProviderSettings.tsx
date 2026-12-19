@@ -18,7 +18,7 @@ import { providerBrand } from "./brands";
 import { Logo, ProviderIcon } from "./ProviderIcon";
 import { ProviderColorInput, ProviderIconPicker } from "./ProviderIconFields";
 import { configReadNotice, configSaveNotice, type ConfigNotice } from "./configEditor";
-import { isSignedOut, modelsOrderLabel, modelsOrders, providerEdit, providerForm, providerRules, providerFormDirty, providerProblem, providerProblemTab, providerStateProblem, requestLimit, runsOwnCli, usesAccountSignIn, validateProviderForm, type ProviderForm, type ProviderFormTab } from "./providerForm";
+import { isSignedOut, modelsOrderLabel, modelsOrders, providerEdit, providerForm, providerFormAfterUpdate, providerRules, providerFormDirty, providerProblem, providerProblemTab, providerStateProblem, requestLimit, runsOwnCli, usesAccountSignIn, validateProviderForm, type ProviderForm, type ProviderFormTab } from "./providerForm";
 import { ProviderEnvironment } from "./ProviderEnvironment";
 import { GuidedTour, type GuidedTourStep } from "./GuidedTour";
 import { providerTourSteps, providerTourStorageKey, startsProviderTour } from "./providerTour";
@@ -181,6 +181,7 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
   const alive = useRef(true);
   // After a save, select the saved provider once the refreshed listing arrives.
   const selectAfterLoad = useRef<string | null>(initialProvider);
+  const beforePluginUpdate = useRef<ProviderForm | null>(null);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   // The order of the list: the favorite providers first, and the enabled ones before the disabled ones.
   const [listPreferences, changeList] = useProviderListPreferences();
@@ -189,6 +190,8 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
 
   useEffect(() => {
     const controller = new AbortController();
+    const beforeUpdate = beforePluginUpdate.current;
+    beforePluginUpdate.current = null;
     setLoading(true);
     void Promise.all([
       config.providers({ expectedEpoch: epoch }, { signal: controller.signal, timeoutMilliseconds: 15000 }),
@@ -204,7 +207,10 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
       setSelected(current => {
         const key = wanted ?? current;
         const next = key && key !== newProvider && value.providers.some(provider => provider.key === key) ? key : orderProviders(value.providers, listOrder.current)[0]?.key ?? null;
-        setForm(next ? providerForm(value.providers.find(provider => provider.key === next)!, value.defaultProvider, value.providerTypes) : null);
+        const refreshed = next ? providerForm(value.providers.find(provider => provider.key === next)!, value.defaultProvider, value.providerTypes) : null;
+        if (beforeUpdate && !wanted && current !== beforeUpdate.key) return current;
+        setForm(edited => beforeUpdate && !wanted && edited && refreshed && refreshed.key === beforeUpdate.key && refreshed.type === beforeUpdate.type
+          ? providerFormAfterUpdate(beforeUpdate, edited, refreshed) : refreshed);
         return next;
       });
     }).catch(() => { if (!controller.signal.aborted) { setListing(null); setNotice(configReadNotice("read_failed")); } })
@@ -520,10 +526,10 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
               {formPlugin
                 ? <>
                   {original && original.type === form.type
-                    && <PluginProviderPanel key={`${original.key}:plugin`} epoch={epoch} providerKey={original.key} api={plugins}
+                    && <PluginProviderPanel key={`${epoch}:${original.key}:plugin`} epoch={epoch} providerKey={original.key} api={plugins}
                         capabilities={availability.get(original.key.toLowerCase())?.capabilities ?? null} signedOut={!!signedOut}
                         blocked={dirty ? t("Save before signing in.") : null} runInTerminal={runInTerminal}
-                        onChanged={() => { selectAfterLoad.current = original.key; setGeneration(value => value + 1); onApplied?.(); }}
+                        onChanged={() => { beforePluginUpdate.current = baseline; setGeneration(value => value + 1); onApplied?.(); }}
                         // Signed in: the test shows its state, and the rest of the window (new sessions, the tiers) reads the providers again.
                         onSignedIn={() => void test().finally(() => onApplied?.())} />}
                   {pluginSettingsOf(formPlugin, "main").length > 0 && <FormSection icon="terminal" title={t("Agent")}>
