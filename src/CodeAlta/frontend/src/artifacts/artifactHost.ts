@@ -9,7 +9,7 @@ export type ArtifactViewOpened = Readonly<{
   fromOutside?: boolean | null;
   /** The libraries its manifest names that are nowhere (`name@major`): its page is served nothing for them. */
   missingLibraries?: readonly string[] | null;
-  /** Whether the artifact already has a valid preview banner on disk (or a custom declared banner). */
+  /** Whether the artifact already has a valid preview banner on disk. */
   hasBanner?: boolean | null;
   /** Whether the artifact's manifest declares a custom banner path other than `card/banner.jpg`. */
   hasCustomBanner?: boolean | null;

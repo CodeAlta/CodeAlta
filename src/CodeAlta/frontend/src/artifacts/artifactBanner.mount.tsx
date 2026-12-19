@@ -46,6 +46,8 @@ const fixture = {
   bannerByFolder: {
     "/code/contoso/artifacts/deck": blueSvg,
   } as Record<string, string | null>,
+  setVisible: (_visible: boolean) => { },
+  grid: false,
   deferRefresh: false,
   bridgeLoaded: 0,
   resolveDeferredRefresh: null as ((status?: string) => void) | null,
@@ -63,6 +65,8 @@ const answer = (records: Record<string, unknown>[]): CatalogAnswer => ({
 
 function Harness() {
   const [seq, setSeq] = useState(0);
+  const [visible, setVisible] = useState(true);
+  fixture.setVisible = setVisible;
   const [mode, setMode] = useState<Mode>(fixture.mode);
   const [version, setVersion] = useState(0);
 
@@ -80,12 +84,12 @@ function Harness() {
       const view: ArtifactViewOpened = {
         token: `tok-${seq}`,
         url: pageUrl,
-        prefix: "null/v/test/",
+        prefix: fixture.grid ? "data:text/html,Board#" : "null/v/test/",
         folder: req.folder,
         id: "art-1",
         title: "Quarterly Deck",
         description: "Test page",
-        typeId: "page",
+        typeId: fixture.grid ? "design-system" : "page",
         revision: `rev-${seq}`,
         trust: "project",
         hasCode: false,
@@ -105,6 +109,11 @@ function Harness() {
       trust: "project", hasCode: false, scope: "repo", projectId: "contoso", network: [], stamp: `stamp-${seq}`,
       hasBanner: fixture.viewHasBanner ? true : null, hasCustomBanner: fixture.viewHasCustomBanner ? true : null,
     } }),
+    board: async () => ({ status: "ok", boardJson: JSON.stringify({
+      schemaVersion: 1, defaultView: "grid",
+      pages: [{ id: "main", name: "Main" }],
+      artboards: [{ id: "first", page: "main", title: "First", file: "index.html", x: 0, y: 0, width: 640, height: 360 }],
+    }) }),
     context: async () => ({ status: "ok" }),
     formats: async () => ({ status: "ok", formats: [], places: [], store: null }),
     close: async () => ({ status: "ok" }),
@@ -125,10 +134,20 @@ function Harness() {
     capture: async () => ({ status: "ok", id: "pic-1" }),
     captureBanner: async req => {
       fixture.captureCalls.push({ force: req.force });
-      return { status: fixture.captureStatus };
+      const status = fixture.captureStatus;
+      fixture.captureStatus = "ok";
+      return { status };
     },
     refreshBanner: async req => {
       fixture.refreshCalls.push(req.folder);
+      if (fixture.deferRefresh) {
+        return new Promise(resolve => {
+          fixture.resolveDeferredRefresh = (status = "ok") => {
+            fixture.resolveDeferredRefresh = null;
+            resolve({ status });
+          };
+        });
+      }
       return { status: fixture.refreshStatus };
     },
     picture: async () => ({ status: "not_found" }),
@@ -187,7 +206,7 @@ function Harness() {
     projects: async () => answer([{ type: "alta.project.item", projectId: "contoso", slug: "contoso", name: "contoso", displayName: "Contoso", projectPath: "/code/contoso", archived: false }]),
     types: async () => answer([{ type: "alta.artifact.type", id: "slides", name: "Slides", description: "Deck", icon: "presentation", color: "#0284c7" }]),
     list: async () => answer([
-      { type: "alta.artifact.item", id: "d1", title: "Quarterly Deck", typeId: "slides", state: "current", path: "/code/contoso/artifacts/deck", repositoryId: "contoso", scope: "repo", banner: "card/banner.jpg" },
+      { type: "alta.artifact.item", id: "d1", title: "Quarterly Deck", typeId: "slides", state: "current", path: "/code/contoso/artifacts/deck", repositoryId: "contoso", scope: "repo", banner: " ./CARD\\Banner.JPG " },
       { type: "alta.artifact.item", id: "d2", title: "Custom Banner Deck", typeId: "slides", state: "current", path: "/code/contoso/artifacts/custom", repositoryId: "contoso", scope: "repo", banner: "card/custom.png" },
       { type: "alta.artifact.item", id: "d3", title: "Outside Deck", typeId: "slides", state: "current", path: "/code/contoso/.alta/artifacts/outside", repositoryId: "contoso", scope: "installed" },
       { type: "alta.artifact.summary", count: 3, truncated: false },
@@ -212,7 +231,7 @@ function Harness() {
             epoch="ep-1"
             folder="/code/contoso/artifacts/deck"
             title="Quarterly Deck"
-            visible
+            visible={visible}
             onActivate={() => { }}
             onClose={() => { }}
           />

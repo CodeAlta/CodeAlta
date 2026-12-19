@@ -2049,14 +2049,14 @@ public sealed partial class ArtifactService
     // The icon of a type is the icon of its artifacts when it is the name of an icon: a file of the plugin is not a file of the artifact.
     private static string? IconName(string? icon) => icon is not null && !icon.Contains('/') && !icon.Contains('.') ? icon : null;
 
+    /// <summary>Relative path of the automatically captured preview thumbnail of an artifact.</summary>
+    public const string AutoBannerPath = "card/banner.jpg";
+
     /// <summary>
     /// Gets a stamp of what the page of an artifact shows: the names, the sizes and the dates of everything its folder
     /// holds, without its review. It reads no file: it says that something changed, not what, and costs little enough
     /// to be asked again and again while a page is shown.
     /// </summary>
-    /// <summary>Relative path of the automatically captured preview thumbnail of an artifact.</summary>
-    public const string AutoBannerPath = "card/banner.jpg";
-
     /// <param name="folder">The folder of the artifact.</param>
     /// <returns>The stamp.</returns>
     /// <exception cref="DirectoryNotFoundException">The folder does not exist.</exception>
@@ -2080,6 +2080,18 @@ public sealed partial class ArtifactService
         Walk(new DirectoryInfo(folder));
         return Convert.ToHexStringLower(hash.GetHashAndReset());
 
+        // A poll can fall between the write and the atomic rename, including the first time card/ is created.
+        bool IsPreview(FileSystemInfo entry)
+        {
+            if (entry is not FileInfo file) return false;
+            if (string.Equals(file.FullName, withoutAutoBanner, PathComparison)) return true;
+            const string Prefix = ".banner-";
+            return file.Name.Length == Prefix.Length + 32 + 4 && file.Name.StartsWith(Prefix, StringComparison.Ordinal)
+                && file.Name.EndsWith(".tmp", StringComparison.Ordinal)
+                && Guid.TryParseExact(file.Name.AsSpan(Prefix.Length, 32), "N", out _)
+                && string.Equals(file.DirectoryName, autoBannerDir, PathComparison);
+        }
+
         void Walk(DirectoryInfo directory)
         {
             foreach (var entry in directory.EnumerateFileSystemInfos().OrderBy(static entry => entry.Name, StringComparer.Ordinal))
@@ -2087,12 +2099,12 @@ public sealed partial class ArtifactService
                 if (without is not null && string.Equals(entry.FullName, without, StringComparison.Ordinal)) continue;
                 if (withoutAutoBanner is not null)
                 {
-                    if (entry is FileInfo && string.Equals(entry.FullName, withoutAutoBanner, PathComparison)) continue;
+                    if (IsPreview(entry)) continue;
                     // Saving the automatic preview into a newly created card/ folder should not trigger a viewer reload.
                     if (entry is DirectoryInfo cardDir && autoBannerDir is not null
                         && string.Equals(cardDir.FullName, autoBannerDir, PathComparison)
                         && cardDir.LinkTarget is null && !cardDir.Attributes.HasFlag(FileAttributes.ReparsePoint)
-                        && !cardDir.EnumerateFileSystemInfos().Any(child => !string.Equals(child.FullName, withoutAutoBanner, PathComparison)))
+                        && cardDir.EnumerateFileSystemInfos().All(IsPreview))
                     {
                         continue;
                     }

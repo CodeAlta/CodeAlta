@@ -1,4 +1,6 @@
 using CodeAlta.Artifacts;
+using CodeAlta.Browser.Tools;
+using CodeAlta.Core.IO;
 using CodeAlta.LiveTool;
 using NeoAstra.Rpc;
 using XenoAtom.Logging;
@@ -20,8 +22,8 @@ internal sealed partial class ArtifactsService
     // The bytes a PNG file starts with.
     private static ReadOnlySpan<byte> PngSignature => [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 
-    // The bytes a JPEG file starts with.
-    private static ReadOnlySpan<byte> JpegSignature => [0xFF, 0xD8, 0xFF];
+    // Serialize live and off-screen captures of the same artifact, not unrelated cards.
+    private readonly FilePathLocks _bannerLocks = new();
 
     private readonly List<(string Id, string Token, byte[] Bytes)> _waitingPictures = [];
 
@@ -38,9 +40,9 @@ internal sealed partial class ArtifactsService
     internal Func<string?, int, int, int, int, double, double, CancellationToken, Task<byte[]?>>? CaptureBannerPicture { get; init; }
 
     /// <summary>
-    /// Gets an optional test override for headless banner rendering (defaults to <see cref="ArtifactBannerRenderer.CaptureAsync"/>).
+    /// Gets an optional test override for headless banner rendering (defaults to <see cref="ArtifactBannerRenderer.RenderAsync"/>).
     /// </summary>
-    internal Func<string, ArtifactManifest, CancellationToken, Task<ArtifactBannerResult>>? RenderHeadlessBanner { get; init; }
+    internal Func<string, ArtifactManifest, CancellationToken, Task<byte[]>>? RenderHeadlessBanner { get; init; }
 
     /// <summary>
     /// Takes a picture of a part of the window for a view: what the person points at in the page of the artifact. The
@@ -118,44 +120,54 @@ internal sealed partial class ArtifactsService
 
         try
         {
-            var manifest = ArtifactService.ReadManifest(view.Folder);
-            if (manifest.Manifest is null || manifest.State == ArtifactManifestState.Invalid) return new("invalid_artifact");
-            if (ArtifactBannerRenderer.HasCustomBanner(manifest.Manifest))
-            {
-                return new("custom");
-            }
-
-            if (!request.Force && ArtifactBannerRenderer.HasValidBanner(view.Folder, manifest.Manifest))
-            {
-                return new("exists");
-            }
+            if ((await _places!.LocateAsync(view.Folder, cancellationToken).ConfigureAwait(false)).FromOutside) return new("read_only");
+            if (BannerBlocker(view.Folder, request.Force, out var manifest) is { } blocked) return new(blocked);
 
             using var bounded = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             bounded.CancelAfter(TimeSpan.FromSeconds(8));
             var bytes = await capture(label, (int)Math.Floor(request.X), (int)Math.Floor(request.Y), (int)Math.Ceiling(request.Width), (int)Math.Ceiling(request.Height), request.ViewportWidth, request.ViewportHeight, bounded.Token).ConfigureAwait(false);
+            bounded.Token.ThrowIfCancellationRequested();
             if (bytes is null) return new("unavailable");
-            if (bytes.Length > MaximumBannerPreviewBytes) return new("too_large");
-            if (!bytes.AsSpan().StartsWith(JpegSignature)) return new("failed");
-
-            var targetPath = ArtifactPath.Combine(view.Folder, ArtifactService.AutoBannerPath);
-            var cardDirPath = Path.GetDirectoryName(targetPath)!;
-            var cardDir = new DirectoryInfo(cardDirPath);
-            if (cardDir.Exists && (cardDir.LinkTarget is not null || cardDir.Attributes.HasFlag(FileAttributes.ReparsePoint))) return new("refused");
-            var targetInfo = new FileInfo(targetPath);
-            if (targetInfo.Exists && (targetInfo.LinkTarget is not null || targetInfo.Attributes.HasFlag(FileAttributes.ReparsePoint))) return new("refused");
-
-            await ArtifactBannerRenderer.WriteBannerAtomicallyAsync(view.Folder, bytes, cancellationToken).ConfigureAwait(false);
-            return new("ok");
+            // Do not queue a window screenshot behind a slow Chromium render: the region may no longer be on screen.
+            using var held = await _bannerLocks.AcquireAsync(view.Folder, bounded.Token).ConfigureAwait(false);
+            if (ArtifactOf(request.ExpectedEpoch, request.Token, out status) is null) return new(status);
+            return new(await SaveBannerAsync(view.Folder, manifest!.Id, bytes, request.Force, bounded.Token).ConfigureAwait(false));
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             return new("unavailable");
         }
-        catch (Exception exception) when (exception is InvalidOperationException or NotSupportedException or ArgumentException or IOException or UnauthorizedAccessException or NeoAstra.NeoAstraException)
+        catch (Exception exception) when (exception is InvalidOperationException or NotSupportedException or ArgumentException or IOException or UnauthorizedAccessException or NeoAstra.NeoAstraException or TimeoutException or InvalidDataException)
         {
             if (LogManager.IsInitialized) LogManager.GetLogger(LogName).Warn(exception, "A preview banner of an artifact could not be captured.");
             return new("unavailable");
         }
+    }
+
+    private static string? BannerBlocker(string folder, bool force, out ArtifactManifest? manifest)
+    {
+        var read = ArtifactService.ReadManifest(folder);
+        manifest = read.Manifest;
+        if (manifest is null || read.State == ArtifactManifestState.Invalid) return "invalid_artifact";
+        if (!read.IsWritable) return "read_only";
+        if (ArtifactBannerRenderer.HasCustomBanner(manifest)) return "custom";
+        if (!ArtifactBannerRenderer.CanWriteBanner(folder)) return "refused";
+        if (!force && ArtifactBannerRenderer.HasValidBanner(folder, manifest)) return "exists";
+        return null;
+    }
+
+    private async Task<string> SaveBannerAsync(string folder, string? id, byte[] bytes, bool force, CancellationToken cancellationToken)
+    {
+        if (bytes.Length > ArtifactBannerRenderer.MaximumBannerBytes) return "too_large";
+        if (!ArtifactBannerRenderer.IsValidImage(bytes, "image/jpeg")) return "failed";
+        // An external writer, another window or a generation step may have replaced the artifact or its banner.
+        if ((await _places!.LocateAsync(folder, cancellationToken).ConfigureAwait(false)).FromOutside) return "read_only";
+        // If the file was missing at the final check, never clobber one created during the disk flush.
+        var overwrite = force || File.Exists(Path.Combine(folder, ArtifactService.AutoBannerPath));
+        if (BannerBlocker(folder, force, out var current) is { } blocked) return blocked;
+        if (current!.Id != id) return "invalid_artifact";
+        await ArtifactBannerRenderer.WriteBannerAtomicallyAsync(folder, bytes, overwrite, cancellationToken).ConfigureAwait(false);
+        return "ok";
     }
 
     /// <summary>
@@ -163,7 +175,7 @@ internal sealed partial class ArtifactsService
     /// from its primary surface (first slide, primary artboard, or entry page). Works from both an open artifact tab
     /// and the Artifacts catalog without requiring an open view.
     /// </summary>
-    [NeoRpcMethod("refreshBanner", TimeoutMilliseconds = 30_000)]
+    [NeoRpcMethod("refreshBanner", TimeoutMilliseconds = 75_000)]
     public async Task<ArtifactBannerRefreshResponse> RefreshBannerAsync(ArtifactBannerRefreshRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -173,45 +185,23 @@ internal sealed partial class ArtifactsService
 
         try
         {
+            using var held = await _bannerLocks.AcquireAsync(folder, cancellationToken).ConfigureAwait(false);
             var place = await _places.LocateAsync(folder, cancellationToken).ConfigureAwait(false);
             if (place.FromOutside) return new("read_only");
             if (!File.Exists(Path.Combine(place.Folder, ArtifactManifest.FileName))) return new("not_found");
-
-            var read = ArtifactService.ReadManifest(place.Folder);
-            if (read.Manifest is not { } manifest || read.State == ArtifactManifestState.Invalid) return new("invalid_artifact");
-            if (ArtifactBannerRenderer.HasCustomBanner(manifest)) return new("custom");
-
+            if (BannerBlocker(place.Folder, true, out var manifest) is { } blocked) return new(blocked);
             if (RenderHeadlessBanner is null && !ArtifactBannerRenderer.IsBrowserAvailable)
                 return new("chromium_unavailable");
 
-            var targetPath = ArtifactPath.Combine(place.Folder, ArtifactService.AutoBannerPath);
-            var cardDirPath = Path.GetDirectoryName(targetPath)!;
-            var cardDir = new DirectoryInfo(cardDirPath);
-            if (cardDir.Exists && (cardDir.LinkTarget is not null || cardDir.Attributes.HasFlag(FileAttributes.ReparsePoint))) return new("refused");
-            var targetInfo = new FileInfo(targetPath);
-            if (targetInfo.Exists && (targetInfo.LinkTarget is not null || targetInfo.Attributes.HasFlag(FileAttributes.ReparsePoint))) return new("refused");
-
             await _artifacts.EnsureGeneratedAsync(place.Folder, place.Repository?.ProjectPath, cancellationToken).ConfigureAwait(false);
-            var refreshed = ArtifactService.ReadManifest(place.Folder);
-            if (refreshed.Manifest is not { } currentManifest || refreshed.State == ArtifactManifestState.Invalid) return new("invalid_artifact");
+            if (BannerBlocker(place.Folder, true, out var current) is { } changed) return new(changed);
+            if (current!.Id != manifest!.Id) return new("invalid_artifact");
 
-            if (RenderHeadlessBanner is not null)
-            {
-                await RenderHeadlessBanner(place.Folder, currentManifest, cancellationToken).ConfigureAwait(false);
-            }
-            else
-            {
-                await ArtifactBannerRenderer.CaptureAsync(
-                    place.Folder,
-                    currentManifest,
-                    ArtifactLibraries.ShippedFolder(),
-                    requestedTarget: null,
-                    requestedWidth: null,
-                    requestedHeight: null,
-                    cancellationToken).ConfigureAwait(false);
-            }
-
-            return new("ok");
+            var bytes = RenderHeadlessBanner is not null
+                ? await RenderHeadlessBanner(place.Folder, current, cancellationToken).ConfigureAwait(false)
+                : (await ArtifactBannerRenderer.RenderAsync(place.Folder, current, ArtifactLibraries.ShippedFolder(),
+                    requestedTarget: null, requestedWidth: null, requestedHeight: null, cancellationToken).ConfigureAwait(false)).Bytes;
+            return new(await SaveBannerAsync(place.Folder, current.Id, bytes, true, cancellationToken).ConfigureAwait(false));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -225,7 +215,7 @@ internal sealed partial class ArtifactsService
         {
             return new("not_found");
         }
-        catch (Exception exception) when (exception is InvalidOperationException or NotSupportedException or ArgumentException or IOException or UnauthorizedAccessException or InvalidDataException)
+        catch (Exception exception) when (exception is InvalidOperationException or NotSupportedException or ArgumentException or IOException or UnauthorizedAccessException or InvalidDataException or TimeoutException or PagePrintException or System.Text.Json.JsonException)
         {
             if (LogManager.IsInitialized) LogManager.GetLogger(LogName).Warn(exception, "A preview banner of an artifact could not be refreshed.");
             return new("failed", exception.Message);

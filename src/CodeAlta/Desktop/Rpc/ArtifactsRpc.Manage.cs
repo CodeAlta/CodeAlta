@@ -16,7 +16,6 @@ namespace CodeAlta.Desktop.Rpc;
 /// </content>
 internal sealed partial class ArtifactsService
 {
-    private const int MaximumBannerPreviewBytes = 1024 * 1024;
     private const int MaximumExcerptReadBytes = 16 * 1024;
     private const int MaximumPreviewLines = 5;
     private const int MaximumPreviewLineLength = 120;
@@ -266,31 +265,9 @@ internal sealed partial class ArtifactsService
             var read = ArtifactService.ReadManifest(folder);
             if (read.Manifest is not { } manifest || read.State == ArtifactManifestState.Invalid) return new("invalid");
 
-            string? bannerDataUrl = null;
-            string? candidateBanner = manifest.Card?.Banner is { Length: > 0 } declared && ArtifactPath.IsSafe(declared)
-                ? declared
-                : File.Exists(Path.Combine(folder, "card", "banner.jpg"))
-                    ? ArtifactService.AutoBannerPath
-                    : File.Exists(Path.Combine(folder, "card", "banner.png"))
-                        ? "card/banner.png"
-                        : File.Exists(Path.Combine(folder, "card", "banner.webp"))
-                            ? "card/banner.webp"
-                            : null;
-            if (candidateBanner is not null)
-            {
-                if (ArtifactContent.Resolve(folder, candidateBanner, plain: false) is { } bannerFile
-                    && bannerFile.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase)
-                    && !bannerFile.ContentType.Contains("svg", StringComparison.OrdinalIgnoreCase))
-                {
-                    var info = new FileInfo(bannerFile.FullPath);
-                    if (info.Exists && info.Length > 0 && info.Length <= MaximumBannerPreviewBytes
-                        && ArtifactContent.Read(folder, bannerFile) is { } bytes
-                        && ArtifactBannerRenderer.HasValidImageSignature(bytes, bannerFile.ContentType))
-                    {
-                        bannerDataUrl = $"data:{bannerFile.ContentType};base64,{Convert.ToBase64String(bytes)}";
-                    }
-                }
-            }
+            var bannerDataUrl = ArtifactBannerRenderer.ReadBanner(folder, manifest) is { } banner
+                ? $"data:{banner.ContentType};base64,{Convert.ToBase64String(banner.Bytes)}"
+                : null;
 
             var entry = manifest.Entry ?? ArtifactContent.IndexDocument;
             var format = entry.EndsWith(".md", StringComparison.OrdinalIgnoreCase) ? "markdown" : "html";

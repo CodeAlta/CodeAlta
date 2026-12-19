@@ -395,7 +395,7 @@ internal sealed partial class ArtifactsService
             else
                 _tabs?.RegisterView(view, manifest.Id, manifest.Card?.Title, manifest.Type, windowLabel: null);
             var hasCustomBanner = ArtifactBannerRenderer.HasCustomBanner(manifest);
-            var hasBanner = hasCustomBanner || ArtifactBannerRenderer.HasValidBanner(place.Folder, manifest);
+            var hasBanner = ArtifactBannerRenderer.HasValidBanner(place.Folder, manifest);
             return new("ok", new ArtifactViewOpened(view.Token, view.UrlOf(manifest.Entry ?? ArtifactContent.IndexDocument), view.Prefix, place.Folder, manifest.Id, manifest.Card?.Title,
                 manifest.Card?.Description, manifest.Type, artifact.Revision, ArtifactTrustNames.Of(trust.State),
                 trust.Subject is { } judged && judged.PluginFiles.Contains(ArtifactTrust.EntryOf(manifest), StringComparer.Ordinal), place.Scope, place.Repository?.Id, network,
@@ -579,7 +579,7 @@ internal sealed record ArtifactViewOpened(string Token, string Url, string Prefi
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? MissingLibraries { get; init; }
 
-    /// <summary>Gets whether the artifact already has a valid preview banner on disk (or a custom declared banner).</summary>
+    /// <summary>Gets whether the artifact already has a valid preview banner on disk.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public bool? HasBanner { get; init; }
 

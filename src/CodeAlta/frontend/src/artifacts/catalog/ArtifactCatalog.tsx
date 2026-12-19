@@ -201,10 +201,11 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
   // Load lightweight card previews lazily when in Cards view; re-fetch fresh from disk on reopen, tab switch, Refresh, or metadata change.
   const previewEpoch = `${visibleSeq}:${version}:${shellVersion}`;
   const loadedPreviewKeys = useRef(new Map<string, string>());
+  const refreshedPaths = useRef(new Set<string>());
   useEffect(() => {
     if (!visible || viewMode !== "cards" || !shell || !artifacts?.length) return;
     let alive = true;
-    const candidates = artifacts.slice(0, 48);
+    const candidates = artifacts.filter((item, index) => index < 48 || refreshedPaths.current.has(item.path));
     const keyOf = (item: CatalogArtifact) => `${previewEpoch}\n${item.updatedAt ?? ""}\n${item.banner ?? ""}`;
     const stale = candidates.filter(item => loadedPreviewKeys.current.get(item.path) !== keyOf(item));
     if (stale.length === 0) return;
@@ -323,8 +324,10 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
     return { ok: true };
   };
 
-  const isCustomBanner = (artifact: CatalogArtifact) =>
-    Boolean(artifact.banner && artifact.banner.replace(/\\/gu, "/").toLowerCase() !== "card/banner.jpg");
+  const isCustomBanner = (artifact: CatalogArtifact) => {
+    const path = artifact.banner?.trim().replace(/\\/gu, "/").replace(/^(?:\.\/)+/u, "");
+    return !!path && path.toLowerCase() !== "card/banner.jpg";
+  };
 
   const handleRefreshBanner = async (artifact: CatalogArtifact) => {
     if (!shell?.refreshBanner || refreshingBanners.has(artifact.path)) return;
@@ -335,18 +338,19 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
       return next;
     });
     try {
+      // The shell bumps its version on success. Include this card even beyond the initial 48.
+      refreshedPaths.current.add(artifact.path);
       const result = await shell.refreshBanner(artifact.path);
-      if (result.ok) {
-        loadedPreviewKeys.current.delete(artifact.path);
-        const fresh = await shell.cardPreview(artifact.path, { fresh: true });
-        setPreviews(current => ({ ...current, [artifact.path]: fresh }));
-      } else if (result.status === "custom") {
+      if (result.ok) return;
+      if (result.status === "custom") {
         setBannerProblem(t("This artifact uses a custom banner."));
       } else if (result.status === "chromium_unavailable") {
         setBannerProblem(t("No Chromium browser was found to render the preview banner. Open the artifact to capture it."));
       } else {
-        setBannerProblem(result.error || t("The preview banner could not be refreshed."));
+        setBannerProblem(t("The preview banner could not be refreshed."));
       }
+    } catch {
+      setBannerProblem(t("The preview banner could not be refreshed."));
     } finally {
       setRefreshingBanners(prev => {
         const next = new Set(prev);
@@ -465,7 +469,7 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
           onClick={() => shell.startNewArtifact({ typeId: "design-system", projectId: artifact.repositoryId ?? artifact.projectId ?? null })} />
       )}
       {!fromOutside && (shell || api.rename) && <MenuItem icon={<AppIcon name="edit" size={14} />} text={t("Rename…")} onClick={() => setRenaming(artifact)} />}
-      {!fromOutside && shell?.refreshBanner && !isCustomBanner(artifact) && (
+      {!fromOutside && artifact.state !== "newer" && artifact.state !== "invalid" && shell?.refreshBanner && !isCustomBanner(artifact) && (
         <MenuItem
           icon={refreshingBanners.has(artifact.path) ? <ActivitySpinner size={14} /> : <AppIcon name="fileImage" size={14} />}
           text={refreshingBanners.has(artifact.path) ? t("Refreshing preview banner…") : t("Refresh preview banner")}

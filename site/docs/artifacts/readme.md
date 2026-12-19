@@ -38,7 +38,9 @@ The bar of the tab has:
 - **Size of the page**: the width of the tab, or a desktop (1280), a tablet (768) or a phone (390), and a zoom from 50 % to 200 %.
 - **Comment this artifact**, **Tweaks**, and **Editor** for a type whose plugin brings one.
 - **Export the artifact** and **Open in the browser**, which shows the page in your web browser.
-- **More actions** (`⋯`) with **Rename…**, **Refresh preview banner** (re-renders the card thumbnail `card/banner.jpg` on demand; also available from each artifact's menu in **Artifacts**), and **Delete…**.
+- **More actions** (`⋯`) with **Rename…**, **Refresh preview banner**, and **Delete…**.
+
+Opening an artifact keeps its existing preview. To replace `card/banner.jpg`, choose **Refresh preview banner** in the tab or from the `⋯` menu on its card or row in **Artifacts**. This command is not available for copies from outside or artifacts with a custom banner. If CodeAlta cannot find Chromium, open the artifact and run the command in its tab with the page or first artboard in view. For slides, show the first slide in **Focus**.
 
 A session that is open beside the tab knows which artifact and which document you look at, the element you selected and the problems of the page, so "fix this" needs no path.
 

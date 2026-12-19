@@ -42,72 +42,72 @@ internal static class ArtifactBannerRenderer
     private const int MinimumViewportHeight = 200;
     private const int MaximumViewportHeight = 2160;
 
-    private static ReadOnlySpan<byte> JpegSignature => [0xFF, 0xD8, 0xFF];
-    private static ReadOnlySpan<byte> PngSignature => [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
-    private static ReadOnlySpan<byte> RiffSignature => "RIFF"u8;
-    private static ReadOnlySpan<byte> WebpSignature => "WEBP"u8;
-
     /// <summary>Gets whether a local Chromium browser is available for headless banner rendering.</summary>
     internal static bool IsBrowserAvailable => PagePrinter.IsAvailable;
 
-    /// <summary>Gets whether <paramref name="manifest"/> declares a custom card banner other than the automatic <c>card/banner.jpg</c>.</summary>
+    private static string BannerPath(ArtifactManifest manifest)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        var path = manifest.Card?.Banner?.Trim().Replace('\\', '/') ?? "";
+        while (path.StartsWith("./", StringComparison.Ordinal)) path = path[2..];
+        return path;
+    }
+
+    /// <summary>A custom path reserves the banner even if its image is missing or damaged.</summary>
     internal static bool HasCustomBanner(ArtifactManifest manifest)
+        => BannerPath(manifest) is { Length: > 0 } path && !path.Equals(ArtifactService.AutoBannerPath, StringComparison.OrdinalIgnoreCase);
+
+    internal static bool HasValidBanner(string folder, ArtifactManifest manifest) => ReadBanner(folder, manifest) is not null;
+
+    // The catalog and the open view must agree on which file is usable. Never fall back from a custom declaration.
+    internal static (byte[] Bytes, string ContentType)? ReadBanner(string folder, ArtifactManifest manifest)
     {
-        ArgumentNullException.ThrowIfNull(manifest);
-        return manifest.Card?.Banner is { Length: > 0 } declared
-            && !string.Equals(declared.Replace('\\', '/'), ArtifactService.AutoBannerPath, StringComparison.OrdinalIgnoreCase);
+        var path = BannerPath(manifest);
+        if (HasCustomBanner(manifest)) return ReadImage(folder, path);
+        var automatic = ReadImage(folder, ArtifactService.AutoBannerPath);
+        if (automatic is not null) return automatic;
+        // A refresh always writes the canonical name, even on a case-sensitive disk.
+        if (path.Length > 0) return path == ArtifactService.AutoBannerPath ? null : ReadImage(folder, path);
+        return ReadImage(folder, "card/banner.png") ?? ReadImage(folder, "card/banner.webp");
     }
 
-    /// <summary>
-    /// Gets whether <paramref name="folder"/> already has a custom banner declared in <paramref name="manifest"/> or a
-    /// non-empty, valid raster image file at one of the automatic <c>card/banner.*</c> paths.
-    /// </summary>
-    internal static bool HasValidBanner(string folder, ArtifactManifest manifest)
+    private static (byte[] Bytes, string ContentType)? ReadImage(string folder, string path)
     {
-        ArgumentException.ThrowIfNullOrEmpty(folder);
-        ArgumentNullException.ThrowIfNull(manifest);
-        if (HasCustomBanner(manifest)) return true;
-
-        var declared = manifest.Card?.Banner?.Replace('\\', '/');
-        if (!string.IsNullOrEmpty(declared))
-            return IsValidBannerFile(folder, declared);
-
-        return IsValidBannerFile(folder, ArtifactService.AutoBannerPath)
-            || IsValidBannerFile(folder, "card/banner.png")
-            || IsValidBannerFile(folder, "card/banner.webp");
-    }
-
-    /// <summary>Checks whether <paramref name="bytes"/> start with a recognized raster image header matching <paramref name="contentType"/>.</summary>
-    internal static bool HasValidImageSignature(ReadOnlySpan<byte> bytes, string contentType)
-    {
-        if (string.Equals(contentType, "image/jpeg", StringComparison.OrdinalIgnoreCase))
-            return bytes.Length >= JpegSignature.Length && bytes.StartsWith(JpegSignature);
-        if (string.Equals(contentType, "image/png", StringComparison.OrdinalIgnoreCase))
-            return bytes.Length >= PngSignature.Length && bytes.StartsWith(PngSignature);
-        if (string.Equals(contentType, "image/webp", StringComparison.OrdinalIgnoreCase))
-            return bytes.Length >= 12 && bytes[..4].SequenceEqual(RiffSignature) && bytes.Slice(8, 4).SequenceEqual(WebpSignature);
-        return bytes.Length > 0;
-    }
-
-    private static bool IsValidBannerFile(string folder, string relativePath)
-    {
-        if (!ArtifactPath.IsSafe(relativePath)) return false;
+        if (!ArtifactPath.IsSafe(path)) return null;
         try
         {
-            if (ArtifactContent.Resolve(folder, relativePath, plain: false) is not { } resolved) return false;
-            var info = new FileInfo(resolved.FullPath);
-            if (!info.Exists || info.Length is <= 0 or > MaximumBannerBytes) return false;
-            if (info.LinkTarget is not null || info.Attributes.HasFlag(FileAttributes.ReparsePoint)) return false;
-            if (info.Directory is { } dir && (dir.LinkTarget is not null || dir.Attributes.HasFlag(FileAttributes.ReparsePoint))) return false;
-            Span<byte> header = stackalloc byte[12];
-            using var stream = new FileStream(info.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            var read = stream.ReadAtLeast(header, header.Length, throwOnEndOfStream: false);
-            return HasValidImageSignature(header[..read], resolved.ContentType);
+            if (ArtifactContent.Resolve(folder, path, plain: false) is not { } file
+                || new FileInfo(file.FullPath).Length is <= 0 or > MaximumBannerBytes
+                || ArtifactContent.Read(folder, file) is not { } bytes
+                || !IsValidImage(bytes, file.ContentType)) return null;
+            return (bytes, file.ContentType);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
-            return false;
+            return null;
         }
+    }
+
+    // Some decoders return a partial bitmap on truncated input. Require the container end and a complete decode.
+    internal static bool IsValidImage(ReadOnlySpan<byte> bytes, string contentType)
+    {
+        if (bytes.Length is < 12 or > MaximumBannerBytes) return false;
+        using var data = SKData.CreateCopy(bytes);
+        using var codec = SKCodec.Create(data);
+        if (codec is null) return false;
+        ReadOnlySpan<byte> jpegEnd = [0xff, 0xd9];
+        ReadOnlySpan<byte> pngEnd = [0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82];
+        var complete = codec.EncodedFormat switch
+        {
+            SKEncodedImageFormat.Jpeg => contentType == "image/jpeg" && bytes.IndexOf(jpegEnd) >= 0,
+            SKEncodedImageFormat.Png => contentType == "image/png" && bytes.IndexOf(pngEnd) >= 0,
+            SKEncodedImageFormat.Webp => contentType == "image/webp" && System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(bytes[4..]) <= bytes.Length - 8,
+            _ => false,
+        };
+        var info = codec.Info;
+        if (!complete || info.Width <= 0 || info.Height <= 0 || (long)info.Width * info.Height > 16_777_216) return false;
+        using var bitmap = new SKBitmap(info);
+        return codec.GetPixels(info, bitmap.GetPixels()) == SKCodecResult.Success;
     }
 
     /// <summary>
@@ -184,6 +184,16 @@ internal static class ArtifactBannerRenderer
         int? requestedHeight,
         CancellationToken cancellationToken)
     {
+        var (bytes, result) = await RenderAsync(folder, manifest, hostLibraries, requestedTarget, requestedWidth, requestedHeight, cancellationToken).ConfigureAwait(false);
+        await WriteBannerAtomicallyAsync(folder, bytes, overwrite: true, cancellationToken).ConfigureAwait(false);
+        return result;
+    }
+
+    // Desktop checks that the artifact is still writable after Chromium returns, before publishing the image.
+    internal static async Task<(byte[] Bytes, ArtifactBannerResult Result)> RenderAsync(
+        string folder, ArtifactManifest manifest, string? hostLibraries, string? requestedTarget,
+        int? requestedWidth, int? requestedHeight, CancellationToken cancellationToken)
+    {
         var target = ResolveTarget(folder, manifest, requestedTarget, requestedWidth, requestedHeight);
         var encodedPath = string.Join('/', target.TargetPath.Split('/').Select(Uri.EscapeDataString));
 
@@ -200,8 +210,7 @@ internal static class ArtifactBannerRenderer
             cancellationToken).ConfigureAwait(false);
 
         var (jpegBytes, outWidth, outHeight) = ScaleAndEncodeJpeg(pngBytes, MaximumBannerWidth);
-        await WriteBannerAtomicallyAsync(folder, jpegBytes, cancellationToken).ConfigureAwait(false);
-        return new ArtifactBannerResult(ArtifactService.AutoBannerPath, target.TargetPath, outWidth, outHeight, jpegBytes.Length);
+        return (jpegBytes, new ArtifactBannerResult(ArtifactService.AutoBannerPath, target.TargetPath, outWidth, outHeight, jpegBytes.Length));
     }
 
     /// <summary>Scales a captured PNG down to at most <paramref name="maxWidth"/> and encodes it as an opaque JPEG within <see cref="MaximumBannerBytes"/>.</summary>
@@ -243,18 +252,20 @@ internal static class ArtifactBannerRenderer
         throw new InvalidDataException("The rendered banner image exceeds the 1 MiB card preview limit.");
     }
 
-    internal static async Task WriteBannerAtomicallyAsync(string folder, byte[] jpegBytes, CancellationToken cancellationToken)
+    internal static bool CanWriteBanner(string folder)
     {
+        static bool Linked(FileSystemInfo entry) => entry.LinkTarget is not null || (entry.Exists && entry.Attributes.HasFlag(FileAttributes.ReparsePoint));
+        var card = new DirectoryInfo(Path.Combine(folder, "card"));
+        return !Linked(new DirectoryInfo(folder)) && !Linked(card) && !Linked(new FileInfo(Path.Combine(card.FullName, "banner.jpg")));
+    }
+
+    internal static async Task WriteBannerAtomicallyAsync(string folder, byte[] jpegBytes, bool overwrite, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!CanWriteBanner(folder)) throw new IOException("The banner path cannot be a symbolic link or junction.");
         var targetPath = ArtifactPath.Combine(folder, ArtifactService.AutoBannerPath);
         var cardDirPath = Path.GetDirectoryName(targetPath)!;
-        var cardDir = new DirectoryInfo(cardDirPath);
-        if (cardDir.Exists && (cardDir.LinkTarget is not null || cardDir.Attributes.HasFlag(FileAttributes.ReparsePoint)))
-            throw new IOException("The `card/` folder cannot be a symbolic link or junction.");
-        if (!cardDir.Exists) Directory.CreateDirectory(cardDirPath);
-
-        var targetInfo = new FileInfo(targetPath);
-        if (targetInfo.Exists && (targetInfo.LinkTarget is not null || targetInfo.Attributes.HasFlag(FileAttributes.ReparsePoint)))
-            throw new IOException("The banner file `card/banner.jpg` cannot be a symbolic link.");
+        Directory.CreateDirectory(cardDirPath);
 
         var tempPath = Path.Combine(cardDirPath, $".banner-{Guid.NewGuid():N}.tmp");
         try
@@ -264,7 +275,9 @@ internal static class ArtifactBannerRenderer
                 await stream.WriteAsync(jpegBytes, cancellationToken).ConfigureAwait(false);
                 stream.Flush(flushToDisk: true);
             }
-            File.Move(tempPath, targetPath, overwrite: true);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!CanWriteBanner(folder)) throw new IOException("The banner path cannot be a symbolic link or junction.");
+            File.Move(tempPath, targetPath, overwrite);
         }
         catch
         {

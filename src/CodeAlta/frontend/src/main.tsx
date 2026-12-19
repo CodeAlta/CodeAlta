@@ -4427,8 +4427,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const [newArtifactRequest, setNewArtifactRequest] = useState<StartNewArtifactRequest | null>(null);
   const [artifactShellVersion, setArtifactShellVersion] = useState(0);
   const [catalogFilterRequest, setCatalogFilterRequest] = useState<Readonly<{ projectId: string; requestId: number }> | null>(null);
-  const artifactPreviewCache = useRef(new Map<string, ArtifactCardPreview | null>());
-  useEffect(() => { artifactPreviewCache.current.clear(); }, [artifactTypesEpoch, artifactShellVersion]);
+  // A reply started before a refresh must not repopulate the new version's preview cache.
+  const artifactPreviewCache = useMemo(() => new Map<string, Promise<ArtifactCardPreview | null>>(), [artifactTypesEpoch, artifactShellVersion]);
 
   const openArtifactMode = useCallback(async (request: OpenArtifactModeRequest): Promise<boolean> => {
     const epoch = currentHostEpoch.current;
@@ -4593,7 +4593,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
         try {
           const reply = await artifactsApi.refreshBanner({ expectedEpoch: epoch, folder });
           if (reply.status === "ok") {
-            artifactPreviewCache.current.delete(folder);
+            artifactPreviewCache.delete(folder);
             setArtifactShellVersion(v => v + 1);
             return { ok: true, status: "ok" };
           }
@@ -4603,25 +4603,28 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
         }
       },
       cardPreview: async (folder, options) => {
-        if (!options?.fresh && artifactPreviewCache.current.has(folder)) return artifactPreviewCache.current.get(folder) ?? null;
-        try {
-          const reply = await artifactsApi.cardPreview({ expectedEpoch: epoch, folder });
-          const preview: ArtifactCardPreview | null = reply.status === "ok"
+        const cached = artifactPreviewCache.get(folder);
+        if (!options?.fresh && cached) return cached;
+        const pending = artifactsApi.cardPreview({ expectedEpoch: epoch, folder }).then((reply): ArtifactCardPreview | null =>
+          reply.status === "ok"
             ? { bannerDataUrl: reply.bannerDataUrl ?? null, format: reply.format === "markdown" ? "markdown" : reply.format === "html" ? "html" : null, heading: reply.heading ?? null, lines: reply.lines ?? [] }
-            : null;
-          artifactPreviewCache.current.set(folder, preview);
-          return preview;
-        } catch { return null; }
+            : null,
+        ).catch(() => {
+          if (artifactPreviewCache.get(folder) === pending) artifactPreviewCache.delete(folder);
+          return null;
+        });
+        artifactPreviewCache.set(folder, pending);
+        return pending;
       },
       invalidatePreview: folder => {
-        if (folder) artifactPreviewCache.current.delete(folder);
-        else artifactPreviewCache.current.clear();
+        if (folder) artifactPreviewCache.delete(folder);
+        else artifactPreviewCache.clear();
         setArtifactShellVersion(v => v + 1);
       },
       catalogFilter: catalogFilterRequest,
       typesFor: artifactTypes,
     };
-  }, [owned, artifactTypesEpoch, artifactTypes, artifactShellVersion, catalogFilterRequest, openArtifactMode]);
+  }, [owned, artifactTypesEpoch, artifactTypes, artifactShellVersion, artifactPreviewCache, catalogFilterRequest, openArtifactMode]);
   const skillChoices = useMemo<SkillChoices | null>(() => skillEpoch ? {
     skills: searchSkills?.key === skillsKey ? searchSkills.skills : null, refresh: () => setSkillsRequest(value => value + 1), mentions: promptSkillMentions, canBegin: promptSkillCanBegin,
   } : null, [skillEpoch, skillsKey, searchSkills]);

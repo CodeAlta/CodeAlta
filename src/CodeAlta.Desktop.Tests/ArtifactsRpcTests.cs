@@ -3,6 +3,7 @@ using CodeAlta.Artifacts;
 using CodeAlta.Catalog;
 using CodeAlta.Desktop.Artifacts;
 using CodeAlta.Desktop.Rpc;
+using CodeAlta.LiveTool;
 using CodeAlta.Plugins.Abstractions;
 using NeoAstra;
 
@@ -1772,10 +1773,56 @@ public sealed class ArtifactsRpcTests
         Assert.AreEqual(0, _trust.List().Count);
     }
 
+    private static byte[] BannerImage(SkiaSharp.SKEncodedImageFormat format = SkiaSharp.SKEncodedImageFormat.Jpeg, bool red = false)
+    {
+        using var bitmap = new SkiaSharp.SKBitmap(16, 16);
+        bitmap.Erase(red ? SkiaSharp.SKColors.Red : SkiaSharp.SKColors.Blue);
+        using var image = SkiaSharp.SKImage.FromBitmap(bitmap);
+        using var data = image.Encode(format, 90);
+        return data.ToArray();
+    }
+
+    [TestMethod]
+    public async Task Banner_UsesOnlyCompleteImages_AndDistinguishesCustomFromPresent()
+    {
+        var folder = Artifact(Path.Combine(_contoso.ProjectPath, "artifacts", "preview"), "Preview");
+        var card = Directory.CreateDirectory(Path.Combine(folder, "card")).FullName;
+        var view = (await _service.OpenAsync(new(Epoch, folder), CancellationToken.None)).View!;
+        var temp = Path.Combine(card, $".banner-{Guid.NewGuid():N}.tmp");
+        File.WriteAllBytes(temp, [1]);
+        Assert.AreEqual(view.Stamp, _service.Stamp(new(Epoch, view.Token)).Stamp);
+        File.Delete(temp);
+
+        foreach (var (ext, format) in new[] { ("jpg", SkiaSharp.SKEncodedImageFormat.Jpeg), ("png", SkiaSharp.SKEncodedImageFormat.Png), ("webp", SkiaSharp.SKEncodedImageFormat.Webp) })
+        {
+            var bytes = BannerImage(format);
+            var file = Path.Combine(card, $"banner.{ext}");
+            File.WriteAllBytes(file, bytes[..^2]);
+            Assert.IsNull(_service.CardPreview(new(Epoch, folder)).BannerDataUrl, ext);
+            Assert.IsNull((await _service.OpenAsync(new(Epoch, folder), CancellationToken.None)).View!.HasBanner, ext);
+        }
+
+        // A broken higher-priority file must not mask a valid preview.
+        File.WriteAllBytes(Path.Combine(card, "banner.png"), BannerImage(SkiaSharp.SKEncodedImageFormat.Png));
+        StringAssert.StartsWith(_service.CardPreview(new(Epoch, folder)).BannerDataUrl!, "data:image/png;");
+        var manifest = ArtifactService.ReadManifest(folder).Manifest!;
+        foreach (var path in new[] { " ./CARD/Banner.JPG ", @"card\banner.jpg", "././card/banner.jpg", "  " })
+            Assert.IsFalse(ArtifactBannerRenderer.HasCustomBanner(manifest with { Card = new ArtifactCard { Banner = path } }), path);
+
+        File.WriteAllText(Path.Combine(folder, "artifact.json"),
+            """{ "schemaVersion": 1, "id": "0193a8f2-7c1e-7a4b-9d2e-5f6a7b8c9d0e", "type": "page", "entry": "index.html", "card": { "title": "Preview", "banner": "card/custom.png" } }""");
+        var missing = (await _service.OpenAsync(new(Epoch, folder), CancellationToken.None)).View!;
+        Assert.IsTrue(missing.HasCustomBanner);
+        Assert.IsNull(missing.HasBanner);
+        Assert.IsNull(_service.CardPreview(new(Epoch, folder)).BannerDataUrl);
+        File.WriteAllBytes(Path.Combine(card, "custom.png"), BannerImage(SkiaSharp.SKEncodedImageFormat.Png));
+        Assert.IsTrue((await _service.OpenAsync(new(Epoch, folder), CancellationToken.None)).View!.HasBanner);
+    }
+
     [TestMethod]
     public async Task CaptureBanner_SavesAutoThumbnailWithoutChangingStamp_AndRespectsCustomBanner()
     {
-        var jpegBytes = new byte[] { 0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01 };
+        var jpegBytes = BannerImage();
         var options = new CatalogOptions { GlobalRoot = Path.Combine(_root, "home") };
         var service = new ArtifactsService(new ArtifactService(new ArtifactServiceOptions { Types = static () => [], Trust = _trust, Confirmer = _person }),
             new ArtifactPlaces(new ProjectCatalog(options), options), _views, Epoch)
@@ -1811,9 +1858,10 @@ public sealed class ArtifactsRpcTests
     [TestMethod]
     public async Task CaptureBanner_SkipsExistingValidBanner_RepairsCorruptBanner_AndHonorsForce()
     {
-        var firstJpeg = new byte[] { 0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01 };
-        var secondJpeg = new byte[] { 0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x02 };
+        var firstJpeg = BannerImage();
+        var secondJpeg = BannerImage(SkiaSharp.SKEncodedImageFormat.Jpeg, red: true);
         var currentBytes = firstJpeg;
+        Action? duringCapture = null;
         var captureCalls = 0;
 
         var options = new CatalogOptions { GlobalRoot = Path.Combine(_root, "home") };
@@ -1823,6 +1871,7 @@ public sealed class ArtifactsRpcTests
             CaptureBannerPicture = (_, _, _, _, _, _, _, _) =>
             {
                 captureCalls++;
+                duringCapture?.Invoke();
                 return Task.FromResult<byte[]?>(currentBytes);
             },
         };
@@ -1861,23 +1910,32 @@ public sealed class ArtifactsRpcTests
         Assert.AreEqual("ok", (await service.CaptureBannerAsync(new(Epoch, afterCrash.Token, 10, 20, 400, 300), "main", CancellationToken.None)).Status);
         Assert.AreEqual(3, captureCalls);
         CollectionAssert.AreEqual(firstJpeg, await File.ReadAllBytesAsync(bannerPath));
+
+        currentBytes = secondJpeg[..12];
+        Assert.AreEqual("failed", (await service.CaptureBannerAsync(new(Epoch, afterCrash.Token, 10, 20, 400, 300, Force: true), "main", CancellationToken.None)).Status);
+        CollectionAssert.AreEqual(firstJpeg, await File.ReadAllBytesAsync(bannerPath));
+
+        File.Delete(bannerPath);
+        currentBytes = secondJpeg;
+        duringCapture = () => File.WriteAllBytes(bannerPath, firstJpeg);
+        Assert.AreEqual("exists", (await service.CaptureBannerAsync(new(Epoch, afterCrash.Token, 10, 20, 400, 300), "main", CancellationToken.None)).Status);
+        CollectionAssert.AreEqual(firstJpeg, await File.ReadAllBytesAsync(bannerPath));
     }
 
     [TestMethod]
     public async Task RefreshBanner_RendersOffScreen_RespectsCustomAndReadOnly()
     {
-        var jpegBytes = new byte[] { 0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x03 };
+        var jpegBytes = BannerImage();
         var renderCalls = 0;
 
         var options = new CatalogOptions { GlobalRoot = Path.Combine(_root, "home") };
         var service = new ArtifactsService(new ArtifactService(new ArtifactServiceOptions { Types = static () => [], Trust = _trust, Confirmer = _person }),
             new ArtifactPlaces(new ProjectCatalog(options), options), _views, Epoch)
         {
-            RenderHeadlessBanner = async (folder, _, ct) =>
+            RenderHeadlessBanner = (_, _, _) =>
             {
                 renderCalls++;
-                await CodeAlta.LiveTool.ArtifactBannerRenderer.WriteBannerAtomicallyAsync(folder, jpegBytes, ct);
-                return new CodeAlta.LiveTool.ArtifactBannerResult(ArtifactService.AutoBannerPath, "index.html", 960, 540, jpegBytes.Length);
+                return Task.FromResult(jpegBytes);
             },
         };
 
@@ -1891,18 +1949,71 @@ public sealed class ArtifactsRpcTests
         CollectionAssert.AreEqual(jpegBytes, await File.ReadAllBytesAsync(Path.Combine(folder, "card", "banner.jpg")));
         Assert.AreEqual(stampBefore, ArtifactService.GetStamp(folder));
 
+        var opened = (await service.OpenAsync(new(Epoch, folder), CancellationToken.None)).View!;
+        Assert.AreEqual("ok", (await service.RefreshBannerAsync(new(Epoch, folder), CancellationToken.None)).Status);
+        Assert.AreEqual(opened.Stamp, service.Stamp(new(Epoch, opened.Token)).Stamp);
+        Assert.AreEqual(2, renderCalls);
         // Refuses custom banners without invoking the headless renderer.
         File.WriteAllText(Path.Combine(folder, "artifact.json"),
             """{ "schemaVersion": 1, "id": "0193a8f2-7c1e-7a4b-9d2e-5f6a7b8c9d0e", "type": "page", "entry": "index.html", "card": { "title": "Deck Refresh", "banner": "card/custom.png" } }""");
         var custom = await service.RefreshBannerAsync(new(Epoch, folder), CancellationToken.None);
         Assert.AreEqual("custom", custom.Status);
-        Assert.AreEqual(1, renderCalls);
+        Assert.AreEqual(2, renderCalls);
 
         // Refuses copies from outside user projects.
         var outside = Artifact(Path.Combine(_root, "outside", "stranger"), "Stranger");
         var readOnly = await service.RefreshBannerAsync(new(Epoch, outside), CancellationToken.None);
         Assert.AreEqual("read_only", readOnly.Status);
-        Assert.AreEqual(1, renderCalls);
+        Assert.AreEqual(2, renderCalls);
+    }
+
+    [TestMethod]
+    public async Task RefreshBanner_DoesNotPublishAfterFailureCancellationOrManifestChange()
+    {
+        var folder = Artifact(Path.Combine(_contoso.ProjectPath, "artifacts", "refresh-race"), "Race");
+        var card = Directory.CreateDirectory(Path.Combine(folder, "card")).FullName;
+        var banner = Path.Combine(card, "banner.jpg");
+        var original = BannerImage();
+        File.WriteAllBytes(banner, original);
+        using var cancel = new CancellationTokenSource();
+        // A competing creator won the rename while our temporary file was being flushed.
+        await Assert.ThrowsAsync<IOException>(() => ArtifactBannerRenderer.WriteBannerAtomicallyAsync(folder, BannerImage(red: true), overwrite: false, CancellationToken.None));
+        CollectionAssert.AreEqual(original, File.ReadAllBytes(banner));
+        Assert.IsEmpty(Directory.GetFiles(card, "*.tmp"));
+
+        Action render = () => throw new CodeAlta.Browser.Tools.PagePrintException("Cannot capture.");
+        var options = new CatalogOptions { GlobalRoot = Path.Combine(_root, "home") };
+        var service = new ArtifactsService(new ArtifactService(new ArtifactServiceOptions { Types = static () => [], Trust = _trust, Confirmer = _person }),
+            new ArtifactPlaces(new ProjectCatalog(options), options), _views, Epoch)
+        {
+            RenderHeadlessBanner = (_, _, _) =>
+            {
+                render();
+                return Task.FromResult(BannerImage(red: true));
+            },
+        };
+
+        Assert.AreEqual("stale_epoch", (await service.RefreshBannerAsync(new("old", folder), CancellationToken.None)).Status);
+        Assert.AreEqual("failed", (await service.RefreshBannerAsync(new(Epoch, folder), CancellationToken.None)).Status);
+        render = () => cancel.Cancel();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => service.RefreshBannerAsync(new(Epoch, folder), cancel.Token));
+        render = () => File.WriteAllText(Path.Combine(folder, "artifact.json"),
+            """{ "schemaVersion": 1, "id": "0193a8f2-7c1e-7a4b-9d2e-5f6a7b8c9d0e", "type": "page", "entry": "index.html", "card": { "title": "Race", "banner": "card/custom.png" } }""");
+        Assert.AreEqual("custom", (await service.RefreshBannerAsync(new(Epoch, folder), CancellationToken.None)).Status);
+        CollectionAssert.AreEqual(original, File.ReadAllBytes(banner));
+        Assert.IsEmpty(Directory.GetFiles(card, "*.tmp"));
+    }
+
+    [TestMethod]
+    public async Task RefreshBanner_RefusesLinkedCardDirectoryBeforeRendering()
+    {
+        var folder = Artifact(Path.Combine(_contoso.ProjectPath, "artifacts", "linked-banner"), "Link");
+        var outside = Directory.CreateDirectory(Path.Combine(_root, "elsewhere")).FullName;
+        File.WriteAllBytes(Path.Combine(outside, "banner.jpg"), BannerImage());
+        try { Directory.CreateSymbolicLink(Path.Combine(folder, "card"), outside); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return; }
+        Assert.IsNull(_service.CardPreview(new(Epoch, folder)).BannerDataUrl);
+        Assert.AreEqual("refused", (await _service.RefreshBannerAsync(new(Epoch, folder), CancellationToken.None)).Status);
     }
 
     [TestMethod]
@@ -1925,7 +2036,7 @@ public sealed class ArtifactsRpcTests
 
         // CardPreview also discovers card/banner.webp automatically when manifest omits card.banner.
         Directory.CreateDirectory(Path.Combine(folder, "card"));
-        var webpBytes = new byte[] { 0x52, 0x49, 0x46, 0x46, 0x10, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50 };
+        var webpBytes = BannerImage(SkiaSharp.SKEncodedImageFormat.Webp);
         File.WriteAllBytes(Path.Combine(folder, "card", "banner.webp"), webpBytes);
         var withWebp = service.CardPreview(new(Epoch, folder));
         Assert.AreEqual("ok", withWebp.Status);
