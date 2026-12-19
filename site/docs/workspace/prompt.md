@@ -25,8 +25,8 @@ The prompt is where you write to a session; the timeline above it shows what the
 The empty prompt in CodeAlta Desktop shows its shortcuts. Use `?` for help, `/` for commands and `!` for a [shell command](#shell-commands). At the start of a word, `@` links a project file and `#` inserts [a reference](#insert-a-reference) to an issue, task, plan or session. `Ctrl+M` opens the model and agent prompt picker, and `Ctrl+Shift+S` opens [Prompt Snippets](../snippets.md).
 
 <figure class="alta-figure my-4">
-  <img src="{{site.basepath}}/img/alta-desktop-prompt-hints.webp" alt="An empty prompt of CodeAlta Desktop: Ask CodeAlta to work on this project, then Type ? for help, / for commands, ! to run a shell command, @ to insert a link to a project file, # to insert an issue, a task, a plan or a session" loading="lazy">
-  <figcaption class="small text-secondary mt-2">An empty prompt says what ?, /, !, @ and # do.</figcaption>
+  <img src="{{site.basepath}}/img/alta-desktop-prompt-hints.webp" alt="An empty prompt of CodeAlta Desktop: Ask CodeAlta to work on this project, then ? help, / commands, ! shell, @ file, # reference, Ctrl+M model/agent, Ctrl+Shift+S snippets" loading="lazy">
+  <figcaption class="small text-secondary mt-2">An empty prompt lists its shortcuts: <code>?</code>, <code>/</code>, <code>!</code>, <code>@</code>, <code>#</code>, <code>Ctrl+M</code> and <code>Ctrl+Shift+S</code>.</figcaption>
 </figure>
 
 Queued prompts can be edited, repeated, sent at once to steer, or deleted. When a provider cannot steer a running turn, the prompt waits for the next turn. See [Busy sessions and queues](../sessions/readme.md#busy-sessions-and-queues).
@@ -37,6 +37,11 @@ In CodeAlta Desktop, select a passage in one of your prompts or a finished answe
 
 - Choose **Quote** on the floating bar, or right-click and choose **Quote selection**. The passage goes at the end of your draft as a Markdown blockquote. The cursor moves to the blank line below it, ready for your reply. You can quote several passages in the same prompt.
 - Choose **Copy Markdown** to copy the passage with formatting such as links, lists, tables, code blocks and equations. You can still copy when the prompt is unavailable, including in archived or read-only sessions.
+
+<figure class="alta-figure my-4">
+  <img src="{{site.basepath}}/img/alta-desktop-quote-selection.webp" alt="A finished assistant answer in CodeAlta Desktop with the last sentence selected and the floating Quote and Copy Markdown bar right below it" loading="lazy">
+  <figcaption class="small text-secondary mt-2">Select any passage in the timeline to quote it into your prompt or copy it as Markdown.</figcaption>
+</figure>
 
 ### Side questions
 
@@ -222,6 +227,11 @@ Choose a model to insert `` `provider:model@effort` `` or `` `provider:model` ``
 - The picker reuses your last available choice for that provider and model. Otherwise it tries the provider’s configured effort, then `high`, then the model’s default. **No suffix** omits the effort; `none` explicitly inserts `@none`.
 - `Ctrl+1` and `Ctrl+2` (`⌘1` and `⌘2` on macOS) show or hide **Models** and **Agent prompts**. `Ctrl+M` cycles through models, agent prompts and both.
 - Press `Enter` to insert or `Esc` to return to the prompt without changing it.
+
+<figure class="alta-figure my-4" style="max-width: 48rem;">
+  <img src="{{site.basepath}}/img/alta-desktop-model-reference-picker.webp" alt="The Insert a model or an agent prompt window of CodeAlta Desktop filtered to codex, listing Codex models with reasoning effort dropdowns and a preview of codex:gpt-6.3-astra@high in the footer" loading="lazy">
+  <figcaption class="small text-secondary mt-2">The <code>Ctrl+M</code> picker filters enabled models and agent prompts, picks a reasoning effort inline, and previews the reference it will insert.</figcaption>
+</figure>
 
 ## Equations
 

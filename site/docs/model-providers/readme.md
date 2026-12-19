@@ -64,6 +64,11 @@ The provider editor can:
 - open the whole file in an editor that checks it as you type (the **Configuration file** page of CodeAlta Desktop).
 
 <figure class="alta-figure my-4">
+  <img src="{{site.basepath}}/img/alta-desktop-provider-updates.webp" alt="Settings > Providers in CodeAlta Desktop showing Update badges on enabled providers in the left list and the Update all button in the header" loading="lazy">
+  <figcaption class="small text-secondary mt-2">Enabled providers with a pending CLI or agent update show an <strong>Update</strong> badge on their row, and <strong>Update all</strong> updates them together.</figcaption>
+</figure>
+
+<figure class="alta-figure my-4">
   <img src="{{site.basepath}}/img/alta-desktop-add-provider.webp" alt="The Providers page of Settings with the Add provider menu open on the built-in providers, the agents (ACP registry, Codex CLI) and Custom provider" loading="lazy">
   <figcaption class="small text-secondary mt-2">Add provider: the built-in providers you do not have yet, the agents, and Custom provider for an entry of your own.</figcaption>
 </figure>

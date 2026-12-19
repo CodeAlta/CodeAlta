@@ -11,6 +11,11 @@ Prompt snippets store reusable text that you insert at the cursor in the prompt 
 - **With a shortcut**: while typing in the prompt editor (or the expanded prompt editor), press `Ctrl+1` through `Ctrl+9`. The snippet bound to that slot is inserted at the cursor as a single undoable edit.
 - **From the Snippets popup**: press `Ctrl+Shift+S`, run `/snippets`, or choose **Snippets…** from the prompt's **⋯** menu. Type to search by title, text, scope, or shortcut; press `Enter` to insert the highlighted snippet, or press `Ctrl+1`–`Ctrl+9` to insert a shortcut slot directly.
 
+<figure class="alta-figure my-4" style="max-width: 48rem;">
+  <img src="{{site.basepath}}/img/alta-desktop-snippets.webp" alt="The Snippets popup of CodeAlta Desktop over a markdig session: a search box, three project snippets with Ctrl+1 through Ctrl+3 badges, a preview of Review diff on the right, and an Insert button" loading="lazy">
+  <figcaption class="small text-secondary mt-2">The Snippets popup (<code>Ctrl+Shift+S</code>) searches across scopes, previews the text, and inserts with <code>Enter</code> or <code>Ctrl+1</code>–<code>Ctrl+9</code>.</figcaption>
+</figure>
+
 ## Create a snippet from selected text
 
 Select text in the prompt editor and press `Ctrl+Shift+1` through `Ctrl+Shift+9` (or `Ctrl+Alt+1`–`Ctrl+Alt+9` on keyboards without AltGr).
