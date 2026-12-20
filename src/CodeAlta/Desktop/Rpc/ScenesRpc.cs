@@ -46,7 +46,10 @@ internal sealed class ScenesService
             var listing = await _store!.ListAsync(request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
             var items = listing.Scenes.Select(entry => ToDto(entry, _store.Resources)).ToArray();
             var problems = listing.Problems.Select(static p => new SceneProblemDto(SceneRef.ScopeName(p.Scope), p.SceneId, p.Path, p.Message)).ToArray();
-            return new("ok", _store.ScenesDisabled, _store.Options.ScenesRoot, items, problems);
+            return new("ok", _store.ScenesDisabled, _store.Options.ScenesRoot, items, problems)
+            {
+                ScenesDisabledByFlag = _store.ScenesDisabledByFlag ? true : null,
+            };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception)
@@ -102,6 +105,7 @@ internal sealed class ScenesService
             var sessionPreview = _store.GetSessionPreview(request.SessionId);
             return new("ok", _store.ScenesDisabled, global, spaceApp, projectUser, projectRepo, repoDigest, sessionPreview, repoApproved, null)
             {
+                ScenesDisabledByFlag = _store.ScenesDisabledByFlag ? true : null,
                 ProjectInherited = projectInherited,
                 GlobalRevision = _store.ComputeGlobalRevision(),
                 SpaceRevision = spaceRev,
@@ -182,6 +186,7 @@ internal sealed class ScenesService
                     }, cancellationToken).ConfigureAwait(false);
                     if (conflicted) return new("conflict", "Space appearance changed elsewhere; reload and try again.");
                     if (!change.Succeeded) return new("write_failed", change.Message);
+                    if (next is { IsEmpty: false }) _store.MarkScopedAppearanceConfigured();
                     _store.Notify("selection", next?.Scene);
                     return new("ok", null);
                 }
@@ -202,6 +207,7 @@ internal sealed class ScenesService
                     var status = await _store!.Projects.UpdateAppearanceAsync(projectId, next?.Sanitized(), cancellationToken).ConfigureAwait(false);
                     if (status is not (ProjectSpacesStatus.Updated or ProjectSpacesStatus.Unchanged))
                         return new("write_failed", $"Project appearance could not be saved ({status}).");
+                    if (next is { IsEmpty: false }) _store.MarkScopedAppearanceConfigured();
                     _store.Notify("selection", next?.Scene);
                     return new("ok", null);
                 }
@@ -223,7 +229,11 @@ internal sealed class ScenesService
 
                     var sanitized = next?.Sanitized();
                     _store.ConfigStore.SaveProjectAppearance(project.ProjectPath, sanitized);
-                    if (sanitized is not null) _store.ApproveRepoAppearance(project.ProjectPath, sanitized.ComputeContentDigest());
+                    if (sanitized is not null)
+                    {
+                        _store.ApproveRepoAppearance(project.ProjectPath, sanitized.ComputeContentDigest());
+                        _store.MarkScopedAppearanceConfigured();
+                    }
                     _store.Notify("selection", sanitized?.Scene);
                     return new("ok", null);
                 }
@@ -286,7 +296,19 @@ internal sealed class ScenesService
         }
     }
 
-    /// <summary>Reads the custom GLSL shader source and SHA-256 so the user can review it before approving.</summary>
+    /// <summary>Toggles the unconditional safe-reset kill switch for all session scenes.</summary>
+    [NeoRpcMethod("setDisabled")]
+    public SceneStatusResponse SetDisabled(SceneSetDisabledRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (Refuse(request.ExpectedEpoch) is { } refused) return new(refused, null);
+        if (!request.Disabled && _store!.ScenesDisabledByFlag)
+            return new("disabled_by_flag", "Session scenes were disabled at startup with --no-scenes.");
+        _store!.Shell.SetScenesDisabled(request.Disabled);
+        return new("ok", null);
+    }
+
+    /// <summary>Reads the custom GLSL shader source and SHA-256 atomically from the same verified bytes so approval always matches what the user reviewed.</summary>
     [NeoRpcMethod("shaderSource")]
     public async Task<SceneShaderSourceResponse> ShaderSourceAsync(SceneShaderSourceRequest request, CancellationToken cancellationToken)
     {
@@ -299,8 +321,12 @@ internal sealed class ScenesService
             return new("not_found", null, null, "Scene has no custom shader file.");
         try
         {
-            var source = await File.ReadAllTextAsync(shader.FullPath, Encoding.UTF8, cancellationToken).ConfigureAwait(false);
-            return new("ok", source, shader.Sha256, null);
+            var bytes = await File.ReadAllBytesAsync(shader.FullPath, cancellationToken).ConfigureAwait(false);
+            var actualSha = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes));
+            if (!string.Equals(actualSha, shader.Sha256, StringComparison.OrdinalIgnoreCase))
+                return new("conflict", null, null, "Shader file changed while loading; retry to inspect the current source.");
+            var source = Encoding.UTF8.GetString(bytes);
+            return new("ok", source, actualSha, null);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -415,6 +441,12 @@ internal sealed class ScenesService
         ArgumentNullException.ThrowIfNull(request);
         if (Refuse(request.ExpectedEpoch) is { } refused) return new(refused, null);
         var label = string.IsNullOrWhiteSpace(context.ViewLabel) ? Windows.DesktopWindows.MainLabel : context.ViewLabel;
+        if (request.Visible == false)
+        {
+            _store!.ForgetWindow(label);
+            return new("ok", null);
+        }
+
         _store!.ReportWindowState(new ReportedWindowSceneState(
             ViewLabel: label,
             SessionId: request.SessionId,
@@ -423,6 +455,8 @@ internal sealed class ScenesService
             SceneRef: string.IsNullOrWhiteSpace(request.SceneRef) ? ScopedAppearance.SceneNone : request.SceneRef,
             SceneName: request.SceneName,
             SceneSource: string.IsNullOrWhiteSpace(request.SceneSource) ? "global" : request.SceneSource,
+            UnresolvedSceneRef: request.UnresolvedSceneRef,
+            UnresolvedReason: request.UnresolvedReason,
             MatchSceneTheme: request.MatchSceneTheme,
             Theme: request.Theme is "light" ? "light" : "dark",
             Darker: request.Darker,
@@ -552,7 +586,13 @@ internal sealed record SceneItemDto(
     string? CustomShaderSha256, string ContentStamp, string Name, string? Description, string? Author,
     string Category, string[] Tags, string? Fill, string? PreviewUrl, SceneAppearanceHintDto Appearance,
     SceneSurfaceDefaultsDto Surface, SceneImageLayerDto? Image, SceneShaderLayerDto? Shader);
-internal sealed record ScenesListResponse(string Status, bool ScenesDisabled, string? GlobalDirectory, SceneItemDto[] Scenes, SceneProblemDto[] Problems);
+internal sealed record ScenesListResponse(string Status, bool ScenesDisabled, string? GlobalDirectory, SceneItemDto[] Scenes, SceneProblemDto[] Problems)
+{
+    /// <summary>True when scenes were disabled via <c>--no-scenes</c> CLI flag (cannot be toggled on in UI).</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ScenesDisabledByFlag { get; init; }
+}
+internal sealed record SceneSetDisabledRequest(string? ExpectedEpoch, bool Disabled);
 internal sealed record SceneGlobalPreferencesDto(string Scene, bool MatchSceneTheme, string Motion, bool CustomOpacity, int TimelineOpacity, int PromptOpacity);
 internal sealed record ScopedAppearanceDto(string? Scene, bool? MatchSceneTheme, string? Theme, bool? Darker, string? ColorScheme, int? TimelineOpacity, int? PromptOpacity);
 internal sealed record SceneSelectionRequest(
@@ -570,6 +610,9 @@ internal sealed record SceneResolveResponse(
     ScopedAppearanceDto? ProjectUser, ScopedAppearanceDto? ProjectRepo, string? ProjectRepoDigest,
     string? SessionPreview, bool ProjectRepoApproved, string? Message)
 {
+    /// <summary>True when scenes were disabled via <c>--no-scenes</c> CLI flag (cannot be toggled on in UI).</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ScenesDisabledByFlag { get; init; }
     /// <summary>Inherited ancestor monorepo appearance (separate from local <c>ProjectUser</c>).</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public ScopedAppearanceDto? ProjectInherited { get; init; }
@@ -609,4 +652,17 @@ internal sealed record SceneEffectiveReportRequest(
     int PromptOpacity,
     string? BaselineTheme,
     bool BaselineDarker,
-    string? BaselineColorScheme);
+    string? BaselineColorScheme)
+{
+    /// <summary>When false, clears the window's reported live state (e.g. non-session tab active).</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Visible { get; init; }
+
+    /// <summary>Scene ref that failed to resolve or awaits approval, when applicable.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? UnresolvedSceneRef { get; init; }
+
+    /// <summary>Reason why <see cref="UnresolvedSceneRef"/> is inactive (e.g. <c>missing</c>, <c>approval_required</c>).</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? UnresolvedReason { get; init; }
+}

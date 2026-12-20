@@ -21,6 +21,8 @@ internal sealed record ReportedWindowSceneState(
     string SceneRef,
     string? SceneName,
     string SceneSource,
+    string? UnresolvedSceneRef,
+    string? UnresolvedReason,
     bool MatchSceneTheme,
     string Theme,
     bool Darker,
@@ -57,6 +59,7 @@ internal sealed class DesktopSceneStore
     private readonly ScenePreviewCapturer _capturer = new();
     private readonly bool _scenesDisabled;
     private readonly string? _otherToolsHome;
+    private volatile bool _scopedAppearanceConfigured;
     private readonly Lock _gate = new();
     private readonly LinkedList<(string SessionId, string CanonicalRef)> _previewOrder = new();
     private readonly Dictionary<string, LinkedListNode<(string SessionId, string CanonicalRef)>> _sessionPreviews = new(StringComparer.OrdinalIgnoreCase);
@@ -98,8 +101,52 @@ internal sealed class DesktopSceneStore
             builtInScenesRoot: builtInScenesRoot ?? ResolveBuiltInScenesRoot());
     }
 
-    /// <summary>Gets whether scenes were disabled for this host via <c>--no-scenes</c>.</summary>
-    internal bool ScenesDisabled => _scenesDisabled;
+    /// <summary>Gets whether scenes were disabled unconditionally via <c>--no-scenes</c>.</summary>
+    internal bool ScenesDisabledByFlag => _scenesDisabled;
+
+    /// <summary>Gets whether scenes are disabled either by <c>--no-scenes</c> or the user's safe-reset kill switch.</summary>
+    internal bool ScenesDisabled => _scenesDisabled || _shell.Preferences.ScenesDisabled;
+
+    /// <summary>
+    /// Fast, zero-disk-scan check indicating whether any scene or scoped appearance is configured. When <see langword="false"/>,
+    /// the frontend skips eager <c>scenes.resolve</c> / <c>scenes.list</c> / <c>scenes.reportEffective</c> work on tab mounts.
+    /// </summary>
+    internal bool HasConfiguredScenes()
+    {
+        if (ScenesDisabled) return false;
+        if (!string.Equals(_shell.Preferences.Scene, ScopedAppearance.SceneNone, StringComparison.OrdinalIgnoreCase)) return true;
+        if (_scopedAppearanceConfigured) return true;
+        lock (_gate)
+        {
+            if (_sessionPreviews.Count > 0) return true;
+        }
+
+        return File.Exists(_options.SceneTrustPath);
+    }
+
+    /// <summary>Records that at least one space, project, or repository appearance setting exists.</summary>
+    internal void MarkScopedAppearanceConfigured() => _scopedAppearanceConfigured = true;
+
+    /// <summary>Seeds the cheap configured-scenes hint from already-loaded space and project metadata.</summary>
+    internal async Task InitializeConfiguredHintAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            var spaces = await _spaces.LoadAsync(cancellationToken).ConfigureAwait(false);
+            if (spaces.Any(static s => s.Settings.Appearance is { IsEmpty: false }))
+            {
+                _scopedAppearanceConfigured = true;
+                return;
+            }
+
+            var projects = await _projects.LoadAsync(cancellationToken).ConfigureAwait(false);
+            if (projects.Any(static p => p.Appearance is { IsEmpty: false } || p.InheritedAppearance is { IsEmpty: false }))
+            {
+                _scopedAppearanceConfigured = true;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OperationCanceledException) { }
+    }
 
     /// <summary>Gets the underlying headless catalog.</summary>
     internal SceneCatalog Catalog => _catalog;
@@ -302,7 +349,7 @@ internal sealed class DesktopSceneStore
     internal string ComputeGlobalRevision()
     {
         var p = _shell.Preferences;
-        var payload = $"{p.Scene}|{p.MatchSceneTheme}|{p.SceneMotion}|{p.SceneCustomOpacity}|{p.SceneTimelineOpacity}|{p.ScenePromptOpacity}";
+        var payload = $"{p.Scene}|{p.ScenesDisabled}|{p.MatchSceneTheme}|{p.SceneMotion}|{p.SceneCustomOpacity}|{p.SceneTimelineOpacity}|{p.ScenePromptOpacity}";
         return ShortDigest(payload);
     }
 
@@ -317,6 +364,7 @@ internal sealed class DesktopSceneStore
     internal void ApproveRepoAppearance(string projectRoot, string contentDigest)
     {
         _catalog.TrustStore.ApproveRepoAppearance(projectRoot, contentDigest);
+        _scopedAppearanceConfigured = true;
         Notify("trust");
     }
 

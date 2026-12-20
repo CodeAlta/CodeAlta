@@ -1590,6 +1590,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             state.SceneResources,
             scenesDisabled: options.NoScenes,
             otherToolsHome: options.OtherToolsHome);
+        await sceneStore.InitializeConfiguredHintAsync(CancellationToken.None);
         shell.ScenePreferencesChanged += sceneStore.NotifyPreferencesChanged;
         host.RuntimeService.SessionDeleted += sceneStore.ForgetSession;
         // The release notes of CodeAlta, read from GitHub for the life of the application: the window shows them, and
@@ -1758,7 +1759,10 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         // started with it on goes on asking after it is turned off.
         builder.AddBootService(new BootService(epoch, commandReview: true, options.EnableOwnedUserInput, options.Developer)
         {
-            RememberAppearance = state.RememberAppearance, RememberWindowAppearance = state.RememberWindowAppearance, ProviderSetup = NeedsProviderSetup(configStore), Closing = state.Closing, ScenesDisabled = options.NoScenes,
+            RememberAppearance = state.RememberAppearance, RememberWindowAppearance = state.RememberWindowAppearance, ProviderSetup = NeedsProviderSetup(configStore), Closing = state.Closing,
+            ScenesDisabled = options.NoScenes,
+            ScenesDisabledProvider = () => state.SceneStore?.ScenesDisabled ?? options.NoScenes,
+            ScenesConfiguredProvider = () => state.SceneStore?.HasConfiguredScenes() ?? false,
         });
         builder.AddDesktopShellService(new DesktopShellService(shell)
         {

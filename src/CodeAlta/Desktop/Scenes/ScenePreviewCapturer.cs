@@ -211,7 +211,7 @@ internal sealed class ScenePreviewCapturer
         {
             foreach (var (name, val) in uniforms)
             {
-                var uName = "u_" + name;
+                var uName = name.StartsWith("u_", StringComparison.Ordinal) ? name : "u_" + name;
                 switch (val.Kind)
                 {
                     case "float" when val.Numbers is { Length: >= 1 }:
@@ -303,7 +303,7 @@ internal sealed class ScenePreviewCapturer
             uniform float u_time; uniform vec2 u_resolution; uniform float u_dpr; uniform float u_speed; uniform float u_intensity;
             uniform vec3 u_colorBg; uniform vec3 u_colorPanel; uniform vec3 u_colorAccent; uniform vec3 u_colorText; uniform float u_isDark;
             uniform sampler2D u_image; uniform float u_hasImage; uniform vec2 u_imageResolution; uniform vec2 u_imagePosition; uniform float u_imageFit;
-            uniform sampler2D u_mask; uniform float u_hasMask;
+            uniform sampler2D u_mask; uniform float u_hasMask; uniform float u_isOverlay;
             ${cfg.customUniformDecls || ''}
             vec2 sceneImageUv(vec2 uv){
               if (u_hasImage < 0.5 || u_imageResolution.x <= 0.0 || u_imageResolution.y <= 0.0) return uv;
@@ -374,6 +374,7 @@ internal sealed class ScenePreviewCapturer
           gl.uniform2f(u('u_imageResolution'), im ? im.naturalWidth : 0, im ? im.naturalHeight : 0);
           gl.uniform2f(u('u_imagePosition'), cfg.imagePosX, cfg.imagePosY); gl.uniform1f(u('u_imageFit'), cfg.imageFit);
           gl.uniform1i(u('u_mask'), 1); gl.uniform1f(u('u_hasMask'), mk ? 1.0 : 0.0);
+          gl.uniform1f(u('u_isOverlay'), cfg.mode === 'overlay' ? 1.0 : 0.0);
           for (const cu of (cfg.customUniforms || [])) {
             const cloc = u(cu.name);
             if (!cloc) continue;

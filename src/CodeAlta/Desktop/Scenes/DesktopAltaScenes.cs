@@ -44,8 +44,8 @@ internal sealed class DesktopAltaScenes : IAltaScenes
                 SceneRef: string.Equals(live.SceneRef, ScopedAppearance.SceneNone, StringComparison.OrdinalIgnoreCase) ? null : live.SceneRef,
                 SceneName: live.SceneName,
                 SceneSource: live.SceneSource,
-                UnresolvedSceneRef: null,
-                UnresolvedReason: null,
+                UnresolvedSceneRef: live.UnresolvedSceneRef,
+                UnresolvedReason: live.UnresolvedReason,
                 MatchSceneTheme: live.MatchSceneTheme,
                 Theme: live.Theme,
                 Darker: live.Darker,
@@ -131,23 +131,23 @@ internal sealed class DesktopAltaScenes : IAltaScenes
             ?? space?.Settings.Appearance?.MatchSceneTheme
             ?? prefs.MatchSceneTheme;
 
-        // Per-property precedence (Plan §6.2): explicit scoped overrides at rank >= sceneRank win over matched scene
-        // recommendation; global baseline (rank 0) yields to matched scene recommendation when matchTheme is ON.
+        // Per-property precedence (Plan §6.2): explicit scoped overrides strictly above the winning scene's rank win
+        // over the matched scene recommendation; equal-rank overrides and global baseline yield when matchTheme is ON.
         static T ResolveProp<T>(T? projUser, T? projRepo, T? spaceVal, T? sceneRec, bool matchOn, int sRank, T baseline)
             where T : class
         {
-            if (projUser is not null && 4 >= sRank) return projUser;
-            if (projRepo is not null && 3 >= sRank) return projRepo;
-            if (spaceVal is not null && 2 >= sRank) return spaceVal;
+            if (projUser is not null && 4 > sRank) return projUser;
+            if (projRepo is not null && 3 > sRank) return projRepo;
+            if (spaceVal is not null && 2 > sRank) return spaceVal;
             if (matchOn && sceneRec is not null) return sceneRec;
             return projUser ?? projRepo ?? spaceVal ?? baseline;
         }
 
         static bool ResolveBool(bool? projUser, bool? projRepo, bool? spaceVal, bool? sceneRec, bool matchOn, int sRank, bool baseline)
         {
-            if (projUser.HasValue && 4 >= sRank) return projUser.Value;
-            if (projRepo.HasValue && 3 >= sRank) return projRepo.Value;
-            if (spaceVal.HasValue && 2 >= sRank) return spaceVal.Value;
+            if (projUser.HasValue && 4 > sRank) return projUser.Value;
+            if (projRepo.HasValue && 3 > sRank) return projRepo.Value;
+            if (spaceVal.HasValue && 2 > sRank) return spaceVal.Value;
             if (matchOn && sceneRec.HasValue) return sceneRec.Value;
             return projUser ?? projRepo ?? spaceVal ?? baseline;
         }

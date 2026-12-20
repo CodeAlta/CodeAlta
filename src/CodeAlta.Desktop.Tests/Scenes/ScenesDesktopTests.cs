@@ -530,6 +530,98 @@ public sealed class ScenesDesktopTests
         StringAssert.Contains(refused.Stdout + refused.Stderr, "scene.assetOutsideWorkspace");
     }
 
+    [TestMethod]
+    public async Task ScenesRpc_SetDisabled_UnconditionallyDisablesAllScopes_AndRespectsNoScenesFlag()
+    {
+        using var env = new SceneTestEnv();
+        var rpc = new ScenesService(env.Store, env.Epoch);
+        Assert.IsFalse(env.Store.HasConfiguredScenes(), "Fresh default profile has no configured scenes.");
+
+        env.Shell.SetScene("builtin:mountain-sunset");
+        Assert.IsTrue(env.Store.HasConfiguredScenes());
+
+        var disabled = rpc.SetDisabled(new SceneSetDisabledRequest(env.Epoch, true));
+        Assert.AreEqual("ok", disabled.Status);
+        Assert.IsTrue(env.Store.ScenesDisabled);
+        Assert.IsFalse(env.Store.HasConfiguredScenes());
+
+        var resolved = await rpc.ResolveAsync(new SceneResolveRequest(env.Epoch), CancellationToken.None);
+        Assert.IsTrue(resolved.ScenesDisabled);
+        Assert.IsNull(resolved.ScenesDisabledByFlag);
+
+        var reenabled = rpc.SetDisabled(new SceneSetDisabledRequest(env.Epoch, false));
+        Assert.AreEqual("ok", reenabled.Status);
+        Assert.IsFalse(env.Store.ScenesDisabled);
+        Assert.IsTrue(env.Store.HasConfiguredScenes());
+
+        // When started with --no-scenes, re-enabling via RPC is refused.
+        var flagStore = new DesktopSceneStore(
+            env.CatalogOptions, env.ConfigStore, env.Projects, env.Spaces,
+            new SkillCatalog(), env.Shell, env.Resources, scenesDisabled: true, builtInScenesRoot: env.BuiltInScenesRoot);
+        var flagRpc = new ScenesService(flagStore, env.Epoch);
+        var refused = flagRpc.SetDisabled(new SceneSetDisabledRequest(env.Epoch, false));
+        Assert.AreEqual("disabled_by_flag", refused.Status);
+        Assert.IsTrue(flagStore.ScenesDisabled);
+    }
+
+    [TestMethod]
+    public async Task DesktopAltaScenes_EqualRankMatchWins_AndReportEffectivePropagatesUnresolvedAndClearsHidden()
+    {
+        using var env = new SceneTestEnv();
+        var sceneDir = Path.Combine(env.BuiltInScenesRoot, "warm-dunes");
+        Directory.CreateDirectory(sceneDir);
+        File.WriteAllText(Path.Combine(sceneDir, "preview.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 9\"><rect width=\"16\" height=\"9\" fill=\"#f0d0a0\"/></svg>");
+        File.WriteAllText(Path.Combine(sceneDir, "scene.json"), """
+        {
+          "schemaVersion": 1,
+          "name": "Warm Dunes",
+          "preview": "preview.svg",
+          "fill": "#f0d0a0",
+          "appearance": { "preferredTheme": "light", "preferredDarker": false, "preferredColorScheme": "orange", "tone": "light" }
+        }
+        """);
+
+        await env.Spaces.SeedAsync();
+        await env.Spaces.UpdateSettingsAsync(SpaceDescriptor.DefaultId, s => s with
+        {
+            Appearance = new ScopedAppearance("builtin:warm-dunes", MatchSceneTheme: true, Theme: "dark", Darker: true, ColorScheme: "plum"),
+        });
+
+        var altaScenes = new DesktopAltaScenes(env.Store);
+        var current = await altaScenes.GetCurrentAsync(null, SpaceDescriptor.DefaultId, null);
+        Assert.AreEqual("builtin:warm-dunes", current.SceneRef);
+        Assert.AreEqual("light", current.Theme, "Matched scene recommendation must beat equal-rank explicit space theme.");
+        Assert.AreEqual("orange", current.ColorScheme, "Matched scene recommendation must beat equal-rank explicit space color scheme.");
+        Assert.IsFalse(current.Darker);
+
+        // Live window report propagates unresolved ref/reason, and Visible=false clears it.
+        var rpc = new ScenesService(env.Store, env.Epoch);
+        var ctx = new NeoAstra.Rpc.NeoRpcContext();
+        rpc.ReportEffective(new SceneEffectiveReportRequest(
+            env.Epoch, "sess-1", SpaceDescriptor.DefaultId, null,
+            "none", null, "global", true, "dark", false, "blueprint", "auto", false, 84, 88, "dark", false, "blueprint")
+        {
+            Visible = true,
+            UnresolvedSceneRef = "global:custom-unapproved",
+            UnresolvedReason = "approval_required",
+        }, ctx);
+
+        var reported = await altaScenes.GetCurrentAsync("sess-1", SpaceDescriptor.DefaultId, null);
+        Assert.AreEqual("window", reported.StateSource);
+        Assert.AreEqual("global:custom-unapproved", reported.UnresolvedSceneRef);
+        Assert.AreEqual("approval_required", reported.UnresolvedReason);
+
+        rpc.ReportEffective(new SceneEffectiveReportRequest(
+            env.Epoch, "sess-1", SpaceDescriptor.DefaultId, null,
+            "none", null, "global", true, "dark", false, "blueprint", "auto", false, 84, 88, "dark", false, "blueprint")
+        {
+            Visible = false,
+        }, ctx);
+
+        var afterHide = await altaScenes.GetCurrentAsync("sess-1", SpaceDescriptor.DefaultId, null);
+        Assert.AreEqual("computed", afterHide.StateSource);
+    }
+
     private sealed class SceneTestEnv : IDisposable
     {
         public string Root { get; } = Path.Combine(Path.GetTempPath(), "CodeAlta.ScenesDesktopTests", Guid.NewGuid().ToString("N"));

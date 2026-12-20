@@ -80,6 +80,28 @@
       "source": "void main() { float a = 0.0; for (int i = 0; i < 4; i++) a += 0.25; gl_FragColor = vec4(a); }"
     },
     {
+      "name": "void main(void) entry point",
+      "valid": true,
+      "source": "void main(void) { gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "two nested loops without braces",
+      "valid": true,
+      "source": "void main() { float a = 0.0; for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) a += 0.1; gl_FragColor = vec4(a); }"
+    },
+    {
+      "name": "three nested loops without braces",
+      "valid": false,
+      "errors": ["Loop nesting depth exceeds the maximum of 2."],
+      "source": "void main() { float a = 0.0; for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++) for (int k = 0; k < 2; k++) a += 0.1; gl_FragColor = vec4(a); }"
+    },
+    {
+      "name": "leading UTF-8 BOM before a preprocessor directive",
+      "valid": false,
+      "errors": ["Preprocessor directives are not permitted in scene shaders (line 1)."],
+      "source": "\uFEFF#define X 1\nvoid main() { gl_FragColor = vec4(1.0); }"
+    },
+    {
       "name": "two nested loops, then a third at the same depth",
       "valid": true,
       "source": "void main() { for (int i = 0; i < 4; i++) { for (int j = 0; j < 4; j++) {} } for (int k = 0; k < 4; k++) {} gl_FragColor = vec4(1.0); }"
@@ -311,12 +333,6 @@
       "valid": false,
       "errors": ["Custom fragment shader must define 'void main()'."],
       "source": "void helper() { gl_FragColor = vec4(1.0); }"
-    },
-    {
-      "name": "main(void) is not the form the pre-check knows",
-      "valid": false,
-      "errors": ["Custom fragment shader must define 'void main()'."],
-      "source": "void main(void) { gl_FragColor = vec4(1.0); }"
     },
     {
       "name": "gl_FragColor is never assigned",

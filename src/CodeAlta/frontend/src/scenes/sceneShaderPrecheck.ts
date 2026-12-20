@@ -34,6 +34,8 @@ export function precheckSceneShader(source: string | null | undefined): ShaderPr
   const errors: string[] = [];
   const fail = () => ({ ok: false, errors });
   if (!source || source.trim().length === 0) { errors.push("Custom shader source is empty."); return fail(); }
+  if (source.charCodeAt(0) === 0xfeff) source = source.slice(1);
+  if (source.trim().length === 0) { errors.push("Custom shader source is empty."); return fail(); }
   if (source.includes("\0")) { errors.push("Custom shader contains a NUL byte."); return fail(); }
   if (utf8Length(source) > maximumShaderBytes) { errors.push(`Custom shader exceeds the ${maximumShaderBytes / 1024} KiB limit.`); return fail(); }
   let lineCount = 1;
@@ -113,24 +115,30 @@ function tokenize(code: string): Token[] {
 
 function validateTokens(tokens: readonly Token[], errors: string[]): void {
   let hasMain = false, writesFragColor = false, braceDepth = 0;
-  const loopBraceDepths: number[] = [];
+  const loopFrames: { braced: boolean; braceDepth: number }[] = [];
   for (let index = 0; index < tokens.length; index++) {
     const token = tokens[index];
     if (token.text === "{") { braceDepth++; continue; }
     if (token.text === "}") {
       braceDepth = Math.max(0, braceDepth - 1);
-      while (loopBraceDepths.length > 0 && braceDepth <= loopBraceDepths[loopBraceDepths.length - 1]) loopBraceDepths.pop();
+      while (loopFrames.length > 0 && loopFrames[loopFrames.length - 1].braced && braceDepth <= loopFrames[loopFrames.length - 1].braceDepth) loopFrames.pop();
+      while (loopFrames.length > 0 && !loopFrames[loopFrames.length - 1].braced && braceDepth <= loopFrames[loopFrames.length - 1].braceDepth) loopFrames.pop();
+      continue;
+    }
+    if (token.text === ";") {
+      while (loopFrames.length > 0 && !loopFrames[loopFrames.length - 1].braced && braceDepth === loopFrames[loopFrames.length - 1].braceDepth) loopFrames.pop();
       continue;
     }
     if (!token.word) continue;
     if (token.text === "while" || token.text === "do") { errors.push(`'${token.text}' loops are not permitted in scene shaders; use a bounded constant 'for' loop.`); return; }
-    if (token.text === "void" && tokens[index + 1]?.text === "main" && tokens[index + 2]?.text === "(" && tokens[index + 3]?.text === ")") hasMain = true;
+    if (token.text === "void" && tokens[index + 1]?.text === "main" && tokens[index + 2]?.text === "("
+      && (tokens[index + 3]?.text === ")" || (tokens[index + 3]?.text === "void" && tokens[index + 4]?.text === ")"))) hasMain = true;
     if (token.text === "gl_FragColor" && ["=", "+=", "-="].includes(tokens[index + 1]?.text ?? "")) writesFragColor = true;
     if (token.text === "for") {
-      if (loopBraceDepths.length >= maximumLoopDepth) { errors.push(`Loop nesting depth exceeds the maximum of ${maximumLoopDepth}.`); return; }
+      if (loopFrames.length >= maximumLoopDepth) { errors.push(`Loop nesting depth exceeds the maximum of ${maximumLoopDepth}.`); return; }
       const header = validateForHeader(tokens, index);
       if (header.error) { errors.push(header.error); return; }
-      if (tokens[header.afterParen]?.text === "{") loopBraceDepths.push(braceDepth);
+      loopFrames.push({ braced: tokens[header.afterParen]?.text === "{", braceDepth });
       index = header.afterParen - 1;
     }
   }

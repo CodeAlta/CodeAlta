@@ -829,6 +829,21 @@ internal sealed class DesktopShell
     /// <summary>Raised whenever a global scene preference changes (so <c>scenes.watch</c> notifies open windows).</summary>
     internal event Action? ScenePreferencesChanged;
 
+    internal void SetScenesDisabled(bool value)
+    {
+        var changed = false;
+        lock (_gate)
+        {
+            if (_preferences.ScenesDisabled != value)
+            {
+                _preferences = _preferences with { ScenesDisabled = value };
+                changed = true;
+            }
+        }
+
+        if (changed) { _writer.Write(); ScenePreferencesChanged?.Invoke(); }
+    }
+
     internal bool SetScene(string value)
     {
         if (CodeAlta.Catalog.Scenes.ScopedAppearance.NormalizeSceneValue(value) is not { } norm) return false;

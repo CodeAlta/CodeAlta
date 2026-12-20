@@ -531,6 +531,7 @@ export const scenes = Object.freeze({
   list: async () => ({ status: "unavailable", scenesDisabled: false, globalDirectory: null, scenes: [], problems: [] }),
   resolve: async () => ({ status: "unavailable", scenesDisabled: false, global: null, space: null, projectUser: null, projectRepo: null, projectRepoDigest: null, sessionPreview: null, projectRepoApproved: false, message: null }),
   setSelection: async () => ({ status: "unavailable", message: null }),
+  setDisabled: async () => ({ status: "unavailable", message: null }),
   approve: async () => ({ status: "unavailable", message: null }),
   shaderSource: async () => ({ status: "unavailable", source: null, sha256: null, message: null }),
   duplicate: async () => ({ status: "unavailable", sceneRef: null, message: null }),

@@ -73,6 +73,13 @@ public static class SceneShaderPrecheck
             return false;
         }
 
+        if (source[0] == '\uFEFF') source = source[1..];
+        if (string.IsNullOrWhiteSpace(source))
+        {
+            list.Add("Custom shader source is empty.");
+            return false;
+        }
+
         if (source.Contains('\0'))
         {
             list.Add("Custom shader contains a NUL byte.");
@@ -231,7 +238,7 @@ public static class SceneShaderPrecheck
         var hasMain = false;
         var writesFragColor = false;
         var braceDepth = 0;
-        var loopBraceDepths = new Stack<int>();
+        var loopFrames = new Stack<(bool IsBraced, int BraceDepth)>();
 
         for (var i = 0; i < tokens.Count; i++)
         {
@@ -245,9 +252,26 @@ public static class SceneShaderPrecheck
             if (tok.Text == "}")
             {
                 braceDepth = Math.Max(0, braceDepth - 1);
-                while (loopBraceDepths.Count > 0 && braceDepth <= loopBraceDepths.Peek())
+                while (loopFrames.Count > 0 && loopFrames.Peek().IsBraced && braceDepth <= loopFrames.Peek().BraceDepth)
                 {
-                    loopBraceDepths.Pop();
+                    loopFrames.Pop();
+                }
+
+                // A braced block serving as the body of one or more brace-less enclosing `for` loops completes them.
+                while (loopFrames.Count > 0 && !loopFrames.Peek().IsBraced && braceDepth <= loopFrames.Peek().BraceDepth)
+                {
+                    loopFrames.Pop();
+                }
+
+                continue;
+            }
+
+            if (tok.Text == ";")
+            {
+                // A semicolon terminates any enclosing brace-less `for` loop body at the current brace depth.
+                while (loopFrames.Count > 0 && !loopFrames.Peek().IsBraced && braceDepth == loopFrames.Peek().BraceDepth)
+                {
+                    loopFrames.Pop();
                 }
 
                 continue;
@@ -261,10 +285,13 @@ public static class SceneShaderPrecheck
                 return;
             }
 
-            if (tok.Text == "void" && i + 3 < tokens.Count
-                && tokens[i + 1].Text == "main" && tokens[i + 2].Text == "(" && tokens[i + 3].Text == ")")
+            if (tok.Text == "void" && i + 3 < tokens.Count && tokens[i + 1].Text == "main" && tokens[i + 2].Text == "(")
             {
-                hasMain = true;
+                if (tokens[i + 3].Text == ")"
+                    || (i + 4 < tokens.Count && tokens[i + 3].Text == "void" && tokens[i + 4].Text == ")"))
+                {
+                    hasMain = true;
+                }
             }
 
             if (tok.Text == "gl_FragColor" && i + 1 < tokens.Count && tokens[i + 1].Text is "=" or "+=" or "-=")
@@ -274,7 +301,7 @@ public static class SceneShaderPrecheck
 
             if (tok.Text == "for")
             {
-                if (loopBraceDepths.Count >= MaximumLoopDepth)
+                if (loopFrames.Count >= MaximumLoopDepth)
                 {
                     errors.Add($"Loop nesting depth exceeds the maximum of {MaximumLoopDepth}.");
                     return;
@@ -286,11 +313,8 @@ public static class SceneShaderPrecheck
                     return;
                 }
 
-                // Track loop body depth when followed by '{'
-                if (afterParen < tokens.Count && tokens[afterParen].Text == "{")
-                {
-                    loopBraceDepths.Push(braceDepth);
-                }
+                var isBraced = afterParen < tokens.Count && tokens[afterParen].Text == "{";
+                loopFrames.Push((isBraced, braceDepth));
 
                 i = afterParen - 1;
             }

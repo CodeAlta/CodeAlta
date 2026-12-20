@@ -92,6 +92,9 @@ internal sealed record DesktopPreferences(DesktopCloseBehavior OnClose, bool Mcp
     /// <summary>Global session scene selection (<c>"none"</c> by default for zero overhead, or a qualified <c>SceneRef</c>).</summary>
     internal string Scene { get; init; } = CodeAlta.Catalog.Scenes.ScopedAppearance.SceneNone;
 
+    /// <summary>Unconditional rendering kill switch independent of scoped selections (safe reset).</summary>
+    internal bool ScenesDisabled { get; init; }
+
     /// <summary>Whether selecting a scene applies its preferred theme and color scheme by default.</summary>
     internal bool MatchSceneTheme { get; init; } = true;
 
@@ -202,6 +205,7 @@ internal sealed record DesktopPreferences(DesktopCloseBehavior OnClose, bool Mcp
             var scene = root.TryGetProperty("scene", out var sceneEl) && sceneEl.ValueKind == JsonValueKind.String
                 && CodeAlta.Catalog.Scenes.ScopedAppearance.NormalizeSceneValue(sceneEl.GetString()) is { } normScene
                 ? normScene : CodeAlta.Catalog.Scenes.ScopedAppearance.SceneNone;
+            var scenesDisabled = root.TryGetProperty("scenesDisabled", out var sdEl) && sdEl.ValueKind == JsonValueKind.True;
             var matchSceneTheme = !root.TryGetProperty("matchSceneTheme", out var mstEl) || mstEl.ValueKind != JsonValueKind.False;
             var sceneMotion = root.TryGetProperty("sceneMotion", out var smEl) && smEl.ValueKind == JsonValueKind.String && IsSceneMotion(smEl.GetString())
                 ? smEl.GetString()! : "auto";
@@ -218,7 +222,7 @@ internal sealed record DesktopPreferences(DesktopCloseBehavior OnClose, bool Mcp
                 return new(behavior, server, width, zoom, review, inherit, reconnect, awake)
                 {
                     RemoteControlSessions = remote, ExternalEditor = editor, McpTailnet = tailnet, TurnAlerts = alerts, DeepLinks = deepLinks,
-                    Scene = scene, MatchSceneTheme = matchSceneTheme, SceneMotion = sceneMotion,
+                    Scene = scene, ScenesDisabled = scenesDisabled, MatchSceneTheme = matchSceneTheme, SceneMotion = sceneMotion,
                     SceneCustomOpacity = sceneCustomOpacity, SceneTimelineOpacity = sceneTlOpacity, ScenePromptOpacity = scenePrOpacity,
                 };
             // Written before the question existed, by the switch of the settings: the user had chosen.
@@ -226,14 +230,14 @@ internal sealed record DesktopPreferences(DesktopCloseBehavior OnClose, bool Mcp
                 ? new(tray.GetBoolean() ? DesktopCloseBehavior.KeepRunning : DesktopCloseBehavior.Exit, server, width, zoom, review, inherit, reconnect, awake)
                 {
                     RemoteControlSessions = remote, ExternalEditor = editor, McpTailnet = tailnet, TurnAlerts = alerts, DeepLinks = deepLinks,
-                    Scene = scene, MatchSceneTheme = matchSceneTheme, SceneMotion = sceneMotion,
+                    Scene = scene, ScenesDisabled = scenesDisabled, MatchSceneTheme = matchSceneTheme, SceneMotion = sceneMotion,
                     SceneCustomOpacity = sceneCustomOpacity, SceneTimelineOpacity = sceneTlOpacity, ScenePromptOpacity = scenePrOpacity,
                 }
                 : Default with
                 {
                     McpServer = server, SessionWidth = width, Zoom = zoom, ReviewPermissions = review, InheritPermissions = inherit,
                     ReconnectRemoteControl = reconnect, KeepAwake = awake, RemoteControlSessions = remote, ExternalEditor = editor, McpTailnet = tailnet, TurnAlerts = alerts, DeepLinks = deepLinks,
-                    Scene = scene, MatchSceneTheme = matchSceneTheme, SceneMotion = sceneMotion,
+                    Scene = scene, ScenesDisabled = scenesDisabled, MatchSceneTheme = matchSceneTheme, SceneMotion = sceneMotion,
                     SceneCustomOpacity = sceneCustomOpacity, SceneTimelineOpacity = sceneTlOpacity, ScenePromptOpacity = scenePrOpacity,
                 };
         }
@@ -266,6 +270,7 @@ internal sealed record DesktopPreferences(DesktopCloseBehavior OnClose, bool Mcp
                     + (ExternalEditor.Program is { } program ? ",\"program\":" + Quoted(program) : "")
                     + (ExternalEditor.Arguments is { } arguments ? ",\"arguments\":" + Quoted(arguments) : "") + "}")
                 + (Scene == CodeAlta.Catalog.Scenes.ScopedAppearance.SceneNone ? "" : ",\"scene\":" + Quoted(Scene))
+                + (ScenesDisabled ? ",\"scenesDisabled\":true" : "")
                 + (MatchSceneTheme ? "" : ",\"matchSceneTheme\":false")
                 + (SceneMotion == "auto" ? "" : ",\"sceneMotion\":" + Quoted(SceneMotion))
                 + (SceneCustomOpacity ? ",\"sceneCustomOpacity\":true" : "")
