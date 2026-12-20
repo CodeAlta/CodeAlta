@@ -365,9 +365,14 @@ internal sealed partial class BuiltInAltaCommandContributor
     private static async ValueTask<int> HandleSceneCurrentAsync(AltaCommandContext context, string? sessionArg, string? spaceArg, string? projectArg)
     {
         if (!TryGetScenes(context, out var scenes)) return AltaExitCodes.ServiceUnavailable;
-        var (spaceId, projectId, err) = await ResolveSceneScopeContextAsync(context, spaceArg, projectArg).ConfigureAwait(false);
-        if (err is { } code) return code;
         var sessionId = AppearanceSession(context, sessionArg);
+        if (sessionId is not null
+            && await RefuseSessionOfOtherSpaceAsync(context, sessionId, "inspect another space's session scene").ConfigureAwait(false) is { } crossSpace)
+            return crossSpace;
+
+        var (targetSpace, targetProject) = await ResolveTargetSessionContextAsync(context, sessionId, spaceArg, projectArg).ConfigureAwait(false);
+        var (spaceId, projectId, err) = await ResolveSceneScopeContextAsync(context, targetSpace, targetProject).ConfigureAwait(false);
+        if (err is { } code) return code;
         var snap = await scenes.GetCurrentAsync(sessionId, spaceId, projectId, context.CancellationToken).ConfigureAwait(false);
         AltaJsonlWriter.WriteRecord(context.Stdout, new
         {
@@ -510,6 +515,10 @@ internal sealed partial class BuiltInAltaCommandContributor
             default: return UsageError(context, "usage.invalidRole", "--role must be image, mask, shader, or preview.", "alta scene asset set");
         }
 
+        // Validate caller scope BEFORE touching the filesystem.
+        var (spaceId, projectId, err) = await ResolveSceneScopeContextAsync(context, spaceArg, projectArg).ConfigureAwait(false);
+        if (err is { } code) return code;
+
         byte[] bytes;
         string targetName;
         if (readStdin)
@@ -522,8 +531,31 @@ internal sealed partial class BuiltInAltaCommandContributor
         }
         else if (NormalizeOptionalText(fromPath) is { } src)
         {
+            var workspaceRoot = await AltaSandboxGate.FolderOfCallerAsync(context).ConfigureAwait(false)
+                ?? (projectId is not null && context.Services.Get<ProjectCatalog>() is { } projectCatalog
+                    ? (await projectCatalog.GetByIdAsync(projectId, context.CancellationToken).ConfigureAwait(false))?.ProjectPath
+                    : null)
+                ?? context.Cwd;
+            if (string.IsNullOrWhiteSpace(workspaceRoot) || !Directory.Exists(workspaceRoot))
+                return PermissionDenied(context, "scene.workspaceRequired", "A valid workspace directory is required to ingest a local file.");
+
+            var fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(workspaceRoot));
             var resolved = Path.IsPathFullyQualified(src) ? Path.GetFullPath(src)
-                : Path.GetFullPath(Path.Combine(context.Cwd ?? Environment.CurrentDirectory, src));
+                : Path.GetFullPath(Path.Combine(fullRoot, src));
+            var pathCmp = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            var rootPrefix = fullRoot + Path.DirectorySeparatorChar;
+            if (!resolved.StartsWith(rootPrefix, pathCmp))
+                return PermissionDenied(context, "scene.assetOutsideWorkspace", $"Source asset '{src}' must reside inside the workspace folder '{fullRoot}'.");
+
+            try
+            {
+                LinkFreePath.Check(fullRoot, resolved);
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                return PermissionDenied(context, "scene.assetUnsafePath", ex.Message);
+            }
+
             if (!File.Exists(resolved))
             {
                 AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "scene.assetNotFound", AltaExitCodes.NotFound,
@@ -532,11 +564,24 @@ internal sealed partial class BuiltInAltaCommandContributor
             }
 
             var max = SceneRasterInspector.MaxBytesFor(role);
-            var info = new FileInfo(resolved);
-            if (info.Length > max)
+            await using var fs = new FileStream(resolved, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (fs.Length > max)
                 return UsageError(context, "scene.assetTooLarge", $"File exceeds the {max / 1024} KiB limit for {role}.", "alta scene asset set");
 
-            bytes = await File.ReadAllBytesAsync(resolved, context.CancellationToken).ConfigureAwait(false);
+            using var ms = new MemoryStream((int)Math.Min(fs.Length, max));
+            var buffer = new byte[16 * 1024];
+            long total = 0;
+            while (true)
+            {
+                var read = await fs.ReadAsync(buffer, context.CancellationToken).ConfigureAwait(false);
+                if (read == 0) break;
+                total += read;
+                if (total > max)
+                    return UsageError(context, "scene.assetTooLarge", $"File exceeds the {max / 1024} KiB limit for {role}.", "alta scene asset set");
+                ms.Write(buffer, 0, read);
+            }
+
+            bytes = ms.ToArray();
             targetName = NormalizeOptionalText(fileName) ?? Path.GetFileName(resolved);
         }
         else
@@ -544,8 +589,6 @@ internal sealed partial class BuiltInAltaCommandContributor
             return UsageError(context, "usage.missingSource", "Provide --from <file> or --stdin.", "alta scene asset set");
         }
 
-        var (spaceId, projectId, err) = await ResolveSceneScopeContextAsync(context, spaceArg, projectArg).ConfigureAwait(false);
-        if (err is { } code) return code;
         var res = await scenes.SetAssetAsync(refText, role, targetName, bytes, spaceId, projectId, context.CancellationToken).ConfigureAwait(false);
         return WriteOperationResult(context, res, "alta.scene.assetUpdated");
     }
@@ -606,14 +649,39 @@ internal sealed partial class BuiltInAltaCommandContributor
         var sessionId = AppearanceSession(context, sessionArg);
         if (sessionId is null)
             return UsageError(context, "usage.missingSession", "Name the session to preview with --session <id>.", "alta scene preview");
+        if (await RefuseSessionOfOtherSpaceAsync(context, sessionId, "preview a scene in another space's session").ConfigureAwait(false) is { } crossSpace)
+            return crossSpace;
         var refText = NormalizeOptionalText(reference);
         if (refText is null) return UsageError(context, "usage.missingRef", "Provide a scene ref, 'none', or 'default'.", "alta scene preview");
 
-        var (spaceId, projectId, err) = await ResolveSceneScopeContextAsync(context, spaceArg, projectArg).ConfigureAwait(false);
+        var (targetSpace, targetProject) = await ResolveTargetSessionContextAsync(context, sessionId, spaceArg, projectArg).ConfigureAwait(false);
+        var (spaceId, projectId, err) = await ResolveSceneScopeContextAsync(context, targetSpace, targetProject).ConfigureAwait(false);
         if (err is { } code) return code;
         var clear = refText.Equals("default", StringComparison.OrdinalIgnoreCase) || refText.Equals("reset", StringComparison.OrdinalIgnoreCase);
         var res = await scenes.PreviewSessionAsync(sessionId, clear ? null : refText, spaceId, projectId, context.CancellationToken).ConfigureAwait(false);
         return WriteOperationResult(context, res, "alta.scene.previewed");
+    }
+
+    private static async ValueTask<(string? SpaceId, string? ProjectId)> ResolveTargetSessionContextAsync(
+        AltaCommandContext context, string? sessionId, string? explicitSpace, string? explicitProject)
+    {
+        var space = NormalizeOptionalText(explicitSpace);
+        var project = NormalizeOptionalText(explicitProject);
+        if (sessionId is null || (space is not null && project is not null))
+            return (space, project);
+
+        if (context.Services.Get<CodeAlta.Orchestration.Runtime.SessionRuntimeService>() is { } runtime)
+        {
+            if (space is null)
+                space = (await runtime.GetSessionSpaceAsync(sessionId, context.CancellationToken).ConfigureAwait(false))?.SpaceId;
+            if (project is null)
+            {
+                var active = await runtime.TryGetActiveSessionDescriptorAsync(sessionId, context.CancellationToken).ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(active?.ProjectRef)) project = active.ProjectRef;
+            }
+        }
+
+        return (space, project);
     }
 
     private static async ValueTask<int> HandleSceneApplyAsync(
@@ -635,11 +703,11 @@ internal sealed partial class BuiltInAltaCommandContributor
         }
 
         int? tlOpacity = null;
-        var resetOpacity = false;
+        var clearTlOpacity = false;
         if (NormalizeOptionalText(tlOpacityArg) is { } tl)
         {
             if (tl.Equals("scene", StringComparison.OrdinalIgnoreCase) || tl.Equals("default", StringComparison.OrdinalIgnoreCase))
-                resetOpacity = true;
+                clearTlOpacity = true;
             else if (int.TryParse(tl, NumberStyles.None, CultureInfo.InvariantCulture, out var n)
                 && n is >= ScopedAppearance.MinimumTimelineOpacity and <= ScopedAppearance.MaximumOpacity)
                 tlOpacity = n;
@@ -648,10 +716,11 @@ internal sealed partial class BuiltInAltaCommandContributor
         }
 
         int? prOpacity = null;
+        var clearPrOpacity = false;
         if (NormalizeOptionalText(prOpacityArg) is { } pr)
         {
             if (pr.Equals("scene", StringComparison.OrdinalIgnoreCase) || pr.Equals("default", StringComparison.OrdinalIgnoreCase))
-                resetOpacity = true;
+                clearPrOpacity = true;
             else if (int.TryParse(pr, NumberStyles.None, CultureInfo.InvariantCulture, out var n)
                 && n is >= ScopedAppearance.MinimumPromptOpacity and <= ScopedAppearance.MaximumOpacity)
                 prOpacity = n;
@@ -690,24 +759,26 @@ internal sealed partial class BuiltInAltaCommandContributor
             }
 
             var origin = SettingsOrigin(context);
-            var write = await settings.SetAsync("appearance.scene", JsonSerializer.SerializeToElement(canonical), null, origin, context.CancellationToken).ConfigureAwait(false);
-            if (write.Status != AltaSettingStatus.Ok)
-                return SettingsWriteFailure(context, write);
-
+            var writes = new List<(string Id, JsonElement Value)>
+            {
+                ("appearance.scene", JsonSerializer.SerializeToElement(canonical)),
+            };
             if (matchTheme.HasValue)
-                await settings.SetAsync("appearance.scene_match_theme", JsonSerializer.SerializeToElement(matchTheme.Value), null, origin, context.CancellationToken).ConfigureAwait(false);
-            if (resetOpacity)
-                await settings.SetAsync("appearance.scene_custom_opacity", JsonSerializer.SerializeToElement(false), null, origin, context.CancellationToken).ConfigureAwait(false);
+                writes.Add(("appearance.scene_match_theme", JsonSerializer.SerializeToElement(matchTheme.Value)));
+            if ((clearTlOpacity || clearPrOpacity) && !tlOpacity.HasValue && !prOpacity.HasValue)
+                writes.Add(("appearance.scene_custom_opacity", JsonSerializer.SerializeToElement(false)));
+            if (tlOpacity.HasValue || prOpacity.HasValue)
+                writes.Add(("appearance.scene_custom_opacity", JsonSerializer.SerializeToElement(true)));
             if (tlOpacity.HasValue)
-            {
-                await settings.SetAsync("appearance.scene_custom_opacity", JsonSerializer.SerializeToElement(true), null, origin, context.CancellationToken).ConfigureAwait(false);
-                await settings.SetAsync("appearance.scene_timeline_opacity", JsonSerializer.SerializeToElement(tlOpacity.Value), null, origin, context.CancellationToken).ConfigureAwait(false);
-            }
-
+                writes.Add(("appearance.scene_timeline_opacity", JsonSerializer.SerializeToElement(tlOpacity.Value)));
             if (prOpacity.HasValue)
+                writes.Add(("appearance.scene_prompt_opacity", JsonSerializer.SerializeToElement(prOpacity.Value)));
+
+            foreach (var (settingId, value) in writes)
             {
-                await settings.SetAsync("appearance.scene_custom_opacity", JsonSerializer.SerializeToElement(true), null, origin, context.CancellationToken).ConfigureAwait(false);
-                await settings.SetAsync("appearance.scene_prompt_opacity", JsonSerializer.SerializeToElement(prOpacity.Value), null, origin, context.CancellationToken).ConfigureAwait(false);
+                var write = await settings.SetAsync(settingId, value, null, origin, context.CancellationToken).ConfigureAwait(false);
+                if (write.Status != AltaSettingStatus.Ok)
+                    return SettingsWriteFailure(context, write);
             }
 
             AltaJsonlWriter.WriteRecord(context.Stdout, new
@@ -723,7 +794,7 @@ internal sealed partial class BuiltInAltaCommandContributor
 
         var clearToInherit = refText.Equals("inherit", StringComparison.OrdinalIgnoreCase);
         var res = await scenes.ApplyScopeAsync(scope, clearToInherit ? null : refText, clearToInherit, matchTheme, tlOpacity, prOpacity,
-            spaceId, projectId, repoConfig, context.CancellationToken).ConfigureAwait(false);
+            clearTlOpacity, clearPrOpacity, spaceId, projectId, repoConfig, context.CancellationToken).ConfigureAwait(false);
         return WriteOperationResult(context, res, "alta.scene.applied");
     }
 

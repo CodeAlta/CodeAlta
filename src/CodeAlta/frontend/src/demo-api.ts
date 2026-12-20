@@ -537,5 +537,6 @@ export const scenes = Object.freeze({
   delete: async () => ({ status: "unavailable", message: null }),
   reveal: async () => ({ status: "unavailable", message: null }),
   capturePreview: async () => ({ status: "unavailable", message: null }),
+  reportEffective: async () => ({ status: "unavailable", message: null }),
   watch: async () => (async function* () { })(),
 });

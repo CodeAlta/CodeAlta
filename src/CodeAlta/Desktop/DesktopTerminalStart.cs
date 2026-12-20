@@ -147,6 +147,7 @@ internal static class DesktopTerminalStart
         }
 
         if (options.Automated) arguments.Add(DesktopCommandLine.AutomatedOption);
+        if (options.NoScenes) arguments.Add(DesktopCommandLine.NoScenesOption);
         if (options.McpHost is { } host)
         {
             arguments.Add(DesktopCommandLine.McpHostOption);

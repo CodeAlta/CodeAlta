@@ -27,11 +27,15 @@ export function currentAppearance(theme: "dark" | "light"): SplashAppearance {
 }
 
 /**
- * Keeps the theme for the next start: in the window's storage for the start-up screen, and, when it
- * changed, with the host (`remember`), which paints the window in its background before any page exists.
+ * Keeps the theme for the next start: in the window's storage for the start-up screen (when `persist` is true),
+ * and with the host (`remember`), which paints the window in its background before any page exists.
  */
-export function rememberAppearance(theme: "dark" | "light", remember: (appearance: SplashAppearance) => void): void {
+export function rememberAppearance(theme: "dark" | "light", remember: (appearance: SplashAppearance) => void, persist = true): void {
   const appearance = currentAppearance(theme);
+  if (!persist) {
+    remember(appearance);
+    return;
+  }
   let previous: SplashAppearance | null = null;
   try { previous = parseSplashAppearance(localStorage.getItem(splashStorageKey)); } catch { /* Storage is unavailable: the host still learns the theme. */ }
   if (previous && previous.theme === appearance.theme && splashColorNames.every(name => previous![name] === appearance[name])) return;

@@ -13,19 +13,20 @@ const neverChanges = () => () => { /* Nothing to stop listening to. */ };
  * scheme it edits. The appearance is also kept for the next start, which shows its colors before the
  * application has loaded, and given to the host, which draws the window controls for its theme.
  */
-export function ShellAppearance({ appearance, preview }: { appearance: ShownAppearance; preview?: AppearancePreviewStore }) {
+export function ShellAppearance({ appearance, preview, persist = true }: { appearance: ShownAppearance; preview?: AppearancePreviewStore; persist?: boolean }) {
   const previewed = useSyncExternalStore(preview?.subscribe ?? neverChanges, preview?.get ?? noPreview);
   const shown: ShownAppearance = useMemo(() => previewed
     ? { theme: previewed.variant === "light" ? "light" : "dark", scheme: appearance.scheme, palette: schemePalette(previewed.scheme, previewed.variant) }
     : appearance, [appearance, previewed]);
+  const shouldPersist = persist && !previewed;
   useLayoutEffect(() => {
     showAppearance(document.documentElement, Classes.DARK, shown);
-    const keep = () => rememberAppearance(shown.theme, remembered => void boot.appearance({ theme: remembered.theme, background: remembered.background },
-      { timeoutMilliseconds: 8_000 }).catch(() => { /* The window keeps the colors it started with. */ }));
+    const keep = () => rememberAppearance(shown.theme, remembered => void boot.appearance({ theme: remembered.theme, background: remembered.background, persist: shouldPersist },
+      { timeoutMilliseconds: 8_000 }).catch(() => { /* The window keeps the colors it started with. */ }), shouldPersist);
     if (!previewed) { keep(); return; }
-    // A color that is being chosen moves many times a second: it is kept once it has settled.
+    // A color that is being chosen moves many times a second: update native chrome once settled without persisting.
     const timer = window.setTimeout(keep, 300);
     return () => window.clearTimeout(timer);
-  }, [shown]);
+  }, [shown, shouldPersist, previewed]);
   return null;
 }

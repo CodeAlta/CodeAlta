@@ -385,6 +385,151 @@ public sealed class ScenesDesktopTests
             "Desktop SkillCatalog should discover codealta-scenes.");
     }
 
+    [TestMethod]
+    public async Task SpacesRpc_Delete_PreservesSpaceScenesByDefault_AndDeletesOnlyWhenExplicitlyTrue()
+    {
+        using var env = new SceneTestEnv();
+        var spacesView = new DesktopSpaceView();
+        var service = new SpacesService(env.Spaces, spacesView, static () => [], static () => ValueTask.FromResult<IReadOnlyList<string>>([]), env.Epoch)
+        {
+            CountSpaceScenes = spaceId => SceneCatalog.CountScenesInFolder(env.CatalogOptions.SpaceScenesRoot(spaceId)),
+        };
+
+        // 1. Omitted DeleteScenes -> preserves scene by moving it to Global.
+        var s1 = await env.Spaces.CreateAsync("Studio One", null, null, null);
+        Assert.IsTrue(s1.Succeeded);
+        var s1Dir = Path.Combine(env.CatalogOptions.SpaceScenesRoot(s1.Space!.Id), "keep-me");
+        Directory.CreateDirectory(s1Dir);
+        await File.WriteAllBytesAsync(Path.Combine(s1Dir, "preview.webp"), MinimalWebp);
+        await File.WriteAllTextAsync(Path.Combine(s1Dir, "scene.json"), """{"schemaVersion":1,"name":"Keep Me","preview":"preview.webp","fill":"#112233"}""");
+
+        var delOmitted = await service.DeleteAsync(new SpaceDeleteRequest(env.Epoch, s1.Space.Id), CancellationToken.None);
+        Assert.AreEqual("ok", delOmitted.Status);
+        Assert.IsTrue(Directory.Exists(Path.Combine(env.CatalogOptions.ScenesRoot, $"{s1.Space.Id}-keep-me")),
+            "Omitting DeleteScenes must preserve space scenes in Global.");
+
+        // 2. DeleteScenes = false -> preserves scene by moving it to Global.
+        var s2 = await env.Spaces.CreateAsync("Studio Two", null, null, null);
+        Assert.IsTrue(s2.Succeeded);
+        var s2Dir = Path.Combine(env.CatalogOptions.SpaceScenesRoot(s2.Space!.Id), "keep-two");
+        Directory.CreateDirectory(s2Dir);
+        await File.WriteAllBytesAsync(Path.Combine(s2Dir, "preview.webp"), MinimalWebp);
+        await File.WriteAllTextAsync(Path.Combine(s2Dir, "scene.json"), """{"schemaVersion":1,"name":"Keep Two","preview":"preview.webp","fill":"#112233"}""");
+
+        var delFalse = await service.DeleteAsync(new SpaceDeleteRequest(env.Epoch, s2.Space.Id) { DeleteScenes = false }, CancellationToken.None);
+        Assert.AreEqual("ok", delFalse.Status);
+        Assert.IsTrue(Directory.Exists(Path.Combine(env.CatalogOptions.ScenesRoot, $"{s2.Space.Id}-keep-two")),
+            "DeleteScenes=false must preserve space scenes in Global.");
+
+        // 3. DeleteScenes = true -> removes scene folder.
+        var s3 = await env.Spaces.CreateAsync("Studio Three", null, null, null);
+        Assert.IsTrue(s3.Succeeded);
+        var s3Dir = Path.Combine(env.CatalogOptions.SpaceScenesRoot(s3.Space!.Id), "drop-me");
+        Directory.CreateDirectory(s3Dir);
+        await File.WriteAllBytesAsync(Path.Combine(s3Dir, "preview.webp"), MinimalWebp);
+        await File.WriteAllTextAsync(Path.Combine(s3Dir, "scene.json"), """{"schemaVersion":1,"name":"Drop Me","preview":"preview.webp","fill":"#112233"}""");
+
+        var delTrue = await service.DeleteAsync(new SpaceDeleteRequest(env.Epoch, s3.Space.Id) { DeleteScenes = true }, CancellationToken.None);
+        Assert.AreEqual("ok", delTrue.Status);
+        Assert.IsFalse(Directory.Exists(s3Dir), "DeleteScenes=true must delete space scenes.");
+        Assert.IsFalse(Directory.Exists(Path.Combine(env.CatalogOptions.ScenesRoot, $"{s3.Space.Id}-drop-me")));
+    }
+
+    [TestMethod]
+    public void DesktopTerminalStart_ForwardsNoScenesOption_AndRoundTrips()
+    {
+        Assert.IsTrue(DesktopCommandLine.TryParse(["--dev", "--no-scenes"], static _ => true, static _ => false, out var parsed, out var error), error);
+        Assert.IsNotNull(parsed);
+        var forwarded = DesktopTerminalStart.Arguments(parsed);
+        CollectionAssert.Contains(forwarded.ToArray(), DesktopCommandLine.NoScenesOption);
+
+        Assert.IsTrue(DesktopCommandLine.TryParse(forwarded.ToArray(), static _ => true, static _ => false, out var roundTripped, out var rtError), rtError);
+        Assert.IsNotNull(roundTripped);
+        Assert.IsTrue(roundTripped.Developer);
+        Assert.IsTrue(roundTripped.NoScenes);
+    }
+
+    [TestMethod]
+    public async Task ScenesRpc_EnforcesOptimisticConcurrency_AtomicGlobalValidation_AndCaptureTrust()
+    {
+        using var env = new SceneTestEnv();
+        var service = new ScenesService(env.Store, env.Epoch);
+
+        // Atomic validation: invalid promptOpacity must NOT partially apply Scene.
+        var partial = await service.SetSelectionAsync(
+            new(env.Epoch, "global", Scene: "builtin:aurora-veil", PromptOpacity: 5), CancellationToken.None);
+        Assert.AreEqual("invalid", partial.Status);
+        Assert.AreEqual(ScopedAppearance.SceneNone, env.Shell.Preferences.Scene, "Failed global SetSelection must not partially mutate Scene.");
+
+        // Optimistic concurrency: stale revision is rejected with conflict.
+        var initial = await service.ResolveAsync(new(env.Epoch), CancellationToken.None);
+        Assert.IsNotNull(initial.GlobalRevision);
+
+        var okSave = await service.SetSelectionAsync(
+            new(env.Epoch, "global", Scene: "builtin:aurora-veil") { ExpectedRevision = initial.GlobalRevision }, CancellationToken.None);
+        Assert.AreEqual("ok", okSave.Status);
+
+        var staleSave = await service.SetSelectionAsync(
+            new(env.Epoch, "global", Scene: "none") { ExpectedRevision = initial.GlobalRevision }, CancellationToken.None);
+        Assert.AreEqual("conflict", staleSave.Status);
+
+        // Capture refuses unapproved custom shader in shared DesktopSceneStore path.
+        var customDir = Path.Combine(env.CatalogOptions.ScenesRoot, "unapproved-cap");
+        Directory.CreateDirectory(customDir);
+        await File.WriteAllBytesAsync(Path.Combine(customDir, "preview.webp"), MinimalWebp);
+        await File.WriteAllTextAsync(Path.Combine(customDir, "shader.frag"), "void main() { gl_FragColor = vec4(1.0); }");
+        await File.WriteAllTextAsync(Path.Combine(customDir, "scene.json"), """
+            {
+              "schemaVersion": 1,
+              "name": "Unapproved",
+              "preview": "preview.webp",
+              "shader": { "preset": "custom", "src": "shader.frag" }
+            }
+            """);
+        var unapprovedEntry = await env.Store.ResolveAsync("global:unapproved-cap", SpaceDescriptor.DefaultId, null, CancellationToken.None);
+        Assert.IsNotNull(unapprovedEntry);
+        var capFailed = await service.CapturePreviewAsync(new(env.Epoch, "global:unapproved-cap"), CancellationToken.None);
+        Assert.AreEqual("failed", capFailed.Status);
+        StringAssert.Contains(capFailed.Message!, "approved");
+    }
+
+    [TestMethod]
+    public async Task AltaSceneAssetSet_RefusesSourceOutsideWorkspace()
+    {
+        using var env = new SceneTestEnv();
+        var project = await env.Projects.EnsurePersistedAsync(new ProjectDescriptor
+        {
+            Id = "019da767-146f-72c2-8781-b1ca95dedf22",
+            Name = "BoundProject",
+            Slug = "bound-project",
+            ProjectPath = env.ProjectRoot,
+        });
+        var outsideFile = Path.Combine(env.Root, "outside-secret.svg");
+        await File.WriteAllTextAsync(outsideFile, CleanSvg);
+
+        var services = new AltaServiceCollection()
+            .Add(env.CatalogOptions)
+            .Add(env.Projects)
+            .Add(env.Spaces)
+            .Add<IAltaScenes>(new DesktopAltaScenes(env.Store));
+        var dispatcher = new AltaCommandDispatcher(new AltaCommandRegistry(), services);
+        var caller = new AltaCallerIdentity { Kind = "agent", SourceSessionId = "s-bound", SourceProjectId = project.Id };
+
+        var created = await dispatcher.InvokeAsync(
+            ["scene", "create", "bounded", "--scope", "project", "--stdin"],
+            stdin: """{"schemaVersion":1,"name":"Bounded","fill":"#102030"}""",
+            cwd: env.ProjectRoot,
+            caller: caller);
+        Assert.AreEqual(0, created.ExitCode, created.Stderr);
+
+        var refused = await dispatcher.InvokeAsync(
+            ["scene", "asset", "set", "project:bounded", "--role", "image", "--from", outsideFile],
+            cwd: env.ProjectRoot,
+            caller: caller);
+        Assert.AreNotEqual(0, refused.ExitCode, "Asset ingestion outside workspace must be refused.");
+        StringAssert.Contains(refused.Stdout + refused.Stderr, "scene.assetOutsideWorkspace");
+    }
+
     private sealed class SceneTestEnv : IDisposable
     {
         public string Root { get; } = Path.Combine(Path.GetTempPath(), "CodeAlta.ScenesDesktopTests", Guid.NewGuid().ToString("N"));

@@ -34,6 +34,9 @@ internal sealed class BootService
     /// <summary>Whether the host is closing: the page says so, and offers to end the process when the close lasts.</summary>
     internal DesktopClosing? Closing { get; init; }
 
+    /// <summary>True when session scenes were disabled unconditionally via <c>--no-scenes</c>.</summary>
+    internal bool ScenesDisabled { get; init; }
+
     /// <summary>Applies the window's theme and background, optionally persisting it for the next start.</summary>
     [NeoRpcMethod("appearance")]
     public BootAppearanceResponse Appearance(BootAppearanceRequest request, NeoRpcContext context)
@@ -113,8 +116,8 @@ internal sealed class BootService
 
     [NeoRpcMethod("status")]
     public BootStatus Status(BootRequest request) => _epoch is null
-        ? new("config-recovery", "CodeAlta", DesktopCommandLine.Version, false) { ConfigRecovery = true, DeveloperMode = _developer }
-        : new("owned-text-only", "CodeAlta", DesktopCommandLine.Version, true) { HostEpoch = _epoch, CommandReviewEnabled = _commandReview, OwnedAsksEnabled = true, OwnedUserInputEnabled = _userInput, DeveloperMode = _developer, ProviderSetup = ProviderSetup, Closing = Closing?.Snapshot() };
+        ? new("config-recovery", "CodeAlta", DesktopCommandLine.Version, false) { ConfigRecovery = true, DeveloperMode = _developer, ScenesDisabled = ScenesDisabled ? true : null }
+        : new("owned-text-only", "CodeAlta", DesktopCommandLine.Version, true) { HostEpoch = _epoch, CommandReviewEnabled = _commandReview, OwnedAsksEnabled = true, OwnedUserInputEnabled = _userInput, DeveloperMode = _developer, ProviderSetup = ProviderSetup, Closing = Closing?.Snapshot(), ScenesDisabled = ScenesDisabled ? true : null };
 }
 
 internal sealed record BootRequest;
@@ -158,6 +161,10 @@ internal sealed record BootStatus(string State, string ProductName, string Versi
     /// Set while the host closes: its services stop one after the other and the window stays until the close ends.
     /// </summary>
     public BootClosing? Closing { get; init; }
+
+    /// <summary>True when session scenes were disabled unconditionally via <c>--no-scenes</c>.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ScenesDisabled { get; init; }
 }
 
 /// <summary>
@@ -1390,6 +1397,7 @@ internal sealed record BootClosing(string? Step, int Seconds, bool CanForceExit)
 [JsonSerializable(typeof(DesktopShellDeepLinkConfirm))]
 [JsonSerializable(typeof(DesktopShellDeepLinkRejected))]
 [JsonSerializable(typeof(ScenesListRequest))]
+[JsonSerializable(typeof(SceneEffectiveReportRequest))]
 [JsonSerializable(typeof(ScenesWatchRequest))]
 [JsonSerializable(typeof(SceneResolveRequest))]
 [JsonSerializable(typeof(SceneIdRequest))]

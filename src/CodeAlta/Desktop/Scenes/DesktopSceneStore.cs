@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Scenes;
 using CodeAlta.Catalog.Skills;
@@ -5,20 +7,45 @@ using CodeAlta.Catalog.Skills;
 namespace CodeAlta.Desktop.Scenes;
 
 /// <summary>Change notification emitted when the scene catalog, scoped selections, trust, or session previews change.</summary>
-/// <param name="Kind"><c>catalog</c>, <c>selection</c>, <c>trust</c>, or <c>session-preview</c>.</param>
+/// <param name="Kind"><c>catalog</c>, <c>selection</c>, <c>trust</c>, <c>session-preview</c>, or <c>resync</c>.</param>
 /// <param name="SceneRef">Affected scene reference when applicable.</param>
 /// <param name="SessionId">Affected session id for ephemeral previews.</param>
 internal sealed record SceneStoreChange(string Kind, string? SceneRef = null, string? SessionId = null);
 
+/// <summary>Live effective appearance state reported by an open Desktop window for <c>alta scene current</c>.</summary>
+internal sealed record ReportedWindowSceneState(
+    string ViewLabel,
+    string? SessionId,
+    string? SpaceId,
+    string? ProjectId,
+    string SceneRef,
+    string? SceneName,
+    string SceneSource,
+    bool MatchSceneTheme,
+    string Theme,
+    bool Darker,
+    string ColorScheme,
+    string Motion,
+    bool CustomOpacity,
+    int TimelineOpacity,
+    int PromptOpacity,
+    string BaselineTheme,
+    bool BaselineDarker,
+    string BaselineColorScheme,
+    DateTimeOffset UpdatedAtUtc);
+
 /// <summary>
 /// Thread-safe Desktop host coordinator for customizable session scenes: owns <see cref="SceneCatalog"/>,
-/// <see cref="DesktopSceneResources"/>, <see cref="ScenePreviewCapturer"/>, bounded ephemeral per-session previews,
-/// and scoped selection/approval mutations across Global, Space, Project, and Session scopes.
+/// <see cref="DesktopSceneResources"/>, <see cref="ScenePreviewCapturer"/>, LRU-bounded ephemeral per-session previews,
+/// per-window reported effective states, optimistic revision tokens, and scoped selection/approval mutations.
 /// </summary>
 internal sealed class DesktopSceneStore
 {
-    /// <summary>Maximum number of concurrent ephemeral per-session scene previews held in memory.</summary>
+    /// <summary>Maximum number of concurrent ephemeral per-session scene previews held in memory (LRU).</summary>
     internal const int MaximumSessionPreviews = 64;
+
+    /// <summary>Maximum number of reported window states retained.</summary>
+    internal const int MaximumReportedWindows = 32;
 
     private readonly CatalogOptions _options;
     private readonly CodeAltaConfigStore _configStore;
@@ -29,8 +56,11 @@ internal sealed class DesktopSceneStore
     private readonly DesktopSceneResources _resources;
     private readonly ScenePreviewCapturer _capturer = new();
     private readonly bool _scenesDisabled;
+    private readonly string? _otherToolsHome;
     private readonly Lock _gate = new();
-    private readonly Dictionary<string, string> _sessionPreviews = new(StringComparer.OrdinalIgnoreCase);
+    private readonly LinkedList<(string SessionId, string CanonicalRef)> _previewOrder = new();
+    private readonly Dictionary<string, LinkedListNode<(string SessionId, string CanonicalRef)>> _sessionPreviews = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, ReportedWindowSceneState> _windowStates = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Raised whenever scenes, selections, approvals, or session previews change.</summary>
     internal event Action<SceneStoreChange>? Changed;
@@ -44,7 +74,8 @@ internal sealed class DesktopSceneStore
         DesktopShell shell,
         DesktopSceneResources resources,
         bool scenesDisabled = false,
-        string? builtInScenesRoot = null)
+        string? builtInScenesRoot = null,
+        string? otherToolsHome = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(configStore);
@@ -59,6 +90,7 @@ internal sealed class DesktopSceneStore
         _shell = shell;
         _resources = resources;
         _scenesDisabled = scenesDisabled;
+        _otherToolsHome = otherToolsHome;
         _catalog = new SceneCatalog(
             options,
             configStore,
@@ -138,32 +170,52 @@ internal sealed class DesktopSceneStore
     internal string? GetSessionPreview(string? sessionId)
     {
         if (string.IsNullOrWhiteSpace(sessionId)) return null;
-        lock (_gate) return _sessionPreviews.TryGetValue(sessionId.Trim(), out var r) ? r : null;
+        lock (_gate)
+        {
+            if (!_sessionPreviews.TryGetValue(sessionId.Trim(), out var node)) return null;
+            _previewOrder.Remove(node);
+            _previewOrder.AddLast(node);
+            return node.Value.CanonicalRef;
+        }
     }
 
-    /// <summary>Sets or clears an ephemeral per-session scene preview (bounded to <see cref="MaximumSessionPreviews"/>).</summary>
+    /// <summary>Sets or clears an ephemeral per-session scene preview (LRU-bounded to <see cref="MaximumSessionPreviews"/>).</summary>
     internal bool SetSessionPreview(string sessionId, string? canonicalRef)
     {
         if (string.IsNullOrWhiteSpace(sessionId)) return false;
         var key = sessionId.Trim();
+        string? evictedSession = null;
         lock (_gate)
         {
             if (canonicalRef is null)
             {
-                _sessionPreviews.Remove(key);
+                if (_sessionPreviews.Remove(key, out var existing))
+                    _previewOrder.Remove(existing);
             }
             else
             {
-                if (!_sessionPreviews.ContainsKey(key) && _sessionPreviews.Count >= MaximumSessionPreviews)
+                if (_sessionPreviews.TryGetValue(key, out var existing))
                 {
-                    var oldest = _sessionPreviews.Keys.FirstOrDefault();
-                    if (oldest is not null) _sessionPreviews.Remove(oldest);
+                    existing.Value = (key, canonicalRef);
+                    _previewOrder.Remove(existing);
+                    _previewOrder.AddLast(existing);
                 }
+                else
+                {
+                    if (_sessionPreviews.Count >= MaximumSessionPreviews && _previewOrder.First is { } oldest)
+                    {
+                        evictedSession = oldest.Value.SessionId;
+                        _previewOrder.RemoveFirst();
+                        _sessionPreviews.Remove(evictedSession);
+                    }
 
-                _sessionPreviews[key] = canonicalRef;
+                    var node = _previewOrder.AddLast((key, canonicalRef));
+                    _sessionPreviews[key] = node;
+                }
             }
         }
 
+        if (evictedSession is not null) Notify("session-preview", null, evictedSession);
         Notify("session-preview", canonicalRef, key);
         return true;
     }
@@ -172,10 +224,94 @@ internal sealed class DesktopSceneStore
     internal void ForgetSession(string sessionId)
     {
         if (string.IsNullOrWhiteSpace(sessionId)) return;
+        var key = sessionId.Trim();
         bool removed;
-        lock (_gate) removed = _sessionPreviews.Remove(sessionId.Trim());
-        if (removed) Notify("session-preview", null, sessionId.Trim());
+        lock (_gate)
+        {
+            if (_sessionPreviews.Remove(key, out var node))
+            {
+                _previewOrder.Remove(node);
+                removed = true;
+            }
+            else
+            {
+                removed = false;
+            }
+        }
+
+        if (removed) Notify("session-preview", null, key);
     }
+
+    /// <summary>Records the live effective appearance reported by an open Desktop window.</summary>
+    internal void ReportWindowState(ReportedWindowSceneState state)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        lock (_gate)
+        {
+            if (!_windowStates.ContainsKey(state.ViewLabel) && _windowStates.Count >= MaximumReportedWindows)
+            {
+                var oldestKey = _windowStates.OrderBy(static kv => kv.Value.UpdatedAtUtc).Select(static kv => kv.Key).FirstOrDefault();
+                if (oldestKey is not null) _windowStates.Remove(oldestKey);
+            }
+
+            _windowStates[state.ViewLabel] = state;
+        }
+    }
+
+    /// <summary>Removes a closed window's reported appearance state.</summary>
+    internal void ForgetWindow(string viewLabel)
+    {
+        if (string.IsNullOrWhiteSpace(viewLabel)) return;
+        lock (_gate) _windowStates.Remove(viewLabel.Trim());
+    }
+
+    /// <summary>Finds the most recent live reported window state matching <paramref name="sessionId"/>, or <see langword="null"/> if not shown.</summary>
+    internal ReportedWindowSceneState? FindReportedWindowForSession(string? sessionId)
+    {
+        lock (_gate)
+        {
+            if (!string.IsNullOrWhiteSpace(sessionId))
+            {
+                return _windowStates.Values
+                    .Where(s => string.Equals(s.SessionId, sessionId.Trim(), StringComparison.OrdinalIgnoreCase))
+                    .OrderByDescending(static s => s.UpdatedAtUtc)
+                    .FirstOrDefault();
+            }
+
+            return _windowStates.TryGetValue(Windows.DesktopWindows.MainLabel, out var main)
+                ? main
+                : _windowStates.Values.OrderByDescending(static s => s.UpdatedAtUtc).FirstOrDefault();
+        }
+    }
+
+    /// <summary>Gets the main window's reported baseline theme/darker/scheme if available, else dark/false/blueprint.</summary>
+    internal (string Theme, bool Darker, string ColorScheme) GetBaselineAppearance()
+    {
+        lock (_gate)
+        {
+            if (_windowStates.TryGetValue(Windows.DesktopWindows.MainLabel, out var main))
+                return (main.BaselineTheme, main.BaselineDarker, main.BaselineColorScheme);
+            if (_windowStates.Values.OrderByDescending(static s => s.UpdatedAtUtc).FirstOrDefault() is { } any)
+                return (any.BaselineTheme, any.BaselineDarker, any.BaselineColorScheme);
+        }
+
+        return ("dark", false, "blueprint");
+    }
+
+    /// <summary>Computes a deterministic optimistic-concurrency revision token for global scene preferences.</summary>
+    internal string ComputeGlobalRevision()
+    {
+        var p = _shell.Preferences;
+        var payload = $"{p.Scene}|{p.MatchSceneTheme}|{p.SceneMotion}|{p.SceneCustomOpacity}|{p.SceneTimelineOpacity}|{p.ScenePromptOpacity}";
+        return ShortDigest(payload);
+    }
+
+    /// <summary>Computes an optimistic-concurrency revision token for a scoped appearance.</summary>
+    internal static string ComputeAppearanceRevision(ScopedAppearance? appearance)
+        => appearance is null or { IsEmpty: true } ? "empty" : appearance.ComputeContentDigest()[..16];
+
+    private static string ShortDigest(string text)
+        => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..16];
 
     /// <summary>Approves a repository's <c>[appearance]</c> block by content digest.</summary>
     internal void ApproveRepoAppearance(string projectRoot, string contentDigest)
@@ -194,7 +330,10 @@ internal sealed class DesktopSceneStore
         Notify("trust", entry.Ref.Canonical);
     }
 
-    /// <summary>Captures and saves <c>preview.webp</c> for an editable scene.</summary>
+    /// <summary>
+    /// Captures and saves <c>preview.webp</c> for an editable scene after enforcing <c>--no-scenes</c> and custom
+    /// shader approval state against a fresh re-validation of the scene folder.
+    /// </summary>
     internal async Task<SceneCatalogEntry> CapturePreviewAsync(
         SceneCatalogEntry entry,
         double? timeSeconds,
@@ -202,8 +341,41 @@ internal sealed class DesktopSceneStore
         int height,
         CancellationToken cancellationToken)
     {
-        var webp = await _capturer.CaptureWebpAsync(entry, timeSeconds, width, height, cancellationToken).ConfigureAwait(false);
-        var updated = await _catalog.SetAssetAsync(entry, SceneAssetRole.Preview, "preview.webp", webp, cancellationToken).ConfigureAwait(false);
+        ArgumentNullException.ThrowIfNull(entry);
+        if (_scenesDisabled)
+            throw new InvalidOperationException("Session scenes are disabled (--no-scenes).");
+        if (!entry.IsEditable)
+            throw new InvalidOperationException($"Scene '{entry.Ref}' is read-only.");
+
+        // Re-validate from disk so trust and asset SHA-256 digests are fresh immediately before rendering.
+        var validation = _catalog.ValidateFolder(entry.FolderPath, entry.TrustedScopeRoot);
+        if (!validation.IsValid || validation.Descriptor is null)
+            throw new InvalidDataException("Scene failed validation before capture: " + string.Join("; ", validation.Errors));
+
+        var freshTrust = SceneTrustStatus.Trusted;
+        if (validation.Descriptor.Shader is { IsCustom: true }
+            && entry.Scope != SceneScope.BuiltIn
+            && validation.Assets.TryGetValue(SceneAssetRole.Shader, out var shaderInfo))
+        {
+            freshTrust = _catalog.TrustStore.IsShaderApproved(entry.Ref.Canonical, shaderInfo.FullPath, shaderInfo.Sha256)
+                ? SceneTrustStatus.Trusted
+                : SceneTrustStatus.ApprovalRequired;
+        }
+
+        if (freshTrust != SceneTrustStatus.Trusted)
+            throw new UnauthorizedAccessException("Custom shader must be approved before capturing a preview.");
+
+        var freshEntry = entry with
+        {
+            Descriptor = validation.Descriptor,
+            TrustStatus = freshTrust,
+            CustomShaderSha256 = validation.CustomShaderSha256,
+            Assets = validation.Assets,
+            Warnings = validation.Warnings,
+        };
+
+        var webp = await _capturer.CaptureWebpAsync(freshEntry, timeSeconds, width, height, cancellationToken).ConfigureAwait(false);
+        var updated = await _catalog.SetAssetAsync(freshEntry, SceneAssetRole.Preview, "preview.webp", webp, cancellationToken).ConfigureAwait(false);
         _resources.RevokeScene(entry.Ref.Canonical);
         Notify("catalog", updated.Ref.Canonical);
         return updated;
@@ -218,27 +390,34 @@ internal sealed class DesktopSceneStore
 
     internal async Task<SceneDiscoveryContext> BuildDiscoveryContextAsync(string? spaceId, string? projectId, CancellationToken cancellationToken)
     {
-        ProjectDescriptor? project = null;
-        if (!string.IsNullOrWhiteSpace(projectId))
-        {
-            project = await _projects.GetByIdAsync(projectId.Trim(), cancellationToken).ConfigureAwait(false);
-        }
+        var effectiveSpaceId = !string.IsNullOrWhiteSpace(spaceId) && SpaceDescriptor.IsValidId(spaceId.Trim())
+            ? spaceId.Trim()
+            : SpaceDescriptor.DefaultId;
 
-        SpaceFilter? filter = null;
-        if (!string.IsNullOrWhiteSpace(spaceId) && SpaceDescriptor.IsValidId(spaceId.Trim()))
+        var allProjects = await _projects.LoadAsync(cancellationToken).ConfigureAwait(false);
+        ProjectDescriptor? project = null;
+        var pathComparer = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var idsByPath = new Dictionary<string, string>(pathComparer);
+        foreach (var p in allProjects)
         {
-            var space = await _spaces.GetAsync(spaceId.Trim(), cancellationToken).ConfigureAwait(false);
-            if (space is not null)
+            if (!string.IsNullOrWhiteSpace(projectId) && string.Equals(p.Id, projectId.Trim(), StringComparison.OrdinalIgnoreCase))
+                project = p;
+            if (!string.IsNullOrWhiteSpace(p.ProjectPath))
             {
-                filter = SpaceFilter.Load(_configStore, space.Id, [space]);
+                var normPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(p.ProjectPath));
+                idsByPath.TryAdd(normPath, p.Id);
             }
         }
 
+        var space = await _spaces.GetAsync(effectiveSpaceId, cancellationToken).ConfigureAwait(false);
+        var filter = SpaceFilter.Load(_configStore, effectiveSpaceId, space is null ? null : [space]);
+
         return new SceneDiscoveryContext(
-            SpaceId: string.IsNullOrWhiteSpace(spaceId) ? SpaceDescriptor.DefaultId : spaceId.Trim(),
+            SpaceId: effectiveSpaceId,
             Project: project,
             SpaceFilter: filter,
-            UserProfileRoot: Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+            UserProfileRoot: _otherToolsHome,
+            ProjectIdsByPath: idsByPath);
     }
 
     /// <summary>Loads the raw repository <c>[appearance]</c> and its approval status for <paramref name="project"/>.</summary>

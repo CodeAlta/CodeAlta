@@ -118,6 +118,8 @@ public interface IAltaScenes
         bool? matchSceneTheme,
         int? timelineOpacity,
         int? promptOpacity,
+        bool clearTimelineOpacity,
+        bool clearPromptOpacity,
         string? spaceId,
         string? projectId,
         bool writeToRepoConfig,

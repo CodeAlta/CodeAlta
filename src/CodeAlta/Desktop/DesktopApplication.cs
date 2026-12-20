@@ -1197,7 +1197,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             DiagnosticSink = new DesktopRpcDiagnostics(), ErrorMappers = [new DesktopRpcExceptionLog()], InvocationTimeout = DesktopRpcDiagnostics.InvocationTimeout,
         }));
         state.Chrome.AddHandlers(recoveryBuilder);
-        recoveryBuilder.AddBootService(new BootService(developer: options.Developer) { RememberAppearance = state.RememberAppearance, RememberWindowAppearance = state.RememberWindowAppearance });
+        recoveryBuilder.AddBootService(new BootService(developer: options.Developer) { RememberAppearance = state.RememberAppearance, RememberWindowAppearance = state.RememberWindowAppearance, ScenesDisabled = options.NoScenes });
         recoveryBuilder.AddStartupConfigService(new StartupConfigService(state.ConfigRecovery)
         {
             Continue = () => repaired.TrySetResult(), Exit = () => state.Shell.RequestExit(confirmed: true),
@@ -1588,7 +1588,8 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             host.RuntimeService.SkillCatalog,
             shell,
             state.SceneResources,
-            scenesDisabled: options.NoScenes);
+            scenesDisabled: options.NoScenes,
+            otherToolsHome: options.OtherToolsHome);
         shell.ScenePreferencesChanged += sceneStore.NotifyPreferencesChanged;
         host.RuntimeService.SessionDeleted += sceneStore.ForgetSession;
         // The release notes of CodeAlta, read from GitHub for the life of the application: the window shows them, and
@@ -1757,7 +1758,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         // started with it on goes on asking after it is turned off.
         builder.AddBootService(new BootService(epoch, commandReview: true, options.EnableOwnedUserInput, options.Developer)
         {
-            RememberAppearance = state.RememberAppearance, RememberWindowAppearance = state.RememberWindowAppearance, ProviderSetup = NeedsProviderSetup(configStore), Closing = state.Closing,
+            RememberAppearance = state.RememberAppearance, RememberWindowAppearance = state.RememberWindowAppearance, ProviderSetup = NeedsProviderSetup(configStore), Closing = state.Closing, ScenesDisabled = options.NoScenes,
         });
         builder.AddDesktopShellService(new DesktopShellService(shell)
         {

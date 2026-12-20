@@ -74,7 +74,8 @@ public sealed record SceneDiscoveryContext(
     string? SpaceId = null,
     ProjectDescriptor? Project = null,
     SpaceFilter? SpaceFilter = null,
-    string? UserProfileRoot = null);
+    string? UserProfileRoot = null,
+    IReadOnlyDictionary<string, string>? ProjectIdsByPath = null);
 
 /// <summary>
 /// Discovers, validates, resolves, creates, edits, duplicates, deletes, and skill-exports session scenes across all
@@ -161,22 +162,30 @@ public sealed class SceneCatalog
         {
             var seenProjectIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var roots = ProjectResourceRoots.Of(project);
-            for (var index = 0; index < roots.Count; index++)
+            var remainingProjectBudget = MaximumScenesPerScope;
+            for (var index = 0; index < roots.Count && remainingProjectBudget > 0; index++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var projectRoot = roots[index];
                 var scenesDir = Path.Combine(projectRoot, ".alta", "scenes");
                 var inherited = index > 0;
+                var ownerId = inherited && context.ProjectIdsByPath is not null
+                    && context.ProjectIdsByPath.TryGetValue(Path.TrimEndingDirectorySeparator(Path.GetFullPath(projectRoot)), out var ancestorId)
+                    ? ancestorId
+                    : project.Id;
+                var before = scenes.Count;
                 ScanScopeRoot(
                     scenesDir,
                     trustedParent: projectRoot,
                     SceneScope.Project,
-                    owner: project.Id,
+                    owner: ownerId,
                     isEditable: !inherited && !project.Archived,
                     isInherited: inherited,
                     scenes,
                     problems,
-                    seenProjectIds);
+                    seenProjectIds,
+                    maxCount: remainingProjectBudget);
+                remainingProjectBudget = Math.Max(0, remainingProjectBudget - (scenes.Count - before));
             }
         }
 
@@ -405,11 +414,17 @@ public sealed class SceneCatalog
         var folder = Path.Combine(scopeRoot, normalizedId);
         LinkFreePath.Check(trustedParent, folder);
 
-        using var pathLock = _locks.Acquire(folder);
+        using var scopeLock = _locks.Acquire(scopeRoot);
         if (Directory.Exists(folder))
             throw new InvalidOperationException($"A scene named '{normalizedId}' already exists in {SceneRef.ScopeName(scope)} scope.");
 
-        EnforceScopeQuotas(scopeRoot, incomingBytes: descriptor.ToUtf8Bytes().Length);
+        long incomingBytes = descriptor.ToUtf8Bytes().Length;
+        if (cloneFrom is not null)
+        {
+            foreach (var asset in cloneFrom.Assets.Values) incomingBytes += asset.Length;
+        }
+
+        EnforceScopeQuotas(scopeRoot, incomingBytes: incomingBytes);
 
         Directory.CreateDirectory(folder);
         try
@@ -449,11 +464,15 @@ public sealed class SceneCatalog
         if (!entry.IsEditable) throw new InvalidOperationException($"Scene '{entry.Ref}' is read-only and cannot be modified.");
 
         LinkFreePath.Check(entry.TrustedScopeRoot, entry.FolderPath);
-        using var pathLock = _locks.Acquire(entry.FolderPath);
+        var scopeRoot = Path.GetDirectoryName(entry.FolderPath)!;
+        using var scopeLock = _locks.Acquire(scopeRoot);
         var descriptorPath = Path.Combine(entry.FolderPath, SceneDescriptor.FileName);
         var backup = File.Exists(descriptorPath) ? File.ReadAllBytes(descriptorPath) : null;
         try
         {
+            var nextBytes = updated.ToUtf8Bytes();
+            var delta = Math.Max(0L, nextBytes.Length - (backup?.Length ?? 0L));
+            EnforceScopeQuotas(scopeRoot, delta, countNewScene: false);
             WriteDescriptorAtomic(entry.FolderPath, updated);
             var validation = ValidateFolder(entry.FolderPath, entry.TrustedScopeRoot);
             if (!validation.IsValid || validation.Descriptor is null)
@@ -518,43 +537,73 @@ public sealed class SceneCatalog
         }
 
         var scopeRoot = Path.GetDirectoryName(entry.FolderPath)!;
-        EnforceScopeQuotas(scopeRoot, bytesToWrite.Length, countNewScene: false);
-
         LinkFreePath.Check(entry.TrustedScopeRoot, entry.FolderPath);
         var targetPath = Path.Combine(entry.FolderPath, relPath.Replace('/', Path.DirectorySeparatorChar));
         LinkFreePath.Check(entry.FolderPath, targetPath);
 
-        using var pathLock = _locks.Acquire(entry.FolderPath);
+        using var scopeLock = _locks.Acquire(scopeRoot);
         cancellationToken.ThrowIfCancellationRequested();
-        Directory.CreateDirectory(Path.GetDirectoryName(targetPath)!);
-        WriteBytesAtomic(targetPath, bytesToWrite);
+
+        // Re-read the latest descriptor under the lock so concurrent edits/captures never clobber newer changes.
+        var descriptorPath = Path.Combine(entry.FolderPath, SceneDescriptor.FileName);
+        var descriptorBackup = File.Exists(descriptorPath) ? await File.ReadAllBytesAsync(descriptorPath, cancellationToken).ConfigureAwait(false) : null;
+        var baseDescriptor = entry.Descriptor;
+        if (descriptorBackup is not null && SceneDescriptor.TryParse(descriptorBackup, out var latestDescriptor, out _) && latestDescriptor is not null)
+        {
+            baseDescriptor = latestDescriptor;
+        }
+
+        var hadPreviousTarget = File.Exists(targetPath);
+        var targetBackup = hadPreviousTarget ? await File.ReadAllBytesAsync(targetPath, cancellationToken).ConfigureAwait(false) : null;
+        var byteDelta = Math.Max(0L, bytesToWrite.Length - (targetBackup?.Length ?? 0L));
+        EnforceScopeQuotas(scopeRoot, byteDelta, countNewScene: false);
 
         var updatedDescriptor = role switch
         {
-            SceneAssetRole.Preview => entry.Descriptor with { Preview = relPath },
-            SceneAssetRole.Image => entry.Descriptor with
+            SceneAssetRole.Preview => baseDescriptor with { Preview = relPath },
+            SceneAssetRole.Image => baseDescriptor with
             {
-                Image = entry.Descriptor.Image is { } img ? img with { Src = relPath } : new SceneImageLayer(relPath),
+                Image = baseDescriptor.Image is { } img ? img with { Src = relPath } : new SceneImageLayer(relPath),
             },
-            SceneAssetRole.Mask => entry.Descriptor with
+            SceneAssetRole.Mask => baseDescriptor with
             {
-                Shader = entry.Descriptor.Shader is { } sh ? sh with { Mask = relPath } : new SceneShaderLayer("glow-mask", Mask: relPath),
+                Shader = baseDescriptor.Shader is { } sh ? sh with { Mask = relPath } : new SceneShaderLayer("glow-mask", Mask: relPath),
             },
-            SceneAssetRole.Shader => entry.Descriptor with
+            SceneAssetRole.Shader => baseDescriptor with
             {
-                Shader = entry.Descriptor.Shader is { } sh
+                Shader = baseDescriptor.Shader is { } sh
                     ? sh with { Preset = SceneShaderPresets.Custom, Src = relPath }
                     : new SceneShaderLayer(SceneShaderPresets.Custom, Mode: "composite", Src: relPath),
             },
-            _ => entry.Descriptor,
+            _ => baseDescriptor,
         };
 
-        WriteDescriptorAtomic(entry.FolderPath, updatedDescriptor);
-        var validation = ValidateFolder(entry.FolderPath, entry.TrustedScopeRoot);
-        if (!validation.IsValid || validation.Descriptor is null)
-            throw new InvalidDataException("Scene failed validation after asset update: " + string.Join("; ", validation.Errors));
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(targetPath)!);
+            WriteBytesAtomic(targetPath, bytesToWrite);
+            WriteDescriptorAtomic(entry.FolderPath, updatedDescriptor);
+            var validation = ValidateFolder(entry.FolderPath, entry.TrustedScopeRoot);
+            if (!validation.IsValid || validation.Descriptor is null)
+                throw new InvalidDataException("Scene failed validation after asset update: " + string.Join("; ", validation.Errors));
 
-        return BuildEntry(entry.Scope, entry.ScopeOwner, entry.Id, entry.FolderPath, entry.TrustedScopeRoot, true, false, validation);
+            return BuildEntry(entry.Scope, entry.ScopeOwner, entry.Id, entry.FolderPath, entry.TrustedScopeRoot, true, false, validation);
+        }
+        catch
+        {
+            try
+            {
+                if (descriptorBackup is not null) WriteBytesAtomic(descriptorPath, descriptorBackup);
+                if (hadPreviousTarget && targetBackup is not null) WriteBytesAtomic(targetPath, targetBackup);
+                else if (!hadPreviousTarget && File.Exists(targetPath)) File.Delete(targetPath);
+            }
+            catch
+            {
+                // Best-effort rollback of failed staged update.
+            }
+
+            throw;
+        }
     }
 
     /// <summary>Deletes an editable scene folder after verifying link-free containment.</summary>
@@ -563,7 +612,8 @@ public sealed class SceneCatalog
         ArgumentNullException.ThrowIfNull(entry);
         if (!entry.IsEditable) throw new InvalidOperationException($"Scene '{entry.Ref}' is read-only and cannot be deleted.");
         LinkFreePath.Check(entry.TrustedScopeRoot, entry.FolderPath);
-        using var pathLock = _locks.Acquire(entry.FolderPath);
+        var scopeRoot = Path.GetDirectoryName(entry.FolderPath)!;
+        using var scopeLock = _locks.Acquire(scopeRoot);
         if (Directory.Exists(entry.FolderPath)) Directory.Delete(entry.FolderPath, recursive: true);
     }
 
@@ -594,14 +644,14 @@ public sealed class SceneCatalog
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentException.ThrowIfNullOrWhiteSpace(skillsRoot);
-        if (!SceneRef.IsValidOwner(skillName))
-            throw new ArgumentException($"'{skillName}' is not a valid skill folder name.", nameof(skillName));
+        if (!IsValidSkillExportName(skillName))
+            throw new ArgumentException($"'{skillName}' is not a valid CodeAlta skill name (1-64 lowercase letters, digits, or single hyphens).", nameof(skillName));
 
         var skillDir = Path.Combine(Path.GetFullPath(skillsRoot), skillName);
         var sceneDir = Path.Combine(skillDir, SkillScenesSubfolder, source.Id);
         LinkFreePath.Check(skillsRoot, sceneDir);
 
-        using var pathLock = _locks.Acquire(sceneDir);
+        using var pathLock = _locks.Acquire(skillDir);
         Directory.CreateDirectory(sceneDir);
         foreach (var asset in source.Assets.Values)
         {
@@ -620,10 +670,11 @@ public sealed class SceneCatalog
         if (!File.Exists(skillMdPath))
         {
             LinkFreePath.Check(skillDir, skillMdPath);
+            var safeDescription = $"Session scene pack containing {source.Descriptor.Name}.".Replace("'", "''", StringComparison.Ordinal);
             var doc = $"""
                 ---
                 name: {skillName}
-                description: Session scene pack containing {source.Descriptor.Name}.
+                description: '{safeDescription}'
                 ---
 
                 # {skillName}
@@ -733,8 +784,10 @@ public sealed class SceneCatalog
             return;
         }
 
+        var remainingSkillBudget = MaximumScenesPerScope;
         foreach (var skill in skills)
         {
+            if (remainingSkillBudget <= 0) break;
             cancellationToken.ThrowIfCancellationRequested();
             if (!skill.IsValid || !skill.IsEnabled || skill.IsShadowed || skill.IsOutsideSpace) continue;
             if (string.IsNullOrWhiteSpace(skill.SkillRootPath)) continue;
@@ -742,6 +795,7 @@ public sealed class SceneCatalog
             if (!Directory.Exists(skillScenesDir)) continue;
             if (!SceneRef.IsValidOwner(skill.Name)) continue;
 
+            var before = scenes.Count;
             ScanScopeRoot(
                 skillScenesDir,
                 trustedParent: skill.SkillRootPath,
@@ -750,8 +804,22 @@ public sealed class SceneCatalog
                 isEditable: false,
                 isInherited: false,
                 scenes,
-                problems);
+                problems,
+                maxCount: remainingSkillBudget);
+            remainingSkillBudget = Math.Max(0, remainingSkillBudget - (scenes.Count - before));
         }
+    }
+
+    private static bool IsValidSkillExportName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name) || name.Length > 64) return false;
+        if (name.StartsWith('-') || name.EndsWith('-') || name.Contains("--", StringComparison.Ordinal)) return false;
+        foreach (var c in name)
+        {
+            if (!(c is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '-')) return false;
+        }
+
+        return true;
     }
 
     private void ScanScopeRoot(
@@ -763,7 +831,8 @@ public sealed class SceneCatalog
         bool isInherited,
         List<SceneCatalogEntry> scenes,
         List<SceneValidationProblem> problems,
-        HashSet<string>? deduplicateIds = null)
+        HashSet<string>? deduplicateIds = null,
+        int maxCount = MaximumScenesPerScope)
     {
         if (!Directory.Exists(scenesRoot)) return;
         try
@@ -795,9 +864,9 @@ public sealed class SceneCatalog
             var name = Path.GetFileName(dir);
             if (name.StartsWith('.')) continue;
 
-            if (countInScope >= MaximumScenesPerScope)
+            if (countInScope >= maxCount)
             {
-                problems.Add(new SceneValidationProblem(scope, name, name, $"More than {MaximumScenesPerScope} scenes in this scope; remaining folders skipped."));
+                problems.Add(new SceneValidationProblem(scope, name, name, $"More than {maxCount} scenes in this scope; remaining folders skipped."));
                 break;
             }
 

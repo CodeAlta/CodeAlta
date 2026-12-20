@@ -73,20 +73,26 @@ internal sealed class ScenesService
                 prefs.ScenePromptOpacity);
 
             ScopedAppearanceDto? spaceApp = null;
+            string? spaceRev = null;
             if (!string.IsNullOrWhiteSpace(request.SpaceId) && SpaceDescriptor.IsValidId(request.SpaceId.Trim()))
             {
                 var space = await _store.Spaces.GetAsync(request.SpaceId.Trim(), cancellationToken).ConfigureAwait(false);
                 spaceApp = ToAppearanceDto(space?.Settings.Appearance);
+                spaceRev = DesktopSceneStore.ComputeAppearanceRevision(space?.Settings.Appearance);
             }
 
             ScopedAppearanceDto? projectUser = null;
+            ScopedAppearanceDto? projectInherited = null;
             ScopedAppearanceDto? projectRepo = null;
+            string? projectUserRev = null;
             string? repoDigest = null;
             var repoApproved = false;
             if (!string.IsNullOrWhiteSpace(request.ProjectId))
             {
                 var project = await _store.Projects.GetByIdAsync(request.ProjectId.Trim(), cancellationToken).ConfigureAwait(false);
-                projectUser = ToAppearanceDto(project?.EffectiveAppearance);
+                projectUser = ToAppearanceDto(project?.Appearance);
+                projectInherited = ToAppearanceDto(project?.InheritedAppearance);
+                projectUserRev = DesktopSceneStore.ComputeAppearanceRevision(project?.Appearance);
                 var (repo, digest, approved) = _store.LoadRepoAppearance(project);
                 projectRepo = ToAppearanceDto(repo);
                 repoDigest = digest;
@@ -94,7 +100,14 @@ internal sealed class ScenesService
             }
 
             var sessionPreview = _store.GetSessionPreview(request.SessionId);
-            return new("ok", _store.ScenesDisabled, global, spaceApp, projectUser, projectRepo, repoDigest, sessionPreview, repoApproved, null);
+            return new("ok", _store.ScenesDisabled, global, spaceApp, projectUser, projectRepo, repoDigest, sessionPreview, repoApproved, null)
+            {
+                ProjectInherited = projectInherited,
+                GlobalRevision = _store.ComputeGlobalRevision(),
+                SpaceRevision = spaceRev,
+                ProjectUserRevision = projectUserRev,
+                ProjectRepoRevision = repoDigest?[..Math.Min(16, repoDigest.Length)] ?? "empty",
+            };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception)
@@ -117,41 +130,57 @@ internal sealed class ScenesService
                 case "global":
                 {
                     var shell = _store!.Shell;
+                    // Validate every field before mutating anything so a rejected call never partially applies.
+                    string? normScene = null;
                     if (request.Scene is not null)
                     {
-                        var norm = ScopedAppearance.NormalizeSceneValue(request.Scene);
-                        if (norm is null) return new("invalid", "Invalid scene reference.");
-                        shell.SetScene(norm);
+                        normScene = ScopedAppearance.NormalizeSceneValue(request.Scene);
+                        if (normScene is null) return new("invalid", "Invalid scene reference.");
                     }
 
+                    if (request.Motion is { } checkMotion && !DesktopPreferences.IsSceneMotion(checkMotion.Trim().ToLowerInvariant()))
+                        return new("invalid", "Motion must be auto, on, or off.");
+                    if (request.TimelineOpacity is { } checkTl
+                        && checkTl is < ScopedAppearance.MinimumTimelineOpacity or > ScopedAppearance.MaximumOpacity)
+                        return new("invalid", "Timeline opacity is out of range.");
+                    if (request.PromptOpacity is { } checkPr
+                        && checkPr is < ScopedAppearance.MinimumPromptOpacity or > ScopedAppearance.MaximumOpacity)
+                        return new("invalid", "Prompt opacity is out of range.");
+
+                    if (!string.IsNullOrWhiteSpace(request.ExpectedRevision)
+                        && !string.Equals(_store.ComputeGlobalRevision(), request.ExpectedRevision, StringComparison.Ordinal))
+                        return new("conflict", "Global scene settings changed in another window; reload and try again.");
+
+                    if (normScene is not null) shell.SetScene(normScene);
                     if (request.MatchSceneTheme is { } match) shell.SetMatchSceneTheme(match);
-                    if (request.Motion is { } motion)
-                    {
-                        if (!shell.SetSceneMotion(motion)) return new("invalid", "Motion must be auto, on, or off.");
-                    }
-
+                    if (request.Motion is { } motion) shell.SetSceneMotion(motion);
                     if (request.CustomOpacity is { } customOp) shell.SetSceneCustomOpacity(customOp);
-                    if (request.TimelineOpacity is { } tl)
-                    {
-                        if (!shell.SetSceneTimelineOpacity(tl)) return new("invalid", "Timeline opacity is out of range.");
-                    }
+                    if (request.TimelineOpacity is { } tl) shell.SetSceneTimelineOpacity(tl);
+                    if (request.PromptOpacity is { } pr) shell.SetScenePromptOpacity(pr);
 
-                    if (request.PromptOpacity is { } pr)
-                    {
-                        if (!shell.SetScenePromptOpacity(pr)) return new("invalid", "Prompt opacity is out of range.");
-                    }
-
-                    _store.Notify("selection", request.Scene);
+                    _store.Notify("selection", normScene ?? request.Scene);
                     return new("ok", null);
                 }
                 case "space":
                 {
                     if (string.IsNullOrWhiteSpace(request.SpaceId) || !SpaceDescriptor.IsValidId(request.SpaceId.Trim()))
                         return new("invalid", "A valid space id is required.");
+                    var spaceId = request.SpaceId.Trim();
                     var next = FromAppearanceDto(request.Appearance);
                     if (next is not null && next.Problem() is { } problem) return new("invalid", problem);
-                    var change = await _store!.Spaces.UpdateSettingsAsync(request.SpaceId.Trim(),
-                        s => s with { Appearance = next?.Sanitized() }, cancellationToken).ConfigureAwait(false);
+                    var conflicted = false;
+                    var change = await _store!.Spaces.UpdateSettingsAsync(spaceId, s =>
+                    {
+                        if (!string.IsNullOrWhiteSpace(request.ExpectedRevision)
+                            && !string.Equals(DesktopSceneStore.ComputeAppearanceRevision(s.Appearance), request.ExpectedRevision, StringComparison.Ordinal))
+                        {
+                            conflicted = true;
+                            return s;
+                        }
+
+                        return s with { Appearance = next?.Sanitized() };
+                    }, cancellationToken).ConfigureAwait(false);
+                    if (conflicted) return new("conflict", "Space appearance changed elsewhere; reload and try again.");
                     if (!change.Succeeded) return new("write_failed", change.Message);
                     _store.Notify("selection", next?.Scene);
                     return new("ok", null);
@@ -159,9 +188,18 @@ internal sealed class ScenesService
                 case "project-user":
                 {
                     if (string.IsNullOrWhiteSpace(request.ProjectId)) return new("invalid", "A project id is required.");
+                    var projectId = request.ProjectId.Trim();
                     var next = FromAppearanceDto(request.Appearance);
                     if (next is not null && next.Problem() is { } problem) return new("invalid", problem);
-                    var status = await _store!.Projects.UpdateAppearanceAsync(request.ProjectId.Trim(), next?.Sanitized(), cancellationToken).ConfigureAwait(false);
+                    if (!string.IsNullOrWhiteSpace(request.ExpectedRevision))
+                    {
+                        var existing = await _store!.Projects.GetByIdAsync(projectId, cancellationToken).ConfigureAwait(false);
+                        var currentRev = DesktopSceneStore.ComputeAppearanceRevision(existing?.Appearance);
+                        if (!string.Equals(currentRev, request.ExpectedRevision, StringComparison.Ordinal))
+                            return new("conflict", "Project appearance changed elsewhere; reload and try again.");
+                    }
+
+                    var status = await _store!.Projects.UpdateAppearanceAsync(projectId, next?.Sanitized(), cancellationToken).ConfigureAwait(false);
                     if (status is not (ProjectSpacesStatus.Updated or ProjectSpacesStatus.Unchanged))
                         return new("write_failed", $"Project appearance could not be saved ({status}).");
                     _store.Notify("selection", next?.Scene);
@@ -175,6 +213,14 @@ internal sealed class ScenesService
                     if (project.Archived) return new("invalid", "Archived projects are read-only.");
                     var next = FromAppearanceDto(request.Appearance);
                     if (next is not null && next.Problem() is { } problem) return new("invalid", problem);
+                    if (!string.IsNullOrWhiteSpace(request.ExpectedRevision))
+                    {
+                        var (_, currentDigest, _) = _store.LoadRepoAppearance(project);
+                        var currentRev = currentDigest?[..Math.Min(16, currentDigest.Length)] ?? "empty";
+                        if (!string.Equals(currentRev, request.ExpectedRevision, StringComparison.Ordinal))
+                            return new("conflict", "Repository appearance changed on disk; reload and try again.");
+                    }
+
                     var sanitized = next?.Sanitized();
                     _store.ConfigStore.SaveProjectAppearance(project.ProjectPath, sanitized);
                     if (sanitized is not null) _store.ApproveRepoAppearance(project.ProjectPath, sanitized.ComputeContentDigest());
@@ -362,26 +408,58 @@ internal sealed class ScenesService
         }
     }
 
-    /// <summary>Streams scene catalog, selection, trust, and session-preview invalidations to the page.</summary>
-    [NeoRpcMethod("watch")]
-    public NeoRpcChannel<SceneWatchEvent> Watch(ScenesWatchRequest request, CancellationToken cancellationToken)
+    /// <summary>Reports the active window's resolved appearance so <c>alta scene current</c> reflects the live window.</summary>
+    [NeoRpcMethod("reportEffective")]
+    public SceneStatusResponse ReportEffective(SceneEffectiveReportRequest request, NeoRpcContext context)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return new(WatchAsync(request, cancellationToken), DesktopJsonContext.Default.SceneWatchEvent);
+        if (Refuse(request.ExpectedEpoch) is { } refused) return new(refused, null);
+        var label = string.IsNullOrWhiteSpace(context.ViewLabel) ? Windows.DesktopWindows.MainLabel : context.ViewLabel;
+        _store!.ReportWindowState(new ReportedWindowSceneState(
+            ViewLabel: label,
+            SessionId: request.SessionId,
+            SpaceId: request.SpaceId,
+            ProjectId: request.ProjectId,
+            SceneRef: string.IsNullOrWhiteSpace(request.SceneRef) ? ScopedAppearance.SceneNone : request.SceneRef,
+            SceneName: request.SceneName,
+            SceneSource: string.IsNullOrWhiteSpace(request.SceneSource) ? "global" : request.SceneSource,
+            MatchSceneTheme: request.MatchSceneTheme,
+            Theme: request.Theme is "light" ? "light" : "dark",
+            Darker: request.Darker,
+            ColorScheme: string.IsNullOrWhiteSpace(request.ColorScheme) ? "blueprint" : request.ColorScheme,
+            Motion: DesktopPreferences.IsSceneMotion(request.Motion) ? request.Motion! : "auto",
+            CustomOpacity: request.CustomOpacity,
+            TimelineOpacity: Math.Clamp(request.TimelineOpacity, ScopedAppearance.MinimumTimelineOpacity, ScopedAppearance.MaximumOpacity),
+            PromptOpacity: Math.Clamp(request.PromptOpacity, ScopedAppearance.MinimumPromptOpacity, ScopedAppearance.MaximumOpacity),
+            BaselineTheme: request.BaselineTheme is "light" ? "light" : "dark",
+            BaselineDarker: request.BaselineDarker,
+            BaselineColorScheme: string.IsNullOrWhiteSpace(request.BaselineColorScheme) ? "blueprint" : request.BaselineColorScheme,
+            UpdatedAtUtc: DateTimeOffset.UtcNow));
+        return new("ok", null);
+    }
+
+    /// <summary>Streams scene catalog, selection, trust, and session-preview invalidations to the page.</summary>
+    [NeoRpcMethod("watch")]
+    public NeoRpcChannel<SceneWatchEvent> Watch(ScenesWatchRequest request, NeoRpcContext context, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return new(WatchAsync(request, context.ViewLabel, cancellationToken), DesktopJsonContext.Default.SceneWatchEvent);
     }
 
     internal async IAsyncEnumerable<SceneWatchEvent> WatchAsync(
         ScenesWatchRequest request,
-        [EnumeratorCancellation] CancellationToken cancellationToken)
+        string? viewLabel = null,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (Refuse(request.ExpectedEpoch) is not null) yield break;
 
-        var notices = Channel.CreateBounded<SceneStoreChange>(new BoundedChannelOptions(4)
+        var overflowed = 0;
+        var notices = Channel.CreateBounded<SceneStoreChange>(new BoundedChannelOptions(16)
         {
             FullMode = BoundedChannelFullMode.DropOldest,
             SingleReader = true,
-        });
+        }, _ => Interlocked.Exchange(ref overflowed, 1));
         void OnChanged(SceneStoreChange change) => notices.Writer.TryWrite(change);
         _store!.Changed += OnChanged;
         try
@@ -391,12 +469,15 @@ internal sealed class ScenesService
             await foreach (var change in notices.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (Interlocked.Exchange(ref overflowed, 0) != 0)
+                    yield return new SceneWatchEvent(++revision, "resync", null, null);
                 yield return new SceneWatchEvent(++revision, change.Kind, change.SceneRef, change.SessionId);
             }
         }
         finally
         {
             _store.Changed -= OnChanged;
+            if (!string.IsNullOrWhiteSpace(viewLabel)) _store.ForgetWindow(viewLabel);
         }
     }
 
@@ -477,8 +558,55 @@ internal sealed record ScopedAppearanceDto(string? Scene, bool? MatchSceneTheme,
 internal sealed record SceneSelectionRequest(
     string? ExpectedEpoch, string? Target, string? SpaceId = null, string? ProjectId = null, string? SessionId = null,
     string? Scene = null, bool? MatchSceneTheme = null, string? Motion = null, bool? CustomOpacity = null,
-    int? TimelineOpacity = null, int? PromptOpacity = null, ScopedAppearanceDto? Appearance = null);
+    int? TimelineOpacity = null, int? PromptOpacity = null, ScopedAppearanceDto? Appearance = null)
+{
+    /// <summary>Optional optimistic-concurrency revision returned by <c>scenes.resolve</c>.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExpectedRevision { get; init; }
+}
+
 internal sealed record SceneResolveResponse(
     string Status, bool ScenesDisabled, SceneGlobalPreferencesDto? Global, ScopedAppearanceDto? Space,
     ScopedAppearanceDto? ProjectUser, ScopedAppearanceDto? ProjectRepo, string? ProjectRepoDigest,
-    string? SessionPreview, bool ProjectRepoApproved, string? Message);
+    string? SessionPreview, bool ProjectRepoApproved, string? Message)
+{
+    /// <summary>Inherited ancestor monorepo appearance (separate from local <c>ProjectUser</c>).</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ScopedAppearanceDto? ProjectInherited { get; init; }
+
+    /// <summary>Optimistic-concurrency revision token for global scene preferences.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? GlobalRevision { get; init; }
+
+    /// <summary>Optimistic-concurrency revision token for space appearance.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? SpaceRevision { get; init; }
+
+    /// <summary>Optimistic-concurrency revision token for personal project appearance.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ProjectUserRevision { get; init; }
+
+    /// <summary>Optimistic-concurrency revision token for repository appearance.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ProjectRepoRevision { get; init; }
+}
+
+internal sealed record SceneEffectiveReportRequest(
+    string? ExpectedEpoch,
+    string? SessionId,
+    string? SpaceId,
+    string? ProjectId,
+    string? SceneRef,
+    string? SceneName,
+    string? SceneSource,
+    bool MatchSceneTheme,
+    string? Theme,
+    bool Darker,
+    string? ColorScheme,
+    string? Motion,
+    bool CustomOpacity,
+    int TimelineOpacity,
+    int PromptOpacity,
+    string? BaselineTheme,
+    bool BaselineDarker,
+    string? BaselineColorScheme);

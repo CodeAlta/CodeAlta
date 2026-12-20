@@ -32,40 +32,74 @@ internal sealed class DesktopAltaScenes : IAltaScenes
         var (repoApp, _, repoApproved) = _store.LoadRepoAppearance(project);
         var prefs = _store.Shell.Preferences;
 
+        // Return live reported window state when an open window is currently showing this session (or main window when omitted).
+        if (!_store.ScenesDisabled && _store.FindReportedWindowForSession(sessionId) is { } live
+            && (string.IsNullOrWhiteSpace(spaceId) || string.Equals(live.SpaceId, effectiveSpaceId, StringComparison.OrdinalIgnoreCase))
+            && (string.IsNullOrWhiteSpace(projectId) || string.Equals(live.ProjectId, project?.Id, StringComparison.OrdinalIgnoreCase)))
+        {
+            return new AltaSceneCurrentSnapshot(
+                SessionId: live.SessionId ?? sessionId,
+                SpaceId: live.SpaceId ?? effectiveSpaceId,
+                ProjectId: live.ProjectId ?? project?.Id,
+                SceneRef: string.Equals(live.SceneRef, ScopedAppearance.SceneNone, StringComparison.OrdinalIgnoreCase) ? null : live.SceneRef,
+                SceneName: live.SceneName,
+                SceneSource: live.SceneSource,
+                UnresolvedSceneRef: null,
+                UnresolvedReason: null,
+                MatchSceneTheme: live.MatchSceneTheme,
+                Theme: live.Theme,
+                Darker: live.Darker,
+                ColorScheme: live.ColorScheme,
+                Motion: live.Motion,
+                CustomOpacity: live.CustomOpacity,
+                TimelineOpacity: live.TimelineOpacity,
+                PromptOpacity: live.PromptOpacity,
+                StateSource: "window",
+                ViewLabel: live.ViewLabel);
+        }
+
         var sessionPreview = _store.GetSessionPreview(sessionId);
 
-        // Determine winning scene ref & source in strict order: session > project-user > project-repo(approved) > space > global.
+        // Determine winning scene ref, rank & source in strict order:
+        // session (5) > project-user (4) > project-repo(approved) (3) > space (2) > global (1).
         string? rawRef = null;
         var source = "global";
+        var sceneRank = 1;
         if (_store.ScenesDisabled)
         {
             rawRef = ScopedAppearance.SceneNone;
             source = "disabled-flag";
+            sceneRank = 6;
         }
         else if (sessionPreview is not null)
         {
             rawRef = sessionPreview;
             source = "session";
+            sceneRank = 5;
         }
         else if (project?.EffectiveAppearance?.Scene is { } projUserScene)
         {
             rawRef = projUserScene;
             source = "project-user";
+            sceneRank = 4;
         }
         else if (repoApproved && repoApp?.Scene is { } repoScene)
         {
             rawRef = repoScene;
             source = "project-repo";
+            sceneRank = 3;
         }
         else if (space?.Settings.Appearance?.Scene is { } spaceScene)
         {
             rawRef = spaceScene;
             source = "space";
+            sceneRank = 2;
         }
         else
         {
             rawRef = prefs.Scene;
             source = "global";
+            sceneRank = 1;
         }
 
         SceneCatalogEntry? resolved = null;
@@ -90,28 +124,54 @@ internal sealed class DesktopAltaScenes : IAltaScenes
             }
         }
 
+        var (baseTheme, baseDarker, baseScheme) = _store.GetBaselineAppearance();
+
         var matchTheme = project?.EffectiveAppearance?.MatchSceneTheme
             ?? (repoApproved ? repoApp?.MatchSceneTheme : null)
             ?? space?.Settings.Appearance?.MatchSceneTheme
             ?? prefs.MatchSceneTheme;
 
-        var theme = project?.EffectiveAppearance?.Theme
-            ?? (repoApproved ? repoApp?.Theme : null)
-            ?? space?.Settings.Appearance?.Theme
-            ?? (matchTheme ? resolved?.Descriptor.Appearance.PreferredTheme : null)
-            ?? "dark";
+        // Per-property precedence (Plan §6.2): explicit scoped overrides at rank >= sceneRank win over matched scene
+        // recommendation; global baseline (rank 0) yields to matched scene recommendation when matchTheme is ON.
+        static T ResolveProp<T>(T? projUser, T? projRepo, T? spaceVal, T? sceneRec, bool matchOn, int sRank, T baseline)
+            where T : class
+        {
+            if (projUser is not null && 4 >= sRank) return projUser;
+            if (projRepo is not null && 3 >= sRank) return projRepo;
+            if (spaceVal is not null && 2 >= sRank) return spaceVal;
+            if (matchOn && sceneRec is not null) return sceneRec;
+            return projUser ?? projRepo ?? spaceVal ?? baseline;
+        }
 
-        var darker = project?.EffectiveAppearance?.Darker
-            ?? (repoApproved ? repoApp?.Darker : null)
-            ?? space?.Settings.Appearance?.Darker
-            ?? (matchTheme ? resolved?.Descriptor.Appearance.PreferredDarker : null)
-            ?? false;
+        static bool ResolveBool(bool? projUser, bool? projRepo, bool? spaceVal, bool? sceneRec, bool matchOn, int sRank, bool baseline)
+        {
+            if (projUser.HasValue && 4 >= sRank) return projUser.Value;
+            if (projRepo.HasValue && 3 >= sRank) return projRepo.Value;
+            if (spaceVal.HasValue && 2 >= sRank) return spaceVal.Value;
+            if (matchOn && sceneRec.HasValue) return sceneRec.Value;
+            return projUser ?? projRepo ?? spaceVal ?? baseline;
+        }
 
-        var scheme = project?.EffectiveAppearance?.ColorScheme
-            ?? (repoApproved ? repoApp?.ColorScheme : null)
-            ?? space?.Settings.Appearance?.ColorScheme
-            ?? (matchTheme ? resolved?.Descriptor.Appearance.PreferredColorScheme : null)
-            ?? "blueprint";
+        var theme = ResolveProp(
+            project?.EffectiveAppearance?.Theme,
+            repoApproved ? repoApp?.Theme : null,
+            space?.Settings.Appearance?.Theme,
+            resolved?.Descriptor.Appearance.PreferredTheme,
+            matchTheme, sceneRank, baseTheme);
+
+        var darker = ResolveBool(
+            project?.EffectiveAppearance?.Darker,
+            repoApproved ? repoApp?.Darker : null,
+            space?.Settings.Appearance?.Darker,
+            resolved?.Descriptor.Appearance.PreferredDarker,
+            matchTheme, sceneRank, baseDarker);
+
+        var scheme = ResolveProp(
+            project?.EffectiveAppearance?.ColorScheme,
+            repoApproved ? repoApp?.ColorScheme : null,
+            space?.Settings.Appearance?.ColorScheme,
+            resolved?.Descriptor.Appearance.PreferredColorScheme,
+            matchTheme, sceneRank, baseScheme);
 
         var isLight = string.Equals(theme, "light", StringComparison.OrdinalIgnoreCase);
         var defaultTl = resolved?.Descriptor.Surface.TimelineOpacity
@@ -296,6 +356,7 @@ internal sealed class DesktopAltaScenes : IAltaScenes
 
     public async Task<AltaSceneOperationResult> ApplyScopeAsync(
         SceneScope scope, string? reference, bool clearToInherit, bool? matchSceneTheme, int? timelineOpacity, int? promptOpacity,
+        bool clearTimelineOpacity, bool clearPromptOpacity,
         string? spaceId, string? projectId, bool writeToRepoConfig, CancellationToken cancellationToken = default)
     {
         string? canonical = null;
@@ -330,8 +391,8 @@ internal sealed class DesktopAltaScenes : IAltaScenes
                         Theme: cur.Theme,
                         Darker: cur.Darker,
                         ColorScheme: cur.ColorScheme,
-                        TimelineOpacity: timelineOpacity ?? cur.TimelineOpacity,
-                        PromptOpacity: promptOpacity ?? cur.PromptOpacity).Sanitized();
+                        TimelineOpacity: clearTimelineOpacity ? null : timelineOpacity ?? cur.TimelineOpacity,
+                        PromptOpacity: clearPromptOpacity ? null : promptOpacity ?? cur.PromptOpacity).Sanitized();
                     return settings with { Appearance = next };
                 }, cancellationToken).ConfigureAwait(false);
                 if (!change.Succeeded) return new(false, "scene.applyFailed", change.Message ?? "Could not update space appearance.");
@@ -357,8 +418,8 @@ internal sealed class DesktopAltaScenes : IAltaScenes
                         Theme: cur.Theme,
                         Darker: cur.Darker,
                         ColorScheme: cur.ColorScheme,
-                        TimelineOpacity: timelineOpacity ?? cur.TimelineOpacity,
-                        PromptOpacity: promptOpacity ?? cur.PromptOpacity).Sanitized();
+                        TimelineOpacity: clearTimelineOpacity ? null : timelineOpacity ?? cur.TimelineOpacity,
+                        PromptOpacity: clearPromptOpacity ? null : promptOpacity ?? cur.PromptOpacity).Sanitized();
                     _store.ConfigStore.SaveProjectAppearance(project.ProjectPath, next);
                 }
                 else
@@ -370,8 +431,8 @@ internal sealed class DesktopAltaScenes : IAltaScenes
                         Theme: cur.Theme,
                         Darker: cur.Darker,
                         ColorScheme: cur.ColorScheme,
-                        TimelineOpacity: timelineOpacity ?? cur.TimelineOpacity,
-                        PromptOpacity: promptOpacity ?? cur.PromptOpacity).Sanitized();
+                        TimelineOpacity: clearTimelineOpacity ? null : timelineOpacity ?? cur.TimelineOpacity,
+                        PromptOpacity: clearPromptOpacity ? null : promptOpacity ?? cur.PromptOpacity).Sanitized();
                     var status = await _store.Projects.UpdateAppearanceAsync(project.Id, next, cancellationToken).ConfigureAwait(false);
                     if (status is not (ProjectSpacesStatus.Updated or ProjectSpacesStatus.Unchanged))
                         return new(false, "scene.applyFailed", $"Could not update project appearance ({status}).");

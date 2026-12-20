@@ -105,10 +105,16 @@ internal sealed class SpacesService
     // lists the other spaces only, so the new space does not get it either.
     private async Task<SpaceChange> CopySetupAsync(SpaceDescriptor source, string targetId)
     {
+        var copiedAppearance = source.Settings.Appearance is { IsEmpty: false } sourceAppearance
+            ? (sourceAppearance.Scene is { } s && s.StartsWith($"space:{source.Id}/", StringComparison.OrdinalIgnoreCase)
+                ? (sourceAppearance with { Scene = null }) is { IsEmpty: false } remaining ? remaining : null
+                : sourceAppearance)
+            : null;
         var settings = await _catalog!.UpdateSettingsAsync(targetId, settings => settings with
         {
             NewSessions = source.Settings.NewSessions,
             Tools = source.Settings.Tools,
+            Appearance = copiedAppearance,
         }, CancellationToken.None).ConfigureAwait(false);
         if (!settings.Succeeded || ConfigStore is not { } store) return settings;
         await _assignGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
@@ -161,8 +167,8 @@ internal sealed class SpacesService
     {
         ArgumentNullException.ThrowIfNull(request);
         var id = request.Id ?? string.Empty;
-        var preserveScenes = !(request.DeleteScenes ?? false);
-        var deleted = await ChangeAsync(request.ExpectedEpoch, () => _catalog!.DeleteAsync(id, preserveScenes, cancellationToken)).ConfigureAwait(false);
+        var deleteScenes = request.DeleteScenes ?? false;
+        var deleted = await ChangeAsync(request.ExpectedEpoch, () => _catalog!.DeleteAsync(id, deleteScenes, cancellationToken)).ConfigureAwait(false);
         if (deleted.Status != "ok") return deleted;
         SpaceDeleted?.Invoke(id);
         if (_moveChats is null) return deleted;
