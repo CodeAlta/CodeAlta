@@ -8,6 +8,7 @@ import { AppIcon } from "../AppIcon";
 import { AppWindow } from "../AppWindow";
 import { MarkdownContent, MarkdownLinksContext } from "../MarkdownContent";
 import { StarOnGitHub } from "../StarOnGitHub";
+import { updateInstallBusy, updateInstallProgress, type UpdateInstallView } from "../UpdateNotice";
 import { useShellLanguage } from "../shellLanguage";
 import { createReleaseNotesImages, matchesRelease, sameVersion, shownVersion } from "./releaseNotes";
 import "./releaseNotes.css";
@@ -24,10 +25,11 @@ export type ReleaseNotesUpdate = Readonly<{ version: string; canInstall: boolean
  * version and whether a newer one is out, a search of the versions, and the notes of the chosen one. It opens at startup
  * once after an update, unless the person ticked "Don't show again on startup".
  */
-export function ReleaseNotesDialog({ version: initial = null, api = releaseNotes, update = null, onInstallUpdate, hideOnStartup, onHideOnStartup, onClose }: {
+export function ReleaseNotesDialog({ version: initial = null, api = releaseNotes, update = null, updateInstall = null, onInstallUpdate, onRestartUpdate, hideOnStartup, onHideOnStartup, onClose }: {
   /** The version shown first; null for the running one, else the latest. */
   version?: string | null; api?: ReleaseNotesApi;
-  update?: ReleaseNotesUpdate | null; onInstallUpdate?: () => void;
+  update?: ReleaseNotesUpdate | null; updateInstall?: UpdateInstallView | null;
+  onInstallUpdate?: () => void; onRestartUpdate?: () => void;
   hideOnStartup: boolean; onHideOnStartup: (hide: boolean) => void; onClose: () => void;
 }) {
   const { t, locale } = useShellLanguage();
@@ -94,7 +96,7 @@ export function ReleaseNotesDialog({ version: initial = null, api = releaseNotes
           <Button className="release-notes-version" icon={<AppIcon name="tag" size={15} />} endIcon={<AppIcon name="chevronDown" size={14} />}
             aria-label={t("Version")} text={chosen ? chosen.version : t("Version")} disabled={releases.length === 0} />
         </Select>
-        <RunningVersion list={list} update={update} onInstallUpdate={onInstallUpdate} onShowLatest={() => latest && setSelected(latest)} />
+        <RunningVersion list={list} update={update} updateInstall={updateInstall} onInstallUpdate={onInstallUpdate} onRestartUpdate={onRestartUpdate} onShowLatest={() => latest && setSelected(latest)} />
       </header>
       <article className="release-notes-article" aria-busy={!notes || undefined}>
         {list?.status === "failed" ? <NonIdealState icon={<AppIcon name="warning" size={34} />} title={t("The release notes could not be read from GitHub.")}
@@ -130,8 +132,9 @@ export function ReleaseNotesDialog({ version: initial = null, api = releaseNotes
 }
 
 /** The running version, and whether it is the latest one or a newer one is out, with the way to it. */
-function RunningVersion({ list, update, onInstallUpdate, onShowLatest }: {
-  list: ReleaseNotesListResponse | null; update: ReleaseNotesUpdate | null; onInstallUpdate?: () => void; onShowLatest: () => void;
+function RunningVersion({ list, update, updateInstall, onInstallUpdate, onRestartUpdate, onShowLatest }: {
+  list: ReleaseNotesListResponse | null; update: ReleaseNotesUpdate | null; updateInstall?: UpdateInstallView | null;
+  onInstallUpdate?: () => void; onRestartUpdate?: () => void; onShowLatest: () => void;
 }) {
   const { t } = useShellLanguage();
   const version = shownVersion(list?.currentVersion ?? "");
@@ -142,12 +145,22 @@ function RunningVersion({ list, update, onInstallUpdate, onShowLatest }: {
     <span>{t("You run a pre-release of CodeAlta, {version}, built after {latest}.", { version, latest: list.latestVersion! })}</span></span>;
   if (list.isLatest === true) return <span className="release-notes-running" data-state="latest">
     <AppIcon name="done" size={16} /><span>{t("You run CodeAlta {version}, the latest version.", { version })}</span></span>;
-  if (list.isLatest === false && list.latestVersion) return <span className="release-notes-running" data-state="behind">
-    <AppIcon name="whatsNew" size={16} /><span>{t("CodeAlta {latest} is out: you run {version}.", { latest: list.latestVersion, version })}</span>
-    <Button size="small" variant="minimal" text={t("What's new")} onClick={onShowLatest} />
-    {update?.canInstall && onInstallUpdate && <Button size="small" intent="primary" icon={<AppIcon name="download" size={14} />}
-      text={t("Update to {version}", { version: update.version })} onClick={onInstallUpdate} />}
-  </span>;
+  if (list.isLatest === false && list.latestVersion) {
+    const busy = updateInstallBusy(updateInstall);
+    const ready = updateInstall?.state === "ready" || updateInstall?.state === "restarting";
+    const restarting = updateInstall?.state === "restarting";
+    const progress = updateInstallProgress(updateInstall);
+    return <span className="release-notes-running" data-state="behind">
+      <AppIcon name="whatsNew" size={16} /><span>{t("CodeAlta {latest} is out: you run {version}.", { latest: list.latestVersion, version })}</span>
+      <Button size="small" variant="minimal" text={t("What's new")} onClick={onShowLatest} />
+      {update?.canInstall && (ready && onRestartUpdate
+        ? <Button size="small" intent="success" icon={<AppIcon name="refresh" size={14} />} disabled={restarting}
+            text={restarting ? t("Restarting…") : t("Restart")} onClick={onRestartUpdate} />
+        : onInstallUpdate && <Button size="small" intent="primary" icon={<AppIcon name="download" size={14} />} disabled={busy}
+            text={busy ? (progress !== null ? `${t("Updating…")} ${Math.round(progress * 100)}%` : t("Updating…")) : t("Update to {version}", { version: update.version })}
+            onClick={onInstallUpdate} />)}
+    </span>;
+  }
   return <span className="release-notes-running" data-state="development" title={list.currentVersion}><AppIcon name="code" size={16} />
     <span>{t("You run a development build of CodeAlta, {version}.", { version })}</span></span>;
 }

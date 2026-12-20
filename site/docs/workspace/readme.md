@@ -279,7 +279,7 @@ In CodeAlta Desktop, About also says which .NET CodeAlta runs with: the version 
 
 CodeAlta checks NuGet for a newer package at startup; CodeAlta Desktop checks again every ten minutes and when you open About. A notice gives the new version and its release notes:
 
-- CodeAlta Desktop: **Update and restart** runs `dotnet tool update -g CodeAlta` and starts again.
+- CodeAlta Desktop: **Update** downloads and installs the new version while CodeAlta stays open, then **Restart** switches to it immediately.
 - CodeAlta TUI: the notice shows `dotnet tool update -g CodeAlta.Tui` to copy, and prints it again when you exit.
 
 ### Release notes

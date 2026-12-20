@@ -1141,28 +1141,34 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
 
     // Look for a newer version at startup and periodically while the desktop runs. An instance
     // on explicit roots is automation and stays off the network.
-    // Only an installed tool can replace itself: a helper waits for this process to end, runs
-    // the update and starts CodeAlta again.
+    // Only an installed tool can replace itself: packages are downloaded with progress and installed
+    // locally before exiting, so restart only rewires the staged folder and relaunches immediately.
     private AppUpdateService StartAppUpdate(OwnedDesktopState state)
     {
         var shell = state.Shell;
         var updateLauncher = options.Developer ? null : DesktopIntegration.InstalledLauncher(AppContext.BaseDirectory, OperatingSystem.IsWindows());
         var updateDotnet = DesktopUpdateInstaller.DotnetPath();
+        var runningVersionDir = updateLauncher is null ? null
+            : DesktopUpdateStager.InstalledVersionDirectory(AppContext.BaseDirectory, AppUpdateService.PackageId, OperatingSystem.IsWindows());
         var selfUpdate = updateLauncher is not null && updateDotnet is not null && File.Exists(updateLauncher);
+        if (state.Roots.Home is null && !options.Developer)
+            _ = Task.Run(() => DesktopUpdateInstaller.CleanupStaleArtifacts(options.DataRoot, updateLauncher, runningVersionDir, AppUpdateService.PackageId));
+        var stager = !selfUpdate ? null : new DesktopUpdateStager(AppUpdateService.PackageId, options.DataRoot, updateLauncher!, updateDotnet!, runningVersionDir);
         var service = state.Roots.Home is not null ? new AppUpdateService() : new AppUpdateService(DesktopCommandLine.Version)
         {
             Installed = DesktopUpdateInstaller.ConsumeResult(options.DataRoot),
-            Install = !selfUpdate ? null : prerelease =>
+            Prepare = stager is null ? null : stager.StageAsync,
+            ApplyStaged = !selfUpdate ? null : staged =>
             {
                 // The entry of the desktop is one for the computer; the application starts again on its profile.
-                if (!DesktopUpdateInstaller.Start(options.DataRoot, options.IntegrationRoot ?? options.DataRoot, updateLauncher!, updateDotnet!,
-                    CodeAltaNuGetUpdateChecker.UpdateArguments(AppUpdateService.PackageId, prerelease), DesktopCommandLine.RelaunchArguments(options))) return false;
+                if (!DesktopUpdateInstaller.StartApply(options.DataRoot, options.IntegrationRoot ?? options.DataRoot, staged,
+                    DesktopCommandLine.RelaunchArguments(options))) return false;
                 // The workspace exits in its own way, with its questions; the configuration editor has none to ask.
                 if (shell.HasWorkspace) shell.RequestUserExit();
                 else shell.RequestExit(confirmed: true);
                 return true;
             },
-            CancelInstall = () => DesktopUpdateInstaller.Cancel(options.DataRoot),
+            CancelApply = () => DesktopUpdateInstaller.Cancel(options.DataRoot),
         };
         service.Start();
         return service;

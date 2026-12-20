@@ -6,10 +6,10 @@ using XenoAtom.Logging;
 namespace CodeAlta.Desktop;
 
 /// <summary>
-/// Updates the installed tool on the user's behalf. A tool cannot be replaced while it runs, so the work is
-/// handed to a small script that outlives the application: it waits for this process to end, runs
-/// <c>dotnet tool update</c>, records how that went, and starts CodeAlta again. The update itself is the
-/// SDK's: it either completes or leaves the installed version in place.
+/// Wires a locally staged CodeAlta tool version into the .NET global tool store once the running application
+/// exits, then launches the new version immediately. Because packages are already downloaded and unpacked by
+/// <see cref="DesktopUpdateStager"/> before exit, the post-exit helper only renames the staged version folder,
+/// swaps the launcher, cleans up the previous version, and starts CodeAlta again.
 /// </summary>
 internal static class DesktopUpdateInstaller
 {
@@ -26,16 +26,17 @@ internal static class DesktopUpdateInstaller
     }
 
     /// <summary>
-    /// The Windows script. It stops without updating when the application is still running after the wait,
-    /// or when <paramref name="cancel"/> appears (the user decided not to exit after all).
+    /// The Windows rewire script. It stops without touching the installed tool when the application is still
+    /// running after the wait, or when <paramref name="cancel"/> appears (the user canceled exit).
     /// </summary>
-    internal static string WindowsScript(int processId, string dotnet, IReadOnlyList<string> arguments, string log, string result, string cancel, string launcher)
-        => WindowsScript(processId, dotnet, arguments, log, result, cancel, launcher, relaunch: []);
+    internal static string WindowsApplyScript(int processId, StagedDesktopUpdate staged, string log, string result, string cancel)
+        => WindowsApplyScript(processId, staged, log, result, cancel, relaunch: []);
 
     // relaunch: the arguments the application is started again with, those that select its profile (--profile).
-    internal static string WindowsScript(int processId, string dotnet, IReadOnlyList<string> arguments, string log, string result, string cancel, string launcher,
+    internal static string WindowsApplyScript(int processId, StagedDesktopUpdate staged, string log, string result, string cancel,
         IReadOnlyList<string> relaunch)
     {
+        ArgumentNullException.ThrowIfNull(staged);
         var script = new StringBuilder();
         script.Append("@echo off\r\n");
         // The script is UTF-8: paths keep their characters whatever the console's code page.
@@ -45,64 +46,112 @@ internal static class DesktopUpdateInstaller
         script.Append(":wait\r\n");
         script.Append("if exist ").Append(BatchQuote(cancel)).Append(" exit /b 3\r\n");
         script.Append("tasklist /FI \"PID eq ").Append(processId).Append("\" /NH 2>nul | find \" ").Append(processId).Append(" \" >nul\r\n");
-        script.Append("if errorlevel 1 goto update\r\n");
+        script.Append("if errorlevel 1 goto apply\r\n");
         script.Append("set /a tries+=1\r\n");
         script.Append("if %tries% geq ").Append(WaitSeconds).Append(" exit /b 2\r\n");
         // A wait of about a second that needs no console.
         script.Append("ping -n 2 127.0.0.1 >nul\r\n");
         script.Append("goto wait\r\n");
-        script.Append(":update\r\n");
-        script.Append(BatchQuote(dotnet));
-        foreach (var argument in arguments) script.Append(' ').Append(argument);
-        script.Append(" > ").Append(BatchQuote(log)).Append(" 2>&1\r\n");
-        script.Append("> ").Append(BatchQuote(result)).Append(" echo %errorlevel%\r\n");
+        script.Append(":apply\r\n");
+        script.Append("if exist ").Append(BatchQuote(cancel)).Append(" exit /b 3\r\n");
+        var quotedLog = BatchQuote(log);
+        var quotedTarget = BatchQuote(staged.TargetVersionDirectory);
+        var quotedStaged = BatchQuote(staged.StagedVersionDirectory);
+        var quotedStagedLauncher = BatchQuote(staged.StagedLauncherPath);
+        var quotedLauncher = BatchQuote(staged.LauncherPath);
+        script.Append("> ").Append(quotedLog).Append(" echo Applying CodeAlta ").Append(staged.Version.Replace("%", "%%", StringComparison.Ordinal)).Append("\r\n");
+        script.Append("if exist ").Append(quotedTarget).Append(" rmdir /s /q ").Append(quotedTarget).Append(" >> ").Append(quotedLog).Append(" 2>&1\r\n");
+        script.Append("move ").Append(quotedStaged).Append(' ').Append(quotedTarget).Append(" >> ").Append(quotedLog).Append(" 2>&1\r\n");
+        script.Append("if errorlevel 1 goto failed\r\n");
+        script.Append("copy /y ").Append(quotedStagedLauncher).Append(' ').Append(quotedLauncher).Append(" >> ").Append(quotedLog).Append(" 2>&1\r\n");
+        script.Append("if errorlevel 1 goto rollback\r\n");
+        script.Append("> ").Append(BatchQuote(result)).Append(" echo 0\r\n");
+        if (!string.IsNullOrWhiteSpace(staged.PreviousVersionDirectory))
+        {
+            var quotedOld = BatchQuote(staged.PreviousVersionDirectory);
+            script.Append("if exist ").Append(quotedOld).Append(" rmdir /s /q ").Append(quotedOld).Append(" >> ").Append(quotedLog).Append(" 2>&1\r\n");
+        }
+        var quotedStageRoot = BatchQuote(staged.StageRoot);
+        script.Append("if exist ").Append(quotedStageRoot).Append(" rmdir /s /q ").Append(quotedStageRoot).Append(" >> ").Append(quotedLog).Append(" 2>&1\r\n");
+        script.Append("goto relaunch\r\n");
+        script.Append(":rollback\r\n");
+        script.Append("move ").Append(quotedTarget).Append(' ').Append(quotedStaged).Append(" >> ").Append(quotedLog).Append(" 2>&1\r\n");
+        script.Append(":failed\r\n");
+        script.Append("> ").Append(BatchQuote(result)).Append(" echo 1\r\n");
+        script.Append(":relaunch\r\n");
         // The launcher is the SDK's script for the installed version. The helper becomes it (no call, so
         // nothing returns here): it runs in this console, which has no window, until the application's window
         // is shown (see DesktopTerminalStart).
-        script.Append(BatchQuote(launcher));
+        script.Append(quotedLauncher);
         foreach (var argument in relaunch) script.Append(' ').Append(BatchArgument(argument));
         script.Append("\r\n");
         return script.ToString();
     }
 
     /// <summary>
-    /// The macOS and Linux script; on macOS the application is started again through its bundle. On macOS the
+    /// The macOS and Linux rewire script; on macOS the application is started again through its bundle. On macOS the
     /// script runs in <see cref="MacHelperInfoPlist"/>'s bundle, a job of its own for launchd: what it leaves
     /// behind ends with it, so it becomes the launcher instead of starting it in the background. The bundle of
     /// the application starts the version <paramref name="appLink"/> names (<see cref="DesktopMacBundle"/>):
     /// the script points it at the version the launcher now starts before it opens the bundle.
     /// </summary>
-    internal static string UnixScript(int processId, string dotnet, IReadOnlyList<string> arguments, string log, string result, string cancel, string launcher, string? bundle, string? appLink, bool macOS)
-        => UnixScript(processId, dotnet, arguments, log, result, cancel, launcher, bundle, appLink, macOS, relaunch: []);
+    internal static string UnixApplyScript(int processId, StagedDesktopUpdate staged, string log, string result, string cancel, string? bundle, string? appLink, bool macOS)
+        => UnixApplyScript(processId, staged, log, result, cancel, bundle, appLink, macOS, relaunch: []);
 
     // relaunch: the arguments the application is started again with, those that select its profile (--profile). The bundle
     // is then opened as a new instance with them: an instance of the bundle on another profile may run, which open would
     // only bring to the front.
-    internal static string UnixScript(int processId, string dotnet, IReadOnlyList<string> arguments, string log, string result, string cancel, string launcher, string? bundle,
+    internal static string UnixApplyScript(int processId, StagedDesktopUpdate staged, string log, string result, string cancel, string? bundle,
         string? appLink, bool macOS, IReadOnlyList<string> relaunch)
     {
+        ArgumentNullException.ThrowIfNull(staged);
         var script = new StringBuilder();
+        var quotedCancel = DesktopIntegration.ShellQuote(cancel);
+        var quotedLog = DesktopIntegration.ShellQuote(log);
+        var quotedResult = DesktopIntegration.ShellQuote(result);
+        var quotedTarget = DesktopIntegration.ShellQuote(staged.TargetVersionDirectory);
+        var quotedStaged = DesktopIntegration.ShellQuote(staged.StagedVersionDirectory);
+        var quotedStagedLauncher = DesktopIntegration.ShellQuote(staged.StagedLauncherPath);
+        var quotedLauncher = DesktopIntegration.ShellQuote(staged.LauncherPath);
+        var quotedStageRoot = DesktopIntegration.ShellQuote(staged.StageRoot);
+
         script.Append("#!/bin/sh\n");
         script.Append("tries=0\n");
         script.Append("while kill -0 ").Append(processId).Append(" 2>/dev/null; do\n");
-        script.Append("  [ -e ").Append(DesktopIntegration.ShellQuote(cancel)).Append(" ] && exit 3\n");
+        script.Append("  [ -e ").Append(quotedCancel).Append(" ] && exit 3\n");
         script.Append("  tries=$((tries + 1))\n");
         script.Append("  [ \"$tries\" -ge ").Append(WaitSeconds).Append(" ] && exit 2\n");
-        script.Append("  sleep 1\n");
+        // Poll quickly right after exit so restart feels immediate, then fall back to 1s while a dialog is open.
+        script.Append("  if [ \"$tries\" -le 10 ]; then sleep 0.2 2>/dev/null || sleep 1; else sleep 1; fi\n");
         script.Append("done\n");
-        script.Append("[ -e ").Append(DesktopIntegration.ShellQuote(cancel)).Append(" ] && exit 3\n");
-        script.Append(DesktopIntegration.ShellQuote(dotnet));
-        foreach (var argument in arguments) script.Append(' ').Append(DesktopIntegration.ShellQuote(argument));
-        script.Append(" > ").Append(DesktopIntegration.ShellQuote(log)).Append(" 2>&1\n");
-        script.Append("echo $? > ").Append(DesktopIntegration.ShellQuote(result)).Append('\n');
+        script.Append("[ -e ").Append(quotedCancel).Append(" ] && exit 3\n");
+        script.Append("rc=0\n");
+        script.Append("{\n");
+        script.Append("  if [ -e ").Append(quotedTarget).Append(" ]; then rm -rf ").Append(quotedTarget).Append("; fi\n");
+        script.Append("  mv ").Append(quotedStaged).Append(' ').Append(quotedTarget).Append(" || rc=$?\n");
+        script.Append("  if [ \"$rc\" -eq 0 ]; then\n");
+        var moveLauncher = macOS ? "/bin/mv -fh " : "mv -f ";
+        script.Append("    ").Append(moveLauncher).Append(quotedStagedLauncher).Append(' ').Append(quotedLauncher).Append(" || rc=$?\n");
+        script.Append("    if [ \"$rc\" -ne 0 ]; then\n");
+        script.Append("      mv ").Append(quotedTarget).Append(' ').Append(quotedStaged).Append(" 2>/dev/null || true\n");
+        script.Append("    fi\n");
+        script.Append("  fi\n");
+        script.Append("} > ").Append(quotedLog).Append(" 2>&1\n");
+        script.Append("echo \"$rc\" > ").Append(quotedResult).Append('\n');
+        script.Append("if [ \"$rc\" -eq 0 ]; then\n");
+        if (!string.IsNullOrWhiteSpace(staged.PreviousVersionDirectory))
+            script.Append("  rm -rf ").Append(DesktopIntegration.ShellQuote(staged.PreviousVersionDirectory)).Append(" >> ").Append(quotedLog).Append(" 2>&1 || true\n");
+        script.Append("  rm -rf ").Append(quotedStageRoot).Append(" >> ").Append(quotedLog).Append(" 2>&1 || true\n");
+        script.Append("fi\n");
+
         var linked = "true";
         if (appLink is not null)
         {
             // The launcher is a link to the host of the installed version, beside the application.
             var link = DesktopIntegration.ShellQuote(appLink);
-            script.Append("if [ -L ").Append(link).Append(" ] && target=$(/usr/bin/readlink ").Append(DesktopIntegration.ShellQuote(launcher)).Append("); then\n");
+            script.Append("if [ -L ").Append(link).Append(" ] && target=$(/usr/bin/readlink ").Append(quotedLauncher).Append("); then\n");
             // The paths of the script are the system's own, with `/` whatever system writes the script.
-            script.Append("  case \"$target\" in /*) ;; *) target=").Append(DesktopIntegration.ShellQuote(UnixDirectory(launcher))).Append("/\"$target\" ;; esac\n");
+            script.Append("  case \"$target\" in /*) ;; *) target=").Append(DesktopIntegration.ShellQuote(UnixDirectory(staged.LauncherPath))).Append("/\"$target\" ;; esac\n");
             // Like RefreshAppLink, replace the symlink in one rename. ln -f unlinks it first, leaving a gap
             // for a concurrent launch. macOS mv -h replaces the link rather than moving into its target.
             script.Append("  next=").Append(link).Append(".update.$$\n");
@@ -119,8 +168,8 @@ internal static class DesktopUpdateInstaller
             var open = relaunch.Count == 0 ? DesktopIntegration.ShellQuote(bundle) : "-n " + DesktopIntegration.ShellQuote(bundle) + " --args" + words;
             script.Append("if [ -d ").Append(DesktopIntegration.ShellQuote(bundle)).Append(" ] && ").Append(linked).Append(" && /usr/bin/open ").Append(open).Append("; then exit 0; fi\n");
         }
-        if (macOS) script.Append("exec ").Append(DesktopIntegration.ShellQuote(launcher)).Append(words).Append(" >/dev/null 2>&1\n");
-        else script.Append("nohup ").Append(DesktopIntegration.ShellQuote(launcher)).Append(words).Append(" >/dev/null 2>&1 &\n");
+        if (macOS) script.Append("exec ").Append(quotedLauncher).Append(words).Append(" >/dev/null 2>&1\n");
+        else script.Append("nohup ").Append(quotedLauncher).Append(words).Append(" >/dev/null 2>&1 &\n");
         return script.ToString();
     }
 
@@ -168,18 +217,18 @@ internal static class DesktopUpdateInstaller
     private static readonly TimeSpan OpenPatience = TimeSpan.FromSeconds(10);
 
     /// <summary>
-    /// Starts the script for this process. The update happens once the application has exited; until then
-    /// <see cref="Cancel"/> calls it off.
+    /// Starts the rewire-and-relaunch helper for <paramref name="staged"/>. The swap happens once the
+    /// application has exited; until then <see cref="Cancel"/> calls it off while keeping the staged files.
     /// </summary>
     /// <param name="dataRoot">The data of the window of this instance, where the script and its outcome are kept.</param>
     /// <param name="integrationRoot">The root of the entry of the desktop, one for the computer, whose application link is refreshed on macOS.</param>
-    /// <param name="launcher">The launcher of the installed tool.</param>
-    /// <param name="dotnet">The <c>dotnet</c> that updates it.</param>
-    /// <param name="arguments">The arguments of <c>dotnet</c>.</param>
+    /// <param name="staged">The locally staged update ready to be wired in.</param>
     /// <param name="relaunch">The arguments the application is started again with: those that select its profile.</param>
-    /// <returns>True when the script is running.</returns>
-    internal static bool Start(string dataRoot, string integrationRoot, string launcher, string dotnet, IReadOnlyList<string> arguments, IReadOnlyList<string> relaunch)
+    /// <returns>True when the helper script is running.</returns>
+    internal static bool StartApply(string dataRoot, string integrationRoot, StagedDesktopUpdate staged, IReadOnlyList<string> relaunch)
     {
+        ArgumentNullException.ThrowIfNull(staged);
+        if (!staged.ExistsOnDisk()) return false;
         try
         {
             var folder = Folder(dataRoot);
@@ -190,7 +239,7 @@ internal static class DesktopUpdateInstaller
             if (OperatingSystem.IsWindows())
             {
                 var script = Path.Combine(folder, "update.cmd");
-                File.WriteAllText(script, WindowsScript(Environment.ProcessId, dotnet, arguments, log, result, cancel, launcher, relaunch), new UTF8Encoding(false));
+                File.WriteAllText(script, WindowsApplyScript(Environment.ProcessId, staged, log, result, cancel, relaunch), new UTF8Encoding(false));
                 start.FileName = Environment.GetEnvironmentVariable("ComSpec") is { Length: > 0 } shell ? shell : "cmd.exe";
                 start.ArgumentList.Add("/d");
                 start.ArgumentList.Add("/c");
@@ -199,7 +248,7 @@ internal static class DesktopUpdateInstaller
             else if (OperatingSystem.IsMacOS())
             {
                 var script = Path.Combine(folder, "update.sh");
-                File.WriteAllText(script, UnixScript(Environment.ProcessId, dotnet, arguments, log, result, cancel, launcher,
+                File.WriteAllText(script, UnixApplyScript(Environment.ProcessId, staged, log, result, cancel,
                     DesktopIntegration.EntryPath(), DesktopMacBundle.AppLink(integrationRoot), macOS: true, relaunch), new UTF8Encoding(false));
                 var helper = Path.Combine(folder, "CodeAlta Update.app");
                 var contents = Path.Combine(helper, "Contents");
@@ -224,7 +273,7 @@ internal static class DesktopUpdateInstaller
             else
             {
                 var script = Path.Combine(folder, "update.sh");
-                File.WriteAllText(script, UnixScript(Environment.ProcessId, dotnet, arguments, log, result, cancel, launcher, bundle: null, appLink: null, macOS: false, relaunch),
+                File.WriteAllText(script, UnixApplyScript(Environment.ProcessId, staged, log, result, cancel, bundle: null, appLink: null, macOS: false, relaunch),
                     new UTF8Encoding(false));
                 start.FileName = "/bin/sh";
                 start.ArgumentList.Add(script);
@@ -242,7 +291,7 @@ internal static class DesktopUpdateInstaller
         }
     }
 
-    /// <summary>Calls a started update off: the script ends without touching the installed tool.</summary>
+    /// <summary>Calls a started restart helper off: the script ends without touching the installed tool.</summary>
     internal static void Cancel(string dataRoot)
     {
         try
@@ -268,6 +317,97 @@ internal static class DesktopUpdateInstaller
             return code == "0" ? "ok" : "failed";
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Best-effort startup cleanup of abandoned update downloads, leftover <c>.store/.stage/codealta-*</c>
+    /// folders, and unlocked older versions left behind when another profile kept them open during an update.
+    /// Never removes the running version or the version currently targeted by <paramref name="launcherPath"/>.
+    /// </summary>
+    internal static void CleanupStaleArtifacts(string dataRoot, string? launcherPath, string? runningVersionDirectory, string packageId = "CodeAlta")
+    {
+        try
+        {
+            DesktopUpdateStager.SafeDeleteDirectory(Path.Combine(Folder(dataRoot), "staged"));
+            if (string.IsNullOrWhiteSpace(launcherPath) || Path.GetDirectoryName(launcherPath) is not { Length: > 0 } toolsDir)
+                return;
+
+            var packageIdLower = packageId.ToLowerInvariant();
+            var stageRoot = Path.Combine(toolsDir, ".store", ".stage");
+            if (Directory.Exists(stageRoot))
+            {
+                var prefix = packageIdLower + "-";
+                foreach (var dir in Directory.EnumerateDirectories(stageRoot))
+                {
+                    if (Path.GetFileName(dir).StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                        DesktopUpdateStager.SafeDeleteDirectory(dir);
+                }
+            }
+
+            // Only prune sibling versions when we positively know both the running version and the launcher's target.
+            var launcherVersionDir = LauncherTargetVersionDirectory(launcherPath, packageId, OperatingSystem.IsWindows());
+            if (string.IsNullOrWhiteSpace(runningVersionDirectory) || string.IsNullOrWhiteSpace(launcherVersionDir))
+                return;
+
+            var packageStore = Path.Combine(toolsDir, ".store", packageIdLower);
+            if (!Directory.Exists(packageStore)) return;
+            var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            var keepRunning = Path.TrimEndingDirectorySeparator(Path.GetFullPath(runningVersionDirectory));
+            var keepLauncher = Path.TrimEndingDirectorySeparator(Path.GetFullPath(launcherVersionDir));
+
+            foreach (var dir in Directory.EnumerateDirectories(packageStore))
+            {
+                var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dir));
+                if (string.Equals(full, keepRunning, comparison) || string.Equals(full, keepLauncher, comparison))
+                    continue;
+                DesktopUpdateStager.SafeDeleteDirectory(full);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            // Best-effort cleanup at startup.
+        }
+    }
+
+    /// <summary>
+    /// Resolves the tool version directory (<c>&lt;tools&gt;/.store/&lt;packageId&gt;/&lt;version&gt;</c>)
+    /// referenced by <paramref name="launcherPath"/>, or null if the launcher cannot be parsed.
+    /// </summary>
+    internal static string? LauncherTargetVersionDirectory(string launcherPath, string packageId, bool windows)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(launcherPath) || Path.GetDirectoryName(launcherPath) is not { Length: > 0 } toolsDir)
+                return null;
+
+            string? targetPath;
+            if (windows)
+            {
+                if (!File.Exists(launcherPath)) return null;
+                var content = File.ReadAllText(launcherPath);
+                const string prefix = "%~dp0";
+                var start = content.IndexOf(prefix, StringComparison.OrdinalIgnoreCase);
+                if (start < 0) return null;
+                start += prefix.Length;
+                var end = content.IndexOf('"', start);
+                if (end < 0) end = content.IndexOfAny(['\r', '\n', ' '], start);
+                var relative = (end < 0 ? content[start..] : content[start..end]).Trim();
+                if (relative.Length == 0) return null;
+                targetPath = Path.Combine(toolsDir, relative);
+            }
+            else
+            {
+                var linkTarget = new FileInfo(launcherPath).LinkTarget;
+                if (string.IsNullOrWhiteSpace(linkTarget)) return null;
+                targetPath = Path.IsPathRooted(linkTarget) ? linkTarget : Path.Combine(toolsDir, linkTarget);
+            }
+
+            return DesktopUpdateStager.InstalledVersionDirectory(targetPath, packageId, windows);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
         {
             return null;
         }

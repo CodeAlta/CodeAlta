@@ -9,7 +9,7 @@ import { build } from "esbuild";
 import { browserBaseArgs, browserExecutable, waitForBrowserPort } from "./browserTarget";
 import { devToolsAnswerLimit, pageWaitLimit, testLimit, testLimitRanOut } from "./testTime";
 
-test("the update notice survives ordinary toast traffic, replaces old versions, and respects dismissal", { skip: !browserExecutable, timeout: testLimit(60_000) }, async () => {
+test("the update notice survives ordinary toast traffic, shows progress and Restart, replaces old versions, and respects dismissal", { skip: !browserExecutable, timeout: testLimit(60_000) }, async () => {
   const root = await mkdtemp(join(tmpdir(), "codealta-update-notice-"));
   let browser: ReturnType<typeof spawn> | undefined;
   let socket: WebSocket | undefined;
@@ -57,6 +57,23 @@ test("the update notice survives ordinary toast traffic, replaces old versions, 
     assert.equal(await evaluate('document.querySelectorAll(".update-notice").length'), 1, "the newer version replaces the older notice");
     await evaluate('document.querySelector(".update-notice-actions button").click(); document.querySelector(".update-notice-notes").click()');
     assert.deepEqual(await evaluate("updateNoticePreview.actions"), ["install (preview only)", "release-notes (preview only)"]);
+
+    // Progress bar during download and cancel action.
+    await evaluate('updateNoticePreview.setInstall({ state: "downloading", version: "99.0.1", received: 100000000, total: 250000000, error: null })');
+    assert.equal(await until('document.querySelector(".update-notice .painted-progress")?.getAttribute("aria-valuenow") === "40"'), true);
+    await evaluate('document.querySelector(".update-notice-cancel").click()');
+    assert.equal(await evaluate("updateNoticePreview.actions.at(-1)"), "cancel (preview only)");
+
+    // Local install phase shows indeterminate progress.
+    await evaluate('updateNoticePreview.setInstall({ state: "installing", version: "99.0.1", received: 250000000, total: 250000000, error: null })');
+    assert.equal(await until('document.querySelector(".update-notice")?.textContent.includes("Installing 99.0.1")'), true);
+
+    // Ready phase turns toast to success and offers Restart button.
+    await evaluate('updateNoticePreview.setInstall({ state: "ready", version: "99.0.1", received: 250000000, total: 250000000, error: null })');
+    assert.equal(await until('document.querySelector(".update-notice-actions button")?.textContent.includes("Restart") && !!document.querySelector(".bp6-toast.bp6-intent-success")'), true);
+    await evaluate('document.querySelector(".update-notice-actions button").click()');
+    assert.equal(await evaluate("updateNoticePreview.actions.at(-1)"), "restart (preview only)");
+
     await evaluate('document.querySelector(".update-notice").closest(".bp6-toast").querySelector("button[aria-label=Close]").click()');
     assert.equal(await until('!document.querySelector(".update-notice")'), true);
     assert.equal(await evaluate('updateNoticePreview.show("99.0.1")'), false, "dismissal is respected");

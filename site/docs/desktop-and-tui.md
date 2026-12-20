@@ -240,7 +240,7 @@ A program that starts CodeAlta Desktop and exits it by itself, such as a bot tha
 
 ### Updates from the app
 
-The desktop app checks for new versions at startup and every ten minutes, also from the notification area. A new version shows a notice with **Update and restart** in the bottom-right corner until you dismiss it; **Settings > About** keeps the update available afterwards. The TUI shows the `dotnet tool update` command to run.
+The desktop app checks for new versions at startup and every ten minutes, also from the notification area. A new version shows a notice with **Update** in the bottom-right corner until you dismiss it; **Settings > About** keeps the update available afterwards. Selecting **Update** downloads and installs the packages while CodeAlta stays open, showing progress, then offers **Restart** to switch immediately to the new version. The TUI shows the `dotnet tool update` command to run.
 
 ## Same feature, another name
 

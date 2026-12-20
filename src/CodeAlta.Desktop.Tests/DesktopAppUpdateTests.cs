@@ -1,3 +1,9 @@
+using System.Diagnostics;
+using System.IO.Compression;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using CodeAlta.Core.Processes;
 using CodeAlta.Desktop.Rpc;
 using CodeAlta.Hosting;
 using NuGet.Versioning;
@@ -381,68 +387,216 @@ public sealed class DesktopAppUpdateTests
     }
 
     [TestMethod]
-    public async Task InstalledTool_UpdatesItselfAndRestarts_OnlyWhenThereIsSomethingNewer()
+    public async Task InstalledTool_DownloadsStagesAndRestarts_WithProgressAndCancel()
     {
         static Func<string, NuGetVersion, bool, CancellationToken, Task<CodeAltaNuGetUpdateCheckResult>> Latest(string version, bool newer)
             => (package, current, prerelease, _) => Task.FromResult(new CodeAltaNuGetUpdateCheckResult(package, current, NuGetVersion.Parse(version), true, newer, prerelease));
 
-        var installs = new List<bool>();
-        var canceled = 0;
-        await using var service = new AppUpdateService("1.2.0", Latest("1.3.0-beta.1", newer: true), _ => true)
+        var root = Path.Combine(Path.GetTempPath(), "codealta-rpc-stage-" + Guid.NewGuid().ToString("N"));
+        try
         {
-            Install = prerelease => { installs.Add(prerelease); return installs.Count == 1; }, CancelInstall = () => canceled++, Installed = "ok",
-        };
-        var update = await service.CheckAsync(new(), CancellationToken.None);
-        Assert.IsTrue(update.CanInstall);
-        Assert.AreEqual("ok", update.Installed, "how the previous run's update went");
-        // The helper is started for the kind of version that is newer; a helper that does not start says so.
-        Assert.AreEqual("started", (await service.InstallAsync(new(), CancellationToken.None)).Status);
-        Assert.AreEqual("failed", (await service.InstallAsync(new(), CancellationToken.None)).Status);
-        CollectionAssert.AreEqual(new[] { true, true }, installs);
-        Assert.AreEqual("ok", service.CancelInstallation(new()).Status);
-        Assert.AreEqual(1, canceled);
+            var stageRoot = Path.Combine(root, ".store", ".stage", "codealta-1.3.0-beta.1");
+            var stagedVersion = Path.Combine(stageRoot, ".store", "codealta", "1.3.0-beta.1");
+            var stagedLauncher = Path.Combine(stageRoot, "alta.cmd");
+            Directory.CreateDirectory(stagedVersion);
+            File.WriteAllText(Path.Combine(stagedVersion, "project.assets.json"), "{}");
+            File.WriteAllText(stagedLauncher, "@echo off\r\n");
+            var fakeStaged = new StagedDesktopUpdate("1.3.0-beta.1", stageRoot, stagedVersion, stagedLauncher,
+                Path.Combine(root, ".store", "codealta", "1.3.0-beta.1"), Path.Combine(root, ".store", "codealta", "1.2.0"), Path.Combine(root, "alta.cmd"));
 
-        // Nothing newer, or not an installed tool: there is nothing to install.
-        await using var current = new AppUpdateService("1.3.0", Latest("1.3.0", newer: false), _ => true) { Install = _ => throw new InvalidOperationException("not asked") };
-        Assert.IsFalse((await current.CheckAsync(new(), CancellationToken.None)).CanInstall);
-        Assert.AreEqual("unavailable", (await current.InstallAsync(new(), CancellationToken.None)).Status);
-        await using var build = new AppUpdateService("1.2.0", Latest("1.3.0", newer: true), _ => true);
-        Assert.IsFalse((await build.CheckAsync(new(), CancellationToken.None)).CanInstall);
-        Assert.AreEqual("unavailable", (await build.InstallAsync(new(), CancellationToken.None)).Status);
-        Assert.AreEqual("unavailable", build.CancelInstallation(new()).Status);
+            var proceed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var applied = new List<StagedDesktopUpdate>();
+            var canceledApply = 0;
+            var failFirst = false;
+
+            await using var service = new AppUpdateService("1.2.0", Latest("1.3.0-beta.1", newer: true), _ => true)
+            {
+                Installed = "ok",
+                Prepare = async (version, onProgress, token) =>
+                {
+                    Assert.AreEqual("1.3.0-beta.1", version);
+                    onProgress(new("downloading", 500, 1000));
+                    await proceed.Task.WaitAsync(token);
+                    if (failFirst) throw new HttpRequestException("offline");
+                    onProgress(new("installing", 1000, 1000));
+                    return fakeStaged;
+                },
+                ApplyStaged = staged => { applied.Add(staged); return true; },
+                CancelApply = () => canceledApply++,
+            };
+
+            var update = await service.CheckAsync(new(), CancellationToken.None);
+            Assert.IsTrue(update.CanInstall);
+            Assert.AreEqual("ok", update.Installed, "how the previous run's update went");
+
+            // Stream state transitions via WatchAsync.
+            using var watchCts = new CancellationTokenSource();
+            var states = new List<AppUpdateInstallState>();
+            var sawDownloading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var sawReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var watching = Task.Run(async () =>
+            {
+                try
+                {
+                    await foreach (var state in service.WatchAsync(watchCts.Token))
+                    {
+                        states.Add(state);
+                        if (state.State == "downloading" && state.ReceivedBytes == 500) sawDownloading.TrySetResult();
+                        if (state.State == "ready") sawReady.TrySetResult();
+                    }
+                }
+                catch (OperationCanceledException) { }
+            });
+
+            // Restart before ready is unavailable.
+            Assert.AreEqual("unavailable", service.Restart(new()).Status);
+
+            Assert.AreEqual("started", (await service.InstallAsync(new(), CancellationToken.None)).Status);
+            await sawDownloading.Task.WithinAsync(TestTime.Seconds(5));
+            proceed.TrySetResult();
+            await sawReady.Task.WithinAsync(TestTime.Seconds(5));
+            Assert.AreEqual("ready", service.CurrentInstallState.State);
+            Assert.AreEqual("1.3.0-beta.1", service.CurrentInstallState.Version);
+            Assert.AreEqual("ready", (await service.InstallAsync(new(), CancellationToken.None)).Status, "already staged");
+
+            // Restart invokes ApplyStaged and transitions to restarting.
+            Assert.AreEqual("started", service.Restart(new()).Status);
+            Assert.AreEqual("restarting", service.CurrentInstallState.State);
+            Assert.AreEqual(1, applied.Count);
+
+            // Canceling exit prompt cancels helper and restores ready state without re-downloading.
+            Assert.AreEqual("ok", service.CancelInstallation(new()).Status);
+            Assert.AreEqual(1, canceledApply);
+            Assert.AreEqual("ready", service.CurrentInstallState.State);
+            Assert.AreEqual("started", service.Restart(new()).Status);
+            Assert.AreEqual(2, applied.Count);
+
+            watchCts.Cancel();
+            await watching.WithinAsync(TestTime.Seconds(5));
+
+            // Nothing newer, or not an installed tool: there is nothing to install.
+            await using var current = new AppUpdateService("1.3.0", Latest("1.3.0", newer: false), _ => true)
+            {
+                Prepare = (_, _, _) => throw new InvalidOperationException("not asked"),
+                ApplyStaged = _ => throw new InvalidOperationException("not asked"),
+            };
+            Assert.IsFalse((await current.CheckAsync(new(), CancellationToken.None)).CanInstall);
+            Assert.AreEqual("unavailable", (await current.InstallAsync(new(), CancellationToken.None)).Status);
+            await using var build = new AppUpdateService("1.2.0", Latest("1.3.0", newer: true), _ => true);
+            Assert.IsFalse((await build.CheckAsync(new(), CancellationToken.None)).CanInstall);
+            Assert.AreEqual("unavailable", (await build.InstallAsync(new(), CancellationToken.None)).Status);
+            Assert.AreEqual("unavailable", build.CancelInstallation(new()).Status);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
     }
 
     [TestMethod]
-    public void UpdateHelper_WaitsForTheApplication_Updates_AndStartsItAgain()
+    public async Task InstalledTool_CancelsActiveDownload_AndReportsFailureAndRetries()
     {
-        string[] arguments = ["tool", "update", "-g", "CodeAlta", "--prerelease"];
-        var windows = CodeAlta.Desktop.DesktopUpdateInstaller.WindowsScript(4242, @"C:\Program Files\dotnet\dotnet.exe", arguments,
-            @"C:\Users\a 100%\update.log", @"C:\data\result.txt", @"C:\data\cancel", @"C:\Users\me\.dotnet\tools\alta.cmd");
+        static Func<string, NuGetVersion, bool, CancellationToken, Task<CodeAltaNuGetUpdateCheckResult>> Latest(string version)
+            => (package, current, prerelease, _) => Task.FromResult(new CodeAltaNuGetUpdateCheckResult(package, current, NuGetVersion.Parse(version), true, true, prerelease));
+
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attempt = 0;
+        var failedSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var canceledSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using var service = new AppUpdateService("1.2.0", Latest("1.3.0"), _ => true)
+        {
+            Prepare = async (version, onProgress, token) =>
+            {
+                var currentAttempt = Interlocked.Increment(ref attempt);
+                onProgress(new("downloading", 10, 100));
+                if (currentAttempt == 1)
+                {
+                    entered.TrySetResult();
+                    await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                }
+                throw new HttpRequestException("nuget unavailable");
+            },
+            ApplyStaged = _ => true,
+        };
+
+        using var watchCts = new CancellationTokenSource();
+        var watcher = Task.Run(async () =>
+        {
+            try
+            {
+                await foreach (var state in service.WatchAsync(watchCts.Token))
+                {
+                    if (state.State == "canceled") canceledSignal.TrySetResult();
+                    if (state.State == "failed") failedSignal.TrySetResult();
+                }
+            }
+            catch (OperationCanceledException) { }
+        });
+
+        Assert.AreEqual("started", (await service.InstallAsync(new(), CancellationToken.None)).Status);
+        await entered.Task.WithinAsync(TestTime.Seconds(5));
+        Assert.AreEqual("ok", service.CancelInstallation(new()).Status);
+        await canceledSignal.Task.WithinAsync(TestTime.Seconds(5));
+        Assert.AreEqual("canceled", service.CurrentInstallState.State);
+
+        // Retry after cancel -> fails cleanly with error message.
+        Assert.AreEqual("started", (await service.InstallAsync(new(), CancellationToken.None)).Status);
+        await failedSignal.Task.WithinAsync(TestTime.Seconds(5));
+        Assert.AreEqual("failed", service.CurrentInstallState.State);
+        StringAssert.Contains(service.CurrentInstallState.Error, "nuget unavailable");
+
+        watchCts.Cancel();
+        await watcher.WithinAsync(TestTime.Seconds(5));
+    }
+
+    [TestMethod]
+    public void UpdateHelper_WaitsForTheApplication_SwapsStagedFolder_AndStartsItAgain()
+    {
+        var winStaged = new StagedDesktopUpdate(
+            "1.3.0-beta.1",
+            @"C:\Users\me\.dotnet\tools\.store\.stage\codealta-1.3.0-beta.1",
+            @"C:\Users\me\.dotnet\tools\.store\.stage\codealta-1.3.0-beta.1\.store\codealta\1.3.0-beta.1",
+            @"C:\Users\me\.dotnet\tools\.store\.stage\codealta-1.3.0-beta.1\alta.cmd",
+            @"C:\Users\me\.dotnet\tools\.store\codealta\1.3.0-beta.1",
+            @"C:\Users\me\.dotnet\tools\.store\codealta\1.2.0",
+            @"C:\Users\me\.dotnet\tools\alta.cmd");
+        var windows = CodeAlta.Desktop.DesktopUpdateInstaller.WindowsApplyScript(4242, winStaged,
+            @"C:\Users\a 100%\update.log", @"C:\data\result.txt", @"C:\data\cancel");
         var lines = windows.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
         // It waits while the process exists, stops when the update was called off, and gives up in the end.
         CollectionAssert.Contains(lines, "tasklist /FI \"PID eq 4242\" /NH 2>nul | find \" 4242 \" >nul");
         CollectionAssert.Contains(lines, "if exist \"C:\\data\\cancel\" exit /b 3");
         Assert.IsTrue(lines.Any(line => line.StartsWith("if %tries% geq ", StringComparison.Ordinal) && line.EndsWith(" exit /b 2", StringComparison.Ordinal)));
-        // Then the SDK's own update, its outcome on record, and the application again. A percent sign in a path is kept.
-        CollectionAssert.Contains(lines, "\"C:\\Program Files\\dotnet\\dotnet.exe\" tool update -g CodeAlta --prerelease > \"C:\\Users\\a 100%%\\update.log\" 2>&1");
-        CollectionAssert.Contains(lines, "> \"C:\\data\\result.txt\" echo %errorlevel%");
-        // The launcher is the SDK's script: the helper becomes it, in its own console that has no window.
+        // Swaps the staged version into .store, replaces the launcher, records 0, cleans up old version, and relaunches.
+        CollectionAssert.Contains(lines, "move \"C:\\Users\\me\\.dotnet\\tools\\.store\\.stage\\codealta-1.3.0-beta.1\\.store\\codealta\\1.3.0-beta.1\" \"C:\\Users\\me\\.dotnet\\tools\\.store\\codealta\\1.3.0-beta.1\" >> \"C:\\Users\\a 100%%\\update.log\" 2>&1");
+        CollectionAssert.Contains(lines, "copy /y \"C:\\Users\\me\\.dotnet\\tools\\.store\\.stage\\codealta-1.3.0-beta.1\\alta.cmd\" \"C:\\Users\\me\\.dotnet\\tools\\alta.cmd\" >> \"C:\\Users\\a 100%%\\update.log\" 2>&1");
+        CollectionAssert.Contains(lines, "> \"C:\\data\\result.txt\" echo 0");
+        CollectionAssert.Contains(lines, "if exist \"C:\\Users\\me\\.dotnet\\tools\\.store\\codealta\\1.2.0\" rmdir /s /q \"C:\\Users\\me\\.dotnet\\tools\\.store\\codealta\\1.2.0\" >> \"C:\\Users\\a 100%%\\update.log\" 2>&1");
+        Assert.IsFalse(windows.Contains("tool update", StringComparison.Ordinal), "no dotnet/NuGet work happens after exit");
         Assert.AreEqual("\"C:\\Users\\me\\.dotnet\\tools\\alta.cmd\"", lines[^1]);
-        Assert.IsTrue(Array.IndexOf(lines, ":update") < Array.FindIndex(lines, line => line.Contains("tool update", StringComparison.Ordinal)));
+        Assert.IsTrue(Array.IndexOf(lines, ":apply") < Array.FindIndex(lines, line => line.StartsWith("move ", StringComparison.Ordinal)));
 
-        var unix = CodeAlta.Desktop.DesktopUpdateInstaller.UnixScript(4242, "/usr/local/share/dotnet/dotnet", arguments,
-            "/Users/o'b/update.log", "/data/result.txt", "/data/cancel", "/Users/me/.dotnet/tools/alta", "/Users/me/Applications/CodeAlta.app",
+        var unixStaged = new StagedDesktopUpdate(
+            "1.3.0-beta.1",
+            "/Users/me/.dotnet/tools/.store/.stage/codealta-1.3.0-beta.1",
+            "/Users/me/.dotnet/tools/.store/.stage/codealta-1.3.0-beta.1/.store/codealta/1.3.0-beta.1",
+            "/Users/me/.dotnet/tools/.store/.stage/codealta-1.3.0-beta.1/alta",
+            "/Users/me/.dotnet/tools/.store/codealta/1.3.0-beta.1",
+            "/Users/me/.dotnet/tools/.store/codealta/1.2.0",
+            "/Users/me/.dotnet/tools/alta");
+        var unix = CodeAlta.Desktop.DesktopUpdateInstaller.UnixApplyScript(4242, unixStaged,
+            "/Users/o'b/update.log", "/data/result.txt", "/data/cancel", "/Users/me/Applications/CodeAlta.app",
             "/data/integration/app", macOS: true);
         Assert.IsTrue(unix.StartsWith("#!/bin/sh\n", StringComparison.Ordinal));
         Assert.IsFalse(unix.Contains('\r'));
         StringAssert.Contains(unix, "while kill -0 4242 2>/dev/null; do\n");
         StringAssert.Contains(unix, "[ -e '/data/cancel' ] && exit 3\n");
-        StringAssert.Contains(unix, "'/usr/local/share/dotnet/dotnet' 'tool' 'update' '-g' 'CodeAlta' '--prerelease' > '/Users/o'\\''b/update.log' 2>&1\n");
-        StringAssert.Contains(unix, "echo $? > '/data/result.txt'\n");
+        StringAssert.Contains(unix, "mv '/Users/me/.dotnet/tools/.store/.stage/codealta-1.3.0-beta.1/.store/codealta/1.3.0-beta.1' '/Users/me/.dotnet/tools/.store/codealta/1.3.0-beta.1' || rc=$?\n");
+        StringAssert.Contains(unix, "/bin/mv -fh '/Users/me/.dotnet/tools/.store/.stage/codealta-1.3.0-beta.1/alta' '/Users/me/.dotnet/tools/alta' || rc=$?\n");
+        StringAssert.Contains(unix, "echo \"$rc\" > '/data/result.txt'\n");
+        StringAssert.Contains(unix, "rm -rf '/Users/me/.dotnet/tools/.store/codealta/1.2.0' >> '/Users/o'\\''b/update.log' 2>&1 || true\n");
         // macOS starts the bundle, which keeps its icon in the Dock; elsewhere the launcher.
-        // A bundle that does not open leaves the launcher: an update never ends with nothing started.
-        // The bundle starts the version its link names: the link is pointed at the folder of the launcher's target,
-        // and a link that names no application leaves the launcher.
         StringAssert.Contains(unix, "if [ -L '/data/integration/app' ] && target=$(/usr/bin/readlink '/Users/me/.dotnet/tools/alta'); then\n"
             + "  case \"$target\" in /*) ;; *) target='/Users/me/.dotnet/tools'/\"$target\" ;; esac\n"
             + "  next='/data/integration/app'.update.$$\n"
@@ -450,49 +604,305 @@ public sealed class DesktopAppUpdateTests
             + "    /bin/mv -fh \"$next\" '/data/integration/app' || /bin/rm -f \"$next\"\n  fi\nfi\n");
         StringAssert.Contains(unix, "if [ -d '/Users/me/Applications/CodeAlta.app' ] && { [ ! -L '/data/integration/app' ] || [ -e '/data/integration/app/alta.dll' ]; }"
             + " && /usr/bin/open '/Users/me/Applications/CodeAlta.app'; then exit 0; fi\n");
-        Assert.IsTrue(unix.IndexOf("echo $? > ", StringComparison.Ordinal) < unix.IndexOf("/bin/ln -sh", StringComparison.Ordinal));
-        // On macOS the script is an application of its own, which ends what it started when it exits: it becomes the launcher.
+        Assert.IsTrue(unix.IndexOf("echo \"$rc\" > ", StringComparison.Ordinal) < unix.IndexOf("/bin/ln -sh", StringComparison.Ordinal));
         Assert.IsTrue(unix.EndsWith("\nexec '/Users/me/.dotnet/tools/alta' >/dev/null 2>&1\n", StringComparison.Ordinal));
         Assert.IsFalse(unix.Contains("nohup", StringComparison.Ordinal));
-        var linux = CodeAlta.Desktop.DesktopUpdateInstaller.UnixScript(1, "/d", arguments, "/l", "/r", "/c", "/alta", null, null, macOS: false);
+
+        var linuxStaged = new StagedDesktopUpdate("1.3.0", "/s", "/s/v", "/s/alta", "/t/v", null, "/alta");
+        var linux = CodeAlta.Desktop.DesktopUpdateInstaller.UnixApplyScript(1, linuxStaged, "/l", "/r", "/c", null, null, macOS: false);
         Assert.IsFalse(linux.Contains("/usr/bin/open", StringComparison.Ordinal));
         Assert.IsFalse(linux.Contains("readlink", StringComparison.Ordinal));
+        StringAssert.Contains(linux, "mv -f '/s/alta' '/alta' || rc=$?\n");
         Assert.IsTrue(linux.EndsWith("\nnohup '/alta' >/dev/null 2>&1 &\n", StringComparison.Ordinal));
     }
 
     [TestMethod]
     public void UpdateHelper_StartsASeparateProfileAgainOnItsProfile_AsANewInstanceOfTheBundle()
     {
-        string[] arguments = ["tool", "update", "-g", "CodeAlta"];
+        var unixStaged = new StagedDesktopUpdate("1.3.0", "/s", "/s/v", "/s/alta", "/t/v", "/t/old", "/Users/me/.dotnet/tools/alta");
         string[] relaunch = ["--profile", "/Volumes/work/o'b profile"];
-        var unix = CodeAlta.Desktop.DesktopUpdateInstaller.UnixScript(4242, "/d", arguments, "/l", "/r", "/c", "/Users/me/.dotnet/tools/alta",
+        var unix = CodeAlta.Desktop.DesktopUpdateInstaller.UnixApplyScript(4242, unixStaged, "/l", "/r", "/c",
             "/Users/me/Applications/CodeAlta.app", "/Users/me/Library/Application Support/CodeAlta/desktop/integration/app", macOS: true, relaunch);
         // The instance of the bundle on ~/.alta may run: open would only bring it to the front.
         StringAssert.Contains(unix, " && /usr/bin/open -n '/Users/me/Applications/CodeAlta.app' --args '--profile' '/Volumes/work/o'\\''b profile'; then exit 0; fi\n");
         Assert.IsTrue(unix.EndsWith("\nexec '/Users/me/.dotnet/tools/alta' '--profile' '/Volumes/work/o'\\''b profile' >/dev/null 2>&1\n", StringComparison.Ordinal));
         // The link of the bundle is the one of the computer, beside the data of the normal instance.
         StringAssert.Contains(unix, "/bin/mv -fh \"$next\" '/Users/me/Library/Application Support/CodeAlta/desktop/integration/app' || /bin/rm -f \"$next\"\n");
-        var linux = CodeAlta.Desktop.DesktopUpdateInstaller.UnixScript(1, "/d", arguments, "/l", "/r", "/c", "/alta", null, null, macOS: false, relaunch);
+
+        var linuxStaged = new StagedDesktopUpdate("1.3.0", "/s", "/s/v", "/s/alta", "/t/v", null, "/alta");
+        var linux = CodeAlta.Desktop.DesktopUpdateInstaller.UnixApplyScript(1, linuxStaged, "/l", "/r", "/c", null, null, macOS: false, relaunch);
         Assert.IsTrue(linux.EndsWith("\nnohup '/alta' '--profile' '/Volumes/work/o'\\''b profile' >/dev/null 2>&1 &\n", StringComparison.Ordinal));
-        var windows = CodeAlta.Desktop.DesktopUpdateInstaller.WindowsScript(4242, @"C:\dotnet.exe", arguments, @"C:\l", @"C:\r", @"C:\c",
-            @"C:\Users\me\.dotnet\tools\alta.cmd", [@"--profile", @"D:\100% work"]);
+
+        var winStaged = new StagedDesktopUpdate("1.3.0", @"C:\s", @"C:\s\v", @"C:\s\alta.cmd", @"C:\t\v", null, @"C:\Users\me\.dotnet\tools\alta.cmd");
+        var windows = CodeAlta.Desktop.DesktopUpdateInstaller.WindowsApplyScript(4242, winStaged, @"C:\l", @"C:\r", @"C:\c",
+            [@"--profile", @"D:\100% work"]);
         Assert.AreEqual("\"C:\\Users\\me\\.dotnet\\tools\\alta.cmd\" \"--profile\" \"D:\\100%% work\"", windows.Split("\r\n", StringSplitOptions.RemoveEmptyEntries)[^1]);
         // The root of a drive or of a share ends with a backslash, which would escape the closing quote for the application.
+        var shortWinStaged = new StagedDesktopUpdate("1.3.0", @"C:\s", @"C:\s\v", @"C:\s\alta.cmd", @"C:\t\v", null, @"C:\alta.cmd");
         foreach (var (root, quoted) in new[] { (@"D:\", @"""D:\\"""), (@"\\server\share\", @"""\\server\share\\"""), (@"\\server\share", @"""\\server\share""") })
         {
-            var line = CodeAlta.Desktop.DesktopUpdateInstaller.WindowsScript(1, @"C:\d.exe", arguments, @"C:\l", @"C:\r", @"C:\c", @"C:\alta.cmd", ["--profile", root])
+            var line = CodeAlta.Desktop.DesktopUpdateInstaller.WindowsApplyScript(1, shortWinStaged, @"C:\l", @"C:\r", @"C:\c", ["--profile", root])
                 .Split("\r\n", StringSplitOptions.RemoveEmptyEntries)[^1];
             Assert.AreEqual(@"""C:\alta.cmd"" ""--profile"" " + quoted, line, root);
             Assert.AreEqual(root, CommandLineArguments(line[(line.IndexOf("\"--profile\" ", StringComparison.Ordinal) + 12)..]).Single(), "as the application reads it");
         }
 
         // ~/.alta is started as before: no argument, the bundle opened as it was.
-        Assert.AreEqual(CodeAlta.Desktop.DesktopUpdateInstaller.UnixScript(1, "/d", arguments, "/l", "/r", "/c", "/alta", "/b.app", "/app", macOS: true),
-            CodeAlta.Desktop.DesktopUpdateInstaller.UnixScript(1, "/d", arguments, "/l", "/r", "/c", "/alta", "/b.app", "/app", macOS: true, []));
+        var basicUnix = new StagedDesktopUpdate("1.3.0", "/s", "/s/v", "/s/alta", "/t/v", null, "/alta");
+        Assert.AreEqual(CodeAlta.Desktop.DesktopUpdateInstaller.UnixApplyScript(1, basicUnix, "/l", "/r", "/c", "/b.app", "/app", macOS: true),
+            CodeAlta.Desktop.DesktopUpdateInstaller.UnixApplyScript(1, basicUnix, "/l", "/r", "/c", "/b.app", "/app", macOS: true, []));
         CollectionAssert.AreEqual(Array.Empty<string>(), CodeAlta.Desktop.DesktopCommandLine.RelaunchArguments(Parse(null)!).ToArray());
         var profile = Path.Combine(Path.GetTempPath(), "alta-update-profile");
         CollectionAssert.AreEqual(new[] { "--profile", profile }, CodeAlta.Desktop.DesktopCommandLine.RelaunchArguments(Parse(profile)!).ToArray(),
             "a profile of CODEALTA_HOME is named: the helper may not inherit it");
+    }
+
+    [TestMethod]
+    public void DesktopUpdateStager_ParsesStorePaths_DotnetToolSettings_AndCleansUpStaleVersionsSafely()
+    {
+        Assert.AreEqual(@"C:\Users\me\.dotnet\tools\.store\codealta\5.3.0",
+            DesktopUpdateStager.InstalledVersionDirectory(@"C:\Users\me\.dotnet\tools\.store\codealta\5.3.0\codealta.win-x64\5.3.0\tools\net11.0\win-x64\", "CodeAlta", windows: true));
+        Assert.AreEqual("/Users/me/.dotnet/tools/.store/codealta/5.2.0",
+            DesktopUpdateStager.InstalledVersionDirectory("/Users/me/.dotnet/tools/.store/codealta/5.2.0/codealta.osx-arm64/5.2.0/tools/net11.0/osx-arm64/", "CodeAlta", windows: false));
+        Assert.IsNull(DesktopUpdateStager.InstalledVersionDirectory(@"C:\code\CodeAlta\src\CodeAlta\bin\Debug\net11.0\", "CodeAlta", windows: true));
+
+        var root = Path.Combine(Path.GetTempPath(), "codealta-stager-unit-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(root);
+            // DotnetToolSettings.xml with RID packages.
+            var ridPkg = Path.Combine(root, "CodeAlta.5.3.0.nupkg");
+            using (var zip = ZipFile.Open(ridPkg, ZipArchiveMode.Create))
+            {
+                var entry = zip.CreateEntry("tools/any/any/DotnetToolSettings.xml");
+                using var writer = new StreamWriter(entry.Open());
+                writer.Write("""
+                    <DotNetCliTool Version="2">
+                      <Commands><Command Name="alta" /></Commands>
+                      <RuntimeIdentifierPackages>
+                        <RuntimeIdentifierPackage RuntimeIdentifier="win-x64" Id="CodeAlta.win-x64" />
+                        <RuntimeIdentifierPackage RuntimeIdentifier="osx-arm64" Id="CodeAlta.osx-arm64" />
+                      </RuntimeIdentifierPackages>
+                    </DotNetCliTool>
+                    """);
+            }
+            Assert.AreEqual((true, "CodeAlta.win-x64"), DesktopUpdateStager.ReadRuntimePackageId(ridPkg, "win-x64"));
+            Assert.AreEqual((true, "CodeAlta.osx-arm64"), DesktopUpdateStager.ReadRuntimePackageId(ridPkg, "osx-arm64"));
+            Assert.AreEqual((true, null), DesktopUpdateStager.ReadRuntimePackageId(ridPkg, "linux-arm64"));
+
+            // Portable tool package without RuntimeIdentifierPackages.
+            var portablePkg = Path.Combine(root, "Portable.1.0.0.nupkg");
+            using (var zip = ZipFile.Open(portablePkg, ZipArchiveMode.Create))
+            {
+                var entry = zip.CreateEntry("tools/net11.0/any/DotnetToolSettings.xml");
+                using var writer = new StreamWriter(entry.Open());
+                writer.Write("""<DotNetCliTool Version="1"><Commands><Command Name="p" /></Commands></DotNetCliTool>""");
+            }
+            Assert.AreEqual((false, null), DesktopUpdateStager.ReadRuntimePackageId(portablePkg, "win-x64"));
+
+            // Isolated nuget.config clears sources and packageSourceMapping.
+            var configPath = Path.Combine(root, "nuget.config");
+            DesktopUpdateStager.WriteIsolatedNuGetConfig(configPath, Path.Combine(root, "a & b"));
+            var xml = System.Xml.Linq.XDocument.Load(configPath);
+            Assert.AreEqual(Path.Combine(root, "a & b"), xml.Root!.Element("packageSources")!.Element("add")!.Attribute("value")!.Value);
+            Assert.IsNotNull(xml.Root.Element("packageSourceMapping")!.Element("clear"));
+
+            // Startup cleanup prunes abandoned downloads, .store/.stage/codealta-*, and old versions while preserving active & launcher targets.
+            var dataRoot = Path.Combine(root, "data");
+            var toolsDir = Path.Combine(root, "tools");
+            var abandonedDownload = Path.Combine(dataRoot, "update", "staged", "5.4.0");
+            var abandonedStage = Path.Combine(toolsDir, ".store", ".stage", "codealta-5.4.0");
+            var unrelatedStage = Path.Combine(toolsDir, ".store", ".stage", "other-tool");
+            var oldVer = Path.Combine(toolsDir, ".store", "codealta", "5.1.0");
+            var runningVer = Path.Combine(toolsDir, ".store", "codealta", "5.2.0");
+            var launcherVer = Path.Combine(toolsDir, ".store", "codealta", "5.3.0");
+            foreach (var dir in new[] { abandonedDownload, abandonedStage, unrelatedStage, oldVer, runningVer, launcherVer })
+                Directory.CreateDirectory(dir);
+
+            var launcherPath = Path.Combine(toolsDir, OperatingSystem.IsWindows() ? "alta.cmd" : "alta");
+            if (OperatingSystem.IsWindows())
+            {
+                File.WriteAllText(launcherPath, "@echo off\r\n\"%~dp0.store\\codealta\\5.3.0\\codealta.win-x64\\5.3.0\\tools\\net11.0\\win-x64\\alta.exe\" %*\r\n");
+            }
+            else
+            {
+                File.CreateSymbolicLink(launcherPath, ".store/codealta/5.3.0/codealta.osx-arm64/5.3.0/tools/net11.0/osx-arm64/alta");
+            }
+
+            DesktopUpdateInstaller.CleanupStaleArtifacts(dataRoot, launcherPath, runningVer, "CodeAlta");
+            Assert.IsFalse(Directory.Exists(abandonedDownload), "abandoned download folder removed");
+            Assert.IsFalse(Directory.Exists(abandonedStage), "abandoned CodeAlta stage folder removed");
+            Assert.IsTrue(Directory.Exists(unrelatedStage), "unrelated .stage folder untouched");
+            Assert.IsFalse(Directory.Exists(oldVer), "stale old version removed");
+            Assert.IsTrue(Directory.Exists(runningVer), "running version preserved");
+            Assert.IsTrue(Directory.Exists(launcherVer), "launcher target version preserved");
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task DesktopUpdateStager_EndToEnd_DownloadsVerifiesStagesWithDotnetToolInstall_AndRewireScriptSwapsTool()
+    {
+        var dotnet = DesktopUpdateInstaller.DotnetPath();
+        var rid = DesktopUpdateStager.CurrentRuntime();
+        Assert.IsNotNull(dotnet, "dotnet SDK must be available for end-to-end tool staging test");
+        Assert.IsNotNull(rid, "current runtime must be a supported RID");
+
+        var root = Path.Combine(Path.GetTempPath(), "codealta-e2e-update-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var projDir = Path.Combine(root, "proj");
+            var packedDir = Path.Combine(root, "packed");
+            var toolsDir = Path.Combine(root, "tools");
+            var dataRoot = Path.Combine(root, "data");
+            Directory.CreateDirectory(projDir);
+            Directory.CreateDirectory(packedDir);
+            Directory.CreateDirectory(toolsDir);
+            Directory.CreateDirectory(dataRoot);
+
+            File.WriteAllText(Path.Combine(projDir, "Program.cs"), "System.Console.WriteLine(\"OK\");\n");
+            File.WriteAllText(Path.Combine(projDir, "DummySelfUpdate.csproj"), $"""
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <OutputType>Exe</OutputType>
+                    <TargetFramework>net11.0</TargetFramework>
+                    <PackAsTool>true</PackAsTool>
+                    <PackageId>DummySelfUpdate</PackageId>
+                    <ToolCommandName>dummysu</ToolCommandName>
+                    <RuntimeIdentifiers>{rid}</RuntimeIdentifiers>
+                    <SelfContained>false</SelfContained>
+                    <PublishSelfContained>false</PublishSelfContained>
+                  </PropertyGroup>
+                </Project>
+                """);
+
+            async Task RunDotnetAsync(params string[] args)
+            {
+                var psi = new ProcessStartInfo { FileName = dotnet, WorkingDirectory = root, CreateNoWindow = true };
+                foreach (var a in args) psi.ArgumentList.Add(a);
+                var r = await ProcessRunner.RunAsync(psi, TestTime.Seconds(60), CancellationToken.None);
+                Assert.IsTrue(r.Succeeded, $"dotnet {string.Join(' ', args)} failed: {r.StandardOutput}\n{r.StandardError}");
+            }
+
+            await RunDotnetAsync("pack", projDir, "-c", "Release", "-p:Version=1.0.0", "-o", packedDir, "--nologo", "-v", "q");
+            await RunDotnetAsync("pack", projDir, "-c", "Release", "-p:Version=2.0.0", "-o", packedDir, "--nologo", "-v", "q");
+
+            var initialConfig = Path.Combine(root, "init.nuget.config");
+            DesktopUpdateStager.WriteIsolatedNuGetConfig(initialConfig, packedDir);
+            await RunDotnetAsync("tool", "install", "--tool-path", toolsDir, "DummySelfUpdate", "--version", "1.0.0", "--configfile", initialConfig);
+
+            var launcherPath = Path.Combine(toolsDir, OperatingSystem.IsWindows() ? "dummysu.cmd" : "dummysu");
+            var oldVersionDir = Path.Combine(toolsDir, ".store", "dummyselfupdate", "1.0.0");
+            Assert.IsTrue(Directory.Exists(oldVersionDir));
+
+            // Serve v2.0.0 packages from an in-memory NuGet v3 HTTP handler with real SHA-512 catalog hashes.
+            var toolNupkg = await File.ReadAllBytesAsync(Path.Combine(packedDir, "DummySelfUpdate.2.0.0.nupkg"));
+            var ridPkgId = $"DummySelfUpdate.{rid}";
+            var ridNupkg = await File.ReadAllBytesAsync(Path.Combine(packedDir, $"{ridPkgId}.2.0.0.nupkg"));
+            var toolHash = Convert.ToBase64String(SHA512.HashData(toolNupkg));
+            var ridHash = Convert.ToBase64String(SHA512.HashData(ridNupkg));
+
+            var corruptHash = false;
+            using var handler = new FakeNuGetHandler(requestUri =>
+            {
+                var path = requestUri.AbsolutePath;
+                if (path == "/v3/index.json")
+                    return JsonOk("""{"version":"3.0.0","resources":[{"@id":"https://nuget.test/flat/","@type":"PackageBaseAddress/3.0.0"},{"@id":"https://nuget.test/reg/","@type":"RegistrationsBaseUrl/3.6.0"}]}""");
+                if (path == "/flat/dummyselfupdate/2.0.0/dummyselfupdate.2.0.0.nupkg")
+                    return BytesOk(toolNupkg);
+                if (path == $"/flat/{ridPkgId.ToLowerInvariant()}/2.0.0/{ridPkgId.ToLowerInvariant()}.2.0.0.nupkg")
+                    return BytesOk(ridNupkg);
+                if (path == "/reg/dummyselfupdate/2.0.0.json")
+                    return JsonOk($$$"""{"catalogEntry":{"packageHash":"{{{toolHash}}}","packageHashAlgorithm":"SHA512"}}""");
+                if (path == $"/reg/{ridPkgId.ToLowerInvariant()}/2.0.0.json")
+                    return JsonOk($$$"""{"catalogEntry":{"packageHash":"{{{(corruptHash ? Convert.ToBase64String(new byte[64]) : ridHash)}}}","packageHashAlgorithm":"SHA512"}}""");
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            });
+            using var http = new HttpClient(handler);
+
+            // 1. Corrupt hash must be rejected and leave staging clean.
+            corruptHash = true;
+            var stager = new DesktopUpdateStager("DummySelfUpdate", dataRoot, launcherPath, dotnet, oldVersionDir, rid,
+                httpClient: http, serviceIndexUri: new Uri("https://nuget.test/v3/index.json"));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => stager.StageAsync("2.0.0", _ => { }, CancellationToken.None));
+            Assert.IsFalse(Directory.Exists(Path.Combine(toolsDir, ".store", ".stage", "dummyselfupdate-2.0.0")), "failed hash check cleans up stage");
+
+            // 2. Valid packages stream progress, pass SHA-512, run real `dotnet tool install`, and clean up .nupkg cache.
+            corruptHash = false;
+            var progressEvents = new List<UpdateStageProgress>();
+            var staged = await stager.StageAsync("2.0.0", p => progressEvents.Add(p), CancellationToken.None);
+            Assert.AreEqual("2.0.0", staged.Version);
+            Assert.IsTrue(staged.ExistsOnDisk());
+            Assert.IsTrue(progressEvents.Any(p => p.Phase == "downloading" && p.TotalBytes == toolNupkg.Length + ridNupkg.Length && p.ReceivedBytes == p.TotalBytes));
+            Assert.IsTrue(progressEvents.Any(p => p.Phase == "installing"));
+            Assert.IsFalse(Directory.Exists(Path.Combine(dataRoot, "update", "staged", "2.0.0")), "downloaded .nupkg folder cleaned after local install");
+
+            // 3. Run the actual generated rewire script against an already-exited PID and verify the swap!
+            var updateDir = Path.Combine(dataRoot, "update");
+            Directory.CreateDirectory(updateDir);
+            var logPath = Path.Combine(updateDir, "update.log");
+            var resultPath = Path.Combine(updateDir, "result.txt");
+            var cancelPath = Path.Combine(updateDir, "cancel");
+            // Use an unused/exited PID so the script skips straight to :apply / apply.
+            const int exitedPid = 999_999;
+            ProcessStartInfo scriptRun;
+            if (OperatingSystem.IsWindows())
+            {
+                var scriptPath = Path.Combine(updateDir, "apply.cmd");
+                File.WriteAllText(scriptPath, DesktopUpdateInstaller.WindowsApplyScript(exitedPid, staged, logPath, resultPath, cancelPath), new UTF8Encoding(false));
+                scriptRun = new ProcessStartInfo { FileName = "cmd.exe", WorkingDirectory = updateDir, CreateNoWindow = true };
+                scriptRun.ArgumentList.Add("/d");
+                scriptRun.ArgumentList.Add("/c");
+                scriptRun.ArgumentList.Add(scriptPath);
+            }
+            else
+            {
+                var scriptPath = Path.Combine(updateDir, "apply.sh");
+                File.WriteAllText(scriptPath, DesktopUpdateInstaller.UnixApplyScript(exitedPid, staged, logPath, resultPath, cancelPath, bundle: null, appLink: null, macOS: OperatingSystem.IsMacOS()), new UTF8Encoding(false));
+                scriptRun = new ProcessStartInfo { FileName = "/bin/sh", WorkingDirectory = updateDir, CreateNoWindow = true };
+                scriptRun.ArgumentList.Add(scriptPath);
+            }
+
+            var applyRun = await ProcessRunner.RunAsync(scriptRun, TestTime.Seconds(30), CancellationToken.None);
+            Assert.IsTrue(applyRun.Succeeded, $"apply script failed: {applyRun.StandardOutput}\n{applyRun.StandardError}\nLog: {(File.Exists(logPath) ? File.ReadAllText(logPath) : "<none>")}");
+            Assert.AreEqual("ok", DesktopUpdateInstaller.ConsumeResult(dataRoot));
+            Assert.IsTrue(Directory.Exists(Path.Combine(toolsDir, ".store", "dummyselfupdate", "2.0.0")), "new version moved into .store");
+            Assert.IsFalse(Directory.Exists(oldVersionDir), "old version removed after swap");
+            Assert.IsFalse(Directory.Exists(staged.StageRoot), "stage root removed after swap");
+
+            // Confirm `dotnet tool list` sees 2.0.0 cleanly.
+            var listPsi = new ProcessStartInfo { FileName = dotnet, WorkingDirectory = root, CreateNoWindow = true };
+            foreach (var a in new[] { "tool", "list", "--tool-path", toolsDir }) listPsi.ArgumentList.Add(a);
+            var listRun = await ProcessRunner.RunAsync(listPsi, TestTime.Seconds(30), CancellationToken.None);
+            Assert.IsTrue(listRun.Succeeded, listRun.StandardError);
+            StringAssert.Contains(listRun.StandardOutput, "2.0.0");
+            Assert.IsFalse(listRun.StandardOutput.Contains("1.0.0", StringComparison.Ordinal));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static HttpResponseMessage JsonOk(string json) => new(HttpStatusCode.OK)
+    {
+        Content = new StringContent(json, Encoding.UTF8, "application/json"),
+    };
+
+    private static HttpResponseMessage BytesOk(byte[] data)
+    {
+        var content = new ByteArrayContent(data);
+        content.Headers.ContentLength = data.Length;
+        return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+    }
+
+    private sealed class FakeNuGetHandler(Func<Uri, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromResult(respond(request.RequestUri!));
     }
 
     // How a Windows application splits its command line (CommandLineToArgvW): 2n backslashes before a quote are n and the

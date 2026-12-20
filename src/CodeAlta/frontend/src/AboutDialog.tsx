@@ -1,7 +1,7 @@
 import { Switch } from "@blueprintjs/core";
 import type { AppRuntimeResponse, AppUpdateResponse } from "#neoastra";
 import { CopyButton } from "./ToolCallChrome";
-import { availableUpdate, UpdateNotice, updateStatus } from "./UpdateNotice";
+import { availableUpdate, UpdateNotice, updateStatus, type UpdateInstallView } from "./UpdateNotice";
 import type { BootStatus } from "#neoastra";
 import { useShellLanguage } from "./shellLanguage";
 import type { MessageKey } from "./localization";
@@ -45,10 +45,13 @@ export function runtimeFacts(runtime: AboutRuntime | null | undefined): readonly
 }
 
 /** The About page of Settings: product, version and build of the running app, and the .NET it runs with. */
-export function AboutSettings({ status, bootError, demo, logo, update, runtime, onOpenReleaseNotes, onInstallUpdate, hideReleaseNotes, onHideReleaseNotes }: {
+export function AboutSettings({ status, bootError, demo, logo, update, updateInstall, runtime, onOpenReleaseNotes, onInstallUpdate, onCancelInstallUpdate, onRestartUpdate, hideReleaseNotes, onHideReleaseNotes }: {
   status: BootStatus | undefined; bootError: boolean; demo: boolean; logo?: string;
   /** The result of this run's update check: undefined where there is none to make, null while it runs. */
-  update?: AppUpdateResponse | null; onOpenReleaseNotes?: () => void; onInstallUpdate?: () => void;
+  update?: AppUpdateResponse | null;
+  /** Live state of an in-app update download/install. */
+  updateInstall?: UpdateInstallView | null;
+  onOpenReleaseNotes?: () => void; onInstallUpdate?: () => void; onCancelInstallUpdate?: () => void; onRestartUpdate?: () => void;
   hideReleaseNotes?: boolean; onHideReleaseNotes?: (hide: boolean) => void;
   /** What the host said of the .NET it runs on; nothing where there is no host, or before it answered. */
   runtime?: AboutRuntime | null;
@@ -75,7 +78,9 @@ export function AboutSettings({ status, bootError, demo, logo, update, runtime, 
       <div><dt>{t("Mode")}</dt><dd>{t(about.mode)}</dd></div>
       {dotnet.map(([label, value]) => <div key={label} data-runtime-fact=""><dt>{t(label)}</dt><dd>{value}</dd></div>)}
       {updates && <div data-setting="about.updates"><dt>{t("Updates")}</dt><dd>{t(updates.key, updates.parameters)}
-        {available && <UpdateNotice update={available} locale={locale} title={false} onOpenReleaseNotes={() => onOpenReleaseNotes?.()} onInstall={onInstallUpdate} />}</dd></div>}
+        {available && <UpdateNotice update={available} locale={locale} title={false} install={updateInstall}
+          onOpenReleaseNotes={() => onOpenReleaseNotes?.()} onInstall={onInstallUpdate}
+          onCancelInstall={onCancelInstallUpdate} onRestart={onRestartUpdate} />}</dd></div>}
       {onHideReleaseNotes && <div data-setting="about.release_notes.hide_on_startup"><dt>{t("Release notes")}</dt><dd>
         <Switch checked={!!hideReleaseNotes} label={t("Don't show again on startup")} onChange={event => onHideReleaseNotes(event.currentTarget.checked)} />
       </dd></div>}

@@ -42,7 +42,7 @@ import { showToast } from "./appToaster";
 import { findWithPatience } from "./sessionLookup";
 import { ReleaseNotesDialog } from "./releaseNotes/ReleaseNotesDialog";
 import { readReleaseNotesPage, readReleaseNotesPreferences, startupReleaseNotes, writeReleaseNotesPreferences, type ReleaseNotesPreferences } from "./releaseNotes/releaseNotes";
-import { availableUpdate, installedNotice, runtimeNotification, updateCheckInterval, updateToAnnounce, updateNotification, UpdateToaster, type AvailableUpdate } from "./UpdateNotice";
+import { availableUpdate, installedNotice, runtimeNotification, updateCheckInterval, updateInstallView, updateToAnnounce, updateNotification, UpdateToaster, type AvailableUpdate, type UpdateInstallView } from "./UpdateNotice";
 import {
   boot, configuration, applicationLogs, modelCatalog, reminder, workspace as workspaceApi, spaces as spacesApi, labels as labelsApi, subProjects as subProjectsApi, sessionDisplay, sessionRuntimeState, sessionPermissions, sessionOperations,
   sessionAsks, sessionNotes, sideQuestion as sideQuestionApi, shellCommands as shellCommandsApi, sessionPluginEvents, projectFiles, projectGit, promptImages, toolCalls, composerStatus, pluginUi, sessionUserInput, conversationHeld, type BootStatus, type CanvasItem, canvases as canvasesApi, documentation as documentationApi, plugins as pluginsApi,
@@ -2679,6 +2679,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   // application stays open, or in the notification area, for days. A newer version is announced once, with the
   // command that installs it; Settings > About keeps the result.
   const [appUpdateResult, setAppUpdateResult] = useState<AppUpdateResponse | null>(null);
+  const [appUpdateInstall, setAppUpdateInstall] = useState<UpdateInstallView | null>(null);
+  const [updateNoticeVisible, setUpdateNoticeVisible] = useState(false);
   // The release notes: the version their dialog shows (null: the running one, else the latest), and whether they open at startup.
   const [releaseNotesShown, setReleaseNotesShown] = useState<Readonly<{ version: string | null }> | null>(null);
   const [releaseNotesPreferences, setReleaseNotesPreferences] = useState<ReleaseNotesPreferences>(() =>
@@ -2687,34 +2689,79 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     setReleaseNotesPreferences(next);
     writeReleaseNotesPreferences((key, value) => localStorage.setItem(key, value), next);
   }
-  const [updateNotice, setUpdateNotice] = useState<ToastProps | null>(null);
   const announcedUpdates = useRef(new Set<string>());
   const pendingUpdate = useRef<AvailableUpdate | null>(null);
   const updateChecked = useRef(false);
-  // Update and restart: the host hands the update to a helper and exits as it does for Exit. An exit the
-  // user cancels (unsaved files, running sessions) calls the update off.
-  const updatePending = useRef(false);
+  const restartPending = useRef(false);
+  const lastInstallPhase = useRef<UpdateInstallView["state"]>("idle");
+  // Watch the host's live update download/install/ready stream so toast, Settings > About and Release Notes stay in sync.
+  useEffect(() => {
+    if (!status?.hostEpoch) return;
+    const abort = new AbortController();
+    void (async () => {
+      try {
+        const stream = await appUpdate.watch({}, { signal: abort.signal });
+        for await (const snapshot of stream) {
+          if (abort.signal.aborted) break;
+          const next = updateInstallView(snapshot);
+          const previous = lastInstallPhase.current;
+          lastInstallPhase.current = next.state;
+          if (next.state !== "restarting") restartPending.current = false;
+          setAppUpdateInstall(next);
+          // When download + local install finishes, resurface the notice with the Restart button even if it was dismissed earlier.
+          if (next.state === "ready" && (previous === "downloading" || previous === "installing")) {
+            setUpdateNoticeVisible(true);
+          }
+        }
+      } catch { /* Stream closes on reload or disconnect; the download keeps running on the host. */ }
+    })();
+    return () => abort.abort();
+  }, [status?.hostEpoch]);
   function installUpdate() {
-    if (updatePending.current) return;
-    updatePending.current = true;
-    void appUpdate.install({}, { timeoutMilliseconds: 30_000 }).then(reply => reply.status === "started", () => false).then(started => {
+    setUpdateNoticeVisible(true);
+    void appUpdate.install({}, { timeoutMilliseconds: 30_000 }).then(reply => reply.status === "started" || reply.status === "ready", () => false).then(started => {
       if (started) return;
-      updatePending.current = false;
+      showToast({ intent: "danger", icon: "error", timeout: 12_000, message: translate(shownLocale.current, "The update could not be started. Run the command in a terminal.") });
+    });
+  }
+  function cancelUpdate() {
+    void appUpdate.cancelInstallation({}, { timeoutMilliseconds: 15_000 }).catch(() => { /* Best-effort cancellation. */ });
+  }
+  function restartForUpdate() {
+    if (restartPending.current) return;
+    restartPending.current = true;
+    void appUpdate.restart({}, { timeoutMilliseconds: 30_000 }).then(reply => reply.status === "started", () => false).then(started => {
+      if (started) return;
+      restartPending.current = false;
       showToast({ intent: "danger", icon: "error", timeout: 12_000, message: translate(shownLocale.current, "The update could not be started. Run the command in a terminal.") });
     });
   }
   function exitCanceled() {
-    if (!updatePending.current) return;
-    updatePending.current = false;
+    if (!restartPending.current) return;
+    restartPending.current = false;
     void appUpdate.cancelInstallation({}, { timeoutMilliseconds: 15_000 }).catch(() => { /* The helper gives up by itself after its wait. */ });
   }
   // The notes of the newer version, in their dialog: the toast of an update and the About page open them.
   function openReleaseNotes() { setReleaseNotesShown({ version: pendingUpdate.current?.version ?? null }); }
+  const updateActions = useRef({ openReleaseNotes, installUpdate, cancelUpdate, restartForUpdate });
+  updateActions.current = { openReleaseNotes, installUpdate, cancelUpdate, restartForUpdate };
+  const availableAppUpdate = useMemo(() => availableUpdate(appUpdateResult), [appUpdateResult]);
+  const updateNotice = useMemo(() => (updateNoticeVisible && availableAppUpdate
+    ? updateNotification(availableAppUpdate, language.locale,
+        () => updateActions.current.openReleaseNotes(),
+        () => updateActions.current.installUpdate(),
+        {
+          install: appUpdateInstall,
+          onCancelInstall: () => updateActions.current.cancelUpdate(),
+          onRestart: () => updateActions.current.restartForUpdate(),
+          onDismiss: () => setUpdateNoticeVisible(false),
+        })
+    : null), [updateNoticeVisible, availableAppUpdate, language.locale, appUpdateInstall]);
   function announceUpdate() {
     const available = updateToAnnounce(announcedUpdates.current, pendingUpdate.current, document.visibilityState === "visible");
     if (!available) return;
     announcedUpdates.current.add(available.version);
-    setUpdateNotice(updateNotification(available, shownLocale.current, openReleaseNotes, installUpdate));
+    setUpdateNoticeVisible(true);
   }
   // Asks the host, which looks at nuget.org again only when its last look is old enough; `refresh` is the
   // About page, where a look of a few minutes ago is made again.
@@ -8303,7 +8350,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       : settingsSection === "labels" ? <LabelSettings hub={labelsHub} spaces={spacesState.spaces} projects={catalog.current?.projects ?? []} shownId={spaceId}
         canEdit={owned && !!mutation?.capability.canMutate()} focus={labelFocus} />
       : settingsSection === "about" ? <AboutSettings status={status} bootError={!!error} demo={demoMode} logo={logoUrl}
-        update={owned ? appUpdateResult : undefined} runtime={owned ? appRuntime : undefined} onOpenReleaseNotes={openReleaseNotes} onInstallUpdate={installUpdate}
+        update={owned ? appUpdateResult : undefined} updateInstall={owned ? appUpdateInstall : undefined} runtime={owned ? appRuntime : undefined}
+        onOpenReleaseNotes={openReleaseNotes} onInstallUpdate={installUpdate} onCancelInstallUpdate={cancelUpdate} onRestartUpdate={restartForUpdate}
         hideReleaseNotes={releaseNotesPreferences.hideOnStartup}
         onHideReleaseNotes={hide => keepReleaseNotesPreferences({ ...releaseNotesPreferences, hideOnStartup: hide })} />
       : settingsSection === "plugin" && pluginPage && !pluginPage.canvasId ? pluginPage.pluginKey === pseudonymizerPageKey
@@ -8496,8 +8544,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       }}
       onReveal={offset => { bookmarkHost.reveals.open(attachmentsWindow.sessionId, offset); void openAutomationSession(attachmentsWindow.sessionId); }} />}
     {releaseNotesShown && <ReleaseNotesDialog version={releaseNotesShown.version} onClose={() => setReleaseNotesShown(null)}
-      update={owned ? availableUpdate(appUpdateResult) : null}
-      onInstallUpdate={installUpdate} hideOnStartup={releaseNotesPreferences.hideOnStartup}
+      update={owned ? availableAppUpdate : null} updateInstall={owned ? appUpdateInstall : null}
+      onInstallUpdate={installUpdate} onRestartUpdate={restartForUpdate} hideOnStartup={releaseNotesPreferences.hideOnStartup}
       onHideOnStartup={hide => keepReleaseNotesPreferences({ ...releaseNotesPreferences, hideOnStartup: hide })} />}
     {cloudBring && owned && status?.hostEpoch && (() => {
       const project = snapshot?.projects.find(candidate => candidate.id === cloudBring.projectId && !candidate.archived);

@@ -155,7 +155,8 @@ export const sessionPluginEvents = unavailableService("read");
 export const startupConfig = unavailableService("read", "reload", "validate", "save", "leave");
 export const appUpdate = Object.freeze({
   check: async () => ({ status: "unavailable", packageId: "CodeAlta", currentVersion: "demo", latestVersion: null, command: null, releaseNotes: null, canInstall: false, installed: null }),
-  openReleaseNotes: async () => ({ status: "unavailable" }), install: async () => ({ status: "unavailable" }), cancelInstallation: async () => ({ status: "unavailable" }),
+  openReleaseNotes: async () => ({ status: "unavailable" }), install: async () => ({ status: "unavailable" }), restart: async () => ({ status: "unavailable" }), cancelInstallation: async () => ({ status: "unavailable" }),
+  watch: async () => (async function* () { })(),
   runtimeStatus: async () => ({ status: "current", version: "demo", minimumVersion: "demo", fullVersion: null, directory: null, dotnetRoot: null, executable: null }), openRuntimeDownload: async () => ({ status: "unavailable" }),
 });
 export const desktopShell = Object.freeze({

@@ -1,14 +1,19 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text.Json.Serialization;
+using System.Threading.Channels;
 using CodeAlta.Core.Processes;
 using CodeAlta.Hosting;
 using NeoAstra.Rpc;
 using NuGet.Versioning;
+using XenoAtom.Logging;
 
 namespace CodeAlta.Desktop.Rpc;
 
 /// <summary>
 /// Whether a newer CodeAlta package is published, checked at start and every ten minutes, even while the
-/// window is hidden. The page shows the new version, its release notes and the command that updates the tool.
+/// window is hidden. For an installed global tool, downloads the release packages with progress, installs
+/// them locally into the SDK staging folder while the application keeps running, and applies them on restart.
 /// </summary>
 [NeoRpcService("appUpdate", Version = 1)]
 internal sealed class AppUpdateService : IAsyncDisposable
@@ -22,8 +27,13 @@ internal sealed class AppUpdateService : IAsyncDisposable
     private readonly CancellationTokenSource _closing = new();
     private readonly Lock _gate = new();
     private readonly Lazy<Task> _disposal;
+    private readonly List<Action<AppUpdateInstallState>> _subscribers = [];
     private Task<AppUpdateResponse>? _result;
     private AppUpdateResponse? _available;
+    private AppUpdateInstallState _installState = AppUpdateInstallState.Idle;
+    private StagedDesktopUpdate? _staged;
+    private CancellationTokenSource? _installCancellation;
+    private Task? _installTask;
     private ITimer? _timer;
     private long _checkedAt;
     private bool _failed;
@@ -64,17 +74,28 @@ internal sealed class AppUpdateService : IAsyncDisposable
     }
 
     /// <summary>
-    /// Updates the installed tool and starts the application again: it hands the update to a helper that
-    /// outlives this process and asks the application to exit. Its argument says whether the newer version
-    /// is a prerelease. Null where the application is not an installed tool.
+    /// Downloads and locally installs the target version into the tool staging folder while the application
+    /// keeps running. Null where the application is not an installed global tool.
     /// </summary>
-    internal Func<bool, bool>? Install { get; init; }
+    internal Func<string, Action<UpdateStageProgress>, CancellationToken, Task<StagedDesktopUpdate>>? Prepare { get; init; }
 
-    /// <summary>Calls a started update off, when the user decided not to exit after all.</summary>
-    internal Action? CancelInstall { get; init; }
+    /// <summary>
+    /// Starts the post-exit rewire-and-relaunch helper for an already-staged update and asks the application
+    /// to exit. Null where the application is not an installed global tool.
+    /// </summary>
+    internal Func<StagedDesktopUpdate, bool>? ApplyStaged { get; init; }
+
+    /// <summary>Calls off a started restart helper when the user cancels the exit confirmation dialog.</summary>
+    internal Action? CancelApply { get; init; }
 
     /// <summary>How the update started by the previous run went (<c>ok</c> or <c>failed</c>); null when none ran.</summary>
     internal string? Installed { get; init; }
+
+    /// <summary>Gets the current install state snapshot, for tests.</summary>
+    internal AppUpdateInstallState CurrentInstallState
+    {
+        get { lock (_gate) return _installState; }
+    }
 
     /// <summary>
     /// The oldest .NET runtime that runs the desktop safely on macOS.
@@ -143,31 +164,183 @@ internal sealed class AppUpdateService : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(request);
         var result = await Result(request.Refresh).WaitAsync(cancellationToken).ConfigureAwait(false);
-        return result with { CanInstall = Install is not null && result.Status == "available", Installed = Installed };
+        return result with { CanInstall = CanSelfUpdate && result.Status == "available", Installed = Installed };
     }
 
     /// <summary>
-    /// Updates to the newer version and starts the application again. <c>started</c>: the application now
-    /// exits as it does for Exit, with its questions. <c>unavailable</c>: there is nothing to install, or
-    /// the application is not an installed tool. <c>failed</c>: the helper could not be started.
+    /// Downloads and installs the newer version locally in the background while the application stays running.
+    /// Live progress and readiness are streamed through <see cref="Watch"/>.
+    /// Returns <c>started</c>, <c>ready</c> (already staged for this version), or <c>unavailable</c>.
     /// </summary>
     [NeoRpcMethod("install")]
     public async Task<AppUpdateOpenResponse> InstallAsync(AppUpdateRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
         var result = await Known().WaitAsync(cancellationToken).ConfigureAwait(false);
-        if (Install is null || result is not { Status: "available", LatestVersion: { } latest }) return new("unavailable");
-        return new(Install(NuGetVersion.TryParse(latest, out var version) && version.IsPrerelease) ? "started" : "failed");
+        if (!CanSelfUpdate || result is not { Status: "available", LatestVersion: { } latest })
+            return new("unavailable");
+
+        AppUpdateInstallState? toPublish = null;
+        CancellationTokenSource? startedCts = null;
+        string? staleStageRoot = null;
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_closed, this);
+            if (_staged is { } existing && string.Equals(existing.Version, latest, StringComparison.OrdinalIgnoreCase))
+            {
+                if (existing.ExistsOnDisk())
+                {
+                    if (_installState.State is not ("ready" or "restarting"))
+                    {
+                        _installState = new("ready", existing.Version, _installState.TotalBytes, _installState.TotalBytes, null);
+                        toPublish = _installState;
+                    }
+                    else
+                    {
+                        return new("ready");
+                    }
+                }
+                else
+                {
+                    _staged = null;
+                }
+            }
+
+            if (toPublish is null)
+            {
+                if (_installTask is { IsCompleted: false }) return new("started");
+                if (_staged is { } previous)
+                {
+                    staleStageRoot = previous.StageRoot;
+                    _staged = null;
+                }
+                startedCts = CancellationTokenSource.CreateLinkedTokenSource(_closing.Token);
+                _installCancellation = startedCts;
+                _installState = new("downloading", latest, 0, 0, null);
+                toPublish = _installState;
+                _installTask = Task.Run(() => RunPrepareAsync(latest, startedCts));
+            }
+        }
+
+        if (staleStageRoot is not null) DesktopUpdateStager.SafeDeleteDirectory(staleStageRoot);
+        if (toPublish is not null) NotifySubscribers(toPublish);
+        return new(startedCts is not null ? "started" : "ready");
     }
 
-    /// <summary>Calls off an update whose exit the user canceled.</summary>
+    /// <summary>
+    /// Applies the locally staged update and asks the application to exit and immediately restart into the new version.
+    /// Returns <c>started</c>, <c>failed</c>, or <c>unavailable</c>.
+    /// </summary>
+    [NeoRpcMethod("restart")]
+    public AppUpdateOpenResponse Restart(AppUpdateRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        StagedDesktopUpdate? staged;
+        AppUpdateInstallState? stateChange = null;
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_closed, this);
+            if (ApplyStaged is null || _staged is null) return new("unavailable");
+            staged = _staged;
+            if (!staged.ExistsOnDisk())
+            {
+                _staged = null;
+                _installState = new("failed", staged.Version, 0, 0, "The staged update files are no longer available.");
+                stateChange = _installState;
+            }
+            else if (_installState.State == "restarting")
+            {
+                return new("started");
+            }
+            else
+            {
+                _installState = new("restarting", staged.Version, _installState.ReceivedBytes, _installState.TotalBytes, null);
+                stateChange = _installState;
+            }
+        }
+
+        if (stateChange is not null) NotifySubscribers(stateChange);
+        if (stateChange?.State == "failed") return new("failed");
+
+        if (ApplyStaged!(staged)) return new("started");
+
+        AppUpdateInstallState? failureState = null;
+        lock (_gate)
+        {
+            if (!_closed && _installState.State == "restarting")
+            {
+                _installState = new("failed", staged.Version, 0, 0, "The update could not be started.");
+                failureState = _installState;
+            }
+        }
+        if (failureState is not null) NotifySubscribers(failureState);
+        return new("failed");
+    }
+
+    /// <summary>
+    /// Cancels an active download/install, or calls off a started restart helper when the user cancels
+    /// the exit prompt (keeping the staged update ready to apply later).
+    /// </summary>
     [NeoRpcMethod("cancelInstall")]
     public AppUpdateOpenResponse CancelInstallation(AppUpdateRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (CancelInstall is null) return new("unavailable");
-        CancelInstall();
+        if (!CanSelfUpdate && CancelApply is null) return new("unavailable");
+
+        CancellationTokenSource? toCancel = null;
+        var cancelRestart = false;
+        AppUpdateInstallState? restoredState = null;
+        lock (_gate)
+        {
+            if (_installCancellation is { } active)
+            {
+                toCancel = active;
+            }
+            else if (_installState.State == "restarting")
+            {
+                cancelRestart = true;
+                if (_staged is { } staged && staged.ExistsOnDisk())
+                {
+                    _installState = new("ready", staged.Version, _installState.ReceivedBytes, _installState.TotalBytes, null);
+                    restoredState = _installState;
+                }
+                else
+                {
+                    _staged = null;
+                    _installState = AppUpdateInstallState.Idle;
+                    restoredState = _installState;
+                }
+            }
+            else if (CancelApply is not null && !CanSelfUpdate)
+            {
+                cancelRestart = true;
+            }
+        }
+
+        if (toCancel is not null)
+        {
+            try { toCancel.Cancel(); }
+            catch (ObjectDisposedException) { /* Already finished. */ }
+        }
+        if (cancelRestart) CancelApply?.Invoke();
+        if (restoredState is not null) NotifySubscribers(restoredState);
         return new("ok");
+    }
+
+    /// <summary>Replays and streams live update download, installation and restart state. Closing never cancels the update.</summary>
+    [NeoRpcMethod("watch")]
+    public NeoRpcChannel<AppUpdateInstallState> Watch(AppUpdateRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return new(WatchAsync(cancellationToken), DesktopJsonContext.Default.AppUpdateInstallState);
+    }
+
+    internal async IAsyncEnumerable<AppUpdateInstallState> WatchAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        var snapshots = Channel.CreateBounded<AppUpdateInstallState>(new BoundedChannelOptions(1) { SingleReader = true, FullMode = BoundedChannelFullMode.DropOldest });
+        using var subscription = Subscribe(snapshot => snapshots.Writer.TryWrite(snapshot));
+        await foreach (var snapshot in snapshots.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            yield return snapshot;
     }
 
     /// <summary>Opens the release notes of the newer version in the user's browser.</summary>
@@ -211,28 +384,146 @@ internal sealed class AppUpdateService : IAsyncDisposable
         return new(_open(RuntimeDownload) ? "ok" : "unavailable");
     }
 
-    /// <summary>Stops admission, cancels the request, and joins it and the timer before releasing the token source.</summary>
+    /// <summary>Stops admission, cancels active work, and joins it and the timer before releasing the token source.</summary>
     public ValueTask DisposeAsync()
     {
         lock (_gate) _closed = true;
         return new(_disposal.Value);
     }
 
+    private bool CanSelfUpdate => Prepare is not null && ApplyStaged is not null;
+
     private async Task DisposeCoreAsync()
     {
         Task<AppUpdateResponse>? result;
+        Task? installTask;
         ITimer? timer;
-        lock (_gate) (result, timer) = (_result, _timer);
+        lock (_gate) (result, installTask, timer) = (_result, _installTask, _timer);
         try
         {
             try { await _closing.CancelAsync().ConfigureAwait(false); }
             finally
             {
                 try { if (timer is not null) await timer.DisposeAsync().ConfigureAwait(false); }
-                finally { if (result is not null) await result.ConfigureAwait(false); }
+                finally
+                {
+                    try { if (result is not null) await result.ConfigureAwait(false); }
+                    finally { if (installTask is not null) await installTask.ConfigureAwait(false); }
+                }
             }
         }
         finally { _closing.Dispose(); }
+    }
+
+    private async Task RunPrepareAsync(string version, CancellationTokenSource cts)
+    {
+        long lastTotal = 0;
+        try
+        {
+            var staged = await Prepare!(version, progress =>
+            {
+                if (progress.TotalBytes > 0) lastTotal = progress.TotalBytes;
+                AppUpdateInstallState? next = null;
+                lock (_gate)
+                {
+                    if (_closed || !ReferenceEquals(_installCancellation, cts)) return;
+                    _installState = new(progress.Phase, version, progress.ReceivedBytes, progress.TotalBytes, null);
+                    next = _installState;
+                }
+                NotifySubscribers(next);
+            }, cts.Token).ConfigureAwait(false);
+
+            AppUpdateInstallState? ready = null;
+            var keep = false;
+            lock (_gate)
+            {
+                if (!_closed && ReferenceEquals(_installCancellation, cts) && !cts.IsCancellationRequested)
+                {
+                    _staged = staged;
+                    var finalBytes = Math.Max(lastTotal, _installState.ReceivedBytes);
+                    _installState = new("ready", staged.Version, finalBytes, finalBytes, null);
+                    ready = _installState;
+                    keep = true;
+                }
+            }
+
+            if (!keep) DesktopUpdateStager.SafeDeleteDirectory(staged.StageRoot);
+            else if (ready is not null) NotifySubscribers(ready);
+        }
+        catch (OperationCanceledException)
+        {
+            AppUpdateInstallState? canceled = null;
+            lock (_gate)
+            {
+                if (!_closed && ReferenceEquals(_installCancellation, cts))
+                {
+                    _installState = new("canceled", version, 0, 0, null);
+                    canceled = _installState;
+                }
+            }
+            if (canceled is not null) NotifySubscribers(canceled);
+        }
+        catch (Exception exception) when (exception is HttpRequestException or IOException or InvalidOperationException or TimeoutException
+            or UnauthorizedAccessException or System.Text.Json.JsonException or System.Xml.XmlException)
+        {
+            if (LogManager.IsInitialized)
+                LogManager.GetLogger("CodeAlta.Desktop").Warn($"Update preparation failed for {version}: {exception.Message}");
+            AppUpdateInstallState? failed = null;
+            lock (_gate)
+            {
+                if (!_closed && ReferenceEquals(_installCancellation, cts))
+                {
+                    _installState = new("failed", version, 0, 0, exception.Message);
+                    failed = _installState;
+                }
+            }
+            if (failed is not null) NotifySubscribers(failed);
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                if (ReferenceEquals(_installCancellation, cts)) _installCancellation = null;
+            }
+            cts.Dispose();
+        }
+    }
+
+    private IDisposable Subscribe(Action<AppUpdateInstallState> observer)
+    {
+        AppUpdateInstallState snapshot;
+        lock (_gate)
+        {
+            _subscribers.Add(observer);
+            snapshot = _installState;
+        }
+        observer(snapshot);
+        return new Subscription(this, observer);
+    }
+
+    private void Unsubscribe(Action<AppUpdateInstallState> observer)
+    {
+        lock (_gate) _subscribers.Remove(observer);
+    }
+
+    private void NotifySubscribers(AppUpdateInstallState state)
+    {
+        Action<AppUpdateInstallState>[] snapshot;
+        lock (_gate)
+        {
+            if (_subscribers.Count == 0) return;
+            snapshot = [.. _subscribers];
+        }
+        foreach (var observer in snapshot) observer(state);
+    }
+
+    private sealed class Subscription(AppUpdateService owner, Action<AppUpdateInstallState> observer) : IDisposable
+    {
+        private int _disposed;
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0) owner.Unsubscribe(observer);
+        }
     }
 
     // What the page was last told: installing a version or opening its notes asks nuget.org nothing more.
@@ -310,8 +601,19 @@ internal sealed record AppUpdateResponse(string Status, string PackageId, string
     public string? Installed { get; init; }
 }
 
-/// <summary><c>ok</c>, <c>started</c>, <c>failed</c> or <c>unavailable</c>.</summary>
+/// <summary><c>ok</c>, <c>started</c>, <c>ready</c>, <c>failed</c> or <c>unavailable</c>.</summary>
 internal sealed record AppUpdateOpenResponse(string Status);
+
+/// <summary>Live state of an in-app update download, local installation and restart readiness.</summary>
+internal sealed record AppUpdateInstallState(
+    string State,
+    string? Version,
+    [property: NeoRpcInt64(NeoRpcInt64Policy.String), JsonConverter(typeof(NeoRpcInt64JsonConverter))] long ReceivedBytes,
+    [property: NeoRpcInt64(NeoRpcInt64Policy.String), JsonConverter(typeof(NeoRpcInt64JsonConverter))] long TotalBytes,
+    string? Error)
+{
+    internal static readonly AppUpdateInstallState Idle = new("idle", null, 0, 0, null);
+}
 
 /// <param name="Status"><c>outdated</c> when the .NET runtime should be updated, <c>current</c> otherwise.</param>
 /// <param name="Version">The version of the .NET runtime the application runs on.</param>

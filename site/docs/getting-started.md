@@ -102,7 +102,7 @@ On its first start, the desktop app adds itself to the Start Menu on Windows, to
 - **macOS Dock**: **Reveal in Finder** opens the Applications folder of your home folder with CodeAlta selected: drag it to the Dock. The entry stays the same across updates.
 - **macOS permissions**: **System Settings > Privacy & Security** lists the app as **CodeAlta**. A permission given there usually stays across updates; started from a terminal, CodeAlta uses the permissions of that terminal. Remove the entries of older versions, listed as `alta`, with **−**.
 - **Terminal**: `alta` gives the prompt back once the window is open; `alta --wait` keeps the terminal until the app closes.
-- **Manual update**: after `dotnet tool update -g CodeAlta`, start `alta` once from a terminal to refresh the Start Menu shortcut or the Dock entry. **Update and restart** in the app does it for you.
+- **Manual update**: after `dotnet tool update -g CodeAlta`, start `alta` once from a terminal to refresh the Start Menu shortcut or the Dock entry. **Update** in the app downloads, installs, and refreshes the entry on restart for you.
 
 ### What the script installs
 

@@ -158,6 +158,7 @@ internal sealed record BootClosing(string? Step, int Seconds, bool CanForceExit)
 [JsonSerializable(typeof(ReleaseNotesPictureResponse))]
 [JsonSerializable(typeof(AppUpdateResponse))]
 [JsonSerializable(typeof(AppUpdateOpenResponse))]
+[JsonSerializable(typeof(AppUpdateInstallState))]
 [JsonSerializable(typeof(AppRuntimeResponse))]
 [JsonSerializable(typeof(DesktopShellRequest))]
 [JsonSerializable(typeof(DesktopShellOnCloseRequest))]

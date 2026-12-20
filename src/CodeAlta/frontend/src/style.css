@@ -3160,18 +3160,34 @@ dialog.diagram-viewer-dialog[open] > .app-window > .app-window-body { gap: 0; pa
 .close-window-dialog .bp6-dialog-body > .bp6-checkbox { margin-bottom: 0; }
 .running-exit-dialog .bp6-dialog-header > svg { flex: none; margin-right: 8px; color: var(--red); }
 
-/* The update notice: the new version, the command that installs it and the way to its release notes. */
+/* The update notice: the new version, download/install progress, restart action, command and release notes. */
 .update-notice { display: grid; gap: 6px; min-width: 0; }
 .update-notice-command { display: flex; align-items: center; gap: 4px; min-width: 0; padding: 2px 2px 2px 8px; border: 1px solid color-mix(in srgb, currentColor 28%, transparent); border-radius: 6px; background: color-mix(in srgb, currentColor 10%, transparent); }
 .update-notice-command code { flex: 1 1 auto; min-width: 0; font: 12px/1.6 var(--code-font); overflow-wrap: anywhere; user-select: text; }
 .update-notice-hint { font-size: 12px; opacity: .82; }
+.update-notice-progress { display: grid; gap: 5px; min-width: 0; }
+.update-notice-status { font-size: 12px; opacity: .92; }
+.update-notice-error { font-size: 12px; color: var(--red); }
+.bp6-toast .update-notice-error { color: inherit; opacity: .95; }
+.bp6-toast .update-notice-progress .painted-progress { background: color-mix(in srgb, #fff 26%, transparent); }
+.bp6-toast .update-notice-progress .painted-progress .bp6-progress-meter { background-color: var(--bp-palette-white, #fff); }
+.bp6-toast .update-notice-progress .painted-progress:not(.bp6-no-stripes) .bp6-progress-meter {
+  background-color: color-mix(in srgb, #fff 88%, transparent);
+  background-image: linear-gradient(-45deg, color-mix(in srgb, var(--bp-palette-blue-2, #215db0) 28%, transparent) 25%, transparent 25%, transparent 50%, color-mix(in srgb, var(--bp-palette-blue-2, #215db0) 28%, transparent) 50%, color-mix(in srgb, var(--bp-palette-blue-2, #215db0) 28%, transparent) 75%, transparent 75%);
+}
 .update-notice-notes { justify-self: start; margin-left: -6px; }
-.bp6-toast .update-notice-notes.bp6-button { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
+.bp6-toast .update-notice-notes.bp6-button, .bp6-toast .update-notice-cancel.bp6-button { color: inherit; }
+.bp6-toast .update-notice-notes.bp6-button { text-decoration: underline; text-underline-offset: 3px; }
+.bp6-toast .update-notice-cancel.bp6-button { border: 1px solid color-mix(in srgb, #fff 45%, transparent); }
+.bp6-toast .update-notice-cancel.bp6-button:hover { background-color: color-mix(in srgb, #fff 16%, transparent) !important; }
 .about-settings-facts .update-notice { margin-top: 8px; max-width: 520px; }
 .update-notice-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 2px; }
 .update-notice-actions .update-notice-notes { margin-left: 0; }
-.bp6-toast .update-notice-actions .bp6-button.bp6-intent-primary { background: var(--bp-palette-white, #fff); color: var(--bp-palette-blue-2, #215db0); box-shadow: none; }
-.bp6-toast .update-notice-actions .bp6-button.bp6-intent-primary:hover { background: color-mix(in srgb, #fff 90%, transparent); }
+/* Blueprint 6 sets !important on .bp6-toast.bp6-intent-* .bp6-button; override for the primary CTA pill. */
+.bp6-toast.bp6-intent-primary .update-notice-actions .bp6-button.bp6-intent-primary { background-color: var(--bp-palette-white, #fff) !important; color: var(--bp-palette-blue-2, #215db0) !important; font-weight: 600; box-shadow: none; }
+.bp6-toast.bp6-intent-success .update-notice-actions .bp6-button.bp6-intent-primary { background-color: var(--bp-palette-white, #fff) !important; color: var(--bp-palette-green-2, #1c6e42) !important; font-weight: 600; box-shadow: none; }
+.bp6-toast.bp6-intent-danger .update-notice-actions .bp6-button.bp6-intent-primary { background-color: var(--bp-palette-white, #fff) !important; color: var(--bp-palette-red-2, #ac2f33) !important; font-weight: 600; box-shadow: none; }
+.bp6-toast .update-notice-actions .bp6-button.bp6-intent-primary:hover { background-color: color-mix(in srgb, #fff 88%, transparent) !important; }
 
 /* The changes tab: the changed files of a project's repository and the diff of the selected one. */
 .session-tab-project { color: var(--muted); }

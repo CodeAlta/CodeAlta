@@ -11,12 +11,13 @@ import { EditMenu } from "./EditMenu";
 import { monacoEditTarget } from "./monaco/monacoEditMenu";
 import { ShellLanguageContext, useLanguagePreference, useShellLanguage } from "./shellLanguage";
 import { dismissStartupScreen } from "./startupScreen";
-import { availableUpdate, RecoveryUpdateNotice, type AvailableUpdate } from "./UpdateNotice";
+import { availableUpdate, RecoveryUpdateNotice, updateInstallView, type AvailableUpdate, type UpdateInstallView } from "./UpdateNotice";
 import { useWindowTitleBar, WindowBrand, WindowControls } from "./windowChrome";
 import { useWindowPreferences } from "./windowPreferences";
 
 type Api = Pick<typeof startupConfig, "read" | "reload" | "validate" | "save" | "leave">;
-type Updates = Pick<typeof appUpdate, "check" | "install" | "openReleaseNotes">;
+type Updates = Pick<typeof appUpdate, "check" | "install" | "openReleaseNotes">
+  & Partial<Pick<typeof appUpdate, "restart" | "cancelInstallation" | "watch">>;
 
 /**
  * The window when the global configuration file cannot be loaded: there is no workspace yet, only the file
@@ -49,20 +50,40 @@ function ConfigRecovery({ api, updates }: { api: Api; updates: Updates }) {
   // A file written by a newer version is the usual reason an installed one cannot read it, and this screen is
   // then all the application shows: it says when a newer version is published, and installs it.
   const [update, setUpdate] = useState<AvailableUpdate | null>(null);
+  const [updateInstall, setUpdateInstall] = useState<UpdateInstallView | null>(null);
   const [updateFailure, setUpdateFailure] = useState(false);
-  const updating = useRef(false);
   useEffect(() => {
     const abort = new AbortController();
     void updates.check({ refresh: false }, { signal: abort.signal, timeoutMilliseconds: 30_000 })
       .then(value => { if (!abort.signal.aborted) setUpdate(availableUpdate(value)); }, () => { /* No check: the file is still there to repair. */ });
+    if (updates.watch) {
+      void (async () => {
+        try {
+          const stream = await updates.watch!({}, { signal: abort.signal });
+          for await (const snapshot of stream) {
+            if (abort.signal.aborted) break;
+            setUpdateInstall(updateInstallView(snapshot));
+          }
+        } catch { /* The stream ends when the screen unmounts or the host disconnects. */ }
+      })();
+    }
     return () => abort.abort();
   }, [updates]);
   function installUpdate() {
-    if (updating.current) return;
-    updating.current = true; setUpdateFailure(false);
-    void updates.install({}, { timeoutMilliseconds: 30_000 }).then(reply => reply.status === "started", () => false).then(started => {
+    setUpdateFailure(false);
+    void updates.install({}, { timeoutMilliseconds: 30_000 }).then(reply => reply.status === "started" || reply.status === "ready", () => false).then(started => {
       if (started || !alive.current) return;
-      updating.current = false; setUpdateFailure(true);
+      setUpdateFailure(true);
+    });
+  }
+  function cancelUpdate() {
+    void updates.cancelInstallation?.({}, { timeoutMilliseconds: 15_000 }).catch(() => { /* Best-effort cancellation. */ });
+  }
+  function restartForUpdate() {
+    setUpdateFailure(false);
+    void updates.restart?.({}, { timeoutMilliseconds: 30_000 }).then(reply => reply.status === "started", () => false).then(started => {
+      if (started || !alive.current) return;
+      setUpdateFailure(true);
     });
   }
 
@@ -143,7 +164,8 @@ function ConfigRecovery({ api, updates }: { api: Api; updates: Updates }) {
         <p>{t("Repair the file and save it to continue.")}</p>
         {document?.path && <code className="config-recovery-path">{document.path}</code>}</div>
     </header>
-    {update && <RecoveryUpdateNotice update={update} locale={locale} failed={updateFailure} onInstall={installUpdate}
+    {update && <RecoveryUpdateNotice update={update} locale={locale} failed={updateFailure} install={updateInstall}
+      onInstall={installUpdate} onCancelInstall={cancelUpdate} onRestart={restartForUpdate}
       onOpenReleaseNotes={() => { void updates.openReleaseNotes({}, { timeoutMilliseconds: 15_000 }).catch(() => { /* The command is on the screen. */ }); }} />}
     <div className="config-editor-surface config-recovery-editor">
       {!document ? <NonIdealState icon={<ActivitySpinner size={28} />} title={t("Reading configuration…")} />

@@ -64,7 +64,7 @@ The log records what the window waited for and for how long, and each step of th
 
 CodeAlta checks `~/.alta/config.toml` before it creates providers or sessions. When the file is invalid at startup, a recovery editor opens with the error marked; `Ctrl+S` saves and continues once the file is valid, `Ctrl+Q` exits.
 
-- A file written by a newer CodeAlta should not be edited: update CodeAlta. When a newer version is published, the desktop recovery editor offers **Update and restart**.
+- A file written by a newer CodeAlta should not be edited: update CodeAlta. When a newer version is published, the desktop recovery editor offers **Update** (then **Restart** once installed).
 - A provider whose `type` your version does not know does not make the file invalid: CodeAlta leaves that provider out, says so in **Settings > Providers** and in the log, and keeps its table as written.
 
 Common fixes:
