@@ -309,8 +309,10 @@ export function History({ sessionId, initialPage, observing = true, onNotesChang
     // A window that still reaches the journal end is kept, older turns included: the refresh only appends.
     // One that slid away from the end is replaced by the latest turn.
     const current = state?.request === request ? state : undefined;
+    const settledTimeline = !!timeline && timeline.sessionId === sessionId
+      && (timeline.next === null || timeline.limitReached || timeline.turnReached === true);
     const restoring = target.restorePage && (current?.kind !== "ready" || !historySettled(current, timeline));
-    const known = !restoring && timeline && timeline.sessionId === sessionId ? timeline : undefined;
+    const known = !restoring && settledTimeline ? timeline : undefined;
     const retryPage = !keyboard && target.restorePage && historyCanRetry(current) ? target.restorePage : undefined;
     if (!known) retainedStart.current = retryPage?.prompt;
     if (keyboard && target.explicitNewest && !historySettled(current,
@@ -398,7 +400,7 @@ export function History({ sessionId, initialPage, observing = true, onNotesChang
     return () => { abort.abort(); clearTimeout(retry); };
   }, [readPluginEvents, observing, sessionId, pluginKey, pluginFrom]);
   const current = state?.request === request ? state : undefined;
-  const tailRetry = historyCanRetry(current) && (target.explicitNewest || running === true || live !== null);
+  const tailRetry = historyCanRetry(current) && (!target.explicitOlder || running === true || live !== null);
   const runningSeen = useRef<{ sessionId: string; running: boolean | undefined; changed: boolean }>(null);
   if (runningSeen.current?.sessionId !== sessionId) runningSeen.current = { sessionId, running, changed: false };
   else if (running !== undefined && runningSeen.current.running !== undefined && running !== runningSeen.current.running) {

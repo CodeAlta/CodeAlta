@@ -171,12 +171,20 @@ export function useTimelinePosition(sessionId: string, memory: ReturnType<typeof
   // not its rows or the expanded state of any card. Search the prompt markers in document order.
   const prompts = useRef<NodeListOf<HTMLElement> | null>(null);
   const pageDirty = useRef(false);
+  function findAnchor(root: ParentNode, offset: string): HTMLElement | null {
+    return root.querySelector<HTMLElement>(`[data-prompt-offset="${offset}"], [data-row-offset="${offset}"]`);
+  }
   function rememberPage() {
     const element = elementRef.current;
     if (selection.following() || !element?.clientHeight) { pageDirty.current = false; return; }
     const history = element.querySelector<HTMLElement>(".history");
     if (!history) { pageDirty.current = true; return; }
-    const rows = prompts.current ??= history.querySelectorAll<HTMLElement>("[data-prompt-offset]");
+    let rows = prompts.current;
+    if (!rows) {
+      const promptRows = history.querySelectorAll<HTMLElement>("[data-prompt-offset]");
+      rows = promptRows.length ? promptRows : history.querySelectorAll<HTMLElement>("[data-row-offset]");
+      if (rows.length) prompts.current = rows;
+    }
     if (!rows.length) { pageDirty.current = true; return; }
     pageDirty.current = false;
     const view = element.getBoundingClientRect();
@@ -189,7 +197,7 @@ export function useTimelinePosition(sessionId: string, memory: ReturnType<typeof
       return lo;
     };
     const row = rows[Math.max(0, after(view.top + 8) - 1)];
-    const prompt = row.dataset.promptOffset;
+    const prompt = row.dataset.promptOffset ?? row.dataset.rowOffset;
     if (prompt && /^\d{1,19}$/.test(prompt))
       selection.rememberPage({ prompt, inset: row.getBoundingClientRect().top - view.top });
   }
@@ -297,7 +305,7 @@ export function useTimelinePosition(sessionId: string, memory: ReturnType<typeof
       element.scrollTop = bottomScrollTop(element);
     } else {
       const page = selection.currentPage();
-      const prompt = page && element.querySelector<HTMLElement>(`[data-prompt-offset="${page.prompt}"]`);
+      const prompt = page && findAnchor(element, page.prompt);
       const target = prompt && page
         ? element.scrollTop + prompt.getBoundingClientRect().top - element.getBoundingClientRect().top - page.inset
         : Math.min(selection.savedTop(), bottomScrollTop(element));
@@ -316,7 +324,7 @@ export function useTimelinePosition(sessionId: string, memory: ReturnType<typeof
       return;
     }
     const page = selection.initialPage;
-    const prompt = page && element.querySelector<HTMLElement>(`[data-prompt-offset="${page.prompt}"]`);
+    const prompt = page && findAnchor(element, page.prompt);
     // When a saved prompt is older than the initial newest window, follow the live tail instead of clamping to an unrelated pixel offset.
     if (page && !prompt && element.querySelector('.history[data-window-ready="true"]')) {
       jump();

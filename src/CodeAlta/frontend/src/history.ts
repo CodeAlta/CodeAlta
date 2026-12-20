@@ -1,4 +1,7 @@
 import type { HistoryRequest, HistoryResponse, HistoryRevision, HistorySourceRange } from "#neoastra";
+import { parseDelegatedMessage } from "./delegatedMessage";
+import { parseJobResult } from "./jobResult";
+import { promptProvenance, promptProvenanceIds } from "./promptProvenance";
 import { rpcFailureCode } from "./rpcDiagnostics";
 
 /**
@@ -89,6 +92,15 @@ export function olderHistoryStep(facts: Readonly<{
 
 const userPrompt = (entry: HistoryResponse["entries"][number]) => entry.kind?.toLowerCase() === "user"
   && (entry.eventType === "contentCompleted" || entry.eventType === "contentDelta");
+// Initial/tab-return windows stop at the latest human-authored turn rather than a host-injected reminder,
+// background job, or delegated-agent message, so recent automated work never hides the user's own prompt
+// or earlier answers in the same wave of work.
+const humanPrompt = (entry: HistoryResponse["entries"][number]) => {
+  if (!userPrompt(entry) || entry.sourceSessionId) return false;
+  const provenance = promptProvenance(entry.provenance);
+  if (provenance !== null && provenance !== promptProvenanceIds.userAnswer && provenance !== promptProvenanceIds.userReview) return false;
+  return !parseDelegatedMessage(entry.text) && !parseJobResult(entry.text);
+};
 // Offsets are canonical decimal strings: a longer one, or a greater one of equal length, is higher.
 const offsetAfter = (left: string, right: string) => left.length > right.length || left.length === right.length && left > right;
 
@@ -205,7 +217,7 @@ export function mergeHistoryPage(previous: HistoryTimeline | undefined, request:
     let lastUser = retainedStart === undefined ? -1 : entries.findIndex(entry => entry.offset === retainedStart);
     for (let index = entries.length - 1; index >= 0; index--) {
       if (retainedStart !== undefined) break;
-      if (userPrompt(entries[index])) { lastUser = index; break; }
+      if (humanPrompt(entries[index])) { lastUser = index; break; }
     }
     if (lastUser >= 0) {
       let start = lastUser;

@@ -29,6 +29,23 @@ const journals: Record<string, HistoryEntry[]> = {
   long: journalOf("long", Array.from({ length: 9 }, () => 120)),
   short: journalOf("short", [...Array.from({ length: 6 }, () => 120), 2]),
   medium: journalOf("medium", [...Array.from({ length: 6 }, () => 120), 14]),
+  // A session whose latest turn begins with a folded background-job prompt (no standalone prompt in the turn).
+  job: [
+    ...journalOf("job", [20]),
+    { offset: "9000", eventType: "contentCompleted", providerId: "provider", sessionId: "job", runId: "run-2",
+      timestamp: new Date(Date.UTC(2026, 9, 1, 8, 2, 0)).toISOString(), kind: "User", phase: null,
+      contentId: "user:job-2", activityId: null, parentActivityId: null, interactionId: null, sourceSessionId: null, prompt: null, name: null,
+      provenance: "background-job",
+      text: "[CodeAlta background job]\nJob: job-verify\nTitle: Full verification\nResult: succeeded (exit code 0) after 5 s\n\nAll green.",
+      details: null, textTruncated: false, tool: null, files: null, images: null, detailsTruncated: false, bodyOmitted: false },
+    ...Array.from({ length: 40 }, (_, index) => ({
+      offset: String(9100 + index * 100), eventType: "contentCompleted", providerId: "provider", sessionId: "job", runId: "run-2",
+      timestamp: new Date(Date.UTC(2026, 9, 1, 8, 2, 1 + index)).toISOString(), kind: "Assistant", phase: null,
+      contentId: `msg:2:${index}`, activityId: null, parentActivityId: null, interactionId: null, sourceSessionId: null, prompt: null, name: null,
+      text: `**Answer ${index}** of job turn 2.\n\nComprehensive verification details for step ${index}.`,
+      details: null, textTruncated: false, tool: null, files: null, images: null, detailsTruncated: false, bodyOmitted: false,
+    })),
+  ],
 };
 const state = { failTail: false, tailFailures: [] as string[], live: false, liveRevision: 1, running: undefined as boolean | undefined,
   reads: [] as (string | null)[], failures: [] as string[], held: null as { wait: Promise<void>; release: () => void } | null };
@@ -57,10 +74,12 @@ const memory = createTimelineScrollMemory();
 const fixture = {
   state,
   // Grow the latest turn, or start a new one, while its transcript is unmounted.
-  append(newTurn: boolean) {
-    const journal = journals.long, last = journal.at(-1)!;
+  append(newTurn: boolean, sessionId = "long") {
+    const journal = journals[sessionId], last = journal.at(-1)!;
     const turn = Number(last.runId!.slice(4)) + (newTurn ? 1 : 0);
-    journal.push({ ...last, offset: String(1000 + journal.length * 100), runId: `run-${turn}`, kind: newTurn ? "User" : "Assistant",
+    const nextOffset = String(Number(last.offset) + 100);
+    journal.push({ ...last, offset: nextOffset, runId: `run-${turn}`, kind: newTurn ? "User" : "Assistant",
+      provenance: undefined,
       contentId: newTurn ? `user:${turn}` : `extra:${journal.length}`, text: newTurn ? `Prompt of turn ${turn}` : `New answer in turn ${turn}` });
   },
   send: () => { },

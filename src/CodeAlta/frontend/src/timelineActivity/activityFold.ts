@@ -206,6 +206,14 @@ export function activityViews(groups: readonly TimelineGroup[]): ActivityView[] 
   return views;
 }
 
+/** The first persisted user/job prompt offset folded inside an activity, or null when it holds none. */
+export function activityPromptOffset(groups: readonly TimelineGroup[]): string | null {
+  for (const group of groups) for (const row of group.rows) {
+    if (row.source === "history" && row.item.category === "user" && /^\d{1,19}$/u.test(row.item.key)) return row.item.key;
+  }
+  return null;
+}
+
 /** The tool calls of an activity, by the identity a background task names its call with, separated by spaces. */
 export function activityCalls(groups: readonly TimelineGroup[]): string {
   const calls: string[] = [];

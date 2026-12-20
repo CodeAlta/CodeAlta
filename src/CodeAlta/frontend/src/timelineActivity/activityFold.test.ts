@@ -4,7 +4,7 @@ import type { HistoryResponse } from "#neoastra";
 import { reconcileTimeline } from "../reconcileTimeline";
 import { groupTimelineTools } from "../toolGroups";
 import { groupEntryTypes } from "../timelineEmphasis/timelineEmphasis";
-import { activityDuration, activityExpanded, activityHolds, activitySummary, foldTimeline, rowShows, stepName, thoughtHeadline, type TimelineBlock } from "./activityFold";
+import { activityDuration, activityExpanded, activityHolds, activityPromptOffset, activitySummary, foldTimeline, rowShows, stepName, thoughtHeadline, type TimelineBlock } from "./activityFold";
 
 type Entry = HistoryResponse["entries"][number];
 const entry = (offset: string, overrides: Partial<Entry> = {}): Entry => ({ offset, eventType: "contentCompleted", providerId: "provider",
@@ -137,4 +137,19 @@ test("an activity is open by the reader's choice, else by the mode, and opens on
   assert.equal(activityExpanded(activity.groups, new Map([[keys[1], true]]), true), true, "a choice on any of its rows holds while it grows");
   assert.equal(activityExpanded(activity.groups, new Map([[keys[0], false]]), false), false);
   assert.equal(activityExpanded(activity.groups, new Map(), true, "2"), true);
+});
+
+test("activityPromptOffset reports the first persisted background-job prompt folded in an activity", () => {
+  const job = (offset: string): Entry => ({
+    ...prompt(offset),
+    provenance: "background-job",
+    text: "[CodeAlta background job]\nJob: job-1\nTitle: Verify\nResult: succeeded (exit code 0) after 10 s\n\nAll tests passed.",
+  });
+  const blocks = fold([job("500"), call("510", "a"), entry("520", { text: "Comprehensive report" })]);
+  assert.equal(blocks[0].kind, "activity");
+  if (blocks[0].kind !== "activity") return assert.fail("expected folded activity");
+  assert.equal(activityPromptOffset(blocks[0].groups), "500");
+  const plain = fold([prompt("1"), call("2", "a")]);
+  if (plain[1].kind !== "activity") return assert.fail("expected folded activity");
+  assert.equal(activityPromptOffset(plain[1].groups), null);
 });

@@ -476,3 +476,46 @@ test("sub-pixel wheel jitter with no scroll displacement does not unfollow the l
     assert.equal(await page.evaluate(atEnd), true);
   }, options);
 });
+
+test("initial and remount transient read failures auto-retry even when idle with no live stream", { skip: !edge, timeout: testLimit(120_000) }, async () => {
+  await withCanvas(async page => {
+    await turnsFrom(page, 9, "latest turn");
+    // Switch away, inject a transient history_changed failure on the second page of the remount read,
+    // and return with live=false and running=undefined (idle tab remount).
+    await page.evaluate(`olderFixture.show({ sessionId: 'short', live: false, running: undefined })`);
+    await turnsFrom(page, 7, "other session");
+    await page.evaluate(`olderFixture.state.failures.push('history_changed'); olderFixture.show({ sessionId: 'long', live: false, running: undefined })`);
+    await page.until(`${ready} && ${firstTurn} === 9 && !document.querySelector('.history > .error-text')`,
+      "remount auto-recovers from transient history_changed without live stream");
+    assert.equal(await page.evaluate(`document.querySelector('.history .messages').children.length`), 120);
+  }, options);
+});
+
+test("folded background-job prompts expose a prompt anchor and preserve reading position across tab switches", { skip: !edge, timeout: testLimit(120_000) }, async () => {
+  await withCanvas(async page => {
+    await page.evaluate(`olderFixture.show({ sessionId: 'job', live: false, running: undefined })`);
+    await page.until(`${ready} && document.querySelector('.timeline-activity[data-prompt-offset="9000"]')`,
+      "collapsed background-job activity exposes its folded prompt offset");
+    // Initial load includes both human turn 1 and the following background-job turn 2.
+    assert.equal(await page.evaluate(`[...document.querySelectorAll('.timeline-message')].some(row => row.textContent.includes('Prompt of turn 1'))`), true);
+    assert.equal(await page.evaluate(`[...document.querySelectorAll('.timeline-message')].some(row => row.textContent.includes('Answer 39'))`), true);
+    // Scroll up inside the long job-turn answer so the folded activity is the anchor above the viewport.
+    await wheel(page, -400);
+    await still(page);
+    const jobTop = `(() => {
+      const view = ${scroller}, row = view.querySelector('.timeline-activity[data-prompt-offset="9000"]');
+      return Math.round(row.getBoundingClientRect().top - view.getBoundingClientRect().top);
+    })()`;
+    const savedJobTop = await page.evaluate<number>(jobTop);
+    assert.equal(await page.evaluate(`${scroller}.dataset.following`), "false");
+    // Switch away while a new human turn arrives, then switch back: position inside the job turn is preserved AND turn 3 is loaded below.
+    await page.evaluate(`olderFixture.show({ sessionId: 'short' }); olderFixture.append(true, 'job'); olderFixture.append(false, 'job')`);
+    await turnsFrom(page, 7, "other session");
+    await page.evaluate(`olderFixture.show({ sessionId: 'job' })`);
+    await page.until(`${ready} && [...document.querySelectorAll('.timeline-message')].some(row => row.textContent.includes('Prompt of turn 3'))`,
+      "remount keeps both the saved folded-job turn and the newest turn");
+    await still(page);
+    assert.equal(await page.evaluate<number>(jobTop), savedJobTop, "exact reading position relative to the folded job prompt is preserved");
+    assert.equal(await page.evaluate(`${scroller}.dataset.following`), "false");
+  }, options);
+});

@@ -532,3 +532,50 @@ test("a read that failed is not asked again by itself: going up later reads the 
   assert.equal(olderHistoryStep({ ...facts, observing: false }), "none");
   assert.equal(olderHistoryStep({ ...facts, busy: true }), "none");
 });
+
+test("initial load skips host-injected automated prompts and stops at the latest human prompt", () => {
+  const row = (offset: number, kind: "User" | "Assistant", extra: Partial<HistoryResponse["entries"][number]> = {}): HistoryResponse["entries"][number] => ({
+    offset: `${offset}`, eventType: "contentCompleted", providerId: "p", sessionId: "runtime", runId: `r-${offset}`,
+    timestamp: "2026-01-01T00:00:00Z", kind, phase: null, contentId: `${offset}`, activityId: null, parentActivityId: null,
+    interactionId: null, sourceSessionId: null, prompt: null, name: null, text: `msg-${offset}`, details: null,
+    textTruncated: false, tool: null, files: null, images: null, detailsTruncated: false, bodyOmitted: false, ...extra,
+  });
+  const revision = { sessionId: "s", length: "10000", lastWriteUtcTicks: "7" };
+  const entries = [
+    row(100, "User", { text: "earlier human prompt" }),
+    row(200, "Assistant", { text: "earlier answer" }),
+    row(300, "User", { text: "latest human prompt" }),
+    row(400, "Assistant", { text: "initial answer" }),
+    row(500, "User", { provenance: "background-job", text: "[CodeAlta background job]\nJob: job-1\nTitle: Verify\nResult: succeeded (exit code 0)\n\nok" }),
+    row(600, "Assistant", { text: "comprehensive test report" }),
+    row(700, "User", { provenance: "reminder", text: "check status" }),
+    row(800, "Assistant", { text: "still running" }),
+    row(900, "User", { provenance: "agent-session", sourceSessionId: "child-1", text: "[CodeAlta delegated-agent message]\nSource session: child-1\nKind: result\n\ndone" }),
+    row(1000, "Assistant", { text: "merged to main" }),
+  ];
+  const initial = mergeHistoryPage(undefined, { sessionId: "s", cursor: null }, { status: "ok", entries, next: null, tailOmitted: false, revision });
+  assert.equal(initial.turnReached, true);
+  assert.deepEqual(initial.entries.map(entry => entry.offset), ["300", "400", "500", "600", "700", "800", "900", "1000"]);
+  assert.equal(initial.next?.offset, "300");
+
+  // User review and user answer provenances are still human-authored turns.
+  const reviewEntries = [
+    row(100, "User", { text: "first prompt" }),
+    row(200, "User", { provenance: "user-review", text: "review comments" }),
+    row(300, "Assistant", { text: "addressed review" }),
+    row(400, "User", { text: "[CodeAlta background job]\nJob: job-2\nTitle: Tests\nResult: succeeded (exit code 0)\n\nok" }),
+    row(500, "Assistant", { text: "tests green" }),
+  ];
+  const withReview = mergeHistoryPage(undefined, { sessionId: "s", cursor: null }, { status: "ok", entries: reviewEntries, next: null, tailOmitted: false, revision });
+  assert.equal(withReview.turnReached, true);
+  assert.deepEqual(withReview.entries.map(entry => entry.offset), ["200", "300", "400", "500"]);
+
+  // A session with only automated prompts loads cleanly up to journal start (or the initial cap).
+  const automatedOnly = [
+    row(100, "User", { provenance: "automation", text: "scheduled run" }),
+    row(200, "Assistant", { text: "finished" }),
+  ];
+  const automated = mergeHistoryPage(undefined, { sessionId: "s", cursor: null }, { status: "ok", entries: automatedOnly, next: null, tailOmitted: false, revision });
+  assert.equal(automated.next, null);
+  assert.deepEqual(automated.entries.map(entry => entry.offset), ["100", "200"]);
+});

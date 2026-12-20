@@ -13,7 +13,7 @@ import type { TimelineEntryType } from "../timelineEmphasis/timelineEmphasis";
 import type { TimelineGroup } from "../toolGroups";
 import { McpAppSlot } from "../mcpApps/McpAppView";
 import { WorkflowBlock } from "../workflows/WorkflowBlock";
-import { activityCalls, activityDuration, activitySummary, activityViews, activityWorkflows, type ActivityStep, type ActivityStepState } from "./activityFold";
+import { activityCalls, activityDuration, activityPromptOffset, activitySummary, activityViews, activityWorkflows, type ActivityStep, type ActivityStepState } from "./activityFold";
 
 /** What every group of the timeline is rendered with, whatever block holds it. */
 export type TimelineGroupContext = Omit<TimelineGroupProps, "group" | "entryType">;
@@ -112,6 +112,7 @@ export const TimelineActivity = memo(function TimelineActivity(props: TimelineAc
   const views = useMemo(() => activityViews(groups), [groups]);
   const workflows = useMemo(() => activityWorkflows(groups), [groups]);
   const calls = useMemo(() => activityCalls(groups), [groups]);
+  const foldedPromptOffset = useMemo(() => expanded ? null : activityPromptOffset(groups), [expanded, groups]);
   const { canInspect, onOpenTool } = context;
   const openCall = useCallback((rowKey: string, origin: HTMLButtonElement) => { if (canInspect()) onOpenTool(rowKey, origin); }, [canInspect, onOpenTool]);
   const headline = summary.headline ??(summary.tools + summary.jobs > 0 ? t(live ? "Calling tools…" : "Called tools") : t(live ? "Working…" : "Worked"));
@@ -120,7 +121,8 @@ export const TimelineActivity = memo(function TimelineActivity(props: TimelineAc
     else onToggle(groups, true);
   };
   // Its calls, by which a task in the background goes to the place of the call that started it, even folded.
-  return <div className="timeline-activity" role="group" data-state={state} data-expanded={expanded} data-tool-calls={calls || undefined} aria-label={t("Activity")}>
+  return <div className="timeline-activity" role="group" data-state={state} data-expanded={expanded} data-tool-calls={calls || undefined}
+    data-prompt-offset={foldedPromptOffset ?? undefined} aria-label={t("Activity")}>
     <button type="button" className="timeline-activity-line" aria-expanded={expanded} aria-controls={expanded ? bodyId : undefined}
       onClick={() => onToggle(groups, !expanded)}>
       <AppIcon name="chevronRight" size={14} className="timeline-activity-chevron" />
