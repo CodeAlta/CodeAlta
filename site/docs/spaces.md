@@ -92,6 +92,7 @@ Click a card to open the page of its space. Each tab of the page says what its s
 | **Projects** | The projects of the space | How many |
 | **Resources** | The providers, MCP servers, skills, agent prompts and plugins its sessions can use (see [What a space has](#what-a-space-has)) | What it has, or **All shared** |
 | **New sessions** | The agent prompt, model tiers, fallback and Adaptive settings | The prompt, **Own model tiers**, **Own Adaptive settings** or **Usual settings** |
+| **Appearance** | The space's [session scene](workspace/settings.md#session-scenes), theme, color scheme and surface opacity overrides | The scene or theme override, or **Usual settings** |
 | **Tools** | The built-in tools its sessions do without | How many are off |
 | **Identity** | Its Git, GitHub and Jira identity and its CLI profiles (see [Identity](#identity)) | The email, or **Usual settings** |
 
@@ -100,7 +101,7 @@ Click a card to open the page of its space. Each tab of the page says what its s
   <figcaption class="small text-secondary mt-2">The page of a space: each tab says what its section sets, here the resources its sessions can use.</figcaption>
 </figure>
 
-Changes are saved at once. **Show** shows the space in the window, and **Delete** deletes it after a question. Deleting a space keeps its projects, folders and sessions: projects stay in Default and in their other spaces, and its chats go to Default.
+Changes are saved at once. **Show** shows the space in the window, and **Delete** deletes it after a question. Deleting a space keeps its projects, folders, sessions and space-local scenes (moved to your global scenes folder unless you choose to delete them): projects stay in Default and in their other spaces, and its chats go to Default.
 
 ## Move a session
 
