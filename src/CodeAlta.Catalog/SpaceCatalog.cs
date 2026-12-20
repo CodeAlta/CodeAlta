@@ -300,7 +300,15 @@ public sealed class SpaceCatalog
     /// <param name="cancellationToken">Cancels before the file is deleted.</param>
     /// <returns>The space deleted, or why none was. The default space is refused.</returns>
     /// <exception cref="IOException">A file could not be changed.</exception>
-    public async Task<SpaceChange> DeleteAsync(string id, CancellationToken cancellationToken = default)
+    public Task<SpaceChange> DeleteAsync(string id, CancellationToken cancellationToken = default)
+        => DeleteAsync(id, deleteScenes: false, cancellationToken);
+
+    /// <summary>
+    /// Deletes a space and its labels. By default any user-authored scenes inside the space are preserved by moving
+    /// them into Global scope (<c>~/.alta/scenes/</c>); pass <paramref name="deleteScenes"/> = <see langword="true"/>
+    /// to remove them instead.
+    /// </summary>
+    public async Task<SpaceChange> DeleteAsync(string id, bool deleteScenes, CancellationToken cancellationToken = default)
     {
         if (IsReadOnly) return ReadOnlyChange();
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -321,6 +329,16 @@ public sealed class SpaceCatalog
 
             // Its labels were made for it: kept, they would name a space that no longer exists and show nowhere.
             await Labels.DeleteOfSpaceAsync(id).ConfigureAwait(false);
+
+            // Preserve user-authored scenes by moving them to Global unless the caller explicitly asked to delete them.
+            try
+            {
+                new Scenes.SceneCatalog(_options).HandleSpaceDeletion(id, deleteScenes);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Best-effort scene relocation; space deletion already completed.
+            }
 
             space.SourcePath = null;
             return new(SpaceChangeStatus.Ok, space);

@@ -279,6 +279,7 @@ public sealed class ProjectCatalogCacheTests
             if (type == typeof(List<string>)) return new List<string> { $"a-{number}", $"b-{number}" };
             if (type == typeof(CheckoutRule)) return new CheckoutRule();
             if (type == typeof(List<ProjectRepositoryRef>)) return new List<ProjectRepositoryRef> { new($"id-{number}", $"slug-{number}", $"name-{number}", $"/path-{number}") };
+            if (underlying == typeof(CodeAlta.Catalog.Scenes.ScopedAppearance)) return new CodeAlta.Catalog.Scenes.ScopedAppearance(Scene: $"builtin:scene-{number}", Theme: "dark", TimelineOpacity: 84, PromptOpacity: 88);
             Assert.Fail($"The test does not know how to fill a {type}; teach it, and ProjectCatalog.Copy, that type.");
             return null!;
         }

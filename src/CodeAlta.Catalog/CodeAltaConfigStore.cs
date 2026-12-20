@@ -215,6 +215,90 @@ public sealed partial class CodeAltaConfigStore
     }
 
     /// <summary>
+    /// Reads optional repository-shared visual appearance defaults from a project's <c>.alta/config.toml</c>
+    /// (<c>[appearance]</c>). Invalid fields are dropped. Activation in Desktop requires explicit local user
+    /// approval pinned to <see cref="Scenes.ScopedAppearance.ComputeContentDigest"/>.
+    /// </summary>
+    /// <param name="projectRoot">The project root directory.</param>
+    /// <returns>The sanitized appearance defaults, or <see langword="null"/> when none are declared.</returns>
+    public Scenes.ScopedAppearance? LoadProjectAppearance(string? projectRoot)
+    {
+        if (string.IsNullOrWhiteSpace(projectRoot)) return null;
+        TomlTable? appearance;
+        try
+        {
+            appearance = ReadEffectiveProjectDocument(projectRoot).Appearance;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            return null;
+        }
+
+        if (appearance is null) return null;
+        static string? Text(TomlTable table, string key)
+            => table.TryGetValue(key, out var value) && value is string text && !string.IsNullOrWhiteSpace(text) ? text.Trim() : null;
+        static bool? Bool(TomlTable table, string key)
+            => table.TryGetValue(key, out var value) && value is bool b ? b : null;
+        static int? Int(TomlTable table, string key)
+            => table.TryGetValue(key, out var value) && value is long l && l is >= int.MinValue and <= int.MaxValue ? (int)l : null;
+
+        return new Scenes.ScopedAppearance(
+            Scene: Text(appearance, "scene"),
+            MatchSceneTheme: Bool(appearance, "match_scene_theme"),
+            Theme: Text(appearance, "theme"),
+            Darker: Bool(appearance, "darker"),
+            ColorScheme: Text(appearance, "color_scheme"),
+            TimelineOpacity: Int(appearance, "timeline_opacity"),
+            PromptOpacity: Int(appearance, "prompt_opacity")).Sanitized();
+    }
+
+    /// <summary>
+    /// Writes or clears <c>[appearance]</c> in a project's <c>.alta/config.toml</c>, preserving comments and unrelated settings.
+    /// </summary>
+    /// <param name="projectRoot">The project root directory.</param>
+    /// <param name="appearance">The appearance override to save, or <see langword="null"/> to remove the table.</param>
+    /// <exception cref="ArgumentException"><paramref name="projectRoot"/> is blank or <paramref name="appearance"/> is invalid.</exception>
+    /// <exception cref="InvalidOperationException">The store is read-only or the project shares the global configuration file.</exception>
+    public void SaveProjectAppearance(string projectRoot, Scenes.ScopedAppearance? appearance)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
+        if (IsGlobalConfigOfProject(projectRoot))
+        {
+            throw new InvalidOperationException("This project shares the global configuration file; change global appearance settings instead.");
+        }
+
+        if (appearance is not null && appearance.Problem() is { } problem)
+        {
+            throw new ArgumentException(problem, nameof(appearance));
+        }
+
+        var sanitized = appearance?.Sanitized();
+        ThrowIfReadOnly();
+        var path = GetProjectConfigPath(projectRoot);
+        using var writing = ConfigFileLock.Acquire(path);
+        var document = LoadDocument(path);
+        NormalizeDocument(document);
+        if (sanitized is null)
+        {
+            document.Appearance = null;
+        }
+        else
+        {
+            var table = new TomlTable();
+            if (sanitized.Scene is not null) table["scene"] = sanitized.Scene;
+            if (sanitized.MatchSceneTheme is { } match) table["match_scene_theme"] = match;
+            if (sanitized.Theme is not null) table["theme"] = sanitized.Theme;
+            if (sanitized.Darker is { } darker) table["darker"] = darker;
+            if (sanitized.ColorScheme is not null) table["color_scheme"] = sanitized.ColorScheme;
+            if (sanitized.TimelineOpacity is { } tl) table["timeline_opacity"] = (long)tl;
+            if (sanitized.PromptOpacity is { } pr) table["prompt_opacity"] = (long)pr;
+            document.Appearance = table;
+        }
+
+        Save(path, document);
+    }
+
+    /// <summary>
     /// Reads the profiles of command line tools a project's own configuration gives its sessions over the ones of
     /// their space (<c>[identity.cli.&lt;name&gt;]</c>). What is not valid is left out, and a file that cannot be read
     /// gives none.

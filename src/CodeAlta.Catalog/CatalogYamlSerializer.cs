@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json.Serialization;
+using CodeAlta.Catalog.Scenes;
 using SharpYaml;
 using SharpYaml.Serialization;
 
@@ -75,6 +76,10 @@ public sealed class CatalogYamlSerializer
         [JsonPropertyName("skill_folders")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public List<string>? SkillFolders { get; set; }
+
+        [JsonPropertyName("appearance")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public AppearanceFrontMatter? Appearance { get; set; }
 
         // The entry of a project map a project added by hand was recognized as: <repository id>/<key>.
         [JsonPropertyName("declared_as")]
@@ -176,6 +181,41 @@ public sealed class CatalogYamlSerializer
         [JsonPropertyName("attribution")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public SpaceAttributionFrontMatter? Attribution { get; set; }
+
+        [JsonPropertyName("appearance")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public AppearanceFrontMatter? Appearance { get; set; }
+    }
+
+    internal sealed class AppearanceFrontMatter
+    {
+        [JsonPropertyName("scene")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? Scene { get; set; }
+
+        [JsonPropertyName("match_scene_theme")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public bool? MatchSceneTheme { get; set; }
+
+        [JsonPropertyName("theme")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? Theme { get; set; }
+
+        [JsonPropertyName("darker")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public bool? Darker { get; set; }
+
+        [JsonPropertyName("color_scheme")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? ColorScheme { get; set; }
+
+        [JsonPropertyName("timeline_opacity")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public int? TimelineOpacity { get; set; }
+
+        [JsonPropertyName("prompt_opacity")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public int? PromptOpacity { get; set; }
     }
 
     internal sealed class SpaceAttributionFrontMatter
@@ -466,6 +506,7 @@ public sealed class CatalogYamlSerializer
             Archived = frontMatter.Archived ?? false,
             Sandbox = SpaceNewSessions.IsSandboxName(frontMatter.Sandbox?.Trim()) ? frontMatter.Sandbox!.Trim() : null,
             SkillFolders = [.. ProjectDescriptor.NormalizeSkillFolders(frontMatter.SkillFolders ?? [])],
+            Appearance = ReadAppearance(frontMatter.Appearance),
             DeclaredAs = string.IsNullOrWhiteSpace(frontMatter.DeclaredAs) ? null : frontMatter.DeclaredAs.Trim(),
             Checkout = new CheckoutRule
             {
@@ -502,6 +543,7 @@ public sealed class CatalogYamlSerializer
             Labels = LabelDescriptor.NormalizeIds(descriptor.Labels) is { Count: > 0 } labels ? labels : null,
             Sandbox = SpaceNewSessions.IsSandboxName(descriptor.Sandbox?.Trim()) ? descriptor.Sandbox!.Trim() : null,
             SkillFolders = ProjectDescriptor.NormalizeSkillFolders(descriptor.SkillFolders) is { Count: > 0 } skillFolders ? [.. skillFolders] : null,
+            Appearance = WriteAppearance(descriptor.Appearance),
             DeclaredAs = string.IsNullOrWhiteSpace(descriptor.DeclaredAs) ? null : descriptor.DeclaredAs.Trim(),
         };
 
@@ -596,6 +638,29 @@ public sealed class CatalogYamlSerializer
             Attribution = frontMatter.Attribution is { } attribution
                 ? AttributionSettings.FromValues(attribution.CoAuthor, attribution.CoAuthorTrailer, attribution.ExternalWriting, attribution.ExternalWritingInstruction)
                 : null,
+            Appearance = ReadAppearance(frontMatter.Appearance),
+        };
+    }
+
+    private static ScopedAppearance? ReadAppearance(AppearanceFrontMatter? fm)
+    {
+        if (fm is null) return null;
+        return new ScopedAppearance(fm.Scene, fm.MatchSceneTheme, fm.Theme, fm.Darker, fm.ColorScheme, fm.TimelineOpacity, fm.PromptOpacity).Sanitized();
+    }
+
+    private static AppearanceFrontMatter? WriteAppearance(ScopedAppearance? appearance)
+    {
+        var sanitized = appearance?.Sanitized();
+        if (sanitized is null) return null;
+        return new AppearanceFrontMatter
+        {
+            Scene = sanitized.Scene,
+            MatchSceneTheme = sanitized.MatchSceneTheme,
+            Theme = sanitized.Theme,
+            Darker = sanitized.Darker,
+            ColorScheme = sanitized.ColorScheme,
+            TimelineOpacity = sanitized.TimelineOpacity,
+            PromptOpacity = sanitized.PromptOpacity,
         };
     }
 
@@ -687,6 +752,11 @@ public sealed class CatalogYamlSerializer
                 ExternalWriting = attribution.ExternalWriting,
                 ExternalWritingInstruction = attribution.ExternalWritingInstruction == AttributionSettings.DefaultExternalWritingInstruction ? null : attribution.ExternalWritingInstruction,
             };
+        }
+
+        if (WriteAppearance(settings.Appearance) is { } appearance)
+        {
+            frontMatter.Appearance = appearance;
         }
     }
 

@@ -300,6 +300,55 @@ public sealed partial class ProjectCatalog
         return result.IsConflict ? ProjectSpacesStatus.Conflict : ProjectSpacesStatus.Updated;
     }
 
+    /// <summary>
+    /// Saves the user's personal visual appearance override for a project in its profile file (<c>projects/&lt;slug&gt;.md</c>).
+    /// Passing <see langword="null"/> or an empty override clears it so the project inherits from its space/global settings.
+    /// </summary>
+    public async Task<ProjectSpacesStatus> UpdateAppearanceAsync(string projectId, Scenes.ScopedAppearance? appearance, CancellationToken cancellationToken = default)
+    {
+        ThrowIfReadOnly();
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
+        if (appearance is not null && appearance.Problem() is { } problem)
+            throw new ArgumentException(problem, nameof(appearance));
+        var normalized = appearance?.Sanitized();
+        await _projectEditGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            for (var attempt = 0; ; attempt++)
+            {
+                var status = await UpdateAppearanceCoreAsync(projectId, normalized, cancellationToken).ConfigureAwait(false);
+                if (status != ProjectSpacesStatus.Conflict || attempt == 2) return status;
+            }
+        }
+        finally
+        {
+            _projectEditGate.Release();
+        }
+    }
+
+    private async Task<ProjectSpacesStatus> UpdateAppearanceCoreAsync(string projectId, Scenes.ScopedAppearance? appearance, CancellationToken cancellationToken)
+    {
+        var project = await GetEditableAsync(projectId, cancellationToken).ConfigureAwait(false);
+        if (project is null) return ProjectSpacesStatus.NotFound;
+        if (project.SourcePath is null) return ProjectSpacesStatus.Unsupported;
+        var sourcePath = Path.GetFullPath(project.SourcePath);
+        var projectsRoot = Path.GetFullPath(_options.ProjectsRoot);
+        if (sourcePath != Path.GetFullPath(Path.Combine(projectsRoot, $"{project.Slug}.md"))
+            && sourcePath != Path.GetFullPath(Path.Combine(projectsRoot, project.Slug, "readme.md")))
+            return ProjectSpacesStatus.Unsupported;
+        foreach (var path in new[] { _options.GlobalRoot, projectsRoot, Path.GetDirectoryName(sourcePath)!, sourcePath })
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return ProjectSpacesStatus.Unsupported;
+        var snapshot = await _projectNameFiles.LoadAsync(sourcePath, cancellationToken).ConfigureAwait(false);
+        var current = _serializer.DeserializeProjectMarkdown(snapshot.Text);
+        if (!string.Equals(current.Id, project.Id, StringComparison.Ordinal)) return ProjectSpacesStatus.Conflict;
+        if (Equals(current.Appearance, appearance)) return ProjectSpacesStatus.Unchanged;
+        current.Appearance = appearance;
+        var updated = _serializer.SerializeProjectMarkdown(current);
+        var result = await SaveSourceAsync(new TextFileSaveRequest(sourcePath, updated, snapshot.Encoding, snapshot.HasByteOrderMark,
+            snapshot.Revision), cancellationToken).ConfigureAwait(false);
+        return result.IsConflict ? ProjectSpacesStatus.Conflict : ProjectSpacesStatus.Updated;
+    }
+
     // The project an edit of its own file works on: a sub-project nobody used yet gets its file first, with the
     // identifier it had in memory.
     private async Task<ProjectDescriptor?> GetEditableAsync(string projectId, CancellationToken cancellationToken)

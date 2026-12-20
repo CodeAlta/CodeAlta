@@ -835,6 +835,7 @@ public sealed partial class ProjectCatalog
             Skills.AddedSkillFolders.IsRelative(folder) && Skills.AddedSkillFolders.Resolve(folder, null, repository.ProjectPath) is { } full
                 ? full
                 : folder)];
+        project.InheritedAppearance = repository.EffectiveAppearance;
         project.RepositoryName = repository.DisplayName;
         project.RepositorySlug = repository.Slug;
         project.RepositoryPath = repository.ProjectPath;

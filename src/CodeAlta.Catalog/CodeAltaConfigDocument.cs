@@ -174,6 +174,15 @@ public sealed class CodeAltaConfigDocument
     /// </summary>
     [JsonPropertyName("links")]
     public TomlTable? Links { get; set; }
+
+    /// <summary>
+    /// Gets or sets optional repository-shared visual appearance defaults (<c>[appearance]</c>: <c>scene</c>,
+    /// <c>match_scene_theme</c>, <c>theme</c>, <c>darker</c>, <c>color_scheme</c>, <c>timeline_opacity</c>,
+    /// <c>prompt_opacity</c>). Read from a project file only; activation requires explicit local user approval
+    /// pinned by content digest in <see cref="Scenes.SceneTrustStore"/>.
+    /// </summary>
+    [JsonPropertyName("appearance")]
+    public TomlTable? Appearance { get; set; }
 }
 
 /// <summary>Represents whether sessions get the tools of Code Mode.</summary>

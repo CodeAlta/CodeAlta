@@ -95,6 +95,28 @@ public sealed class CatalogOptions
     public string LabelsRoot => Path.Combine(GlobalRoot, "labels");
 
     /// <summary>
+    /// Gets the folder of user-wide global session scenes (<c>~/.alta/scenes/</c>).
+    /// </summary>
+    public string ScenesRoot => Path.Combine(GlobalRoot, "scenes");
+
+    /// <summary>
+    /// Gets the profile-local trust approval file for repository appearance defaults and custom scene shaders
+    /// (<c>~/.alta/scene-trust.json</c>).
+    /// </summary>
+    public string SceneTrustPath => Path.Combine(GlobalRoot, "scene-trust.json");
+
+    /// <summary>
+    /// Gets the folder of scenes scoped to a single space (<c>~/.alta/spaces/&lt;spaceId&gt;/scenes/</c>).
+    /// </summary>
+    /// <param name="spaceId">A validated space identifier.</param>
+    /// <exception cref="ArgumentException"><paramref name="spaceId"/> is not a valid space identifier.</exception>
+    public string SpaceScenesRoot(string spaceId)
+    {
+        if (!SpaceDescriptor.IsValidId(spaceId)) throw new ArgumentException($"Space id '{spaceId}' is not valid.", nameof(spaceId));
+        return Path.Combine(SpacesRoot, spaceId, "scenes");
+    }
+
+    /// <summary>
     /// Gets the machine configuration root path under the global catalog.
     /// </summary>
     public string MachinesRoot => Path.Combine(GlobalRoot, "machines");

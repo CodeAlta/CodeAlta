@@ -202,6 +202,7 @@ internal static class CodeAltaConfigDocumentCopy
             Identity = Copy(document.Identity),
             Env = Copy(document.Env),
             Links = Copy(document.Links),
+            Appearance = Copy(document.Appearance),
         };
     }
 

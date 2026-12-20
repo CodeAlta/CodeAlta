@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using CodeAlta.Catalog.Scenes;
 
 namespace CodeAlta.Catalog;
 
@@ -91,6 +92,13 @@ public sealed class ProjectDescriptor
     public List<string> SkillFolders { get; set; } = [];
 
     /// <summary>
+    /// Gets or sets the user's personal visual appearance override for this project (scene, theme, color scheme,
+    /// surface opacities). Kept in the user's file of the project, never in the repository.
+    /// </summary>
+    [JsonPropertyName("appearance")]
+    public ScopedAppearance? Appearance { get; set; }
+
+    /// <summary>
     /// Gets or sets the entry of a project map a project added by hand was recognized as, <c>&lt;repository id&gt;/&lt;key&gt;</c>,
     /// kept in its file so that it stays that sub-project when the map moves its folder; null otherwise. A sub-project
     /// the map made needs none: its identifier is derived from them.
@@ -178,6 +186,28 @@ public sealed class ProjectDescriptor
     [JsonPropertyName("inherited_skill_folders")]
     public List<string> InheritedSkillFolders { get; set; } = [];
 
+    /// <summary>
+    /// Gets or sets the visual appearance override inherited from the repository project for a sub-project.
+    /// Computed when the catalog loads, never written to the file.
+    /// </summary>
+    [JsonPropertyName("inherited_appearance")]
+    public ScopedAppearance? InheritedAppearance { get; set; }
+
+    /// <summary>
+    /// Gets the effective user appearance override for this project (own <see cref="Appearance"/> layered over
+    /// <see cref="InheritedAppearance"/>).
+    /// </summary>
+    [JsonIgnore]
+    public ScopedAppearance? EffectiveAppearance
+    {
+        get
+        {
+            if (InheritedAppearance is null or { IsEmpty: true }) return Appearance is { IsEmpty: false } ? Appearance : null;
+            var merged = InheritedAppearance.WithOverride(Appearance);
+            return merged.IsEmpty ? null : merged;
+        }
+    }
+
     /// <summary>Gets or sets the display name of the repository project of a sub-project; null otherwise. Computed, never written.</summary>
     [JsonPropertyName("repository_name")]
     public string? RepositoryName { get; set; }
@@ -261,6 +291,7 @@ public sealed class ProjectDescriptor
         Archived = Archived,
         Sandbox = Sandbox,
         SkillFolders = [.. SkillFolders],
+        Appearance = Appearance,
         DeclaredAs = DeclaredAs,
         Checkout = new CheckoutRule
         {
@@ -280,6 +311,7 @@ public sealed class ProjectDescriptor
         InheritedProjectIds = [.. InheritedProjectIds],
         InheritedSandbox = InheritedSandbox,
         InheritedSkillFolders = [.. InheritedSkillFolders],
+        InheritedAppearance = InheritedAppearance,
         RepositoryName = RepositoryName,
         RepositorySlug = RepositorySlug,
         _repositoryPath = _repositoryPath,

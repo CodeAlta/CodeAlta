@@ -3,6 +3,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using CodeAlta.Agent;
 using CodeAlta.Catalog.ModelTiers;
+using CodeAlta.Catalog.Scenes;
 using CodeAlta.Catalog.Secrets;
 
 namespace CodeAlta.Catalog;
@@ -26,17 +27,20 @@ public sealed record SpaceSettings(SpaceNewSessions? NewSessions = null, SpaceId
     /// <summary>Gets the attribution choices of this space, or null to follow the global settings.</summary>
     public AttributionSettings? Attribution { get; init; }
 
+    /// <summary>Gets the visual appearance overrides (scene, theme, color scheme, surface opacity) of this space, or null to inherit global.</summary>
+    public ScopedAppearance? Appearance { get; init; }
+
     /// <summary>Gets settings that set nothing.</summary>
     public static SpaceSettings Empty { get; } = new();
 
     /// <summary>Gets whether nothing is set.</summary>
     public bool IsEmpty => (NewSessions?.IsEmpty ?? true) && (Identity?.IsEmpty ?? true) && (Tools?.IsEmpty ?? true) && (Skills?.IsEmpty ?? true)
-        && (Fleet?.IsEmpty ?? true) && (Links?.IsEmpty ?? true) && (Memory?.IsEmpty ?? true) && Attribution is null;
+        && (Fleet?.IsEmpty ?? true) && (Links?.IsEmpty ?? true) && (Memory?.IsEmpty ?? true) && Attribution is null && (Appearance?.IsEmpty ?? true);
 
     /// <summary>Tells what is wrong with the settings.</summary>
     /// <returns>The first problem found, or <see langword="null"/> when they are valid.</returns>
     public string? Problem()
-        => NewSessions?.Problem() ?? Identity?.Problem() ?? Tools?.Problem() ?? Skills?.Problem() ?? Fleet?.Problem() ?? Links?.Problem() ?? Memory?.Problem() ?? Attribution?.Problem();
+        => NewSessions?.Problem() ?? Identity?.Problem() ?? Tools?.Problem() ?? Skills?.Problem() ?? Fleet?.Problem() ?? Links?.Problem() ?? Memory?.Problem() ?? Attribution?.Problem() ?? Appearance?.Problem();
 
     /// <summary>
     /// Keeps what is valid of settings read from a file: a value that is not valid is left out, so that one wrong
@@ -47,6 +51,7 @@ public sealed record SpaceSettings(SpaceNewSessions? NewSessions = null, SpaceId
         => new(NewSessions?.Sanitized(), Identity?.Sanitized(), Tools?.Sanitized(), Skills?.Sanitized(), Fleet?.Sanitized(), Links?.Sanitized(), Memory?.Sanitized())
         {
             Attribution = Attribution?.Sanitized(),
+            Appearance = Appearance?.Sanitized(),
         };
 
     // Text on one line, without control characters, of at most the length given.
