@@ -457,6 +457,8 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         // The views of MCP Apps the window shows, on a scheme of their own (DesktopMcpAppViews.Scheme).
         public DesktopMcpAppViews McpAppViews { get; } = new();
         public Artifacts.DesktopArtifactViews ArtifactViews { get; }
+        // The scene assets served on /_scenes/<token> with strict headers and SVG sanitization.
+        public Scenes.DesktopSceneResources SceneResources { get; } = new();
         // The files dropped on the windows where the page does not get them.
         public DesktopFileDrops FileDrops { get; } = new();
 
@@ -548,6 +550,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         public CodeAlta.Catalog.Documentation.ShippedDocumentation Documentation = null!;
         public DesktopDocumentationView DocumentationView = null!;
         public Artifacts.DesktopArtifactTabs ArtifactTabs = null!;
+        public Scenes.DesktopSceneStore? SceneStore;
         public Settings.DesktopSettings DesktopSettings = null!;
         public Rpc.DesktopReleaseNotes ReleaseNotes = null!;
         public AltaCommandDispatcher AltaCommands = null!;
@@ -571,15 +574,19 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             => LogManager.GetLogger("CodeAlta.Desktop").Info($"Startup: {step} at {StartupClock.ElapsedMilliseconds} ms");
 
         public void RememberAppearance(DesktopAppearance remembered)
+            => RememberWindowAppearance(remembered, null, persist: true);
+
+        public void RememberWindowAppearance(DesktopAppearance remembered, string? viewLabel, bool persist)
         {
-            Appearances.Remember(remembered);
+            var isMain = string.IsNullOrEmpty(viewLabel) || string.Equals(viewLabel, Windows.DesktopWindows.MainLabel, StringComparison.Ordinal);
+            if (persist && isMain) Appearances.Remember(remembered);
             var startedWindow = Window;
             var windows = DesktopWindows;
             Application.Dispatcher.Post(() =>
             {
                 if (startedWindow is null || startedWindow.IsClosed || windows is null) return;
-                // The title bar, and what each window shows where the page has not drawn yet, such as what a resize uncovers.
-                windows.ApplyAppearance(Appearances.Latest);
+                // Route native title bar / frame updates only to the reporting window (or all when viewLabel is null).
+                windows.ApplyAppearance(remembered, viewLabel);
             });
         }
 
@@ -855,7 +862,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                 : null,
             CustomSchemes =
             [
-                NeoCustomScheme.Application("app", new DesktopStartupResources(new NeoManifestResourceProvider(state.Assets, state.Manifest), state.StartupStatus, state.Canvases?.Modules)),
+                NeoCustomScheme.Application("app", new DesktopStartupResources(new NeoManifestResourceProvider(state.Assets, state.Manifest), state.StartupStatus, state.Canvases?.Modules, state.SceneResources)),
                 // Not the application: each origin of the scheme is one of its own, which the bridge does not trust.
                 NeoCustomScheme.Create(DesktopMcpAppViews.Scheme, state.McpAppViews),
                 NeoCustomScheme.Create(Artifacts.DesktopArtifactViews.Scheme, state.ArtifactViews),
@@ -984,6 +991,10 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                 // keep there, as altacli --profile.
                 ReadsUserHome = options.OtherToolsHome is not null,
                 BuiltInSkillRoot = roots.Builtin,
+                // Desktop-only built-in skills (such as codealta-scenes) ship beside the desktop executable.
+                AdditionalBuiltInSkillRoots = roots.Builtin is null && Scenes.DesktopSceneStore.ResolveDesktopBuiltInSkillsRoot() is { } desktopSkillRoot
+                    ? [desktopSkillRoot]
+                    : [],
                 ModelServerTransports = state.ModelServerTransports.Resolve,
                 PluginEnvironment = FrozenDictionary<string, string?>.Empty,
                 ReviewOwnedCommandPermissions = options.ReviewOwnedCommandPermissions,
@@ -1186,7 +1197,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             DiagnosticSink = new DesktopRpcDiagnostics(), ErrorMappers = [new DesktopRpcExceptionLog()], InvocationTimeout = DesktopRpcDiagnostics.InvocationTimeout,
         }));
         state.Chrome.AddHandlers(recoveryBuilder);
-        recoveryBuilder.AddBootService(new BootService(developer: options.Developer) { RememberAppearance = state.RememberAppearance });
+        recoveryBuilder.AddBootService(new BootService(developer: options.Developer) { RememberAppearance = state.RememberAppearance, RememberWindowAppearance = state.RememberWindowAppearance });
         recoveryBuilder.AddStartupConfigService(new StartupConfigService(state.ConfigRecovery)
         {
             Continue = () => repaired.TrySetResult(), Exit = () => state.Shell.RequestExit(confirmed: true),
@@ -1568,6 +1579,18 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             Log = static line => LogManager.GetLogger("CodeAlta.Settings").Info(line),
             Plugins = pluginSettings,
         };
+        // Session scenes: catalog, hardened asset tokens, scoped preferences, trust store, and preview capture.
+        var sceneStore = state.SceneStore = new Scenes.DesktopSceneStore(
+            host.CatalogOptions,
+            worktreeConfig,
+            host.ProjectCatalog,
+            host.SpaceCatalog,
+            host.RuntimeService.SkillCatalog,
+            shell,
+            state.SceneResources,
+            scenesDisabled: options.NoScenes);
+        shell.ScenePreferencesChanged += sceneStore.NotifyPreferencesChanged;
+        host.RuntimeService.SessionDeleted += sceneStore.ForgetSession;
         // The release notes of CodeAlta, read from GitHub for the life of the application: the window shows them, and
         // `alta release-notes` reads them; the dialog opens through the requests of Settings to the page.
         var releaseNotes = state.ReleaseNotes = new Rpc.DesktopReleaseNotes(new CodeAltaReleaseNotes(DesktopCommandLine.Version), DesktopCommandLine.Version, desktopSettings);
@@ -1597,7 +1620,8 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             modelServers is null ? null : ModelServers.DesktopAltaModelServers.Of(modelServers, host.RuntimeService),
             // `alta provider refresh`: the providers of config.toml, applied again as Save and apply does.
             new DesktopAltaProviderConfiguration(new CodeAltaConfigStore(host.CatalogOptions), host.ModelProviderRegistry, options.CatalogRoot,
-                state.PluginProviderTypes, state.ModelsDev, () => _copilotPolicies?.RefreshSoon()), state.Notices, artifactTabs);
+                state.PluginProviderTypes, state.ModelsDev, () => _copilotPolicies?.RefreshSoon()), state.Notices, artifactTabs,
+            new Scenes.DesktopAltaScenes(sceneStore));
         // A script of an automation without a model runs with these commands, as the automation allows them.
         // The person's other computers read the sessions of this one with its alta commands (sessions.read of the node API).
         desktopNode?.AttachAlta(async (args, maxBytes, token) =>
@@ -1733,7 +1757,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         // started with it on goes on asking after it is turned off.
         builder.AddBootService(new BootService(epoch, commandReview: true, options.EnableOwnedUserInput, options.Developer)
         {
-            RememberAppearance = state.RememberAppearance, ProviderSetup = NeedsProviderSetup(configStore), Closing = state.Closing,
+            RememberAppearance = state.RememberAppearance, RememberWindowAppearance = state.RememberWindowAppearance, ProviderSetup = NeedsProviderSetup(configStore), Closing = state.Closing,
         });
         builder.AddDesktopShellService(new DesktopShellService(shell)
         {
@@ -1912,6 +1936,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         var startPrompts = new CodeAlta.Catalog.StartPrompts.StartPromptCatalog(host.CatalogOptions);
         builder.AddStartPromptsService(new StartPromptsService(startPrompts, host.ProjectCatalog, epoch));
         builder.AddSnippetsService(new SnippetsService(host.SnippetCatalog, host.ProjectCatalog, host.SpaceCatalog, epoch));
+        builder.AddScenesService(state.SceneStore is { } registeredScenes ? new ScenesService(registeredScenes, epoch) : new ScenesService());
         builder.AddSpacesService(new SpacesService(host.SpaceCatalog, spaceView, host.RuntimeService.ListOverview, () => SessionsWaitingAsync(host), epoch, id => host.Commands.MoveSpaceChatsAsync(id, CodeAlta.Catalog.SpaceDescriptor.DefaultId))
         {
             Fallbacks = () => host.Commands.LastFallbacks,
@@ -1921,6 +1946,8 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             RemoteSessions = () => fleet is { } machines ? [.. machines.Hosts.SelectMany(static machine => machine.Listing.Sessions.Select(session => (machine.MachineId!, session)))] : [],
             ConfigStore = new CodeAltaConfigStore(host.CatalogOptions),
             SessionResources = new DesktopSessionResources(host, options.McpHome, DesktopPlugins.ForWindow(state.Ui, state.UiSessions, options.ReviewOwnedCommandPermissions, search: state.SearchRelay, browser: state.BrowserHost, launch: options)).ReadAsync,
+            CountSpaceScenes = spaceId => CodeAlta.Catalog.Scenes.SceneCatalog.CountScenesInFolder(host.CatalogOptions.SpaceScenesRoot(spaceId)),
+            SpaceDeleted = _ => state.SceneStore?.NotifyPreferencesChanged(),
         });
         builder.AddLabelsService(new LabelsService(host.SpaceCatalog.Labels, spaceView, epoch)
         {

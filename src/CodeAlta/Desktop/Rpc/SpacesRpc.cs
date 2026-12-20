@@ -161,8 +161,11 @@ internal sealed class SpacesService
     {
         ArgumentNullException.ThrowIfNull(request);
         var id = request.Id ?? string.Empty;
-        var deleted = await ChangeAsync(request.ExpectedEpoch, () => _catalog!.DeleteAsync(id, cancellationToken)).ConfigureAwait(false);
-        if (deleted.Status != "ok" || _moveChats is null) return deleted;
+        var preserveScenes = !(request.DeleteScenes ?? false);
+        var deleted = await ChangeAsync(request.ExpectedEpoch, () => _catalog!.DeleteAsync(id, preserveScenes, cancellationToken)).ConfigureAwait(false);
+        if (deleted.Status != "ok") return deleted;
+        SpaceDeleted?.Invoke(id);
+        if (_moveChats is null) return deleted;
         try
         {
             var moved = await _moveChats(id).ConfigureAwait(false);
@@ -553,6 +556,12 @@ internal sealed class SpacesService
     /// <summary>Gets what reads the resources a session can use; null where the host keeps none.</summary>
     internal Func<string, CancellationToken, Task<SessionResources?>>? SessionResources { get; init; }
 
+    /// <summary>Gets the count of space-scoped scenes stored in a space; null when scenes are unavailable.</summary>
+    internal Func<string, int>? CountSpaceScenes { get; init; }
+
+    /// <summary>Notified after a space has been deleted so scene catalogs can invalidate caches.</summary>
+    internal Action<string>? SpaceDeleted { get; init; }
+
     /// <summary>The most resources of one kind the assignments name, and the most spaces one resource lists.</summary>
     internal const int MaximumAssignments = 512;
 
@@ -579,7 +588,7 @@ internal sealed class SpacesService
     private static bool Unreadable(Exception exception)
         => exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or SharpYaml.YamlException;
 
-    private static SpaceItem Item(SpaceMembers members)
+    private SpaceItem Item(SpaceMembers members)
         => new(members.Space.Id, members.Space.Name, members.Space.Description, members.Space.Icon, members.Space.Color, members.Space.IsDefault,
             [.. members.ProjectIds], members.Space.SourcePath)
         {
@@ -587,6 +596,8 @@ internal sealed class SpacesService
             DisabledTools = members.Space.Settings.Tools?.Disabled ?? [],
             OwnTiers = members.Space.Settings.NewSessions?.Tiers is { IsEmpty: false },
             OwnAdaptive = members.Space.Settings.NewSessions?.Adaptive is not null,
+            OwnAppearance = members.Space.Settings.Appearance is { IsEmpty: false },
+            SceneCount = CountSpaceScenes?.Invoke(members.Space.Id) ?? 0,
             IdentityEmail = members.Space.Settings.Identity?.Git?.Email ?? members.Space.Settings.Identity?.Jira?.Email,
             IdentityParts = IdentityParts(members.Space.Settings.Identity),
         };
@@ -636,6 +647,14 @@ internal sealed record SpaceItem(string Id, string Name, string? Description, st
 
     /// <summary>Gets whether the space has its own settings for Adaptive.</summary>
     public bool OwnAdaptive { get; init; }
+
+    /// <summary>Gets whether the space defines its own appearance/scene overrides.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? OwnAppearance { get; init; }
+
+    /// <summary>Gets the number of space-scoped scene packages stored in this space.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? SceneCount { get; init; }
 
     /// <summary>Gets the email the space works under: its Git email, else its Jira email; null for the usual one.</summary>
     public string? IdentityEmail { get; init; }
@@ -713,8 +732,13 @@ internal sealed record SpaceCreateRequest(string ExpectedEpoch, string? Name, st
 /// <summary>Changes a space; a value left null stays as it is, and an empty one is removed.</summary>
 internal sealed record SpaceUpdateRequest(string ExpectedEpoch, string? Id, string? Name, string? Description, string? Icon, string? Color);
 
-/// <summary>Names a space to delete.</summary>
-internal sealed record SpaceDeleteRequest(string ExpectedEpoch, string? Id);
+/// <summary>Names a space to delete, optionally deleting its space-scoped scenes instead of moving them to Global.</summary>
+internal sealed record SpaceDeleteRequest(string ExpectedEpoch, string? Id)
+{
+    /// <summary>When true, deletes space-scoped scenes instead of moving them to Global.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? DeleteScenes { get; init; }
+}
 
 /// <summary>Names the spaces a project joins and leaves, and the spaces its sessions move between.</summary>
 /// <param name="ExpectedEpoch">The host epoch.</param>

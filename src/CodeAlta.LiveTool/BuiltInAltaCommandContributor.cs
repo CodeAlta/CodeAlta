@@ -309,6 +309,12 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             yield return CreateAppearanceCommand(context.Invocation);
         }
 
+        // Session scenes: only CodeAlta Desktop registers IAltaScenes.
+        if (context.Invocation.Services.Get<IAltaScenes>() is not null)
+        {
+            yield return CreateSceneCommand(context.Invocation);
+        }
+
         // The windows, in a host that has several.
         if (context.Invocation.Services.Get<IAltaWindows>() is not null)
         {
@@ -354,6 +360,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         var reviews = context.Services.Get<CodeAlta.Catalog.Reviews.ReviewService>() is not null;
         var issues = context.Services.Get<CodeAlta.Plugins.PluginRuntimeManager>() is not null;
         var appearance = context.Services.Get<IAltaAppearance>() is not null;
+        var scenes = context.Services.Get<IAltaScenes>() is not null;
         var spaces = context.Services.Get<SpaceCatalog>() is not null;
         var canvases = context.Services.Get<IAltaCanvasView>() is not null;
         var documentation = context.Services.Get<CodeAlta.Catalog.Documentation.ShippedDocumentation>() is not null;
@@ -377,6 +384,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         if (releaseNotes) policies.AddRange(ReleaseNotesPolicies);
         if (spaces && context.Services.Get<IAltaSpaceView>() is not null) policies.Add(SpaceSwitchPolicy);
         if (appearance) policies.AddRange(AppearancePolicies);
+        if (scenes) policies.AddRange(ScenePolicies);
         if (workItems) policies.AddRange(WorkItemPolicies);
         if (bookmarks) policies.AddRange(BookmarkPolicies);
         if (reviews) policies.AddRange(ReviewPolicies);

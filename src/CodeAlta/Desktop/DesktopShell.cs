@@ -168,6 +168,18 @@ internal sealed class DesktopShell
         _writer = new(dataRoot, () => { lock (_gate) return _preferences; });
     }
 
+    /// <summary>Creates a headless shell backed only by <paramref name="dataRoot"/> preferences (for unit tests).</summary>
+    internal DesktopShell(string dataRoot)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(dataRoot);
+        _window = null!;
+        _unminimize = null!;
+        _dispatcher = null!;
+        _exit = static () => { };
+        _preferences = DesktopPreferences.Load(dataRoot).AtStart();
+        _writer = new(dataRoot, () => { lock (_gate) return _preferences; });
+    }
+
     /// <summary>The number of sessions with a run in flight; zero until there is a host to ask.</summary>
     internal Func<int>? RunningSessions { get; set; }
 
@@ -810,6 +822,111 @@ internal sealed class DesktopShell
 
     /// <summary>The user's setting: the width of the conversations, in percent of the space of a session.</summary>
     internal int SessionWidth { get { lock (_gate) return _preferences.SessionWidth; } }
+
+    /// <summary>Snapshot of the host-owned desktop preferences.</summary>
+    internal DesktopPreferences Preferences { get { lock (_gate) return _preferences; } }
+
+    /// <summary>Raised whenever a global scene preference changes (so <c>scenes.watch</c> notifies open windows).</summary>
+    internal event Action? ScenePreferencesChanged;
+
+    internal bool SetScene(string value)
+    {
+        if (CodeAlta.Catalog.Scenes.ScopedAppearance.NormalizeSceneValue(value) is not { } norm) return false;
+        var changed = false;
+        lock (_gate)
+        {
+            if (!string.Equals(_preferences.Scene, norm, StringComparison.Ordinal))
+            {
+                _preferences = _preferences with { Scene = norm };
+                changed = true;
+            }
+        }
+
+        if (changed) { _writer.Write(); ScenePreferencesChanged?.Invoke(); }
+        return true;
+    }
+
+    internal void SetMatchSceneTheme(bool value)
+    {
+        var changed = false;
+        lock (_gate)
+        {
+            if (_preferences.MatchSceneTheme != value)
+            {
+                _preferences = _preferences with { MatchSceneTheme = value };
+                changed = true;
+            }
+        }
+
+        if (changed) { _writer.Write(); ScenePreferencesChanged?.Invoke(); }
+    }
+
+    internal bool SetSceneMotion(string? value)
+    {
+        var norm = value?.Trim().ToLowerInvariant();
+        if (!DesktopPreferences.IsSceneMotion(norm)) return false;
+        var changed = false;
+        lock (_gate)
+        {
+            if (!string.Equals(_preferences.SceneMotion, norm, StringComparison.Ordinal))
+            {
+                _preferences = _preferences with { SceneMotion = norm! };
+                changed = true;
+            }
+        }
+
+        if (changed) { _writer.Write(); ScenePreferencesChanged?.Invoke(); }
+        return true;
+    }
+
+    internal void SetSceneCustomOpacity(bool value)
+    {
+        var changed = false;
+        lock (_gate)
+        {
+            if (_preferences.SceneCustomOpacity != value)
+            {
+                _preferences = _preferences with { SceneCustomOpacity = value };
+                changed = true;
+            }
+        }
+
+        if (changed) { _writer.Write(); ScenePreferencesChanged?.Invoke(); }
+    }
+
+    internal bool SetSceneTimelineOpacity(int value)
+    {
+        if (value is < CodeAlta.Catalog.Scenes.ScopedAppearance.MinimumTimelineOpacity or > CodeAlta.Catalog.Scenes.ScopedAppearance.MaximumOpacity) return false;
+        var changed = false;
+        lock (_gate)
+        {
+            if (_preferences.SceneTimelineOpacity != value)
+            {
+                _preferences = _preferences with { SceneTimelineOpacity = value };
+                changed = true;
+            }
+        }
+
+        if (changed) { _writer.Write(); ScenePreferencesChanged?.Invoke(); }
+        return true;
+    }
+
+    internal bool SetScenePromptOpacity(int value)
+    {
+        if (value is < CodeAlta.Catalog.Scenes.ScopedAppearance.MinimumPromptOpacity or > CodeAlta.Catalog.Scenes.ScopedAppearance.MaximumOpacity) return false;
+        var changed = false;
+        lock (_gate)
+        {
+            if (_preferences.ScenePromptOpacity != value)
+            {
+                _preferences = _preferences with { ScenePromptOpacity = value };
+                changed = true;
+            }
+        }
+
+        if (changed) { _writer.Write(); ScenePreferencesChanged?.Invoke(); }
+        return true;
+    }
 
     /// <summary>
     /// Changes the user's setting, keeps it, and tells the pages (a <c>session-width</c> notice without a session).

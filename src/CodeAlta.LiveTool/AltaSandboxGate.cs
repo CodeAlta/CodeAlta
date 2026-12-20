@@ -20,6 +20,8 @@ internal static class AltaSandboxGate
         "task", "plan", "tag", "review", "reminder", "job", "adaptive", "workflow", "script list", "script show", "script check", "script edit", "diff", "editor", "search", "sandbox list", "sandbox show", "sandbox status",
         "prompt list", "prompt show", "plugin list", "plugin status", "plugin api", "settings list", "settings get", "settings open", "release-notes",
         "project list", "project show", "project resolve", "project current", "project manifest show", "project manifest scan", "space list", "space show", "space current", "label list", "label show",
+        // Scene metadata reads only; authoring, browser capture, exports and persistent mutations stay outside the sandbox.
+        "scene list", "scene show", "scene current", "scene validate",
         "issue trackers", "issue list", "issue filters", "issue views", "issue show",
         "issues trackers", "issues list", "issues filters", "issues views", "issues show",
         "mcp activate", "mcp list", "mcp status", "mcp tool", "mcp skill",

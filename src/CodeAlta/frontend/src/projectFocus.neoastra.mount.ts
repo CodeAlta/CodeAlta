@@ -5,7 +5,7 @@ import { workspace as fixtureWorkspace } from "./settingsShell.neoastra.mount";
 export * from "./settingsShell.neoastra.mount";
 // Optional shell/settings services remain unavailable, as in the browser demo.
 export { neoRpcContractHash, startupConfig, gitIssues, pluginUi, canvases, documentation, agentPrompts, mcpServers, skills,
-  globalConfig, providerLogin, providerUsage, managedPolicy, appUpdate, reminder, colorSchemes, terminals, automations, workflows, workItems, reviews, bookmarks, snippets, localSearch, issues, pullRequestPrompts, startPrompts, worktrees, externalEditors, mcpHost, network, machines, modelServers, secrets, fleetServer, mcpApps, artifacts, markdownLinks, settingsFiles, spaces, labels, subProjects, spaceIdentity, spaceLinks, speech, pseudonymizer, claudeCli, windows, sandboxSettings, cloudSessions, settings, memory } from "./demo-api";
+  globalConfig, providerLogin, providerUsage, managedPolicy, appUpdate, reminder, colorSchemes, terminals, automations, workflows, workItems, reviews, bookmarks, snippets, scenes, localSearch, issues, pullRequestPrompts, startPrompts, worktrees, externalEditors, mcpHost, network, machines, modelServers, secrets, fleetServer, mcpApps, artifacts, markdownLinks, settingsFiles, spaces, labels, subProjects, spaceIdentity, spaceLinks, speech, pseudonymizer, claudeCli, windows, sandboxSettings, cloudSessions, settings, memory } from "./demo-api";
 // No native Git contact or approvals from a browser fixture.
 export { plugins } from "./demo-api";
 import { desktopShell as demoShell } from "./demo-api";

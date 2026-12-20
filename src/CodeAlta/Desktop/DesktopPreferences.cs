@@ -89,6 +89,27 @@ internal sealed record DesktopPreferences(DesktopCloseBehavior OnClose, bool Mcp
     /// </summary>
     internal bool DeepLinks { get; init; } = true;
 
+    /// <summary>Global session scene selection (<c>"none"</c> by default for zero overhead, or a qualified <c>SceneRef</c>).</summary>
+    internal string Scene { get; init; } = CodeAlta.Catalog.Scenes.ScopedAppearance.SceneNone;
+
+    /// <summary>Whether selecting a scene applies its preferred theme and color scheme by default.</summary>
+    internal bool MatchSceneTheme { get; init; } = true;
+
+    /// <summary>Global scene animation mode: <c>"auto"</c>, <c>"on"</c>, or <c>"off"</c>.</summary>
+    internal string SceneMotion { get; init; } = "auto";
+
+    /// <summary>Whether global timeline/prompt opacity sliders override each scene's proposed defaults.</summary>
+    internal bool SceneCustomOpacity { get; init; }
+
+    /// <summary>Global timeline surface opacity override (30–100) used when <see cref="SceneCustomOpacity"/> is true.</summary>
+    internal int SceneTimelineOpacity { get; init; } = CodeAlta.Catalog.Scenes.ScopedAppearance.DefaultDarkTimelineOpacity;
+
+    /// <summary>Global prompt composer surface opacity override (45–100) used when <see cref="SceneCustomOpacity"/> is true.</summary>
+    internal int ScenePromptOpacity { get; init; } = CodeAlta.Catalog.Scenes.ScopedAppearance.DefaultDarkPromptOpacity;
+
+    /// <summary>Gets whether <paramref name="value"/> is a valid scene animation mode (<c>auto</c>, <c>on</c>, or <c>off</c>).</summary>
+    internal static bool IsSceneMotion(string? value) => value is "auto" or "on" or "off";
+
     /// <summary>
     /// The preferences CodeAlta starts with: without the reconnect setting, the sessions that had Remote Control on
     /// are off now, and are forgotten, so that the setting turned on later turns on again only those that are on
@@ -178,14 +199,43 @@ internal sealed record DesktopPreferences(DesktopCloseBehavior OnClose, bool Mcp
                 ? mode : DesktopTurnAlertMode.All;
             // Older versions have no key. A malformed setting cannot turn the handler back on.
             var deepLinks = !root.TryGetProperty("deepLinks", out var links) || links.ValueKind == JsonValueKind.True;
+            var scene = root.TryGetProperty("scene", out var sceneEl) && sceneEl.ValueKind == JsonValueKind.String
+                && CodeAlta.Catalog.Scenes.ScopedAppearance.NormalizeSceneValue(sceneEl.GetString()) is { } normScene
+                ? normScene : CodeAlta.Catalog.Scenes.ScopedAppearance.SceneNone;
+            var matchSceneTheme = !root.TryGetProperty("matchSceneTheme", out var mstEl) || mstEl.ValueKind != JsonValueKind.False;
+            var sceneMotion = root.TryGetProperty("sceneMotion", out var smEl) && smEl.ValueKind == JsonValueKind.String && IsSceneMotion(smEl.GetString())
+                ? smEl.GetString()! : "auto";
+            var sceneCustomOpacity = root.TryGetProperty("sceneCustomOpacity", out var scoEl) && scoEl.ValueKind == JsonValueKind.True;
+            var sceneTlOpacity = root.TryGetProperty("sceneTimelineOpacity", out var stlEl) && stlEl.ValueKind == JsonValueKind.Number
+                && stlEl.TryGetInt32(out var stlVal)
+                && stlVal is >= CodeAlta.Catalog.Scenes.ScopedAppearance.MinimumTimelineOpacity and <= CodeAlta.Catalog.Scenes.ScopedAppearance.MaximumOpacity
+                ? stlVal : CodeAlta.Catalog.Scenes.ScopedAppearance.DefaultDarkTimelineOpacity;
+            var scenePrOpacity = root.TryGetProperty("scenePromptOpacity", out var sprEl) && sprEl.ValueKind == JsonValueKind.Number
+                && sprEl.TryGetInt32(out var sprVal)
+                && sprVal is >= CodeAlta.Catalog.Scenes.ScopedAppearance.MinimumPromptOpacity and <= CodeAlta.Catalog.Scenes.ScopedAppearance.MaximumOpacity
+                ? sprVal : CodeAlta.Catalog.Scenes.ScopedAppearance.DefaultDarkPromptOpacity;
             if (root.TryGetProperty("onClose", out var value) && value.ValueKind == JsonValueKind.String && TryParse(value.GetString(), out var behavior))
-                return new(behavior, server, width, zoom, review, inherit, reconnect, awake) { RemoteControlSessions = remote, ExternalEditor = editor, McpTailnet = tailnet, TurnAlerts = alerts, DeepLinks = deepLinks };
+                return new(behavior, server, width, zoom, review, inherit, reconnect, awake)
+                {
+                    RemoteControlSessions = remote, ExternalEditor = editor, McpTailnet = tailnet, TurnAlerts = alerts, DeepLinks = deepLinks,
+                    Scene = scene, MatchSceneTheme = matchSceneTheme, SceneMotion = sceneMotion,
+                    SceneCustomOpacity = sceneCustomOpacity, SceneTimelineOpacity = sceneTlOpacity, ScenePromptOpacity = scenePrOpacity,
+                };
             // Written before the question existed, by the switch of the settings: the user had chosen.
             return root.TryGetProperty("closeToTray", out var tray) && tray.ValueKind is JsonValueKind.True or JsonValueKind.False
                 ? new(tray.GetBoolean() ? DesktopCloseBehavior.KeepRunning : DesktopCloseBehavior.Exit, server, width, zoom, review, inherit, reconnect, awake)
-                    { RemoteControlSessions = remote, ExternalEditor = editor, McpTailnet = tailnet, TurnAlerts = alerts, DeepLinks = deepLinks }
-                : Default with { McpServer = server, SessionWidth = width, Zoom = zoom, ReviewPermissions = review, InheritPermissions = inherit,
-                    ReconnectRemoteControl = reconnect, KeepAwake = awake, RemoteControlSessions = remote, ExternalEditor = editor, McpTailnet = tailnet, TurnAlerts = alerts, DeepLinks = deepLinks };
+                {
+                    RemoteControlSessions = remote, ExternalEditor = editor, McpTailnet = tailnet, TurnAlerts = alerts, DeepLinks = deepLinks,
+                    Scene = scene, MatchSceneTheme = matchSceneTheme, SceneMotion = sceneMotion,
+                    SceneCustomOpacity = sceneCustomOpacity, SceneTimelineOpacity = sceneTlOpacity, ScenePromptOpacity = scenePrOpacity,
+                }
+                : Default with
+                {
+                    McpServer = server, SessionWidth = width, Zoom = zoom, ReviewPermissions = review, InheritPermissions = inherit,
+                    ReconnectRemoteControl = reconnect, KeepAwake = awake, RemoteControlSessions = remote, ExternalEditor = editor, McpTailnet = tailnet, TurnAlerts = alerts, DeepLinks = deepLinks,
+                    Scene = scene, MatchSceneTheme = matchSceneTheme, SceneMotion = sceneMotion,
+                    SceneCustomOpacity = sceneCustomOpacity, SceneTimelineOpacity = sceneTlOpacity, ScenePromptOpacity = scenePrOpacity,
+                };
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or ArgumentException or NotSupportedException)
         {
@@ -215,6 +265,12 @@ internal sealed record DesktopPreferences(DesktopCloseBehavior OnClose, bool Mcp
                 + (ExternalEditor.Id is not { } editor ? "" : ",\"externalEditor\":{\"id\":" + Quoted(editor)
                     + (ExternalEditor.Program is { } program ? ",\"program\":" + Quoted(program) : "")
                     + (ExternalEditor.Arguments is { } arguments ? ",\"arguments\":" + Quoted(arguments) : "") + "}")
+                + (Scene == CodeAlta.Catalog.Scenes.ScopedAppearance.SceneNone ? "" : ",\"scene\":" + Quoted(Scene))
+                + (MatchSceneTheme ? "" : ",\"matchSceneTheme\":false")
+                + (SceneMotion == "auto" ? "" : ",\"sceneMotion\":" + Quoted(SceneMotion))
+                + (SceneCustomOpacity ? ",\"sceneCustomOpacity\":true" : "")
+                + (SceneTimelineOpacity == CodeAlta.Catalog.Scenes.ScopedAppearance.DefaultDarkTimelineOpacity ? "" : ",\"sceneTimelineOpacity\":" + SceneTimelineOpacity.ToString(System.Globalization.CultureInfo.InvariantCulture))
+                + (ScenePromptOpacity == CodeAlta.Catalog.Scenes.ScopedAppearance.DefaultDarkPromptOpacity ? "" : ",\"scenePromptOpacity\":" + ScenePromptOpacity.ToString(System.Globalization.CultureInfo.InvariantCulture))
                 + "}");
             return true;
         }

@@ -68,6 +68,9 @@ internal sealed record DesktopLaunchOptions(string DataRoot, string CatalogRoot,
     /// <summary>A prompt passed via <c>--prompt</c> to prefill in a new session composer (never auto-sent); null for none.</summary>
     internal string? Prompt { get; init; }
 
+    /// <summary>Safe-start switch (<c>--no-scenes</c>) that disables session scenes unconditionally for this launch.</summary>
+    internal bool NoScenes { get; init; }
+
     /// <summary>
     /// The folder of a separate profile (<c>--profile</c>, <c>CODEALTA_HOME</c>), as a full path: its own configuration,
     /// sessions and window data, in place of <c>~/.alta</c>. Null for the profile of the user.
@@ -148,6 +151,9 @@ internal static class DesktopCommandLine
     /// <summary>Says that another program started the application and exits it (see <see cref="DesktopLaunchOptions.Automated"/>).</summary>
     internal const string AutomatedOption = "--automated";
 
+    /// <summary>Safe-start switch that disables session scenes unconditionally for this launch.</summary>
+    internal const string NoScenesOption = "--no-scenes";
+
     /// <summary>The environment variable that does what <see cref="AutomatedOption"/> does.</summary>
     internal const string AutomatedVariable = "CODEALTA_AUTOMATED";
 
@@ -168,6 +174,7 @@ internal static class DesktopCommandLine
           alta "codealta://session/new?..."
                               Open a new session from a codealta:// deep link.
           alta --dev          Start the developer instance beside the normal one.
+          alta --no-scenes    Start without session scenes (safe start).
           alta --profile <f>  Use the profile in the folder <f> instead of ~/.alta.
           alta --wait         Start it and keep the terminal until it exits.
           alta --exit         Ask the running CodeAlta Desktop to exit.
@@ -289,15 +296,15 @@ internal static class DesktopCommandLine
         error = InvalidOptions;
         // An automated start goes with any start, alta --exit included, where it changes nothing: the running
         // application decides how it exits.
-        if (!TryTakeStartOptions(ref args, out var automated, out var mcpHost, out var mcpPort)) return false;
+        if (!TryTakeStartOptions(ref args, out var automated, out var noScenes, out var mcpHost, out var mcpPort)) return false;
         if (!TryParseStart(args, directoryExists, fileExists, home, out options, out error)) return false;
-        if (options!.ExitRunning && (mcpHost is not null || mcpPort is not null))
+        if (options!.ExitRunning && (mcpHost is not null || mcpPort is not null || noScenes))
         {
             options = null;
             error = InvalidOptions;
             return false;
         }
-        options = options with { Automated = automated, McpHost = mcpHost, McpPort = mcpPort };
+        options = options with { Automated = automated, NoScenes = noScenes, McpHost = mcpHost, McpPort = mcpPort };
         return true;
     }
 
@@ -590,9 +597,10 @@ internal static class DesktopCommandLine
 
     // Scan once, respecting option values and the end-of-options marker. In particular, a prompt can
     // literally be "--automated". Reject extra arguments after a handler URL before probing any paths.
-    private static bool TryTakeStartOptions(ref string[] args, out bool automated, out string? host, out int? port)
+    private static bool TryTakeStartOptions(ref string[] args, out bool automated, out bool noScenes, out string? host, out int? port)
     {
         automated = false;
+        noScenes = false;
         host = null;
         port = null;
         var rest = new List<string>(args.Length);
@@ -621,6 +629,10 @@ internal static class DesktopCommandLine
                 case AutomatedOption:
                     if (automated) return false;
                     automated = true;
+                    break;
+                case NoScenesOption:
+                    if (noScenes) return false;
+                    noScenes = true;
                     break;
                 case McpHostOption when host is null && i + 1 < args.Length && IsMcpHost(args[i + 1]):
                     host = args[++i];

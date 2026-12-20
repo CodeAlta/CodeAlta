@@ -828,6 +828,9 @@ public sealed class CodeAltaHost : IAsyncDisposable
                 new UserClaudeSkillRootProvider(),
                 new UserCopilotSkillRootProvider(),
                 builtInSkillRootProvider,
+                .. options.AdditionalBuiltInSkillRoots
+                    .Where(static root => !string.IsNullOrWhiteSpace(root))
+                    .Select(static root => new BuiltInCodeAltaSkillRootProvider(root)),
                 new PluginSkillRootProvider(() => pluginRuntime.Adapter.GetResources(pluginRuntime.ActivePlugins, pluginOperationOptions)),
             ]) { ProfileRoots = [catalogOptions.GlobalRoot, catalogOptions.StateRoot] };
             Func<IReadOnlyList<string>> pluginPromptRoots = () => [.. pluginRuntime.Adapter.GetResources(pluginRuntime.ActivePlugins, pluginOperationOptions)

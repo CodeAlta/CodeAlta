@@ -131,6 +131,7 @@ internal static class DesktopRpcWarmup
         builder.AddSideQuestionService(static _ => null!, NeoRpcServiceLifetime.ApplicationSingleton);
         builder.AddSkillsService(static _ => null!, NeoRpcServiceLifetime.ApplicationSingleton);
         builder.AddSnippetsService(static _ => null!, NeoRpcServiceLifetime.ApplicationSingleton);
+        builder.AddScenesService(static _ => null!, NeoRpcServiceLifetime.ApplicationSingleton);
         builder.AddSpaceIdentityService(static _ => null!, NeoRpcServiceLifetime.ApplicationSingleton);
         builder.AddSpaceLinksService(static _ => null!, NeoRpcServiceLifetime.ApplicationSingleton);
         builder.AddSpacesService(static _ => null!, NeoRpcServiceLifetime.ApplicationSingleton);

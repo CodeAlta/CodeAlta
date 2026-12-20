@@ -20,9 +20,12 @@ internal sealed class BootService
     internal BootService(string epoch, bool commandReview, bool userInput) : this(epoch, commandReview) { _userInput = userInput; }
     internal BootService(string epoch, bool commandReview, bool userInput, bool developer) : this(epoch, commandReview, userInput) { _developer = developer; }
     /// <summary>
-    /// Receives the theme the window shows, so the next start can paint the window in its background before
-    /// any page exists. Null when this host keeps no appearance.
+    /// Receives the theme a window shows, its view label, and whether it should be persisted for the next start
+    /// (false for previews and secondary windows). Null when this host keeps no appearance.
     /// </summary>
+    internal Action<DesktopAppearance, string?, bool>? RememberWindowAppearance { get; init; }
+
+    /// <summary>Compatibility callback for callers that do not pass view label or persist flag.</summary>
     internal Action<DesktopAppearance>? RememberAppearance { get; init; }
 
     /// <summary>True when the application started without any enabled model provider.</summary>
@@ -31,11 +34,31 @@ internal sealed class BootService
     /// <summary>Whether the host is closing: the page says so, and offers to end the process when the close lasts.</summary>
     internal DesktopClosing? Closing { get; init; }
 
-    /// <summary>Remembers the window's theme and background for the next start.</summary>
+    /// <summary>Applies the window's theme and background, optionally persisting it for the next start.</summary>
     [NeoRpcMethod("appearance")]
-    public BootAppearanceResponse Appearance(BootAppearanceRequest request)
+    public BootAppearanceResponse Appearance(BootAppearanceRequest request, NeoRpcContext context)
     {
         if (!DesktopAppearance.TryCreate(request?.Theme, request?.Background, out var appearance)) return new("invalid_request");
+        if (RememberWindowAppearance is not null)
+        {
+            RememberWindowAppearance(appearance, context.ViewLabel, request?.Persist ?? true);
+            return new("ok");
+        }
+
+        if (RememberAppearance is null) return new("unavailable");
+        RememberAppearance(appearance);
+        return new("ok");
+    }
+
+    internal BootAppearanceResponse Appearance(BootAppearanceRequest request)
+    {
+        if (!DesktopAppearance.TryCreate(request?.Theme, request?.Background, out var appearance)) return new("invalid_request");
+        if (RememberWindowAppearance is not null)
+        {
+            RememberWindowAppearance(appearance, null, request?.Persist ?? true);
+            return new("ok");
+        }
+
         if (RememberAppearance is null) return new("unavailable");
         RememberAppearance(appearance);
         return new("ok");
@@ -102,8 +125,13 @@ internal sealed record BootReportRequest(string? Level, string? Message);
 /// <summary><c>ok</c>, <c>invalid_request</c> or <c>limited</c>.</summary>
 internal sealed record BootReportResponse(string Status);
 
-/// <summary>The window's theme (<c>dark</c> or <c>light</c>) and its background as <c>#rrggbb</c>.</summary>
-internal sealed record BootAppearanceRequest(string? Theme, string? Background);
+/// <summary>The window's theme (<c>dark</c> or <c>light</c>), its background as <c>#rrggbb</c>, and whether to persist it for next start.</summary>
+internal sealed record BootAppearanceRequest(string? Theme, string? Background)
+{
+    /// <summary>When false (previews or secondary windows), updates the reporting window only without saving to appearance.json.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Persist { get; init; }
+}
 
 /// <summary><c>ok</c>, <c>invalid_request</c>, or <c>unavailable</c> when the host keeps no appearance.</summary>
 internal sealed record BootAppearanceResponse(string Status);
@@ -1361,4 +1389,28 @@ internal sealed record BootClosing(string? Step, int Seconds, bool CanForceExit)
 [JsonSerializable(typeof(DesktopShellNewSession))]
 [JsonSerializable(typeof(DesktopShellDeepLinkConfirm))]
 [JsonSerializable(typeof(DesktopShellDeepLinkRejected))]
+[JsonSerializable(typeof(ScenesListRequest))]
+[JsonSerializable(typeof(ScenesWatchRequest))]
+[JsonSerializable(typeof(SceneResolveRequest))]
+[JsonSerializable(typeof(SceneIdRequest))]
+[JsonSerializable(typeof(SceneCaptureRequest))]
+[JsonSerializable(typeof(SceneShaderSourceRequest))]
+[JsonSerializable(typeof(SceneShaderSourceResponse))]
+[JsonSerializable(typeof(SceneApproveRequest))]
+[JsonSerializable(typeof(SceneDuplicateRequest))]
+[JsonSerializable(typeof(SceneDuplicateResponse))]
+[JsonSerializable(typeof(SceneStatusResponse))]
+[JsonSerializable(typeof(SceneWatchEvent))]
+[JsonSerializable(typeof(SceneProblemDto))]
+[JsonSerializable(typeof(SceneAppearanceHintDto))]
+[JsonSerializable(typeof(SceneSurfaceDefaultsDto))]
+[JsonSerializable(typeof(SceneImageLayerDto))]
+[JsonSerializable(typeof(SceneUniformDto))]
+[JsonSerializable(typeof(SceneShaderLayerDto))]
+[JsonSerializable(typeof(SceneItemDto))]
+[JsonSerializable(typeof(ScenesListResponse))]
+[JsonSerializable(typeof(SceneGlobalPreferencesDto))]
+[JsonSerializable(typeof(ScopedAppearanceDto))]
+[JsonSerializable(typeof(SceneSelectionRequest))]
+[JsonSerializable(typeof(SceneResolveResponse))]
 internal sealed partial class DesktopJsonContext : JsonSerializerContext;

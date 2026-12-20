@@ -78,6 +78,7 @@ import { mcpSessionMessages } from "./mcpSession/messages";
 import { cloudSessionMessages } from "./cloudSessions/messages";
 import { settingsSearchMessages } from "./settings/messages";
 import { startPromptMessages } from "./startPrompts/messages";
+import { sceneMessages } from "./scenes/messages";
 import { machineMessages } from "./machines/messages";
 import { machineManageMessages } from "./machines/manageMessages";
 import { machineSignInMessages } from "./machines/signInMessages";
@@ -3403,6 +3404,7 @@ export const messages = dictionary({
   ...cloudSessionMessages,
   ...settingsSearchMessages,
   ...startPromptMessages,
+  ...sceneMessages,
   ...managedPolicyMessages,
   ...memoryMessages,
   ...deepLinkMessages,

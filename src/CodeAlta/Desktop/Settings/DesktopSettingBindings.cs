@@ -84,6 +84,16 @@ internal static class DesktopSettingBindings
         bool HasShell() => shell is not null;
         Add("appearance.session_width", () => SettingValues.Of(shell!.SessionWidth),
             value => shell!.SetSessionWidth(value.GetInt32()) ? null : "The width is a percentage from 40 to 100.", HasShell);
+        Add("appearance.scene", () => SettingValues.Of(shell!.Preferences.Scene),
+            value => shell!.SetScene(value.GetString()!) ? null : "The scene must be 'none' or a qualified scene reference such as builtin:dragon-keep.", HasShell);
+        Bool("appearance.scene_match_theme", () => shell!.Preferences.MatchSceneTheme, value => shell!.SetMatchSceneTheme(value), HasShell);
+        Add("appearance.scene_motion", () => SettingValues.Of(shell!.Preferences.SceneMotion),
+            value => shell!.SetSceneMotion(value.GetString()) ? null : "Scene animation must be auto, on, or off.", HasShell);
+        Bool("appearance.scene_custom_opacity", () => shell!.Preferences.SceneCustomOpacity, value => shell!.SetSceneCustomOpacity(value), HasShell);
+        Add("appearance.scene_timeline_opacity", () => SettingValues.Of(shell!.Preferences.SceneTimelineOpacity),
+            value => shell!.SetSceneTimelineOpacity(value.GetInt32()) ? null : "Timeline opacity must be between 30 and 100.", HasShell);
+        Add("appearance.scene_prompt_opacity", () => SettingValues.Of(shell!.Preferences.ScenePromptOpacity),
+            value => shell!.SetScenePromptOpacity(value.GetInt32()) ? null : "Prompt opacity must be between 45 and 100.", HasShell);
         Bool("general.reconnect_remote_control", () => shell!.ReconnectRemoteControl, value => shell!.SetReconnectRemoteControl(value), HasShell);
         Add("general.on_close", () => SettingValues.Of(CloseName(shell!.OnClose)), value => { shell!.SetOnClose(CloseOf(value.GetString())); return null; }, HasShell);
         Bool("general.keep_awake", () => shell!.KeepAwake, value => shell!.SetKeepAwake(value), HasShell);

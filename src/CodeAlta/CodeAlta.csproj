@@ -51,6 +51,9 @@
     <Content Include="../../site/docs/**/*.md" Link="content/user-guide/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Pack="false" />
     <Content Include="../../site/docs/**/menu.yml" Link="content/user-guide/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Pack="false" />
     <Content Include="../../site/img/alta-desktop-*.webp" Link="content/user-guide/img/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Pack="false" />
+    <!-- Built-in session scenes and desktop-only skills ship beside the desktop executable only (never in TUI/CLI). -->
+    <Content Include="BuiltinScenes/**/*" Link="content/scenes/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Pack="false" />
+    <Content Include="BuiltinSkills/**/*" Link="content/skills/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Pack="false" />
     <!-- The page imports the logo from outside its folder: without this, changing it does not rebuild the page. -->
     <NeoAstraFrontendInput Include="../../img/CodeAlta.svg" />
     <PackageReference Include="NeoAstra" />

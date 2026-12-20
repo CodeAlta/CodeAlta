@@ -18,12 +18,13 @@ public sealed class RpcChannelBudgetTests
     /// to show (<c>artifacts.watch</c>) are one channel of the page, the forty-first: the budget went from 40 to 48 with it.
     /// Prompt snippets (<c>snippets.watch</c>) are one channel of the page, the forty-second.
     /// Self-update download and install progress (<c>appUpdate.watch</c>) is one channel of the page, the forty-third.
+    /// Session scenes live invalidations (<c>scenes.watch</c>) are one channel of the page, the forty-fourth.
     /// What the budget keeps away from is what the host lets one page hold (<c>MaximumChannelsPerSession</c>, 512), far above.
     /// </summary>
     private const int PageBudget = 48;
 
     /// <summary>The channel methods the services offer today. A new one takes room from the budget: count it here.</summary>
-    private const int Offered = 43;
+    private const int Offered = 44;
 
     [TestMethod]
     public void TheChannelsOfTheServices_AreCounted_AndStayWithinThePageBudget()

@@ -125,6 +125,30 @@ public sealed class SceneCatalog
     /// <summary>Gets the built-in scenes root folder, or <see langword="null"/> on hosts without built-in scenes.</summary>
     public string? BuiltInScenesRoot => _builtInScenesRoot;
 
+    /// <summary>Counts scene subdirectories containing a <c>scene.json</c> inside <paramref name="folder"/> without throwing on I/O errors.</summary>
+    public static int CountScenesInFolder(string folder)
+    {
+        if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder)) return 0;
+        try
+        {
+            var count = 0;
+            foreach (var dir in Directory.EnumerateDirectories(folder))
+            {
+                if (File.Exists(Path.Combine(dir, SceneDescriptor.FileName)))
+                {
+                    count++;
+                    if (count >= MaximumScenesPerScope) break;
+                }
+            }
+
+            return count;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DirectoryNotFoundException)
+        {
+            return 0;
+        }
+    }
+
     /// <summary>Lists all valid scenes and validation problems visible in <paramref name="context"/>.</summary>
     public async Task<SceneCatalogListing> ListAsync(SceneDiscoveryContext? context = null, CancellationToken cancellationToken = default)
     {

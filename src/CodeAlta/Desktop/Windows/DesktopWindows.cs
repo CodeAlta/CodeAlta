@@ -814,12 +814,29 @@ internal sealed class DesktopWindows : IAsyncDisposable
         foreach (var view in Views()) view.ZoomFactor = factor;
     });
 
-    /// <summary>Gives every window the title bar and the background of the page's theme.</summary>
-    internal void ApplyAppearance(DesktopAppearance appearance)
+    /// <summary>Gives one window (when <paramref name="viewLabel"/> is given) or every window the title bar and background of a theme.</summary>
+    internal void ApplyAppearance(DesktopAppearance appearance, string? viewLabel = null)
     {
         ArgumentNullException.ThrowIfNull(appearance);
         Post(() =>
         {
+            if (!string.IsNullOrWhiteSpace(viewLabel))
+            {
+                NeoWindow? target = null;
+                lock (_gate)
+                {
+                    target = IdOf(viewLabel) is { } id && Find(id) is { Window: { IsClosed: false } w } ? w : null;
+                }
+
+                if (target is not null)
+                {
+                    target.TitleBar = DesktopWindowChrome.TitleBar(appearance);
+                    target.BackgroundColor = appearance.Background;
+                }
+
+                return;
+            }
+
             foreach (var window in OpenWindows())
             {
                 window.TitleBar = DesktopWindowChrome.TitleBar(appearance);

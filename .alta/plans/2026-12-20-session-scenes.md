@@ -585,18 +585,18 @@ All 20 scenes live in `src/CodeAlta/BuiltinScenes/<id>/`, linked into Desktop ou
 - [x] Add `CodeAlta.Catalog.Tests/Scenes/` unit tests (precedence, `LinkFreePath` escape rejection, SVG allowlist fuzzing, trust hash invalidation, Space/Project/SubProject YAML & TOML round-trips).
 
 #### Phase 1B — Desktop Host, Hardened Asset Serving, RPC & Settings (`src/CodeAlta/Desktop`)
-- [ ] Extend `DesktopPreferences` with global scene settings (`Scene`, `MatchSceneTheme`, `SceneMotion`, `SceneCustomOpacity`, `SceneTimelineOpacity`, `ScenePromptOpacity`) + `--no-scenes` CLI flag.
-- [ ] Add `appearance.scene*` entries to `builtInSettings.json` (using supported `text`/`boolean`/`choice`/`integer` kinds only) and bind them in `DesktopSettingBindings.cs`.
-- [ ] Route `BootRpc.appearance` and `DesktopWindows.ApplyAppearance` per `NeoRpcContext.ViewLabel`; ensure `appearance.json` persists only the main window's committed baseline appearance (never previews or secondary windows).
-- [ ] Implement `DesktopSceneResources` wired into `DesktopStartupResources` (`/_scenes/<asset-token>`, `GET`/`HEAD` only, `nosniff`, `CSP: default-src 'none'; sandbox`, sanitized SVG buffer, `404` before SPA fallback, token revocation on edit/delete).
-- [ ] Implement `DesktopSceneStore` (with bounded 64-entry ephemeral preview map) and `ScenesRpc.cs` (`list`, `resolve`, `setSelection`, `approve`, `duplicate`, `delete`, `reveal`, `watch`); register in `DesktopRpcWarmup.cs`, `DesktopJsonContext`, `RpcChannelBudgetTests.cs` (`43 → 44`), `demo-api.ts`, and `projectFocus.neoastra.mount.ts`.
-- [ ] Add `CodeAlta.Desktop.Tests/Scenes/` tests (asset serving headers/revocation/traversal, per-window appearance routing, settings binding parity, RPC epoch/unavailable/watch lifecycle).
+- [x] Extend `DesktopPreferences` with global scene settings (`Scene`, `MatchSceneTheme`, `SceneMotion`, `SceneCustomOpacity`, `SceneTimelineOpacity`, `ScenePromptOpacity`) + `--no-scenes` CLI flag.
+- [x] Add `appearance.scene*` entries to `builtInSettings.json` (using supported `text`/`boolean`/`choice`/`integer` kinds only) and bind them in `DesktopSettingBindings.cs`.
+- [x] Route `BootRpc.appearance` and `DesktopWindows.ApplyAppearance` per `NeoRpcContext.ViewLabel`; ensure `appearance.json` persists only the main window's committed baseline appearance (never previews or secondary windows).
+- [x] Implement `DesktopSceneResources` wired into `DesktopStartupResources` (`/_scenes/<asset-token>`, `GET`/`HEAD` only, `nosniff`, `CSP: default-src 'none'; sandbox`, sanitized SVG buffer, `404` before SPA fallback, token revocation on edit/delete).
+- [x] Implement `DesktopSceneStore` (with bounded 64-entry ephemeral preview map) and `ScenesRpc.cs` (`list`, `resolve`, `setSelection`, `approve`, `duplicate`, `delete`, `reveal`, `watch`); register in `DesktopRpcWarmup.cs`, `DesktopJsonContext`, `RpcChannelBudgetTests.cs` (`43 → 44`), `demo-api.ts`, and `projectFocus.neoastra.mount.ts`.
+- [x] Add `CodeAlta.Desktop.Tests/Scenes/` tests (asset serving headers/revocation/traversal, per-window appearance routing, settings binding parity, RPC epoch/unavailable/watch lifecycle).
 
 #### Phase 1C — Live Tool Commands & Desktop-Gated Skill (`CodeAlta.LiveTool`)
-- [ ] Define `IAltaScenes` and implement `BuiltInAltaCommandContributor.Scenes.cs` (`list`, `show`, `current`, `validate`, `create`, `asset set`, `update`, `delete`, `preview`, `apply`, `motion`, `export`, `import`), routing global `apply` and `motion` through `IAltaSettings.SetAsync`.
-- [ ] Reserve `"scene"` in `PluginAltaCommandContributor.ReservedRootCommands`; allowlist ONLY `scene list|show|current|validate` in `AltaSandboxGate.cs`; register `DesktopAltaScenes` in Desktop only.
-- [ ] Add `src/CodeAlta.Catalog/BuiltinSkills/codealta-scenes/SKILL.md` (Desktop-gated so CLI/TUI do not see it; zero duplicate scene files on disk) and update `SkillCatalogTests.cs:488`.
-- [ ] Add LiveTool tests covering JSONL schemas, sandbox refusals, space containment, Undo announcements, and skill export without clobbering existing `SKILL.md`.
+- [x] Define `IAltaScenes` and implement `BuiltInAltaCommandContributor.Scenes.cs` (`list`, `show`, `current`, `validate`, `create`, `asset set`, `update`, `delete`, `preview`, `apply`, `motion`, `export`, `import`), routing global `apply` and `motion` through `IAltaSettings.SetAsync`.
+- [x] Reserve `"scene"` in `PluginAltaCommandContributor.ReservedRootCommands`; allowlist ONLY `scene list|show|current|validate` in `AltaSandboxGate.cs`; register `DesktopAltaScenes` in Desktop only.
+- [x] Add `src/CodeAlta/BuiltinSkills/codealta-scenes/SKILL.md` (Desktop-gated via `AdditionalBuiltInSkillRoots` so CLI/TUI do not see it; zero duplicate scene files on disk) and verify `SkillCatalogTests.cs:488`.
+- [x] Add LiveTool tests covering JSONL schemas, sandbox refusals, space containment, Undo announcements, and skill export without clobbering existing `SKILL.md`.
 
 #### Phase 1D — Frontend Engine, Zero-Cost Disabled Path & Translucent Surfaces (`frontend/src/scenes/`)
 - [ ] Implement `sceneResolution.ts` (per-property precedence table, 3-state motion, missing/unapproved refs, manual theme override handling) with exhaustive table-driven unit tests.

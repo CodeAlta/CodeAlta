@@ -1,0 +1,484 @@
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Threading.Channels;
+using CodeAlta.Catalog;
+using CodeAlta.Catalog.Scenes;
+using CodeAlta.Desktop.Scenes;
+using NeoAstra.Rpc;
+
+namespace CodeAlta.Desktop.Rpc;
+
+/// <summary>
+/// RPC service for customizable session scenes: lists visible scenes with opaque <c>/_scenes/&lt;token&gt;</c>
+/// URLs, resolves scoped appearance layers, persists global/space/project selections, handles explicit content-pinned
+/// approvals for repository appearance and custom shaders, and pushes live invalidations over <see cref="Watch"/>.
+/// </summary>
+[NeoRpcService("scenes", Version = 1)]
+internal sealed class ScenesService
+{
+    private readonly DesktopSceneStore? _store;
+    private readonly string? _epoch;
+    private readonly Func<string, bool> _reveal;
+
+    /// <summary>Creates an unavailable service for windows without an owned host.</summary>
+    internal ScenesService()
+    {
+        _reveal = static _ => false;
+    }
+
+    internal ScenesService(DesktopSceneStore store, string epoch, Func<string, bool>? reveal = null)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        ArgumentException.ThrowIfNullOrWhiteSpace(epoch);
+        _store = store;
+        _epoch = epoch;
+        _reveal = reveal ?? DesktopFileReveal.Show;
+    }
+
+    /// <summary>Lists all scenes visible in the requested space and project context.</summary>
+    [NeoRpcMethod("list")]
+    public async Task<ScenesListResponse> ListAsync(ScenesListRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (Refuse(request.ExpectedEpoch) is { } refused) return new(refused, false, null, [], []);
+        try
+        {
+            var listing = await _store!.ListAsync(request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
+            var items = listing.Scenes.Select(entry => ToDto(entry, _store.Resources)).ToArray();
+            var problems = listing.Problems.Select(static p => new SceneProblemDto(SceneRef.ScopeName(p.Scope), p.SceneId, p.Path, p.Message)).ToArray();
+            return new("ok", _store.ScenesDisabled, _store.Options.ScenesRoot, items, problems);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception)
+        {
+            return new("read_failed", _store?.ScenesDisabled ?? false, null, [], []);
+        }
+    }
+
+    /// <summary>Returns all scoped appearance layers (global, space, project repo + approval, project user, session preview).</summary>
+    [NeoRpcMethod("resolve")]
+    public async Task<SceneResolveResponse> ResolveAsync(SceneResolveRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (Refuse(request.ExpectedEpoch) is { } refused) return new(refused, false, null, null, null, null, null, null, false, null);
+        try
+        {
+            var prefs = _store!.Shell.Preferences;
+            var global = new SceneGlobalPreferencesDto(
+                prefs.Scene,
+                prefs.MatchSceneTheme,
+                prefs.SceneMotion,
+                prefs.SceneCustomOpacity,
+                prefs.SceneTimelineOpacity,
+                prefs.ScenePromptOpacity);
+
+            ScopedAppearanceDto? spaceApp = null;
+            if (!string.IsNullOrWhiteSpace(request.SpaceId) && SpaceDescriptor.IsValidId(request.SpaceId.Trim()))
+            {
+                var space = await _store.Spaces.GetAsync(request.SpaceId.Trim(), cancellationToken).ConfigureAwait(false);
+                spaceApp = ToAppearanceDto(space?.Settings.Appearance);
+            }
+
+            ScopedAppearanceDto? projectUser = null;
+            ScopedAppearanceDto? projectRepo = null;
+            string? repoDigest = null;
+            var repoApproved = false;
+            if (!string.IsNullOrWhiteSpace(request.ProjectId))
+            {
+                var project = await _store.Projects.GetByIdAsync(request.ProjectId.Trim(), cancellationToken).ConfigureAwait(false);
+                projectUser = ToAppearanceDto(project?.EffectiveAppearance);
+                var (repo, digest, approved) = _store.LoadRepoAppearance(project);
+                projectRepo = ToAppearanceDto(repo);
+                repoDigest = digest;
+                repoApproved = approved;
+            }
+
+            var sessionPreview = _store.GetSessionPreview(request.SessionId);
+            return new("ok", _store.ScenesDisabled, global, spaceApp, projectUser, projectRepo, repoDigest, sessionPreview, repoApproved, null);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception)
+        {
+            return new("read_failed", _store?.ScenesDisabled ?? false, null, null, null, null, null, null, false, null);
+        }
+    }
+
+    /// <summary>Updates global, space, project-user, project-repo, or session-preview appearance selection.</summary>
+    [NeoRpcMethod("setSelection")]
+    public async Task<SceneStatusResponse> SetSelectionAsync(SceneSelectionRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (Refuse(request.ExpectedEpoch) is { } refused) return new(refused, null);
+        var target = request.Target?.Trim().ToLowerInvariant();
+        try
+        {
+            switch (target)
+            {
+                case "global":
+                {
+                    var shell = _store!.Shell;
+                    if (request.Scene is not null)
+                    {
+                        var norm = ScopedAppearance.NormalizeSceneValue(request.Scene);
+                        if (norm is null) return new("invalid", "Invalid scene reference.");
+                        shell.SetScene(norm);
+                    }
+
+                    if (request.MatchSceneTheme is { } match) shell.SetMatchSceneTheme(match);
+                    if (request.Motion is { } motion)
+                    {
+                        if (!shell.SetSceneMotion(motion)) return new("invalid", "Motion must be auto, on, or off.");
+                    }
+
+                    if (request.CustomOpacity is { } customOp) shell.SetSceneCustomOpacity(customOp);
+                    if (request.TimelineOpacity is { } tl)
+                    {
+                        if (!shell.SetSceneTimelineOpacity(tl)) return new("invalid", "Timeline opacity is out of range.");
+                    }
+
+                    if (request.PromptOpacity is { } pr)
+                    {
+                        if (!shell.SetScenePromptOpacity(pr)) return new("invalid", "Prompt opacity is out of range.");
+                    }
+
+                    _store.Notify("selection", request.Scene);
+                    return new("ok", null);
+                }
+                case "space":
+                {
+                    if (string.IsNullOrWhiteSpace(request.SpaceId) || !SpaceDescriptor.IsValidId(request.SpaceId.Trim()))
+                        return new("invalid", "A valid space id is required.");
+                    var next = FromAppearanceDto(request.Appearance);
+                    if (next is not null && next.Problem() is { } problem) return new("invalid", problem);
+                    var change = await _store!.Spaces.UpdateSettingsAsync(request.SpaceId.Trim(),
+                        s => s with { Appearance = next?.Sanitized() }, cancellationToken).ConfigureAwait(false);
+                    if (!change.Succeeded) return new("write_failed", change.Message);
+                    _store.Notify("selection", next?.Scene);
+                    return new("ok", null);
+                }
+                case "project-user":
+                {
+                    if (string.IsNullOrWhiteSpace(request.ProjectId)) return new("invalid", "A project id is required.");
+                    var next = FromAppearanceDto(request.Appearance);
+                    if (next is not null && next.Problem() is { } problem) return new("invalid", problem);
+                    var status = await _store!.Projects.UpdateAppearanceAsync(request.ProjectId.Trim(), next?.Sanitized(), cancellationToken).ConfigureAwait(false);
+                    if (status is not (ProjectSpacesStatus.Updated or ProjectSpacesStatus.Unchanged))
+                        return new("write_failed", $"Project appearance could not be saved ({status}).");
+                    _store.Notify("selection", next?.Scene);
+                    return new("ok", null);
+                }
+                case "project-repo":
+                {
+                    if (string.IsNullOrWhiteSpace(request.ProjectId)) return new("invalid", "A project id is required.");
+                    var project = await _store!.Projects.GetByIdAsync(request.ProjectId.Trim(), cancellationToken).ConfigureAwait(false);
+                    if (project is null) return new("not_found", "Project not found.");
+                    if (project.Archived) return new("invalid", "Archived projects are read-only.");
+                    var next = FromAppearanceDto(request.Appearance);
+                    if (next is not null && next.Problem() is { } problem) return new("invalid", problem);
+                    var sanitized = next?.Sanitized();
+                    _store.ConfigStore.SaveProjectAppearance(project.ProjectPath, sanitized);
+                    if (sanitized is not null) _store.ApproveRepoAppearance(project.ProjectPath, sanitized.ComputeContentDigest());
+                    _store.Notify("selection", sanitized?.Scene);
+                    return new("ok", null);
+                }
+                case "session":
+                {
+                    if (string.IsNullOrWhiteSpace(request.SessionId)) return new("invalid", "A session id is required.");
+                    var norm = string.IsNullOrWhiteSpace(request.Scene) ? null : ScopedAppearance.NormalizeSceneValue(request.Scene);
+                    if (!string.IsNullOrWhiteSpace(request.Scene) && norm is null) return new("invalid", "Invalid scene reference.");
+                    _store!.SetSessionPreview(request.SessionId.Trim(), norm);
+                    return new("ok", null);
+                }
+                default:
+                    return new("invalid", "Target must be global, space, project-user, project-repo, or session.");
+            }
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            return new("write_failed", ex.Message);
+        }
+    }
+
+    /// <summary>Records explicit user approval for a repository <c>[appearance]</c> digest or a custom shader SHA-256.</summary>
+    [NeoRpcMethod("approve")]
+    public async Task<SceneStatusResponse> ApproveAsync(SceneApproveRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (Refuse(request.ExpectedEpoch) is { } refused) return new(refused, null);
+        try
+        {
+            if (string.Equals(request.Kind, "repo-appearance", StringComparison.Ordinal))
+            {
+                if (string.IsNullOrWhiteSpace(request.ProjectId) || string.IsNullOrWhiteSpace(request.ExpectedSha256))
+                    return new("invalid", "Project id and digest are required.");
+                var project = await _store!.Projects.GetByIdAsync(request.ProjectId.Trim(), cancellationToken).ConfigureAwait(false);
+                if (project is null) return new("not_found", "Project not found.");
+                var (repo, digest, _) = _store.LoadRepoAppearance(project);
+                if (repo is null || !string.Equals(digest, request.ExpectedSha256, StringComparison.OrdinalIgnoreCase))
+                    return new("conflict", "Repository appearance changed since it was inspected; review again.");
+                _store.ApproveRepoAppearance(project.ProjectPath, digest!);
+                return new("ok", null);
+            }
+
+            if (string.Equals(request.Kind, "custom-shader", StringComparison.Ordinal))
+            {
+                if (string.IsNullOrWhiteSpace(request.SceneRef) || string.IsNullOrWhiteSpace(request.ExpectedSha256))
+                    return new("invalid", "Scene ref and shader SHA-256 are required.");
+                var entry = await _store!.ResolveAsync(request.SceneRef, request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
+                if (entry is null) return new("not_found", "Scene not found.");
+                if (!string.Equals(entry.CustomShaderSha256, request.ExpectedSha256, StringComparison.OrdinalIgnoreCase))
+                    return new("conflict", "Shader file changed since it was inspected; review again.");
+                _store.ApproveCustomShader(entry);
+                return new("ok", null);
+            }
+
+            return new("invalid", "Kind must be 'repo-appearance' or 'custom-shader'.");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            return new("write_failed", ex.Message);
+        }
+    }
+
+    /// <summary>Reads the custom GLSL shader source and SHA-256 so the user can review it before approving.</summary>
+    [NeoRpcMethod("shaderSource")]
+    public async Task<SceneShaderSourceResponse> ShaderSourceAsync(SceneShaderSourceRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (Refuse(request.ExpectedEpoch) is { } refused) return new(refused, null, null, null);
+        if (string.IsNullOrWhiteSpace(request.SceneRef)) return new("invalid", null, null, "Scene ref is required.");
+        var entry = await _store!.ResolveAsync(request.SceneRef, request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
+        if (entry is null) return new("not_found", null, null, "Scene not found.");
+        if (!entry.Assets.TryGetValue(SceneAssetRole.Shader, out var shader))
+            return new("not_found", null, null, "Scene has no custom shader file.");
+        try
+        {
+            var source = await File.ReadAllTextAsync(shader.FullPath, Encoding.UTF8, cancellationToken).ConfigureAwait(false);
+            return new("ok", source, shader.Sha256, null);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return new("read_failed", null, null, ex.Message);
+        }
+    }
+
+    /// <summary>Duplicates a scene into an editable scope (global, space, or project).</summary>
+    [NeoRpcMethod("duplicate")]
+    public async Task<SceneDuplicateResponse> DuplicateAsync(SceneDuplicateRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (Refuse(request.ExpectedEpoch) is { } refused) return new(refused, null, null);
+        if (string.IsNullOrWhiteSpace(request.SourceRef) || !SceneRef.TryParseScope(request.TargetScope, out var scope)
+            || scope is not (SceneScope.Global or SceneScope.Space or SceneScope.Project))
+            return new("invalid", null, "Provide a source scene and target scope (global, space, or project).");
+        var source = await _store!.ResolveAsync(request.SourceRef, request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
+        if (source is null) return new("not_found", null, "Source scene not found.");
+        try
+        {
+            var targetId = string.IsNullOrWhiteSpace(request.TargetId) ? $"{source.Id}-copy" : request.TargetId.Trim().ToLowerInvariant();
+            var project = scope == SceneScope.Project && !string.IsNullOrWhiteSpace(request.ProjectId)
+                ? await _store.Projects.GetByIdAsync(request.ProjectId.Trim(), cancellationToken).ConfigureAwait(false)
+                : null;
+            var created = await _store.Catalog.DuplicateAsync(source, scope, targetId, request.SpaceId, project, request.NewName, cancellationToken).ConfigureAwait(false);
+            _store.Notify("catalog", created.Ref.Canonical);
+            return new("ok", created.Ref.Canonical, null);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or InvalidDataException or IOException or UnauthorizedAccessException)
+        {
+            return new("write_failed", null, ex.Message);
+        }
+    }
+
+    /// <summary>Deletes an editable scene folder.</summary>
+    [NeoRpcMethod("delete")]
+    public async Task<SceneStatusResponse> DeleteAsync(SceneIdRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (Refuse(request.ExpectedEpoch) is { } refused) return new(refused, null);
+        if (string.IsNullOrWhiteSpace(request.SceneRef)) return new("invalid", "Scene ref is required.");
+        var entry = await _store!.ResolveAsync(request.SceneRef, request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
+        if (entry is null) return new("not_found", "Scene not found.");
+        if (!entry.IsEditable) return new("invalid", "This scene is read-only.");
+        try
+        {
+            _store.Catalog.Delete(entry);
+            _store.Resources.RevokeScene(entry.Ref.Canonical);
+            _store.Notify("catalog", entry.Ref.Canonical);
+            return new("ok", null);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            return new("write_failed", ex.Message);
+        }
+    }
+
+    /// <summary>Reveals a scene folder (or the global scenes folder) in the OS file manager.</summary>
+    [NeoRpcMethod("reveal")]
+    public async Task<SceneStatusResponse> RevealAsync(SceneIdRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (Refuse(request.ExpectedEpoch) is { } refused) return new(refused, null);
+        try
+        {
+            string target;
+            if (string.IsNullOrWhiteSpace(request.SceneRef))
+            {
+                Directory.CreateDirectory(_store!.Options.ScenesRoot);
+                target = _store.Options.ScenesRoot;
+            }
+            else
+            {
+                var entry = await _store!.ResolveAsync(request.SceneRef, request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
+                if (entry is null) return new("not_found", "Scene not found.");
+                target = entry.FolderPath;
+            }
+
+            return _reveal(target) ? new("ok", null) : new("failed", null);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return new("failed", ex.Message);
+        }
+    }
+
+    /// <summary>Captures a deterministic <c>preview.webp</c> for an editable scene.</summary>
+    [NeoRpcMethod("capturePreview")]
+    public async Task<SceneStatusResponse> CapturePreviewAsync(SceneCaptureRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (Refuse(request.ExpectedEpoch) is { } refused) return new(refused, null);
+        if (string.IsNullOrWhiteSpace(request.SceneRef)) return new("invalid", "Scene ref is required.");
+        var entry = await _store!.ResolveAsync(request.SceneRef, request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
+        if (entry is null) return new("not_found", "Scene not found.");
+        if (!entry.IsEditable) return new("invalid", "Scene is read-only.");
+        try
+        {
+            await _store.CapturePreviewAsync(entry, request.TimeSeconds, request.Width ?? 480, request.Height ?? 270, cancellationToken).ConfigureAwait(false);
+            return new("ok", null);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or InvalidDataException or IOException or UnauthorizedAccessException or global::CodeAlta.Browser.Tools.PagePrintException)
+        {
+            return new("failed", ex.Message);
+        }
+    }
+
+    /// <summary>Streams scene catalog, selection, trust, and session-preview invalidations to the page.</summary>
+    [NeoRpcMethod("watch")]
+    public NeoRpcChannel<SceneWatchEvent> Watch(ScenesWatchRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return new(WatchAsync(request, cancellationToken), DesktopJsonContext.Default.SceneWatchEvent);
+    }
+
+    internal async IAsyncEnumerable<SceneWatchEvent> WatchAsync(
+        ScenesWatchRequest request,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (Refuse(request.ExpectedEpoch) is not null) yield break;
+
+        var notices = Channel.CreateBounded<SceneStoreChange>(new BoundedChannelOptions(4)
+        {
+            FullMode = BoundedChannelFullMode.DropOldest,
+            SingleReader = true,
+        });
+        void OnChanged(SceneStoreChange change) => notices.Writer.TryWrite(change);
+        _store!.Changed += OnChanged;
+        try
+        {
+            var revision = 0;
+            yield return new SceneWatchEvent(revision, "ready", null, null);
+            await foreach (var change in notices.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                yield return new SceneWatchEvent(++revision, change.Kind, change.SceneRef, change.SessionId);
+            }
+        }
+        finally
+        {
+            _store.Changed -= OnChanged;
+        }
+    }
+
+    private string? Refuse(string? expectedEpoch)
+        => _store is null ? "unavailable" : string.Equals(expectedEpoch, _epoch, StringComparison.Ordinal) ? null : "stale_epoch";
+
+    private static SceneItemDto ToDto(SceneCatalogEntry entry, DesktopSceneResources resources)
+    {
+        var d = entry.Descriptor;
+        var previewUrl = resources.Publish(entry, SceneAssetRole.Preview);
+        var imageUrl = resources.Publish(entry, SceneAssetRole.Image);
+        var maskUrl = resources.Publish(entry, SceneAssetRole.Mask);
+        var shaderUrl = entry.TrustStatus == SceneTrustStatus.Trusted ? resources.Publish(entry, SceneAssetRole.Shader) : null;
+
+        var uniforms = d.Shader?.Uniforms?.Select(static kv =>
+            new SceneUniformDto(kv.Key, kv.Value.Kind, kv.Value.Numbers, kv.Value.Color)).ToArray();
+
+        return new SceneItemDto(
+            Ref: entry.Ref.Canonical,
+            Id: entry.Id,
+            Scope: SceneRef.ScopeName(entry.Scope),
+            ScopeOwner: entry.ScopeOwner,
+            Editable: entry.IsEditable,
+            Inherited: entry.IsInherited,
+            Trusted: entry.TrustStatus == SceneTrustStatus.Trusted,
+            CustomShaderSha256: entry.CustomShaderSha256,
+            ContentStamp: entry.ContentStamp,
+            Name: d.Name,
+            Description: d.Description,
+            Author: d.Author,
+            Category: d.Category,
+            Tags: [.. d.Tags],
+            Fill: d.Fill,
+            PreviewUrl: previewUrl,
+            Appearance: new SceneAppearanceHintDto(d.Appearance.PreferredTheme, d.Appearance.PreferredDarker, d.Appearance.PreferredColorScheme, d.Appearance.Tone),
+            Surface: new SceneSurfaceDefaultsDto(d.Surface.TimelineOpacity, d.Surface.PromptOpacity, d.Surface.PromptBlur),
+            Image: d.Image is null ? null : new SceneImageLayerDto(imageUrl, d.Image.Fit, d.Image.Position, d.Image.Opacity, d.Image.Blur),
+            Shader: d.Shader is null ? null : new SceneShaderLayerDto(
+                d.Shader.Preset, d.Shader.Mode, shaderUrl, maskUrl, d.Shader.BlendMode,
+                d.Shader.Speed, d.Shader.Intensity, d.Shader.Opacity, d.Shader.Fps, d.Shader.StillTime, uniforms));
+    }
+
+    private static ScopedAppearanceDto? ToAppearanceDto(ScopedAppearance? app)
+        => app is null or { IsEmpty: true } ? null
+            : new ScopedAppearanceDto(app.Scene, app.MatchSceneTheme, app.Theme, app.Darker, app.ColorScheme, app.TimelineOpacity, app.PromptOpacity);
+
+    private static ScopedAppearance? FromAppearanceDto(ScopedAppearanceDto? dto)
+        => dto is null ? null
+            : new ScopedAppearance(dto.Scene, dto.MatchSceneTheme, dto.Theme, dto.Darker, dto.ColorScheme, dto.TimelineOpacity, dto.PromptOpacity);
+}
+
+internal sealed record ScenesListRequest(string? ExpectedEpoch, string? SpaceId = null, string? ProjectId = null);
+internal sealed record ScenesWatchRequest(string? ExpectedEpoch);
+internal sealed record SceneResolveRequest(string? ExpectedEpoch, string? SpaceId = null, string? ProjectId = null, string? SessionId = null);
+internal sealed record SceneIdRequest(string? ExpectedEpoch, string? SceneRef = null, string? SpaceId = null, string? ProjectId = null);
+internal sealed record SceneCaptureRequest(string? ExpectedEpoch, string? SceneRef, double? TimeSeconds = null, int? Width = null, int? Height = null, string? SpaceId = null, string? ProjectId = null);
+internal sealed record SceneShaderSourceRequest(string? ExpectedEpoch, string? SceneRef, string? SpaceId = null, string? ProjectId = null);
+internal sealed record SceneShaderSourceResponse(string Status, string? Source, string? Sha256, string? Message);
+internal sealed record SceneApproveRequest(string? ExpectedEpoch, string? Kind, string? ExpectedSha256, string? ProjectId = null, string? SceneRef = null, string? SpaceId = null);
+internal sealed record SceneDuplicateRequest(string? ExpectedEpoch, string? SourceRef, string? TargetScope, string? TargetId = null, string? NewName = null, string? SpaceId = null, string? ProjectId = null);
+internal sealed record SceneDuplicateResponse(string Status, string? SceneRef, string? Message);
+internal sealed record SceneStatusResponse(string Status, string? Message);
+internal sealed record SceneWatchEvent(int Revision, string Kind, string? SceneRef, string? SessionId);
+internal sealed record SceneProblemDto(string Scope, string SceneId, string Path, string Message);
+internal sealed record SceneAppearanceHintDto(string? PreferredTheme, bool? PreferredDarker, string? PreferredColorScheme, string Tone);
+internal sealed record SceneSurfaceDefaultsDto(int? TimelineOpacity, int? PromptOpacity, int PromptBlur);
+internal sealed record SceneImageLayerDto(string? Url, string Fit, string Position, double Opacity, int Blur);
+internal sealed record SceneUniformDto(string Name, string Kind, double[]? Numbers, string? Color);
+internal sealed record SceneShaderLayerDto(string Preset, string Mode, string? ShaderUrl, string? MaskUrl, string BlendMode, double Speed, double Intensity, double Opacity, int Fps, double StillTime, SceneUniformDto[]? Uniforms);
+internal sealed record SceneItemDto(
+    string Ref, string Id, string Scope, string? ScopeOwner, bool Editable, bool Inherited, bool Trusted,
+    string? CustomShaderSha256, string ContentStamp, string Name, string? Description, string? Author,
+    string Category, string[] Tags, string? Fill, string? PreviewUrl, SceneAppearanceHintDto Appearance,
+    SceneSurfaceDefaultsDto Surface, SceneImageLayerDto? Image, SceneShaderLayerDto? Shader);
+internal sealed record ScenesListResponse(string Status, bool ScenesDisabled, string? GlobalDirectory, SceneItemDto[] Scenes, SceneProblemDto[] Problems);
+internal sealed record SceneGlobalPreferencesDto(string Scene, bool MatchSceneTheme, string Motion, bool CustomOpacity, int TimelineOpacity, int PromptOpacity);
+internal sealed record ScopedAppearanceDto(string? Scene, bool? MatchSceneTheme, string? Theme, bool? Darker, string? ColorScheme, int? TimelineOpacity, int? PromptOpacity);
+internal sealed record SceneSelectionRequest(
+    string? ExpectedEpoch, string? Target, string? SpaceId = null, string? ProjectId = null, string? SessionId = null,
+    string? Scene = null, bool? MatchSceneTheme = null, string? Motion = null, bool? CustomOpacity = null,
+    int? TimelineOpacity = null, int? PromptOpacity = null, ScopedAppearanceDto? Appearance = null);
+internal sealed record SceneResolveResponse(
+    string Status, bool ScenesDisabled, SceneGlobalPreferencesDto? Global, ScopedAppearanceDto? Space,
+    ScopedAppearanceDto? ProjectUser, ScopedAppearanceDto? ProjectRepo, string? ProjectRepoDigest,
+    string? SessionPreview, bool ProjectRepoApproved, string? Message);

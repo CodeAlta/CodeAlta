@@ -51,7 +51,7 @@ internal sealed class DesktopStartupStatus
 /// <param name="assets">The files of the application.</param>
 /// <param name="status">The start-up status.</param>
 /// <param name="modules">The server of the plugins' scripts (<see cref="DesktopPluginModules.Prefix"/>), or null when plugins have no window.</param>
-internal sealed class DesktopStartupResources(INeoResourceProvider assets, DesktopStartupStatus status, DesktopPluginModules? modules = null) : INeoResourceProvider
+internal sealed class DesktopStartupResources(INeoResourceProvider assets, DesktopStartupStatus status, DesktopPluginModules? modules = null, Scenes.DesktopSceneResources? scenes = null) : INeoResourceProvider
 {
     private readonly INeoResourceProvider _assets = assets ?? throw new ArgumentNullException(nameof(assets));
     private readonly DesktopStartupStatus _status = status ?? throw new ArgumentNullException(nameof(status));
@@ -63,6 +63,9 @@ internal sealed class DesktopStartupResources(INeoResourceProvider assets, Deskt
         // The files of plugins are answered by their own server: nothing under this prefix is a file of the application.
         if (request.Uri.AbsolutePath.StartsWith(DesktopPluginModules.Prefix, StringComparison.Ordinal))
             return modules?.GetResponse(request) ?? NeoResourceResponse.Empty(404, "Not Found");
+        // Validated session scene assets: explicit 404 before SPA fallback when token is unknown or absent.
+        if (request.Uri.AbsolutePath.StartsWith(Scenes.DesktopSceneResources.Prefix, StringComparison.Ordinal))
+            return scenes?.GetResponse(request) ?? NeoResourceResponse.Empty(404, "Not Found");
         return string.Equals(request.Uri.AbsolutePath, DesktopStartupStatus.DocumentPath, StringComparison.Ordinal)
             ? NeoResourceResponse.FromBytes(_status.ToJson(), "application/json")
             : _assets.GetResponse(request);

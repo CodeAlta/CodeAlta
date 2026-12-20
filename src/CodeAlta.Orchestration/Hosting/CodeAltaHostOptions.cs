@@ -165,6 +165,9 @@ public sealed class CodeAltaHostOptions
     /// <summary>Gets an explicit absolute builtin skill root; null preserves application/source discovery.</summary>
     public string? BuiltInSkillRoot { get; init; }
 
+    /// <summary>Gets additional host-specific built-in skill roots (for example, Desktop-only skills such as <c>codealta-scenes</c>).</summary>
+    public IReadOnlyList<string> AdditionalBuiltInSkillRoots { get; init; } = [];
+
     /// <summary>
     /// Gets how many command receipts the owner keeps: those of pending commands and, while there is room, of
     /// settled ones. A full owner makes room with its oldest settled receipt, whose key it still refuses to run

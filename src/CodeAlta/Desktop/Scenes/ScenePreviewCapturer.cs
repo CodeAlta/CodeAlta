@@ -1,0 +1,291 @@
+using System.Globalization;
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using CodeAlta.Browser.Tools;
+using CodeAlta.Catalog.Scenes;
+using SkiaSharp;
+
+namespace CodeAlta.Desktop.Scenes;
+
+/// <summary>
+/// Renders deterministic <c>preview.webp</c> thumbnails for session scenes. Uses sealed offline Chromium
+/// (<see cref="PagePrinter.CaptureSealedSiteAsync"/>) with the exact WebGL1 scene shader contract and encodes
+/// the captured PNG to WebP via SkiaSharp. For purely static raster scenes without shaders or SVGs, falls back
+/// to direct SkiaSharp center-cropped WebP encoding if no Chromium browser is installed.
+/// </summary>
+internal sealed class ScenePreviewCapturer
+{
+    private static readonly TimeSpan CaptureTimeout = TimeSpan.FromSeconds(25);
+
+    /// <summary>Renders a scene thumbnail as WebP bytes.</summary>
+    internal async Task<byte[]> CaptureWebpAsync(
+        SceneCatalogEntry entry,
+        double? timeSeconds,
+        int width,
+        int height,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        width = Math.Clamp(width, 160, 1280);
+        height = Math.Clamp(height, 90, 720);
+
+        var hasShader = entry.Descriptor.Shader is not null;
+        var hasSvg = entry.Assets.TryGetValue(SceneAssetRole.Image, out var imgAsset)
+            && imgAsset.ContentType.StartsWith("image/svg+xml", StringComparison.OrdinalIgnoreCase);
+
+        // Fast deterministic path for purely static raster scenes without Chromium dependency.
+        if (!hasShader && !hasSvg && imgAsset is not null)
+        {
+            var raw = await File.ReadAllBytesAsync(imgAsset.FullPath, cancellationToken).ConfigureAwait(false);
+            return EncodeRasterThumbnailWebp(raw, width, height, entry.Descriptor.Image?.Position ?? "50% 50%");
+        }
+
+        // Render via sealed offline loopback Chromium with our scene renderer harness.
+        var stillTime = timeSeconds ?? entry.Descriptor.Shader?.StillTime ?? 2.0;
+        var files = new Dictionary<string, (byte[] Bytes, string ContentType)>(StringComparer.OrdinalIgnoreCase);
+
+        string? imageUrl = null;
+        if (entry.Assets.TryGetValue(SceneAssetRole.Image, out var imageInfo))
+        {
+            var raw = await File.ReadAllBytesAsync(imageInfo.FullPath, cancellationToken).ConfigureAwait(false);
+            if (imageInfo.ContentType.StartsWith("image/svg+xml", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!SceneSvgSanitizer.TrySanitize(raw, out var clean, out var err) || clean is null)
+                    throw new InvalidDataException($"SVG image failed sanitization: {err}");
+                raw = clean;
+            }
+
+            imageUrl = "asset-image" + Path.GetExtension(imageInfo.RelativePath);
+            files[imageUrl] = (raw, imageInfo.ContentType);
+        }
+
+        string? maskUrl = null;
+        if (entry.Assets.TryGetValue(SceneAssetRole.Mask, out var maskInfo))
+        {
+            var raw = await File.ReadAllBytesAsync(maskInfo.FullPath, cancellationToken).ConfigureAwait(false);
+            maskUrl = "asset-mask" + Path.GetExtension(maskInfo.RelativePath);
+            files[maskUrl] = (raw, maskInfo.ContentType);
+        }
+
+        string? customGlsl = null;
+        if (entry.Descriptor.Shader is { IsCustom: true } && entry.Assets.TryGetValue(SceneAssetRole.Shader, out var shaderInfo))
+        {
+            customGlsl = await File.ReadAllTextAsync(shaderInfo.FullPath, Encoding.UTF8, cancellationToken).ConfigureAwait(false);
+        }
+
+        var html = BuildCaptureHtml(entry.Descriptor, imageUrl, maskUrl, customGlsl, stillTime, width, height);
+        files["index.html"] = (Encoding.UTF8.GetBytes(html), "text/html; charset=utf-8");
+
+        var pngBytes = await PagePrinter.CaptureSealedSiteAsync(
+            (_, relPath, _) =>
+            {
+                var key = relPath.TrimStart('/');
+                return files.TryGetValue(key, out var item)
+                    ? new SealedSiteResponse(200, item.ContentType, item.Bytes)
+                    : new SealedSiteResponse(404, "text/plain", Encoding.UTF8.GetBytes("Not found"));
+            },
+            "index.html",
+            width,
+            height,
+            CaptureTimeout,
+            cancellationToken).ConfigureAwait(false);
+
+        return EncodePngToWebp(pngBytes, width, height);
+    }
+
+    private static byte[] EncodeRasterThumbnailWebp(byte[] rawBytes, int width, int height, string position)
+    {
+        using var src = SKBitmap.Decode(rawBytes) ?? throw new InvalidDataException("Could not decode raster image.");
+        var (fx, fy) = ParsePositionFractions(position);
+        var targetAspect = (float)width / height;
+        var srcAspect = (float)src.Width / src.Height;
+
+        float cropW = src.Width, cropH = src.Height;
+        if (srcAspect > targetAspect) cropW = src.Height * targetAspect;
+        else cropH = src.Width / targetAspect;
+
+        var left = Math.Clamp((src.Width - cropW) * fx, 0, Math.Max(0, src.Width - cropW));
+        var top = Math.Clamp((src.Height - cropH) * fy, 0, Math.Max(0, src.Height - cropH));
+
+        using var surface = SKSurface.Create(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Premul))
+            ?? throw new InvalidOperationException("Failed to create Skia surface.");
+        var canvas = surface.Canvas;
+        canvas.Clear(SKColors.Transparent);
+        using var paint = new SKPaint { IsAntialias = true };
+        using var image = SKImage.FromBitmap(src);
+        canvas.DrawImage(image, new SKRect(left, top, left + cropW, top + cropH), new SKRect(0, 0, width, height), SKSamplingOptions.Default, paint);
+
+        using var snapshot = surface.Snapshot();
+        using var encoded = snapshot.Encode(SKEncodedImageFormat.Webp, 85)
+            ?? throw new InvalidOperationException("Failed to encode WebP thumbnail.");
+        return encoded.ToArray();
+    }
+
+    private static byte[] EncodePngToWebp(byte[] pngBytes, int width, int height)
+    {
+        using var bmp = SKBitmap.Decode(pngBytes) ?? throw new InvalidDataException("Captured screenshot was not a valid PNG.");
+        using var surface = SKSurface.Create(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Premul))
+            ?? throw new InvalidOperationException("Failed to create Skia surface.");
+        using var image = SKImage.FromBitmap(bmp);
+        surface.Canvas.DrawImage(image, new SKRect(0, 0, bmp.Width, bmp.Height), new SKRect(0, 0, width, height), SKSamplingOptions.Default);
+        using var snapshot = surface.Snapshot();
+        using var encoded = snapshot.Encode(SKEncodedImageFormat.Webp, 85)
+            ?? throw new InvalidOperationException("Failed to encode captured thumbnail as WebP.");
+        return encoded.ToArray();
+    }
+
+    private static (float X, float Y) ParsePositionFractions(string position)
+    {
+        var parts = position.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return (ParseAxis(parts.Length > 0 ? parts[0] : "50%", horizontal: true),
+                ParseAxis(parts.Length > 1 ? parts[1] : "50%", horizontal: false));
+
+        static float ParseAxis(string token, bool horizontal)
+        {
+            var lower = token.Trim().ToLowerInvariant();
+            if (lower == "center") return 0.5f;
+            if (horizontal && lower == "left" || !horizontal && lower == "top") return 0f;
+            if (horizontal && lower == "right" || !horizontal && lower == "bottom") return 1f;
+            if (lower.EndsWith('%') && float.TryParse(lower[..^1], NumberStyles.Float, CultureInfo.InvariantCulture, out var pct))
+                return Math.Clamp(pct / 100f, 0f, 1f);
+            return 0.5f;
+        }
+    }
+
+    private static string BuildCaptureHtml(
+        SceneDescriptor descriptor,
+        string? imageUrl,
+        string? maskUrl,
+        string? customGlsl,
+        double stillTime,
+        int width,
+        int height)
+    {
+        var isDark = !string.Equals(descriptor.Appearance.PreferredTheme, "light", StringComparison.Ordinal)
+            && !string.Equals(descriptor.Appearance.Tone, "light", StringComparison.Ordinal);
+        var bgCss = descriptor.Fill ?? (isDark ? "#1c2127" : "#f6f7f9");
+        var imgTag = imageUrl is null
+            ? ""
+            : $"<img id=\"bg-img\" src=\"{WebUtility.HtmlEncode(imageUrl)}\" style=\"position:absolute;inset:0;width:100%;height:100%;object-fit:{WebUtility.HtmlEncode(descriptor.Image?.Fit ?? "cover")};object-position:{WebUtility.HtmlEncode(descriptor.Image?.Position ?? "50% 50%")};opacity:{(descriptor.Image?.Opacity ?? 1.0).ToString("0.###", CultureInfo.InvariantCulture)};\" />";
+
+        var shaderConfig = descriptor.Shader is null ? "null" : JsonSerializer.Serialize(new
+        {
+            preset = descriptor.Shader.Preset,
+            mode = descriptor.Shader.Mode,
+            blendMode = descriptor.Shader.BlendMode,
+            speed = descriptor.Shader.Speed,
+            intensity = descriptor.Shader.Intensity,
+            opacity = descriptor.Shader.Opacity,
+            stillTime,
+            imageUrl,
+            maskUrl,
+            customGlsl,
+            isDark,
+            bgColor = isDark ? new[] { 0.11, 0.13, 0.15 } : new[] { 0.96, 0.97, 0.98 },
+            panelColor = isDark ? new[] { 0.15, 0.16, 0.19 } : new[] { 1.0, 1.0, 1.0 },
+            accentColor = isDark ? new[] { 0.30, 0.56, 0.94 } : new[] { 0.18, 0.45, 0.82 },
+            textColor = isDark ? new[] { 0.96, 0.97, 0.98 } : new[] { 0.11, 0.13, 0.15 },
+        });
+
+        var blendCss = WebUtility.HtmlEncode(descriptor.Shader?.BlendMode ?? "normal");
+        var shaderOpacity = (descriptor.Shader?.Opacity ?? 1.0).ToString("0.###", CultureInfo.InvariantCulture);
+
+        return $$"""
+        <!doctype html>
+        <html>
+        <head>
+        <meta charset="utf-8" />
+        <style>
+          html, body { margin: 0; padding: 0; width: {{width}}px; height: {{height}}px; overflow: hidden; background: {{WebUtility.HtmlEncode(bgCss)}}; }
+          #stage { position: relative; width: {{width}}px; height: {{height}}px; overflow: hidden; }
+          #gl { position: absolute; inset: 0; width: 100%; height: 100%; mix-blend-mode: {{blendCss}}; opacity: {{shaderOpacity}}; }
+        </style>
+        </head>
+        <body>
+        <div id="stage">{{imgTag}}<canvas id="gl" width="{{width}}" height="{{height}}"></canvas></div>
+        <script>
+        (async () => {
+          const cfg = {{shaderConfig}};
+          const waitImg = (src) => new Promise((resolve) => {
+            if (!src) return resolve(null);
+            const im = new Image();
+            im.onload = () => resolve(im);
+            im.onerror = () => resolve(null);
+            im.src = src;
+          });
+          const domImg = document.getElementById('bg-img');
+          if (domImg && !domImg.complete) await new Promise(r => { domImg.onload = r; domImg.onerror = r; });
+          if (!cfg) { window.__sceneReady = true; return; }
+          const canvas = document.getElementById('gl');
+          const gl = canvas.getContext('webgl', { alpha: cfg.mode === 'overlay', premultipliedAlpha: true, preserveDrawingBuffer: true });
+          if (!gl) { window.__sceneReady = true; return; }
+          const VS = 'attribute vec2 a_pos; varying vec2 v_uv; void main(){ v_uv = a_pos * 0.5 + 0.5; gl_Position = vec4(a_pos, 0.0, 1.0); }';
+          const HEADER = `precision mediump float; varying vec2 v_uv;
+            uniform float u_time; uniform vec2 u_resolution; uniform float u_dpr; uniform float u_speed; uniform float u_intensity;
+            uniform vec3 u_colorBg; uniform vec3 u_colorPanel; uniform vec3 u_colorAccent; uniform vec3 u_colorText; uniform float u_isDark;
+            uniform sampler2D u_image; uniform float u_hasImage; uniform vec2 u_imageResolution; uniform vec2 u_imagePosition; uniform float u_imageFit;
+            uniform sampler2D u_mask; uniform float u_hasMask;
+            vec2 sceneImageUv(vec2 uv){ return uv; }`;
+          const PRESETS = {
+            aurora: 'void main(){ float t=u_time*u_speed; float w=sin(v_uv.x*3.6+t*0.7+sin(v_uv.y*2.4-t*0.4))*0.5+0.5; vec3 c=mix(u_colorBg, u_colorAccent, w*0.55*u_intensity); gl_FragColor=vec4(c, u_hasImage>0.5?w*0.38*u_intensity:1.0); }',
+            rain: 'void main(){ float t=u_time*u_speed*1.8; float col=floor(v_uv.x*70.0); float s=fract(sin(col*127.1)*43758.5453); float y=fract(v_uv.y*3.5+t*(0.8+s)+s); float drop=smoothstep(0.92,1.0,y)*smoothstep(0.55,0.0,abs(fract(v_uv.x*70.0)-0.5)); gl_FragColor=vec4(mix(u_colorText,u_colorAccent,0.35), drop*0.45*u_intensity); }',
+            embers: 'void main(){ float t=u_time*u_speed; float g=fract(sin(floor(v_uv.x*48.0)*91.7)*43758.5); float y=fract(v_uv.y*2.2-t*(0.25+g*0.3)+g); float p=smoothstep(0.95,1.0,y)*smoothstep(0.4,0.0,abs(fract(v_uv.x*48.0)-0.5)); vec3 c=vec3(1.0,0.48,0.14); gl_FragColor=vec4(c, p*0.85*u_intensity); }',
+            'glow-mask': 'void main(){ float t=u_time*u_speed; vec4 m=u_hasMask>0.5?texture2D(u_mask,v_uv):vec4(0.3,0.0,0.2,1.0); float pulse=0.65+0.35*sin(t*1.6+v_uv.x*3.0); vec3 c=u_colorAccent*(m.r*pulse+m.b*0.6); gl_FragColor=vec4(c, clamp((m.r+m.b)*0.65*u_intensity,0.0,0.9)); }',
+            caustics: 'void main(){ float t=u_time*u_speed; float c1=sin(v_uv.x*10.0+t)+cos(v_uv.y*9.0-t*0.8); float c2=sin((v_uv.x+v_uv.y)*8.0-t*1.1); float v=smoothstep(0.4,1.6,abs(c1+c2)); gl_FragColor=vec4(mix(u_colorBg,u_colorAccent,v*0.5*u_intensity), u_hasImage>0.5?v*0.35*u_intensity:1.0); }',
+            starfield: 'void main(){ float t=u_time*u_speed; vec2 g=floor(v_uv*vec2(96.0,54.0)); float r=fract(sin(dot(g,vec2(12.9898,78.233)))*43758.5453); float star=step(0.985,r)*(0.55+0.45*sin(t*2.4+r*30.0)); vec3 bg=mix(u_colorBg,u_colorAccent,0.08*(1.0-v_uv.y)); gl_FragColor=vec4(u_hasImage>0.5?vec3(0.92,0.96,1.0):bg+vec3(star), u_hasImage>0.5?star*0.85*u_intensity:1.0); }',
+            waves: 'void main(){ float t=u_time*u_speed; float w=sin(v_uv.x*6.0+t)*0.04; float b=smoothstep(0.05,0.0,abs(v_uv.y-0.45-w)); gl_FragColor=vec4(u_colorAccent, b*0.4*u_intensity); }',
+            petals: 'void main(){ float t=u_time*u_speed; vec2 p=vec2(v_uv.x*18.0-t*0.35, v_uv.y*10.0+t*0.55); vec2 f=fract(p)-0.5; float d=smoothstep(0.18,0.05,length(f*vec2(1.0,1.8))); gl_FragColor=vec4(vec3(1.0,0.82,0.88), d*0.5*u_intensity); }',
+            mesh: 'void main(){ float t=u_time*u_speed*0.4; float m1=0.5+0.5*sin(v_uv.x*3.0+t+cos(v_uv.y*2.5-t)); float m2=0.5+0.5*cos(v_uv.y*3.2-t*0.8); vec3 c=mix(u_colorBg,u_colorPanel,m1); c=mix(c,u_colorAccent,m2*0.32*u_intensity); gl_FragColor=vec4(c,1.0); }',
+            topographic: 'void main(){ float t=u_time*u_speed*0.3; float n=sin(v_uv.x*5.0+t)*cos(v_uv.y*4.0-t)+sin((v_uv.x-v_uv.y)*3.5+t*0.5); float line=smoothstep(0.08,0.0,abs(fract(n*3.0)-0.5)); vec3 c=mix(u_colorBg,u_colorAccent,line*0.35*u_intensity); gl_FragColor=vec4(c,1.0); }',
+            'vignette-glow': 'void main(){ float t=u_time*u_speed; float d=length(v_uv-vec2(0.5,0.42)); float glow=smoothstep(0.65,0.0,d)*(0.7+0.3*sin(t)); gl_FragColor=vec4(u_colorAccent, glow*0.35*u_intensity); }'
+          };
+          const body = cfg.preset === 'custom' && cfg.customGlsl ? cfg.customGlsl : (PRESETS[cfg.preset] || PRESETS.aurora);
+          const compile = (type, src) => { const s=gl.createShader(type); gl.shaderSource(s,src); gl.compileShader(s); return gl.getShaderParameter(s,gl.COMPILE_STATUS)?s:null; };
+          const vs = compile(gl.VERTEX_SHADER, VS), fs = compile(gl.FRAGMENT_SHADER, HEADER + '\n' + body);
+          if (!vs || !fs) { window.__sceneReady = true; return; }
+          const prog = gl.createProgram(); gl.attachShader(prog,vs); gl.attachShader(prog,fs); gl.linkProgram(prog);
+          if (!gl.getProgramParameter(prog,gl.LINK_STATUS)) { window.__sceneReady = true; return; }
+          gl.useProgram(prog);
+          const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+          gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1,1,-1,-1,1,-1,1,1,-1,1,1]), gl.STATIC_DRAW);
+          const loc = gl.getAttribLocation(prog,'a_pos'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
+          const uploadTex = (unit, im) => {
+            gl.activeTexture(gl.TEXTURE0 + unit);
+            const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+            gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+            if (im) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, im);
+            else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0,0,0,0]));
+          };
+          const [im, mk] = await Promise.all([waitImg(cfg.imageUrl), waitImg(cfg.maskUrl)]);
+          uploadTex(0, im); uploadTex(1, mk);
+          const u = (n) => gl.getUniformLocation(prog, n);
+          gl.uniform1f(u('u_time'), cfg.stillTime);
+          gl.uniform2f(u('u_resolution'), {{width}}, {{height}});
+          gl.uniform1f(u('u_dpr'), 1.0);
+          gl.uniform1f(u('u_speed'), cfg.speed);
+          gl.uniform1f(u('u_intensity'), cfg.intensity);
+          gl.uniform3fv(u('u_colorBg'), cfg.bgColor);
+          gl.uniform3fv(u('u_colorPanel'), cfg.panelColor);
+          gl.uniform3fv(u('u_colorAccent'), cfg.accentColor);
+          gl.uniform3fv(u('u_colorText'), cfg.textColor);
+          gl.uniform1f(u('u_isDark'), cfg.isDark ? 1.0 : 0.0);
+          gl.uniform1i(u('u_image'), 0); gl.uniform1f(u('u_hasImage'), im ? 1.0 : 0.0);
+          gl.uniform2f(u('u_imageResolution'), im ? im.naturalWidth : 0, im ? im.naturalHeight : 0);
+          gl.uniform2f(u('u_imagePosition'), 0.5, 0.5); gl.uniform1f(u('u_imageFit'), 0.0);
+          gl.uniform1i(u('u_mask'), 1); gl.uniform1f(u('u_hasMask'), mk ? 1.0 : 0.0);
+          gl.viewport(0, 0, {{width}}, {{height}});
+          gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+          gl.drawArrays(gl.TRIANGLES, 0, 6);
+          window.__sceneReady = true;
+        })();
+        </script>
+        </body>
+        </html>
+        """;
+    }
+}
