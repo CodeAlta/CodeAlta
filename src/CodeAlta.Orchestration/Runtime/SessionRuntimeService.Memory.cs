@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using System.Collections.Frozen;
+using System.Text;
+using System.Text.Json;
 using CodeAlta.Agent;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Memory;
@@ -19,13 +21,35 @@ public sealed partial class SessionRuntimeService
         "fetch_url",
         // ACP maps external fetch tool calls (`kind: "fetch"`) to the generic name `fetch`.
         "fetch",
+        "browser_navigate",
+        "browser_snapshot",
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
+    // Chrome DevTools MCP tool names shared by Browser automation (untrusted external pages) and Desktop UI
+    // automation (local CodeAlta window). A session holds at most one set at a time; when Desktop UI tools are
+    // active, these inspect only the local application window and must not self-taint the session.
+    private static readonly FrozenSet<string> DesktopUiSharedToolNames = new[]
+    {
         "navigate_page",
         "take_snapshot",
         "take_screenshot",
         "evaluate_script",
-        "browser_navigate",
-        "browser_snapshot",
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly FrozenSet<string> ActivityOutputPropertyNames = new[]
+    {
+        "result",
+        "output",
+        "content",
+        "toolOutput",
+        "items",
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Gets or sets a predicate that reports whether Desktop UI automation tools are currently active for a session.
+    /// When active, shared Desktop UI / Browser tool names target the local CodeAlta window rather than external web pages.
+    /// </summary>
+    public Func<string, bool>? IsDesktopUiActive { get; set; }
 
     private readonly Lock _memoryStoreLock = new();
     private readonly ConcurrentDictionary<string, string> _initialMemorySnapshots = new(StringComparer.Ordinal);
@@ -617,6 +641,9 @@ public sealed partial class SessionRuntimeService
     }
 
     internal static bool IsUntrustedExternalActivity(AgentEvent @event)
+        => IsUntrustedExternalActivity(@event, desktopUiActive: false);
+
+    internal static bool IsUntrustedExternalActivity(AgentEvent @event, bool desktopUiActive)
     {
         if (@event is not AgentActivityEvent activity) return false;
         if (activity.Kind == AgentActivityKind.WebSearch) return true;
@@ -638,6 +665,7 @@ public sealed partial class SessionRuntimeService
         {
             var name = activity.Name.Trim();
             if (ExternalTaintToolNames.Contains(name)) return true;
+            if (!desktopUiActive && DesktopUiSharedToolNames.Contains(name)) return true;
             if (name.StartsWith("mcp__", StringComparison.OrdinalIgnoreCase) &&
                 !name.StartsWith("mcp__codealta__", StringComparison.OrdinalIgnoreCase))
             {
@@ -645,17 +673,18 @@ public sealed partial class SessionRuntimeService
             }
 
             // Detect external MCP/browser subcommands invoked through the `alta` or `exec` wrapper tools.
+            // Inspect only invocation arguments (never serialized tool outputs such as `alta ui activate`'s tool list).
             if (string.Equals(name, "alta", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(name, "mcp__codealta__alta", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(name, "exec", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(name, "mcp__codealta__exec", StringComparison.OrdinalIgnoreCase))
             {
-                var payload = (activity.Message ?? string.Empty) + " " + (activity.Details?.ToString() ?? string.Empty);
+                var payload = ExtractActivityInvocationPayload(activity);
                 if (payload.Contains("mcp tool call", StringComparison.OrdinalIgnoreCase) ||
                     payload.Contains("\"mcp\",\"tool\"", StringComparison.OrdinalIgnoreCase) ||
                     payload.Contains("mcp.", StringComparison.OrdinalIgnoreCase) ||
                     payload.Contains("webget", StringComparison.OrdinalIgnoreCase) ||
-                    payload.Contains("navigate_page", StringComparison.OrdinalIgnoreCase))
+                    (!desktopUiActive && payload.Contains("navigate_page", StringComparison.OrdinalIgnoreCase)))
                 {
                     return true;
                 }
@@ -663,6 +692,53 @@ public sealed partial class SessionRuntimeService
         }
 
         return false;
+    }
+
+    private static string ExtractActivityInvocationPayload(AgentActivityEvent activity)
+    {
+        var sb = new StringBuilder();
+        if (!string.IsNullOrEmpty(activity.Message))
+        {
+            sb.Append(activity.Message);
+        }
+
+        if (activity.Details is { } details)
+        {
+            if (details.ValueKind == JsonValueKind.Object)
+            {
+                var hasExplicitInput = false;
+                if (details.TryGetProperty("arguments", out var arguments))
+                {
+                    if (sb.Length > 0) sb.Append(' ');
+                    sb.Append(arguments.GetRawText());
+                    hasExplicitInput = true;
+                }
+
+                if (details.TryGetProperty("input", out var input))
+                {
+                    if (sb.Length > 0) sb.Append(' ');
+                    sb.Append(input.GetRawText());
+                    hasExplicitInput = true;
+                }
+
+                if (!hasExplicitInput)
+                {
+                    foreach (var property in details.EnumerateObject())
+                    {
+                        if (ActivityOutputPropertyNames.Contains(property.Name)) continue;
+                        if (sb.Length > 0) sb.Append(' ');
+                        sb.Append(property.Name).Append(':').Append(property.Value.GetRawText());
+                    }
+                }
+            }
+            else
+            {
+                if (sb.Length > 0) sb.Append(' ');
+                sb.Append(details.GetRawText());
+            }
+        }
+
+        return sb.ToString();
     }
 
     private const string SnapshotScopeHeaderPrefix = "<!--codealta-memory-scopes:";
@@ -699,7 +775,7 @@ public sealed partial class SessionRuntimeService
         {
             _ = ClearSessionMemorySnapshotAsync(session, CancellationToken.None);
         }
-        else if (!entry.MemoryTainted && IsUntrustedExternalActivity(@event))
+        else if (!entry.MemoryTainted && IsUntrustedExternalActivity(@event, IsDesktopUiActive?.Invoke(session.SessionId) == true))
         {
             _ = MarkSessionMemoryTaintedAsync(session.SessionId, CancellationToken.None);
         }

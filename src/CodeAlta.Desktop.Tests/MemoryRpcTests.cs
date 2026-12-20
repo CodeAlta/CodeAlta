@@ -193,6 +193,61 @@ public sealed class MemoryRpcTests
         Assert.AreEqual(MemoryBucket.Pending, saved.Record!.Bucket);
     }
 
+    [TestMethod]
+    public void AltaUiActivateOutputAndActiveDesktopUiTools_DoNotSelfTaintSession()
+    {
+        var providerId = new ModelProviderId("antigravity-acp");
+        using var activateDetails = System.Text.Json.JsonDocument.Parse("""
+            {
+              "toolName": "alta",
+              "arguments": { "args": ["ui", "activate"] },
+              "result": {
+                "success": true,
+                "items": [{ "value": "{\"type\":\"alta.ui.activate\",\"tools\":[\"click\",\"list_pages\",\"navigate_page\",\"take_screenshot\",\"take_snapshot\"]}" }]
+              }
+            }
+            """);
+        var activateCompleted = new AgentActivityEvent(
+            providerId, "sess-ui", DateTimeOffset.UtcNow, null,
+            AgentActivityKind.ToolCall, AgentActivityPhase.Completed, "act-ui-1", null, "alta", null, activateDetails.RootElement.Clone());
+        Assert.IsFalse(SessionRuntimeService.IsUntrustedExternalActivity(activateCompleted, desktopUiActive: false),
+            "alta ui activate output listing navigate_page must not self-taint the session.");
+
+        // Genuine external MCP/webget arguments through alta/exec must still taint.
+        using var mcpArgs = System.Text.Json.JsonDocument.Parse("""
+            {
+              "toolName": "exec",
+              "arguments": { "code": "return await mcp.xapi.get_posts({});" },
+              "result": { "success": true }
+            }
+            """);
+        var externalExec = new AgentActivityEvent(
+            providerId, "sess-ui", DateTimeOffset.UtcNow, null,
+            AgentActivityKind.ToolCall, AgentActivityPhase.Completed, "act-exec-1", null, "exec", null, mcpArgs.RootElement.Clone());
+        Assert.IsTrue(SessionRuntimeService.IsUntrustedExternalActivity(externalExec, desktopUiActive: true),
+            "External MCP calls inside exec arguments must still taint even when Desktop UI tools are active.");
+
+        // Shared Chrome DevTools tool names taint when Browser tools are used (desktopUiActive=false)
+        // but do not self-taint when Desktop UI tools are active (desktopUiActive=true).
+        foreach (var sharedName in new[] { "navigate_page", "take_snapshot", "take_screenshot", "evaluate_script" })
+        {
+            var toolEvent = new AgentActivityEvent(
+                providerId, "sess-ui", DateTimeOffset.UtcNow, null,
+                AgentActivityKind.ToolCall, AgentActivityPhase.Started, $"act-{sharedName}", null, sharedName, null);
+            Assert.IsTrue(SessionRuntimeService.IsUntrustedExternalActivity(toolEvent, desktopUiActive: false),
+                $"{sharedName} must still taint when Desktop UI tools are not active.");
+            Assert.IsFalse(SessionRuntimeService.IsUntrustedExternalActivity(toolEvent, desktopUiActive: true),
+                $"{sharedName} must not self-taint when Desktop UI tools are active.");
+        }
+
+        // Always-external tools still taint even while Desktop UI tools are active.
+        var fetchEvent = new AgentActivityEvent(
+            providerId, "sess-ui", DateTimeOffset.UtcNow, null,
+            AgentActivityKind.ToolCall, AgentActivityPhase.Started, "act-fetch", null, "webget", null);
+        Assert.IsTrue(SessionRuntimeService.IsUntrustedExternalActivity(fetchEvent, desktopUiActive: true),
+            "webget must still taint even when Desktop UI tools are active.");
+    }
+
     private sealed class Fixture : IAsyncDisposable
     {
         private Fixture(string root, CodeAltaHost host, MemoryService service, CapturingRuntime runtime)

@@ -269,6 +269,55 @@ public sealed class DesktopUiToolsTests
     }
 
     [TestMethod]
+    public async Task ActivatingAndUsingDesktopUiTools_DoesNotSelfTaint_WhileExternalTaintStillBlocks()
+    {
+        using var temp = new TempFolder();
+        var global = Directory.CreateDirectory(Path.Combine(temp.Path, "global")).FullName;
+        var project = Directory.CreateDirectory(Path.Combine(temp.Path, "project")).FullName;
+        var ui = new FakeUi(temp.Path);
+        var sessions = new DesktopUiSessions();
+        var provider = new ScriptedProvider();
+        var pluginAlta = new PluginAltaServiceBridge();
+        await using var host = await CodeAltaHost.CreateAsync(new CodeAltaHostOptions
+        {
+            GlobalRoot = global, CurrentProjectPath = project, IsHeadless = true, AutoApproveOwnedPermissions = true, OwnedCommandReceiptCapacity = 32,
+            PluginBuiltIns = [DesktopUiPlugin.Definition(ui, sessions)],
+            PluginServices = new DesktopPluginServices(pluginAlta, new DesktopPluginUi()),
+            ConfigureModelProviders = registry => registry.RegisterOrReplace(provider.Descriptor, () => provider),
+        }, CancellationToken.None);
+        sessions.ConfidentialOrTainted = async (sessionId, token) =>
+        {
+            var found = await host.RuntimeService.TryGetResumableSessionAsync(sessionId, token).ConfigureAwait(false);
+            if (found is null) return false;
+            var principal = await host.RuntimeService.ResolveSessionMemoryPrincipalAsync(found, null, token).ConfigureAwait(false);
+            return principal.IsConfidential || principal.IsTainted;
+        };
+        host.RuntimeService.IsDesktopUiActive = sessions.IsActive;
+        DesktopAltaTools.Attach(host, new AltaReminderService(new AltaServiceCollection()), pluginAlta);
+        var session = await host.Commands.CreateDraftSessionAsync(host.CurrentProject, provider.Descriptor, "UI without self-taint");
+
+        provider.Script(
+            Call("alta", """{"args":["ui","activate"]}"""),
+            Call("take_snapshot", """{"verbose":false}"""),
+            Call("take_screenshot", """{"fullPage":false}"""),
+            Say("inspected window"));
+        await SendAsync(host, session, "inspect");
+
+        Assert.AreEqual("snapshot of the window", provider.Requests[2].LastToolResult);
+        Assert.AreEqual("done", provider.Requests[3].LastToolResult);
+        Assert.HasCount(2, ui.Calls);
+        var principalAfterUi = await host.RuntimeService.ResolveSessionMemoryPrincipalAsync(session, null, CancellationToken.None);
+        Assert.IsFalse(principalAfterUi.IsTainted, "Desktop UI tool usage must not self-taint the session.");
+
+        // Genuine external taint still immediately blocks further Desktop UI calls.
+        await host.RuntimeService.MarkSessionMemoryTaintedAsync(session.SessionId, CancellationToken.None);
+        var blocked = await Invoke(DesktopUiPlugin.CreateTools(ui, sessions, project), "take_snapshot", session.SessionId, "{}");
+        Assert.IsFalse(blocked.Success);
+        Assert.AreEqual(DesktopUiPlugin.ConfidentialOrTaintedRefusal, blocked.Error);
+        Assert.HasCount(2, ui.Calls);
+    }
+
+    [TestMethod]
     public async Task ASessionWithoutTheShell_DoesNotDriveTheWindow()
     {
         using var temp = new TempFolder();

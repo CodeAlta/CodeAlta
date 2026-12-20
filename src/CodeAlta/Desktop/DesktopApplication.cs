@@ -1665,6 +1665,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         // The UI tools and the browser tools have the same names: a session has one set or the other.
         browserHost.Activated = sessionId => uiSessions.Set(sessionId, active: false);
         uiSessions.Activated = browserHost.ReleaseTools;
+        host.RuntimeService.IsDesktopUiActive = uiSessions.IsActive;
         automations.Start();
         placement.Start();
         state.WorkspacePrepared.TrySetResult();
