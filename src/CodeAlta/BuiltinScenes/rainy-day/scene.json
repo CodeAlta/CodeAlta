@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "name": "Rainy Day",
+  "description": "Rain falls on a grey lake below heavy cloud; a lamp burns in a cabin on the shore.",
+  "author": "CodeAlta",
+  "category": "scenic",
+  "tags": ["rain", "lake", "cabin", "dark"],
+  "preview": "preview.webp",
+  "fill": "linear-gradient(180deg, #131b27 0%, #3a4e60 62%, #1c2a38 70%, #0a1019 100%)",
+  "appearance": {
+    "preferredTheme": "dark",
+    "preferredDarker": false,
+    "preferredColorScheme": "blueprint",
+    "tone": "dark"
+  },
+  "surface": { "timelineOpacity": 84, "promptOpacity": 88, "promptBlur": 8 },
+  "image": { "src": "backdrop.svg", "fit": "cover", "position": "50% 44%" },
+  "shader": {
+    "preset": "rain",
+    "mode": "overlay",
+    "blendMode": "screen",
+    "speed": 0.8,
+    "intensity": 0.6,
+    "fps": 30,
+    "stillTime": 2
+  }
+}

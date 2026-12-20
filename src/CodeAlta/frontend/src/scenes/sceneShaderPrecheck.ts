@@ -43,7 +43,8 @@ export function precheckSceneShader(source: string | null | undefined): ShaderPr
   if (lowered.includes("<script") || lowered.includes("</script")) { errors.push("Custom shader contains forbidden HTML script delimiters."); return fail(); }
   const stripped = stripComments(source, errors);
   if (errors.length > 0) return fail();
-  const lines = stripped.split("\n");
+  // A line ends as the host reads it: at a line feed, at a carriage return, or at the two together.
+  const lines = stripped.split(/\r\n|\r|\n/u);
   for (let index = 0; index < lines.length; index++) {
     if (lines[index].trimStart().startsWith("#")) { errors.push(`Preprocessor directives are not permitted in scene shaders (line ${index + 1}).`); break; }
   }
@@ -189,10 +190,13 @@ function validateForHeader(tokens: readonly Token[], forIndex: number): Readonly
 }
 
 function parseSignedInteger(tokens: readonly Token[], start: number, end: number): number | null {
-  const digits = /^[0-9]{1,9}$/u;
-  if (end - start === 1) return digits.test(tokens[start].text) ? Number(tokens[start].text) : null;
-  if (end - start === 2 && (tokens[start].text === "-" || tokens[start].text === "+") && digits.test(tokens[start + 1].text))
-    return tokens[start].text === "-" ? -Number(tokens[start + 1].text) : Number(tokens[start + 1].text);
+  // As the host parses it: digits alone, up to the largest 32-bit integer.
+  const literal = (text: string): number | null => /^[0-9]+$/u.test(text) && Number(text) <= 2147483647 ? Number(text) : null;
+  if (end - start === 1) return literal(tokens[start].text);
+  if (end - start === 2 && (tokens[start].text === "-" || tokens[start].text === "+")) {
+    const magnitude = literal(tokens[start + 1].text);
+    return magnitude === null ? null : tokens[start].text === "-" ? -magnitude : magnitude;
+  }
   return null;
 }
 

@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "name": "Sky Lanterns",
+  "description": "Paper lanterns rise over a misty mountain lake at twilight: their flames flicker, their light shimmers on the water and embers climb after them.",
+  "author": "CodeAlta",
+  "category": "illustrated",
+  "tags": ["lanterns", "lake", "twilight", "warm", "dark"],
+  "preview": "preview.webp",
+  "fill": "linear-gradient(180deg, #0b1026 0%, #1b1f4a 45%, #0a0d22 62%, #04050d 100%)",
+  "appearance": {
+    "preferredTheme": "dark",
+    "preferredDarker": true,
+    "preferredColorScheme": "orange",
+    "tone": "dark"
+  },
+  "surface": { "timelineOpacity": 86, "promptOpacity": 90, "promptBlur": 8 },
+  "image": { "src": "backdrop.webp", "fit": "cover", "position": "50% 30%" },
+  "shader": {
+    "preset": "custom",
+    "mode": "composite",
+    "src": "shader.frag",
+    "mask": "mask.png",
+    "speed": 1,
+    "intensity": 1,
+    "fps": 30,
+    "stillTime": 2.8,
+    "uniforms": {
+      "u_flameColor": "#ffc46a",
+      "u_emberColor": "#ff9a4a",
+      "u_embers": 1,
+      "u_shore": 0.49
+    }
+  }
+}

@@ -1,0 +1,410 @@
+{
+  "about": "Shared by SceneCatalogTests.cs (SceneShaderPrecheck, SceneDescriptor) and sceneShaderPrecheck.test.ts (precheckSceneShader): both pre-checks must give every case the same verdict and the same errors. A 'source' is a string, or a list of parts where a part is a string or { \"repeat\": text, \"times\": n }.",
+  "limits": {
+    "maximumShaderBytes": 16384,
+    "maximumShaderLines": 400,
+    "maximumLoopIterations": 64,
+    "maximumLoopDepth": 2,
+    "maximumCustomUniforms": 8
+  },
+  "reservedHostUniforms": [
+    "u_time", "u_resolution", "u_dpr", "u_speed", "u_intensity",
+    "u_colorBg", "u_colorPanel", "u_colorAccent", "u_colorText", "u_isDark",
+    "u_image", "u_hasImage", "u_imageResolution", "u_imagePosition", "u_imageFit",
+    "u_mask", "u_hasMask"
+  ],
+  "shaders": [
+    {
+      "name": "the smallest shader",
+      "valid": true,
+      "source": "void main() { gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "a helper with a bounded loop, host uniforms and a line comment",
+      "valid": true,
+      "source": "// Gentle layered plasma\nfloat wave(vec2 p, float t) {\n  float acc = 0.0;\n  for (int i = 0; i < 6; i++) {\n    acc += sin(p.x * float(i + 1) + t);\n  }\n  return acc / 6.0;\n}\nvoid main() {\n  float w = wave(v_uv, u_time * u_speed);\n  vec3 col = mix(u_colorBg, u_colorAccent, 0.5 + 0.5 * w * u_intensity);\n  gl_FragColor = vec4(col, 1.0);\n}"
+    },
+    {
+      "name": "custom uniforms declared by the shader, with the image and the mask",
+      "valid": true,
+      "source": "uniform vec3 u_flareColor;\nuniform float u_emberDensity;\nuniform vec2 u_drift;\nvoid main() {\n  vec2 uv = sceneImageUv(v_uv + u_drift * 0.001);\n  vec4 picture = texture2D(u_image, uv);\n  vec4 mask = texture2D(u_mask, uv);\n  gl_FragColor = vec4(picture.rgb + u_flareColor * mask.r * mask.a * u_emberDensity, 1.0);\n}"
+    },
+    {
+      "name": "Windows line endings",
+      "valid": true,
+      "source": "// header\r\nvoid main() {\r\n  gl_FragColor = vec4(1.0);\r\n}\r\n"
+    },
+    {
+      "name": "a loop of exactly 64 iterations",
+      "valid": true,
+      "source": "void main() { float a = 0.0; for (int i = 0; i < 64; i++) { a += 1.0; } gl_FragColor = vec4(a); }"
+    },
+    {
+      "name": "64 iterations with <= and a prefix increment",
+      "valid": true,
+      "source": "void main() { for (int i = 0; i <= 63; ++i) {} gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "64 iterations by steps of two",
+      "valid": true,
+      "source": "void main() { for (int i = 0; i < 128; i += 2) {} gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "64 iterations counting down",
+      "valid": true,
+      "source": "void main() { for (int i = 64; i > 0; i--) {} gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "a negative start value",
+      "valid": true,
+      "source": "void main() { for (int i = -8; i < 8; i++) {} gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "counting down by steps of three",
+      "valid": true,
+      "source": "void main() { for (int i = 100; i > 10; i -= 3) {} gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "a start value of ten digits",
+      "valid": true,
+      "source": "void main() { for (int i = 2000000000; i < 2000000010; i++) {} gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "a loop that never runs",
+      "valid": true,
+      "source": "void main() { for (int i = 8; i < 4; i++) {} gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "a loop without braces",
+      "valid": true,
+      "source": "void main() { float a = 0.0; for (int i = 0; i < 4; i++) a += 0.25; gl_FragColor = vec4(a); }"
+    },
+    {
+      "name": "two nested loops, then a third at the same depth",
+      "valid": true,
+      "source": "void main() { for (int i = 0; i < 4; i++) { for (int j = 0; j < 4; j++) {} } for (int k = 0; k < 4; k++) {} gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "forbidden words inside comments",
+      "valid": true,
+      "source": "// #version in a comment is fine\nvoid main() { /* while (true) do */ gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "a directive inside a block comment, and a compound assignment",
+      "valid": true,
+      "source": "/* a\n#define X\n*/ void main() { gl_FragColor += vec4(0.1); }"
+    },
+    {
+      "name": "identifiers that contain 'do', 'while' and 'for'",
+      "valid": true,
+      "source": "float shadow(float window) { float format = window * 0.5; return format; }\nvoid main() { float dodge = shadow(1.0); float meanwhile = dodge; gl_FragColor = vec4(meanwhile); }"
+    },
+    {
+      "name": "400 lines",
+      "valid": true,
+      "source": ["void main() {\n", { "repeat": "  gl_FragColor = vec4(1.0);\n", "times": 398 }, "}"]
+    },
+    {
+      "name": "exactly 16 KiB",
+      "valid": true,
+      "source": ["void main() { gl_FragColor = vec4(1.0); } //", { "repeat": "x", "times": 16340 }]
+    },
+    {
+      "name": "exactly 16 KiB of UTF-8 in half as many characters",
+      "valid": true,
+      "source": ["void main() { gl_FragColor = vec4(1.0); } //", { "repeat": "é", "times": 8170 }]
+    },
+    {
+      "name": "#version",
+      "valid": false,
+      "errors": ["Preprocessor directives are not permitted in scene shaders (line 1)."],
+      "source": "#version 300 es\nvoid main() { gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "#define",
+      "valid": false,
+      "errors": ["Preprocessor directives are not permitted in scene shaders (line 1)."],
+      "source": "#define X 1\nvoid main() { gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "an indented #extension",
+      "valid": false,
+      "errors": ["Preprocessor directives are not permitted in scene shaders (line 2)."],
+      "source": "// derivatives\n  #extension GL_OES_standard_derivatives : enable\nvoid main() { gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "#pragma after the code",
+      "valid": false,
+      "errors": ["Preprocessor directives are not permitted in scene shaders (line 2)."],
+      "source": "void main() { gl_FragColor = vec4(1.0); }\n#pragma optimize(off)"
+    },
+    {
+      "name": "#include",
+      "valid": false,
+      "errors": ["Preprocessor directives are not permitted in scene shaders (line 1)."],
+      "source": "#include \"common.glsl\"\nvoid main() { gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "#line",
+      "valid": false,
+      "errors": ["Preprocessor directives are not permitted in scene shaders (line 1)."],
+      "source": "#line 5\nvoid main() { gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "#ifdef",
+      "valid": false,
+      "errors": ["Preprocessor directives are not permitted in scene shaders (line 1)."],
+      "source": "#ifdef GL_ES\nprecision highp float;\n#endif\nvoid main() { gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "a directive that follows a block comment on its line",
+      "valid": false,
+      "errors": ["Preprocessor directives are not permitted in scene shaders (line 1)."],
+      "source": "/* note */ #define X 1\nvoid main() { gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "a directive on a line that ends with a carriage return alone",
+      "valid": false,
+      "errors": ["Preprocessor directives are not permitted in scene shaders (line 2)."],
+      "source": "float a;\r#define X 1\rvoid main() { gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "a while loop",
+      "valid": false,
+      "errors": ["'while' loops are not permitted in scene shaders; use a bounded constant 'for' loop."],
+      "source": "void main() { while(true) {} gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "a do loop",
+      "valid": false,
+      "errors": ["'do' loops are not permitted in scene shaders; use a bounded constant 'for' loop."],
+      "source": "void main() { do { } while (false); gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "a loop of 65 iterations",
+      "valid": false,
+      "errors": ["'for' loop executes 65 iterations, exceeding the maximum of 64."],
+      "source": "void main() { for (int i = 0; i < 65; i++) {} gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "65 iterations with <=",
+      "valid": false,
+      "errors": ["'for' loop executes 65 iterations, exceeding the maximum of 64."],
+      "source": "void main() { for (int i = 0; i <= 64; i++) {} gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "65 iterations by steps of two",
+      "valid": false,
+      "errors": ["'for' loop executes 65 iterations, exceeding the maximum of 64."],
+      "source": "void main() { for (int i = 0; i < 130; i += 2) {} gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "65 iterations counting down",
+      "valid": false,
+      "errors": ["'for' loop executes 65 iterations, exceeding the maximum of 64."],
+      "source": "void main() { for (int i = 64; i >= 0; --i) {} gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "a loop of 200 iterations",
+      "valid": false,
+      "errors": ["'for' loop executes 200 iterations, exceeding the maximum of 64."],
+      "source": "void main() { for (int i = 0; i < 200; i++) {} gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "a bound of ten digits",
+      "valid": false,
+      "errors": ["'for' loop executes 2147483647 iterations, exceeding the maximum of 64."],
+      "source": "void main() { for (int i = 0; i < 2147483647; i++) {} gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "a bound beyond a 32-bit integer",
+      "valid": false,
+      "errors": ["'for' loop bound must be a literal integer constant."],
+      "source": "void main() { for (int i = 0; i < 99999999999; i++) {} gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "three nested loops",
+      "valid": false,
+      "errors": ["Loop nesting depth exceeds the maximum of 2."],
+      "source": "void main() { for (int i = 0; i < 4; i++) { for (int j = 0; j < 4; j++) { for (int k = 0; k < 4; k++) {} } } gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "a bound computed from a uniform",
+      "valid": false,
+      "errors": ["'for' loop bound must be a literal integer constant."],
+      "source": "void main() { for (int i = 0; i < int(u_time); i++) {} gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "a bound named by a constant",
+      "valid": false,
+      "errors": ["'for' loop bound must be a literal integer constant."],
+      "source": "const int COUNT = 8;\nvoid main() { for (int i = 0; i < COUNT; i++) {} gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "a start value that is not a literal",
+      "valid": false,
+      "errors": ["'for' loop initializer must use a literal integer start value."],
+      "source": "void main() { int n = 0; for (int i = n; i < 4; i++) {} gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "a float loop index",
+      "valid": false,
+      "errors": ["'for' loop initializer must declare a constant integer index (e.g. 'int i = 0')."],
+      "source": "void main() { for (float f = 0.0; f < 4.0; f += 1.0) {} gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "an empty loop header",
+      "valid": false,
+      "errors": ["'for' loop initializer must declare a constant integer index (e.g. 'int i = 0')."],
+      "source": "void main() { for (;;) {} gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "a loop header without its three parts",
+      "valid": false,
+      "errors": ["Malformed 'for' loop header: expected 'for (init; cond; step)'."],
+      "source": "void main() { for (int i = 0) {} gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "a step the wrong way for <",
+      "valid": false,
+      "errors": ["'for' loop with < or <= must use a positive step."],
+      "source": "void main() { for (int i = 0; i < 4; i--) {} gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "a step the wrong way for >",
+      "valid": false,
+      "errors": ["'for' loop with > or >= must use a negative step."],
+      "source": "void main() { for (int i = 4; i > 0; i++) {} gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "a step of zero",
+      "valid": false,
+      "errors": ["'for' loop step must increment or decrement 'i' by a positive integer constant."],
+      "source": "void main() { for (int i = 0; i < 4; i += 0) {} gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "no step",
+      "valid": false,
+      "errors": ["'for' loop step must increment or decrement 'i' by a positive integer constant."],
+      "source": "void main() { for (int i = 0; i < 4;) {} gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "a step on another variable",
+      "valid": false,
+      "errors": ["'for' loop step must increment or decrement 'i' by a positive integer constant."],
+      "source": "void main() { int j = 0; for (int i = 0; i < 4; j++) {} gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "a condition on another variable",
+      "valid": false,
+      "errors": ["'for' loop condition must compare 'i' against a literal integer bound."],
+      "source": "void main() { int j = 0; for (int i = 0; j < 4; i++) {} gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "a condition with !=",
+      "valid": false,
+      "errors": ["'for' loop condition must use <, <=, >, or >= against a literal integer bound."],
+      "source": "void main() { for (int i = 0; i != 4; i++) {} gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "no main",
+      "valid": false,
+      "errors": ["Custom fragment shader must define 'void main()'."],
+      "source": "void helper() { gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "main(void) is not the form the pre-check knows",
+      "valid": false,
+      "errors": ["Custom fragment shader must define 'void main()'."],
+      "source": "void main(void) { gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "gl_FragColor is never assigned",
+      "valid": false,
+      "errors": ["Custom fragment shader must assign 'gl_FragColor'."],
+      "source": "void main() { vec3 a = u_colorBg; }"
+    },
+    {
+      "name": "gl_FragColor is only read",
+      "valid": false,
+      "errors": ["Custom fragment shader must assign 'gl_FragColor'."],
+      "source": "void main() { vec4 c = gl_FragColor; }"
+    },
+    {
+      "name": "neither main nor an assignment",
+      "valid": false,
+      "errors": ["Custom fragment shader must define 'void main()'.", "Custom fragment shader must assign 'gl_FragColor'."],
+      "source": "float one() { return 1.0; }"
+    },
+    {
+      "name": "a script element",
+      "valid": false,
+      "errors": ["Custom shader contains forbidden HTML script delimiters."],
+      "source": "void main() { <script>alert(1)</script> gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "a closing script tag in capitals inside a comment",
+      "valid": false,
+      "errors": ["Custom shader contains forbidden HTML script delimiters."],
+      "source": "// </SCRIPT>\nvoid main() { gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "a block comment that never closes",
+      "valid": false,
+      "errors": ["Unterminated block comment in shader."],
+      "source": "void main() { /* never closed gl_FragColor = vec4(1.0); }"
+    },
+    {
+      "name": "an empty source",
+      "valid": false,
+      "errors": ["Custom shader source is empty."],
+      "source": ""
+    },
+    {
+      "name": "only white space",
+      "valid": false,
+      "errors": ["Custom shader source is empty."],
+      "source": " \n\t\n"
+    },
+    {
+      "name": "a NUL character",
+      "valid": false,
+      "errors": ["Custom shader contains a NUL byte."],
+      "source": "void main() { gl_FragColor = vec4(1.0); }\u0000"
+    },
+    {
+      "name": "401 lines",
+      "valid": false,
+      "errors": ["Custom shader exceeds the 400-line limit (401 lines)."],
+      "source": ["void main() {\n", { "repeat": "  gl_FragColor = vec4(1.0);\n", "times": 399 }, "}"]
+    },
+    {
+      "name": "one byte more than 16 KiB",
+      "valid": false,
+      "errors": ["Custom shader exceeds the 16 KiB limit."],
+      "source": ["void main() { gl_FragColor = vec4(1.0); } //", { "repeat": "x", "times": 16341 }]
+    },
+    {
+      "name": "more than 16 KiB of UTF-8 in fewer than 16384 characters",
+      "valid": false,
+      "errors": ["Custom shader exceeds the 16 KiB limit."],
+      "source": ["void main() { gl_FragColor = vec4(1.0); } //", { "repeat": "é", "times": 8171 }]
+    }
+  ],
+  "uniforms": [
+    { "name": "a custom uniform", "valid": true, "names": ["u_flareStrength"] },
+    { "name": "the shortest name", "valid": true, "names": ["u_a"] },
+    { "name": "letters, digits and underscores after the first letter", "valid": true, "names": ["u_glow_2_Color"] },
+    { "name": "the longest name", "valid": true, "names": ["u_abcdefghijklmnopqrstuvwxyzABCDEF"] },
+    { "name": "eight custom uniforms", "valid": true, "names": ["u_a", "u_b", "u_c", "u_d", "u_e", "u_f", "u_g", "u_h"] },
+    { "name": "nine custom uniforms", "valid": false, "names": ["u_a", "u_b", "u_c", "u_d", "u_e", "u_f", "u_g", "u_h", "u_i"] },
+    { "name": "the time of the host", "valid": false, "names": ["u_time"] },
+    { "name": "the mask of the host among custom uniforms", "valid": false, "names": ["u_glow", "u_mask"] },
+    { "name": "no u_ prefix", "valid": false, "names": ["notPrefixed"] },
+    { "name": "a digit after the prefix", "valid": false, "names": ["u_1"] },
+    { "name": "the prefix alone", "valid": false, "names": ["u_"] },
+    { "name": "one character too long", "valid": false, "names": ["u_abcdefghijklmnopqrstuvwxyzABCDEFG"] },
+    { "name": "a hyphen", "valid": false, "names": ["u_bad-name"] },
+    { "name": "a letter outside ASCII", "valid": false, "names": ["u_éclat"] }
+  ]
+}

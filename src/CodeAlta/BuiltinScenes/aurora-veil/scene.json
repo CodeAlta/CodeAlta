@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "name": "Aurora Veil",
+  "description": "Slow ribbons of aurora in the colors of the theme, over a deep night gradient.",
+  "author": "CodeAlta",
+  "category": "shader",
+  "tags": ["aurora", "abstract", "night", "dark"],
+  "preview": "preview.webp",
+  "fill": "linear-gradient(180deg, #050b14 0%, #0a1a24 55%, #0c2228 100%)",
+  "appearance": {
+    "preferredTheme": "dark",
+    "preferredDarker": false,
+    "preferredColorScheme": "kale",
+    "tone": "dark"
+  },
+  "surface": { "timelineOpacity": 84, "promptOpacity": 88, "promptBlur": 8 },
+  "shader": {
+    "preset": "aurora",
+    "mode": "overlay",
+    "blendMode": "screen",
+    "speed": 0.8,
+    "intensity": 0.75,
+    "fps": 30,
+    "stillTime": 8
+  }
+}

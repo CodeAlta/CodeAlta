@@ -25,5 +25,10 @@
     <Compile Include="..\CodeAlta.Tests\UnreachableFile.cs" Link="UnreachableFile.cs" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- The shaders both pre-checks of scenes are given: this project's and the frontend's (sceneShaderPrecheck.test.ts). -->
+    <None Update="Scenes/shader-precheck-corpus.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>
 

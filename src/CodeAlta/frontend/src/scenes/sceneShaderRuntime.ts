@@ -6,7 +6,7 @@ import { builtInShaderPresets, type BuiltInShaderPreset, type SceneShaderLayer, 
 /** The colors of the window the shader is given, as sRGB components in 0..1. */
 export type ScenePalette = Readonly<{ bg: readonly [number, number, number]; panel: readonly [number, number, number]; accent: readonly [number, number, number]; text: readonly [number, number, number]; isDark: boolean }>;
 
-/** A decoded picture to upload: the image of the scene or its mask. */
+/** A decoded picture to upload, its bottom row first as a texture is stored: the image of the scene or its mask. */
 export type SceneTextureSource = Readonly<{ source: TexImageSource; width: number; height: number }>;
 
 /** The preamble every scene shader starts with: the varying, the host uniforms and `sceneImageUv`. */
@@ -383,12 +383,13 @@ export function compileSceneProgram(gl: WebGLRenderingContext, fragmentSource: s
   return { ok: true, program };
 }
 
-/** The texture of a picture, flipped so that the top of the picture is the top of `v_uv`; null when the context refuses. */
+/** The texture of a picture that {@link loadSceneTexture} decoded: the top of the picture is the top of `v_uv`; null when the context refuses. */
 export function uploadSceneTexture(gl: WebGLRenderingContext, picture: SceneTextureSource): WebGLTexture | null {
   const texture = gl.createTexture();
   if (!texture) return null;
   gl.bindTexture(gl.TEXTURE_2D, texture);
-  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+  // The picture is turned when it is decoded: a browser applies the flip of WebGL to a canvas and not to an ImageBitmap.
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
   gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
   try { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, picture.source); }
   catch { gl.deleteTexture(texture); return null; }
@@ -537,7 +538,8 @@ export async function loadSceneTexture(url: string, signal: AbortSignal): Promis
     if (!response.ok) return null;
     const blob = await response.blob();
     if (signal.aborted) return null;
-    const bitmap = await createImageBitmap(blob);
+    // Bottom row first, and the alpha of the picture as it was painted: a mask keeps its colors where its alpha is low.
+    const bitmap = await createImageBitmap(blob, { imageOrientation: "flipY", premultiplyAlpha: "none" });
     const scale = Math.min(1, maximumTextureSide / Math.max(bitmap.width, bitmap.height, 1));
     if (scale === 1) return { source: bitmap, width: bitmap.width, height: bitmap.height };
     const width = Math.max(1, Math.round(bitmap.width * scale)), height = Math.max(1, Math.round(bitmap.height * scale));

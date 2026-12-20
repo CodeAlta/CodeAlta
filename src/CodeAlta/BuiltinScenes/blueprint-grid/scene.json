@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "name": "Blueprint Grid",
+  "description": "A drafting sheet in the colors of the theme: a fine grid with a compass figure and its dimension lines.",
+  "author": "CodeAlta",
+  "category": "minimal",
+  "tags": ["grid", "minimal", "drafting", "adaptive"],
+  "preview": "preview.webp",
+  "appearance": {
+    "preferredColorScheme": "blueprint",
+    "tone": "adaptive"
+  },
+  "surface": { "timelineOpacity": 78, "promptOpacity": 86, "promptBlur": 8 },
+  "image": { "src": "backdrop.svg", "fit": "cover", "position": "50% 40%" }
+}

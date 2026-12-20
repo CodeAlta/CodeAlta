@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "name": "Sunlit Atelier",
+  "description": "A quiet painter's studio on a bright morning: shafts of sun shift with the leaves outside and dust motes drift and glint in them.",
+  "author": "CodeAlta",
+  "category": "illustrated",
+  "tags": ["interior", "studio", "sunlight", "morning", "light"],
+  "preview": "preview.webp",
+  "fill": "linear-gradient(180deg, #f7ecd6 0%, #f6e7cf 55%, #f8efe0 100%)",
+  "appearance": {
+    "preferredTheme": "light",
+    "preferredDarker": false,
+    "preferredColorScheme": "pineapple",
+    "tone": "light"
+  },
+  "surface": { "timelineOpacity": 90, "promptOpacity": 92, "promptBlur": 8 },
+  "image": { "src": "backdrop.webp", "fit": "cover", "position": "50% 34%" },
+  "shader": {
+    "preset": "custom",
+    "mode": "composite",
+    "src": "shader.frag",
+    "speed": 1,
+    "intensity": 1,
+    "fps": 30,
+    "stillTime": 4,
+    "uniforms": {
+      "u_window": [0.095, 0.78],
+      "u_beamAngle": -36,
+      "u_beamColor": "#ffe7a8",
+      "u_motes": 1
+    }
+  }
+}

@@ -85,7 +85,7 @@ internal static class DesktopSettingBindings
         Add("appearance.session_width", () => SettingValues.Of(shell!.SessionWidth),
             value => shell!.SetSessionWidth(value.GetInt32()) ? null : "The width is a percentage from 40 to 100.", HasShell);
         Add("appearance.scene", () => SettingValues.Of(shell!.Preferences.Scene),
-            value => shell!.SetScene(value.GetString()!) ? null : "The scene must be 'none' or a qualified scene reference such as builtin:dragon-keep.", HasShell);
+            value => shell!.SetScene(value.GetString()!) ? null : "The scene must be 'none' or a qualified scene reference such as builtin:sky-lanterns.", HasShell);
         Bool("appearance.scene_match_theme", () => shell!.Preferences.MatchSceneTheme, value => shell!.SetMatchSceneTheme(value), HasShell);
         Add("appearance.scene_motion", () => SettingValues.Of(shell!.Preferences.SceneMotion),
             value => shell!.SetSceneMotion(value.GetString()) ? null : "Scene animation must be auto, on, or off.", HasShell);

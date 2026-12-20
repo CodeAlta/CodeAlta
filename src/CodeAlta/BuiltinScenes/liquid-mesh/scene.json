@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "name": "Liquid Mesh",
+  "description": "A slow mesh of color that takes the palette of the theme, dark or light.",
+  "author": "CodeAlta",
+  "category": "shader",
+  "tags": ["gradient", "abstract", "adaptive"],
+  "preview": "preview.webp",
+  "appearance": {
+    "preferredColorScheme": "blueprint",
+    "tone": "adaptive"
+  },
+  "surface": { "timelineOpacity": 82, "promptOpacity": 88, "promptBlur": 8 },
+  "shader": {
+    "preset": "mesh",
+    "mode": "composite",
+    "speed": 0.8,
+    "intensity": 0.65,
+    "fps": 30,
+    "stillTime": 12
+  }
+}

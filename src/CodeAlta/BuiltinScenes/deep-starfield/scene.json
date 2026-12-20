@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "name": "Deep Starfield",
+  "description": "Stars drift and twinkle through faint nebula dust.",
+  "author": "CodeAlta",
+  "category": "shader",
+  "tags": ["stars", "space", "night", "dark"],
+  "preview": "preview.webp",
+  "fill": "radial-gradient(120% 90% at 50% 38%, #1a1030 0%, #0c0a1c 55%, #05050d 100%)",
+  "appearance": {
+    "preferredTheme": "dark",
+    "preferredDarker": true,
+    "preferredColorScheme": "elderberry",
+    "tone": "dark"
+  },
+  "surface": { "timelineOpacity": 82, "promptOpacity": 88, "promptBlur": 8 },
+  "shader": {
+    "preset": "starfield",
+    "mode": "overlay",
+    "blendMode": "screen",
+    "speed": 1,
+    "intensity": 1,
+    "fps": 30,
+    "stillTime": 5
+  }
+}

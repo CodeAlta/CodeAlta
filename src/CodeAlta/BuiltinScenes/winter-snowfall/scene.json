@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "name": "Winter Snowfall",
+  "description": "Snow falls on pines and alpine peaks that hold the last light of a winter dusk, and the frost glints.",
+  "author": "CodeAlta",
+  "category": "scenic",
+  "tags": ["season", "winter", "snow", "mountains", "dark"],
+  "preview": "preview.webp",
+  "fill": "linear-gradient(180deg, #060a20 0%, #343a78 48%, #2c3a7c 70%, #080d26 100%)",
+  "appearance": {
+    "preferredTheme": "dark",
+    "preferredDarker": false,
+    "preferredColorScheme": "blueberry",
+    "tone": "dark"
+  },
+  "surface": { "timelineOpacity": 84, "promptOpacity": 88, "promptBlur": 8 },
+  "image": { "src": "backdrop.svg", "fit": "cover", "position": "50% 40%" },
+  "shader": {
+    "preset": "custom",
+    "mode": "overlay",
+    "src": "shader.frag",
+    "blendMode": "screen",
+    "speed": 1,
+    "intensity": 1,
+    "fps": 30,
+    "stillTime": 3,
+    "uniforms": {
+      "u_snowColor": "#eef3ff",
+      "u_glintColor": "#d5e4ff",
+      "u_wind": 0.25,
+      "u_frost": 1,
+      "u_snowline": 0.33
+    }
+  }
+}

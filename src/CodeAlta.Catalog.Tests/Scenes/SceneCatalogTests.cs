@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using CodeAlta.Catalog.Scenes;
 using CodeAlta.Catalog.Skills;
 
@@ -33,7 +35,7 @@ public sealed class SceneCatalogTests
     public void ScopedAppearance_ValidatesSanitizesAndDigestsDeterministically()
     {
         var valid = new ScopedAppearance(
-            Scene: "builtin:dragon-keep",
+            Scene: "builtin:sky-lanterns",
             MatchSceneTheme: true,
             Theme: "dark",
             Darker: true,
@@ -71,9 +73,9 @@ public sealed class SceneCatalogTests
     [TestMethod]
     public void SceneRef_ParsesQualifiedAndRejectsReservedNames()
     {
-        Assert.IsTrue(SceneRef.TryParse("builtin:dragon-keep", out var b));
+        Assert.IsTrue(SceneRef.TryParse("builtin:sky-lanterns", out var b));
         Assert.AreEqual(SceneScope.BuiltIn, b.Scope);
-        Assert.AreEqual("builtin:dragon-keep", b.Canonical);
+        Assert.AreEqual("builtin:sky-lanterns", b.Canonical);
 
         Assert.IsTrue(SceneRef.TryParse("space:work/clean-grid", out var s));
         Assert.AreEqual(SceneScope.Space, s.Scope);
@@ -88,8 +90,8 @@ public sealed class SceneCatalogTests
         Assert.AreEqual(SceneScope.Project, p.Scope);
         Assert.IsNull(p.Owner);
 
-        Assert.IsFalse(SceneRef.TryParse("dragon-keep", allowUnqualified: false, out _));
-        Assert.IsTrue(SceneRef.TryParse("dragon-keep", allowUnqualified: true, out var bare));
+        Assert.IsFalse(SceneRef.TryParse("sky-lanterns", allowUnqualified: false, out _));
+        Assert.IsTrue(SceneRef.TryParse("sky-lanterns", allowUnqualified: true, out var bare));
         Assert.IsFalse(bare.IsQualified);
 
         Assert.IsFalse(SceneRef.TryParse("global:con", out _));
@@ -104,10 +106,10 @@ public sealed class SceneCatalogTests
         {
           // Hand-authored scene descriptor
           "schemaVersion": 1,
-          "name": "Dragon Keep",
-          "description": "Flowing fire flare over moonlit ruins.",
+          "name": "Sky Lanterns",
+          "description": "Paper lanterns rise over a misty lake at twilight.",
           "category": "illustrated",
-          "tags": ["fantasy", "dark"],
+          "tags": ["lanterns", "dark"],
           "preview": "preview.webp",
           "appearance": {
             "preferredTheme": "dark",
@@ -137,7 +139,7 @@ public sealed class SceneCatalogTests
 
         Assert.IsTrue(SceneDescriptor.TryParse(Encoding.UTF8.GetBytes(json), out var desc, out var errors), string.Join("; ", errors));
         Assert.IsNotNull(desc);
-        Assert.AreEqual("Dragon Keep", desc.Name);
+        Assert.AreEqual("Sky Lanterns", desc.Name);
         Assert.AreEqual("orange", desc.Appearance.PreferredColorScheme);
         Assert.AreEqual(3, desc.Shader!.Uniforms!.Count);
 
@@ -205,46 +207,76 @@ public sealed class SceneCatalogTests
         Assert.IsFalse(SceneRasterInspector.TryInspect(huge, ".png", SceneAssetRole.Image, out _, out _, out _, out _));
     }
 
+    // shader-precheck-corpus.json is read by this class and by sceneShaderPrecheck.test.ts of the frontend: the two
+    // pre-checks give every case of it the same verdict and the same errors.
     [TestMethod]
-    public void SceneShaderPrecheck_ValidatesBoundedGlslAndRejectsUnsafeConstructs()
+    public void SceneShaderPrecheck_GivesEveryShaderOfTheSharedCorpusItsVerdictAndItsErrors()
     {
-        const string validGlsl = """
-        // Gentle layered plasma
-        float wave(vec2 p, float t) {
-          float acc = 0.0;
-          for (int i = 0; i < 6; i++) {
-            acc += sin(p.x * float(i + 1) + t);
-          }
-          return acc / 6.0;
-        }
-        void main() {
-          float w = wave(v_uv, u_time * u_speed);
-          vec3 col = mix(u_colorBg, u_colorAccent, 0.5 + 0.5 * w * u_intensity);
-          gl_FragColor = vec4(col, 1.0);
-        }
-        """;
-        Assert.IsTrue(SceneShaderPrecheck.TryValidate(validGlsl, out var okErrs), string.Join("; ", okErrs));
-
-        string[] rejected =
-        [
-            "#version 300 es\nvoid main() { gl_FragColor = vec4(1.0); }",
-            "#define X 1\nvoid main() { gl_FragColor = vec4(1.0); }",
-            "void main() { while(true) {} gl_FragColor = vec4(1.0); }",
-            "void main() { for (int i = 0; i < 200; i++) {} gl_FragColor = vec4(1.0); }",
-            "void main() { for (int i = 0; i < int(u_time); i++) {} gl_FragColor = vec4(1.0); }",
-            "void main() { for (int i = 0; i < 4; i++) { for (int j = 0; j < 4; j++) { for (int k = 0; k < 4; k++) {} } } gl_FragColor = vec4(1.0); }",
-            "void helper() { gl_FragColor = vec4(1.0); }",
-            "void main() { vec3 a = u_colorBg; }",
-        ];
-
-        foreach (var bad in rejected)
+        using var corpus = ReadShaderPrecheckCorpus();
+        var shaders = corpus.RootElement.GetProperty("shaders");
+        Assert.IsTrue(shaders.GetArrayLength() > 0, "The corpus lists shaders.");
+        foreach (var shader in shaders.EnumerateArray())
         {
-            Assert.IsFalse(SceneShaderPrecheck.TryValidate(bad, out _), $"Expected rejection for shader: {bad}");
+            var name = shader.GetProperty("name").GetString()!;
+            var valid = SceneShaderPrecheck.TryValidate(CorpusSource(shader.GetProperty("source")), out var errors);
+            Assert.AreEqual(shader.GetProperty("valid").GetBoolean(), valid, $"{name}: {string.Join("; ", errors)}");
+            string[] expected = shader.TryGetProperty("errors", out var listed) ? [.. listed.EnumerateArray().Select(static error => error.GetString()!)] : [];
+            CollectionAssert.AreEqual(expected, errors.ToArray(), name);
+        }
+    }
+
+    [TestMethod]
+    public void SceneShaderPrecheck_SharesItsLimitsAndItsUniformRulesWithTheCorpus()
+    {
+        using var corpus = ReadShaderPrecheckCorpus();
+        var limits = corpus.RootElement.GetProperty("limits");
+        Assert.AreEqual(SceneShaderPrecheck.MaximumShaderBytes, limits.GetProperty("maximumShaderBytes").GetInt32());
+        Assert.AreEqual(SceneShaderPrecheck.MaximumShaderLines, limits.GetProperty("maximumShaderLines").GetInt32());
+        Assert.AreEqual(SceneShaderPrecheck.MaximumLoopIterations, limits.GetProperty("maximumLoopIterations").GetInt32());
+        Assert.AreEqual(SceneShaderPrecheck.MaximumLoopDepth, limits.GetProperty("maximumLoopDepth").GetInt32());
+        Assert.AreEqual(SceneDescriptor.MaximumCustomUniforms, limits.GetProperty("maximumCustomUniforms").GetInt32());
+        string[] reserved = [.. corpus.RootElement.GetProperty("reservedHostUniforms").EnumerateArray().Select(static name => name.GetString()!)];
+        CollectionAssert.AreEquivalent(reserved, SceneShaderPrecheck.ReservedHostUniforms.ToArray());
+        foreach (var name in reserved) Assert.IsFalse(SceneShaderPrecheck.IsValidCustomUniformName(name), name);
+
+        var sets = corpus.RootElement.GetProperty("uniforms");
+        Assert.IsTrue(sets.GetArrayLength() > 0, "The corpus lists uniform sets.");
+        foreach (var set in sets.EnumerateArray())
+        {
+            var name = set.GetProperty("name").GetString()!;
+            var expected = set.GetProperty("valid").GetBoolean();
+            string[] names = [.. set.GetProperty("names").EnumerateArray().Select(static uniform => uniform.GetString()!)];
+            Assert.AreEqual(expected, names.Length <= SceneDescriptor.MaximumCustomUniforms && names.All(SceneShaderPrecheck.IsValidCustomUniformName), name);
+
+            // The descriptor of a scene applies the same rule to its shader.uniforms.
+            var uniforms = new JsonObject();
+            foreach (var uniform in names) uniforms[uniform] = 0.5;
+            var descriptor = new JsonObject
+            {
+                ["schemaVersion"] = 1,
+                ["name"] = "Corpus",
+                ["shader"] = new JsonObject { ["preset"] = "custom", ["src"] = "shader.frag", ["uniforms"] = uniforms },
+            };
+            var parsed = SceneDescriptor.TryParse(Encoding.UTF8.GetBytes(descriptor.ToJsonString()), out _, out var problems);
+            Assert.AreEqual(expected, parsed, $"{name}: {string.Join("; ", problems)}");
+        }
+    }
+
+    private static JsonDocument ReadShaderPrecheckCorpus()
+        => JsonDocument.Parse(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Scenes", "shader-precheck-corpus.json")));
+
+    // A source of the corpus: a string, or parts that are strings or { "repeat": text, "times": n }.
+    private static string CorpusSource(JsonElement source)
+    {
+        if (source.ValueKind == JsonValueKind.String) return source.GetString()!;
+        var text = new StringBuilder();
+        foreach (var part in source.EnumerateArray())
+        {
+            if (part.ValueKind == JsonValueKind.String) text.Append(part.GetString());
+            else text.Insert(text.Length, part.GetProperty("repeat").GetString(), part.GetProperty("times").GetInt32());
         }
 
-        Assert.IsFalse(SceneShaderPrecheck.IsValidCustomUniformName("u_time"));
-        Assert.IsFalse(SceneShaderPrecheck.IsValidCustomUniformName("notPrefixed"));
-        Assert.IsTrue(SceneShaderPrecheck.IsValidCustomUniformName("u_flareStrength"));
+        return text.ToString();
     }
 
     [TestMethod]
@@ -363,7 +395,7 @@ public sealed class SceneCatalogTests
             DisplayName = "Monorepo",
             ProjectPath = repoRoot,
         });
-        var projApp = new ScopedAppearance(Scene: "builtin:dragon-keep", Theme: "dark", Darker: true);
+        var projApp = new ScopedAppearance(Scene: "builtin:sky-lanterns", Theme: "dark", Darker: true);
         var status = await projectCatalog.UpdateAppearanceAsync(project.Id, projApp);
         Assert.AreEqual(ProjectSpacesStatus.Updated, status);
         var reloadedProj = await projectCatalog.GetByIdAsync(project.Id);

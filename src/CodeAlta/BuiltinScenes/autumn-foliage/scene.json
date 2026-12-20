@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "name": "Autumn Foliage",
+  "description": "Birches and maples in gold, amber and crimson around a misty clearing, and leaves that drift down from the canopy.",
+  "author": "CodeAlta",
+  "category": "scenic",
+  "tags": ["season", "autumn", "forest", "leaves", "light"],
+  "preview": "preview.webp",
+  "fill": "linear-gradient(180deg, #fff8ea 0%, #f8d9a2 62%, #fdf2dd 100%)",
+  "appearance": {
+    "preferredTheme": "light",
+    "preferredDarker": false,
+    "preferredColorScheme": "orange",
+    "tone": "light"
+  },
+  "surface": { "timelineOpacity": 90, "promptOpacity": 92, "promptBlur": 8 },
+  "image": { "src": "backdrop.svg", "fit": "cover", "position": "50% 36%" },
+  "shader": {
+    "preset": "custom",
+    "mode": "overlay",
+    "src": "shader.frag",
+    "blendMode": "normal",
+    "speed": 1,
+    "intensity": 1,
+    "fps": 30,
+    "stillTime": 5,
+    "uniforms": {
+      "u_leafGold": "#edb43a",
+      "u_leafAmber": "#df7a26",
+      "u_leafCrimson": "#b5382b",
+      "u_wind": 0.4,
+      "u_leaves": 0.6
+    }
+  }
+}

@@ -2,7 +2,7 @@
 title: Customizable Session Scenes (Images, Shaders & Scoped Appearance)
 status: in-progress
 created: 2026-12-20
-summary: Add composable session scenes (optional image, optional mask, optional safe WebGL shader) behind draft and running session tabs, with strict zero-overhead when disabled, 20 curated built-in scenes, Global/Space/Project/Skill scopes, explicit content-pinned trust for repository appearance and custom shaders, per-space and per-project appearance overrides, WCAG AA translucent surfaces, a live Scene Picker UI, full `alta scene` live commands, and a Desktop-gated zero-duplication `codealta-scenes` skill.
+summary: Add composable session scenes (optional image, optional mask, optional safe WebGL shader) behind draft and running session tabs, with strict zero-overhead when disabled, 24 curated built-in scenes, Global/Space/Project/Skill scopes, explicit content-pinned trust for repository appearance and custom shaders, per-space and per-project appearance overrides, WCAG AA translucent surfaces, a live Scene Picker UI, full `alta scene` live commands, and a Desktop-gated zero-duplication `codealta-scenes` skill.
 ---
 
 # Customizable Session Scenes
@@ -34,7 +34,7 @@ CodeAlta Desktop session tabs (both new-session drafts and running conversations
 ```mermaid
 flowchart TB
     subgraph Disk["Scene & Config Storage"]
-        BI["App content/scenes/<id>/<br/>(20 Built-in Scenes, Desktop only)"]
+        BI["App content/scenes/<id>/<br/>(24 Built-in Scenes, Desktop only)"]
         GL["~/.alta/scenes/<id>/<br/>(Global User Scenes)"]
         SP["~/.alta/spaces/<space>/scenes/<id>/<br/>(Space Scenes)"]
         PR["<project>/.alta/scenes/<id>/<br/>(+ inherited monorepo ancestors)"]
@@ -102,11 +102,11 @@ A scene is a plain, Git-friendly folder of **2 to 5 files**:
 ```json
 {
   "schemaVersion": 1,
-  "name": "Dragon Keep",
-  "description": "Moonlit gothic ruins with a flowing ember flare.",
+  "name": "Sky Lanterns",
+  "description": "Paper lanterns rise over a misty mountain lake at twilight.",
   "author": "CodeAlta",
   "category": "illustrated",
-  "tags": ["fantasy", "fire", "dark", "animated"],
+  "tags": ["lanterns", "lake", "dark", "animated"],
   "preview": "preview.webp",
   "appearance": {
     "preferredTheme": "dark",
@@ -138,8 +138,8 @@ A scene is a plain, Git-friendly folder of **2 to 5 files**:
     "fps": 30,
     "stillTime": 2.4,
     "uniforms": {
-      "u_flareColor": "#ff7a29",
-      "u_emberDensity": 0.7
+      "u_flameColor": "#ffc46a",
+      "u_embers": 1
     }
   }
 }
@@ -275,7 +275,7 @@ CodeAlta already uses WebGL in [TerminalSurface.ts](../../src/CodeAlta/frontend/
 
 Every persisted selection stores an **explicitly qualified** reference so a global selection never silently changes meaning when switching projects:
 
-- `builtin:<id>` — e.g. `builtin:dragon-keep`
+- `builtin:<id>` — e.g. `builtin:sky-lanterns`
 - `global:<id>` — e.g. `global:my-studio`
 - `space:<space-id>/<id>` — e.g. `space:work/clean-grid`
 - `project:<project-id>/<id>` (written as `project:<id>` inside that project's own `.alta/config.toml` or `projects/<slug>.md`, normalized with owner project ID at runtime)
@@ -288,7 +288,7 @@ CLI convenience: an unqualified `<id>` is accepted for interactive lookup (`alta
 
 - **Path:** `src/CodeAlta.Catalog/BuiltinSkills/codealta-scenes/SKILL.md`
 - **Host gating:** Gated in `BuiltInCodeAltaSkillRootProvider` / `SkillCatalog` (or exposed only when the host registers `IAltaScenes` / Desktop capability) so `altatui` and `altacli` agents never see unavailable `alta scene` instructions. Update the exact built-in skill list test in [SkillCatalogTests.cs](../../src/CodeAlta.Catalog.Tests/SkillCatalogTests.cs#L488).
-- **Zero disk duplication:** `BuiltinSkills/codealta-scenes/` contains ONLY `SKILL.md` (no copied images or shaders). `SKILL.md` lists a compact reference index of all 20 built-in scenes by technique and directs agents to inspect any built-in sample live via `alta scene list --scope builtin` and `alta scene show builtin:<id> --include-files`, or scaffold from one via `alta scene create <id> --from builtin:<id>`.
+- **Zero disk duplication:** `BuiltinSkills/codealta-scenes/` contains ONLY `SKILL.md` (no copied images or shaders). `SKILL.md` lists a compact reference index of all 24 built-in scenes by technique and directs agents to inspect any built-in sample live via `alta scene list --scope builtin` and `alta scene show builtin:<id> --include-files`, or scaffold from one via `alta scene create <id> --from builtin:<id>`.
 - **Skill sharing (`alta scene export`):**
   - `alta scene export <ref> --to-skill <skill-name> [--scope global|project]` copies validated scene files into `<skills-root>/<skill-name>/scenes/<id>/`.
   - If `<skill-name>/SKILL.md` does **not** exist, generates a clean starter `SKILL.md`. If an authored `SKILL.md` **already exists**, NEVER overwrites it — only appends/updates a clearly delimited scene entry when `--update-skill-doc` is passed, or leaves `SKILL.md` untouched and prints the scene ref!
@@ -533,9 +533,9 @@ Resizable `AppWindow` dialog (following `TimelineEmphasisWindow` inside [Timelin
 
 ---
 
-## 11. Built-in Catalog: 20 Curated Scenes
+## 11. Built-in Catalog: 24 Curated Scenes
 
-All 20 scenes live in `src/CodeAlta/BuiltinScenes/<id>/`, linked into Desktop output via `<Content Include="BuiltinScenes\**\*" Link="content/scenes/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Pack="false" />` in [CodeAlta.csproj](../../src/CodeAlta/CodeAlta.csproj#L51) (exact same pattern as `site/docs` — zero assets in `CodeAlta.Tui` or `CodeAlta.Cli`).
+All 24 scenes live in `src/CodeAlta/BuiltinScenes/<id>/`, linked into Desktop output via `<Content Include="BuiltinScenes\**\*" Link="content/scenes/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Pack="false" />` in [CodeAlta.csproj](../../src/CodeAlta/CodeAlta.csproj#L51) (exact same pattern as `site/docs` — zero assets in `CodeAlta.Tui` or `CodeAlta.Cli`).
 
 ### Milestone 1 Built-ins — 14 Static Vectors, Pure Preset Shaders & Preset Overlays
 
@@ -558,18 +558,27 @@ All 20 scenes live in `src/CodeAlta/BuiltinScenes/<id>/`, linked into Desktop ou
 
 ### Milestone 2 Built-ins — 6 Atmospheric Illustrated Art + Emission Masks + Shaders
 
-*Note on artwork production: because CodeAlta's standalone Codex CLI turn explicitly disables inline image generation ([CodexCliStandaloneTurn.cs:317](../../src/CodeAlta.Plugin.CodexCli/CodexCliStandaloneTurn.cs#L317)), these 6 high-craft 1600×900 WebP artworks and companion `mask.png` emission maps are produced via a reproducible external asset-generation workflow (e.g., dedicated image-generation tool / script checked into `scripts/`), compressed to `< 250 KiB` WebP + `< 35 KiB` `preview.webp`, and checked into `src/CodeAlta/BuiltinScenes/<id>/`.*
+*Note on artwork production: the 6 paintings were generated by `codex-cli` child sessions (`gpt-6.3-astra@high`, built-in image tool), cropped and scaled to 1600×900 WebP `<= 250 KiB`; their `mask.png` emission maps are derived from the final pictures. Every `preview.webp` (`<= 35 KiB`) of the catalog is captured from the real `SceneBackdrop` at `stillTime` by `builtInScenes.browser.test.ts` (run with `CODEALTA_UPDATE_SCENE_PREVIEWS=1`), which also checks that every shader compiles and draws in WebGL1. No subject of the user's reference pictures is reused.*
 
 | # | ID | Name | Category | Layers | Preferred Theme / Scheme | Defaults (TL / Prompt) |
 | --- | --- | --- | --- | --- | --- | --- |
-| 15 | `bioluminescent-abyss` | Bioluminescent Abyss | Illustrated | WebP + `mask.png` + `glow-mask` / custom GLSL | `dark` (`darker`) / `blueberry` | `86%` / `90%` |
-| 16 | `dragon-keep` | Dragon Keep | Illustrated | WebP + `mask.png` + `embers` / custom flowing flare GLSL | `dark` (`darker`) / `orange` | `86%` / `90%` |
-| 17 | `cyber-rain` | Cyber Rain | Illustrated | WebP + `mask.png` + `rain` + neon flicker GLSL | `dark` (`darker`) / `blackberry` | `86%` / `90%` |
+| 15 | `crystal-grotto` | Crystal Grotto | Illustrated | WebP + `mask.png` + pulsing crystal glow & drifting spores GLSL | `dark` (`darker`) / `blueberry` | `86%` / `90%` |
+| 16 | `sky-lanterns` | Sky Lanterns | Illustrated | WebP + `mask.png` + flickering lantern cores, water shimmer & rising embers GLSL | `dark` (`darker`) / `orange` | `86%` / `90%` |
+| 17 | `cyber-rain` | Cyber Rain | Illustrated | WebP + `mask.png` + neon flicker & rain streaks GLSL | `dark` (`darker`) / `blackberry` | `86%` / `90%` |
 | 18 | `lighthouse-storm` | Lighthouse Storm | Illustrated | WebP + `mask.png` + sweeping beam & mist GLSL | `dark` / `blueprint` | `84%` / `88%` |
 | 19 | `sunlit-atelier` | Sunlit Atelier | Illustrated | WebP + sunbeam drift & dust motes GLSL | `light` / `pineapple` | `90%` / `92%` |
 | 20 | `orbital-horizon` | Orbital Horizon | Illustrated | WebP + atmospheric limb glow & star shimmer GLSL | `dark` (`darker`) / `blueberry` | `84%` / `88%` |
 
-**Total checked-in budget:** `<= 3.0 MiB` across all 20 scenes, verified by `BuiltInScenesValidationTests` + CI package checks (confirming zero scene assets leak into `CodeAlta.Tui` or `CodeAlta.Cli` NuGet packages, following `.github/workflows/ci.yml:235–267`).
+### Seasonal & Tech Built-ins — 4 Scenes with Custom Shaders
+
+| # | ID | Name | Category | Layers | Preferred Theme / Scheme | Defaults (TL / Prompt) |
+| --- | --- | --- | --- | --- | --- | --- |
+| 21 | `autumn-foliage` | Autumn Foliage | Scenic | SVG + drifting-leaves overlay GLSL | `light` / `orange` | `90%` / `92%` |
+| 22 | `winter-snowfall` | Winter Snowfall | Scenic | SVG + falling snow & frost-glint overlay GLSL | `dark` / `blueberry` | `84%` / `88%` |
+| 23 | `circuit-trace` | Circuit Trace | Minimal | SVG + `mask.png` + signal pulses along the traces, overlay GLSL | `dark` (`darker`) / `kale` | `82%` / `88%` |
+| 24 | `synth-grid` | Synth Grid | Shader | Pure custom GLSL: perspective grid & twilight horizon (no image) | `dark` (`darker`) / `blackberry` | `84%` / `88%` |
+
+**Total checked-in budget:** `<= 3.0 MiB` across all 24 scenes (`2,537,327` bytes checked in), verified by `BuiltInScenesValidationTests` + CI package checks (confirming zero scene assets leak into `CodeAlta.Tui` or `CodeAlta.Cli` NuGet packages, following `.github/workflows/ci.yml:235–267`).
 
 ---
 
@@ -609,17 +618,18 @@ All 20 scenes live in `src/CodeAlta/BuiltinScenes/<id>/`, linked into Desktop ou
 #### Phase 1E — Scene Picker, Space/Project UI, Localization & First 14 Built-in Scenes
 - [x] Build `SceneSettingsCard.tsx` (in `AppearanceSettings.tsx`), `ScenePickerWindow.tsx` (grid + right-side live Draft/Conversation stage + "Preview in window" + scope targeter + "Create with CodeAlta…"), `SpaceAppearance.tsx` (in `SpacePage.tsx` + `spaces/spaceSummary.ts`), and `ProjectAppearancePopover.tsx` (in `ProjectRowActions.tsx`, including repo approval UI).
 - [x] Wire Command Palette commands in `commandRegistry.ts:51` and translations across all 6 locales in `scenes/messages.ts` + `localization.ts`.
-- [ ] Author and verify the 14 Milestone 1 built-in scenes (10 SVGs + 4 pure preset shaders) + linked `<Content>` in `src/CodeAlta/CodeAlta.csproj` + `BuiltInScenesValidationTests`.
+- [x] Author and verify the 14 Milestone 1 built-in scenes (10 SVGs + 4 pure preset shaders) + linked `<Content>` in `src/CodeAlta/CodeAlta.csproj` + `BuiltInScenesValidationTests`.
 
 ### Milestone 2 — Custom GLSL Shaders, Deterministic Capture & 6 Illustrated Atmospheric Built-ins
 
 #### Phase 2A — Custom GLSL Pre-Checker, Trust Approval & Deterministic Capture
-- [ ] Implement shared token-level `SceneShaderPrecheck` in C# and TypeScript verified against an identical JSON fixture corpus (valid/invalid shaders, macro/loop rejections, uniform packing bounds `<= 8`).
+- [x] Implement shared token-level `SceneShaderPrecheck` in C# and TypeScript verified against an identical JSON fixture corpus (valid/invalid shaders, macro/loop rejections, uniform packing bounds `<= 8`): `src/CodeAlta.Catalog.Tests/Scenes/shader-precheck-corpus.json`, read by `SceneCatalogTests` and `sceneShaderPrecheck.test.ts`.
 - [ ] Wire custom `.frag` SHA-256 approval flow in `ScenePickerWindow.tsx` and `ScenesRpc.approve` (showing shader code + SHA-256, auto-invalidating on edit, falling back to static image when unapproved).
 - [ ] Implement `ScenePreviewCapturer` sharing the exact frontend scene renderer HTML harness in sealed Chromium (`CodeAlta.Browser`), waiting for explicit `window.__sceneReady` / `__sceneError`, converting PNG→WebP via SkiaSharp, and gating `alta scene capture` behind `CommandRefusalAsync`.
 
 #### Phase 2B — 6 Atmospheric Illustrated Built-in Scenes, Live GPU Verification & Docs
-- [ ] Produce the 6 illustrated 1600×900 WebP artworks, `mask.png` emission maps, custom `.frag` shaders, and 480×270 `preview.webp` thumbnails via a reproducible external asset workflow, verifying every scene passes `BuiltInScenesValidationTests` and stays within the `<= 3.0 MiB` total budget.
+- [x] Produce the 6 illustrated 1600×900 WebP artworks, `mask.png` emission maps, custom `.frag` shaders, and 480×270 `preview.webp` thumbnails via a reproducible external asset workflow, verifying every scene passes `BuiltInScenesValidationTests` and stays within the `<= 3.0 MiB` total budget.
+- [x] Add the 4 seasonal and tech built-ins (`autumn-foliage`, `winter-snowfall`, `circuit-trace`, `synth-grid`), each with a custom `.frag`, for 24 built-in scenes in all.
 - [ ] Run full automated verification (`dotnet build`, `dotnet test --no-build` + `npm test` in parallel, `CodeAlta.Tui.Tests`, RID package negative check for non-Desktop tools).
 - [ ] Perform real GPU developer-instance (`--dev` + `codealta-dev`) before/after performance & visual verification:
   - Confirm **zero measurable CPU/GPU/DOM/paint delta** when scenes are disabled (`none`).

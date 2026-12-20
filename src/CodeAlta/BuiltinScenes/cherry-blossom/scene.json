@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "name": "Cherry Blossom",
+  "description": "Boughs of cherry blossom frame a far mountain, and petals drift down on the air.",
+  "author": "CodeAlta",
+  "category": "scenic",
+  "tags": ["spring", "blossom", "petals", "light"],
+  "preview": "preview.webp",
+  "fill": "linear-gradient(180deg, #fdf0f3 0%, #f9d7e1 100%)",
+  "appearance": {
+    "preferredTheme": "light",
+    "preferredDarker": false,
+    "preferredColorScheme": "cherry",
+    "tone": "light"
+  },
+  "surface": { "timelineOpacity": 90, "promptOpacity": 92, "promptBlur": 8 },
+  "image": { "src": "backdrop.svg", "fit": "cover", "position": "50% 36%" },
+  "shader": {
+    "preset": "petals",
+    "mode": "overlay",
+    "blendMode": "normal",
+    "speed": 0.6,
+    "intensity": 0.7,
+    "fps": 30,
+    "stillTime": 4
+  }
+}

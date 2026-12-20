@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "name": "Lighthouse Storm",
+  "description": "A lighthouse holds against a night storm: its light sweeps round through the rain, mist drifts along the coast and the wind tears at the spray.",
+  "author": "CodeAlta",
+  "category": "illustrated",
+  "tags": ["sea", "lighthouse", "storm", "night", "dark"],
+  "preview": "preview.webp",
+  "fill": "linear-gradient(180deg, #16283d 0%, #0f1c2c 50%, #070d16 100%)",
+  "appearance": {
+    "preferredTheme": "dark",
+    "preferredDarker": false,
+    "preferredColorScheme": "blueprint",
+    "tone": "dark"
+  },
+  "surface": { "timelineOpacity": 84, "promptOpacity": 88, "promptBlur": 8 },
+  "image": { "src": "backdrop.webp", "fit": "cover", "position": "56% 36%" },
+  "shader": {
+    "preset": "custom",
+    "mode": "composite",
+    "src": "shader.frag",
+    "mask": "mask.png",
+    "speed": 1,
+    "intensity": 1,
+    "fps": 30,
+    "stillTime": 0.55,
+    "uniforms": {
+      "u_lantern": [0.6324, 0.7039],
+      "u_beamColor": "#ffe2a6",
+      "u_sweep": 0.7,
+      "u_mist": 1
+    }
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "name": "Ocean Tide",
+  "description": "The moon rises over a calm sea at dusk, and slow waves roll in under its light.",
+  "author": "CodeAlta",
+  "category": "scenic",
+  "tags": ["ocean", "moon", "waves", "dark"],
+  "preview": "preview.webp",
+  "fill": "linear-gradient(180deg, #020d14 0%, #236a61 45%, #0b363a 62%, #03151b 100%)",
+  "appearance": {
+    "preferredTheme": "dark",
+    "preferredDarker": false,
+    "preferredColorScheme": "kale",
+    "tone": "dark"
+  },
+  "surface": { "timelineOpacity": 82, "promptOpacity": 88, "promptBlur": 8 },
+  "image": { "src": "backdrop.svg", "fit": "cover", "position": "50% 40%" },
+  "shader": {
+    "preset": "waves",
+    "mode": "overlay",
+    "blendMode": "screen",
+    "speed": 0.6,
+    "intensity": 0.38,
+    "opacity": 0.7,
+    "fps": 30,
+    "stillTime": 2.5
+  }
+}

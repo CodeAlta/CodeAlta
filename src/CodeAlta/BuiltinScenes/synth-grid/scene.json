@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "name": "Synth Grid",
+  "description": "A calm plane of grid lines runs to a twilight horizon, and slow waves of light cross it.",
+  "author": "CodeAlta",
+  "category": "shader",
+  "tags": ["tech", "grid", "synth", "night", "dark"],
+  "preview": "preview.webp",
+  "fill": "linear-gradient(180deg, #0a0616 0%, #2a1248 50%, #7a2a6c 56%, #120a22 60%, #07040e 100%)",
+  "appearance": {
+    "preferredTheme": "dark",
+    "preferredDarker": true,
+    "preferredColorScheme": "blackberry",
+    "tone": "dark"
+  },
+  "surface": { "timelineOpacity": 84, "promptOpacity": 88, "promptBlur": 8 },
+  "shader": {
+    "preset": "custom",
+    "mode": "composite",
+    "src": "shader.frag",
+    "speed": 1,
+    "intensity": 1,
+    "fps": 30,
+    "stillTime": 6,
+    "uniforms": {
+      "u_gridColor": "#b574ff",
+      "u_glowColor": "#ff5fa8",
+      "u_skyColor": "#1b1036",
+      "u_horizon": 0.56,
+      "u_pulse": 1
+    }
+  }
+}

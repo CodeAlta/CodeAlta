@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "name": "Orbital Horizon",
+  "description": "The edge of the planet just before sunrise, seen from orbit: the line of air glows, the first light swells and the stars shimmer.",
+  "author": "CodeAlta",
+  "category": "illustrated",
+  "tags": ["space", "planet", "sunrise", "stars", "dark"],
+  "preview": "preview.webp",
+  "fill": "linear-gradient(180deg, #03050d 0%, #050a1c 42%, #010207 100%)",
+  "appearance": {
+    "preferredTheme": "dark",
+    "preferredDarker": true,
+    "preferredColorScheme": "blueberry",
+    "tone": "dark"
+  },
+  "surface": { "timelineOpacity": 84, "promptOpacity": 88, "promptBlur": 8 },
+  "image": { "src": "backdrop.webp", "fit": "cover", "position": "50% 40%" },
+  "shader": {
+    "preset": "custom",
+    "mode": "composite",
+    "src": "shader.frag",
+    "speed": 1,
+    "intensity": 1,
+    "fps": 30,
+    "stillTime": 5.5,
+    "uniforms": {
+      "u_limb": [0.498, -1.8036, 2.4176],
+      "u_flare": [0.6867, 0.5838],
+      "u_limbColor": "#3ea2ff",
+      "u_flareColor": "#ffd9a0"
+    }
+  }
+}

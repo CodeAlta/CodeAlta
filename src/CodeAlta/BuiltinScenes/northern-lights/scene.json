@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "name": "Northern Lights",
+  "description": "Curtains of aurora move over snowy peaks and a frozen lake.",
+  "author": "CodeAlta",
+  "category": "scenic",
+  "tags": ["aurora", "winter", "mountains", "night", "dark"],
+  "preview": "preview.webp",
+  "fill": "linear-gradient(180deg, #040915 0%, #0e2f3c 55%, #0b2430 75%, #050c15 100%)",
+  "appearance": {
+    "preferredTheme": "dark",
+    "preferredDarker": false,
+    "preferredColorScheme": "kale",
+    "tone": "dark"
+  },
+  "surface": { "timelineOpacity": 84, "promptOpacity": 88, "promptBlur": 8 },
+  "image": { "src": "backdrop.svg", "fit": "cover", "position": "50% 40%" },
+  "shader": {
+    "preset": "aurora",
+    "mode": "overlay",
+    "blendMode": "screen",
+    "speed": 0.7,
+    "intensity": 0.5,
+    "fps": 30,
+    "stillTime": 6
+  }
+}

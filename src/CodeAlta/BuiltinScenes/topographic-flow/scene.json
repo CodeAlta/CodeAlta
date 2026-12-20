@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "name": "Topographic Flow",
+  "description": "Contour lines that drift like a slow map, in the colors of the theme.",
+  "author": "CodeAlta",
+  "category": "shader",
+  "tags": ["contours", "lines", "abstract", "adaptive"],
+  "preview": "preview.webp",
+  "appearance": {
+    "preferredColorScheme": "blueprint",
+    "tone": "adaptive"
+  },
+  "surface": { "timelineOpacity": 80, "promptOpacity": 86, "promptBlur": 8 },
+  "shader": {
+    "preset": "topographic",
+    "mode": "composite",
+    "speed": 0.8,
+    "intensity": 0.8,
+    "fps": 30,
+    "stillTime": 6
+  }
+}

@@ -55,7 +55,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         string? showRef = null, showSpace = null, showProject = null;
         var includeFiles = false;
         var show = Leaf("show", "Show the full descriptor, assets, and trust state of a scene.");
-        show.Add("<ref>", "Qualified scene reference (e.g. builtin:dragon-keep) or scene id.", v => showRef = v);
+        show.Add("<ref>", "Qualified scene reference (e.g. builtin:sky-lanterns) or scene id.", v => showRef = v);
         show.Add("space=", "Space id.", v => showSpace = v);
         show.Add("project=", "Project id, slug, or path.", v => showProject = v);
         show.Add("include-files", "Include resolved asset file paths and sizes (for studying built-in or user samples).", _ => includeFiles = true);
@@ -188,7 +188,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         // alta scene import <source-ref> --scope ...
         string? impRef = null, impScope = null, impId = null, impSpace = null, impProject = null;
         var import = Leaf("import", "Copy a scene (from a skill or built-in) into an editable global, space, or project scope.");
-        import.Add("<ref>", "Source scene reference (e.g. skill:my-pack/rain or builtin:dragon-keep).", v => impRef = v);
+        import.Add("<ref>", "Source scene reference (e.g. skill:my-pack/rain or builtin:sky-lanterns).", v => impRef = v);
         import.Add("scope=", "Target scope: global, space, or project.", v => impScope = v);
         import.Add("id=", "Optional new scene id in the target scope.", v => impId = v);
         import.Add("space=", "Space id.", v => impSpace = v);
@@ -346,7 +346,7 @@ internal sealed partial class BuiltInAltaCommandContributor
     {
         if (!TryGetScenes(context, out var scenes)) return AltaExitCodes.ServiceUnavailable;
         var refText = NormalizeOptionalText(reference);
-        if (refText is null) return UsageError(context, "usage.missingRef", "Provide a scene reference (e.g. builtin:dragon-keep).", "alta scene show");
+        if (refText is null) return UsageError(context, "usage.missingRef", "Provide a scene reference (e.g. builtin:sky-lanterns).", "alta scene show");
         var (spaceId, projectId, err) = await ResolveSceneScopeContextAsync(context, spaceArg, projectArg).ConfigureAwait(false);
         if (err is { } code) return code;
 

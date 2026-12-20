@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "name": "Mountain Sunset",
+  "description": "The sun sets behind layered mountain ranges under a plum sky.",
+  "author": "CodeAlta",
+  "category": "scenic",
+  "tags": ["mountains", "sunset", "landscape", "dark"],
+  "preview": "preview.webp",
+  "fill": "linear-gradient(180deg, #140c2a 0%, #96356b 38%, #3b2356 64%, #0c0717 100%)",
+  "appearance": {
+    "preferredTheme": "dark",
+    "preferredDarker": false,
+    "preferredColorScheme": "plum",
+    "tone": "dark"
+  },
+  "surface": { "timelineOpacity": 82, "promptOpacity": 88, "promptBlur": 8 },
+  "image": { "src": "backdrop.svg", "fit": "cover", "position": "50% 46%" }
+}

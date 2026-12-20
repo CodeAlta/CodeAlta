@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "name": "Night Sky",
+  "description": "A crescent moon and the Milky Way above banks of cloud, with stars that twinkle.",
+  "author": "CodeAlta",
+  "category": "scenic",
+  "tags": ["stars", "moon", "night", "dark"],
+  "preview": "preview.webp",
+  "fill": "linear-gradient(180deg, #03050f 0%, #080d26 50%, #1a2456 100%)",
+  "appearance": {
+    "preferredTheme": "dark",
+    "preferredDarker": true,
+    "preferredColorScheme": "blueberry",
+    "tone": "dark"
+  },
+  "surface": { "timelineOpacity": 80, "promptOpacity": 86, "promptBlur": 8 },
+  "image": { "src": "backdrop.svg", "fit": "cover", "position": "50% 38%" },
+  "shader": {
+    "preset": "starfield",
+    "mode": "overlay",
+    "blendMode": "screen",
+    "speed": 0.8,
+    "intensity": 0.6,
+    "fps": 30,
+    "stillTime": 3
+  }
+}

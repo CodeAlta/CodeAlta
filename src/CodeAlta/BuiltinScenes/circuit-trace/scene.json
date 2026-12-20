@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "name": "Circuit Trace",
+  "description": "A dark circuit board: signals run along the traces that leave its chip.",
+  "author": "CodeAlta",
+  "category": "minimal",
+  "tags": ["tech", "circuit", "minimal", "dark"],
+  "preview": "preview.webp",
+  "fill": "radial-gradient(120% 90% at 50% 38%, #0d241f 0%, #081613 50%, #040b09 100%)",
+  "appearance": {
+    "preferredTheme": "dark",
+    "preferredDarker": true,
+    "preferredColorScheme": "kale",
+    "tone": "dark"
+  },
+  "surface": { "timelineOpacity": 82, "promptOpacity": 88, "promptBlur": 8 },
+  "image": { "src": "backdrop.svg", "fit": "cover", "position": "50% 40%" },
+  "shader": {
+    "preset": "custom",
+    "mode": "overlay",
+    "src": "shader.frag",
+    "mask": "mask.png",
+    "blendMode": "screen",
+    "speed": 1,
+    "intensity": 1,
+    "fps": 30,
+    "stillTime": 4.2,
+    "uniforms": {
+      "u_signalColor": "#4dffc0",
+      "u_traceColor": "#2ad4c0",
+      "u_signals": 0.6,
+      "u_glow": 0.12
+    }
+  }
+}

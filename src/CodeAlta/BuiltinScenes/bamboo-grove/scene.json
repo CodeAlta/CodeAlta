@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "name": "Bamboo Grove",
+  "description": "Bamboo stands at both sides of a pale, misty grove.",
+  "author": "CodeAlta",
+  "category": "minimal",
+  "tags": ["bamboo", "green", "minimal", "light"],
+  "preview": "preview.webp",
+  "fill": "linear-gradient(180deg, #f6faee 0%, #e2eed4 100%)",
+  "appearance": {
+    "preferredTheme": "light",
+    "preferredDarker": false,
+    "preferredColorScheme": "apple",
+    "tone": "light"
+  },
+  "surface": { "timelineOpacity": 88, "promptOpacity": 92, "promptBlur": 8 },
+  "image": { "src": "backdrop.svg", "fit": "cover", "position": "50% 36%" }
+}

@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "name": "Misty Pines",
+  "description": "Ridges of pine trees fade into morning mist under a pale sun.",
+  "author": "CodeAlta",
+  "category": "scenic",
+  "tags": ["forest", "mist", "pines", "light"],
+  "preview": "preview.webp",
+  "fill": "linear-gradient(180deg, #f4f7f0 0%, #dde8da 100%)",
+  "appearance": {
+    "preferredTheme": "light",
+    "preferredDarker": false,
+    "preferredColorScheme": "kale",
+    "tone": "light"
+  },
+  "surface": { "timelineOpacity": 88, "promptOpacity": 92, "promptBlur": 8 },
+  "image": { "src": "backdrop.svg", "fit": "cover", "position": "50% 36%" }
+}

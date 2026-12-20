@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "name": "Cyber Rain",
+  "description": "An empty street after midnight: two neon signs stutter, the others hum, rain falls through their light and the wet road trembles.",
+  "author": "CodeAlta",
+  "category": "illustrated",
+  "tags": ["city", "neon", "rain", "night", "dark"],
+  "preview": "preview.webp",
+  "fill": "linear-gradient(180deg, #1a1026 0%, #130b1d 50%, #08050d 100%)",
+  "appearance": {
+    "preferredTheme": "dark",
+    "preferredDarker": true,
+    "preferredColorScheme": "blackberry",
+    "tone": "dark"
+  },
+  "surface": { "timelineOpacity": 86, "promptOpacity": 90, "promptBlur": 8 },
+  "image": { "src": "backdrop.webp", "fit": "cover", "position": "50% 34%" },
+  "shader": {
+    "preset": "custom",
+    "mode": "composite",
+    "src": "shader.frag",
+    "mask": "mask.png",
+    "speed": 1,
+    "intensity": 1,
+    "fps": 30,
+    "stillTime": 1.5,
+    "uniforms": {
+      "u_flickerA": [0.185, 0.87, 0.125],
+      "u_flickerB": [0.854, 0.886, 0.115],
+      "u_rainColor": "#b9c4ff",
+      "u_rain": 1
+    }
+  }
+}

@@ -9,7 +9,7 @@ A **Scene** is a lightweight, shareable visual backdrop rendered behind CodeAlta
 
 ## Discovering Built-in Samples (Zero Duplication)
 
-All 20 built-in scenes shipped with CodeAlta Desktop are live reference samplesâ€”never guess formats when you can inspect a working built-in scene directly:
+All 24 built-in scenes shipped with CodeAlta Desktop are live reference samplesâ€”never guess formats when you can inspect a working built-in scene directly:
 
 1. List all built-in scenes: `alta scene list --scope builtin`
 2. Inspect a scene's full `scene.json` and exact file paths on disk: `alta scene show builtin:<id> --include-files`
@@ -17,7 +17,7 @@ All 20 built-in scenes shipped with CodeAlta Desktop are live reference samplesâ
 
 ### Built-in Reference Index
 
-- **Static & Preset-Animated Scenic SVGs (`scenic`):**
+- **Static & Shader-Animated Scenic SVGs (`scenic`):**
   - `builtin:mountain-sunset` (static SVG, dark/`plum`)
   - `builtin:ocean-tide` (SVG + `waves` overlay, dark/`kale`)
   - `builtin:northern-lights` (SVG + `aurora` overlay, dark/`kale`)
@@ -26,21 +26,25 @@ All 20 built-in scenes shipped with CodeAlta Desktop are live reference samplesâ
   - `builtin:misty-pines` (static SVG, light/`kale`)
   - `builtin:cherry-blossom` (SVG + `petals` overlay, light/`cherry`)
   - `builtin:rainy-day` (SVG + `rain` overlay, dark/`blueprint`)
+  - `builtin:autumn-foliage` (SVG + custom drifting-leaves overlay shader, light/`orange`)
+  - `builtin:winter-snowfall` (SVG + custom falling-snow & frost-glint overlay shader, dark/`blueberry`)
 - **Atmospheric Illustrated Art + Masks & Shaders (`illustrated`):**
-  - `builtin:bioluminescent-abyss` (WebP + `mask.png` + glowing bioluminescence & rising plankton, darker/`blueberry`)
-  - `builtin:dragon-keep` (WebP + `mask.png` + flowing fire flare & embers, darker/`orange`)
+  - `builtin:crystal-grotto` (WebP + `mask.png` + pulsing crystal glow & drifting spores, darker/`blueberry`)
+  - `builtin:sky-lanterns` (WebP + `mask.png` + flickering lantern cores, water shimmer & rising embers, darker/`orange`)
   - `builtin:cyber-rain` (WebP + `mask.png` + neon flicker & rain streaks, darker/`blackberry`)
   - `builtin:lighthouse-storm` (WebP + `mask.png` + sweeping beam & coastal mist, dark/`blueprint`)
   - `builtin:sunlit-atelier` (WebP + shifting sunbeams & dust motes, light/`pineapple`)
   - `builtin:orbital-horizon` (WebP + limb glow & star shimmer, darker/`blueberry`)
-- **Pure Theme-Adaptive Procedural Shaders (`shader`):**
+- **Pure Procedural Shaders (`shader`):**
   - `builtin:aurora-veil` (`aurora` preset, dark/`kale`)
   - `builtin:liquid-mesh` (`mesh` preset, theme-adaptive/`blueprint`)
   - `builtin:deep-starfield` (`starfield` preset, darker/`elderberry`)
   - `builtin:topographic-flow` (`topographic` preset, theme-adaptive/`blueprint`)
+  - `builtin:synth-grid` (custom perspective-grid & horizon shader, no image, darker/`blackberry`)
 - **Minimal & Low-Distraction SVGs (`minimal`):**
   - `builtin:blueprint-grid` (static SVG, theme-adaptive/`blueprint`)
   - `builtin:bamboo-grove` (static SVG, light/`apple`)
+  - `builtin:circuit-trace` (SVG + `mask.png` + custom signal-pulse overlay shader, darker/`kale`)
 
 ## Package Layout
 
@@ -102,7 +106,7 @@ Never write directly into `<project>/.alta/scenes/` with file tools (`.alta/` is
 Built-in presets run immediately with no security prompt:
 `aurora`, `rain`, `embers`, `glow-mask`, `caustics`, `starfield`, `waves`, `petals`, `mesh`, `topographic`, `vignette-glow`.
 
-Use `mode: "overlay"` (with `blendMode: "screen"` or `"normal"`) to keep SVG backdrops crisp at native DPI while layering rain, petals, stars, or embers on top. Use `mode: "composite"` when the shader distorts `u_image` or blends `u_mask` directly.
+Use `mode: "overlay"` (with `blendMode: "screen"` or `"normal"`) to keep SVG backdrops crisp at native DPI while layering rain, petals, stars, or embers on top. Use `mode: "composite"` when the shader distorts `u_image` or blends `u_mask` directly. A vector `backdrop.svg` is not handed to the shader (`u_hasImage` is `0` and `sceneImageUv` returns `v_uv` unchanged): an overlay shader that follows shapes of the SVG reads them from a `mask.png` and maps `v_uv` to the `1600Ã—900` picture itself, as `builtin:circuit-trace` does.
 
 ### Custom GLSL ES 1.00 (`preset: "custom"`)
 
