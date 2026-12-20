@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent } from "react";
-import { Button, Callout, PopoverNext } from "@blueprintjs/core";
+import { Button, Callout, Checkbox, PopoverNext } from "@blueprintjs/core";
+import { SpaceAppearance } from "../scenes/SpaceAppearance";
 import { ActivitySpinner } from "../ActivitySpinner";
 import { AppIcon } from "../AppIcon";
 import { brandColor } from "../brands";
@@ -47,6 +48,8 @@ export function SpacePage({ hub, space, spaces, projects, chats, shown, activity
   const state = useSyncExternalStore(hub.subscribe, hub.getSnapshot, hub.getSnapshot);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<SettingsNotice | null>(null);
+  // Whether deleting the space removes its own scenes too; by default they move to the global folder.
+  const [deleteScenes, setDeleteScenes] = useState(false);
   const alive = useRef(true);
   const tabs = useRef<HTMLDivElement>(null);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
@@ -64,7 +67,7 @@ export function SpacePage({ hub, space, spaces, projects, chats, shown, activity
   }
 
   async function remove() {
-    const outcome = await run(() => hub.remove(space.id));
+    const outcome = await run(() => hub.remove(space.id, space.sceneCount > 0 && deleteScenes));
     if (outcome.ok && alive.current) onDeleted();
   }
 
@@ -105,6 +108,10 @@ export function SpacePage({ hub, space, spaces, projects, chats, shown, activity
           <p>{chats === 0 ? t("Delete {name}? Its projects stay in the other spaces they are in.", { name: space.name })
             : chats === 1 ? t("Delete {name}? Its chat goes to the Default space, and its projects stay in their other spaces.", { name: space.name })
             : t("Delete {name}? Its {count} chats go to the Default space, and its projects stay in their other spaces.", { name: space.name, count: chats })}</p>
+          {space.sceneCount > 0 && <>
+            <p>{t(space.sceneCount === 1 ? "Its scene moves to the global scenes." : "Its {count} scenes move to the global scenes.", { count: space.sceneCount })}</p>
+            <Checkbox className="settings-checkbox" checked={deleteScenes} disabled={!canEdit || busy} label={t("Delete its scenes instead")} onChange={event => setDeleteScenes(event.currentTarget.checked)} />
+          </>}
           <Button className="bp6-popover-dismiss" intent="danger" disabled={!canEdit || busy} onClick={() => void remove()}>{t("Delete")}</Button></div>}>
           <Button variant="minimal" intent="danger" icon={<AppIcon name="trash" size={15} />} disabled={!canEdit || busy} text={t("Delete")} />
         </PopoverNext>}
@@ -128,6 +135,7 @@ export function SpacePage({ hub, space, spaces, projects, chats, shown, activity
       {current === "projects" && <SpaceProjects {...props} projects={projects} />}
       {current === "resources" && <SpaceAvailable {...props} lists={lists} onChanged={onListsChanged} onOpenPage={onOpenPage} />}
       {current === "newSessions" && <SpaceNewSessions {...props} />}
+      {current === "appearance" && <SpaceAppearance {...props} />}
       {current === "tools" && <SpaceTools {...props} />}
       {current === "identity" && <SpaceIdentity {...props} />}
     </div>

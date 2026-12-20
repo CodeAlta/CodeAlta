@@ -10,7 +10,7 @@ import { readAssignments, type Space } from "./spaces";
 import type { SpacesHub } from "./spacesHub";
 
 const never = () => assert.fail("rendering must not act");
-const space: Space = { id: "business", name: "Business", description: null, icon: null, color: null, isDefault: false, projectIds: [], file: null, agentPrompt: null, disabledTools: [], ownTiers: false, ownAdaptive: false, identityEmail: null, identityParts: [] };
+const space: Space = { id: "business", name: "Business", description: null, icon: null, color: null, isDefault: false, projectIds: [], file: null, agentPrompt: null, disabledTools: [], ownTiers: false, ownAdaptive: false, identityEmail: null, identityParts: [], ownAppearance: false, sceneCount: 0 };
 const reply = (source: "global" | "space"): GlobalConfigModelTiersResponse => ({
   status: "ok", message: null, source, spaceId: "business", adaptiveSource: "global", adaptive: null, adaptiveReady: false, adaptiveProposal: null, pending: false,
   fallback: { enabled: true, onQuota: true, onUnavailable: true, resume: false, maxResumes: 5 },

@@ -53,7 +53,8 @@ export function reconciledSelection(selection: string, listed: readonly CustomCo
 }
 
 const systemDarkQuery = "(prefers-color-scheme: dark)";
-function useSystemDark(): boolean {
+/** Whether the operating system prefers a dark theme now: what the `system` theme follows. */
+export function useSystemDark(): boolean {
   const [dark, setDark] = useState(() => typeof matchMedia !== "function" || matchMedia(systemDarkQuery).matches);
   useEffect(() => {
     if (typeof matchMedia !== "function") return;

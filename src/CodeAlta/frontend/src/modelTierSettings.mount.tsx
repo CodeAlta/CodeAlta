@@ -83,7 +83,7 @@ store.set("epoch", readTierState(reply("client"))!, { spaceId: "client" });
 Object.assign(window, { tiersFixture: Object.assign(state, { writeQuick }) });
 
 // The page of a space, for its choice between the global tiers and its own.
-const client: Space = { id: "client", name: "Client", description: null, icon: null, color: null, isDefault: false, projectIds: [], file: null, agentPrompt: null, disabledTools: [], ownTiers: true, ownAdaptive: false, identityEmail: null, identityParts: [] };
+const client: Space = { id: "client", name: "Client", description: null, icon: null, color: null, isDefault: false, projectIds: [], file: null, agentPrompt: null, disabledTools: [], ownTiers: true, ownAdaptive: false, identityEmail: null, identityParts: [], ownAppearance: false, sceneCount: 0 };
 const snapshot = { spaces: [client], assignments: readAssignments({ status: "ok", providers: [], mcpServers: [], plugins: [], skills: [], prompts: [] }) };
 const hub = { hostEpoch: () => "epoch", subscribe: () => () => {}, getSnapshot: () => snapshot } as unknown as SpacesHub;
 

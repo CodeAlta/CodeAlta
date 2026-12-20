@@ -51,7 +51,7 @@ import {
   type ReminderDetailRequest,
   type ConfigurationSnapshot, type WorkspaceClaudeCodeConversation, type WorkspaceMovedSession, type WorkspaceProject, type WorkspaceSession, type WorkspaceSnapshot, type WorkspaceWantedSearch,
   desktopShell, type DesktopShellDeepLinkConfirm, type DesktopShellNewSession, type DesktopShellPreferences, appUpdate, type AppRuntimeResponse, type AppUpdateResponse, terminals, type TerminalItem, automations, workflows as workflowsApi, workItems as workItemsApi, reviews as reviewsApi, issues as issuesApi, pullRequestPrompts, markdownLinks, settingsFiles,
-  skills as skillsApi, snippets as snippetsApi,
+  skills as skillsApi, snippets as snippetsApi, scenes as scenesApi,
 } from "#neoastra";
 import type { SkillChoice } from "./search/skillResults";
 import { SkillChoicesContext, type SkillChoices } from "./skillMentions";
@@ -234,6 +234,16 @@ import { LabelBadges, ProjectLabelsPopover, SessionLabelsPopover } from "./label
 import { labelMoveTarget, useRailDrag, type RailDrag, type RailDrop } from "./labels/labelDrag";
 import { ProjectRailRows } from "./explorer/ProjectRailRows";
 import { ProjectSecurityPopover, projectSecurityApi } from "./explorer/ProjectSecurityPopover";
+import { createScenesHub, type SceneContext } from "./scenes/scenesHub";
+import { differsFromBaseline, releasesMatchOnManualChange, shownAppearanceOf, type SceneBaseline } from "./scenes/sceneResolution";
+import { sceneNone, type EffectiveAppearance } from "./scenes/sceneTypes";
+import { paletteKeyOf, useEffectiveAppearance, useReducedMotion } from "./scenes/useScenes";
+import { SessionPaneScene } from "./scenes/SessionSceneLayer";
+import { ScenePickerWindow, type ScenePickerTarget } from "./scenes/ScenePickerWindow";
+import { ScenePickerOpenerContext, ScenesHubContext, type ScenePickerOpener } from "./scenes/ScopedAppearanceForm";
+import { ProjectAppearancePopover } from "./scenes/ProjectAppearancePopover";
+import { sceneContextPool } from "./scenes/webglContextPool";
+import "./scenes/scenes.css";
 import { pseudonymizationOffered } from "./explorer/projectSecurity";
 import { PseudonymizerModelsCard, pseudonymizerPageKey } from "./settings/PseudonymizerModelsCard";
 import { createTerminalWorkspace } from "./terminal/terminalWorkspace";
@@ -304,7 +314,7 @@ import { collapseAllCardExpanded, collapseAllScopes, emptyProjectTree, expandCar
   setFavorite, toggleScope, isClaudeCodeOpen, unplacedClaudeCodeKey, setClaudeCodeOpen, isLabelFolded, setLabelFolded, isGroupedByLabels, setGroupedByLabels, type ProjectTree } from "./explorer/projectTree";
 import { defaultIdeWidth, maximumIdeWidth, minimumIdeWidth, parseIdeWidth, persistIdeWidth, resizeIdeWidth } from "./ideWidth";
 import { focusVisibleProject, projectRailVisible, restoreProjectRailFocus } from "./explorer/projectRailVisibility";
-import { nextTheme, themeLabel, useWindowPreferences } from "./windowPreferences";
+import { nextTheme, themeLabel, useSystemDark, useWindowPreferences, type Theme } from "./windowPreferences";
 import { AppearanceSettings, themeIcons } from "./AppearanceSettings";
 import { TimelineEmphasisProvider } from "./timelineEmphasis/useTimelineEmphasis";
 import { StorageSettings } from "./storage/StorageSettings";
@@ -1099,8 +1109,20 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     else if (scope.kind === "space") { navigate("spaces"); setSpacePage({ spaceId: scope.id, section: "newSessions" }); }
     else if (scope.kind === "project") { closeSettings(); selectProject(scope.id); }
   }
-  const { projectSort, setProjectSort, theme, variant, appearance, setTheme, darker, setDarker, colorScheme, shownScheme, setColorScheme, customSchemes, setCustomSchemes, railState, setDesktopCollapsed, toggleRail, closeNarrowRail, notices: preferenceNotices, recentSessionCount, setRecentSessionCount, subAgentCount, setSubAgentCount, confirms, setConfirm,
+  const { projectSort, setProjectSort, theme, variant, appearance, setTheme: setThemeBase, darker, setDarker: setDarkerBase, colorScheme, shownScheme, setColorScheme: setColorSchemeBase, customSchemes, setCustomSchemes, railState, setDesktopCollapsed, toggleRail, closeNarrowRail, notices: preferenceNotices, recentSessionCount, setRecentSessionCount, subAgentCount, setSubAgentCount, confirms, setConfirm,
     singleSessionTab: singleTab, setSingleSessionTab: setSingleTab, keepHiddenSessionTabs: keepHiddenTabs, setKeepHiddenSessionTabs: setKeepHiddenTabs, projectGrouping, setProjectGrouping, explorerViewMode, setExplorerViewMode, titleBarButtons, setTitleBarButtons } = useWindowPreferences();
+  // The scenes behind the sessions: their hub, and what the pane in front shows (resolved below, once the pane is known).
+  // A theme, darker or scheme the user picks by hand must show: the global "match scene theme" is released first.
+  const [scenesHub] = useState(() => createScenesHub(scenesApi));
+  const sceneEffectiveRef = useRef<EffectiveAppearance | null>(null);
+  const sceneContextRef = useRef<SceneContext>({ spaceId: null, projectId: null, sessionId: null });
+  const releaseSceneMatch = () => {
+    const effective = sceneEffectiveRef.current;
+    if (effective && releasesMatchOnManualChange(effective)) void scenesHub.setSelection(sceneContextRef.current, { target: "global", matchSceneTheme: false });
+  };
+  const setTheme = (value: Theme) => { releaseSceneMatch(); setThemeBase(value); };
+  const setDarker = (value: boolean) => { releaseSceneMatch(); setDarkerBase(value); };
+  const setColorScheme = (value: string) => { releaseSceneMatch(); setColorSchemeBase(value); };
   // With a single tab for the sessions, whatever opens a session shows it in that tab, in the place of the one that
   // was there, and the tabs the window keeps are the one of the session shown.
   const tabMode = (mode: SessionTabMode): SessionTabMode => singleTab ? "single" : mode;
@@ -3543,6 +3565,29 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   useEffect(() => { if (menuTarget && !activeMenu) setMenuTarget(null); }, [menuTarget, activeMenu]);
   const notice = snapshot ? workspaceNotice(snapshot) : null;
   const owned = !!(status?.hostAvailable && status.hostEpoch && mutation?.epoch === status.hostEpoch);
+  // What the pane in front shows of the scenes: its context (space, project, session), its layers resolved over the
+  // global theme of the window, and the appearance the shell draws for it. Only an owned host keeps scenes.
+  const systemDark = useSystemDark();
+  const reducedMotion = useReducedMotion();
+  const sceneBaseline = useMemo<SceneBaseline>(() => ({ theme, darker, colorScheme }), [theme, darker, colorScheme]);
+  const scenesDisabled = status?.scenesDisabled === true;
+  useEffect(() => owned && status?.hostEpoch ? scenesHub.connect(status.hostEpoch, scenesDisabled) : undefined, [scenesHub, owned, status?.hostEpoch, scenesDisabled]);
+  const sceneContext = useMemo<SceneContext>(() => ({ spaceId, projectId: selectedSession?.projectId ?? projectId, sessionId: selectedSession?.id ?? null }),
+    [spaceId, projectId, selectedSession?.projectId, selectedSession?.id]);
+  sceneContextRef.current = sceneContext;
+  const activeScene = useEffectiveAppearance(scenesHub, sceneContext, sceneBaseline, systemDark, reducedMotion, true);
+  sceneEffectiveRef.current = activeScene;
+  const scenePreview = useSyncExternalStore(scenesHub.preview.subscribe, scenesHub.preview.get, scenesHub.preview.get);
+  // A preview (the picker's, or one an agent gave a session) is not what the next start should show.
+  const scenePreviewing = scenePreview !== null || !!scenesHub.layersOf(sceneContext).layers.sessionPreview;
+  const shellAppearance = useMemo(() => differsFromBaseline(activeScene, sceneBaseline, systemDark) ? shownAppearanceOf(activeScene, customSchemes) : appearance,
+    [activeScene, sceneBaseline, systemDark, customSchemes, appearance]);
+  const paletteKey = useMemo(() => paletteKeyOf(shellAppearance), [shellAppearance]);
+  useEffect(() => { scenesHub.reportEffective(sceneContext, activeScene, sceneBaseline, systemDark); }, [scenesHub, sceneContext, activeScene, sceneBaseline, systemDark]);
+  const [scenePicker, setScenePicker] = useState<Readonly<{ target: ScenePickerTarget; context: SceneContext; spaceName: string | null; projectName: string | null }> | null>(null);
+  const openScenePicker = useCallback<ScenePickerOpener>(request => setScenePicker({ target: request.target, context: request.context,
+    spaceName: request.spaceName ?? null, projectName: request.projectName ?? null }), []);
+  const openActiveScenePicker = (target: ScenePickerTarget = "global") => openScenePicker({ target, context: sceneContext, spaceName: findSpace(spacesState.spaces, spaceId).name, projectName: selectedProject?.name ?? null });
   const machineMoveDialog = useMoveToMachineDialog(owned ? status!.hostEpoch! : null, (result, machine, sourceId) => {
     showToast({ message: t("The session runs on {machine} now.", { machine }), intent: "success", icon: "tick", timeout: 4000 });
     // Follow the move only if its session is still in front. Background tabs reconcile with the refreshed catalog.
@@ -4964,6 +5009,10 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       case "openInVsCode": case "copyResumeCommand": case "runInTerminal": return ownedSession && !!selectedSession
         && opensElsewhere(selectedSession, providerLogos.get(selectedSession.providerKey?.toLowerCase() ?? "")?.type)
         && rowAccess(selectedSession, projectId)[openElsewhereCommandAction[command]];
+      // The scenes are the owned host's: the picker opens for the pane in front; the animation and the scene itself when there is one.
+      case "chooseScene": return owned && scenesHub.available();
+      case "toggleSceneAnimation": return owned && scenesHub.available() && !!activeScene.scene?.animated;
+      case "disableScene": return owned && scenesHub.available() && (activeScene.scene !== null || activeScene.unresolvedRef !== null || scenesHub.layersOf(sceneContext).layers.global.scene !== sceneNone);
       default: return true;
     }
   }
@@ -5129,6 +5178,19 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       case "archiveSession": if (selectedSession) { const row = selectedSession; protectNavigation([row.id], () => beginSessionArchive(row, "composer")); } break;
       case "viewChanges": invokeComposerControl(changesControl()); break;
       case "reviewChanges": if (selectedSession) reviewSessionChanges(selectedSession); break;
+      case "chooseScene": openActiveScenePicker(); break;
+      // Paused scenes play again (a window that fell behind too), playing ones pause: the global motion preference changes.
+      case "toggleSceneAnimation": {
+        if (!activeScene.animationsPaused) { void scenesHub.setSelection(sceneContext, { target: "global", motion: "off" }); break; }
+        sceneContextPool().resume();
+        void scenesHub.setSelection(sceneContext, { target: "global", motion: "on" });
+        break;
+      }
+      // No scene anywhere: the global one goes, and so does a preview this session was given.
+      case "disableScene":
+        void scenesHub.setSelection(sceneContext, { target: "global", scene: sceneNone });
+        if (sceneContext.sessionId) void scenesHub.setSelection(sceneContext, { target: "session", scene: null });
+        break;
       // The remaining commands share their implementation with the older shortcut actions of the same name.
       default: runShortcut(command as ShortcutAction);
     }
@@ -7499,7 +7561,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     if (snapshot) pruneSessionPaneOwners(sessionPaneOwners, wholeCatalog ?? snapshot, status?.hostEpoch, [...tabView.open, ...backgroundTabs ?? []], paneRewinds,
       owner => owner.composer.mutations.abort());
   });
-  return <ShellLanguageContext.Provider value={language}><SnippetsContext.Provider value={snippetsController}><OpenMemorySettingsContext.Provider value={owned ? openMemorySettings : null}><MemorySpaceContext.Provider value={spaceId}><DiagramSourceEditorContext.Provider value={DiagramSourceEditor}><HostReadsContext.Provider value={hostReads}><SpeechContext.Provider value={speech}><ProviderBrandsContext.Provider value={providerLogos}><PluginUiContext.Provider value={pluginUiValue}><PluginHostBridgeContext.Provider value={pluginHostBridge}><PluginButtonsContext.Provider value={pluginButtonsHost}><PluginButtonsActiveContext.Provider value={fileTabs.active ?? null}><PullRequestSettingsContext.Provider value={owned ? openPullRequestSettings : null}><SessionLinksContext.Provider value={sessionLinks}><SessionLinkHostContext.Provider value={sessionLinkHost}><ReferenceSourcesContext.Provider value={referenceSources}><TaskReferencesContext.Provider value={taskReferences}><ArtifactTypesContext.Provider value={artifactTypes}><ArtifactShellContext.Provider value={artifactShell}><SkillChoicesContext.Provider value={skillChoices}><MessageLinksContext.Provider value={messageLinkEpoch ? openMessageLink : null}><MarkdownImagesContext.Provider value={markdownImages}><MarkdownChartDataContext.Provider value={markdownChartData}><MarkdownLinkFilesContext.Provider value={markdownLinkFiles}><SessionWidthContext.Provider value={sessionWidthControl}><ShowChangesContext.Provider value={owned ? showProjectChanges : null}><OpenTerminalContext.Provider value={owned ? openSessionTerminal : null}><TerminalPasteContext.Provider value={owned ? pasteSessionTerminal : null}><OpenEditorContext.Provider value={owned ? openSessionEditor : null}><OpenBrowserContext.Provider value={owned && browserSupported === true ? openBuiltInBrowser : null}><OpenRunContext.Provider value={owned ? openRun : null}><ExternalOpenerContext.Provider value={owned ? externalOpener : null}><SessionListRefreshContext.Provider value={owned ? refreshSessionList : null}><SessionFolderSwitchContext.Provider value={owned ? switchSessionFolder : null}><NewSessionBesideContext.Provider value={owned && !secondary ? newSessionBeside : null}><LocalSearchContext.Provider value={owned ? localSearchHub : null}><ReviewsHubContext.Provider value={owned ? reviewsHub : null}><ReviewOpenerContext.Provider value={owned ? reviewOpener : null}><ReviewsListOpenerContext.Provider value={owned ? openReviewsList : null}><ShellAppearance appearance={appearance} preview={appearancePreview} /><EditMenu editors={monacoEditTarget} ask={(id, text) => { shellCommands.close(id); sideQuestions.compose(id, text); }} quote={workspace => { workspace.dispatchEvent(new CustomEvent(quoteSelectionEvent)); }} /><div className={`app-shell ide-shell${secondary ? " secondary-window" : ""}`}
+  return <ShellLanguageContext.Provider value={language}><SnippetsContext.Provider value={snippetsController}><OpenMemorySettingsContext.Provider value={owned ? openMemorySettings : null}><MemorySpaceContext.Provider value={spaceId}><DiagramSourceEditorContext.Provider value={DiagramSourceEditor}><HostReadsContext.Provider value={hostReads}><SpeechContext.Provider value={speech}><ProviderBrandsContext.Provider value={providerLogos}><PluginUiContext.Provider value={pluginUiValue}><PluginHostBridgeContext.Provider value={pluginHostBridge}><PluginButtonsContext.Provider value={pluginButtonsHost}><PluginButtonsActiveContext.Provider value={fileTabs.active ?? null}><PullRequestSettingsContext.Provider value={owned ? openPullRequestSettings : null}><SessionLinksContext.Provider value={sessionLinks}><SessionLinkHostContext.Provider value={sessionLinkHost}><ReferenceSourcesContext.Provider value={referenceSources}><TaskReferencesContext.Provider value={taskReferences}><ArtifactTypesContext.Provider value={artifactTypes}><ArtifactShellContext.Provider value={artifactShell}><SkillChoicesContext.Provider value={skillChoices}><MessageLinksContext.Provider value={messageLinkEpoch ? openMessageLink : null}><MarkdownImagesContext.Provider value={markdownImages}><MarkdownChartDataContext.Provider value={markdownChartData}><MarkdownLinkFilesContext.Provider value={markdownLinkFiles}><SessionWidthContext.Provider value={sessionWidthControl}><ShowChangesContext.Provider value={owned ? showProjectChanges : null}><OpenTerminalContext.Provider value={owned ? openSessionTerminal : null}><TerminalPasteContext.Provider value={owned ? pasteSessionTerminal : null}><OpenEditorContext.Provider value={owned ? openSessionEditor : null}><OpenBrowserContext.Provider value={owned && browserSupported === true ? openBuiltInBrowser : null}><OpenRunContext.Provider value={owned ? openRun : null}><ExternalOpenerContext.Provider value={owned ? externalOpener : null}><SessionListRefreshContext.Provider value={owned ? refreshSessionList : null}><SessionFolderSwitchContext.Provider value={owned ? switchSessionFolder : null}><NewSessionBesideContext.Provider value={owned && !secondary ? newSessionBeside : null}><LocalSearchContext.Provider value={owned ? localSearchHub : null}><ReviewsHubContext.Provider value={owned ? reviewsHub : null}><ReviewOpenerContext.Provider value={owned ? reviewOpener : null}><ReviewsListOpenerContext.Provider value={owned ? openReviewsList : null}><ScenesHubContext.Provider value={owned ? scenesHub : null}><ScenePickerOpenerContext.Provider value={owned ? openScenePicker : null}><ShellAppearance appearance={shellAppearance} preview={appearancePreview} persist={!secondary && !scenePreviewing} /><EditMenu editors={monacoEditTarget} ask={(id, text) => { shellCommands.close(id); sideQuestions.compose(id, text); }} quote={workspace => { workspace.dispatchEvent(new CustomEvent(quoteSelectionEvent)); }} /><div className={`app-shell ide-shell${secondary ? " secondary-window" : ""}`}
       data-developer={status?.developerMode ? "" : undefined} data-window-zoom={!secondary && shellPreferences ? "" : undefined}
       style={secondary && windowsState.current?.color ? { "--window-color": windowsState.current.color } as CSSProperties : undefined}>
     <TabSwitcher key={spaceId} ref={tabSwitcher} current={dockReady && !settingsOpen && !searchOpen && !dialog ? frontTab : null} items={switcherItems} show={showRecentDockTab} />
@@ -7876,6 +7938,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                 onClose={close} onChanged={secure => void projectSecurityChanged(project, secure)} /> : undefined,
               labels: owned && labelsState.available ? (project, close) => <ProjectLabelsPopover projectId={project.id} projectName={project.name} labels={ownLabels(spaceLabels)}
                 assign={labelsHub.assign} create={(name, projectIds) => labelsHub.create(name, { space: labelSpace }, projectIds)} onClose={close} /> : undefined,
+              // The scene and the theme of a project: its own, what its repository declares, and what the repository above sets.
+              appearance: owned && scenesHub.available() ? (project, close) => <ProjectAppearancePopover hub={scenesHub} project={project} spaceId={spaceId} onClose={close} /> : undefined,
               search: owned && searchOn ? { excluded: project => isExcluded(localSearchHub.getSnapshot(), "project", project.id),
                 set: (project, excluded) => void localSearchHub.setExcluded("project", project.id, excluded).then(status => {
                   if (!creationAlive.current) return;
@@ -8045,7 +8109,11 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                   sessionId={row.id} epoch={status.hostEpoch} projectId={tab.projectId} canAdmit={admitted}
                   submissions={submissions} steering={steering} compaction={compaction} abortRuns={abortRuns} queue={queue}
                   capability={mutation.capability} runtimeReader={owners.runtimeReader} permissionReviewer={null}
-                  draftIndicators={draftIndicators} selections={nextSendSelections} /> : <SessionWorkspace positionKey={sessionPositionKey(tab, row.createdAt, rewinds)} composerOwner={owners.composer} sideQuestions={sideQuestions} shellCommands={shellCommands} sessionSpaces={sessionSpaces} session={row} canAdmit={admitted} rewinds={rewinds} waitingSubSessions={waitingBelow.get(row.id)} subSessions={workingBelow.get(row.id)} onStopSubAgents={owned && !row.archived && !row.machineId && !inCloud(row) ? includeRoot => stopSubAgentsForSession(row.id, includeRoot) : undefined}
+                  draftIndicators={draftIndicators} selections={nextSendSelections} />
+                // The scene of the pane, behind the workspace: nothing is added around a pane whose context shows none.
+                : <SessionPaneScene hub={scenesHub} context={{ spaceId, projectId: tab.projectId, sessionId: row.id }} baseline={sceneBaseline} systemDark={systemDark} reducedMotion={reducedMotion}
+                  withPreview={tab.sessionId === sessionId} visible={visible} observing={visible && view === "workspace" && !settingsOpen} focused={visible && tab.sessionId === sessionId} paletteKey={paletteKey}>
+                <SessionWorkspace positionKey={sessionPositionKey(tab, row.createdAt, rewinds)} composerOwner={owners.composer} sideQuestions={sideQuestions} shellCommands={shellCommands} sessionSpaces={sessionSpaces} session={row} canAdmit={admitted} rewinds={rewinds} waitingSubSessions={waitingBelow.get(row.id)} subSessions={workingBelow.get(row.id)} onStopSubAgents={owned && !row.archived && !row.machineId && !inCloud(row) ? includeRoot => stopSubAgentsForSession(row.id, includeRoot) : undefined}
                 heldElsewhere={elsewhereSessions.get(row.id) ?? null}
                 archive={owned && !row.archived && !row.machineId ? { asks: archivableDescendants(catalog.current?.sessions ?? [], row.id).length > 0,
                   run: () => { protectNavigation([row.id], () => beginSessionArchive(row, "composer")); },
@@ -8082,7 +8150,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                 submissions={submissions} timelineImages={timelineImages} toolRecords={toolRecords} steering={steering} compaction={compaction} abortRuns={abortRuns} queue={queue} draftIndicators={draftIndicators}
                 askActions={askActions} display={owners.display} scrollMemory={scrollMemory} runtimeReader={owners.runtimeReader}
                 permissionReviewer={owners.permissionReviewer} heldReviewer={owners.heldReviewer} inputReviewer={owners.inputReviewer} configuration={configurationState.snapshot}
-                selections={nextSendSelections} timelineCommand={timelineCommand} />}</ProjectReferenceContext.Provider></ModelReferenceContext.Provider></SessionRetentionGate>;
+                selections={nextSendSelections} timelineCommand={timelineCommand} /></SessionPaneScene>}</ProjectReferenceContext.Provider></ModelReferenceContext.Provider></SessionRetentionGate>;
             }}
             capture={captureTabLifetime} drafts={tabDrafts} observations={runtimeObservationControls()} waiting={waitingSessions} waitingBelow={waitingBelow} unread={unreadSessions}
             elsewhere={elsewhereSessions}
@@ -8234,7 +8302,10 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
             ? <NonIdealState className="window-empty" icon={<AppIcon name="window" size={32} />} title={t("Move a tab here")}
               description={t("Drag a tab to this window, or choose Move to window in the menu of a tab.")} />
             : !selectedSession
-            ? <NewSessionComposer key={draftScope} epoch={owned ? status?.hostEpoch ?? null : null} place={draftPlaceControl}
+            // The scene of the draft, behind its welcome and its prompt: nothing is added when the project shows none.
+            ? <SessionPaneScene hub={scenesHub} context={{ spaceId, projectId, sessionId: null }} baseline={sceneBaseline} systemDark={systemDark} reducedMotion={reducedMotion}
+                withPreview visible observing={view === "workspace" && !settingsOpen} focused paletteKey={paletteKey}>
+              <NewSessionComposer key={draftScope} epoch={owned ? status?.hostEpoch ?? null : null} place={draftPlaceControl}
                 // The prompt of a new session is the tab shown once the keyboard or the pointer is in it, beside a tab that is no session too.
                 onActivate={() => { if (fileTabs.active) activateFile(null); }}
                 // A session of another machine works in a folder of that machine: the chips of the folder of the project here are not shown.
@@ -8306,7 +8377,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                        onClick={() => { invalidateCreation(); setDraftHandoffNotice("Transfer canceled locally. Creation may still complete; original text retained. Inspect sessions; nothing sent."); }} />}
                   </> }} />
                 </SkillChoicesContext.Provider></ArtifactTypesContext.Provider>
-               </NewSessionComposer>
+               </NewSessionComposer></SessionPaneScene>
             // A listed session whose recorded project or folder is not the one it is listed under has no tab.
             : snapshot && !selectedTab(snapshot, projectId, sessionId)
               ? <NonIdealState className="session-unavailable" icon={<AppIcon name="error" size={32} />} title={t("Session unavailable")}
@@ -8320,7 +8391,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       search={{ entries: searchableSettingEntries, source: settingValues, revision: settingsRevision, focusOnOpen: settingsFocusSearch.current, resetRef: resetSettingsSearch }}>
       {settingsSection === "appearance" ? <ConfigurationPanel preferences={{ theme, setTheme, darker, setDarker,
         schemes: { colorScheme, setColorScheme, shownScheme, variant, customSchemes, library: schemeLibrary, preview: appearancePreview, platform: demoMode ? null : shellPreferences?.platform ?? null,
-          onOpenFolder: owned ? openColorSchemeFolder : undefined }, sort: projectSort, setSort: setProjectSort, desktopCollapsed: railState.desktopCollapsed, setDesktopCollapsed, notices: preferenceNotices, recentSessionCount, setRecentSessionCount: setRecentSessionCount, subAgentCount, setSubAgentCount,
+          onOpenFolder: owned ? openColorSchemeFolder : undefined },
+        scenes: owned && !scenesDisabled ? { hub: scenesHub, context: sceneContext, effective: activeScene, onOpenPicker: () => openActiveScenePicker() } : undefined, sort: projectSort, setSort: setProjectSort, desktopCollapsed: railState.desktopCollapsed, setDesktopCollapsed, notices: preferenceNotices, recentSessionCount, setRecentSessionCount: setRecentSessionCount, subAgentCount, setSubAgentCount,
         titleBarButtons, setTitleBarButtons, sessionWidth, setSessionWidth }} />
       : settingsSection === "windows" ? <WindowSettings hub={windowsHub} state={windowsState} />
       : settingsSection === "general" ? <GeneralSettings
@@ -8695,7 +8767,13 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       }}
       onDraft={request => { void withPluginComposer(request.sessionId ?? null, () => askPluginComposer("draft", request.sessionId ?? null, request.text ?? "")); }}
       onOpenSession={sessionId => showHostSession.current(sessionId)} />
-  </div></ReviewsListOpenerContext.Provider></ReviewOpenerContext.Provider></ReviewsHubContext.Provider></LocalSearchContext.Provider></NewSessionBesideContext.Provider></SessionFolderSwitchContext.Provider></SessionListRefreshContext.Provider></ExternalOpenerContext.Provider></OpenRunContext.Provider></OpenBrowserContext.Provider></OpenEditorContext.Provider></TerminalPasteContext.Provider></OpenTerminalContext.Provider></ShowChangesContext.Provider></SessionWidthContext.Provider></MarkdownLinkFilesContext.Provider></MarkdownChartDataContext.Provider></MarkdownImagesContext.Provider></MessageLinksContext.Provider></SkillChoicesContext.Provider></ArtifactShellContext.Provider></ArtifactTypesContext.Provider></TaskReferencesContext.Provider></ReferenceSourcesContext.Provider></SessionLinkHostContext.Provider></SessionLinksContext.Provider></PullRequestSettingsContext.Provider></PluginButtonsActiveContext.Provider></PluginButtonsContext.Provider></PluginHostBridgeContext.Provider></PluginUiContext.Provider></ProviderBrandsContext.Provider></SpeechContext.Provider></HostReadsContext.Provider></DiagramSourceEditorContext.Provider></MemorySpaceContext.Provider></OpenMemorySettingsContext.Provider></SnippetsContext.Provider></ShellLanguageContext.Provider>;
+    {scenePicker && owned && <ScenePickerWindow hub={scenesHub} context={scenePicker.context} baseline={sceneBaseline} systemDark={systemDark} reducedMotion={reducedMotion}
+      initialTarget={scenePicker.target} spaceName={scenePicker.spaceName} projectName={scenePicker.projectName} hasSession={!!scenePicker.context.sessionId}
+      canEditSpace={spacesState.available && !!mutation?.capability.canMutate()} canEditProject={!!scenePicker.context.projectId && !!mutation?.capability.canMutate()}
+      onClose={() => setScenePicker(null)}
+      // A draft of the project in front, with the prompt that creates a scene: the agent reads the codealta-scenes skill from it.
+      onCreateWithCodeAlta={!secondary && snapshot && !selectedProject?.archived ? prompt => { setScenePicker(null); closeSettings(); selectProject(projectId); editLocalDraft(prompt); focusPromptSoon(); } : undefined} />}
+  </div></ScenePickerOpenerContext.Provider></ScenesHubContext.Provider></ReviewsListOpenerContext.Provider></ReviewOpenerContext.Provider></ReviewsHubContext.Provider></LocalSearchContext.Provider></NewSessionBesideContext.Provider></SessionFolderSwitchContext.Provider></SessionListRefreshContext.Provider></ExternalOpenerContext.Provider></OpenRunContext.Provider></OpenBrowserContext.Provider></OpenEditorContext.Provider></TerminalPasteContext.Provider></OpenTerminalContext.Provider></ShowChangesContext.Provider></SessionWidthContext.Provider></MarkdownLinkFilesContext.Provider></MarkdownChartDataContext.Provider></MarkdownImagesContext.Provider></MessageLinksContext.Provider></SkillChoicesContext.Provider></ArtifactShellContext.Provider></ArtifactTypesContext.Provider></TaskReferencesContext.Provider></ReferenceSourcesContext.Provider></SessionLinkHostContext.Provider></SessionLinksContext.Provider></PullRequestSettingsContext.Provider></PluginButtonsActiveContext.Provider></PluginButtonsContext.Provider></PluginHostBridgeContext.Provider></PluginUiContext.Provider></ProviderBrandsContext.Provider></SpeechContext.Provider></HostReadsContext.Provider></DiagramSourceEditorContext.Provider></MemorySpaceContext.Provider></OpenMemorySettingsContext.Provider></SnippetsContext.Provider></ShellLanguageContext.Provider>;
 }
 
 // The archived sessions of a catalog, as a text that tells two sets of them apart.

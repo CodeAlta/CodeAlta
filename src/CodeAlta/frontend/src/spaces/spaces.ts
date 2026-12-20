@@ -33,6 +33,10 @@ export type Space = Readonly<{
   identityEmail: string | null;
   /** The cards of the identity it fills. */
   identityParts: readonly IdentityCardName[];
+  /** Whether it sets an appearance of its own (a scene, a theme, surfaces) over the global one. */
+  ownAppearance: boolean;
+  /** How many scenes of its own it keeps in its folder: deleting the space moves them to Global unless asked otherwise. */
+  sceneCount: number;
 }>;
 
 /** A card of the identity of a space. */
@@ -53,7 +57,7 @@ const identifier = (value: unknown): value is string => typeof value === "string
 /** The default space of a window whose host lists none: it holds every project. */
 export const defaultSpace: Space = Object.freeze({ id: defaultSpaceId, name: "Default", description: null, icon: null, color: null, isDefault: true,
   projectIds: Object.freeze([]) as readonly string[], file: null, agentPrompt: null, disabledTools: Object.freeze([]) as readonly string[],
-  ownTiers: false, ownAdaptive: false, identityEmail: null, identityParts: Object.freeze([]) as readonly IdentityCardName[] });
+  ownTiers: false, ownAdaptive: false, identityEmail: null, identityParts: Object.freeze([]) as readonly IdentityCardName[], ownAppearance: false, sceneCount: 0 });
 
 /**
  * The spaces as the host lists them: the default one first, each once. What is not a space is left out, and a
@@ -71,7 +75,8 @@ export function readSpaces(items: readonly SpaceItem[] | null | undefined): read
       agentPrompt: text(item.agentPrompt, 128) ? item.agentPrompt : null,
       disabledTools: toolNames(item.disabledTools), ownTiers: item.ownTiers === true, ownAdaptive: item.ownAdaptive === true,
       identityEmail: text(item.identityEmail, 256) ? item.identityEmail : null,
-      identityParts: (["git", "github", "jira", "cli"] as const).filter(part => Array.isArray(item.identityParts) && item.identityParts.includes(part)) });
+      identityParts: (["git", "github", "jira", "cli"] as const).filter(part => Array.isArray(item.identityParts) && item.identityParts.includes(part)),
+      ownAppearance: item.ownAppearance === true, sceneCount: Number.isInteger(item.sceneCount) && item.sceneCount! > 0 ? Math.min(item.sceneCount!, 999) : 0 });
   }
   const first = spaces.findIndex(space => space.isDefault);
   if (first < 0) return [defaultSpace, ...spaces];
@@ -92,6 +97,7 @@ export function sameSpaces(left: readonly Space[], right: readonly Space[]): boo
     return space.id === other.id && space.name === other.name && space.description === other.description && space.icon === other.icon
       && space.color === other.color && space.file === other.file && space.agentPrompt === other.agentPrompt && space.disabledTools.join("\n") === other.disabledTools.join("\n")
       && space.ownTiers === other.ownTiers && space.ownAdaptive === other.ownAdaptive && space.identityEmail === other.identityEmail && space.identityParts.join() === other.identityParts.join()
+      && space.ownAppearance === other.ownAppearance && space.sceneCount === other.sceneCount
       && space.projectIds.length === other.projectIds.length
       && space.projectIds.every((id, at) => id === other.projectIds[at]);
   });

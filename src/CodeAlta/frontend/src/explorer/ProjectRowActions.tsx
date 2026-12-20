@@ -58,6 +58,8 @@ export type ProjectRowAuthority = {
   security?: (project: WorkspaceProject, close: () => void) => ReactNode;
   /** The labels of a project, chosen in a popover beside its row. Absent where the host keeps no labels. */
   labels?: (project: WorkspaceProject, close: () => void) => ReactNode;
+  /** The appearance of a project (its scene, its theme), in a popover beside its row. Absent where the window shows no scenes. */
+  appearance?: (project: WorkspaceProject, close: () => void) => ReactNode;
 };
 type Review = { project: WorkspaceProject; context: ProjectRowContext; origin: HTMLButtonElement;
   row: HTMLLIElement; details: boolean; opening: boolean };
@@ -81,7 +83,7 @@ export function ProjectRowActions({ project, authority, favorite, drop, drag, ch
   const review = useRef<Review | null>(null);
   const [shown, setShown] = useState<Review | null>(null);
   // The form shown beside the row once the menu is closed, and its project: its labels, its pseudonymization or its sandbox.
-  const [beside, setBeside] = useState<Readonly<{ form: "labels" | "security" | "sandbox"; project: WorkspaceProject }> | null>(null);
+  const [beside, setBeside] = useState<Readonly<{ form: "labels" | "security" | "sandbox" | "appearance"; project: WorkspaceProject }> | null>(null);
   // The form goes with what offers it (a plugin turned off, a host that left): it does not come back by itself when
   // that is offered again. The sandbox and the pseudonymization are not offered for an archived project.
   const offered = !!beside && !!authority?.[beside.form] && (beside.form === "labels" || !project.archived);
@@ -200,6 +202,12 @@ export function ProjectRowActions({ project, authority, favorite, drop, drag, ch
     dismiss();
     setBeside({ form: "labels", project: value.project });
   }
+  function appearanceAction(original: Review) {
+    const value = review.current;
+    if (!value || value !== original || value.details || !latest.current?.appearance || !current(value) || modalDialogOpen()) return;
+    dismiss();
+    setBeside({ form: "appearance", project: value.project });
+  }
   // A form closes itself only: one that ends a save after another took its place leaves that one open.
   function closeBeside(form: typeof beside) {
     if (besideNow.current !== form) return;
@@ -274,6 +282,7 @@ export function ProjectRowActions({ project, authority, favorite, drop, drag, ch
           onSelect: () => setFavorite(visible, !favorite.value) }] : []),
         { key: "details", label: t("Details"), icon: "info", onSelect: () => action("details", visible) },
         ...(authority?.labels ? [{ key: "labels", label: `${t("Labels")}…`, icon: "tag" as const, onSelect: () => labelsAction(visible) }] : []),
+        ...(authority?.appearance && !project.archived ? [{ key: "appearance", label: `${t("Appearance")}…`, icon: "images" as const, onSelect: () => appearanceAction(visible) }] : []),
         ...(authority?.worktrees && !project.archived && !project.noRepository ? [{ key: "worktrees", label: `${t("Worktrees")}…`, icon: "worktree" as const, onSelect: () => worktreesAction(visible) }] : []),
         ...(authority?.subProjects && !project.archived ? subProjectWindows(project).map(window => ({
           key: window === "own" ? "subprojects" : "subprojects-repository", label: t(window === "own" ? "Sub-projects…" : "Sub-projects of the repository…"),
@@ -301,6 +310,7 @@ export function ProjectRowActions({ project, authority, favorite, drop, drag, ch
       ]} />}
     {beside?.form === "labels" && authority?.labels?.(beside.project, () => closeBeside(beside))}
     {beside?.form === "security" && authority?.security?.(beside.project, () => closeBeside(beside))}
+    {beside?.form === "appearance" && authority?.appearance?.(beside.project, () => closeBeside(beside))}
     {beside?.form === "sandbox" && authority?.sandbox && <ProjectSandboxPopover epoch={authority.sandbox.epoch} api={authority.sandbox.api} projectId={beside.project.id}
       projectName={beside.project.name} onClose={() => closeBeside(beside)} />}
     {visible?.details && visible.context.snapshot && <ProjectDetailsDialog project={visible.project} snapshot={visible.context.snapshot}

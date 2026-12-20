@@ -1,0 +1,188 @@
+/* Session scenes: the picture behind a draft or a running session, the translucent surfaces over it, the card of
+   Settings › Appearance, the picker window, and the appearance of a space or a project. Nothing here applies to a pane
+   without a scene: such a pane has no `.session-scene-host` and keeps its usual, opaque surfaces. */
+
+/* The host fills the tab; the backdrop is absolute behind, the pane absolute in front, so that the percentage heights of
+   the workspace resolve as they do without the layer. Strict containment keeps the backdrop out of the title bar and out
+   of the layout of the rest of the window (#164). */
+.session-scene-host { position: relative; flex: 1 1 auto; height: 100%; min-height: 0; min-width: 0; isolation: isolate; }
+.session-scene-foreground { position: absolute; inset: 0; z-index: 1; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.scene-backdrop { position: absolute; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; contain: strict; background: var(--scene-fill, var(--bg)); }
+.scene-backdrop-image, .scene-backdrop-canvas, .scene-backdrop-tile { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
+.scene-backdrop-image { user-select: none; }
+.scene-backdrop-tile { background-repeat: repeat; }
+/* The shader draws over the picture; its canvas fades in once the first frame is drawn. */
+.scene-backdrop-canvas { transition: opacity .35s ease; }
+/* Artwork whose tone opposes the theme gets a wash of the theme's background: a dark painting under a light theme,
+   a bright one under a dark theme. */
+.scene-backdrop::after { content: ""; position: absolute; inset: 0; background: transparent; }
+.scene-backdrop[data-veil="on"]::after { background: color-mix(in srgb, var(--bg) 40%, transparent); }
+
+/* The reading surfaces over a scene: tinted once, with the panel of the active palette, never with a color of the scene.
+   `--scene-card-surface` is applied where the cards paint their base today (style.css); the semantic tint and the
+   hover, border and elevation of timelineEmphasis.css are mixed over it as before. */
+.session-scene-host[data-has-scene="true"] {
+  --scene-card-surface: color-mix(in srgb, var(--panel) var(--scene-timeline-opacity, 84%), transparent);
+  --scene-group-surface: color-mix(in srgb, var(--panel-2) calc(var(--scene-timeline-opacity, 84%) * .6), transparent);
+  --scene-firm-surface: color-mix(in srgb, var(--panel-2) max(var(--scene-timeline-opacity, 84%), 94%), transparent);
+  /* Muted text is firmed up a quarter of the way to the text color: over a card at the default opacity it then keeps
+     4.5:1 whatever pixel of the picture shows through (sceneContrast.test.ts), where the palette's muted gray alone
+     falls to about 4.1:1 over pure white (dark) or pure black (light). */
+  --muted: color-mix(in srgb, var(--bp-palette-gray-4) 75%, var(--text));
+}
+:root[data-theme="light"] .session-scene-host[data-has-scene="true"] { --muted: color-mix(in srgb, var(--bp-palette-gray-1) 75%, var(--text)); }
+.session-scene-host[data-has-scene="true"] .session-workspace,
+.session-scene-host[data-has-scene="true"] .session-timeline-area,
+.session-scene-host[data-has-scene="true"] .timeline-scroll,
+.session-scene-host[data-has-scene="true"] .conversation,
+.session-scene-host[data-has-scene="true"] .messages { background: transparent; }
+.session-scene-host[data-has-scene="true"] .timeline-message {
+  background: color-mix(in srgb, var(--card-color, var(--muted)) var(--entry-active-tint, 8%), var(--scene-card-surface));
+}
+.session-scene-host[data-has-scene="true"] .timeline-tool-group { background: var(--entry-active-background, var(--scene-group-surface)); }
+.session-scene-host[data-has-scene="true"] .timeline-tool-group > .message { background: var(--scene-card-surface); }
+/* Code, tables and errors stay firm: syntax colors and diagnostics never lose their contrast to the scene. */
+.session-scene-host[data-has-scene="true"] .markdown-content pre,
+.session-scene-host[data-has-scene="true"] .markdown-content table,
+.session-scene-host[data-has-scene="true"] .timeline-message.message-error,
+.session-scene-host[data-has-scene="true"] .timeline-message[data-entry-type="attention"] { background: var(--scene-firm-surface); }
+
+/* The prompt: one frosted surface, with transparent editor internals so that nothing stacks over it. */
+.session-scene-host[data-has-scene="true"] .owned-session.prompt-surface {
+  --prompt-editor-background: transparent;
+  background: color-mix(in srgb, var(--panel) var(--scene-prompt-opacity, 88%), transparent);
+  -webkit-backdrop-filter: blur(var(--scene-prompt-blur, 8px));
+  backdrop-filter: blur(var(--scene-prompt-blur, 8px));
+  border: 1px solid color-mix(in srgb, var(--line-strong) 80%, transparent);
+}
+.session-scene-host[data-has-scene="true"] .prompt-surface .prompt-editor { border: 1px solid var(--line-strong); background: color-mix(in srgb, var(--bg) 28%, transparent); }
+
+/* The welcome of a draft: a frosted pill the size of its text, so that the scene is seen around it. */
+.session-scene-host[data-has-scene="true"] .new-session-welcome { display: flex; flex-direction: column; }
+.session-scene-host[data-has-scene="true"] .welcome-content {
+  min-height: auto; width: fit-content; max-width: min(560px, 100%); margin: auto; padding: 28px 32px; box-sizing: border-box;
+  border: 1px solid color-mix(in srgb, var(--line-strong) 70%, transparent); border-radius: 18px;
+  background: color-mix(in srgb, var(--panel) var(--scene-timeline-opacity, 84%), transparent);
+  -webkit-backdrop-filter: blur(var(--scene-prompt-blur, 8px)); backdrop-filter: blur(var(--scene-prompt-blur, 8px)); box-shadow: var(--shadow);
+}
+.session-scene-host[data-has-scene="true"] .welcome-content .welcome-subtitle { color: var(--text); }
+
+/* More contrast asked of the system: the picture goes, and every surface is opaque again, whatever the sliders say
+   (the values are set inline on the host; !important is what wins over them). */
+@media (prefers-contrast: more), (forced-colors: active) {
+  .scene-backdrop { display: none; }
+  .session-scene-host[data-has-scene="true"] { --scene-timeline-opacity: 100% !important; --scene-prompt-opacity: 100% !important; --scene-prompt-blur: 0px !important; }
+}
+
+/* Settings › Appearance › Scene: the card of the active scene and its controls. */
+.scene-settings-current { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.scene-thumbnail { position: relative; flex: none; display: grid; place-items: center; aspect-ratio: 16 / 9; width: 128px; overflow: hidden; border: 1px solid var(--line); border-radius: 8px; background: var(--scene-fill, var(--panel-2)); color: var(--muted); }
+.scene-thumbnail > img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.scene-thumbnail[data-size="large"] { width: 100%; }
+.scene-thumbnail-mark { position: absolute; right: 6px; bottom: 6px; display: inline-flex; gap: 4px; }
+.scene-thumbnail-mark > span { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; background: color-mix(in srgb, var(--bp-palette-black, #000) 55%, transparent); color: #fff; }
+.scene-settings-current-text { display: grid; gap: 3px; min-width: 0; }
+.scene-settings-current-text strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scene-settings-current-text .settings-field-help { margin: 0; }
+.scene-badges { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.scene-badge { display: inline-flex; align-items: center; gap: 3px; padding: 1px 6px; border-radius: 999px; background: var(--panel-3, var(--panel-2)); color: var(--muted); font-size: 11px; line-height: 16px; white-space: nowrap; }
+.scene-badge[data-kind="warning"] { background: color-mix(in srgb, var(--yellow, #d9822b) 18%, transparent); color: var(--text); }
+.scene-badge[data-kind="accent"] { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--text); }
+.scene-settings-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.scene-opacity-field { display: flex; flex: none; align-items: center; gap: 12px; width: 340px; max-width: 100%; }
+.scene-opacity-field output { min-width: 4ch; font-variant-numeric: tabular-nums; text-align: end; }
+.scene-opacity-slider { flex: 1 1 auto; min-width: 0; }
+.scene-opacity-slider .bp6-slider { min-width: 0; }
+.scene-opacity-slider .bp6-slider-label { display: none; }
+.scene-readability { display: flex; align-items: center; gap: 6px; }
+.scene-readability > svg { flex: none; color: var(--yellow, #d9822b); }
+.scene-settings-hint { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.scene-settings-hint .bp6-button { padding: 0 4px; min-height: 20px; font-size: 12px; }
+@container (max-width: 480px) {
+  .scene-settings-current { flex-direction: column; align-items: stretch; }
+  .scene-thumbnail { width: 100%; }
+  .scene-opacity-field { width: 100%; }
+}
+
+/* The picker window: the grid of the scenes on the left, the live stage and its controls on the right. */
+.scene-picker-dialog .app-window-body { display: flex; flex-direction: column; min-height: 0; padding: 0; }
+.scene-picker { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 38%); grid-template-rows: auto minmax(0, 1fr) auto; height: 100%; min-height: 0; }
+.scene-picker-top { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.scene-picker-target { display: flex; align-items: center; gap: 6px; }
+.scene-picker-target .bp6-html-select { min-width: 160px; }
+.scene-picker-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.scene-picker-filters .bp6-input-group { width: 200px; max-width: 100%; }
+.scene-picker-chips { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.scene-chip { padding: 2px 10px; border: 1px solid var(--line); border-radius: 999px; background: transparent; color: var(--muted); font: inherit; font-size: 12px; line-height: 18px; cursor: pointer; }
+.scene-chip:hover { border-color: var(--line-strong); color: var(--text); }
+.scene-chip[aria-pressed="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--text); }
+.scene-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.scene-picker-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 10px; align-content: start; min-height: 0; padding: 12px 14px; overflow-y: auto; border-right: 1px solid var(--line); }
+.scene-picker-empty { grid-column: 1 / -1; padding: 24px 8px; color: var(--muted); text-align: center; }
+.scene-card { position: relative; display: grid; gap: 6px; padding: 6px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); font: inherit; text-align: start; cursor: pointer; }
+.scene-card:hover { border-color: var(--line-strong); background: var(--panel-2); }
+.scene-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.scene-card[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.scene-card .scene-thumbnail { width: 100%; border-radius: 6px; }
+.scene-card-title { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12.5px; font-weight: 500; }
+.scene-card-title > span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scene-card-title > svg { flex: none; color: var(--muted); }
+.scene-card-scheme { flex: none; width: 10px; height: 10px; border-radius: 50%; border: 1px solid color-mix(in srgb, var(--text) 25%, transparent); }
+.scene-card-meta { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 18px; }
+.scene-card-menu.bp6-button { position: absolute; top: 10px; right: 10px; min-width: 24px; min-height: 24px; padding: 0; background: color-mix(in srgb, var(--bp-palette-black, #000) 45%, transparent); color: #fff; opacity: 0; }
+.scene-card:hover .scene-card-menu.bp6-button, .scene-card:focus-within .scene-card-menu.bp6-button, .scene-card-menu.bp6-button[aria-expanded="true"] { opacity: 1; }
+.scene-card-none .scene-thumbnail { background: repeating-linear-gradient(45deg, var(--panel-2) 0 8px, var(--panel) 8px 16px); }
+.scene-card-inherit .scene-thumbnail { background: var(--panel-2); }
+.scene-picker-side { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; }
+.scene-stage-tabs { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 14px 0; }
+.scene-stage { position: relative; aspect-ratio: 16 / 10; margin: 10px 14px 0; overflow: hidden; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); isolation: isolate; container-type: inline-size; }
+.scene-stage > .scene-backdrop { position: absolute; inset: 0; }
+.scene-stage-content { position: relative; z-index: 1; display: flex; flex-direction: column; height: 100%; min-height: 0; padding: 10px; box-sizing: border-box; }
+.scene-stage-content .scene-stage-cards { flex: 1 1 auto; display: grid; align-content: start; gap: 6px; min-height: 0; overflow: hidden; }
+.scene-stage-card { padding: 7px 10px; border: 1px solid var(--line); border-left: 2px solid var(--card-color, var(--muted)); border-radius: 6px; background: color-mix(in srgb, var(--panel) var(--scene-timeline-opacity, 84%), transparent); font-size: 11.5px; line-height: 1.45; }
+.scene-stage-card strong { display: block; margin-bottom: 2px; color: var(--card-color, var(--text)); font-size: 11px; }
+.scene-stage-card pre { margin: 4px 0 0; padding: 6px 8px; border-radius: 5px; background: color-mix(in srgb, var(--panel-2) max(var(--scene-timeline-opacity, 84%), 94%), transparent); font: 10.5px/1.4 var(--code-font, monospace); white-space: pre-wrap; }
+.scene-stage-card[data-kind="user"] { --card-color: var(--user-accent, var(--accent)); }
+.scene-stage-card[data-kind="assistant"] { --card-color: var(--accent); }
+.scene-stage-card[data-kind="tool"] { --card-color: var(--muted); }
+.scene-stage-welcome { display: grid; place-items: center; flex: 1 1 auto; min-height: 0; }
+.scene-stage-pill { padding: 12px 18px; border: 1px solid color-mix(in srgb, var(--line-strong) 70%, transparent); border-radius: 14px; background: color-mix(in srgb, var(--panel) var(--scene-timeline-opacity, 84%), transparent); -webkit-backdrop-filter: blur(var(--scene-prompt-blur, 8px)); backdrop-filter: blur(var(--scene-prompt-blur, 8px)); color: var(--muted); font-size: 11.5px; text-align: center; }
+.scene-stage-pill strong { display: block; margin-bottom: 4px; color: var(--text); font-size: 13px; letter-spacing: .04em; }
+.scene-stage-prompt { flex: none; margin-top: 8px; padding: 8px; border: 1px solid color-mix(in srgb, var(--line-strong) 80%, transparent); border-radius: 10px; background: color-mix(in srgb, var(--panel) var(--scene-prompt-opacity, 88%), transparent); -webkit-backdrop-filter: blur(var(--scene-prompt-blur, 8px)); backdrop-filter: blur(var(--scene-prompt-blur, 8px)); }
+.scene-stage-prompt-editor { height: 34px; border: 1px solid var(--line-strong); border-radius: 7px; background: color-mix(in srgb, var(--bg) 28%, transparent); }
+.scene-stage-prompt-bar { display: flex; justify-content: space-between; margin-top: 6px; }
+.scene-stage-prompt-bar > span { width: 56px; height: 8px; border-radius: 4px; background: color-mix(in srgb, var(--muted) 35%, transparent); }
+.scene-stage-prompt-bar > span:last-child { width: 22px; background: var(--accent); }
+.scene-stage-empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font-size: 12px; }
+.scene-side-section { display: grid; gap: 8px; padding: 12px 14px; border-top: 1px solid var(--line); }
+.scene-side-section:first-of-type { border-top: 0; }
+.scene-side-section h3 { margin: 0; font-size: 13px; font-weight: 600; }
+.scene-side-section .settings-field-help { margin: 0; }
+.scene-side-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
+.scene-side-row > label { color: var(--text); font-size: 12.5px; }
+.scene-side-row .bp6-control { margin: 0; }
+.scene-side-description { margin: 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.scene-side-section .scene-opacity-field { width: 100%; }
+.scene-shader-source { max-height: 220px; margin: 0; padding: 8px 10px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); font: 11px/1.45 var(--code-font, monospace); white-space: pre; }
+.scene-shader-digest { display: block; overflow-wrap: anywhere; font: 11px/1.4 var(--code-font, monospace); color: var(--muted); }
+.scene-picker-footer { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--line); }
+.scene-picker-footer > span { display: flex; flex-wrap: wrap; gap: 6px; }
+@media (max-width: 860px) {
+  .scene-picker { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto auto; }
+  .scene-picker-grid { border-right: 0; border-bottom: 1px solid var(--line); }
+  .scene-picker-side { max-height: 46vh; }
+}
+
+/* The appearance of a space or a project: a form of the same rows as Settings. */
+.scene-scope-form { display: grid; gap: 10px; }
+.scene-scope-row { display: grid; grid-template-columns: minmax(120px, 1fr) auto; align-items: center; gap: 6px 12px; }
+.scene-scope-row > label { font-size: 12.5px; }
+.scene-scope-row .bp6-html-select select { min-width: 180px; }
+.scene-scope-row .bp6-control { margin: 0; }
+.scene-project-form { width: min(380px, calc(100vw - 32px)); padding: 12px 14px 10px; }
+.scene-project-form h4 { margin: 0 0 8px; color: var(--muted); font-size: 11px; letter-spacing: .06em; text-transform: uppercase; }
+.scene-project-form .scene-project-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-top: 10px; }
+.scene-repo-review { display: grid; gap: 6px; margin-top: 10px; padding: 10px; border: 1px solid color-mix(in srgb, var(--yellow, #d9822b) 45%, var(--line)); border-radius: 8px; background: color-mix(in srgb, var(--yellow, #d9822b) 8%, transparent); }
+.scene-repo-review dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; margin: 0; font-size: 12px; }
+.scene-repo-review dt { color: var(--muted); }
+.scene-repo-review dd { margin: 0; overflow-wrap: anywhere; }

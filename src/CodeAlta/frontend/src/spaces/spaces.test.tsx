@@ -30,7 +30,10 @@ test("the spaces are read as the host lists them, the default one first, and wha
     item("work", ["z"]), { ...item("bad"), id: "Not An Id" }, { ...item("noname"), name: "" }, null as unknown as SpaceItem,
     item("odd", ["a", 7 as unknown as string, ""], { color: "blue", icon: "" })]);
   assert.deepEqual(spaces.map(space => space.id), ["default", "work", "odd"]);
-  assert.deepEqual(spaces[1], { id: "work", name: "Work", description: "Paid work", icon: "briefcase", color: "#2D72D2", isDefault: false, projectIds: ["a", "b"], file: "C:\\alta\\spaces\\work.md", agentPrompt: null, disabledTools: [], ownTiers: false, ownAdaptive: false, identityEmail: null, identityParts: [] });
+  assert.deepEqual(spaces[1], { id: "work", name: "Work", description: "Paid work", icon: "briefcase", color: "#2D72D2", isDefault: false, projectIds: ["a", "b"], file: "C:\\alta\\spaces\\work.md", agentPrompt: null, disabledTools: [], ownTiers: false, ownAdaptive: false, identityEmail: null, identityParts: [], ownAppearance: false, sceneCount: 0 });
+  // The appearance of a space and the scenes of its folder are read as the host says them, bounded.
+  assert.deepEqual(readSpaces([item("default"), item("art", [], { ownAppearance: true, sceneCount: 3 }), item("odd", [], { sceneCount: -2 })]).slice(1).map(space => [space.ownAppearance, space.sceneCount]), [[true, 3], [false, 0]]);
+  assert.equal(sameSpaces(readSpaces([item("default"), item("art", [], { sceneCount: 1 })]), readSpaces([item("default"), item("art", [], { sceneCount: 2 })])), false);
   assert.deepEqual([spaces[2].projectIds, spaces[2].color, spaces[2].icon], [["a"], null, null]);
   assert.equal(spaces[0].isDefault, true);
   // A list without a default space gets one: the window always has a space that holds every project.
@@ -584,6 +587,9 @@ test("a card of the overview sums up its space on one line, and opens its page, 
   assert.equal(status("newSessions", spaces[0]), "Usual settings");
   assert.equal(status("tools"), "1 off");
   assert.equal(status("tools", spaces[0]), "None off");
+  assert.equal(status("appearance", spaces[0]), "Usual settings");
+  assert.equal(status("appearance", readSpaces([item("default"), item("art", [], { ownAppearance: true, sceneCount: 1 })])[1]), "Own appearance · 1 scene");
+  assert.equal(status("appearance", readSpaces([item("default"), item("art", [], { sceneCount: 4 })])[1]), "4 scenes");
   assert.equal(status("identity"), "alex@contoso.example");
   assert.equal(status("identity", readSpaces([item("default"), item("home", [], { identityParts: ["github"] })])[1]), "GitHub");
   assert.equal(status("identity", spaces[0]), "Usual settings");
@@ -612,7 +618,7 @@ test("a card of the overview sums up its space on one line, and opens its page, 
   const tabs = [...general.matchAll(/data-space-section="(\w+)".*?space-section-tab-title">([^<]+)<\/span>(?:<span class="space-section-tab-status">([^<]+)<\/span>)?/g)]
     .map(match => [match[1], match[2], match[3] ?? null]);
   assert.deepEqual(tabs, [["general", "General", null], ["projects", "Projects", "2"], ["resources", "Resources", "Claude Business +1 · 2 MCP · 1 skill"],
-    ["newSessions", "New sessions", "reviewer · Own model tiers · Own Adaptive settings"], ["tools", "Tools", "1 off"], ["identity", "Identity", "alex@contoso.example"]]);
+    ["newSessions", "New sessions", "reviewer · Own model tiers · Own Adaptive settings"], ["appearance", "Appearance", "Usual settings"], ["tools", "Tools", "1 off"], ["identity", "Identity", "alex@contoso.example"]]);
   assert.match(general, /data-space-section="general" aria-selected="true"/);
   assert.match(general, /value="Work"/);
   assert.doesNotMatch(general, /<h2[^>]*>Projects</, "Only the chosen section is shown.");

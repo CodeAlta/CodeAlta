@@ -15,7 +15,8 @@ export type CommandId =
   | "previousProject" | "nextProject" | "renameProject" | "refreshStatuses" | "zoomIn" | "zoomOut" | "resetZoom" | "exit"
   | "spaces" | "newSpace" | "goToSpace" | "previousSpace" | "nextSpace" | "moveSession" | "viewChanges" | "reviewChanges"
   | "openInVsCode" | "copyResumeCommand" | "runInTerminal"
-  | "newWorktreeSession" | "newCloudSession" | "bringCloudSession" | "continueHere" | "openOnClaudeAi";
+  | "newWorktreeSession" | "newCloudSession" | "bringCloudSession" | "continueHere" | "openOnClaudeAi"
+  | "chooseScene" | "toggleSceneAnimation" | "disableScene";
 export type CommandCategory = "General" | "Prompt" | "Session" | "Navigation" | "Inspection";
 export type CommandDefinition = Readonly<{
   id: CommandId;
@@ -82,6 +83,11 @@ export const commandDefinitions: readonly CommandDefinition[] = Object.freeze([
   { id: "plugins", name: "plugins", label: "Plugins", description: "Enable or disable plugins.", category: "General", keys: ["Ctrl+G Ctrl+N"], search: "plugin" },
   { id: "mcp", name: "mcp", label: "MCP Servers", description: "Add and edit Model Context Protocol servers.", category: "General", keys: ["Ctrl+G Ctrl+Y"], search: "model context protocol servers tools" },
   { id: "settings", name: "settings", label: "Workspace Settings", description: "Theme, language and navigator preferences.", category: "General", keys: ["Ctrl+G Ctrl+W", "Ctrl+,"], search: "workspace_settings appearance" },
+  { id: "chooseScene", name: "scene", label: "Choose Scene…", description: "Choose the scene behind the sessions: a picture, a shader, or none.", category: "General",
+    search: "scene background backdrop wallpaper shader picture appearance choose_scene" },
+  { id: "toggleSceneAnimation", name: "scene_animation", label: "Toggle Scene Animation", description: "Play or pause the animation of the scene behind the sessions.", category: "General",
+    search: "scene animation shader play pause motion toggle_scene_animation" },
+  { id: "disableScene", name: "scene_off", label: "Disable Scene", description: "Show no scene behind the sessions.", category: "General", search: "scene background off none disable clear reset disable_scene" },
   { id: "config", name: "config", label: "Configuration File", description: "Edit the global configuration file.", category: "General", search: "config.toml" },
   { id: "prompts", name: "prompt", label: "Agent Prompts", description: "Create and edit agent and system prompts.", category: "General", keys: ["Ctrl+G Ctrl+H"], search: "prompts agent_prompt instructions system_prompt" },
   { id: "providers", name: "model_providers", label: "Model Providers", description: "Configure and test model providers.", category: "General", keys: ["Ctrl+G Ctrl+R"], search: "providers" },

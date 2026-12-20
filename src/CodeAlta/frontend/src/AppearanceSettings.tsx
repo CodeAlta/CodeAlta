@@ -7,6 +7,7 @@ import { ColorSchemeSettings } from "./ColorSchemeSettings";
 import type { ProjectSort } from "./explorer/projectRail";
 import { SettingsField as Field } from "./SettingsField";
 import { TimelineEmphasisSetting } from "./timelineEmphasis/TimelineEmphasisSetting";
+import { SceneSettingsCard, type SceneSettingsProps } from "./scenes/SceneSettingsCard";
 import { FocusedTimelineSetting, FoldedImagesSetting } from "./timelineActivity/FocusedTimelineSetting";
 import { FontSettings } from "./fonts/FontSettings";
 import { themeLabel, themes, type Theme, type PreferenceNotices } from "./windowPreferences";
@@ -24,7 +25,7 @@ function SessionWidthSlider({ value, label, onChange }: { value: number; label: 
     value={clampSessionWidth(value)} onChange={next => { if (next !== value) onChange(next); }} handleHtmlProps={{ "aria-label": label }} />;
 }
 
-export function AppearanceSettings({ theme, setTheme, darker, setDarker, schemes, sort, setSort, desktopCollapsed, setDesktopCollapsed, notices, recentSessionCount, setRecentSessionCount, subAgentCount, setSubAgentCount, titleBarButtons, setTitleBarButtons, sessionWidth, setSessionWidth }: {
+export function AppearanceSettings({ theme, setTheme, darker, setDarker, schemes, scenes, sort, setSort, desktopCollapsed, setDesktopCollapsed, notices, recentSessionCount, setRecentSessionCount, subAgentCount, setSubAgentCount, titleBarButtons, setTitleBarButtons, sessionWidth, setSessionWidth }: {
   theme: Theme;
   setTheme: (value: Theme) => void;
   /** Whether the dark theme is the darker one. */
@@ -32,6 +33,8 @@ export function AppearanceSettings({ theme, setTheme, darker, setDarker, schemes
   setDarker: (value: boolean) => void;
   /** The color scheme: the selection, the user's own schemes and what edits them. */
   schemes: Omit<ComponentProps<typeof ColorSchemeSettings>, "notice">;
+  /** The scene behind the sessions; absent in a window that shows none (a fixture, a window without a host). */
+  scenes?: SceneSettingsProps;
   sort: ProjectSort;
   setSort: (value: ProjectSort) => void;
   desktopCollapsed: boolean;
@@ -66,6 +69,7 @@ export function AppearanceSettings({ theme, setTheme, darker, setDarker, schemes
     <ColorSchemeSettings {...schemes}
       notice={notices.scheme && <p role="status" className="notice" data-diagnostic={notices.scheme}>{preferenceNotice(locale, "Color scheme", "Blueprint", notices.scheme)}</p>} />
     </Card>
+    {scenes && <Card className="appearance-settings scene-settings" aria-labelledby="settings-scene-title"><SceneSettingsCard {...scenes} /></Card>}
     <FontSettings />
     <Card className="appearance-settings" aria-labelledby="settings-explorer-title">
     <h2 id="settings-explorer-title">{t("Explorer")}</h2>

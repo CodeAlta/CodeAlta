@@ -251,7 +251,8 @@ export function createSpacesHub(api: SpacesApi, timers: Timers = { set: (run, mi
     update: (id: string, edit: Readonly<{ name?: string | null; description?: string | null; icon?: string | null; color?: string | null }>) =>
       change(host => api.update({ expectedEpoch: host, id, name: edit.name ?? null, description: edit.description ?? null, icon: edit.icon ?? null, color: edit.color ?? null },
         { timeoutMilliseconds: 30_000 })),
-    remove: (id: string) => change(host => api.delete({ expectedEpoch: host, id }, { timeoutMilliseconds: 30_000 })),
+    /** Deletes a space. Its own scenes move to the global folder, unless `deleteScenes` asks to remove them with it. */
+    remove: (id: string, deleteScenes = false) => change(host => api.delete({ expectedEpoch: host, id, deleteScenes }, { timeoutMilliseconds: 30_000 })),
     /**
      * Makes a project join spaces and leave others, in one edit; with `sessions`, its sessions in one space then go to
      * another one. Moving them can take a while: the call waits longer then.

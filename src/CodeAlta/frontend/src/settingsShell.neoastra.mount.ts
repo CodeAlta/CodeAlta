@@ -21,6 +21,8 @@ if (localStorage.getItem("ideFixtureLongLabels") === "true") {
   session.title = session.fullTitle = "Literal Sitzung 日本語 <session> ".repeat(6);
 }
 const unavailable = async () => { throw new Error("test bridge unavailable"); };
+// No scenes in the fixture: the window shows none, and the settings of the scene say the host keeps none.
+export { scenes } from "./demo-api";
 export const storage = {
   readSettings: async () => ({ status: "ok", rootPath: "/fixture/.alta", error: null,
     settings: { clearScratchpadOnStartup: true, retentionEnabled: true, retentionAmount: 3, retentionUnit: "months" } }),

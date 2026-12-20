@@ -5,12 +5,12 @@ import type { ResourceLists } from "./spaceResources";
 import type { ResourceAssignments, Space, SpaceResourceKind } from "./spaces";
 
 /** The sections of the page of a space, in their order. */
-export const spaceSections = Object.freeze(["general", "projects", "resources", "newSessions", "tools", "identity"] as const);
+export const spaceSections = Object.freeze(["general", "projects", "resources", "newSessions", "appearance", "tools", "identity"] as const);
 /** A section of the page of a space. */
 export type SpaceSection = typeof spaceSections[number];
 /** The title of each section. */
 export const spaceSectionTitles: Readonly<Record<SpaceSection, MessageKey>> = Object.freeze({
-  general: "General", projects: "Projects", resources: "Resources", newSessions: "New sessions", tools: "Tools", identity: "Identity",
+  general: "General", projects: "Projects", resources: "Resources", newSessions: "New sessions", appearance: "Appearance", tools: "Tools", identity: "Identity",
 });
 
 /** Where Settings opens the page of a space, and which section of it. */
@@ -95,6 +95,10 @@ export function spaceSectionStatus(section: SpaceSection, space: Space, projectC
     case "newSessions": {
       const parts = [...space.agentPrompt ? [space.agentPrompt] : [], ...space.ownTiers ? [t("Own model tiers")] : [],
         ...space.ownAdaptive ? [t("Own Adaptive settings")] : []];
+      return parts.join(" · ") || t("Usual settings");
+    }
+    case "appearance": {
+      const parts = [...space.ownAppearance ? [t("Own appearance")] : [], ...space.sceneCount > 0 ? [t(space.sceneCount === 1 ? "1 scene" : "{count} scenes", { count: space.sceneCount })] : []];
       return parts.join(" · ") || t("Usual settings");
     }
     case "tools": return space.disabledTools.length > 0 ? t("{count} off", { count: space.disabledTools.length }) : t("None off");

@@ -306,7 +306,7 @@ test("the window shows one space at a time: its projects, its sessions and its o
       assert.equal(await evaluate("document.querySelector('[data-settings-space=work]').getAttribute('aria-current')"), "page", "the navigation marks the space shown");
       // A tab per section, each with what it sets; General is shown first, and alone.
       assert.deepEqual(await evaluate("[...document.querySelectorAll('.space-section-tab')].map(tab=>tab.querySelector('.space-section-tab-title').textContent+':'+(tab.querySelector('.space-section-tab-status')?.textContent ?? ''))"),
-        ["General:", "Projects:1", "Resources:Claude Business", "New sessions:Usual settings", "Tools:None off", "Identity:Usual settings"]);
+        ["General:", "Projects:1", "Resources:Claude Business", "New sessions:Usual settings", "Appearance:Usual settings", "Tools:None off", "Identity:Usual settings"]);
       assert.deepEqual(await evaluate("[...document.querySelectorAll('.space-page .space-section h2')].map(heading=>heading.firstChild.textContent)"), ["General"]);
       assert.equal(await evaluate("document.querySelector('.space-page input.bp6-input').value"), "Work");
       // The head, the tabs and the sections share one width at every size: Show and Delete end where the sections end.
