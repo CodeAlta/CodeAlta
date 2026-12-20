@@ -142,7 +142,8 @@ internal sealed class ScenesService
                         if (normScene is null) return new("invalid", "Invalid scene reference.");
                     }
 
-                    if (request.Motion is { } checkMotion && !DesktopPreferences.IsSceneMotion(checkMotion.Trim().ToLowerInvariant()))
+                    var normMotion = request.Motion is { } checkMotion ? checkMotion.Trim().ToLowerInvariant() : null;
+                    if (normMotion is not null && !DesktopPreferences.IsSceneMotion(normMotion))
                         return new("invalid", "Motion must be auto, on, or off.");
                     if (request.TimelineOpacity is { } checkTl
                         && checkTl is < ScopedAppearance.MinimumTimelineOpacity or > ScopedAppearance.MaximumOpacity)
@@ -151,16 +152,20 @@ internal sealed class ScenesService
                         && checkPr is < ScopedAppearance.MinimumPromptOpacity or > ScopedAppearance.MaximumOpacity)
                         return new("invalid", "Prompt opacity is out of range.");
 
-                    if (!string.IsNullOrWhiteSpace(request.ExpectedRevision)
-                        && !string.Equals(_store.ComputeGlobalRevision(), request.ExpectedRevision, StringComparison.Ordinal))
+                    var applied = shell.TryUpdateScenePreferences(
+                        request.ExpectedRevision,
+                        DesktopSceneStore.ComputeGlobalRevision,
+                        p => p with
+                        {
+                            Scene = normScene ?? p.Scene,
+                            MatchSceneTheme = request.MatchSceneTheme ?? p.MatchSceneTheme,
+                            SceneMotion = normMotion ?? p.SceneMotion,
+                            SceneCustomOpacity = request.CustomOpacity ?? p.SceneCustomOpacity,
+                            SceneTimelineOpacity = request.TimelineOpacity ?? p.SceneTimelineOpacity,
+                            ScenePromptOpacity = request.PromptOpacity ?? p.ScenePromptOpacity,
+                        });
+                    if (!applied)
                         return new("conflict", "Global scene settings changed in another window; reload and try again.");
-
-                    if (normScene is not null) shell.SetScene(normScene);
-                    if (request.MatchSceneTheme is { } match) shell.SetMatchSceneTheme(match);
-                    if (request.Motion is { } motion) shell.SetSceneMotion(motion);
-                    if (request.CustomOpacity is { } customOp) shell.SetSceneCustomOpacity(customOp);
-                    if (request.TimelineOpacity is { } tl) shell.SetSceneTimelineOpacity(tl);
-                    if (request.PromptOpacity is { } pr) shell.SetScenePromptOpacity(pr);
 
                     _store.Notify("selection", normScene ?? request.Scene);
                     return new("ok", null);
@@ -196,15 +201,13 @@ internal sealed class ScenesService
                     var projectId = request.ProjectId.Trim();
                     var next = FromAppearanceDto(request.Appearance);
                     if (next is not null && next.Problem() is { } problem) return new("invalid", problem);
-                    if (!string.IsNullOrWhiteSpace(request.ExpectedRevision))
-                    {
-                        var existing = await _store!.Projects.GetByIdAsync(projectId, cancellationToken).ConfigureAwait(false);
-                        var currentRev = DesktopSceneStore.ComputeAppearanceRevision(existing?.Appearance);
-                        if (!string.Equals(currentRev, request.ExpectedRevision, StringComparison.Ordinal))
-                            return new("conflict", "Project appearance changed elsewhere; reload and try again.");
-                    }
+                    Func<ScopedAppearance?, bool>? expectedCheck = string.IsNullOrWhiteSpace(request.ExpectedRevision)
+                        ? null
+                        : current => string.Equals(DesktopSceneStore.ComputeAppearanceRevision(current), request.ExpectedRevision, StringComparison.Ordinal);
 
-                    var status = await _store!.Projects.UpdateAppearanceAsync(projectId, next?.Sanitized(), cancellationToken).ConfigureAwait(false);
+                    var status = await _store!.Projects.UpdateAppearanceAsync(projectId, next?.Sanitized(), expectedCheck, cancellationToken).ConfigureAwait(false);
+                    if (status == ProjectSpacesStatus.Conflict)
+                        return new("conflict", "Project appearance changed elsewhere; reload and try again.");
                     if (status is not (ProjectSpacesStatus.Updated or ProjectSpacesStatus.Unchanged))
                         return new("write_failed", $"Project appearance could not be saved ({status}).");
                     if (next is { IsEmpty: false }) _store.MarkScopedAppearanceConfigured();
@@ -219,16 +222,30 @@ internal sealed class ScenesService
                     if (project.Archived) return new("invalid", "Archived projects are read-only.");
                     var next = FromAppearanceDto(request.Appearance);
                     if (next is not null && next.Problem() is { } problem) return new("invalid", problem);
-                    if (!string.IsNullOrWhiteSpace(request.ExpectedRevision))
+
+                    // Normalize project-local references to portable `project:<id>` inside `.alta/config.toml` (no machine-specific project IDs).
+                    var sanitized = next?.Sanitized();
+                    if (sanitized?.Scene is { } rawRepoScene
+                        && SceneRef.TryParse(rawRepoScene, out var parsedRepoRef)
+                        && parsedRepoRef.Scope == SceneScope.Project
+                        && !string.IsNullOrWhiteSpace(parsedRepoRef.Owner)
+                        && string.Equals(parsedRepoRef.Owner, project.Id, StringComparison.OrdinalIgnoreCase))
                     {
-                        var (_, currentDigest, _) = _store.LoadRepoAppearance(project);
-                        var currentRev = currentDigest?[..Math.Min(16, currentDigest.Length)] ?? "empty";
-                        if (!string.Equals(currentRev, request.ExpectedRevision, StringComparison.Ordinal))
-                            return new("conflict", "Repository appearance changed on disk; reload and try again.");
+                        sanitized = sanitized with { Scene = $"project:{parsedRepoRef.Id}" };
                     }
 
-                    var sanitized = next?.Sanitized();
-                    _store.ConfigStore.SaveProjectAppearance(project.ProjectPath, sanitized);
+                    Func<ScopedAppearance?, bool>? expectedCheck = string.IsNullOrWhiteSpace(request.ExpectedRevision)
+                        ? null
+                        : current =>
+                        {
+                            var digest = current is null or { IsEmpty: true } ? null : current.ComputeContentDigest();
+                            var rev = digest?[..Math.Min(16, digest.Length)] ?? "empty";
+                            return string.Equals(rev, request.ExpectedRevision, StringComparison.Ordinal);
+                        };
+
+                    if (!_store.ConfigStore.TrySaveProjectAppearance(project.ProjectPath, sanitized, expectedCheck))
+                        return new("conflict", "Repository appearance changed on disk; reload and try again.");
+
                     if (sanitized is not null)
                     {
                         _store.ApproveRepoAppearance(project.ProjectPath, sanitized.ComputeContentDigest());
@@ -499,7 +516,7 @@ internal sealed class ScenesService
         try
         {
             var revision = 0;
-            yield return new SceneWatchEvent(revision, "ready", null, null);
+            yield return new SceneWatchEvent(revision, "ready", _store.HasConfiguredScenes() ? "configured" : null, null);
             await foreach (var change in notices.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
             {
                 cancellationToken.ThrowIfCancellationRequested();

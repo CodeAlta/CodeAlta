@@ -11,7 +11,6 @@ import type { MessageKey } from "../localization";
 import { MeasuredSlider } from "../MeasuredSlider";
 import { settingsFailure } from "../settingsEditing";
 import { useShellLanguage } from "../shellLanguage";
-import { colorVariant } from "../windowPreferences";
 import { SceneBackdrop } from "./SceneBackdrop";
 import { resolveEffectiveAppearance, sceneSurfaceVariables, shownAppearanceOf, type SceneBaseline } from "./sceneResolution";
 import { useScenesState } from "./useScenes";
@@ -177,11 +176,13 @@ export function ScenePickerWindow({ hub, context, baseline, systemDark, reducedM
     if (fail(reply.status, reply.message)) showToast({ message: t("Shader approved: {name} animates now.", { name: scene.name }), intent: "success", icon: "tick", timeout: 4000 });
   }
 
-  const variant = colorVariant(stageEffective.theme, stageEffective.darker);
   const schemeDot = (scene: Scene) => {
     const id = scene.appearance.preferredColorScheme;
     if (!id || customSchemeIdOf(id) !== null) return null;
-    return <span className="scene-card-scheme" title={id} style={{ background: schemeSwatch(schemePalette(colorSchemeOf(id), variant), variant).accent }} />;
+    const sceneVariant = scene.appearance.preferredTheme === "light" ? "light" : scene.appearance.preferredDarker ? "darker" : "dark";
+    const sw = schemeSwatch(schemePalette(colorSchemeOf(id), sceneVariant), sceneVariant);
+    const dotColor = id === "blueprint" ? sw.accent : sw.tint;
+    return <span className="scene-card-scheme" title={id} style={{ background: `linear-gradient(135deg, ${sw.background} 0 42%, ${dotColor} 42% 100%)` }} />;
   };
   const { palette, theme } = shownAppearanceOf(stageEffective, customSchemes ?? null);
   const swatch = schemeSwatch(palette, theme);
@@ -255,7 +256,7 @@ export function ScenePickerWindow({ hub, context, baseline, systemDark, reducedM
         <div className="scene-stage" data-theme-of-stage={stageEffective.theme} style={stageStyle}>
           {stageEffective.scene
             ? <SceneBackdrop scene={stageEffective.scene} visible observing paused={stageEffective.animationsPaused} priority="picker" theme={stageEffective.theme} paletteKey={`${stageEffective.theme}|${stageEffective.colorScheme}`} />
-            : <div className="scene-stage-empty">{t(stageEffective.unresolvedRef ? "This scene cannot be shown yet." : "No scene")}</div>}
+            : (stage === "draft" || stageEffective.unresolvedRef) && <div className="scene-stage-empty">{t(stageEffective.unresolvedRef ? "This scene cannot be shown yet." : "No scene")}</div>}
           <div className="scene-stage-content">
             {stage === "draft"
               ? <div className="scene-stage-welcome"><div className="scene-stage-pill"><strong>CodeAlta</strong>{t("Next session will start in {project} from folder {folder}.", { project: projectName ?? t("Project"), folder: "~" })}</div></div>
@@ -273,7 +274,7 @@ export function ScenePickerWindow({ hub, context, baseline, systemDark, reducedM
           {selectedScene && <SceneBadges scene={selectedScene} effective={stageEffective} />}
           {selectedScene?.author && <p className="settings-field-help">{t("By {author}", { author: selectedScene.author })}</p>}
         </section>
-        {selectedScene?.shader?.preset === "custom" && <section className="scene-side-section">
+        {selectedScene?.shader?.preset === "custom" && selectedScene.scope !== "builtin" && <section className="scene-side-section">
           <h3>{t("Custom shader")}</h3>
           <code className="scene-shader-digest">SHA-256 {reviewed && reviewed.sha256 ? reviewed.sha256 : "—"}</code>
           <div className="scene-side-row">

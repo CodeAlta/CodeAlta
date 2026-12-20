@@ -93,9 +93,17 @@ public static class SceneShaderPrecheck
         }
 
         var lineCount = 1;
-        foreach (var ch in source)
+        for (var i = 0; i < source.Length; i++)
         {
-            if (ch == '\n') lineCount++;
+            if (source[i] == '\r')
+            {
+                lineCount++;
+                if (i + 1 < source.Length && source[i + 1] == '\n') i++;
+            }
+            else if (source[i] == '\n')
+            {
+                lineCount++;
+            }
         }
 
         if (lineCount > MaximumShaderLines)
@@ -146,7 +154,7 @@ public static class SceneShaderPrecheck
             if (i + 1 < source.Length && source[i] == '/' && source[i + 1] == '/')
             {
                 i += 2;
-                while (i < source.Length && source[i] != '\n') i++;
+                while (i < source.Length && source[i] != '\n' && source[i] != '\r') i++;
                 continue;
             }
 
@@ -163,7 +171,16 @@ public static class SceneShaderPrecheck
                         break;
                     }
 
-                    if (source[i] == '\n') sb.Append('\n');
+                    if (source[i] == '\r')
+                    {
+                        sb.Append('\n');
+                        if (i + 1 < source.Length && source[i + 1] == '\n') i++;
+                    }
+                    else if (source[i] == '\n')
+                    {
+                        sb.Append('\n');
+                    }
+
                     i++;
                 }
 

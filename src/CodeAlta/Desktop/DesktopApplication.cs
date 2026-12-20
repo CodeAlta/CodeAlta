@@ -1590,7 +1590,8 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             state.SceneResources,
             scenesDisabled: options.NoScenes,
             otherToolsHome: options.OtherToolsHome);
-        await sceneStore.InitializeConfiguredHintAsync(CancellationToken.None);
+        if (!sceneStore.ScenesDisabled)
+            await sceneStore.InitializeConfiguredHintAsync(CancellationToken.None);
         shell.ScenePreferencesChanged += sceneStore.NotifyPreferencesChanged;
         host.RuntimeService.SessionDeleted += sceneStore.ForgetSession;
         // The release notes of CodeAlta, read from GitHub for the life of the application: the window shows them, and

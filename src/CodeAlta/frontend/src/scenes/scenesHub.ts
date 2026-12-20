@@ -215,7 +215,6 @@ export function createScenesHub(api: ScenesApi | undefined, options: Readonly<{ 
     try {
       const reply = await api!.list({ expectedEpoch: host, spaceId: entry.spaceId, projectId: entry.projectId }, { timeoutMilliseconds: 20_000 });
       if (!current() || reply.status === "stale_epoch") return;
-      noteDisabled(reply);
       if (reply.status === "ok") {
         const scenes = reply.scenes.map(readScene);
         entry.catalog = { loaded: true, status: "ok", scenes, byRef: sceneReferenceMap(scenes, entry.projectId),
@@ -269,11 +268,15 @@ export function createScenesHub(api: ScenesApi | undefined, options: Readonly<{ 
         for await (const event of events) {
           if (signal.aborted) return;
           switch (event.kind) {
-            case "ready": if (dropped) { dropped = false; if (!wake()) resynchronize(); } break;
+            case "ready":
+              if (dropped) { dropped = false; if (!wake()) resynchronize(); }
+              else if (event.sceneRef === "configured") { wake(); }
+              break;
             // A scene was written or removed: it changes nothing for a window that shows none.
             case "catalog": invalidate({ catalogs: true, layers: true }); break;
             case "trust": case "resync": if (!wake()) invalidate({ catalogs: true, layers: true }); break;
-            // A selection or the preview of a session: a window that only listened starts to read.
+            // A selection (including the kill switch) or the preview of a session: a window that only listened starts to read.
+            case "selection": if (!wake()) invalidate({ layers: true, catalogs: true }); break;
             default: if (!wake()) invalidate({ layers: true }); break;
           }
         }
@@ -323,14 +326,15 @@ export function createScenesHub(api: ScenesApi | undefined, options: Readonly<{ 
     });
   }
 
-  // The scene a reference names in any catalog the window has read; undefined while it has read none.
+  // The globally valid scene a reference names in any catalog the window has read; undefined while it has read none.
+  // Never returns space- or project-scoped scenes so scoped metadata cannot leak into the global warm cache.
   function sceneOfAnyCatalog(ref: string): Scene | null | undefined {
     let read = false;
     for (const entry of catalogs.values()) {
       if (!entry.catalog.loaded || entry.catalog.status !== "ok") continue;
       read = true;
       const scene = entry.catalog.byRef.get(ref.toLowerCase());
-      if (scene) return scene;
+      if (scene && scene.scope !== "project" && scene.scope !== "space") return scene;
     }
     return read ? null : undefined;
   }
@@ -376,6 +380,7 @@ export function createScenesHub(api: ScenesApi | undefined, options: Readonly<{ 
           timelineOpacity: change.timelineOpacity ?? global.timelineOpacity, promptOpacity: change.promptOpacity ?? global.promptOpacity } };
       } else if (change.target === "space" && spaceId !== null && spaceId === entry.context.spaceId) layers = { ...layers, space: readScopedAppearance(change.appearance) };
       else if (change.target === "project-user" && projectId !== null && projectId === entry.context.projectId) layers = { ...layers, projectUser: readScopedAppearance(change.appearance) };
+      else if (change.target === "project-repo" && projectId !== null && projectId === entry.context.projectId) layers = { ...layers, projectRepo: readScopedAppearance(change.appearance) };
       else if (change.target === "session" && sessionId !== null && sessionId === entry.context.sessionId) layers = { ...layers, sessionPreview: change.scene === undefined ? layers.sessionPreview : change.scene };
     }
     return layers;

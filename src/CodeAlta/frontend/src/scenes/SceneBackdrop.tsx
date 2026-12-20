@@ -106,6 +106,12 @@ export function SceneBackdrop({ scene, visible, observing, paused, priority, foc
           if (typeof body !== "string") { if (body) { setFailure(body.error); setShaderState("failed"); } return; }
           const [image, mask] = await loadSceneTextures(imageUrl, maskUrl, signal);
           if (signal.aborted || gl.isContextLost()) { releaseSceneTexture(image); releaseSceneTexture(mask); return; }
+          if (shader.mode === "composite" && imageUrl && !image) {
+            releaseSceneTexture(mask);
+            setFailure("The backdrop image of this scene could not be loaded.");
+            setShaderState("failed");
+            return;
+          }
           const made = createSceneRenderer(gl, { shader, fragmentSource: sceneFragmentSource(body, shader.uniforms), image, imagePosition: scene.image?.position ?? "50% 50%",
             imageFit: scene.image?.fit ?? "cover", mask });
           if (!("draw" in made)) { setFailure(made.error); setShaderState("failed"); return; }

@@ -39,7 +39,10 @@ export function precheckSceneShader(source: string | null | undefined): ShaderPr
   if (source.includes("\0")) { errors.push("Custom shader contains a NUL byte."); return fail(); }
   if (utf8Length(source) > maximumShaderBytes) { errors.push(`Custom shader exceeds the ${maximumShaderBytes / 1024} KiB limit.`); return fail(); }
   let lineCount = 1;
-  for (const character of source) if (character === "\n") lineCount++;
+  for (let index = 0; index < source.length; index++) {
+    if (source[index] === "\r") { lineCount++; if (source[index + 1] === "\n") index++; }
+    else if (source[index] === "\n") lineCount++;
+  }
   if (lineCount > maximumShaderLines) { errors.push(`Custom shader exceeds the ${maximumShaderLines}-line limit (${lineCount} lines).`); return fail(); }
   const lowered = source.toLowerCase();
   if (lowered.includes("<script") || lowered.includes("</script")) { errors.push("Custom shader contains forbidden HTML script delimiters."); return fail(); }
@@ -60,7 +63,7 @@ function stripComments(source: string, errors: string[]): string {
   while (index < source.length) {
     if (source[index] === "/" && source[index + 1] === "/") {
       index += 2;
-      while (index < source.length && source[index] !== "\n") index++;
+      while (index < source.length && source[index] !== "\n" && source[index] !== "\r") index++;
       continue;
     }
     if (source[index] === "/" && source[index + 1] === "*") {
@@ -68,7 +71,8 @@ function stripComments(source: string, errors: string[]): string {
       let closed = false;
       while (index + 1 < source.length) {
         if (source[index] === "*" && source[index + 1] === "/") { index += 2; closed = true; break; }
-        if (source[index] === "\n") out += "\n";
+        if (source[index] === "\r") { out += "\n"; if (source[index + 1] === "\n") index++; }
+        else if (source[index] === "\n") out += "\n";
         index++;
       }
       if (!closed) { errors.push("Unterminated block comment in shader."); return ""; }

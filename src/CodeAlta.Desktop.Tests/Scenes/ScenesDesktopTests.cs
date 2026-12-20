@@ -622,6 +622,64 @@ public sealed class ScenesDesktopTests
         Assert.AreEqual("computed", afterHide.StateSource);
     }
 
+    [TestMethod]
+    public async Task InitializeConfiguredHint_ToleratesMalformedProjectYaml_AndSkipsWhenDisabled()
+    {
+        using var env = new SceneTestEnv();
+        Directory.CreateDirectory(env.CatalogOptions.ProjectsRoot);
+        File.WriteAllText(Path.Combine(env.CatalogOptions.ProjectsRoot, "broken-proj.md"), "---\nid: [unterminated\n---\n");
+
+        // Must NOT throw on malformed project YAML.
+        await env.Store.InitializeConfiguredHintAsync(CancellationToken.None);
+        Assert.IsFalse(env.Store.HasConfiguredScenes());
+
+        // --no-scenes short-circuits immediately.
+        var disabledStore = new DesktopSceneStore(
+            env.CatalogOptions, env.ConfigStore, env.Projects, env.Spaces,
+            new SkillCatalog(), env.Shell, env.Resources, scenesDisabled: true, builtInScenesRoot: env.BuiltInScenesRoot);
+        await disabledStore.InitializeConfiguredHintAsync(CancellationToken.None);
+        Assert.IsFalse(disabledStore.HasConfiguredScenes());
+    }
+
+    [TestMethod]
+    public async Task ScenesRpc_ProjectRepoSave_NormalizesPortableRef_AndRejectsStaleRevision()
+    {
+        using var env = new SceneTestEnv();
+        var project = await env.Projects.EnsurePersistedAsync(new ProjectDescriptor
+        {
+            Id = "019da767-146f-72c2-8781-b1ca95dedf33",
+            Name = "RepoTest",
+            Slug = "repo-test",
+            ProjectPath = env.ProjectRoot,
+        });
+        var rpc = new ScenesService(env.Store, env.Epoch);
+
+        var initial = await rpc.ResolveAsync(new SceneResolveRequest(env.Epoch, SpaceDescriptor.DefaultId, project.Id), CancellationToken.None);
+        Assert.AreEqual("ok", initial.Status);
+
+        var saved = await rpc.SetSelectionAsync(new SceneSelectionRequest(
+            env.Epoch, "project-repo", SpaceDescriptor.DefaultId, project.Id,
+            Appearance: new ScopedAppearanceDto($"project:{project.Id}/local-art", true, null, null, null, null, null))
+        {
+            ExpectedRevision = initial.ProjectRepoRevision,
+        }, CancellationToken.None);
+        Assert.AreEqual("ok", saved.Status, saved.Message);
+
+        // Saved repo config must store portable project:<id> without machine-specific project GUID.
+        var stored = env.ConfigStore.LoadProjectAppearance(env.ProjectRoot);
+        Assert.IsNotNull(stored);
+        Assert.AreEqual("project:local-art", stored.Scene);
+
+        // Stale revision must be rejected cleanly.
+        var stale = await rpc.SetSelectionAsync(new SceneSelectionRequest(
+            env.Epoch, "project-repo", SpaceDescriptor.DefaultId, project.Id,
+            Appearance: new ScopedAppearanceDto("builtin:mountain-sunset", true, null, null, null, null, null))
+        {
+            ExpectedRevision = initial.ProjectRepoRevision,
+        }, CancellationToken.None);
+        Assert.AreEqual("conflict", stale.Status);
+    }
+
     private sealed class SceneTestEnv : IDisposable
     {
         public string Root { get; } = Path.Combine(Path.GetTempPath(), "CodeAlta.ScenesDesktopTests", Guid.NewGuid().ToString("N"));

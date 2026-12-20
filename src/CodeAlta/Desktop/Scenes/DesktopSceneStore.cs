@@ -130,6 +130,7 @@ internal sealed class DesktopSceneStore
     /// <summary>Seeds the cheap configured-scenes hint from already-loaded space and project metadata.</summary>
     internal async Task InitializeConfiguredHintAsync(CancellationToken cancellationToken)
     {
+        if (ScenesDisabled) return;
         try
         {
             var spaces = await _spaces.LoadAsync(cancellationToken).ConfigureAwait(false);
@@ -139,13 +140,13 @@ internal sealed class DesktopSceneStore
                 return;
             }
 
-            var projects = await _projects.LoadAsync(cancellationToken).ConfigureAwait(false);
-            if (projects.Any(static p => p.Appearance is { IsEmpty: false } || p.InheritedAppearance is { IsEmpty: false }))
+            var readable = await _projects.LoadReadableAsync(cancellationToken).ConfigureAwait(false);
+            if (readable.Projects.Any(static p => p.Appearance is { IsEmpty: false } || p.InheritedAppearance is { IsEmpty: false }))
             {
                 _scopedAppearanceConfigured = true;
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OperationCanceledException) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or OperationCanceledException) { }
     }
 
     /// <summary>Gets the underlying headless catalog.</summary>
@@ -346,9 +347,10 @@ internal sealed class DesktopSceneStore
     }
 
     /// <summary>Computes a deterministic optimistic-concurrency revision token for global scene preferences.</summary>
-    internal string ComputeGlobalRevision()
+    internal string ComputeGlobalRevision() => ComputeGlobalRevision(_shell.Preferences);
+
+    internal static string ComputeGlobalRevision(DesktopPreferences p)
     {
-        var p = _shell.Preferences;
         var payload = $"{p.Scene}|{p.ScenesDisabled}|{p.MatchSceneTheme}|{p.SceneMotion}|{p.SceneCustomOpacity}|{p.SceneTimelineOpacity}|{p.ScenePromptOpacity}";
         return ShortDigest(payload);
     }
@@ -390,8 +392,8 @@ internal sealed class DesktopSceneStore
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(entry);
-        if (_scenesDisabled)
-            throw new InvalidOperationException("Session scenes are disabled (--no-scenes).");
+        if (ScenesDisabled)
+            throw new InvalidOperationException("Session scenes are disabled.");
         if (!entry.IsEditable)
             throw new InvalidOperationException($"Scene '{entry.Ref}' is read-only.");
 

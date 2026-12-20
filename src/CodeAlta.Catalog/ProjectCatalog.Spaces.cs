@@ -304,7 +304,18 @@ public sealed partial class ProjectCatalog
     /// Saves the user's personal visual appearance override for a project in its profile file (<c>projects/&lt;slug&gt;.md</c>).
     /// Passing <see langword="null"/> or an empty override clears it so the project inherits from its space/global settings.
     /// </summary>
-    public async Task<ProjectSpacesStatus> UpdateAppearanceAsync(string projectId, Scenes.ScopedAppearance? appearance, CancellationToken cancellationToken = default)
+    public Task<ProjectSpacesStatus> UpdateAppearanceAsync(string projectId, Scenes.ScopedAppearance? appearance, CancellationToken cancellationToken = default)
+        => UpdateAppearanceAsync(projectId, appearance, expectedCurrent: null, cancellationToken);
+
+    /// <summary>
+    /// Updates the personal appearance override for <paramref name="projectId"/>, optionally checking
+    /// <paramref name="expectedCurrent"/> atomically inside the project writer lock.
+    /// </summary>
+    public async Task<ProjectSpacesStatus> UpdateAppearanceAsync(
+        string projectId,
+        Scenes.ScopedAppearance? appearance,
+        Func<Scenes.ScopedAppearance?, bool>? expectedCurrent,
+        CancellationToken cancellationToken = default)
     {
         ThrowIfReadOnly();
         ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
@@ -316,8 +327,8 @@ public sealed partial class ProjectCatalog
         {
             for (var attempt = 0; ; attempt++)
             {
-                var status = await UpdateAppearanceCoreAsync(projectId, normalized, cancellationToken).ConfigureAwait(false);
-                if (status != ProjectSpacesStatus.Conflict || attempt == 2) return status;
+                var status = await UpdateAppearanceCoreAsync(projectId, normalized, expectedCurrent, cancellationToken).ConfigureAwait(false);
+                if (status != ProjectSpacesStatus.Conflict || expectedCurrent is not null || attempt == 2) return status;
             }
         }
         finally
@@ -326,7 +337,11 @@ public sealed partial class ProjectCatalog
         }
     }
 
-    private async Task<ProjectSpacesStatus> UpdateAppearanceCoreAsync(string projectId, Scenes.ScopedAppearance? appearance, CancellationToken cancellationToken)
+    private async Task<ProjectSpacesStatus> UpdateAppearanceCoreAsync(
+        string projectId,
+        Scenes.ScopedAppearance? appearance,
+        Func<Scenes.ScopedAppearance?, bool>? expectedCurrent,
+        CancellationToken cancellationToken)
     {
         var project = await GetEditableAsync(projectId, cancellationToken).ConfigureAwait(false);
         if (project is null) return ProjectSpacesStatus.NotFound;
@@ -341,6 +356,7 @@ public sealed partial class ProjectCatalog
         var snapshot = await _projectNameFiles.LoadAsync(sourcePath, cancellationToken).ConfigureAwait(false);
         var current = _serializer.DeserializeProjectMarkdown(snapshot.Text);
         if (!string.Equals(current.Id, project.Id, StringComparison.Ordinal)) return ProjectSpacesStatus.Conflict;
+        if (expectedCurrent is not null && !expectedCurrent(current.Appearance)) return ProjectSpacesStatus.Conflict;
         if (Equals(current.Appearance, appearance)) return ProjectSpacesStatus.Unchanged;
         current.Appearance = appearance;
         var updated = _serializer.SerializeProjectMarkdown(current);

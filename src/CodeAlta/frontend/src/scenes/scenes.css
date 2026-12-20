@@ -51,6 +51,12 @@
 :root [data-has-scene="true"] .timeline-tool-group { background: color-mix(in srgb, var(--muted) max(0%, calc(var(--entry-active-tint, 8%) - 8%)), var(--scene-card-surface)); }
 :root [data-has-scene="true"] .timeline-tool-group-heading { color: var(--text); }
 :root [data-has-scene="true"] .timeline-tool-group > .message { background: transparent; }
+:root [data-has-scene="true"] .timeline-activity {
+  background: var(--scene-card-surface);
+  border: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  border-radius: 8px;
+  padding: 2px 8px;
+}
 /* Code, tables, errors and what waits for the user stay firm: syntax colors, diagnostics and requests never lose their
    contrast to the scene. The type of an entry is on the row or the group that holds its cards (TimelineEntryGroup.tsx). */
 :root [data-has-scene="true"] .markdown-content pre,
@@ -157,7 +163,7 @@
 .scene-card-inherit .scene-thumbnail { background: var(--panel-2); }
 .scene-picker-side { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; }
 .scene-stage-tabs { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 14px 0; }
-.scene-stage { position: relative; aspect-ratio: 16 / 10; margin: 10px 14px 0; overflow: hidden; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); isolation: isolate; container-type: inline-size; }
+.scene-stage { position: relative; flex: none; aspect-ratio: 16 / 9; min-height: 170px; margin: 10px 14px 0; overflow: hidden; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); isolation: isolate; container-type: inline-size; }
 .scene-stage > .scene-backdrop { position: absolute; inset: 0; }
 .scene-stage-content { position: relative; z-index: 1; display: flex; flex-direction: column; height: 100%; min-height: 0; padding: 10px; box-sizing: border-box; }
 .scene-stage-content .scene-stage-cards { flex: 1 1 auto; display: grid; align-content: start; gap: 6px; min-height: 0; overflow: hidden; }

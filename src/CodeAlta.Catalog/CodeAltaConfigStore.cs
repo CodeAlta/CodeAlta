@@ -234,6 +234,11 @@ public sealed partial class CodeAltaConfigStore
             return null;
         }
 
+        return ParseAppearanceTable(appearance);
+    }
+
+    private static Scenes.ScopedAppearance? ParseAppearanceTable(TomlTable? appearance)
+    {
         if (appearance is null) return null;
         static string? Text(TomlTable table, string key)
             => table.TryGetValue(key, out var value) && value is string text && !string.IsNullOrWhiteSpace(text) ? text.Trim() : null;
@@ -260,6 +265,16 @@ public sealed partial class CodeAltaConfigStore
     /// <exception cref="ArgumentException"><paramref name="projectRoot"/> is blank or <paramref name="appearance"/> is invalid.</exception>
     /// <exception cref="InvalidOperationException">The store is read-only or the project shares the global configuration file.</exception>
     public void SaveProjectAppearance(string projectRoot, Scenes.ScopedAppearance? appearance)
+        => TrySaveProjectAppearance(projectRoot, appearance, expectedCurrent: null);
+
+    /// <summary>
+    /// Atomically checks <paramref name="expectedCurrent"/> under <c>ConfigFileLock</c> and saves
+    /// <paramref name="appearance"/> to the project's <c>.alta/config.toml</c>. Returns <see langword="false"/> on conflict.
+    /// </summary>
+    public bool TrySaveProjectAppearance(
+        string projectRoot,
+        Scenes.ScopedAppearance? appearance,
+        Func<Scenes.ScopedAppearance?, bool>? expectedCurrent)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         if (IsGlobalConfigOfProject(projectRoot))
@@ -278,6 +293,11 @@ public sealed partial class CodeAltaConfigStore
         using var writing = ConfigFileLock.Acquire(path);
         var document = LoadDocument(path);
         NormalizeDocument(document);
+        if (expectedCurrent is not null)
+        {
+            var current = ParseAppearanceTable(document.Appearance);
+            if (!expectedCurrent(current)) return false;
+        }
         if (sanitized is null)
         {
             document.Appearance = null;
@@ -296,6 +316,7 @@ public sealed partial class CodeAltaConfigStore
         }
 
         Save(path, document);
+        return true;
     }
 
     /// <summary>

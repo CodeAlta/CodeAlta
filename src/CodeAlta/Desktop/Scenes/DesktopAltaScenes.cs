@@ -396,6 +396,8 @@ internal sealed class DesktopAltaScenes : IAltaScenes
                     return settings with { Appearance = next };
                 }, cancellationToken).ConfigureAwait(false);
                 if (!change.Succeeded) return new(false, "scene.applyFailed", change.Message ?? "Could not update space appearance.");
+                if (!clearToInherit || matchSceneTheme.HasValue || timelineOpacity.HasValue || promptOpacity.HasValue)
+                    _store.MarkScopedAppearanceConfigured();
                 _store.Notify("selection", canonical);
                 return new(true, Entry: resolved, Detail: canonical ?? "inherit");
             }
@@ -438,6 +440,8 @@ internal sealed class DesktopAltaScenes : IAltaScenes
                         return new(false, "scene.applyFailed", $"Could not update project appearance ({status}).");
                 }
 
+                if (!clearToInherit || matchSceneTheme.HasValue || timelineOpacity.HasValue || promptOpacity.HasValue)
+                    _store.MarkScopedAppearanceConfigured();
                 _store.Notify("selection", canonical);
                 return new(true, Entry: resolved, Detail: canonical ?? "inherit");
             }

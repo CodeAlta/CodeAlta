@@ -829,6 +829,38 @@ internal sealed class DesktopShell
     /// <summary>Raised whenever a global scene preference changes (so <c>scenes.watch</c> notifies open windows).</summary>
     internal event Action? ScenePreferencesChanged;
 
+    /// <summary>
+    /// Atomically checks <paramref name="expectedRevision"/> and applies <paramref name="update"/> under the shell lock.
+    /// Returns <see langword="false"/> on revision conflict without mutating preferences.
+    /// </summary>
+    internal bool TryUpdateScenePreferences(
+        string? expectedRevision,
+        Func<DesktopPreferences, string> computeRevision,
+        Func<DesktopPreferences, DesktopPreferences> update)
+    {
+        ArgumentNullException.ThrowIfNull(computeRevision);
+        ArgumentNullException.ThrowIfNull(update);
+        var changed = false;
+        lock (_gate)
+        {
+            if (!string.IsNullOrWhiteSpace(expectedRevision)
+                && !string.Equals(computeRevision(_preferences), expectedRevision, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            var next = update(_preferences);
+            if (!Equals(_preferences, next))
+            {
+                _preferences = next;
+                changed = true;
+            }
+        }
+
+        if (changed) { _writer.Write(); ScenePreferencesChanged?.Invoke(); }
+        return true;
+    }
+
     internal void SetScenesDisabled(bool value)
     {
         var changed = false;
