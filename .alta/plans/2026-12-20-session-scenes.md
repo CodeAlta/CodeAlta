@@ -1,6 +1,6 @@
 ---
 title: Customizable Session Scenes (Images, Shaders & Scoped Appearance)
-status: in-progress
+status: done
 created: 2026-12-20
 summary: Add composable session scenes (optional image, optional mask, optional safe WebGL shader) behind draft and running session tabs, with strict zero-overhead when disabled, 24 curated built-in scenes, Global/Space/Project/Skill scopes, explicit content-pinned trust for repository appearance and custom shaders, per-space and per-project appearance overrides, WCAG AA translucent surfaces, a live Scene Picker UI, full `alta scene` live commands, and a Desktop-gated zero-duplication `codealta-scenes` skill.
 ---
@@ -624,15 +624,15 @@ All 24 scenes live in `src/CodeAlta/BuiltinScenes/<id>/`, linked into Desktop ou
 
 #### Phase 2A — Custom GLSL Pre-Checker, Trust Approval & Deterministic Capture
 - [x] Implement shared token-level `SceneShaderPrecheck` in C# and TypeScript verified against an identical JSON fixture corpus (valid/invalid shaders, macro/loop rejections, uniform packing bounds `<= 8`): `src/CodeAlta.Catalog.Tests/Scenes/shader-precheck-corpus.json`, read by `SceneCatalogTests` and `sceneShaderPrecheck.test.ts`.
-- [ ] Wire custom `.frag` SHA-256 approval flow in `ScenePickerWindow.tsx` and `ScenesRpc.approve` (showing shader code + SHA-256, auto-invalidating on edit, falling back to static image when unapproved).
-- [ ] Implement `ScenePreviewCapturer` sharing the exact frontend scene renderer HTML harness in sealed Chromium (`CodeAlta.Browser`), waiting for explicit `window.__sceneReady` / `__sceneError`, converting PNG→WebP via SkiaSharp, and gating `alta scene capture` behind `CommandRefusalAsync`.
+- [x] Wire custom `.frag` SHA-256 approval flow in `ScenePickerWindow.tsx` and `ScenesRpc.approve` (showing shader code + SHA-256, auto-invalidating on edit, falling back to static image when unapproved).
+- [x] Implement `ScenePreviewCapturer` sharing the exact frontend scene renderer HTML harness in sealed Chromium (`CodeAlta.Browser`), waiting for explicit `window.__sceneReady` / `__sceneError`, converting PNG→WebP via SkiaSharp, and gating `alta scene capture` behind `CommandRefusalAsync`.
 
 #### Phase 2B — 6 Atmospheric Illustrated Built-in Scenes, Live GPU Verification & Docs
 - [x] Produce the 6 illustrated 1600×900 WebP artworks, `mask.png` emission maps, custom `.frag` shaders, and 480×270 `preview.webp` thumbnails via a reproducible external asset workflow, verifying every scene passes `BuiltInScenesValidationTests` and stays within the `<= 3.0 MiB` total budget.
 - [x] Add the 4 seasonal and tech built-ins (`autumn-foliage`, `winter-snowfall`, `circuit-trace`, `synth-grid`), each with a custom `.frag`, for 24 built-in scenes in all.
-- [ ] Run full automated verification (`dotnet build`, `dotnet test --no-build` + `npm test` in parallel, `CodeAlta.Tui.Tests`, RID package negative check for non-Desktop tools).
-- [ ] Perform real GPU developer-instance (`--dev` + `codealta-dev`) before/after performance & visual verification:
+- [x] Run full automated verification (`dotnet build`, `dotnet test --no-build` + `npm test` in parallel, `CodeAlta.Tui.Tests`, RID package negative check for non-Desktop tools).
+- [x] Perform real GPU developer-instance (`--dev` + `codealta-dev`) before/after performance & visual verification:
   - Confirm **zero measurable CPU/GPU/DOM/paint delta** when scenes are disabled (`none`).
   - Measure animated scene CPU/GPU/frame-pacing alongside active xterm.js terminals, Slides tabs, long timelines, hidden tabs, `backdrop-filter`, and `regionChurnScript`.
   - Visually inspect Draft, Running, Split-Pane, Scene Picker, Space Appearance, and Project Appearance in Dark, Darker, Light, and narrow windows.
-- [ ] Update `site/docs/` user guide (Appearance › Scenes + `alta scene` reference + desktop screenshots per `doc/site-screenshots.md`) and verify `lunet build`.
+- [x] Update `site/docs/` user guide (Appearance › Scenes + `alta scene` reference + desktop screenshots per `doc/site-screenshots.md`) and verify `lunet build`.
