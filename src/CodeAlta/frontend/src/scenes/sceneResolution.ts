@@ -2,7 +2,7 @@
 // of a pane, the global theme of the window and the catalog, and gets what the pane shows.
 import { colorSchemeOf, customSchemeIdOf, defaultColorScheme, schemePalette, type CustomColorScheme, type ShownAppearance } from "../colorSchemes";
 import { colorVariant, effectiveTheme, type Theme } from "../windowPreferences";
-import { defaultDarkPromptOpacity, defaultDarkTimelineOpacity, defaultLightPromptOpacity, defaultLightTimelineOpacity, defaultPromptBlur, isSceneRef, maximumOpacity,
+import { emptySceneLayers, defaultDarkPromptOpacity, defaultDarkTimelineOpacity, defaultLightPromptOpacity, defaultLightTimelineOpacity, defaultPromptBlur, isSceneRef, maximumOpacity,
   minimumPromptOpacity, minimumTimelineOpacity, readabilityFloorDark, readabilityFloorLight, sceneNone, type EffectiveAppearance, type Scene, type SceneLayers,
   type SceneMotion, type SceneSource, type ScopedAppearance } from "./sceneTypes";
 
@@ -74,7 +74,8 @@ const clamp = (value: number, minimum: number) => Math.min(maximumOpacity, Math.
  * (unless the global custom opacity is on), else the global sliders or the floor of the theme.
  */
 export function resolveEffectiveAppearance(input: ResolveSceneInput): EffectiveAppearance {
-  const { layers, baseline } = input;
+  const { baseline } = input;
+  const layers = input.scenesDisabled ? emptySceneLayers : input.layers;
   const selected = selectedSceneValue(layers);
   let scene: Scene | null = null;
   let unresolved: EffectiveAppearance["unresolvedRef"] = null;

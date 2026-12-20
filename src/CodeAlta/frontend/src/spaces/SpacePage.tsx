@@ -54,7 +54,7 @@ export function SpacePage({ hub, space, spaces, projects, chats, shown, activity
   const tabs = useRef<HTMLDivElement>(null);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   // Another space is another page: what was said of the last one is not said of it.
-  useEffect(() => setNotice(null), [space.id]);
+  useEffect(() => { setNotice(null); setDeleteScenes(false); }, [space.id]);
 
   async function run(change: () => Promise<SpaceOutcome>, said: boolean = false) {
     setBusy(true); setNotice(null);
@@ -104,7 +104,7 @@ export function SpacePage({ hub, space, spaces, projects, chats, shown, activity
         <SpaceActivityMarks activity={activity} />
         <Button className="space-show" variant={shown ? "minimal" : "outlined"} intent={shown ? "primary" : undefined} disabled={shown}
           icon={<AppIcon name={shown ? "check" : "eye"} size={14} />} text={t(shown ? "Shown" : "Show")} onClick={onShow} />
-        {!space.isDefault && <PopoverNext placement="bottom-end" content={<div className="provider-settings-confirm">
+        {!space.isDefault && <PopoverNext key={space.id} onClosing={() => setDeleteScenes(false)} placement="bottom-end" content={<div className="provider-settings-confirm">
           <p>{chats === 0 ? t("Delete {name}? Its projects stay in the other spaces they are in.", { name: space.name })
             : chats === 1 ? t("Delete {name}? Its chat goes to the Default space, and its projects stay in their other spaces.", { name: space.name })
             : t("Delete {name}? Its {count} chats go to the Default space, and its projects stay in their other spaces.", { name: space.name, count: chats })}</p>

@@ -113,7 +113,7 @@ Use `mode: "overlay"` (with `blendMode: "screen"` or `"normal"`) to keep SVG bac
 - Custom `.frag` shaders from non-built-in scopes require explicit user approval in Desktop (pinned by SHA-256).
 - The host prepends `precision mediump float;` and declares all standard uniforms—write only helper functions and `void main()` assigning `gl_FragColor`:
   - `varying vec2 v_uv;` (`0..1`, bottom-left origin)
-  - `uniform float u_time, u_dpr, u_speed, u_intensity, u_isDark, u_hasImage, u_hasMask, u_imageFit;`
+  - `uniform float u_time, u_dpr, u_speed, u_intensity, u_isDark, u_hasImage, u_hasMask, u_imageFit, u_isOverlay;` (`u_isOverlay` is `1` in `overlay` mode, where the shader is blended over the picture and must not paint `u_image` itself)
   - `uniform vec2 u_resolution, u_imageResolution, u_imagePosition;`
   - `uniform vec3 u_colorBg, u_colorPanel, u_colorAccent, u_colorText;`
   - `uniform sampler2D u_image, u_mask;` and helper `vec2 sceneImageUv(vec2 uv)`

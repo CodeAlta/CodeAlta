@@ -3,9 +3,14 @@ import { StrictMode, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { colorSchemeOf, defaultColorScheme, schemePalette, showAppearance } from "../colorSchemes";
+import { MoreMenu } from "../promptSurface/MoreMenu";
+import { entryEmphasisProperties, defaultTimelineEmphasis, emphasisProperties } from "../timelineEmphasis/timelineEmphasis";
+import { createAppearancePreview } from "../appearancePreview";
+import { ShellAppearance } from "../ShellAppearance";
 import { ShellLanguageContext } from "../shellLanguage";
 import { resolveEffectiveAppearance } from "./sceneResolution";
 import { builtInShaderPresets, emptySceneLayers, type Scene } from "./sceneTypes";
+import { createSceneRenderer, loadSceneTextures, sceneFragmentSource } from "./sceneShaderRuntime";
 import { SessionSceneLayer } from "./SessionSceneLayer";
 import { sceneContextPool } from "./webglContextPool";
 
@@ -32,15 +37,15 @@ function Conversation() {
     <div className="session-timeline-area">
       <div className="timeline-scroll">
         <section className="conversation history">
-          <div className="messages">
-            <div className="timeline-message message-assistant" data-entry-type="answer"><div className="avatar" /><div className="message-body">The requested change is complete. <span className="muted-text" style={{ color: "var(--muted)" }}>12:00</span>
-              <div className="markdown-content"><pre>export const example = true;</pre></div></div></div>
-            <div className="timeline-tool-group" data-entry-type="tool"><div className="message"><div className="message-body">read_file</div></div></div>
+          <div className="messages timeline-appearance-enabled" style={emphasisProperties({ ...defaultTimelineEmphasis, enabled: true })}>
+            <div className="timeline-single-row" data-entry-type="answer" style={entryEmphasisProperties("answer")}><div className="message timeline-message message-assistant"><div className="avatar" /><div className="message-body"><div className="message-heading"><strong>Assistant</strong></div>The requested change is complete. <span className="muted-text" style={{ color: "var(--muted)" }}>12:00</span>
+              <div className="markdown-content"><pre>export const example = true;</pre></div></div></div></div>
+            <div className="timeline-tool-group" data-entry-type="tool" style={entryEmphasisProperties("tool")}><div className="timeline-tool-group-heading">Tool calls</div><div className="message timeline-message"><div className="message-body">read_file</div></div></div>
           </div>
         </section>
       </div>
     </div>
-    <div className="composer-region"><section className="owned-session prompt-surface"><div className="prompt-editor"><div className="monaco-editor"><div className="monaco-editor-background" /></div></div></section></div>
+    <div className="composer-region"><section className="owned-session prompt-surface"><div className="prompt-editor"><div className="monaco-editor"><div className="monaco-editor-background" /><input id="workspace-input" /></div></div><div style={{ alignSelf: "flex-end" }}><MoreMenu>{["One", "Two", "Three", "Four", "Five"].map(label => <button key={label}>{label}</button>)}</MoreMenu></div></section></div>
   </div>;
 }
 
@@ -53,7 +58,33 @@ function Draft() {
   </div>;
 }
 
+const previewStore = createAppearancePreview();
+const committed = { theme: "dark" as const, scheme: defaultColorScheme, palette: schemePalette(colorSchemeOf(defaultColorScheme), "dark") };
+// Exercise both decode paths with the same asymmetric image. WebGL reads the bottom row first.
+async function textureProbe(side: number) {
+  const input = document.createElement("canvas"); input.width = input.height = side;
+  const ctx = input.getContext("2d")!;
+  ctx.fillStyle = "red"; ctx.fillRect(0, 0, side, side / 2);
+  ctx.fillStyle = "blue"; ctx.fillRect(0, side / 2, side, side / 2);
+  const url = URL.createObjectURL(await new Promise<Blob>(resolve => input.toBlob(blob => resolve(blob!))));
+  try {
+    const [image, mask] = await loadSceneTextures(url, url, new AbortController().signal);
+    if (!image || !mask) throw Error("textures did not decode");
+    const canvas = document.createElement("canvas"); canvas.width = canvas.height = 2;
+    const gl = canvas.getContext("webgl")!;
+    const renderer = createSceneRenderer(gl, { image, mask, imageFit: "fill", imagePosition: "50% 50%", shader: catalog.get("builtin:mesh")!.shader!,
+      fragmentSource: sceneFragmentSource("void main(){ gl_FragColor = 0.5 * (texture2D(u_image,v_uv) + texture2D(u_mask,v_uv)); }") });
+    if (!("draw" in renderer)) throw Error(renderer.error);
+    renderer.draw(0, { bg: [0,0,0], panel: [0,0,0], accent: [1,1,1], text: [1,1,1], isDark: true }, 1);
+    const pixels = new Uint8Array(16); gl.readPixels(0,0,2,2,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+    renderer.dispose(); gl.getExtension("WEBGL_lose_context")?.loseContext();
+    return { top: [...pixels.slice(8,12)], bottom: [...pixels.slice(0,4)], closed: [image.source.width, mask.source.width],
+      bytes: 4 * (image.width * image.height + mask.width * mask.height) };
+  } finally { URL.revokeObjectURL(url); }
+}
+
 function Fixture() {
+  const [nativeTest, setNativeTest] = useState(false);
   const [sceneRef, setSceneRef] = useState<string | null>(null);
   const [draft, setDraft] = useState(false);
   const [dark, setDark] = useState(true);
@@ -63,12 +94,16 @@ function Fixture() {
       setSceneRef(ref); setDraft(options.draft ?? false); setPaused(options.paused ?? false);
       const nextDark = options.dark ?? true; setDark(nextDark); theme(nextDark);
     }),
+    textureProbe,
+    native: () => flushSync(() => setNativeTest(true)),
+    preview: (on: boolean) => previewStore.set(on ? { scheme: { id: "test", base: "blueprint", name: "test", darker: {}, light: {}, dark: {} }, variant: "light" } : null),
     pool: () => sceneContextPool().state(),
   } });
   // The theme of the fixture is the test's, not the scene's recommendation: matching is off.
   const effective = resolveEffectiveAppearance({ layers: { ...emptySceneLayers, global: { ...emptySceneLayers.global, scene: sceneRef ?? "none", motion: paused ? "off" : "on", matchSceneTheme: false } },
     baseline: { theme: dark ? "dark" : "light", darker: false, colorScheme: defaultColorScheme }, systemDark: dark, reducedMotion: false, scenesDisabled: false, lookup: ref => catalog.get(ref) ?? null });
   return <ShellLanguageContext.Provider value={{ locale: "en", choice: "en", setLanguage: noop }}>
+    {nativeTest && <ShellAppearance appearance={committed} preview={previewStore} />}
     <div className="ide-shell" style={{ position: "absolute", inset: 0, display: "flex" }}>
       <div className="session-tab-content" style={{ flex: 1, position: "relative" }}>
         <SessionSceneLayer effective={effective} visible observing focused paletteKey={dark ? "dark" : "light"}>

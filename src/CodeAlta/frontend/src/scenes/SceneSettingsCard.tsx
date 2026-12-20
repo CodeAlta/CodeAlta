@@ -1,6 +1,6 @@
 // Settings › Appearance › Scene: the scene the sessions show, whether it chooses the theme, whether it animates, and how
 // opaque the surfaces over it are. The global preferences live with the host; the card writes them through the hub.
-import { useSyncExternalStore, type ReactNode } from "react";
+import { type ReactNode } from "react";
 import { Button, ButtonGroup, Switch } from "@blueprintjs/core";
 import { AppIcon } from "../AppIcon";
 import { showToast } from "../appToaster";
@@ -12,6 +12,7 @@ import type { MessageKey } from "../localization";
 import { opacityBelowReadable, themeOpacityFloor } from "./sceneResolution";
 import { maximumOpacity, minimumPromptOpacity, minimumTimelineOpacity, sceneNone, sceneMotions, type EffectiveAppearance, type Scene, type SceneMotion } from "./sceneTypes";
 import { type SceneContext, type ScenesHub } from "./scenesHub";
+import { useScenesState } from "./useScenes";
 import { sceneContextPool } from "./webglContextPool";
 
 /** What the card needs of the window: the hub, the context of the pane in front, what it shows, and the picker. */
@@ -46,12 +47,20 @@ export function SceneBadges({ scene, effective }: { scene: Scene | null; effecti
   </span>;
 }
 
+export function EnableScenes({ hub }: { hub: ScenesHub }) {
+  const { t } = useShellLanguage();
+  return <Button onClick={() => void hub.setDisabled(false).then(reply => {
+    const failure = settingsFailure(reply.status, reply.message);
+    if (failure) showToast({ message: t(failure.key), intent: failure.intent });
+  })}>{t("Enable scenes")}</Button>;
+}
+
 export function SceneSettingsCard({ hub, context, effective, onOpenPicker }: SceneSettingsProps) {
   const { t } = useShellLanguage();
-  useSyncExternalStore(hub.subscribe, hub.getSnapshot, hub.getSnapshot);
+  const hubState = useScenesState(hub);
   const state = hub.layersOf(context);
   const global = state.layers.global;
-  const available = hub.available();
+  const available = hub.available() && !hubState.scenesDisabled && state.status === "ok";
   const scene = effective.scene;
   const floor = themeOpacityFloor(effective.theme);
   const save = (request: Parameters<ScenesHub["setSelection"]>[1]) => void hub.setSelection(context, request).then(reply => {
@@ -78,7 +87,7 @@ export function SceneSettingsCard({ hub, context, effective, onOpenPicker }: Sce
     </Field>;
   return <>
     <h2 id="settings-scene-title">{t("Scene")}</h2>
-    <Field setting="appearance.scene" label={t("Session scene")} notice={<p className="settings-field-help">{t("A backdrop behind session tabs, with optional animation. Choose none to disable scenes completely.")}</p>}>
+    <Field setting="appearance.scene" label={t("Session scene")} notice={<p className="settings-field-help">{t("A backdrop behind session tabs, with optional animation.")}</p>}>
       <div className="scene-settings-current">
         <SceneThumbnail scene={scene} />
         <div className="scene-settings-current-text">
@@ -89,6 +98,7 @@ export function SceneSettingsCard({ hub, context, effective, onOpenPicker }: Sce
         </div>
       </div>
       <div className="scene-settings-actions">
+        {hubState.scenesDisabled && !hubState.scenesDisabledByFlag && state.status === "ok" && <EnableScenes hub={hub} />}
         <Button icon={<AppIcon name="images" size={15} />} disabled={!available} aria-haspopup="dialog" onClick={onOpenPicker}>{t("Choose scene…")}</Button>
         {globalSceneSet && <Button variant="minimal" icon={<AppIcon name="close" size={15} />} disabled={!available} onClick={() => save({ target: "global", scene: sceneNone })}>{t("Clear")}</Button>}
       </div>

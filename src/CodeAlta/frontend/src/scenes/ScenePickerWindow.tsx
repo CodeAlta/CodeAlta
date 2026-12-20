@@ -1,26 +1,27 @@
 // The picker of a scene: the scenes of the catalog in a grid, the one chosen on a live stage with the surfaces of a draft
 // or of a conversation over it, and where the choice applies (this session, Global, the space, the project). While the
 // picker is open, "Preview in window" shows the choice in the window behind; nothing is written until Apply.
-import { useEffect, useMemo, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Button, ButtonGroup, HTMLSelect, InputGroup, Menu, MenuItem, PopoverNext, Switch } from "@blueprintjs/core";
 import { AppIcon } from "../AppIcon";
 import { AppWindow } from "../AppWindow";
 import { showToast } from "../appToaster";
-import { colorSchemeOf, customSchemeIdOf, schemePalette, schemeSwatch } from "../colorSchemes";
+import { colorSchemeOf, customSchemeIdOf, schemePalette, schemeSwatch, type CustomColorScheme } from "../colorSchemes";
 import type { MessageKey } from "../localization";
 import { MeasuredSlider } from "../MeasuredSlider";
 import { settingsFailure } from "../settingsEditing";
 import { useShellLanguage } from "../shellLanguage";
 import { colorVariant } from "../windowPreferences";
 import { SceneBackdrop } from "./SceneBackdrop";
-import { resolveEffectiveAppearance, sceneSurfaceVariables, selectedSceneValue, type SceneBaseline } from "./sceneResolution";
-import { SceneBadges, SceneThumbnail, sceneMotionLabels, sceneScopeLabels } from "./SceneSettingsCard";
-import { emptyScopedAppearance, maximumOpacity, minimumPromptOpacity, minimumTimelineOpacity, sceneMotions, sceneNone, type EffectiveAppearance, type Scene, type SceneCategory,
-  type SceneLayers, type SceneMotion, type ScenePreview, type SceneScopeName, type ScopedAppearance } from "./sceneTypes";
+import { resolveEffectiveAppearance, sceneSurfaceVariables, shownAppearanceOf, type SceneBaseline } from "./sceneResolution";
+import { useScenesState } from "./useScenes";
+import { EnableScenes, SceneBadges, SceneThumbnail, sceneMotionLabels, sceneScopeLabels } from "./SceneSettingsCard";
+import { emptyScopedAppearance, maximumOpacity, minimumPromptOpacity, minimumTimelineOpacity, sceneMotions, sceneNone, type Scene, type SceneCategory,
+  type SceneLayers, type SceneMotion, type SceneScopeName, type ScopedAppearance } from "./sceneTypes";
 import type { SceneContext, ScenesHub } from "./scenesHub";
 
 /** Where the choice of the picker applies. */
-export type ScenePickerTarget = "session" | "global" | "space" | "project";
+export type ScenePickerTarget = "session" | "global" | "space" | "project-user" | "project-repo";
 /** A choice of the grid: a scene reference, `none`, or `inherit` (the scope above) for a space or a project. */
 type Choice = string;
 const inheritChoice = "inherit";
@@ -35,6 +36,7 @@ export type ScenePickerProps = Readonly<{
   context: SceneContext;
   baseline: SceneBaseline; systemDark: boolean; reducedMotion: boolean;
   initialTarget: ScenePickerTarget;
+  customSchemes?: readonly CustomColorScheme[] | null;
   /** What the targets are called: the space and the project of the pane in front; null where there is none. */
   spaceName: string | null; projectName: string | null;
   /** Whether a session is in front, for the session target. */
@@ -45,42 +47,45 @@ export type ScenePickerProps = Readonly<{
   onCreateWithCodeAlta?: (prompt: string) => void;
 }>;
 
-// The layers of the pane with the scene of the target replaced by a choice of the grid: what the stage resolves.
-function layersWithChoice(layers: SceneLayers, target: ScenePickerTarget, choice: Choice): SceneLayers {
-  const scene = choice === inheritChoice ? null : choice;
-  switch (target) {
-    case "global": return { ...layers, global: { ...layers.global, scene: scene ?? sceneNone } };
-    case "session": return { ...layers, sessionPreview: scene };
-    case "space": return { ...layers, space: { ...(layers.space ?? emptyScopedAppearance), scene } };
-    case "project": return { ...layers, projectUser: { ...(layers.projectUser ?? emptyScopedAppearance), scene } };
-  }
+// Preview the target and what it inherits, not an override belonging to a more specific scope.
+function targetLayers(layers: SceneLayers, target: ScenePickerTarget): SceneLayers {
+  if (target === "session") return layers;
+  const scoped = { ...layers, sessionPreview: null };
+  if (target === "project-user") return scoped;
+  const repo = { ...scoped, projectUser: null, projectInherited: null, projectRepoApproved: true };
+  if (target === "project-repo") return repo;
+  return { ...repo, projectRepo: null, space: target === "space" ? layers.space : null };
 }
 
 // What the target has chosen now: the value the grid starts selected on.
 function savedChoice(layers: SceneLayers, target: ScenePickerTarget): Choice {
   switch (target) {
     case "global": return layers.global.scene || sceneNone;
-    case "session": return layers.sessionPreview ?? sceneNone;
+    case "session": return layers.sessionPreview ?? inheritChoice;
     case "space": return layers.space?.scene ?? inheritChoice;
-    case "project": return layers.projectUser?.scene ?? inheritChoice;
+    case "project-user": return layers.projectUser?.scene ?? inheritChoice;
+    case "project-repo": return layers.projectRepo?.scene ?? inheritChoice;
   }
 }
 
-export function ScenePickerWindow({ hub, context, baseline, systemDark, reducedMotion, initialTarget, spaceName, projectName, hasSession, canEditSpace, canEditProject, onClose, onCreateWithCodeAlta }: ScenePickerProps) {
+export function ScenePickerWindow({ hub, context, baseline, systemDark, reducedMotion, initialTarget, customSchemes, spaceName, projectName, hasSession, canEditSpace, canEditProject, onClose, onCreateWithCodeAlta }: ScenePickerProps) {
   const { t } = useShellLanguage();
-  useSyncExternalStore(hub.subscribe, hub.getSnapshot, hub.getSnapshot);
+  const hubState = useScenesState(hub);
   const { spaceId, projectId } = context;
   const layers = hub.layersOf(context).layers;
   const catalog = hub.catalogOf(spaceId, projectId);
-  useEffect(() => { void hub.ensureCatalog(spaceId, projectId); }, [hub, spaceId, projectId]);
+  useEffect(() => hub.watchContext({ spaceId, projectId, sessionId: context.sessionId }), [hub, spaceId, projectId, context.sessionId]);
+  useEffect(() => hub.watchCatalog(spaceId, projectId), [hub, spaceId, projectId]);
   const targets = useMemo(() => [
     ...(hasSession ? [{ value: "session" as const, label: t("This session") }] : []),
     { value: "global" as const, label: t("Global") },
     ...(spaceId && canEditSpace ? [{ value: "space" as const, label: t("Space: {name}", { name: spaceName ?? spaceId }) }] : []),
-    ...(projectId && canEditProject ? [{ value: "project" as const, label: t("Project: {name}", { name: projectName ?? projectId }) }] : []),
-  ], [hasSession, spaceId, canEditSpace, spaceName, projectId, canEditProject, projectName, t]);
+    ...(projectId && canEditProject ? [{ value: "project-user" as const, label: t("Project: {name}", { name: projectName ?? projectId }) }] : []),
+    ...(projectId && canEditProject && initialTarget === "project-repo" ? [{ value: "project-repo" as const, label: t("Repository") }] : []),
+  ], [initialTarget, hasSession, spaceId, canEditSpace, spaceName, projectId, canEditProject, projectName, t]);
   const [target, setTarget] = useState<ScenePickerTarget>(() => targets.some(item => item.value === initialTarget) ? initialTarget : "global");
-  const [choice, setChoice] = useState<Choice>(() => savedChoice(layers, target));
+  const [picked, setChoice] = useState<Choice | null>(null);
+  const choice = picked ?? savedChoice(layers, target);
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<SceneCategory | "all">("all");
   const [source, setSource] = useState<SceneScopeName | "all">("all");
@@ -91,24 +96,31 @@ export function ScenePickerWindow({ hub, context, baseline, systemDark, reducedM
   const [tryMotion, setTryMotion] = useState<SceneMotion | null>(null);
   const [tryTimeline, setTryTimeline] = useState<number | null>(null);
   const [tryPrompt, setTryPrompt] = useState<number | null>(null);
-  const [shaderSource, setShaderSource] = useState<Readonly<{ ref: string; source: string | null; sha256: string | null; status: string }> | null>(null);
+  const [shaderSource, setShaderSource] = useState<Readonly<{ ref: string; stamp: string; source: string | null; sha256: string | null; status: string }> | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
 
-  const retarget = (next: ScenePickerTarget) => { setTarget(next); setChoice(savedChoice(layers, next)); };
+  const retarget = (next: ScenePickerTarget) => { setTarget(next); setChoice(null); setTryMatch(null); setTryMotion(null); setTryTimeline(null); setTryPrompt(null); };
   const choiceValue = choice === inheritChoice ? null : choice;
-  const stageLayers = layersWithChoice(layers, target, choice);
-  const preview: ScenePreview = useMemo(() => ({ scene: selectedSceneValue(stageLayers).value, matchSceneTheme: tryMatch, motion: tryMotion, timelineOpacity: tryTimeline, promptOpacity: tryPrompt }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [selectedSceneValue(stageLayers).value, tryMatch, tryMotion, tryTimeline, tryPrompt]);
-  const lookup = hub.lookup(spaceId, projectId);
-  const stageEffective: EffectiveAppearance = useMemo(() => resolveEffectiveAppearance({ layers: { ...stageLayers, pickerPreview: preview }, baseline, systemDark, reducedMotion, scenesDisabled: false, lookup }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [stageLayers, preview, baseline, systemDark, reducedMotion, catalog]);
-  const selectedScene: Scene | null = choiceValue && choiceValue !== sceneNone ? catalog.byRef.get(choiceValue) ?? null : null;
+  const existing = (target === "space" ? layers.space : target === "project-user" ? layers.projectUser : layers.projectRepo) ?? emptyScopedAppearance;
+  const scoped: ScopedAppearance = { ...existing, scene: choiceValue, matchSceneTheme: tryMatch ?? existing.matchSceneTheme, timelineOpacity: tryTimeline ?? existing.timelineOpacity,
+    promptOpacity: tryPrompt ?? existing.promptOpacity };
+  const stageEffective = useMemo(() => {
+    const base = targetLayers(layers, target);
+    const changed = target === "session" ? { ...base, sessionPreview: choiceValue }
+      : target === "global" ? { ...base, global: { ...base.global, scene: choiceValue ?? sceneNone, motion: tryMotion ?? base.global.motion, matchSceneTheme: tryMatch ?? base.global.matchSceneTheme,
+        customOpacity: tryTimeline !== null || tryPrompt !== null || base.global.customOpacity, timelineOpacity: tryTimeline ?? base.global.timelineOpacity, promptOpacity: tryPrompt ?? base.global.promptOpacity } }
+      : { ...base, [target === "space" ? "space" : target === "project-user" ? "projectUser" : "projectRepo"]: scoped };
+    return resolveEffectiveAppearance({ layers: changed, baseline, systemDark, reducedMotion, scenesDisabled: hubState.scenesDisabled, lookup: hub.lookup(spaceId, projectId) });
+  }, [hub, target, layers, catalog, choiceValue, tryMotion, tryMatch, tryTimeline, tryPrompt, baseline, systemDark, reducedMotion, hubState.scenesDisabled, spaceId, projectId]);
+  const selectedScene = choiceValue && choiceValue !== sceneNone ? hub.lookup(spaceId, projectId)(choiceValue) : null;
+  const generation = useRef(0);
+  useEffect(() => { setShaderSource(null); return () => { generation.current++; }; }, [selectedScene?.ref, selectedScene?.contentStamp]);
+  const reviewed = selectedScene && shaderSource?.ref === selectedScene.ref && shaderSource.stamp === selectedScene.contentStamp ? shaderSource : null;
+  const approvedDigest = reviewed?.status === "ok" && reviewed.source !== null ? reviewed.sha256 : null;
 
   // The window behind shows the choice while asked to; it goes back to what is saved when the picker closes.
-  useEffect(() => { hub.preview.set(previewInWindow ? preview : null); }, [hub, previewInWindow, preview]);
+  useEffect(() => { hub.preview.set(previewInWindow ? stageEffective : null); }, [hub, previewInWindow, stageEffective]);
   useEffect(() => () => hub.preview.set(null), [hub]);
 
   const scenes = useMemo(() => {
@@ -126,14 +138,12 @@ export function ScenePickerWindow({ hub, context, baseline, systemDark, reducedM
   };
   async function apply() {
     setBusy(true);
-    const existing: ScopedAppearance = (target === "space" ? layers.space : target === "project" ? layers.projectUser : null) ?? emptyScopedAppearance;
     const customOpacity = tryTimeline !== null || tryPrompt !== null;
     const reply = target === "global"
       ? await hub.setSelection(context, { target: "global", scene: choice, matchSceneTheme: tryMatch, motion: tryMotion,
         ...(customOpacity ? { customOpacity: true, timelineOpacity: tryTimeline ?? layers.global.timelineOpacity, promptOpacity: tryPrompt ?? layers.global.promptOpacity } : {}) })
-      : target === "session" ? await hub.setSelection(context, { target: "session", scene: choice })
-      : await hub.setSelection(context, { target: target === "space" ? "space" : "project-user",
-        appearance: { ...existing, scene: choiceValue, matchSceneTheme: tryMatch ?? existing.matchSceneTheme, timelineOpacity: tryTimeline ?? existing.timelineOpacity, promptOpacity: tryPrompt ?? existing.promptOpacity } });
+      : target === "session" ? await hub.setSelection(context, { target: "session", scene: choiceValue })
+      : await hub.setSelection(context, { target, appearance: scoped });
     setBusy(false);
     if (fail(reply.status, reply.message)) { hub.preview.set(null); onClose(); }
   }
@@ -153,12 +163,13 @@ export function ScenePickerWindow({ hub, context, baseline, systemDark, reducedM
     if (made) setChoice(made);
   }
   async function readShader(scene: Scene) {
-    setShaderSource({ ref: scene.ref, source: null, sha256: scene.customShaderSha256, status: "loading" });
+    const attempt = ++generation.current;
+    setShaderSource({ ref: scene.ref, stamp: scene.contentStamp, source: null, sha256: null, status: "loading" });
     const reply = await hub.shaderSource({ sceneRef: scene.ref, spaceId, projectId });
-    setShaderSource({ ref: scene.ref, source: reply.source, sha256: reply.sha256 ?? scene.customShaderSha256, status: reply.status });
+    if (attempt === generation.current) setShaderSource({ ref: scene.ref, stamp: scene.contentStamp, source: reply.source, sha256: reply.sha256, status: reply.status });
   }
   async function approveShader(scene: Scene) {
-    const sha = shaderSource?.ref === scene.ref ? shaderSource.sha256 : scene.customShaderSha256;
+    const sha = approvedDigest;
     if (!sha) return;
     setBusy(true);
     const reply = await hub.approve({ kind: "custom-shader", sceneRef: scene.ref, expectedSha256: sha, projectId, spaceId });
@@ -172,9 +183,15 @@ export function ScenePickerWindow({ hub, context, baseline, systemDark, reducedM
     if (!id || customSchemeIdOf(id) !== null) return null;
     return <span className="scene-card-scheme" title={id} style={{ background: schemeSwatch(schemePalette(colorSchemeOf(id), variant), variant).accent }} />;
   };
-  const stageStyle = sceneSurfaceVariables(stageEffective) as CSSProperties;
-  const inheritable = target === "space" || target === "project";
-  const createPrompt = `Use the codealta-scenes skill to create a new session scene for me. Ask me for the mood and the palette if I did not say them, start from a built-in scene that is close (alta scene list --scope builtin), give the new scene a name, a preview and a backdrop, and apply it ${target === "global" ? "globally" : target === "space" ? "to this space" : target === "project" ? "to this project" : "to this session"} when it is ready.`;
+  const { palette, theme } = shownAppearanceOf(stageEffective, customSchemes ?? null);
+  const swatch = schemeSwatch(palette, theme);
+  const stageStyle = { ...sceneSurfaceVariables(stageEffective), colorScheme: theme, color: swatch.foreground,
+    "--bg": swatch.background, "--panel": theme === "light" ? palette.white : palette["dark-gray-2"],
+    "--panel-2": theme === "light" ? palette["light-gray-5"] : palette["dark-gray-3"], "--text": swatch.foreground,
+    "--muted": theme === "light" ? palette["gray-1"] : palette["gray-4"], "--accent": swatch.accent,
+    "--user-accent": theme === "light" ? palette["violet-3"] : palette["violet-4"] } as CSSProperties;
+  const inheritable = target !== "global";
+  const createPrompt = t("Use the codealta-scenes skill to create a session scene. Ask me about mood and colors, start from a similar built-in scene, and give it a name, preview and backdrop. Apply it when ready. Target: {target}.", { target: targets.find(item => item.value === target)?.label ?? t("Global") });
   return <AppWindow storageKey="codealta.desktop.window.scenePicker.v1" className="scene-picker-dialog" titleId="scene-picker-title" title={t("Choose a scene")}
     preferredSize={viewport => ({ width: Math.min(1180, viewport.width - 40), height: Math.min(820, viewport.height - 40) })} minimumSize={{ width: 520, height: 420 }}
     onClose={onClose} closeLabel={t("Close")} keepOnOutsidePress onCancel={event => { event.preventDefault(); onClose(); }}
@@ -206,7 +223,7 @@ export function ScenePickerWindow({ hub, context, baseline, systemDark, reducedM
         </button>
         {inheritable && <button type="button" className="scene-card scene-card-inherit" role="option" aria-selected={choice === inheritChoice} aria-pressed={choice === inheritChoice} onClick={() => setChoice(inheritChoice)}>
           <span className="scene-thumbnail"><AppIcon name="inherit" size={18} /></span><span className="scene-card-title"><span>{t("Inherit")}</span></span>
-          <span className="scene-card-meta"><span className="settings-field-help">{t(target === "space" ? "The global scene." : "The scene of the space, else the global one.")}</span></span>
+          <span className="scene-card-meta"><span className="settings-field-help">{t(target === "session" ? "Restore the inherited scene for this session." : target === "space" ? "The global scene." : "Inherit")}</span></span>
         </button>}
         {scenes.map(scene => <div key={scene.ref} className="scene-card" role="option" aria-selected={choice === scene.ref} aria-pressed={choice === scene.ref} tabIndex={0}
           onClick={() => setChoice(scene.ref)} onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setChoice(scene.ref); } }}>
@@ -258,27 +275,27 @@ export function ScenePickerWindow({ hub, context, baseline, systemDark, reducedM
         </section>
         {selectedScene?.shader?.preset === "custom" && <section className="scene-side-section">
           <h3>{t("Custom shader")}</h3>
-          <code className="scene-shader-digest">SHA-256 {shaderSource?.ref === selectedScene.ref && shaderSource.sha256 ? shaderSource.sha256 : selectedScene.customShaderSha256 ?? "—"}</code>
+          <code className="scene-shader-digest">SHA-256 {reviewed && reviewed.sha256 ? reviewed.sha256 : "—"}</code>
           <div className="scene-side-row">
-            <Button size="small" icon={<AppIcon name="code" size={14} />} disabled={shaderSource?.ref === selectedScene.ref && shaderSource.status === "loading"} onClick={() => void readShader(selectedScene)}>{t("Show source")}</Button>
+            <Button size="small" icon={<AppIcon name="code" size={14} />} disabled={reviewed?.status === "loading"} onClick={() => void readShader(selectedScene)}>{t("Show source")}</Button>
             {!selectedScene.trusted
-              ? <Button size="small" intent="primary" icon={<AppIcon name="shieldCheck" size={14} />} disabled={busy} onClick={() => void approveShader(selectedScene)}>{t("Approve & enable shader")}</Button>
+              ? <Button size="small" intent="primary" icon={<AppIcon name="shieldCheck" size={14} />} disabled={busy || !approvedDigest} onClick={() => void approveShader(selectedScene)}>{t("Approve & enable shader")}</Button>
               : <span className="scene-badge" data-kind="accent"><AppIcon name="shieldCheck" size={11} />{t("Approved")}</span>}
           </div>
-          {shaderSource?.ref === selectedScene.ref && shaderSource.source !== null && <pre className="scene-shader-source">{shaderSource.source}</pre>}
-          {shaderSource?.ref === selectedScene.ref && shaderSource.status !== "ok" && shaderSource.status !== "loading" && <p className="settings-field-help">{t("The shader source could not be read.")}</p>}
+          {reviewed && reviewed.source !== null && <pre className="scene-shader-source">{reviewed.source}</pre>}
+          {reviewed && reviewed.status !== "ok" && reviewed.status !== "loading" && <p className="settings-field-help">{t("The shader source could not be read.")}</p>}
         </section>}
-        <section className="scene-side-section">
+        {target !== "session" && <section className="scene-side-section">
           <div className="scene-side-row"><label htmlFor="scene-picker-match">{t("Match scene theme")}</label>
             <Switch id="scene-picker-match" className="settings-checkbox" checked={stageEffective.matchSceneTheme} onChange={event => setTryMatch(event.currentTarget.checked)} /></div>
-          <div className="scene-side-row"><label>{t("Scene animations")}</label>
+          {target === "global" && <div className="scene-side-row"><label>{t("Scene animations")}</label>
             <ButtonGroup role="group" aria-label={t("Scene animations")}>
               {sceneMotions.map(motion => <Button key={motion} size="small" active={stageEffective.motion === motion} aria-pressed={stageEffective.motion === motion} onClick={() => setTryMotion(motion)}>{t(sceneMotionLabels[motion])}</Button>)}
-            </ButtonGroup></div>
+            </ButtonGroup></div>}
           <OpacityRow label={t("Timeline surface opacity")} minimum={minimumTimelineOpacity} value={stageEffective.timelineOpacity} touched={tryTimeline !== null} onChange={setTryTimeline} />
           <OpacityRow label={t("Prompt surface opacity")} minimum={minimumPromptOpacity} value={stageEffective.promptOpacity} touched={tryPrompt !== null} onChange={setTryPrompt} />
           <p className="settings-field-help">{t(target === "global" ? "The sliders you move become your custom opacity." : "The sliders you move are saved for this scope.")}</p>
-        </section>
+        </section>}
       </div>
       <footer className="scene-picker-footer">
         <span>
@@ -286,8 +303,9 @@ export function ScenePickerWindow({ hub, context, baseline, systemDark, reducedM
           {onCreateWithCodeAlta && <Button variant="minimal" icon={<AppIcon name="prompt" size={15} />} onClick={() => { hub.preview.set(null); onCreateWithCodeAlta(createPrompt); }}>{t("Create with CodeAlta…")}</Button>}
         </span>
         <span>
+          {hubState.scenesDisabled && !hubState.scenesDisabledByFlag && hub.layersOf(context).status === "ok" && <EnableScenes hub={hub} />}
           <Button onClick={onClose}>{t("Cancel")}</Button>
-          <Button intent="primary" disabled={busy || !!stageEffective.unresolvedRef && stageEffective.unresolvedRef.reason !== "approval_required"} onClick={() => void apply()}>{t("Apply")}</Button>
+          <Button intent="primary" disabled={busy || hubState.scenesDisabled || !targets.some(item => item.value === target) || hub.layersOf(context).status !== "ok" || !!stageEffective.unresolvedRef && stageEffective.unresolvedRef.reason !== "approval_required"} onClick={() => void apply()}>{t("Apply")}</Button>
         </span>
       </footer>
     </div>

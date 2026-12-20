@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { contrast, darkerPalette } from "../colorPalette";
-import { colorSchemeOf, defaultColorScheme, schemePalette } from "../colorSchemes";
+import { colorSchemes, colorSchemeOf, defaultColorScheme, schemePalette } from "../colorSchemes";
 import { themeOpacityFloor } from "./sceneResolution";
 import { defaultDarkPromptOpacity, defaultDarkTimelineOpacity, defaultLightPromptOpacity, defaultLightTimelineOpacity } from "./sceneTypes";
 
@@ -20,8 +20,8 @@ const themes = {
   darker: { palette: schemePalette(blueprint, "darker"), panel: "dark-gray-2", bg: "dark-gray-1", text: "light-gray-5", muted: "gray-4", timeline: defaultDarkTimelineOpacity, prompt: defaultDarkPromptOpacity },
   light: { palette: schemePalette(blueprint, "light"), panel: "white", bg: "light-gray-5", text: "dark-gray-1", muted: "gray-1", timeline: defaultLightTimelineOpacity, prompt: defaultLightPromptOpacity },
 } as const;
-// Under a scene, scenes.css firms the muted text up a quarter of the way to the text color (`color-mix(in srgb, muted 75%, text)`).
-const firmMuted = (theme: typeof themes[keyof typeof themes]) => composite(theme.palette[theme.muted], theme.palette[theme.text], 75);
+// Scenes mix muted text toward the text color: 35% in dark themes and 25% in light.
+const firmMuted = (theme: typeof themes[keyof typeof themes]) => composite(theme.palette[theme.muted], theme.palette[theme.text], theme === themes.light ? 75 : 65);
 
 test("at the default opacities, the text and the muted text of the cards keep 4.5:1 over any artwork, in Blueprint dark, darker and light", () => {
   for (const [name, theme] of Object.entries(themes)) {
@@ -65,4 +65,16 @@ test("below the readability floors the muted text falls under 4.5:1 over black o
   const dark = themes.dark, light = themes.light;
   assert.ok(contrast(firmMuted(dark), composite(dark.palette[dark.panel], "#ffffff", 40)) < 4.5, "dark cards at 40% over white");
   assert.ok(contrast(firmMuted(light), composite(light.palette[light.panel], "#000000", 50)) < 4.5, "light cards at 50% over black");
+});
+test("tool headings at the default 70% emphasis and assistant accents on tinted cards meet AA over black and white artwork", () => {
+  for (const scheme of colorSchemes) for (const variant of ["light", "dark", "darker"] as const) {
+    const light = variant === "light", palette = schemePalette(scheme, variant);
+    const panel = palette[light ? "white" : "dark-gray-2"], text = palette[light ? "dark-gray-1" : "light-gray-5"], accent = palette[light ? "blue-3" : "blue-4"];
+    const heading = composite(accent, text, light ? 75 : 40);
+    for (const pixel of ["#000000", "#ffffff"]) {
+      const group = composite(panel, pixel, light ? defaultLightTimelineOpacity : defaultDarkTimelineOpacity);
+      assert.ok(contrast(composite(text, group, 70), group) >= 4.5, `${scheme.id} ${variant}: emphasized tool heading over ${pixel}`);
+      assert.ok(contrast(heading, composite(accent, group, 8)) >= 4.5, `${scheme.id} ${variant}: assistant heading over ${pixel}`);
+    }
+  }
 });

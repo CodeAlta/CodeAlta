@@ -60,7 +60,7 @@
       "keywords": ["custom palette", "customize", "edit color scheme", "duplicate", "hex", "background", "accent", "color scheme folder"],
       "kind": "collection", "owner": "host", "agents": "read", "writable": false },
     { "id": "appearance.scene", "page": "appearance", "section": "Scene", "label": "Session scene",
-      "help": "A backdrop behind session tabs, with optional animation. Choose none to disable scenes completely.",
+      "help": "A backdrop behind session tabs, with optional animation.",
       "keywords": ["scene", "background", "backdrop", "wallpaper", "shader", "atmosphere"],
       "kind": "text", "default": "none", "owner": "host", "agents": "readWrite" },
     { "id": "appearance.scene_match_theme", "page": "appearance", "section": "Scene", "label": "Match scene theme",

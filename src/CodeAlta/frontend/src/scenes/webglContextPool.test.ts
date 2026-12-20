@@ -10,22 +10,26 @@ function fakePlatform() {
   const timers = new Map<number, { callback: () => void; at: number }>();
   const lost: object[] = [];
   const restored: object[] = [];
-  let created = 0, refuse = false;
+  let created = 0, refuse = false, peak = 0;
   // A canvas keeps its context: given back after it was lost, as the browser does, until it is restored.
   const contexts = new Map<SceneCanvas, { lost: boolean }>();
+  // The contexts that exist on the GPU at a moment, and the most there ever were.
+  const live = () => [...contexts.values()].filter(context => !context.lost).length;
+  const count = () => { peak = Math.max(peak, live()); };
   const platform: ScenePlatform = {
     now: () => now,
     requestFrame: callback => { const id = nextId++; frames.set(id, callback); return id; },
     cancelFrame: id => { frames.delete(id); },
     setTimer: (callback, milliseconds) => { const id = nextId++; timers.set(id, { callback, at: now + milliseconds }); return id; },
     clearTimer: timer => { timers.delete(timer as number); },
-    createContext: canvas => { if (refuse) return null; let context = contexts.get(canvas); if (!context) { created++; context = { lost: false }; contexts.set(canvas, context); } return context as unknown as WebGLRenderingContext; },
+    createContext: canvas => { if (refuse) return null; let context = contexts.get(canvas); if (!context) { created++; context = { lost: false }; contexts.set(canvas, context); count(); } return context as unknown as WebGLRenderingContext; },
     loseContext: gl => { lost.push(gl); (gl as unknown as { lost: boolean }).lost = true; },
     isLost: gl => (gl as unknown as { lost: boolean }).lost,
-    restoreContext: gl => { restored.push(gl); (gl as unknown as { lost: boolean }).lost = false; },
+    restoreContext: gl => { restored.push(gl); (gl as unknown as { lost: boolean }).lost = false; count(); },
   };
   return { platform, lost, restored, frames, timers,
     get created() { return created; }, set refuse(value: boolean) { refuse = value; },
+    get live() { return live(); }, get peak() { return peak; },
     /** Whether every context ever made is lost now: nothing of the pool is left on the GPU. */
     get allLost() { return [...contexts.values()].every(context => context.lost); },
     /** Advances the clock, firing the timers that are due, then one frame if one is requested. */
@@ -115,6 +119,39 @@ test("a hidden or paused pane keeps its context for the delay, then gives it bac
   assert.deepEqual([pool.state().granted, world.pendingTimers, world.pendingFrames], [[], 0, 0], "nothing is left running");
 });
 
+test("never more than three contexts exist, the ones hidden or paused panes keep for the delay included: those go first, the lowest in the order before the others", () => {
+  const world = fakePlatform(), pool = createSceneContextPool(world.platform), log: Log = [];
+  const first = ["a", "b", "c"].map((id, index) => client(id, log, { focusedAt: index }));
+  first.forEach(pane => pool.register(pane));
+  assert.deepEqual([world.live, world.peak], [3, 3]);
+  // The three panes are hidden (another tab is shown): each keeps its context for the delay, and nothing is given back yet.
+  for (const pane of first) pool.update(pane.id, { visible: false });
+  assert.deepEqual([[...pool.state().granted].sort(), world.live, world.pendingTimers], [["a", "b", "c"], 3, 3]);
+  // The panes of the tab shown ask at once, within the delay: each takes the slot of a hidden pane, the least recently focused first.
+  const second = ["d", "e"].map((id, index) => client(id, log, { focusedAt: 10 + index }));
+  pool.register(second[0]);
+  assert.deepEqual([[...pool.state().granted].sort(), world.live], [["b", "c", "d"], 3], "a, the lowest of the hidden panes, gave its slot");
+  assert.ok(log.indexOf("a:revoked") < log.indexOf("d:granted"), "the context is taken back before the other one is made");
+  pool.register(second[1]);
+  assert.deepEqual([[...pool.state().granted].sort(), world.live], [["c", "d", "e"], 3]);
+  // The picker opens too, and a paused pane is in the way: three still.
+  pool.update("d", { paused: true });
+  pool.register(client("picker", log, { priority: "picker" }));
+  assert.deepEqual([[...pool.state().granted].sort(), world.live], [["d", "e", "picker"], 3], "the hidden pane goes before the paused one, which was focused later");
+  pool.register(client("f", log, { priority: "focused", focusedAt: 20 }));
+  assert.deepEqual([[...pool.state().granted].sort(), world.live], [["e", "f", "picker"], 3], "the paused pane gives its slot to a pane that draws");
+  // A fourth pane that draws waits: nothing is kept for it to take.
+  pool.register(client("g", log, { focusedAt: 5 }));
+  assert.deepEqual([[...pool.state().granted].sort(), pool.state().waiting, world.live], [["e", "f", "picker"], ["g"], 3]);
+  // A hidden pane that comes back within the delay, with its context gone, waits as any other.
+  pool.update("c", { visible: true, focusedAt: 1 });
+  assert.deepEqual([[...pool.state().granted].sort(), [...pool.state().waiting].sort()], [["e", "f", "picker"], ["c", "g"]]);
+  world.advance(releaseDebounceMilliseconds, false);
+  assert.equal(world.peak, maximumSceneContexts, `never more than three contexts at once: ${world.peak}`);
+  pool.dispose();
+  assert.deepEqual([world.live, world.allLost], [0, true]);
+});
+
 test("one frame loop serves every animated scene at its own rate, never above 30 a second, and stops when nothing animates", () => {
   const world = fakePlatform(), pool = createSceneContextPool(world.platform), log: Log = [];
   pool.register(client("fast", log, { fps: 60 }));
@@ -167,9 +204,10 @@ test("a platform without WebGL grants nothing and asks for no frame", () => {
   pool.dispose();
 });
 
-test("the backing canvas is capped at 1280 by 720 at a pixel ratio of at most 1.5, keeping the proportions of the pane", () => {
+test("the backing canvas is capped at 1280 by 720 at a pixel ratio of at most 1, keeping the proportions of the pane", () => {
   assert.deepEqual(backingSize(800, 450, 1), { width: 800, height: 450, dpr: 1 });
-  assert.deepEqual(backingSize(800, 450, 2), { width: 1200, height: 675, dpr: 1.5 });
+  assert.deepEqual(backingSize(800, 450, 2), { width: 800, height: 450, dpr: 1 }, "a dense screen is drawn at one backing pixel per CSS pixel");
+  assert.deepEqual(backingSize(800, 450, 0.75), { width: 600, height: 338, dpr: 0.75 });
   const wide = backingSize(1920, 1080, 1);
   assert.deepEqual([wide.width, wide.height], [1280, 720]);
   const tall = backingSize(600, 1600, 2);

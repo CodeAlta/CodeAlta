@@ -215,9 +215,9 @@ export function toScopedAppearanceDto(value: ScopedAppearance | null): ScopedApp
   return value && !isEmptyAppearance(value) ? { ...value } : null;
 }
 
-// As the host parses them: a space and a skill name their owner, a project may, a built-in or global scene never does.
+// Project and space also accept a context-relative alias; a skill always names its owner.
 const idText = "[a-z0-9][a-z0-9._-]{0,63}", ownerText = "[A-Za-z0-9][A-Za-z0-9._-]{0,127}";
-const refPattern = new RegExp(`^(?:(?:builtin|global):${idText}|(?:space|skill):${ownerText}/${idText}|project:(?:${ownerText}/)?${idText})$`, "u");
+const refPattern = new RegExp(`^(?:(?:builtin|global):${idText}|skill:${ownerText}/${idText}|(?:project|space):(?:${ownerText}/)?${idText})$`, "u");
 
 /** Whether a text is `none` or a qualified scene reference. */
 export function isSceneValue(value: string | null | undefined): value is string {
@@ -232,4 +232,27 @@ export function isSceneRef(value: string | null | undefined): value is string {
 /** The scope a reference names; null for anything else. */
 export function sceneRefScope(ref: string): SceneScopeName | null {
   return isSceneRef(ref) ? ref.slice(0, ref.indexOf(":")) as SceneScopeName : null;
+}
+
+/** Index canonical references and context-relative aliases in host order (the nearest project wins). */
+export function sceneReferenceMap(scenes: readonly Scene[], projectId: string | null): ReadonlyMap<string, Scene> {
+  const refs = new Map<string, Scene>();
+  const add = (ref: string, scene: Scene) => { if (!refs.has(ref)) refs.set(ref, scene); };
+  for (const scene of scenes) {
+    add(scene.ref.toLowerCase(), scene);
+    if (scene.scope === "project" || scene.scope === "space") add(`${scene.scope}:${scene.id}`, scene);
+    if (scene.scope === "project" && projectId) add(`project:${projectId.toLowerCase()}/${scene.id}`, scene);
+  }
+  return refs;
+}
+
+/**
+ * What the window keeps of a scene for its next start: its name, its fill, the appearance and the surfaces it asks
+ * for. Never the addresses of its files, which the host gives for one run, nor its shader or whether it was approved:
+ * the picture, the shader and the approval are the ones the host of that start answers with.
+ */
+export function sceneWithoutAssets(scene: Scene): Scene {
+  // A fill from storage must not fetch a file, even if an old cache contains a CSS URL.
+  const fill = scene.fill && /^(?:#[0-9a-f]{3,8}|(?:linear|radial)-gradient\([#0-9a-f.,%\s()deg+-]+\))$/iu.test(scene.fill) ? scene.fill : null;
+  return { ...scene, fill, trusted: true, customShaderSha256: null, previewUrl: null, image: null, shader: null, animated: false };
 }

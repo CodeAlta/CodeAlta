@@ -16,7 +16,7 @@ export type CommandId =
   | "spaces" | "newSpace" | "goToSpace" | "previousSpace" | "nextSpace" | "moveSession" | "viewChanges" | "reviewChanges"
   | "openInVsCode" | "copyResumeCommand" | "runInTerminal"
   | "newWorktreeSession" | "newCloudSession" | "bringCloudSession" | "continueHere" | "openOnClaudeAi"
-  | "chooseScene" | "toggleSceneAnimation" | "disableScene";
+  | "chooseScene" | "toggleSceneAnimation" | "disableScene" | "clearSessionScene";
 export type CommandCategory = "General" | "Prompt" | "Session" | "Navigation" | "Inspection";
 export type CommandDefinition = Readonly<{
   id: CommandId;
@@ -87,7 +87,8 @@ export const commandDefinitions: readonly CommandDefinition[] = Object.freeze([
     search: "scene background backdrop wallpaper shader picture appearance choose_scene" },
   { id: "toggleSceneAnimation", name: "scene_animation", label: "Toggle Scene Animation", description: "Play or pause the animation of the scene behind the sessions.", category: "General",
     search: "scene animation shader play pause motion toggle_scene_animation" },
-  { id: "disableScene", name: "scene_off", label: "Disable Scene", description: "Show no scene behind the sessions.", category: "General", search: "scene background off none disable clear reset disable_scene" },
+  { id: "clearSessionScene", name: "clear_session_scene", label: "Clear session scene", description: "Restore the inherited scene for this session.", category: "Session" },
+  { id: "disableScene", name: "scene_off", label: "Disable all scenes (safe reset)", description: "Show no scene behind the sessions.", category: "General", search: "scene background off none disable clear reset disable_scene" },
   { id: "config", name: "config", label: "Configuration File", description: "Edit the global configuration file.", category: "General", search: "config.toml" },
   { id: "prompts", name: "prompt", label: "Agent Prompts", description: "Create and edit agent and system prompts.", category: "General", keys: ["Ctrl+G Ctrl+H"], search: "prompts agent_prompt instructions system_prompt" },
   { id: "providers", name: "model_providers", label: "Model Providers", description: "Configure and test model providers.", category: "General", keys: ["Ctrl+G Ctrl+R"], search: "providers" },

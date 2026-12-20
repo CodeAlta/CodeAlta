@@ -1,9 +1,9 @@
 // The picture behind a pane: the fill and the image of its scene, and its shader on a canvas of the pool when the pane
 // is visible and the scene animates. A shader that cannot run (paused, waiting for a context, failed to compile, lost)
 // leaves the picture; a scene that is only a shader then shows its thumbnail. Mounted only when a scene is shown.
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { precheckSceneShader } from "./sceneShaderPrecheck";
-import { createSceneRenderer, loadSceneTexture, presetShaderBody, readScenePalette, sceneFragmentSource, type ScenePalette, type SceneRenderer, type SceneTextureSource } from "./sceneShaderRuntime";
+import { createSceneRenderer, loadSceneTextures, presetShaderBody, readScenePalette, releaseSceneTexture, sceneFragmentSource, type ScenePalette, type SceneRenderer } from "./sceneShaderRuntime";
 import type { Scene } from "./sceneTypes";
 import { backingSize, sceneContextPool, type SceneContextPool, type SceneSlotPriority } from "./webglContextPool";
 
@@ -12,7 +12,7 @@ export type SceneShaderState = "none" | "static" | "loading" | "running" | "fail
 
 let nextBackdropId = 0;
 
-export function SceneBackdrop({ scene, visible, observing, paused, priority, focusedAt = 0, theme, paletteKey, onDegraded, pool = sceneContextPool }: {
+export function SceneBackdrop({ scene, visible, observing, paused, priority, focusedAt = 0, theme, paletteKey, onDegraded, pool = sceneContextPool, rootRef }: {
   scene: Scene;
   /** Whether the pane is on screen; a hidden one gives its context back after a moment. */
   visible: boolean;
@@ -30,12 +30,17 @@ export function SceneBackdrop({ scene, visible, observing, paused, priority, foc
   onDegraded?: () => void;
   /** The pool of the window; the tests give their own. */
   pool?: () => SceneContextPool;
+  /** The element of the backdrop, for what marks the element that holds it. */
+  rootRef?: RefObject<HTMLDivElement | null>;
 }) {
-  const root = useRef<HTMLDivElement>(null);
+  const ownRoot = useRef<HTMLDivElement>(null);
+  const root = rootRef ?? ownRoot;
   const canvas = useRef<HTMLCanvasElement>(null);
   const [documentVisible, setDocumentVisible] = useState(() => typeof document === "undefined" || document.visibilityState !== "hidden");
   const [shaderState, setShaderState] = useState<SceneShaderState>(scene.shader ? "static" : "none");
   const [failure, setFailure] = useState<string | null>(null);
+  // Whether the running shader was given the picture of the scene: a composite one then paints it in its place.
+  const [shaderHasImage, setShaderHasImage] = useState(false);
   // A canvas whose context the pool freed is replaced: the next context is made on a fresh element.
   const [canvasGeneration, setCanvasGeneration] = useState(0);
   const palette = useRef<ScenePalette | null>(null);
@@ -56,9 +61,11 @@ export function SceneBackdrop({ scene, visible, observing, paused, priority, foc
   }, [paletteKey, theme]);
 
   const shader = scene.shader;
-  // Another scene: it compiles again, with its own pictures, and a failure of the one before is forgotten.
-  useEffect(() => { setFailure(null); setShaderState(scene.shader ? "static" : "none"); }, [scene.ref, scene.contentStamp]);
-  const shaderPossible = !!shader && failure === null;
+  const imageUrl = scene.image?.url ?? null, shaderUrl = shader?.shaderUrl ?? null, maskUrl = shader?.maskUrl ?? null, hasShader = shader !== null;
+  // Another scene, or the same one whose files the host now serves at other addresses (the host answered after the
+  // start, the shader was approved): it compiles again, with its own files, and a failure of before is forgotten.
+  useEffect(() => { setFailure(null); setShaderState(hasShader ? "static" : "none"); }, [scene.ref, scene.contentStamp, imageUrl, shaderUrl, maskUrl, hasShader]);
+  const shaderPossible = !!shader && scene.trusted && failure === null;
   const shown = visible && observing && documentVisible;
 
   // The backing canvas follows the size of the pane, capped: the browser upscales it.
@@ -82,28 +89,29 @@ export function SceneBackdrop({ scene, visible, observing, paused, priority, foc
   const registered = useRef(false);
   useEffect(() => {
     if (!shaderPossible || !shader || !canvas.current) return;
-    const controller = new AbortController();
+    // The files are read once per context the pool gives. A context that is taken back, or another one that is given,
+    // stops the reads of the one before: nothing they decoded is uploaded to a context that is not theirs.
+    let grant: AbortController | null = null;
     let compiled: SceneRenderer | null = null;
-    const dispose = () => { compiled?.dispose(); compiled = null; renderer.current = null; };
+    const dispose = () => { grant?.abort(); grant = null; compiled?.dispose(); compiled = null; renderer.current = null; };
     const leave = pool().register({
       id, canvas: () => canvas.current, priority, focusedAt, fps: shader.fps, paused, visible: shown,
       onGranted: gl => {
         dispose();
+        const { signal } = grant = new AbortController();
         setShaderState("loading");
         void (async () => {
-          const body = shader.preset === "custom" ? await fetchShaderBody(shader.shaderUrl, controller.signal) : presetShaderBody(shader.preset);
-          if (controller.signal.aborted) return;
+          const body = shader.preset === "custom" ? await fetchShaderBody(shaderUrl, signal) : presetShaderBody(shader.preset);
+          if (signal.aborted) return;
           if (typeof body !== "string") { if (body) { setFailure(body.error); setShaderState("failed"); } return; }
-          const [image, mask] = await Promise.all([
-            scene.image?.url ? loadSceneTexture(scene.image.url, controller.signal) : Promise.resolve<SceneTextureSource | null>(null),
-            shader.maskUrl ? loadSceneTexture(shader.maskUrl, controller.signal) : Promise.resolve<SceneTextureSource | null>(null),
-          ]);
-          if (controller.signal.aborted || gl.isContextLost()) return;
+          const [image, mask] = await loadSceneTextures(imageUrl, maskUrl, signal);
+          if (signal.aborted || gl.isContextLost()) { releaseSceneTexture(image); releaseSceneTexture(mask); return; }
           const made = createSceneRenderer(gl, { shader, fragmentSource: sceneFragmentSource(body, shader.uniforms), image, imagePosition: scene.image?.position ?? "50% 50%",
             imageFit: scene.image?.fit ?? "cover", mask });
           if (!("draw" in made)) { setFailure(made.error); setShaderState("failed"); return; }
           compiled = made;
           renderer.current = compiled;
+          setShaderHasImage(made.hasImage);
           setShaderState("running");
         })();
       },
@@ -112,17 +120,18 @@ export function SceneBackdrop({ scene, visible, observing, paused, priority, foc
       onDegraded: () => { setShaderState("degraded"); latest.current.onDegraded?.(); },
     });
     registered.current = true;
-    return () => { registered.current = false; controller.abort(); leave(); dispose(); };
-    // The registration follows the scene; what changes between its frames is updated below.
+    return () => { registered.current = false; leave(); dispose(); };
+    // The registration follows the scene and the addresses of its files; what changes between its frames is updated below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shaderPossible, scene.ref, scene.contentStamp, pool, id]);
+  }, [shaderPossible, scene.ref, scene.contentStamp, imageUrl, shaderUrl, maskUrl, pool, id]);
   // What changes between frames, and the fresh canvas after a revoke: the pool arbitrates again and draws on it.
   useEffect(() => {
     if (registered.current) pool().update(id, { priority, focusedAt, fps: shader?.fps ?? 30, paused, visible: shown });
   }, [pool, id, priority, focusedAt, shader?.fps, paused, shown, canvasGeneration]);
 
   const running = shaderState === "running" && shown && !paused;
-  const compositeHidesImage = running && shader?.mode === "composite";
+  // A composite shader paints the picture itself once it has it; without it (a vector picture) the picture stays below.
+  const compositeHidesImage = running && shader?.mode === "composite" && shaderHasImage;
   const image = scene.image?.url && !compositeHidesImage ? scene.image : null;
   const thumbnailFallback = !scene.image?.url && !scene.fill && !running ? scene.previewUrl : null;
   // Artwork whose tone opposes the theme gets a wash of the theme's background, so that the cards stay readable.

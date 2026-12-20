@@ -33,7 +33,7 @@ public static class SceneShaderPrecheck
         "u_time", "u_resolution", "u_dpr", "u_speed", "u_intensity",
         "u_colorBg", "u_colorPanel", "u_colorAccent", "u_colorText", "u_isDark",
         "u_image", "u_hasImage", "u_imageResolution", "u_imagePosition", "u_imageFit",
-        "u_mask", "u_hasMask");
+        "u_mask", "u_hasMask", "u_isOverlay");
 
     /// <summary>Checks whether <paramref name="name"/> is a valid custom uniform name (<c>u_&lt;ident&gt;</c>, non-reserved).</summary>
     public static bool IsValidCustomUniformName(string? name)

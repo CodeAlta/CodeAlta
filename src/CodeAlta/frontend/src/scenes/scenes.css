@@ -1,12 +1,16 @@
 /* Session scenes: the picture behind a draft or a running session, the translucent surfaces over it, the card of
    Settings › Appearance, the picker window, and the appearance of a space or a project. Nothing here applies to a pane
-   without a scene: such a pane has no `.session-scene-host` and keeps its usual, opaque surfaces. */
+   without a scene: the element that holds such a pane has no `data-has-scene` mark and no backdrop, and the pane keeps
+   its usual, opaque surfaces. */
 
-/* The host fills the tab; the backdrop is absolute behind, the pane absolute in front, so that the percentage heights of
-   the workspace resolve as they do without the layer. Strict containment keeps the backdrop out of the title bar and out
-   of the layout of the rest of the window (#164). */
-.session-scene-host { position: relative; flex: 1 1 auto; height: 100%; min-height: 0; min-width: 0; isolation: isolate; }
-.session-scene-foreground { position: absolute; inset: 0; z-index: 1; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+/* A pane is not wrapped for its scene (that would mount its workspace again each time a scene comes or goes): the
+   backdrop is a child of the element that holds the pane, beside it, and that element is marked while a scene is shown
+   (SessionSceneLayer.tsx). It then isolates its stacking, so that the backdrop paints over its own background and under
+   everything of the pane, whose layout is the one it has without a scene. Strict containment keeps the backdrop out of
+   the title bar and out of the layout of the rest of the window (#164). The rules below start with `:root` to weigh
+   what the rules of the pane in style.css weigh (`.ide-shell …`), whichever sheet comes first. */
+:root [data-has-scene="true"] { position: relative; isolation: isolate; }
+:root [data-has-scene="true"] > .scene-backdrop { z-index: -1; }
 .scene-backdrop { position: absolute; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; contain: strict; background: var(--scene-fill, var(--bg)); }
 .scene-backdrop-image, .scene-backdrop-canvas, .scene-backdrop-tile { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
 .scene-backdrop-image { user-select: none; }
@@ -21,57 +25,75 @@
 /* The reading surfaces over a scene: tinted once, with the panel of the active palette, never with a color of the scene.
    `--scene-card-surface` is applied where the cards paint their base today (style.css); the semantic tint and the
    hover, border and elevation of timelineEmphasis.css are mixed over it as before. */
-.session-scene-host[data-has-scene="true"] {
+:root [data-has-scene="true"] {
   --scene-card-surface: color-mix(in srgb, var(--panel) var(--scene-timeline-opacity, 84%), transparent);
-  --scene-group-surface: color-mix(in srgb, var(--panel-2) calc(var(--scene-timeline-opacity, 84%) * .6), transparent);
   --scene-firm-surface: color-mix(in srgb, var(--panel-2) max(var(--scene-timeline-opacity, 84%), 94%), transparent);
-  /* Muted text is firmed up a quarter of the way to the text color: over a card at the default opacity it then keeps
-     4.5:1 whatever pixel of the picture shows through (sceneContrast.test.ts), where the palette's muted gray alone
-     falls to about 4.1:1 over pure white (dark) or pure black (light). */
-  --muted: color-mix(in srgb, var(--bp-palette-gray-4) 75%, var(--text));
+  /* Muted text and the colored names of the cards are firmed up toward the text color: over a card at the default
+     opacity, tinted with its own color, they then keep 4.5:1 whatever pixel of the picture shows through
+     (sceneContrast.test.ts). The palette's muted gray alone falls to about 4.1:1 over pure white (dark) or pure black
+     (light), and the accent of an answer to about 2.5:1. */
+  --muted: color-mix(in srgb, var(--bp-palette-gray-4) 65%, var(--text));
+  --scene-heading-color-share: 40%;
 }
-:root[data-theme="light"] .session-scene-host[data-has-scene="true"] { --muted: color-mix(in srgb, var(--bp-palette-gray-1) 75%, var(--text)); }
-.session-scene-host[data-has-scene="true"] .session-workspace,
-.session-scene-host[data-has-scene="true"] .session-timeline-area,
-.session-scene-host[data-has-scene="true"] .timeline-scroll,
-.session-scene-host[data-has-scene="true"] .conversation,
-.session-scene-host[data-has-scene="true"] .messages { background: transparent; }
-.session-scene-host[data-has-scene="true"] .timeline-message {
+:root[data-theme="light"] [data-has-scene="true"] { --muted: color-mix(in srgb, var(--bp-palette-gray-1) 75%, var(--text)); --scene-heading-color-share: 75%; }
+:root [data-has-scene="true"] .session-workspace,
+:root [data-has-scene="true"] .session-timeline-area,
+:root [data-has-scene="true"] .timeline-scroll,
+:root [data-has-scene="true"] .conversation,
+:root [data-has-scene="true"] .messages { background: transparent; }
+:root [data-has-scene="true"] .timeline-message {
   background: color-mix(in srgb, var(--card-color, var(--muted)) var(--entry-active-tint, 8%), var(--scene-card-surface));
 }
-.session-scene-host[data-has-scene="true"] .timeline-tool-group { background: var(--entry-active-background, var(--scene-group-surface)); }
-.session-scene-host[data-has-scene="true"] .timeline-tool-group > .message { background: var(--scene-card-surface); }
-/* Code, tables and errors stay firm: syntax colors and diagnostics never lose their contrast to the scene. */
-.session-scene-host[data-has-scene="true"] .markdown-content pre,
-.session-scene-host[data-has-scene="true"] .markdown-content table,
-.session-scene-host[data-has-scene="true"] .timeline-message.message-error,
-.session-scene-host[data-has-scene="true"] .timeline-message[data-entry-type="attention"] { background: var(--scene-firm-surface); }
+:root [data-has-scene="true"] .message-heading strong { color: color-mix(in srgb, var(--card-color, var(--text)) var(--scene-heading-color-share), var(--text)); }
+/* A run of tool calls paints one surface, the group's: its tiles add nothing over it, so that the opacity of the scene
+   is applied once and the heading of the group reads as the text of a card does. The tint Timeline emphasis gives the
+   group is mixed over that surface (none at its default of 8%), in place of the translucent fill it has without a scene. */
+:root [data-has-scene="true"] .timeline-tool-group { background: color-mix(in srgb, var(--muted) max(0%, calc(var(--entry-active-tint, 8%) - 8%)), var(--scene-card-surface)); }
+:root [data-has-scene="true"] .timeline-tool-group-heading { color: var(--text); }
+:root [data-has-scene="true"] .timeline-tool-group > .message { background: transparent; }
+/* Code, tables, errors and what waits for the user stay firm: syntax colors, diagnostics and requests never lose their
+   contrast to the scene. The type of an entry is on the row or the group that holds its cards (TimelineEntryGroup.tsx). */
+:root [data-has-scene="true"] .markdown-content pre,
+:root [data-has-scene="true"] .markdown-content table,
+:root [data-has-scene="true"] .timeline-message.message-error,
+:root [data-has-scene="true"] .timeline-single-row[data-entry-type="attention"] > .timeline-message,
+:root [data-has-scene="true"] .timeline-tool-group[data-entry-type="attention"] { background: var(--scene-firm-surface); }
 
-/* The prompt: one frosted surface, with transparent editor internals so that nothing stacks over it. */
-.session-scene-host[data-has-scene="true"] .owned-session.prompt-surface {
+/* The prompt: one frosted surface, with transparent editor internals so that nothing stacks over it. The frost is a
+   layer behind the content of the prompt, not the prompt itself: a `backdrop-filter` on the prompt would make it the
+   containing block of its fixed descendants, and its `⋯` menu, placed against the window, would be cut by it. The
+   prompt isolates its stacking for that layer; while its menu is open it takes the level the menu has without a scene. */
+:root [data-has-scene="true"] .owned-session.prompt-surface {
   --prompt-editor-background: transparent;
+  position: relative; isolation: isolate;
+  background: transparent;
+  border: 1px solid color-mix(in srgb, var(--line-strong) 80%, transparent);
+}
+:root [data-has-scene="true"] .owned-session.prompt-surface::before {
+  content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none;
   background: color-mix(in srgb, var(--panel) var(--scene-prompt-opacity, 88%), transparent);
   -webkit-backdrop-filter: blur(var(--scene-prompt-blur, 8px));
   backdrop-filter: blur(var(--scene-prompt-blur, 8px));
-  border: 1px solid color-mix(in srgb, var(--line-strong) 80%, transparent);
 }
-.session-scene-host[data-has-scene="true"] .prompt-surface .prompt-editor { border: 1px solid var(--line-strong); background: color-mix(in srgb, var(--bg) 28%, transparent); }
+:root [data-has-scene="true"] .owned-session.prompt-surface:has(.prompt-surface-more[open]) { z-index: 40; }
+:root [data-has-scene="true"] .prompt-surface .prompt-editor { border: 1px solid var(--line-strong); background: color-mix(in srgb, var(--bg) 28%, transparent); }
 
 /* The welcome of a draft: a frosted pill the size of its text, so that the scene is seen around it. */
-.session-scene-host[data-has-scene="true"] .new-session-welcome { display: flex; flex-direction: column; }
-.session-scene-host[data-has-scene="true"] .welcome-content {
+:root [data-has-scene="true"] .new-session-welcome { display: flex; flex-direction: column; }
+:root [data-has-scene="true"] .welcome-content {
   min-height: auto; width: fit-content; max-width: min(560px, 100%); margin: auto; padding: 28px 32px; box-sizing: border-box;
   border: 1px solid color-mix(in srgb, var(--line-strong) 70%, transparent); border-radius: 18px;
   background: color-mix(in srgb, var(--panel) var(--scene-timeline-opacity, 84%), transparent);
   -webkit-backdrop-filter: blur(var(--scene-prompt-blur, 8px)); backdrop-filter: blur(var(--scene-prompt-blur, 8px)); box-shadow: var(--shadow);
 }
-.session-scene-host[data-has-scene="true"] .welcome-content .welcome-subtitle { color: var(--text); }
+:root [data-has-scene="true"] .welcome-content .welcome-subtitle { color: var(--text); }
 
-/* More contrast asked of the system: the picture goes, and every surface is opaque again, whatever the sliders say
-   (the values are set inline on the host; !important is what wins over them). */
+/* More contrast asked of the system: the picture goes, and every surface is opaque again (the cards, the groups of
+   tool calls, the prompt), whatever the sliders say: the values are set inline on the element that holds the pane, and
+   !important is what wins over them. */
 @media (prefers-contrast: more), (forced-colors: active) {
   .scene-backdrop { display: none; }
-  .session-scene-host[data-has-scene="true"] { --scene-timeline-opacity: 100% !important; --scene-prompt-opacity: 100% !important; --scene-prompt-blur: 0px !important; }
+  :root [data-has-scene="true"] { --scene-timeline-opacity: 100% !important; --scene-prompt-opacity: 100% !important; --scene-prompt-blur: 0px !important; }
 }
 
 /* Settings › Appearance › Scene: the card of the active scene and its controls. */

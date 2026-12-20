@@ -234,16 +234,15 @@ import { LabelBadges, ProjectLabelsPopover, SessionLabelsPopover } from "./label
 import { labelMoveTarget, useRailDrag, type RailDrag, type RailDrop } from "./labels/labelDrag";
 import { ProjectRailRows } from "./explorer/ProjectRailRows";
 import { ProjectSecurityPopover, projectSecurityApi } from "./explorer/ProjectSecurityPopover";
-import { createScenesHub, type SceneContext } from "./scenes/scenesHub";
+import { createScenesHub, sceneContextKey, type SceneContext } from "./scenes/scenesHub";
 import { differsFromBaseline, releasesMatchOnManualChange, shownAppearanceOf, type SceneBaseline } from "./scenes/sceneResolution";
-import { sceneNone, type EffectiveAppearance } from "./scenes/sceneTypes";
+import { type EffectiveAppearance } from "./scenes/sceneTypes";
 import { paletteKeyOf, useEffectiveAppearance, useReducedMotion } from "./scenes/useScenes";
 import { SessionPaneScene } from "./scenes/SessionSceneLayer";
 import { ScenePickerWindow, type ScenePickerTarget } from "./scenes/ScenePickerWindow";
 import { ScenePickerOpenerContext, ScenesHubContext, type ScenePickerOpener } from "./scenes/ScopedAppearanceForm";
 import { ProjectAppearancePopover } from "./scenes/ProjectAppearancePopover";
 import { sceneContextPool } from "./scenes/webglContextPool";
-import "./scenes/scenes.css";
 import { pseudonymizationOffered } from "./explorer/projectSecurity";
 import { PseudonymizerModelsCard, pseudonymizerPageKey } from "./settings/PseudonymizerModelsCard";
 import { createTerminalWorkspace } from "./terminal/terminalWorkspace";
@@ -469,6 +468,7 @@ import "./reactFlow.css";
 import "./style.css";
 import "./settings/settings.css";
 import "./timelineEmphasis/timelineEmphasis.css";
+import "./scenes/scenes.css";
 import "./timelineActivity/timelineActivity.css";
 import "./scriptCard/scriptCard.css";
 import "./resumeCard/resumeCard.css";
@@ -1113,7 +1113,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     singleSessionTab: singleTab, setSingleSessionTab: setSingleTab, keepHiddenSessionTabs: keepHiddenTabs, setKeepHiddenSessionTabs: setKeepHiddenTabs, projectGrouping, setProjectGrouping, explorerViewMode, setExplorerViewMode, titleBarButtons, setTitleBarButtons } = useWindowPreferences();
   // The scenes behind the sessions: their hub, and what the pane in front shows (resolved below, once the pane is known).
   // A theme, darker or scheme the user picks by hand must show: the global "match scene theme" is released first.
-  const [scenesHub] = useState(() => createScenesHub(scenesApi));
+  const [scenesHub] = useState(() => createScenesHub(scenesApi, { writesWarmCache: !secondary }));
   const sceneEffectiveRef = useRef<EffectiveAppearance | null>(null);
   const sceneContextRef = useRef<SceneContext>({ spaceId: null, projectId: null, sessionId: null });
   const releaseSceneMatch = () => {
@@ -2421,13 +2421,16 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   function newCanvas() {
     const project = canvasSelection.project;
     if (!owned || !project) return;
-    const scope = `local-draft:${JSON.stringify(project.id)}`, key = `codealta.desktop.localPrompt.${JSON.stringify(project.id)}`;
+    openSeededDraft(project.id, newCanvasPrompt);
+  }
+  function openSeededDraft(id: string | null, prompt: string) {
+    const scope = `local-draft:${JSON.stringify(id)}`, key = `codealta.desktop.localPrompt.${JSON.stringify(id)}`;
     // What is already written there belongs to the user: it is shown, not replaced.
-    if (!localDrafts.get(scope, () => restoreDraft(() => localStorage.getItem(key), scope)).text.trim()) {
-      localDrafts.edit(scope, newCanvasPrompt);
-      persistDraft((_key, value) => localStorage.setItem(key, value), () => localStorage.removeItem(key), scope, newCanvasPrompt);
+    if (!localDrafts.get(scope, () => restoreDraft(() => localStorage.getItem(key), scope)).text) {
+      localDrafts.edit(scope, prompt);
+      persistDraft((_key, value) => localStorage.setItem(key, value), () => localStorage.removeItem(key), scope, prompt);
     }
-    selectProject(project.id);
+    selectProject(id);
     focusPromptSoon();
   }
   // The sessions a canvas of a session can be opened for: the ones of the space that is shown, the ones used last first.
@@ -3075,14 +3078,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   function setUpMonorepo(id: string) {
     if (!owned) return;
     setDialog(null);
-    const scope = `local-draft:${JSON.stringify(id)}`, key = `codealta.desktop.localPrompt.${JSON.stringify(id)}`;
-    // What is already written there belongs to the user: it is shown, not replaced.
-    if (!localDrafts.get(scope, () => restoreDraft(() => localStorage.getItem(key), scope)).text.trim()) {
-      localDrafts.edit(scope, monorepoSetupPrompt);
-      persistDraft((_key, value) => localStorage.setItem(key, value), () => localStorage.removeItem(key), scope, monorepoSetupPrompt);
-    }
-    selectProject(id);
-    focusPromptSoon();
+    openSeededDraft(id, monorepoSetupPrompt);
   }
   // A folder just added that is a repository with sub-projects, or that looks like a monorepo, says so once.
   async function announceSubProjects(id: string, name: string) {
@@ -3570,20 +3566,23 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const systemDark = useSystemDark();
   const reducedMotion = useReducedMotion();
   const sceneBaseline = useMemo<SceneBaseline>(() => ({ theme, darker, colorScheme }), [theme, darker, colorScheme]);
-  const scenesDisabled = status?.scenesDisabled === true;
-  useEffect(() => owned && status?.hostEpoch ? scenesHub.connect(status.hostEpoch, scenesDisabled) : undefined, [scenesHub, owned, status?.hostEpoch, scenesDisabled]);
+  const scenesDisabled = status?.scenesDisabled === true, scenesConfigured = status?.scenesConfigured === true;
+  useEffect(() => owned && status?.hostEpoch ? scenesHub.connect(status.hostEpoch, { scenesDisabled, scenesConfigured }) : undefined, [scenesHub, owned, status?.hostEpoch, scenesDisabled, scenesConfigured]);
   const sceneContext = useMemo<SceneContext>(() => ({ spaceId, projectId: selectedSession?.projectId ?? projectId, sessionId: selectedSession?.id ?? null }),
     [spaceId, projectId, selectedSession?.projectId, selectedSession?.id]);
   sceneContextRef.current = sceneContext;
   const activeScene = useEffectiveAppearance(scenesHub, sceneContext, sceneBaseline, systemDark, reducedMotion, true);
   sceneEffectiveRef.current = activeScene;
-  const scenePreview = useSyncExternalStore(scenesHub.preview.subscribe, scenesHub.preview.get, scenesHub.preview.get);
-  // A preview (the picker's, or one an agent gave a session) is not what the next start should show.
-  const scenePreviewing = scenePreview !== null || !!scenesHub.layersOf(sceneContext).layers.sessionPreview;
   const shellAppearance = useMemo(() => differsFromBaseline(activeScene, sceneBaseline, systemDark) ? shownAppearanceOf(activeScene, customSchemes) : appearance,
     [activeScene, sceneBaseline, systemDark, customSchemes, appearance]);
   const paletteKey = useMemo(() => paletteKeyOf(shellAppearance), [shellAppearance]);
-  useEffect(() => { scenesHub.reportEffective(sceneContext, activeScene, sceneBaseline, systemDark); }, [scenesHub, sceneContext, activeScene, sceneBaseline, systemDark]);
+  const [visibleScenePane, setVisibleScenePane] = useState<string | null>(null);
+  const markVisibleScenePane = useCallback((key: string) => {
+    setVisibleScenePane(key);
+    return () => setVisibleScenePane(current => current === key ? null : current);
+  }, []);
+  const scenePaneVisible = !fileTabs.active && visibleScenePane === sceneContextKey(sceneContext);
+  useEffect(() => { scenesHub.reportEffective(sceneContext, activeScene, sceneBaseline, systemDark, scenePaneVisible); }, [scenesHub, sceneContext, activeScene, sceneBaseline, systemDark, scenePaneVisible]);
   const [scenePicker, setScenePicker] = useState<Readonly<{ target: ScenePickerTarget; context: SceneContext; spaceName: string | null; projectName: string | null }> | null>(null);
   const openScenePicker = useCallback<ScenePickerOpener>(request => setScenePicker({ target: request.target, context: request.context,
     spaceName: request.spaceName ?? null, projectName: request.projectName ?? null }), []);
@@ -5012,7 +5011,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       // The scenes are the owned host's: the picker opens for the pane in front; the animation and the scene itself when there is one.
       case "chooseScene": return owned && scenesHub.available();
       case "toggleSceneAnimation": return owned && scenesHub.available() && !!activeScene.scene?.animated;
-      case "disableScene": return owned && scenesHub.available() && (activeScene.scene !== null || activeScene.unresolvedRef !== null || scenesHub.layersOf(sceneContext).layers.global.scene !== sceneNone);
+      case "disableScene": return owned && scenesHub.available();
+      case "clearSessionScene": return owned && scenePaneVisible && !!sceneContext.sessionId && !!scenesHub.layersOf(sceneContext).layers.sessionPreview;
       default: return true;
     }
   }
@@ -5186,9 +5186,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
         void scenesHub.setSelection(sceneContext, { target: "global", motion: "on" });
         break;
       }
-      // No scene anywhere: the global one goes, and so does a preview this session was given.
-      case "disableScene":
-        void scenesHub.setSelection(sceneContext, { target: "global", scene: sceneNone });
+      case "disableScene": void scenesHub.setDisabled(true); break;
+      case "clearSessionScene":
         if (sceneContext.sessionId) void scenesHub.setSelection(sceneContext, { target: "session", scene: null });
         break;
       // The remaining commands share their implementation with the older shortcut actions of the same name.
@@ -7561,7 +7560,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     if (snapshot) pruneSessionPaneOwners(sessionPaneOwners, wholeCatalog ?? snapshot, status?.hostEpoch, [...tabView.open, ...backgroundTabs ?? []], paneRewinds,
       owner => owner.composer.mutations.abort());
   });
-  return <ShellLanguageContext.Provider value={language}><SnippetsContext.Provider value={snippetsController}><OpenMemorySettingsContext.Provider value={owned ? openMemorySettings : null}><MemorySpaceContext.Provider value={spaceId}><DiagramSourceEditorContext.Provider value={DiagramSourceEditor}><HostReadsContext.Provider value={hostReads}><SpeechContext.Provider value={speech}><ProviderBrandsContext.Provider value={providerLogos}><PluginUiContext.Provider value={pluginUiValue}><PluginHostBridgeContext.Provider value={pluginHostBridge}><PluginButtonsContext.Provider value={pluginButtonsHost}><PluginButtonsActiveContext.Provider value={fileTabs.active ?? null}><PullRequestSettingsContext.Provider value={owned ? openPullRequestSettings : null}><SessionLinksContext.Provider value={sessionLinks}><SessionLinkHostContext.Provider value={sessionLinkHost}><ReferenceSourcesContext.Provider value={referenceSources}><TaskReferencesContext.Provider value={taskReferences}><ArtifactTypesContext.Provider value={artifactTypes}><ArtifactShellContext.Provider value={artifactShell}><SkillChoicesContext.Provider value={skillChoices}><MessageLinksContext.Provider value={messageLinkEpoch ? openMessageLink : null}><MarkdownImagesContext.Provider value={markdownImages}><MarkdownChartDataContext.Provider value={markdownChartData}><MarkdownLinkFilesContext.Provider value={markdownLinkFiles}><SessionWidthContext.Provider value={sessionWidthControl}><ShowChangesContext.Provider value={owned ? showProjectChanges : null}><OpenTerminalContext.Provider value={owned ? openSessionTerminal : null}><TerminalPasteContext.Provider value={owned ? pasteSessionTerminal : null}><OpenEditorContext.Provider value={owned ? openSessionEditor : null}><OpenBrowserContext.Provider value={owned && browserSupported === true ? openBuiltInBrowser : null}><OpenRunContext.Provider value={owned ? openRun : null}><ExternalOpenerContext.Provider value={owned ? externalOpener : null}><SessionListRefreshContext.Provider value={owned ? refreshSessionList : null}><SessionFolderSwitchContext.Provider value={owned ? switchSessionFolder : null}><NewSessionBesideContext.Provider value={owned && !secondary ? newSessionBeside : null}><LocalSearchContext.Provider value={owned ? localSearchHub : null}><ReviewsHubContext.Provider value={owned ? reviewsHub : null}><ReviewOpenerContext.Provider value={owned ? reviewOpener : null}><ReviewsListOpenerContext.Provider value={owned ? openReviewsList : null}><ScenesHubContext.Provider value={owned ? scenesHub : null}><ScenePickerOpenerContext.Provider value={owned ? openScenePicker : null}><ShellAppearance appearance={shellAppearance} preview={appearancePreview} persist={!secondary && !scenePreviewing} /><EditMenu editors={monacoEditTarget} ask={(id, text) => { shellCommands.close(id); sideQuestions.compose(id, text); }} quote={workspace => { workspace.dispatchEvent(new CustomEvent(quoteSelectionEvent)); }} /><div className={`app-shell ide-shell${secondary ? " secondary-window" : ""}`}
+  return <ShellLanguageContext.Provider value={language}><SnippetsContext.Provider value={snippetsController}><OpenMemorySettingsContext.Provider value={owned ? openMemorySettings : null}><MemorySpaceContext.Provider value={spaceId}><DiagramSourceEditorContext.Provider value={DiagramSourceEditor}><HostReadsContext.Provider value={hostReads}><SpeechContext.Provider value={speech}><ProviderBrandsContext.Provider value={providerLogos}><PluginUiContext.Provider value={pluginUiValue}><PluginHostBridgeContext.Provider value={pluginHostBridge}><PluginButtonsContext.Provider value={pluginButtonsHost}><PluginButtonsActiveContext.Provider value={fileTabs.active ?? null}><PullRequestSettingsContext.Provider value={owned ? openPullRequestSettings : null}><SessionLinksContext.Provider value={sessionLinks}><SessionLinkHostContext.Provider value={sessionLinkHost}><ReferenceSourcesContext.Provider value={referenceSources}><TaskReferencesContext.Provider value={taskReferences}><ArtifactTypesContext.Provider value={artifactTypes}><ArtifactShellContext.Provider value={artifactShell}><SkillChoicesContext.Provider value={skillChoices}><MessageLinksContext.Provider value={messageLinkEpoch ? openMessageLink : null}><MarkdownImagesContext.Provider value={markdownImages}><MarkdownChartDataContext.Provider value={markdownChartData}><MarkdownLinkFilesContext.Provider value={markdownLinkFiles}><SessionWidthContext.Provider value={sessionWidthControl}><ShowChangesContext.Provider value={owned ? showProjectChanges : null}><OpenTerminalContext.Provider value={owned ? openSessionTerminal : null}><TerminalPasteContext.Provider value={owned ? pasteSessionTerminal : null}><OpenEditorContext.Provider value={owned ? openSessionEditor : null}><OpenBrowserContext.Provider value={owned && browserSupported === true ? openBuiltInBrowser : null}><OpenRunContext.Provider value={owned ? openRun : null}><ExternalOpenerContext.Provider value={owned ? externalOpener : null}><SessionListRefreshContext.Provider value={owned ? refreshSessionList : null}><SessionFolderSwitchContext.Provider value={owned ? switchSessionFolder : null}><NewSessionBesideContext.Provider value={owned && !secondary ? newSessionBeside : null}><LocalSearchContext.Provider value={owned ? localSearchHub : null}><ReviewsHubContext.Provider value={owned ? reviewsHub : null}><ReviewOpenerContext.Provider value={owned ? reviewOpener : null}><ReviewsListOpenerContext.Provider value={owned ? openReviewsList : null}><ScenesHubContext.Provider value={owned ? scenesHub : null}><ScenePickerOpenerContext.Provider value={owned ? openScenePicker : null}><ShellAppearance appearance={shellAppearance} preview={appearancePreview} baseline={secondary ? null : appearance} /><EditMenu editors={monacoEditTarget} ask={(id, text) => { shellCommands.close(id); sideQuestions.compose(id, text); }} quote={workspace => { workspace.dispatchEvent(new CustomEvent(quoteSelectionEvent)); }} /><div className={`app-shell ide-shell${secondary ? " secondary-window" : ""}`}
       data-developer={status?.developerMode ? "" : undefined} data-window-zoom={!secondary && shellPreferences ? "" : undefined}
       style={secondary && windowsState.current?.color ? { "--window-color": windowsState.current.color } as CSSProperties : undefined}>
     <TabSwitcher key={spaceId} ref={tabSwitcher} current={dockReady && !settingsOpen && !searchOpen && !dialog ? frontTab : null} items={switcherItems} show={showRecentDockTab} />
@@ -8112,7 +8111,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                   draftIndicators={draftIndicators} selections={nextSendSelections} />
                 // The scene of the pane, behind the workspace: nothing is added around a pane whose context shows none.
                 : <SessionPaneScene hub={scenesHub} context={{ spaceId, projectId: tab.projectId, sessionId: row.id }} baseline={sceneBaseline} systemDark={systemDark} reducedMotion={reducedMotion}
-                  withPreview={tab.sessionId === sessionId} visible={visible} observing={visible && view === "workspace" && !settingsOpen} focused={visible && tab.sessionId === sessionId} paletteKey={paletteKey}>
+                  markVisible={markVisibleScenePane} withPreview={!fileTabs.active && tab.sessionId === sessionId} visible={visible} observing={visible && view === "workspace" && !settingsOpen} focused={visible && !fileTabs.active && tab.sessionId === sessionId} paletteKey={paletteKey}>
                 <SessionWorkspace positionKey={sessionPositionKey(tab, row.createdAt, rewinds)} composerOwner={owners.composer} sideQuestions={sideQuestions} shellCommands={shellCommands} sessionSpaces={sessionSpaces} session={row} canAdmit={admitted} rewinds={rewinds} waitingSubSessions={waitingBelow.get(row.id)} subSessions={workingBelow.get(row.id)} onStopSubAgents={owned && !row.archived && !row.machineId && !inCloud(row) ? includeRoot => stopSubAgentsForSession(row.id, includeRoot) : undefined}
                 heldElsewhere={elsewhereSessions.get(row.id) ?? null}
                 archive={owned && !row.archived && !row.machineId ? { asks: archivableDescendants(catalog.current?.sessions ?? [], row.id).length > 0,
@@ -8294,7 +8293,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
               review={owned && !isFolderTab(tab) && snapshot?.projects.some(project => project.id === tab.projectId)
                 ? { sessions: reviewSessions(snapshot.sessions, tab.projectId, null, selectedSession?.id ?? null), current: selectedSession?.projectId === tab.projectId ? selectedSession.id : null,
                   openSession: id => void openAutomationSession(id), plansFolder: projectPlansFolder(workState.plansFolders, workState.settings, tab.projectId) } : null} />}>
-          <div id="active-session-content" className="active-session-content">
+          {(draftVisible, draftFocused) => <div id="active-session-content" className="active-session-content">
           {error && <div className="banner banner-error" role="alert">{error}</div>}
           {draftHandoffNotice && <p role="status" className="notice">{draftHandoffNotice}</p>}
           {!selectedSession && secondary
@@ -8304,7 +8303,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
             : !selectedSession
             // The scene of the draft, behind its welcome and its prompt: nothing is added when the project shows none.
             ? <SessionPaneScene hub={scenesHub} context={{ spaceId, projectId, sessionId: null }} baseline={sceneBaseline} systemDark={systemDark} reducedMotion={reducedMotion}
-                withPreview visible observing={view === "workspace" && !settingsOpen} focused paletteKey={paletteKey}>
+                markVisible={markVisibleScenePane} withPreview={draftFocused} visible={draftVisible} observing={view === "workspace" && !settingsOpen} focused={draftFocused} paletteKey={paletteKey}>
               <NewSessionComposer key={draftScope} epoch={owned ? status?.hostEpoch ?? null : null} place={draftPlaceControl}
                 // The prompt of a new session is the tab shown once the keyboard or the pointer is in it, beside a tab that is no session too.
                 onActivate={() => { if (fileTabs.active) activateFile(null); }}
@@ -8383,7 +8382,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
               ? <NonIdealState className="session-unavailable" icon={<AppIcon name="error" size={32} />} title={t("Session unavailable")}
                   description={t("This session was recorded for another project or folder than the one it is listed under.")} />
             : null}
-          </div></SessionTabStrip></main></ProjectReferenceContext.Provider></ModelReferenceContext.Provider>} />
+          </div>}</SessionTabStrip></main></ProjectReferenceContext.Provider></ModelReferenceContext.Provider>} />
       </div>
     {settingsOpen && <SettingsHelpContext.Provider value={settingsHelp}><SettingsOverlay section={settingsSection} onSection={navigate} onClose={closeSettings}
       spaces={spacesState.available ? spacesState.spaces : []} spacePage={spacePage} onSpacePage={setSpacePage}
@@ -8392,7 +8391,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       {settingsSection === "appearance" ? <ConfigurationPanel preferences={{ theme, setTheme, darker, setDarker,
         schemes: { colorScheme, setColorScheme, shownScheme, variant, customSchemes, library: schemeLibrary, preview: appearancePreview, platform: demoMode ? null : shellPreferences?.platform ?? null,
           onOpenFolder: owned ? openColorSchemeFolder : undefined },
-        scenes: owned && !scenesDisabled ? { hub: scenesHub, context: sceneContext, effective: activeScene, onOpenPicker: () => openActiveScenePicker() } : undefined, sort: projectSort, setSort: setProjectSort, desktopCollapsed: railState.desktopCollapsed, setDesktopCollapsed, notices: preferenceNotices, recentSessionCount, setRecentSessionCount: setRecentSessionCount, subAgentCount, setSubAgentCount,
+        scenes: owned ? { hub: scenesHub, context: sceneContext, effective: activeScene, onOpenPicker: () => openActiveScenePicker() } : undefined, sort: projectSort, setSort: setProjectSort, desktopCollapsed: railState.desktopCollapsed, setDesktopCollapsed, notices: preferenceNotices, recentSessionCount, setRecentSessionCount: setRecentSessionCount, subAgentCount, setSubAgentCount,
         titleBarButtons, setTitleBarButtons, sessionWidth, setSessionWidth }} />
       : settingsSection === "windows" ? <WindowSettings hub={windowsHub} state={windowsState} />
       : settingsSection === "general" ? <GeneralSettings
@@ -8768,11 +8767,13 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       onDraft={request => { void withPluginComposer(request.sessionId ?? null, () => askPluginComposer("draft", request.sessionId ?? null, request.text ?? "")); }}
       onOpenSession={sessionId => showHostSession.current(sessionId)} />
     {scenePicker && owned && <ScenePickerWindow hub={scenesHub} context={scenePicker.context} baseline={sceneBaseline} systemDark={systemDark} reducedMotion={reducedMotion}
-      initialTarget={scenePicker.target} spaceName={scenePicker.spaceName} projectName={scenePicker.projectName} hasSession={!!scenePicker.context.sessionId}
+      customSchemes={customSchemes} initialTarget={scenePicker.target} spaceName={scenePicker.spaceName} projectName={scenePicker.projectName} hasSession={!!scenePicker.context.sessionId}
       canEditSpace={spacesState.available && !!mutation?.capability.canMutate()} canEditProject={!!scenePicker.context.projectId && !!mutation?.capability.canMutate()}
       onClose={() => setScenePicker(null)}
       // A draft of the project in front, with the prompt that creates a scene: the agent reads the codealta-scenes skill from it.
-      onCreateWithCodeAlta={!secondary && snapshot && !selectedProject?.archived ? prompt => { setScenePicker(null); closeSettings(); selectProject(projectId); editLocalDraft(prompt); focusPromptSoon(); } : undefined} />}
+      onCreateWithCodeAlta={!secondary && snapshot && (scenePicker.context.projectId === null || snapshot.projects.some(p => p.id === scenePicker.context.projectId && !p.archived)) ? prompt => {
+        setScenePicker(null); closeSettings(); openSeededDraft(scenePicker.context.projectId, prompt);
+      } : undefined} />}
   </div></ScenePickerOpenerContext.Provider></ScenesHubContext.Provider></ReviewsListOpenerContext.Provider></ReviewOpenerContext.Provider></ReviewsHubContext.Provider></LocalSearchContext.Provider></NewSessionBesideContext.Provider></SessionFolderSwitchContext.Provider></SessionListRefreshContext.Provider></ExternalOpenerContext.Provider></OpenRunContext.Provider></OpenBrowserContext.Provider></OpenEditorContext.Provider></TerminalPasteContext.Provider></OpenTerminalContext.Provider></ShowChangesContext.Provider></SessionWidthContext.Provider></MarkdownLinkFilesContext.Provider></MarkdownChartDataContext.Provider></MarkdownImagesContext.Provider></MessageLinksContext.Provider></SkillChoicesContext.Provider></ArtifactShellContext.Provider></ArtifactTypesContext.Provider></TaskReferencesContext.Provider></ReferenceSourcesContext.Provider></SessionLinkHostContext.Provider></SessionLinksContext.Provider></PullRequestSettingsContext.Provider></PluginButtonsActiveContext.Provider></PluginButtonsContext.Provider></PluginHostBridgeContext.Provider></PluginUiContext.Provider></ProviderBrandsContext.Provider></SpeechContext.Provider></HostReadsContext.Provider></DiagramSourceEditorContext.Provider></MemorySpaceContext.Provider></OpenMemorySettingsContext.Provider></SnippetsContext.Provider></ShellLanguageContext.Provider>;
 }
 

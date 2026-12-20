@@ -6,8 +6,12 @@ import { builtInShaderPresets, type BuiltInShaderPreset, type SceneShaderLayer, 
 /** The colors of the window the shader is given, as sRGB components in 0..1. */
 export type ScenePalette = Readonly<{ bg: readonly [number, number, number]; panel: readonly [number, number, number]; accent: readonly [number, number, number]; text: readonly [number, number, number]; isDark: boolean }>;
 
-/** A decoded picture to upload, its bottom row first as a texture is stored: the image of the scene or its mask. */
-export type SceneTextureSource = Readonly<{ source: TexImageSource; width: number; height: number }>;
+/**
+ * A decoded picture to upload, the image of the scene or its mask: always a bitmap whose rows were turned when it was
+ * decoded (bottom row first, as a texture is stored), so that there is one way to upload a picture and one orientation.
+ * The bitmap is closed once it is uploaded or given up: only the texture keeps the pixels.
+ */
+export type SceneTextureSource = Readonly<{ source: ImageBitmap; width: number; height: number }>;
 
 /** The preamble every scene shader starts with: the varying, the host uniforms and `sceneImageUv`. */
 export const sceneShaderPreamble = `precision mediump float;
@@ -29,6 +33,7 @@ uniform vec2 u_imagePosition;
 uniform float u_imageFit;
 uniform sampler2D u_mask;
 uniform float u_hasMask;
+uniform float u_isOverlay;
 vec2 sceneImageUv(vec2 uv) {
   if (u_imageResolution.x <= 0.0 || u_imageResolution.y <= 0.0 || u_imageFit > 1.5) return uv;
   float canvasAspect = u_resolution.x / max(u_resolution.y, 1.0);
@@ -65,10 +70,12 @@ float fbm(vec2 p) {
 float softDisc(vec2 p, float radius, float feather) { return 1.0 - smoothstep(radius - feather, radius + feather, length(p)); }
 vec3 sceneTint(float t) { return mix(u_colorAccent, mix(u_colorText, u_colorAccent, 0.4), t); }
 vec2 aspectUv(vec2 uv) { return vec2(uv.x * u_resolution.x / max(u_resolution.y, 1.0), uv.y); }
+bool scenePaintsImage() { return u_isOverlay < 0.5 && u_hasImage > 0.5 && u_imageFit < 1.5; }
 `;
 
-// Every preset writes a premultiplied color: alpha is how much of the backdrop it covers (`overlay` mode blends it over
-// the picture of the scene), and a `composite` preset paints the full frame itself.
+// Every preset writes a premultiplied color: alpha is how much of the backdrop it covers. An `overlay` preset is
+// blended over the picture the pane shows, so it never paints that picture itself (`scenePaintsImage`); a `composite`
+// preset paints the full frame, picture included. The mask has the frame of the picture: it is read where the picture is.
 const presets: Readonly<Record<BuiltInShaderPreset, string>> = {
   aurora: `
 void main() {
@@ -79,17 +86,21 @@ void main() {
   for (int i = 0; i < 3; i++) {
     float fi = float(i);
     float band = 0.58 + 0.16 * fi + 0.08 * sin(t * (1.1 + fi * 0.3) + uv.x * (2.4 + fi) + fbm(vec2(uv.x * 2.0 + t, fi)) * 2.0);
-    float ribbon = exp(-pow((uv.y - band) * (7.0 + fi * 2.0), 2.0));
+    // A curtain is sharp at its foot and fades upward, with fine rays along it and a violet top.
+    float above = uv.y - band;
+    float ribbon = exp(-pow(above * (above < 0.0 ? 13.0 + fi * 3.0 : 5.5 + fi * 1.5), 2.0));
     float curtain = fbm(vec2(uv.x * 5.0 - t * 2.0 + fi * 7.0, uv.y * 2.0 + t * 0.5));
-    float strength = ribbon * (0.45 + 0.75 * curtain) * smoothstep(0.1, 0.5, uv.y);
+    float rays = 0.74 + 0.26 * noise(vec2(uv.x * (48.0 + fi * 13.0) + t * 3.0 + fi * 19.0, uv.y * 1.5 - t));
+    float strength = ribbon * (0.45 + 0.75 * curtain) * rays * smoothstep(0.1, 0.5, uv.y);
     vec3 tint = mix(u_colorAccent, vec3(0.35, 0.95, 0.7), 0.45 + 0.4 * sin(fi * 2.1 + t));
     tint = mix(tint, vec3(0.75, 0.4, 0.95), 0.25 * fi);
+    tint = mix(tint, vec3(0.62, 0.38, 0.98), smoothstep(0.0, 0.2, above) * 0.4);
     color += tint * strength;
     alpha += strength;
   }
   alpha = clamp(alpha * u_intensity * 0.9, 0.0, 1.0);
   color *= u_intensity * 0.9;
-  if (u_hasImage > 0.5 && u_imageFit < 1.5) {
+  if (scenePaintsImage()) {
     vec4 picture = texture2D(u_image, sceneImageUv(uv));
     gl_FragColor = vec4(picture.rgb * (1.0 - alpha) + color, 1.0);
   } else gl_FragColor = vec4(color, alpha);
@@ -112,7 +123,7 @@ void main() {
   rain *= u_intensity;
   float mist = fbm(vec2(uv.x * 3.0 + t * 0.15, uv.y * 3.0 - t * 0.08)) * 0.12 * u_intensity * (1.0 - v_uv.y);
   vec3 tint = mix(u_colorText, vec3(1.0), 0.5);
-  if (u_hasImage > 0.5 && u_imageFit < 1.5) {
+  if (scenePaintsImage()) {
     vec2 shift = vec2(0.0, rain * 0.006);
     vec4 picture = texture2D(u_image, sceneImageUv(v_uv + shift));
     vec3 color = picture.rgb + tint * rain * 0.35 + u_colorPanel * mist;
@@ -136,17 +147,17 @@ void main() {
     float d = length(fract(p) - center);
     float life = 0.5 + 0.5 * sin(t * (1.5 + r.x * 2.0) + r.y * 6.28);
     float spark = softDisc(vec2(d, 0.0), 0.05 + r.x * 0.05, 0.05) * life * step(0.45, r.y);
-    float sourceY = u_hasMask > 0.5 ? texture2D(u_mask, vec2(v_uv.x, 0.15 + 0.1 * r.x)).r : 1.0;
+    float sourceY = u_hasMask > 0.5 ? texture2D(u_mask, sceneImageUv(vec2(v_uv.x, 0.15 + 0.1 * r.x))).r : 1.0;
     spark *= mix(0.35, 1.0, sourceY) * smoothstep(1.05, 0.2, v_uv.y);
     vec3 warm = mix(vec3(1.0, 0.55, 0.15), vec3(1.0, 0.85, 0.45), r.x);
     color += warm * spark;
     alpha += spark;
   }
   float shimmer = fbm(vec2(uv.x * 6.0, uv.y * 4.0 - t * 0.6)) * 0.08 * smoothstep(0.7, 0.0, v_uv.y);
-  float glow = u_hasMask > 0.5 ? texture2D(u_mask, v_uv).r * (0.6 + 0.4 * sin(t * 2.2)) * 0.5 : 0.0;
+  float glow = u_hasMask > 0.5 ? texture2D(u_mask, sceneImageUv(v_uv)).r * (0.6 + 0.4 * sin(t * 2.2)) * 0.5 : 0.0;
   color = (color + vec3(1.0, 0.6, 0.25) * (shimmer + glow)) * u_intensity;
   alpha = clamp((alpha + shimmer + glow) * u_intensity, 0.0, 1.0);
-  if (u_hasImage > 0.5 && u_imageFit < 1.5) {
+  if (scenePaintsImage()) {
     vec2 heat = vec2(sin(v_uv.y * 40.0 + t * 3.0) * 0.0015 * shimmer, 0.0);
     vec4 picture = texture2D(u_image, sceneImageUv(v_uv + heat));
     gl_FragColor = vec4(picture.rgb + color, 1.0);
@@ -156,7 +167,7 @@ void main() {
 void main() {
   vec2 uv = v_uv;
   float t = u_time * u_speed;
-  vec3 mask = u_hasMask > 0.5 ? texture2D(u_mask, uv).rgb : vec3(0.0);
+  vec3 mask = u_hasMask > 0.5 ? texture2D(u_mask, sceneImageUv(uv)).rgb : vec3(0.0);
   float pulse = 0.55 + 0.45 * sin(t * 0.9);
   float flicker = 0.7 + 0.3 * noise(vec2(t * 6.0, uv.y * 20.0)) * (0.6 + 0.4 * sin(t * 13.0 + uv.x * 30.0));
   float drift = fbm(vec2(uv.x * 4.0 + t * 0.3, uv.y * 4.0 - t * 0.2));
@@ -173,7 +184,7 @@ void main() {
   vec3 tint = mix(u_colorAccent, vec3(0.6, 0.95, 1.0), 0.35);
   vec3 color = (tint * glow + tint * motes * 0.6) * u_intensity;
   float alpha = clamp((glow + motes * 0.6) * u_intensity, 0.0, 1.0);
-  if (u_hasImage > 0.5 && u_imageFit < 1.5) {
+  if (scenePaintsImage()) {
     vec4 picture = texture2D(u_image, sceneImageUv(uv));
     gl_FragColor = vec4(picture.rgb + color, 1.0);
   } else gl_FragColor = vec4(color, alpha);
@@ -196,7 +207,7 @@ void main() {
   float light = caustic(uv, t) * (0.6 + 0.4 * caustic(uv * 1.7 + 3.1, -t * 0.8));
   light *= u_intensity * (0.6 + 0.4 * v_uv.y);
   vec3 tint = mix(u_colorAccent, vec3(0.7, 0.95, 1.0), 0.5);
-  if (u_hasImage > 0.5 && u_imageFit < 1.5) {
+  if (scenePaintsImage()) {
     vec2 ripple = vec2(sin(uv.y * 4.0 + t * 1.5), cos(uv.x * 4.0 - t * 1.2)) * 0.002 * u_intensity;
     vec4 picture = texture2D(u_image, sceneImageUv(v_uv + ripple));
     gl_FragColor = vec4(picture.rgb + tint * light * 0.5, 1.0);
@@ -222,7 +233,7 @@ void main() {
   vec3 nebula = mix(u_colorAccent, vec3(0.55, 0.35, 0.8), 0.5) * dust * 0.55;
   vec3 color = (vec3(1.0, 0.98, 0.92) * field + nebula) * u_intensity;
   float alpha = clamp((field + dust * 0.4) * u_intensity, 0.0, 1.0);
-  if (u_hasImage > 0.5 && u_imageFit < 1.5) {
+  if (scenePaintsImage()) {
     vec4 picture = texture2D(u_image, sceneImageUv(v_uv));
     gl_FragColor = vec4(picture.rgb + color, 1.0);
   } else gl_FragColor = vec4(color, alpha);
@@ -244,7 +255,7 @@ void main() {
   }
   color *= u_intensity;
   alpha = clamp(alpha * u_intensity, 0.0, 1.0);
-  if (u_hasImage > 0.5 && u_imageFit < 1.5) {
+  if (scenePaintsImage()) {
     vec4 picture = texture2D(u_image, sceneImageUv(uv + vec2(0.0, sin(uv.x * 9.0 + t * 2.0) * 0.002 * u_intensity * (1.0 - uv.y))));
     gl_FragColor = vec4(picture.rgb * (1.0 - alpha * 0.5) + color * 0.8, 1.0);
   } else gl_FragColor = vec4(color, alpha);
@@ -273,7 +284,7 @@ void main() {
   }
   color *= u_intensity;
   alpha = clamp(alpha * u_intensity, 0.0, 1.0);
-  if (u_hasImage > 0.5 && u_imageFit < 1.5) {
+  if (scenePaintsImage()) {
     vec4 picture = texture2D(u_image, sceneImageUv(v_uv));
     gl_FragColor = vec4(picture.rgb * (1.0 - alpha) + color, 1.0);
   } else gl_FragColor = vec4(color, alpha);
@@ -287,14 +298,20 @@ void main() {
   float silk = fbm(uv * 2.6 - warp * 0.8 - t);
   vec3 base = u_isDark > 0.5 ? mix(u_colorBg, u_colorPanel, 0.6) : mix(u_colorBg, vec3(1.0), 0.3);
   vec3 accent = mix(u_colorAccent, u_isDark > 0.5 ? vec3(0.45, 0.3, 0.75) : vec3(0.85, 0.75, 0.95), 0.4);
-  vec3 color = mix(base, accent, smoothstep(0.25, 0.85, field) * (0.35 + 0.45 * u_intensity));
+  // A second hue, turned from the accent, where the folds run the other way, and a thin sheen along the folds.
+  vec3 second = mix(u_colorAccent.gbr, u_isDark > 0.5 ? vec3(0.1, 0.5, 0.58) : vec3(0.72, 0.9, 0.92), 0.55);
+  float body = smoothstep(0.3, 0.8, field);
+  vec3 color = mix(base, accent, body * (0.35 + 0.45 * u_intensity));
+  color = mix(color, second, smoothstep(0.45, 0.9, warp.x) * (1.0 - body) * 0.32 * u_intensity);
   color = mix(color, mix(accent, vec3(u_isDark > 0.5 ? 0.1 : 0.95), 0.5), smoothstep(0.55, 0.95, silk) * 0.35 * u_intensity);
+  float fold = abs(fract(field * 4.0 + silk * 0.5) - 0.5);
+  color += (u_isDark > 0.5 ? 1.0 : -1.0) * mix(accent, vec3(1.0), 0.5) * smoothstep(0.05, 0.0, fold) * 0.05 * u_intensity;
   float vignette = smoothstep(1.4, 0.4, length(v_uv - 0.5));
   color = mix(u_colorBg, color, 0.75 + 0.25 * vignette);
-  if (u_hasImage > 0.5 && u_imageFit < 1.5) {
-    vec4 picture = texture2D(u_image, sceneImageUv(v_uv));
-    gl_FragColor = vec4(mix(picture.rgb, color, 0.35 * u_intensity), 1.0);
-  } else gl_FragColor = vec4(color, 1.0);
+  float cover = clamp(0.35 * u_intensity, 0.0, 1.0);
+  if (scenePaintsImage()) gl_FragColor = vec4(mix(texture2D(u_image, sceneImageUv(v_uv)).rgb, color, cover), 1.0);
+  else if (u_isOverlay > 0.5) gl_FragColor = vec4(color * cover, cover);
+  else gl_FragColor = vec4(color, 1.0);
 }`,
   topographic: `
 void main() {
@@ -308,10 +325,9 @@ void main() {
   vec3 ink = mix(u_colorText, u_colorAccent, 0.55);
   float strength = clamp((line * 0.55 + major * 0.6) * u_intensity, 0.0, 1.0);
   vec3 color = mix(base, ink, strength * (u_isDark > 0.5 ? 0.6 : 0.5));
-  if (u_hasImage > 0.5 && u_imageFit < 1.5) {
-    vec4 picture = texture2D(u_image, sceneImageUv(v_uv));
-    gl_FragColor = vec4(mix(picture.rgb, ink, strength * 0.5), 1.0);
-  } else gl_FragColor = vec4(color, 1.0);
+  if (scenePaintsImage()) gl_FragColor = vec4(mix(texture2D(u_image, sceneImageUv(v_uv)).rgb, ink, strength * 0.5), 1.0);
+  else if (u_isOverlay > 0.5) gl_FragColor = vec4(ink * strength * 0.5, strength * 0.5);
+  else gl_FragColor = vec4(color, 1.0);
 }`,
   "vignette-glow": `
 void main() {
@@ -323,10 +339,10 @@ void main() {
   float glow = exp(-dot(a, a) * (3.0 / breath)) * 0.55;
   float angle = atan(a.y, a.x);
   float beam = pow(max(0.0, cos(angle * 1.0 - t * 0.6)), 24.0) * smoothstep(0.0, 0.5, length(a)) * 0.35;
-  float mask = u_hasMask > 0.5 ? texture2D(u_mask, uv).r * (0.5 + 0.5 * sin(t * 2.0)) * 0.8 : 0.0;
+  float mask = u_hasMask > 0.5 ? texture2D(u_mask, sceneImageUv(uv)).r * (0.5 + 0.5 * sin(t * 2.0)) * 0.8 : 0.0;
   float light = clamp((glow + beam + mask) * u_intensity, 0.0, 1.0);
   vec3 tint = mix(u_colorAccent, vec3(1.0, 0.95, 0.85), 0.45);
-  if (u_hasImage > 0.5 && u_imageFit < 1.5) {
+  if (scenePaintsImage()) {
     vec4 picture = texture2D(u_image, sceneImageUv(uv));
     gl_FragColor = vec4(picture.rgb + tint * light * 0.6, 1.0);
   } else gl_FragColor = vec4(tint * light, light);
@@ -383,16 +399,25 @@ export function compileSceneProgram(gl: WebGLRenderingContext, fragmentSource: s
   return { ok: true, program };
 }
 
-/** The texture of a picture that {@link loadSceneTexture} decoded: the top of the picture is the top of `v_uv`; null when the context refuses. */
+/** Frees the pixels of a decoded picture that is not needed any more: uploaded, or given up before it was. */
+export function releaseSceneTexture(picture: SceneTextureSource | null): void {
+  try { picture?.source.close(); } catch { /* Closed already. */ }
+}
+
+/**
+ * The texture of a picture that {@link loadSceneTextures} decoded: the top of the picture is the top of `v_uv`; null
+ * when the context refuses. The decoded picture is closed here: the texture has its pixels from then on.
+ */
 export function uploadSceneTexture(gl: WebGLRenderingContext, picture: SceneTextureSource): WebGLTexture | null {
   const texture = gl.createTexture();
-  if (!texture) return null;
+  if (!texture) { releaseSceneTexture(picture); return null; }
   gl.bindTexture(gl.TEXTURE_2D, texture);
-  // The picture is turned when it is decoded: a browser applies the flip of WebGL to a canvas and not to an ImageBitmap.
+  // The rows were turned when the picture was decoded: WebGL does not turn a bitmap, whatever this says.
   gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
   gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
   try { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, picture.source); }
   catch { gl.deleteTexture(texture); return null; }
+  finally { releaseSceneTexture(picture); }
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
@@ -433,6 +458,8 @@ export type SceneRendererOptions = Readonly<{
 }>;
 
 export type SceneRenderer = Readonly<{
+  /** Whether the shader has the picture of the scene as a texture: a composite shader then paints it itself. */
+  hasImage: boolean;
   /** Draws a frame at a time, with the palette of the window. */
   draw(timeSeconds: number, palette: ScenePalette, dpr: number): void;
   /** Frees the program, the textures and the buffer; the context is the pool's. */
@@ -441,14 +468,16 @@ export type SceneRenderer = Readonly<{
 
 /**
  * Makes the renderer of a scene on a context: compiles the program, uploads the pictures, keeps the uniform locations.
- * Returns the error of the compiler when the shader fails, and nothing was left on the context.
+ * Returns the error of the compiler when the shader fails, and nothing was left on the context. The decoded pictures
+ * are the renderer's: they are closed here, uploaded or not.
  */
 export function createSceneRenderer(gl: WebGLRenderingContext, options: SceneRendererOptions): SceneRenderer | SceneProgramFailure {
+  const giveUp = (failure: SceneProgramFailure) => { releaseSceneTexture(options.image); releaseSceneTexture(options.mask); return failure; };
   const compiled = compileSceneProgram(gl, options.fragmentSource);
-  if (!compiled.ok) return compiled;
+  if (!compiled.ok) return giveUp(compiled);
   const { program } = compiled;
   const buffer = gl.createBuffer();
-  if (!buffer) { gl.deleteProgram(program); return { ok: false, error: "The browser gave no buffer object." }; }
+  if (!buffer) { gl.deleteProgram(program); return giveUp({ ok: false, error: "The browser gave no buffer object." }); }
   gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
   const image = options.image ? uploadSceneTexture(gl, options.image) : null;
@@ -458,12 +487,13 @@ export function createSceneRenderer(gl: WebGLRenderingContext, options: SceneRen
     time: location("u_time"), resolution: location("u_resolution"), dpr: location("u_dpr"), speed: location("u_speed"), intensity: location("u_intensity"),
     bg: location("u_colorBg"), panel: location("u_colorPanel"), accent: location("u_colorAccent"), text: location("u_colorText"), isDark: location("u_isDark"),
     image: location("u_image"), hasImage: location("u_hasImage"), imageResolution: location("u_imageResolution"), imagePosition: location("u_imagePosition"), imageFit: location("u_imageFit"),
-    mask: location("u_mask"), hasMask: location("u_hasMask"),
+    mask: location("u_mask"), hasMask: location("u_hasMask"), isOverlay: location("u_isOverlay"),
   };
   const custom = options.shader.uniforms.map(uniform => ({ uniform, location: location(uniform.name) })).filter(entry => entry.location !== null);
   const focal = imageFocalPoint(options.imagePosition);
   let disposed = false;
   return {
+    hasImage: image !== null,
     draw(timeSeconds, palette, dpr) {
       if (disposed || gl.isContextLost()) return;
       const width = gl.drawingBufferWidth, height = gl.drawingBufferHeight;
@@ -497,6 +527,7 @@ export function createSceneRenderer(gl: WebGLRenderingContext, options: SceneRen
       gl.bindTexture(gl.TEXTURE_2D, mask);
       gl.uniform1i(locations.mask, 1);
       gl.uniform1f(locations.hasMask, mask ? 1 : 0);
+      gl.uniform1f(locations.isOverlay, options.shader.mode === "overlay" ? 1 : 0);
       for (const { uniform, location: where } of custom) {
         if (uniform.kind === "color" && uniform.color) { const rgb = hexToRgb(uniform.color); if (rgb) gl.uniform3f(where, ...rgb); }
         else if (uniform.kind === "vec3" && uniform.numbers?.length === 3) gl.uniform3f(where, uniform.numbers[0], uniform.numbers[1], uniform.numbers[2]);
@@ -525,30 +556,57 @@ export function hexToRgb(hex: string): readonly [number, number, number] | null 
   return [((value >> 16) & 255) / 255, ((value >> 8) & 255) / 255, (value & 255) / 255];
 }
 
-/** The longest side of a texture of a scene: a larger picture is scaled down before upload, within the texture budget. */
+/** The longest side of a texture of a scene: a larger picture is scaled down before upload. */
 export const maximumTextureSide = 2048;
+/** The most memory the textures of one scene take on the GPU, its picture and its mask together, at four bytes a pixel. */
+export const sceneTextureBudgetBytes = 16 * 1024 * 1024;
+
+type PictureSize = Readonly<{ width: number; height: number }>;
 
 /**
- * Decodes a picture of a scene for upload, scaled down to {@link maximumTextureSide} when larger. The fetch follows the
- * signal: an unmounted backdrop stops it. Null for a picture that cannot be read.
+ * The sizes the pictures of a scene are uploaded at: each within {@link maximumTextureSide}, and all of them together
+ * within {@link sceneTextureBudgetBytes}, scaled down by the same ratio when they are not. A picture keeps its shape.
  */
-export async function loadSceneTexture(url: string, signal: AbortSignal): Promise<SceneTextureSource | null> {
+export function fitSceneTextures(pictures: readonly (PictureSize | null)[]): readonly (PictureSize | null)[] {
+  const scaled = (picture: PictureSize, scale: number): PictureSize => scale >= 1 ? { width: picture.width, height: picture.height }
+    : { width: Math.max(1, Math.floor(picture.width * scale)), height: Math.max(1, Math.floor(picture.height * scale)) };
+  const sided = pictures.map(picture => picture && scaled(picture, maximumTextureSide / Math.max(picture.width, picture.height, 1)));
+  const pixels = sided.reduce((sum, picture) => sum + (picture ? picture.width * picture.height : 0), 0);
+  const budget = sceneTextureBudgetBytes / 4;
+  return sided.map(picture => picture && scaled(picture, pixels > budget ? Math.sqrt(budget / pixels) : 1));
+}
+
+// Decodes a picture: bottom row first, and its alpha as it was painted (a mask keeps its colors where its alpha is low).
+async function decodeScenePicture(url: string | null, signal: AbortSignal): Promise<ImageBitmap | null> {
+  if (!url) return null;
   try {
     const response = await fetch(url, { signal, credentials: "same-origin" });
     if (!response.ok) return null;
     const blob = await response.blob();
-    if (signal.aborted) return null;
-    // Bottom row first, and the alpha of the picture as it was painted: a mask keeps its colors where its alpha is low.
-    const bitmap = await createImageBitmap(blob, { imageOrientation: "flipY", premultiplyAlpha: "none" });
-    const scale = Math.min(1, maximumTextureSide / Math.max(bitmap.width, bitmap.height, 1));
-    if (scale === 1) return { source: bitmap, width: bitmap.width, height: bitmap.height };
-    const width = Math.max(1, Math.round(bitmap.width * scale)), height = Math.max(1, Math.round(bitmap.height * scale));
-    const canvas = document.createElement("canvas");
-    canvas.width = width; canvas.height = height;
-    canvas.getContext("2d")?.drawImage(bitmap, 0, 0, width, height);
-    bitmap.close();
-    return { source: canvas, width, height };
+    return signal.aborted ? null : await createImageBitmap(blob, { imageOrientation: "flipY", premultiplyAlpha: "none" });
   } catch { return null; }
+}
+
+/**
+ * Decodes the picture and the mask of a scene for upload, scaled down to fit {@link fitSceneTextures}. The reads follow
+ * the signal: a backdrop that lost its context or left stops them, and nothing decoded is kept then. Null for a picture
+ * the scene does not have, or that cannot be read.
+ */
+export async function loadSceneTextures(imageUrl: string | null, maskUrl: string | null, signal: AbortSignal): Promise<readonly [SceneTextureSource | null, SceneTextureSource | null]> {
+  const decoded = await Promise.all([decodeScenePicture(imageUrl, signal), decodeScenePicture(maskUrl, signal)]);
+  const sizes = fitSceneTextures(decoded);
+  const pictures = await Promise.all(decoded.map(async (bitmap, index): Promise<SceneTextureSource | null> => {
+    const size = sizes[index];
+    if (!bitmap || !size) return null;
+    if (signal.aborted) { bitmap.close(); return null; }
+    if (size.width === bitmap.width && size.height === bitmap.height) return { source: bitmap, ...size };
+    // The rows are turned already: the smaller bitmap keeps them as they are.
+    try { return { source: await createImageBitmap(bitmap, { resizeWidth: size.width, resizeHeight: size.height, resizeQuality: "high", premultiplyAlpha: "none" }), ...size }; }
+    catch { return null; }
+    finally { bitmap.close(); }
+  }));
+  if (signal.aborted) { for (const picture of pictures) releaseSceneTexture(picture); return [null, null]; }
+  return [pictures[0], pictures[1]];
 }
 
 /** The colors of the window the shaders are given, read from the custom properties of the shell at `element`. */

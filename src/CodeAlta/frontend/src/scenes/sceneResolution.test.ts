@@ -169,8 +169,8 @@ test("the DTOs of the host are read into bounded values, references are checked,
     projectRepoDigest: "deadbeef", projectRepoApproved: false, sessionPreview: "builtin:y", message: null, globalRevision: "g1", spaceRevision: null, projectUserRevision: "p1", projectRepoRevision: "dead" }, { scene: "none" });
   assert.deepEqual([layers.global, layers.projectRepo?.scene, layers.projectRepoApproved, layers.sessionPreview, layers.pickerPreview, layers.revisions],
     [defaultGlobalScenePreferences, "builtin:x", false, "builtin:y", { scene: "none" }, { global: "g1", space: null, projectUser: "p1", projectRepo: "dead" }]);
-  for (const ref of ["builtin:night-sky", "global:my_scene.v2", "space:work/clean-grid", "project:p1/x", "project:x", "skill:cyberpunk-pack/neon-rain"]) assert.equal(isSceneRef(ref), true, ref);
-  for (const ref of ["none", "night-sky", "builtin:Night", "space:work", "space:work/a/b", "builtin:..", "builtin:a.", "C:\\x", "global:"]) assert.equal(isSceneRef(ref), false, ref);
+  for (const ref of ["builtin:night-sky", "global:my_scene.v2", "space:work/clean-grid", "project:p1/x", "project:x", "space:work", "skill:cyberpunk-pack/neon-rain"]) assert.equal(isSceneRef(ref), true, ref);
+  for (const ref of ["none", "night-sky", "builtin:Night", "space:work/a/b", "builtin:..", "builtin:a.", "C:\\x", "global:"]) assert.equal(isSceneRef(ref), false, ref);
   assert.deepEqual([isSceneValue("none"), isSceneValue("builtin:x"), isSceneValue(""), sceneRefScope("skill:pack/x"), sceneRefScope("nope")], [true, true, false, "skill", null]);
 });
 

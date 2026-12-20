@@ -1,8 +1,9 @@
-// The WebGL contexts of the scene backdrops of one window: at most three live at a time, given to the picker first, then
+// The WebGL contexts of the scene backdrops of one window: at most three exist at a time, given to the picker first, then
 // the focused pane, then the other visible panes by their last focus. One shared frame loop drives them at 30 frames per
-// second at most, and stops (no timer, no frame request) when nothing animates. A pane that is hidden or paused gives
-// its context back after a short delay, one that is unmounted at once. A context the browser loses is given again when
-// it is restored; when the frames of the window fall far behind for seconds, every scene is paused and says so.
+// second at most, and stops (no timer, no frame request) when nothing animates. A pane that is hidden or paused keeps
+// its context for a short delay while no other pane needs the slot, one that is unmounted gives it back at once. A
+// context the browser loses is given again when it is restored; when the frames of the window fall far behind for
+// seconds, every scene is paused and says so.
 
 /** Who a slot is for, in the order the slots are given. */
 export type SceneSlotPriority = "picker" | "focused" | "visible";
@@ -13,9 +14,9 @@ export const maximumSceneFps = 30;
 /** The longest backing canvas, in device pixels: a scene is upscaled by the browser past it. */
 export const maximumBackingWidth = 1280;
 export const maximumBackingHeight = 720;
-/** The highest pixel ratio a backing canvas is drawn at. */
-export const maximumBackingDpr = 1.5;
-/** How long a hidden or paused pane keeps its context, in case it is shown again at once. */
+/** The highest pixel ratio a backing canvas is drawn at: a backdrop sits under translucent surfaces, where more is not seen. */
+export const maximumBackingDpr = 1;
+/** How long a hidden or paused pane keeps its context, in case it is shown again at once; a pane that needs the slot takes it sooner. */
 export const releaseDebounceMilliseconds = 500;
 /** The frame-pacing monitor: intervals past this factor of the target, sustained this long, pause every scene. */
 export const degradationFactor = 2.5;
@@ -204,17 +205,23 @@ export function createSceneContextPool(platform: ScenePlatform): SceneContextPoo
     if (entry.releaseTimer !== null) { platform.clearTimer(entry.releaseTimer); entry.releaseTimer = null; }
   }
 
-  // Gives the slots to the candidates in order; takes them from the granted that are no candidates after the delay.
+  // Gives the slots to the candidates in order. Every context that exists counts against the three, the ones a hidden
+  // or paused pane keeps for the delay included: a context is taken back before another one is made, never after.
   function arbitrate() {
     if (disposed) return;
     const candidates = [...entries.values()].filter(wants).sort(order);
     const chosen = new Set(candidates.slice(0, maximumSceneContexts));
-    for (const entry of entries.values()) {
-      if (chosen.has(entry)) { cancelRelease(entry); grant(entry); }
-      else if (entry.gl && !wants(entry)) {
-        // Hidden or paused: kept a moment, in case the pane comes back.
-        if (entry.releaseTimer === null) entry.releaseTimer = platform.setTimer(() => { entry.releaseTimer = null; if (!wants(entry)) { revoke(entry); arbitrate(); } }, releaseDebounceMilliseconds);
-      } else if (entry.gl) revoke(entry); // A candidate below the three: evicted at once for a higher one.
+    // A candidate below the three: evicted at once for a higher one.
+    for (const entry of entries.values()) if (entry.gl && wants(entry) && !chosen.has(entry)) revoke(entry);
+    // Hidden or paused panes keep their context only while the slots are not needed: the lowest in the order goes first.
+    const kept = [...entries.values()].filter(entry => entry.gl && !wants(entry)).sort(order);
+    let held = kept.length + [...chosen].filter(entry => entry.gl).length;
+    const needed = [...chosen].filter(entry => !entry.gl).length;
+    while (held + needed > maximumSceneContexts && kept.length > 0) { revoke(kept.pop()!); held--; }
+    for (const entry of chosen) { cancelRelease(entry); grant(entry); }
+    for (const entry of kept) {
+      // Kept a moment, in case the pane comes back.
+      if (entry.releaseTimer === null) entry.releaseTimer = platform.setTimer(() => { entry.releaseTimer = null; if (!wants(entry)) { revoke(entry); arbitrate(); } }, releaseDebounceMilliseconds);
     }
     schedule();
   }

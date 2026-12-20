@@ -25,10 +25,10 @@ test("a pane without a scene is the pane alone; with one, the surfaces over the 
       bundle: true, platform: "browser", format: "iife", define: { "process.env.NODE_ENV": '"development"' },
       plugins: [{ name: "no-host", setup(bundle) {
         bundle.onResolve({ filter: /^#neoastra$/ }, () => ({ path: "neoastra", namespace: "no-host" }));
-        bundle.onLoad({ filter: /.*/, namespace: "no-host" }, () => ({ contents: "export const boot = {};", loader: "js" }));
+        bundle.onLoad({ filter: /.*/, namespace: "no-host" }, () => ({ contents: "export const boot = { appearance: async request => { (window.nativeCalls ??= []).push(request); } };", loader: "js" }));
       } }] });
     await writeFile(join(root, "style.css"), blueprintPaletteVariables(await readFile(new URL("../../node_modules/@blueprintjs/core/lib/css/blueprint.css", import.meta.url), "utf8"))
-      + await readFile(new URL("../style.css", import.meta.url), "utf8") + await readFile(new URL("./scenes.css", import.meta.url), "utf8"));
+      + await readFile(new URL("../style.css", import.meta.url), "utf8") + await readFile(new URL("../timelineEmphasis/timelineEmphasis.css", import.meta.url), "utf8") + await readFile(new URL("./scenes.css", import.meta.url), "utf8"));
     const page = join(root, "fixture.html");
     await writeFile(page, '<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="style.css"></head><body><div id="root"></div><script src="fixture.js"></script></body></html>');
     browser = spawn(browserExecutable!, [...browserBaseArgs, `--user-data-dir=${join(root, "profile")}`, "--remote-debugging-port=0", "about:blank"],
@@ -62,35 +62,44 @@ test("a pane without a scene is the pane alone; with one, the surfaces over the 
     const wait = (condition: string) => evaluate<boolean>(`new Promise(resolve => { const end = Date.now() + ${pageWaitLimit}; (function check() {
       if (${condition}) resolve(true); else if (Date.now() > end) resolve(false); else requestAnimationFrame(check); })(); })`);
     const frames = () => evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
-    const alpha = (selector: string, property = "backgroundColor") => evaluate<number>(`${alphaOf}(getComputedStyle(document.querySelector(${JSON.stringify(selector)})).${property})`);
+    const alpha = (selector: string, property = "backgroundColor", pseudo: string | null = null) => evaluate<number>(`${alphaOf}(getComputedStyle(document.querySelector(${JSON.stringify(selector)}), ${JSON.stringify(pseudo)}).${property})`);
     const style = (selector: string, property: string) => evaluate<string>(`getComputedStyle(document.querySelector(${JSON.stringify(selector)})).${property}`);
     await command("Runtime.enable");
     await command("Page.enable");
     await command("Emulation.setDeviceMetricsOverride", { width: 1200, height: 800, deviceScaleFactor: 1, mobile: false });
+    const reduced = { name: "prefers-reduced-motion", value: "reduce" };
+    await command("Emulation.setEmulatedMedia", { features: [reduced] });
     await command("Page.navigate", { url: pathToFileURL(page).href });
     assert.equal(await wait("window.sceneFixture && !!document.querySelector('.timeline-message')"), true, problems.join("\n"));
 
     // No scene: the pane is the first child of the tab, and nothing of the scenes is in the document or in its styles.
     assert.equal(await evaluate("document.querySelector('.session-tab-content').firstElementChild.className"), "session-workspace");
-    assert.deepEqual(await evaluate("[document.querySelectorAll('.session-scene-host, .scene-backdrop, canvas').length, document.querySelectorAll('[style*=\"--scene\"]').length]"), [0, 0]);
+    assert.deepEqual(await evaluate("[document.querySelectorAll('[data-has-scene], .scene-backdrop, canvas').length, document.querySelectorAll('[style*=\"--scene\"]').length]"), [0, 0]);
     assert.equal(await style(".owned-session.prompt-surface", "backdropFilter"), "none");
     assert.equal(await alpha(".timeline-message"), 1, "the cards are opaque without a scene");
     assert.equal(await style(".session-tab-content", "isolation"), "auto");
     const plainCardColor = await style(".timeline-message", "backgroundColor");
     assert.deepEqual(await evaluate("sceneFixture.pool()"), { granted: [], waiting: [], looping: false, degraded: false }, "no context, no frame loop");
 
+    await evaluate("window.inputBefore = document.querySelector('#workspace-input'); inputBefore.value = 'unsent'; inputBefore.focus();");
+    for (const ref of ["builtin:plain", "builtin:preset-mesh", null]) {
+      await evaluate(`sceneFixture.set(${JSON.stringify(ref)})`); await frames();
+      assert.equal(await evaluate("document.activeElement === inputBefore && document.querySelector('#workspace-input') === inputBefore && inputBefore.value === 'unsent'"), true, "scene changes preserve the focused input");
+    }
+
     // A static scene: one host, one backdrop, no canvas; the cards and the prompt are translucent once each, the editor internals transparent.
     await evaluate("sceneFixture.set('builtin:plain')");
     await frames();
-    assert.equal(await evaluate("document.querySelectorAll('.session-scene-host[data-has-scene=\"true\"]').length"), 1, "StrictMode mounts one host");
+    assert.equal(await evaluate("document.querySelectorAll('.session-tab-content[data-has-scene=\"true\"]').length"), 1, "StrictMode mounts one host");
     assert.deepEqual(await evaluate("[document.querySelectorAll('.scene-backdrop').length, document.querySelectorAll('canvas').length, document.querySelector('.scene-backdrop').dataset.shader]"), [1, 0, "none"]);
-    assert.equal(await evaluate("document.querySelector('.session-scene-host').style.getPropertyValue('--scene-timeline-opacity')"), "84%", "the dark default");
+    assert.equal(await evaluate("document.querySelector('[data-has-scene]').style.getPropertyValue('--scene-timeline-opacity')"), "84%", "the dark default");
     const cardAlpha = await alpha(".timeline-message");
     assert.ok(cardAlpha > 0.8 && cardAlpha < 0.9, `the card surface is translucent once: ${cardAlpha} (${await style(".timeline-message", "backgroundColor")})`);
     assert.notEqual(await style(".timeline-message", "backgroundColor"), plainCardColor);
-    const promptAlpha = await alpha(".owned-session.prompt-surface");
+    const promptAlpha = await alpha(".owned-session.prompt-surface", "backgroundColor", "::before");
     assert.ok(Math.abs(promptAlpha - 0.88) < 0.01, `the prompt surface is at 88%: ${promptAlpha}`);
-    assert.equal(await style(".owned-session.prompt-surface", "backdropFilter"), "blur(8px)");
+    assert.equal(await style(".owned-session.prompt-surface", "backdropFilter"), "none");
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('.prompt-surface'), '::before').backdropFilter"), "blur(8px)");
     assert.equal(await alpha(".monaco-editor-background"), 0, "the editor internals do not stack a fill over the prompt");
     const editorAlpha = await alpha(".prompt-editor");
     assert.ok(Math.abs(editorAlpha - 0.28) < 0.01, `the editor alone has its inner shade: ${editorAlpha}`);
@@ -102,12 +111,45 @@ test("a pane without a scene is the pane alone; with one, the surfaces over the 
     // The pane keeps its place and its size inside the host.
     assert.deepEqual(await evaluate("(() => { const tab = document.querySelector('.session-tab-content').getBoundingClientRect(), pane = document.querySelector('.session-workspace').getBoundingClientRect(); return [Math.round(pane.width - tab.width), Math.round(pane.height - tab.height)]; })()"), [0, 0]);
 
+    // The menu opens outside the clipped prompt, anchored to the viewport rather than the frosted surface.
+    await evaluate("document.querySelector('.prompt-surface-more > summary').click()");
+    assert.equal(await wait("document.querySelector('.prompt-surface-more-menu').style.bottom !== ''"), true);
+    const placement = await evaluate<{right: number; bottom: number; outside: boolean; hit: boolean; target: string}>(`(() => {
+      const menu = document.querySelector('.prompt-surface-more-menu'), rect = menu.getBoundingClientRect(), button = document.querySelector('.prompt-surface-more > summary').getBoundingClientRect();
+      const hit = document.elementFromPoint(rect.left + 12, rect.top + 12);
+      return {right: rect.right - Math.min(innerWidth - 8, button.right), bottom: rect.bottom - button.top + 6,
+        outside: rect.top + 12 < document.querySelector('.prompt-surface').getBoundingClientRect().top, hit: menu.contains(hit), target: hit?.className};
+    })()`);
+    assert.ok(Math.abs(placement.right) < 1 && Math.abs(placement.bottom) < 1 && placement.outside && placement.hit, JSON.stringify(placement));
+    await evaluate("document.querySelector('.prompt-surface-more').open = false");
+
+    // Measure the colors Chromium actually paints, including emphasis opacity, over black and white.
+    const checkHeadings = async () => {
+      await evaluate("Promise.all(document.getAnimations().map(animation => animation.finished.catch(() => {})))");
+      for (const [heading, surface] of [[".timeline-tool-group-heading", ".timeline-tool-group"], [".message-heading strong", ".message-assistant"]]) {
+        const ratios = await evaluate<number[]>(`(() => {
+          const ctx = document.createElement('canvas').getContext('2d'), h = document.querySelector(${JSON.stringify(heading)}), bg = document.querySelector(${JSON.stringify(surface)});
+          let opacity = 1; for (let node = h; node !== bg; node = node.parentElement) opacity *= Number(getComputedStyle(node).opacity);
+          const luminance = () => [...ctx.getImageData(0,0,1,1).data].slice(0,3).reduce((sum,c,i) => {const v=c/255; return sum + [0.2126,0.7152,0.0722][i]*(v <= .04045 ? v/12.92 : ((v+.055)/1.055)**2.4);},0);
+          return ['white','black'].map(pixel => {
+            ctx.globalAlpha=1; ctx.fillStyle=pixel;ctx.fillRect(0,0,1,1);ctx.fillStyle=getComputedStyle(bg).backgroundColor;ctx.fillRect(0,0,1,1);
+            const base=luminance();ctx.fillStyle=getComputedStyle(h).color;ctx.globalAlpha=opacity;ctx.fillRect(0,0,1,1);const text=luminance();
+            return (Math.max(base,text)+.05)/(Math.min(base,text)+.05);
+          });
+        })()`);
+        assert.ok(ratios.every(value => value >= 4.5), heading + ": " + ratios);
+      }
+    };
+    await checkHeadings();
+    assert.equal(await alpha(".timeline-tool-group > .message"), 0);
+
     // The light theme: its own floors, and a wash over the dark artwork.
     await evaluate("sceneFixture.set('builtin:plain', { dark: false })");
     await frames();
-    assert.equal(await evaluate("document.querySelector('.session-scene-host').style.getPropertyValue('--scene-timeline-opacity')"), "90%");
+    assert.equal(await evaluate("document.querySelector('[data-has-scene]').style.getPropertyValue('--scene-timeline-opacity')"), "90%");
     assert.equal(await evaluate("document.querySelector('.scene-backdrop').dataset.veil"), "on");
-    const lightPrompt = await alpha(".owned-session.prompt-surface");
+    await checkHeadings();
+    const lightPrompt = await alpha(".owned-session.prompt-surface", "backgroundColor", "::before");
     assert.ok(Math.abs(lightPrompt - 0.92) < 0.01, `the light prompt surface is at 92%: ${lightPrompt}`);
 
     // The draft: its welcome is a pill the size of its text, not the full height of the pane.
@@ -119,13 +161,15 @@ test("a pane without a scene is the pane alone; with one, the surfaces over the 
 
     // More contrast asked of the system: the picture goes and every surface is opaque, whatever the host's variables say.
     await evaluate("sceneFixture.set('builtin:plain')");
-    await command("Emulation.setEmulatedMedia", { features: [{ name: "prefers-contrast", value: "more" }] });
+    await command("Emulation.setEmulatedMedia", { features: [reduced, { name: "prefers-contrast", value: "more" }] });
     await frames();
     assert.equal(await style(".scene-backdrop", "display"), "none");
+    await evaluate("Promise.all(document.getAnimations().map(animation => animation.finished.catch(() => {})))");
+    assert.equal(await alpha(".timeline-tool-group"), 1);
     assert.equal(await alpha(".timeline-message"), 1, "the cards are opaque under high contrast");
-    assert.equal(await alpha(".owned-session.prompt-surface"), 1);
+    assert.equal(await alpha(".owned-session.prompt-surface", "backgroundColor", "::before"), 1);
     assert.ok(["none", "blur(0px)"].includes(await style(".owned-session.prompt-surface", "backdropFilter")), "no blur under high contrast");
-    await command("Emulation.setEmulatedMedia", { features: [{ name: "prefers-contrast", value: "no-preference" }] });
+    await command("Emulation.setEmulatedMedia", { features: [reduced, { name: "prefers-contrast", value: "no-preference" }] });
     await frames();
     assert.ok(await alpha(".timeline-message") < 0.9, "translucent again once contrast is usual");
 
@@ -142,6 +186,11 @@ test("a pane without a scene is the pane alone; with one, the surfaces over the 
     if (shaderState === "running") {
       assert.deepEqual([pool.granted.length, pool.looping], [1, true]);
       assert.ok(await evaluate<number>("document.querySelector('.scene-backdrop-canvas').width") <= 1280);
+      for (const side of [2, 2048]) {
+        const texture = await evaluate<{top: number[]; bottom: number[]; closed: number[]; bytes: number}>(`sceneFixture.textureProbe(${side})`);
+        assert.deepEqual([texture.top, texture.bottom, texture.closed], [[255,0,0,255],[0,0,255,255],[0,0]], "upright uploads release both decoded bitmaps");
+        assert.ok(texture.bytes > 0 && texture.bytes <= 16 * 1024 * 1024);
+      }
       // Every audited preset compiles and draws.
       for (const preset of builtInShaderPresets) {
         await evaluate(`sceneFixture.set('builtin:preset-${preset}')`);
@@ -157,7 +206,12 @@ test("a pane without a scene is the pane alone; with one, the surfaces over the 
     // Back to no scene: everything of the scenes leaves the document, and the pool holds nothing.
     await evaluate("sceneFixture.set(null)");
     await frames();
-    assert.deepEqual(await evaluate("[document.querySelectorAll('.session-scene-host, .scene-backdrop, canvas').length, sceneFixture.pool().granted.length, sceneFixture.pool().looping]"), [0, 0, false]);
+    assert.deepEqual(await evaluate("[document.querySelectorAll('[data-has-scene], .scene-backdrop, canvas').length, sceneFixture.pool().granted.length, sceneFixture.pool().looping]"), [0, 0, false]);
+    await evaluate("sceneFixture.native(); sceneFixture.preview(true)");
+    assert.equal(await wait("window.nativeCalls?.at(-1)?.theme === 'light'"), true);
+    await evaluate("sceneFixture.preview(false)");
+    assert.equal(await wait("window.nativeCalls.at(-1)?.theme === 'dark'"), true);
+    assert.equal(await evaluate("window.nativeCalls.filter(c => c.persist).every(c => c.theme === 'dark') && JSON.parse(localStorage.getItem('codealta.desktop.splash.v1')).theme === 'dark'"), true);
     assert.deepEqual(problems, [], "no browser errors");
   } finally {
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ id: 9999, method: "Browser.close" }));

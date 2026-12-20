@@ -17,8 +17,8 @@ export function ProjectAppearancePopover({ hub, project, spaceId, onClose }: { h
   const openPicker = useContext(ScenePickerOpenerContext);
   const context: SceneContext = { spaceId, projectId: project.id, sessionId: null };
   useSyncExternalStore(hub.subscribe, hub.getSnapshot, hub.getSnapshot);
-  useEffect(() => hub.watchContext(context), [hub, spaceId, project.id]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { void hub.ensureCatalog(spaceId, project.id); }, [hub, spaceId, project.id]);
+  useEffect(() => { hub.wake(); return hub.watchContext(context); }, [hub, spaceId, project.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => hub.watchCatalog(spaceId, project.id), [hub, spaceId, project.id]);
   const state = hub.layersOf(context);
   const { layers } = state;
   const [team, setTeam] = useState(false);
@@ -52,9 +52,9 @@ export function ProjectAppearancePopover({ hub, project, spaceId, onClose }: { h
   const id = `project-${project.id}-appearance`;
   const content = <div ref={form} className="scene-project-form" onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose(); } }}>
     <h4>{t("Appearance of {name}", { name: project.name })}</h4>
-    <ScopedAppearanceForm id={id} value={draft} scenes={scenes} disabled={busy || !state.loaded || !hub.available()} onChange={save} withOpacity={false}
+    <ScopedAppearanceForm id={id} value={draft} scenes={scenes} disabled={busy || state.status !== "ok" || !hub.available() || hub.getSnapshot().scenesDisabled} onChange={save} withOpacity={false}
       inheritsFrom={layers.projectInherited ? "Repository above" : layers.projectRepo && layers.projectRepoApproved ? "Repository" : "Space"}
-      onChoose={openPicker ? () => { onClose(); openPicker({ target: "project", context, projectName: project.name }); } : undefined} />
+      onChoose={openPicker ? () => { onClose(); openPicker({ target: team ? "project-repo" : "project-user", context, projectName: project.name }); } : undefined} />
     {layers.projectInherited && <p className="settings-field-help">{t("The repository above sets: {values}.", { values: describeAppearance(layers.projectInherited, t).map(part => `${part.label} ${part.value}`).join(" · ") })}</p>}
     {!project.archived && <Switch className="settings-checkbox" checked={team} disabled={busy} label={t("Save in .alta/config.toml for everyone who clones the repository")} onChange={event => setTeam(event.currentTarget.checked)} />}
     {layers.projectRepo && <div className="scene-repo-review" role={layers.projectRepoApproved ? undefined : "status"}>

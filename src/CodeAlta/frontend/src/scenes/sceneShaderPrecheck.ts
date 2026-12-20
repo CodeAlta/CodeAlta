@@ -15,7 +15,7 @@ export const maximumCustomUniforms = 8;
 
 /** The uniforms the host supplies: a custom uniform never takes one of their names. */
 export const reservedHostUniforms: ReadonlySet<string> = new Set(["u_time", "u_resolution", "u_dpr", "u_speed", "u_intensity", "u_colorBg", "u_colorPanel", "u_colorAccent",
-  "u_colorText", "u_isDark", "u_image", "u_hasImage", "u_imageResolution", "u_imagePosition", "u_imageFit", "u_mask", "u_hasMask"]);
+  "u_colorText", "u_isDark", "u_image", "u_hasImage", "u_imageResolution", "u_imagePosition", "u_imageFit", "u_mask", "u_hasMask", "u_isOverlay"]);
 
 /** Whether a name is a valid custom uniform name: `u_<letter><letters, digits, underscores>`, not reserved. */
 export function isValidCustomUniformName(name: string | null | undefined): boolean {

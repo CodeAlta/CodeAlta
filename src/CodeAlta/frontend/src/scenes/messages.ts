@@ -5,12 +5,12 @@ type Row = readonly [string, string, string, string, string];
 export const sceneMessages = {
   "Scene": ["Escena", "Scène", "Szene", "シーン", "场景"],
   "Session scene": ["Escena de sesión", "Scène de session", "Sitzungsszene", "セッションシーン", "会话场景"],
-  "A backdrop behind session tabs, with optional animation. Choose none to disable scenes completely.": [
-    "Un fondo detrás de las pestañas de sesión, con animación opcional. Elige ninguno para desactivar las escenas por completo.",
-    "Un arrière-plan derrière les onglets de session, avec animation facultative. Choisissez aucun pour désactiver complètement les scènes.",
-    "Ein Hintergrund hinter Sitzungs-Tabs mit optionaler Animation. Wählen Sie „Keine“, um Szenen vollständig zu deaktivieren.",
-    "セッションタブの背後に表示する背景（オプションでアニメーション付き）。「なし」を選ぶとシーンを完全に無効にします。",
-    "会话标签页后的背景，支持可选动画。选择“无”可完全禁用场景。"],
+  "A backdrop behind session tabs, with optional animation.": [
+    "Un fondo detrás de las pestañas de sesión, con animación opcional.",
+    "Un arrière-plan derrière les onglets de session, avec animation facultative.",
+    "Ein Hintergrund hinter Sitzungs-Tabs mit optionaler Animation.",
+    "セッションタブの背後に表示する背景（オプションでアニメーション付き）。",
+    "会话标签页后的背景，支持可选动画。"],
   "Match scene theme": ["Adaptar al tema de la escena", "Adapter le thème à la scène", "Szenenthema übernehmen", "シーンのテーマに合わせる", "匹配场景主题"],
   "Adopt the scene's recommended theme and color scheme while it is active. Turning this off restores your own palette.": [
     "Adopta el tema y la combinación de colores recomendados por la escena mientras está activa. Al desactivarlo se restaura tu propia paleta.",
@@ -63,7 +63,16 @@ export const sceneMessages = {
     "Spielt die Animation der Szene hinter den Sitzungen ab oder pausiert sie.",
     "セッションの背後のシーンのアニメーションを再生または一時停止します。",
     "播放或暂停会话背后场景的动画。"],
-  "Disable Scene": ["Desactivar escena", "Désactiver la scène", "Szene deaktivieren", "シーンを無効化", "禁用场景"],
+  "Disable all scenes (safe reset)": ["Desactivar todas las escenas (restablecimiento seguro)", "Désactiver toutes les scènes (réinitialisation sûre)", "Alle Szenen deaktivieren (sicher zurücksetzen)", "すべてのシーンを無効化（安全なリセット）", "禁用所有场景（安全重置）"],
+  "Clear session scene": ["Borrar la escena de la sesión", "Effacer la scène de la session", "Sitzungsszene zurücksetzen", "セッションのシーンをクリア", "清除会话场景"],
+  "Restore the inherited scene for this session.": ["Restablece la escena heredada para esta sesión.", "Rétablit la scène héritée pour cette session.", "Die geerbte Szene für diese Sitzung wiederherstellen.", "このセッションのシーンを継承元に戻します。", "恢复此会话继承的场景。"],
+  "Enable scenes": ["Activar escenas", "Activer les scènes", "Szenen aktivieren", "シーンを有効化", "启用场景"],
+  "Use the codealta-scenes skill to create a session scene. Ask me about mood and colors, start from a similar built-in scene, and give it a name, preview and backdrop. Apply it when ready. Target: {target}.": [
+    "Usa la habilidad codealta-scenes para crear una escena de sesión. Pregúntame por el ambiente y los colores, parte de una escena integrada parecida y dale un nombre, una vista previa y un fondo. Aplícala cuando esté lista. Destino: {target}.",
+    "Utilise la compétence codealta-scenes pour créer une scène de session. Demande-moi l’ambiance et les couleurs, pars d’une scène intégrée similaire et donne-lui un nom, un aperçu et un fond. Applique-la une fois prête. Cible : {target}.",
+    "Erstelle mit dem Skill codealta-scenes eine Sitzungsszene. Frage mich nach Stimmung und Farben, nimm eine ähnliche integrierte Szene als Vorlage und gib ihr einen Namen, eine Vorschau und einen Hintergrund. Wende die fertige Szene an. Ziel: {target}.",
+    "codealta-scenes スキルでセッションのシーンを作成してください。雰囲気や色の希望を聞き、似た組み込みシーンを基に名前、プレビュー、背景を用意して、完成したら適用してください。適用先：{target}。",
+    "请使用 codealta-scenes 技能创建会话场景。先问我想要的氛围和颜色，从类似的内置场景开始，为它添加名称、预览和背景。完成后应用。目标：{target}。"],
   "Show no scene behind the sessions.": ["No mostrar ninguna escena detrás de las sesiones.", "N’afficher aucune scène derrière les sessions.", "Keine Szene hinter den Sitzungen anzeigen.", "セッションの背後にシーンを表示しません。", "不在会话背后显示任何场景。"],
 
   // Settings › Appearance › Scene.

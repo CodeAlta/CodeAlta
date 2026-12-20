@@ -22,6 +22,7 @@ import { precheckSceneShader } from "./sceneShaderPrecheck";
 
 const scenesRoot = fileURLToPath(new URL("../../../BuiltinScenes/", import.meta.url));
 const sceneIds = readdirSync(scenesRoot, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name).sort();
+const updateIds = process.env.CODEALTA_SCENE_PREVIEW_IDS?.split(",");
 const updatePreviews = /^(1|true)$/iu.test(process.env.CODEALTA_UPDATE_SCENE_PREVIEWS ?? "");
 /** The most a thumbnail of a built-in scene weighs. */
 const maximumPreviewBytes = 35 * 1024;
@@ -124,7 +125,7 @@ test("every built-in scene draws in the window: its shader compiles in WebGL1, i
       const capture: string = (await command("Page.captureScreenshot", { format: "png", clip: { x: 0, y: 0, width: 1280, height: 720, scale: 1 } })).data;
 
       assert.ok(descriptor.preview, "the scene names its thumbnail");
-      if (updatePreviews) {
+      if (updatePreviews && (!updateIds || updateIds.includes(id))) {
         const made = await evaluate<{ data: string; bytes: number } | null>(`builtInScenes.encode(${JSON.stringify(capture)}, ${maximumPreviewBytes})`);
         assert.ok(made, `no WebP of the thumbnail fits in ${maximumPreviewBytes} bytes`);
         await writeFile(join(folder, descriptor.preview), Buffer.from(made.data, "base64"));

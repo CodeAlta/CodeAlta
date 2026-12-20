@@ -182,7 +182,7 @@ export function SessionTabStrip({ state, snapshot, drafts, select, close, reopen
   unread?: ReadonlySet<string>;
   /** The sessions another process holds, with its kind: their tab says so. */
   elsewhere?: ReadonlyMap<string, Readonly<{ kind: ElsewhereKind }>>;
-  capture: () => () => boolean; children: ReactNode;
+  capture: () => () => boolean; children: ReactNode | ((visible: boolean, focused: boolean) => ReactNode);
   renderSession?: (tab: SessionTab, visible: boolean, docked?: boolean) => ReactNode;
   newSessionLabel?: string;
   files?: FileTabs; renderFile?: (tab: FileTab, visible: boolean) => ReactNode;
@@ -586,12 +586,13 @@ export function SessionTabStrip({ state, snapshot, drafts, select, close, reopen
         })) });
       }}
       factory={node => {
-        if (node.getId() === sessionDraftNodeId) return <div className="session-tab-content">{children}</div>;
+        const draft = (visible: boolean) => typeof children === "function" ? children(visible, visible && !state.active && !files.active && shownDraftNodeId(state) === node.getId()) : children;
+        if (node.getId() === sessionDraftNodeId) return <SessionTabContent node={node}>{draft}</SessionTabContent>;
         // A prompt with a tab of its own is written in when its scope is the selected one and no session is shown;
         // otherwise its tab says what it is, and showing it selects its scope.
         const prompt = state.drafts?.find(value => draftNodeId(value) === node.getId());
-        if (prompt) return <div className="session-tab-content">{!state.active && shownDraftNodeId(state) === node.getId() ? children
-          : <div className="session-draft-placeholder"><AppIcon name="newSession" size={28} /><span>{promptLabel(prompt)}</span></div>}</div>;
+        if (prompt) return <SessionTabContent node={node}>{visible => !state.active && shownDraftNodeId(state) === node.getId() ? draft(visible)
+          : <div className="session-draft-placeholder"><AppIcon name="newSession" size={28} /><span>{promptLabel(prompt)}</span></div>}</SessionTabContent>;
         const file = files.open.find(value => fileNodeId(value) === node.getId());
         if (file) return renderFile ? <SessionTabContent node={node}>{visible => renderFile(file, visible)}</SessionTabContent> : null;
         const tab = state.open.find(tab => sessionNodeId(tab) === node.getId());

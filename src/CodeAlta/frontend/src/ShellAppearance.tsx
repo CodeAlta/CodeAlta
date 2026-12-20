@@ -1,32 +1,41 @@
-import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
+import { useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { Classes } from "@blueprintjs/core";
 import { boot } from "#neoastra";
 import type { AppearancePreviewStore } from "./appearancePreview";
 import { schemePalette, showAppearance, type ShownAppearance } from "./colorSchemes";
-import { rememberAppearance } from "./startupScreen";
+import { currentAppearance, rememberSplash } from "./startupScreen";
 
 const noPreview = () => null;
-const neverChanges = () => () => { /* Nothing to stop listening to. */ };
+const neverChanges = () => () => {};
 
-/**
- * Shows the window's appearance on the document: the selected one or, while a scheme editor is open, the
- * scheme it edits. The appearance is also kept for the next start, which shows its colors before the
- * application has loaded, and given to the host, which draws the window controls for its theme.
- */
-export function ShellAppearance({ appearance, preview, persist = true }: { appearance: ShownAppearance; preview?: AppearancePreviewStore; persist?: boolean }) {
+function show(appearance: ShownAppearance) {
+  showAppearance(document.documentElement, Classes.DARK, appearance);
+}
+function notifyNative(theme: ShownAppearance["theme"], persist: boolean, last: { current: string }) {
+  const colors = currentAppearance(theme);
+  if (persist) rememberSplash(colors);
+  const key = `${theme}|${colors.background}`;
+  if (!persist && last.current === key) return;
+  last.current = key;
+  void boot.appearance({ theme, background: colors.background, persist }, { timeoutMilliseconds: 8_000 }).catch(() => { if (last.current === key) last.current = ""; });
+}
+
+/** Only the main window supplies a committed baseline; scoped appearances and editor previews are display-only. */
+export function ShellAppearance({ appearance, baseline = appearance, preview }: { appearance: ShownAppearance; baseline?: ShownAppearance | null; preview?: AppearancePreviewStore }) {
+  const last = useRef("");
   const previewed = useSyncExternalStore(preview?.subscribe ?? neverChanges, preview?.get ?? noPreview);
   const shown: ShownAppearance = useMemo(() => previewed
     ? { theme: previewed.variant === "light" ? "light" : "dark", scheme: appearance.scheme, palette: schemePalette(previewed.scheme, previewed.variant) }
     : appearance, [appearance, previewed]);
-  const shouldPersist = persist && !previewed;
   useLayoutEffect(() => {
-    showAppearance(document.documentElement, Classes.DARK, shown);
-    const keep = () => rememberAppearance(shown.theme, remembered => void boot.appearance({ theme: remembered.theme, background: remembered.background, persist: shouldPersist },
-      { timeoutMilliseconds: 8_000 }).catch(() => { /* The window keeps the colors it started with. */ }), shouldPersist);
-    if (!previewed) { keep(); return; }
-    // A color that is being chosen moves many times a second: update native chrome once settled without persisting.
-    const timer = window.setTimeout(keep, 300);
+    if (baseline) { show(baseline); notifyNative(baseline.theme, true, last); }
+  }, [baseline]);
+  useLayoutEffect(() => {
+    show(shown);
+    // Always restore the native frame too, even if the splash already has these colors.
+    if (!previewed) { notifyNative(shown.theme, false, last); return; }
+    const timer = window.setTimeout(() => notifyNative(shown.theme, false, last), 300);
     return () => window.clearTimeout(timer);
-  }, [shown, shouldPersist, previewed]);
+  }, [shown, previewed, baseline]);
   return null;
 }

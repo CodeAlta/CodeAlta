@@ -26,19 +26,11 @@ export function currentAppearance(theme: "dark" | "light"): SplashAppearance {
   return appearance;
 }
 
-/**
- * Keeps the theme for the next start: in the window's storage for the start-up screen (when `persist` is true),
- * and with the host (`remember`), which paints the window in its background before any page exists.
- */
-export function rememberAppearance(theme: "dark" | "light", remember: (appearance: SplashAppearance) => void, persist = true): void {
-  const appearance = currentAppearance(theme);
-  if (!persist) {
-    remember(appearance);
-    return;
-  }
-  let previous: SplashAppearance | null = null;
-  try { previous = parseSplashAppearance(localStorage.getItem(splashStorageKey)); } catch { /* Storage is unavailable: the host still learns the theme. */ }
-  if (previous && previous.theme === appearance.theme && splashColorNames.every(name => previous![name] === appearance[name])) return;
-  try { localStorage.setItem(splashStorageKey, JSON.stringify(appearance)); } catch { /* The next start uses the default colors. */ }
-  remember(appearance);
+/** Keeps only the committed palette for the next splash. Native frame updates are independent of this cache. */
+export function rememberSplash(appearance: SplashAppearance): void {
+  try {
+    const previous = parseSplashAppearance(localStorage.getItem(splashStorageKey));
+    if (!previous || previous.theme !== appearance.theme || splashColorNames.some(name => previous[name] !== appearance[name]))
+      localStorage.setItem(splashStorageKey, JSON.stringify(appearance));
+  } catch { /* The next start uses the default colors. */ }
 }
