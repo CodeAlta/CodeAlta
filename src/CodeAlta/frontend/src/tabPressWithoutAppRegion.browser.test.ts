@@ -30,7 +30,7 @@ const shellWithoutAppRegion = `(() => {
     if (!window.pressHeld) return;
     event.stopImmediatePropagation();
     event.target.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, cancelable: true, composed: true, pointerId: event.pointerId,
-      pointerType: event.pointerType, isPrimary: event.isPrimary, button: -1, buttons: 1, clientX: event.clientX, clientY: event.clientY }));
+      pointerType: event.pointerType, isPrimary: event.isPrimary, button: 0, buttons: 1, clientX: event.clientX, clientY: event.clientY }));
   }, true);
   window.addEventListener("pointerup", event => { if (keptRelease) event.stopImmediatePropagation(); else window.pressHeld = false; }, true);
   for (const type of ["mouseup", "click"]) window.addEventListener(type, event => { if (keptRelease) event.stopImmediatePropagation(); }, true);
