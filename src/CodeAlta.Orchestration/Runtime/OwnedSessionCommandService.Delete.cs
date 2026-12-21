@@ -1,3 +1,4 @@
+using CodeAlta.Agent;
 using CodeAlta.Catalog;
 
 namespace CodeAlta.Orchestration.Runtime;
@@ -128,7 +129,43 @@ public sealed partial class OwnedSessionCommandService
     public Task<IReadOnlySet<string>> ReadSessionsAtWorkAsync(IReadOnlyCollection<string> sessionIds)
     {
         ArgumentNullException.ThrowIfNull(sessionIds);
-        return _runtime.ReadSessionsAtWorkAsync(sessionIds, OwnerBusyOrAsking);
+        return _runtime.ReadSessionsAtWorkAsync(sessionIds, CreateBusyOrAskingSnapshot());
+    }
+
+    /// <summary>
+    /// Tells which of these sessions something goes on in (a run, a queue, a question, a job, background work),
+    /// checking persisted queued prompts against the metadata the caller already holds.
+    /// </summary>
+    /// <param name="sessions">The sessions to look at, with their current listing metadata.</param>
+    /// <returns>Those at work.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="sessions"/> is null.</exception>
+    public Task<IReadOnlySet<string>> ReadSessionsAtWorkAsync(IReadOnlyCollection<AgentSessionMetadata> sessions)
+    {
+        ArgumentNullException.ThrowIfNull(sessions);
+        return _runtime.ReadSessionsAtWorkAsync(sessions, CreateBusyOrAskingSnapshot());
+    }
+
+    // Snapshots owner-busy and pending-ask session sets once for a batch work check instead of locking/scanning per session.
+    private Func<string, bool> CreateBusyOrAskingSnapshot()
+    {
+        HashSet<string> busy;
+        lock (_gate)
+        {
+            busy = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var id in _active.Keys) busy.Add(id);
+            foreach (var id in _steering) busy.Add(id);
+            foreach (var id in _compacting) busy.Add(id);
+            foreach (var id in _abortingRuns) busy.Add(id);
+            foreach (var id in _remoteControlling.Keys) busy.Add(id);
+            foreach (var id in _attachingForQueue) busy.Add(id);
+            foreach (var operation in _operations.Values)
+            {
+                if (!operation.Released) busy.Add(operation.SessionId);
+            }
+        }
+
+        foreach (var id in Asks.ListWaitingSessions()) busy.Add(id);
+        return busy.Contains;
     }
 
     // Called under _gate. Reserves _deleteWork until work settles, clears the reservation under _gate first,

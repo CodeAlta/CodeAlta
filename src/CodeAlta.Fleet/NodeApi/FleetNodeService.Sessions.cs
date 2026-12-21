@@ -234,7 +234,7 @@ public sealed partial class FleetNodeService
         }
 
         var page = listed.Take(limit).ToArray();
-        var atWork = await _host.Commands.ReadSessionsAtWorkAsync([.. page.Select(static item => item.Session.SessionId)]).ConfigureAwait(false);
+        var atWork = await _host.Commands.ReadSessionsAtWorkAsync([.. page.Select(static item => item.Session)]).ConfigureAwait(false);
         // A question, a command or a file change to allow, a conversation held elsewhere: the session waits for a person.
         var waiting = new HashSet<string>(await _host.ListSessionsWaitingForPersonAsync().ConfigureAwait(false), StringComparer.OrdinalIgnoreCase);
         // The place of the first run of each session that waits for a seat of the machine, and the load, decided now.

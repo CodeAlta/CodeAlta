@@ -74,6 +74,10 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         return _forwarding.RunAsync(body);
     }
 
+    internal int ActiveActorCount => _sessionActors.Count;
+
+    internal int DatabaseConnectionOpenCount => ((ApplicationDatabase)_sessionViewCatalog.JournalStore.ApplicationDatabase).ConnectionOpenCount;
+
     private SessionActor GetActorForWork(string sessionId)
     {
         lock (_identityGate)
@@ -82,6 +86,22 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             ObjectDisposedException.ThrowIf(_disposed, this);
             var actor = _sessionActors.GetOrCreate(sessionId);
             return actor;
+        }
+    }
+
+    private bool TryGetActorForWork(string sessionId, out SessionActor? actor)
+    {
+        lock (_identityGate)
+        {
+            if (_sessionActors.TryGet(sessionId, out var existing))
+            {
+                actor = existing;
+                return true;
+            }
+
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            actor = null;
+            return false;
         }
     }
 

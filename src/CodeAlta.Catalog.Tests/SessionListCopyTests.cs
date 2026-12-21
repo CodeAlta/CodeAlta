@@ -54,6 +54,53 @@ public sealed class SessionListCopyTests
         Assert.AreEqual("model-12", listed.Single(session => session.SessionId == "session-12").ViewState!.ModelId);
     }
 
+    [TestMethod]
+    public async Task GetSessionsAsync_ReadsABatchInOneConnection_ChunksLargeInputs_AndOmitsDeletedJournals()
+    {
+        using var root = TempDirectory.Create();
+        var options = new CatalogOptions { GlobalRoot = root.Path };
+        const int Sessions = 25;
+        var descriptors = new List<SessionViewDescriptor>();
+        for (var index = 0; index < Sessions; index++) descriptors.Add(await CreateSessionAsync(options, $"batch-{index:00}"));
+
+        // Give one session a queued prompt so we verify ViewState.QueuedPromptCount round-trips through batch lookup.
+        var queuedState = new SessionViewLocalState { ProviderKey = "openai", ModelId = "model-1" };
+        queuedState.QueuedPrompts.Add(new SessionViewQueuedPrompt { QueueItemId = "q1", Kind = "prompt", Prompt = "next", State = "queued" });
+        var seedCatalog = new SessionViewCatalog(options);
+        await seedCatalog.JournalStore.AppendStateAsync(descriptors[5], queuedState);
+
+        var journal = new SessionViewCatalog(options).JournalStore;
+        var cache = (SessionJournalSqliteCache)journal.ProjectionCache;
+        var store = journal.CreateSessionStore();
+        var context = new AgentSessionCacheProjectionContext(options.SessionsRoot, static (_, _) => Task.FromResult<AgentSessionCacheProjection?>(null));
+        // Warm schema once before counting opens.
+        _ = await store.ListSessionsAsync().ToArrayAsync();
+
+        // Request > 500 distinct ids with existing sessions placed both before and after the 500-parameter chunk boundary,
+        // plus duplicates, blank values, and mixed case.
+        var requested = new List<string>(560) { "", "  ", "batch-00" };
+        for (var missing = 0; missing < 520; missing++) requested.Add($"missing-{missing:000}");
+        requested.Add("BATCH-05");
+        requested.Add("batch-05");
+        for (var index = 1; index < Sessions; index++) requested.Add($"batch-{index:00}");
+
+        var opensBefore = cache.Database.ConnectionOpenCount;
+        var listed = await cache.GetSessionsAsync(requested, context);
+        var opensAfter = cache.Database.ConnectionOpenCount;
+
+        Assert.AreEqual(1, opensAfter - opensBefore, "a batch of 500+ ids should open a single SQLite connection");
+        Assert.AreEqual(Sessions, listed.Count);
+        Assert.AreEqual(1, listed["batch-05"].ViewState?.QueuedPromptCount, "queued session past the first 500-id chunk must be returned");
+        Assert.AreEqual(0, listed["batch-00"].ViewState?.QueuedPromptCount);
+
+        // Delete one journal on disk: batch lookup omits the deleted session and keeps the rest.
+        File.Delete(listed["batch-02"].JournalPath);
+        var afterDelete = await cache.GetSessionsAsync(["batch-00", "batch-02", "batch-05"], context);
+        Assert.AreEqual(2, afterDelete.Count);
+        Assert.IsFalse(afterDelete.ContainsKey("batch-02"));
+        Assert.AreEqual(1, afterDelete["batch-05"].ViewState?.QueuedPromptCount);
+    }
+
     // The listing of the store, compared with the one of a new instance, which reads every row from the database.
     private static async Task<AgentSessionMetadata[]> AssertListedAsFreshAsync(CatalogOptions options, FileSystemAgentSessionStore store)
     {

@@ -84,6 +84,7 @@ public sealed class ApplicationDatabase : IApplicationDatabase
     private bool _ready;
     private int _generation;
     private int _disposed;
+    private int _connectionOpenCount;
     private ApplicationDatabaseRecovery? _lastRecovery;
 
     /// <summary>
@@ -131,6 +132,9 @@ public sealed class ApplicationDatabase : IApplicationDatabase
 
     /// <summary>Gets the folder that holds the copies of the database.</summary>
     public string BackupDirectory => _backupDirectory;
+
+    // How many connections were opened on this database, for tests.
+    internal int ConnectionOpenCount => Volatile.Read(ref _connectionOpenCount);
 
     /// <inheritdoc />
     public ValueTask<T> ReadAsync<T>(
@@ -1046,6 +1050,7 @@ public sealed class ApplicationDatabase : IApplicationDatabase
         var connection = new SqliteConnection(builder.ToString());
         try
         {
+            Interlocked.Increment(ref _connectionOpenCount);
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
             await using var command = connection.CreateCommand();
             command.CommandText = $"PRAGMA busy_timeout = {(int)timeout.TotalMilliseconds}; PRAGMA synchronous = NORMAL;"

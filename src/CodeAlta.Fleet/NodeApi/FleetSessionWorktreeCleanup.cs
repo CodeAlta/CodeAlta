@@ -161,6 +161,7 @@ public sealed class FleetSessionWorktreeCleanup : IAsyncDisposable
         entries.AddRange(known.Worktrees.Where(entry => !listed.Contains(entry.SessionId)));
         var groups = entries.ToLookup(static entry => entry.Root, paths);
         var ownerIds = groups.SelectMany(group => owners[group.Key]).Select(static session => session.SessionId);
+        // Destructive cleanup uses the batched id overload so persisted queued prompts are re-read fresh before removal.
         var atWork = await _host.Commands.ReadSessionsAtWorkAsync([.. ownerIds]).ConfigureAwait(false);
         var waiting = (await _host.ListSessionsWaitingForPersonAsync().ConfigureAwait(false)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var checkouts = new Dictionary<string, IReadOnlyList<GitWorktree>?>(paths);

@@ -1,3 +1,4 @@
+using CodeAlta.Agent;
 using CodeAlta.Catalog;
 using CodeAlta.Orchestration.Runtime;
 using NeoAstra.Rpc;
@@ -13,6 +14,7 @@ internal sealed partial class WorkspaceService
 
     private Func<CancellationToken, Task<OwnedWorkspaceSnapshot>>? _readAllSessions;
     private Func<IReadOnlyCollection<string>, Task<IReadOnlySet<string>>>? _sessionsAtWork;
+    private Func<IReadOnlyCollection<AgentSessionMetadata>, Task<IReadOnlySet<string>>>? _sessionsAtWorkFromMetadata;
     private Func<string, string?, string, string, IReadOnlyCollection<string>, Task<OwnedSessionTreeDeletion>>? _deleteSessionTree;
     // The machines whose sessions agents of this computer started: their rows are children of sessions here.
     private Func<IReadOnlyList<CodeAlta.Desktop.Fleet.RemoteSessionHost>>? _remoteHosts;
@@ -62,7 +64,9 @@ internal sealed partial class WorkspaceService
             var rows = ProjectSnapshot(snapshot.Projects, [root, .. shown.Select(static descendant => descendant.Session)], snapshot.SessionHeaders)
                 .Sessions.ToDictionary(static session => session.Id, StringComparer.Ordinal);
             var ids = descendants.Select(static descendant => descendant.Session.SessionId).ToArray();
-            var atWork = await _sessionsAtWork([root.SessionId, .. ids]).ConfigureAwait(false);
+            var atWork = _sessionsAtWorkFromMetadata is not null
+                ? await _sessionsAtWorkFromMetadata([root, .. descendants.Select(static descendant => descendant.Session)]).ConfigureAwait(false)
+                : await _sessionsAtWork([root.SessionId, .. ids]).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             if (!rows.TryGetValue(root.SessionId, out var rootRow)) return Reply("read_failed");
             var children = shown.Where(descendant => rows.ContainsKey(descendant.Session.SessionId))
