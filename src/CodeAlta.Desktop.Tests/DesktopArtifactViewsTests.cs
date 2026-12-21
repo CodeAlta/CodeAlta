@@ -224,6 +224,28 @@ public sealed class DesktopArtifactViewsTests
     }
 
     [TestMethod]
+    public void UnknownFrame_AllowsOpenViewsOnlyInSubframes()
+    {
+        var view = _views.Open(_folder, []);
+        var mcpApps = new DesktopMcpAppViews();
+        var mcpView = OpenMcpView(mcpApps);
+
+        // WebKitGTK reports every navigation as main-frame until it receives the response.
+        NeoDecisionAction Decide(string url) => DesktopApplication.DecideNavigation(
+            new NeoNavigationRequest(new Uri(url), true) { IsMainFrameKnown = false }, _views, mcpApps).Action;
+
+        Assert.AreEqual(NeoDecisionAction.AllowSubframe, Decide(view.UrlOf(string.Empty)));
+        Assert.AreEqual(NeoDecisionAction.AllowSubframe, Decide(mcpView.FrameUrl));
+        Assert.AreEqual(NeoDecisionAction.Allow, Decide(DesktopApplication.ApplicationDocument.AbsoluteUri));
+        Assert.AreEqual(NeoDecisionAction.Cancel, Decide("https://example.com/"));
+
+        _views.Close(view.Token);
+        mcpApps.Close(mcpView.Token);
+        Assert.AreEqual(NeoDecisionAction.Cancel, Decide(view.UrlOf(string.Empty)));
+        Assert.AreEqual(NeoDecisionAction.Cancel, Decide(mcpView.FrameUrl));
+    }
+
+    [TestMethod]
     public void AFrame_GoesToTheDocumentsOfAnOpenView_AndTheWindowItselfNeverDoes()
     {
         var view = _views.Open(_folder, []);
@@ -255,12 +277,16 @@ public sealed class DesktopArtifactViewsTests
 
         // An open MCP App view is also allowed in a frame, and refused once closed or on the main frame.
         var mcpApps = new DesktopMcpAppViews();
-        var mcpView = mcpApps.Open("session-1", "demo", "tool", null, new CodeAlta.Plugin.Mcp.McpAppView("<html></html>", new CodeAlta.Plugin.Mcp.McpAppResourceMeta(), null));
+        var mcpView = OpenMcpView(mcpApps);
         Assert.AreEqual(NeoDecisionAction.Allow, DesktopApplication.DecideNavigation(new NeoNavigationRequest(new Uri(mcpView.FrameUrl), false), _views, mcpApps).Action);
         Assert.AreEqual(NeoDecisionAction.Cancel, DesktopApplication.DecideNavigation(new NeoNavigationRequest(new Uri(mcpView.FrameUrl), true), _views, mcpApps).Action);
         mcpApps.Close(mcpView.Token);
         Assert.AreEqual(NeoDecisionAction.Cancel, DesktopApplication.DecideNavigation(new NeoNavigationRequest(new Uri(mcpView.FrameUrl), false), _views, mcpApps).Action);
     }
+
+    private static DesktopMcpAppView OpenMcpView(DesktopMcpAppViews mcpApps)
+        => mcpApps.Open("session-1", "demo", "tool", null,
+            new CodeAlta.Plugin.Mcp.McpAppView("<html></html>", new CodeAlta.Plugin.Mcp.McpAppResourceMeta(), null));
 
     private NeoResourceResponse Get(string url)
     {

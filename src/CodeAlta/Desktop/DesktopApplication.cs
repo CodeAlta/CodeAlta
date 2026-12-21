@@ -184,12 +184,13 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
     internal static NeoNavigationDecision DecideNavigation(NeoNavigationRequest request, Artifacts.DesktopArtifactViews? artifacts, DesktopMcpAppViews? mcpApps)
     {
         ArgumentNullException.ThrowIfNull(request);
-        // The window is the application, and a frame is a view: neither goes where the other does.
-        return (request.IsMainFrame
-            ? IsApplicationDocument(request.Uri)
-            : artifacts?.IsOfOpenView(request.Uri) == true || mcpApps?.IsOfOpenView(request.Uri) == true)
-            ? NeoNavigationDecision.Allow
-            : NeoNavigationDecision.Cancel;
+        if (request.IsMainFrame && IsApplicationDocument(request.Uri)) return NeoNavigationDecision.Allow;
+        if (artifacts?.IsOfOpenView(request.Uri) != true && mcpApps?.IsOfOpenView(request.Uri) != true) return NeoNavigationDecision.Cancel;
+
+        // WebKitGTK identifies the frame only when the response arrives. Let NeoAstra enforce the
+        // subframe restriction then, so a view can load without ever replacing the application.
+        if (!request.IsMainFrameKnown) return NeoNavigationDecision.AllowSubframe;
+        return request.IsMainFrame ? NeoNavigationDecision.Cancel : NeoNavigationDecision.Allow;
     }
 
     /// <summary>
