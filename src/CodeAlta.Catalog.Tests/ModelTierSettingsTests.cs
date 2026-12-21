@@ -498,62 +498,79 @@ public sealed class ModelTierSettingsTests
     {
         var both = AdaptiveProposals.Propose(
         [
-            new("openai", "gpt-6.1-sol", Subscription: false),
-            new("codex", "gpt-6.1-sol", Subscription: true),
+            new("openai", "gpt-6.2-sol", Subscription: false),
+            new("codex", "gpt-6.2-sol", Subscription: true),
+            new("codex", "gpt-6.3-astra", Subscription: true),
             new("claude-code", "sonnet", Subscription: true),
             new("claude-code", "opus", Subscription: true),
             new("claude-code", "haiku", Subscription: true),
         ]);
-        Assert.AreEqual("codex:gpt-6.1-sol@low <- claude-code:haiku@xhigh", Written(both, AdaptiveLevel.Low));
-        Assert.AreEqual("codex:gpt-6.1-sol@medium <- claude-code:sonnet@high", Written(both, AdaptiveLevel.Medium));
-        Assert.AreEqual("codex:gpt-6.1-sol@high <- claude-code:opus@high", Written(both, AdaptiveLevel.High));
-        Assert.AreEqual("codex:gpt-6.1-sol@xhigh <- claude-code:sonnet@high, claude-code:opus@high", Written(both, AdaptiveLevel.Max));
+        Assert.AreEqual("codex:gpt-6.2-sol@medium <- claude-code:sonnet@low", Written(both, AdaptiveLevel.Low), "Haiku is not proposed.");
+        Assert.AreEqual("codex:gpt-6.2-sol@max <- claude-code:sonnet@high", Written(both, AdaptiveLevel.Medium));
+        Assert.AreEqual("codex:gpt-6.3-astra@medium <- claude-code:opus@medium", Written(both, AdaptiveLevel.High));
+        Assert.AreEqual("codex:gpt-6.3-astra@high <- claude-code:opus@high", Written(both, AdaptiveLevel.Max));
 
-        // With GPT-6.1 Terra, Low runs on it; with Claude Fable 5.2, it is the critic of High and the first one of Max.
+        // Without GPT-6.3 Astra, High and Max run on Sol thinking longer; Claude Fable 5.2 is not proposed.
         var wider = AdaptiveProposals.Propose(
         [
+            new("codex", "gpt-6.2-sol", true),
             new("codex", "gpt-6.1-sol", true),
-            new("codex", "gpt-6.1-terra", true),
-            new("claude-code", "sonnet", true, "Sonnet 5.5"),
-            new("claude-code", "opus", true, "Opus 5.5"),
-            new("claude-code", "haiku", true, "Haiku 5.5"),
+            new("claude-code", "sonnet", true, "Sonnet 5.6"),
+            new("claude-code", "opus", true, "Opus 5.6"),
             new("claude-code", "fable", true, "Fable 5.2"),
         ]);
-        Assert.AreEqual("codex:gpt-6.1-terra@medium <- claude-code:haiku@xhigh", Written(wider, AdaptiveLevel.Low));
-        Assert.AreEqual("codex:gpt-6.1-sol@medium <- claude-code:sonnet@high", Written(wider, AdaptiveLevel.Medium));
-        Assert.AreEqual("codex:gpt-6.1-sol@high <- claude-code:fable@low", Written(wider, AdaptiveLevel.High));
-        Assert.AreEqual("codex:gpt-6.1-sol@xhigh <- claude-code:fable@high, claude-code:opus@high", Written(wider, AdaptiveLevel.Max));
+        Assert.AreEqual("codex:gpt-6.2-sol@medium <- claude-code:sonnet@low", Written(wider, AdaptiveLevel.Low));
+        Assert.AreEqual("codex:gpt-6.2-sol@max <- claude-code:sonnet@high", Written(wider, AdaptiveLevel.Medium));
+        Assert.AreEqual("codex:gpt-6.2-sol@high <- claude-code:opus@medium", Written(wider, AdaptiveLevel.High));
+        Assert.AreEqual("codex:gpt-6.2-sol@max <- claude-code:opus@high", Written(wider, AdaptiveLevel.Max));
 
-        // An older Fable behind the alias is not the one proposed.
-        var olderFable = AdaptiveProposals.Propose(
-        [
-            new("codex", "gpt-6.1-sol", true),
-            new("claude-code", "sonnet", true, "Sonnet 5.5"),
-            new("claude-code", "fable", true, "Fable 5.1"),
-        ]);
-        Assert.AreEqual("codex:gpt-6.1-sol@high <- claude-code:sonnet@high", Written(olderFable, AdaptiveLevel.High));
-        Assert.AreEqual("codex:gpt-6.1-sol@xhigh <- claude-code:sonnet@high", Written(olderFable, AdaptiveLevel.Max));
+        // Without Opus, Sonnet is the critic of every level.
+        var sonnetOnly = AdaptiveProposals.Propose([new("codex", "gpt-6.2-sol", true), new("claude-code", "sonnet", true, "Sonnet 5.6")]);
+        Assert.AreEqual("codex:gpt-6.2-sol@high <- claude-code:sonnet@medium", Written(sonnetOnly, AdaptiveLevel.High));
+        Assert.AreEqual("codex:gpt-6.2-sol@max <- claude-code:sonnet@high", Written(sonnetOnly, AdaptiveLevel.Max));
 
-        var openAi = AdaptiveProposals.Propose([new("openai", "gpt-6.1-sol", Subscription: false)]);
+        var openAi = AdaptiveProposals.Propose([new("openai", "gpt-6.2-sol", Subscription: false)]);
         Assert.AreEqual(4, openAi.Count);
         Assert.AreEqual(0, openAi.Single(level => level.Level == AdaptiveLevel.Low).Critics.Count);
-        Assert.AreEqual("openai:gpt-6.1-sol@high", openAi.Single(level => level.Level == AdaptiveLevel.High).Critics.Single().Format());
+        Assert.AreEqual("openai:gpt-6.2-sol@high", openAi.Single(level => level.Level == AdaptiveLevel.High).Critics.Single().Format());
+        Assert.AreEqual(0, AdaptiveProposals.Propose([new("codex", "gpt-6.1-sol", true), new("codex", "gpt-6.3-astra", true)]).Count, "Sol 6.2 makes the proposal.");
 
-        var claude = AdaptiveProposals.Propose([new("anthropic", "claude-sonnet-5-5", false), new("anthropic", "claude-opus-5-5", false)]);
-        Assert.AreEqual("anthropic:claude-sonnet-5-5@high", claude.Single(level => level.Level == AdaptiveLevel.Medium).Model.Format());
-        Assert.AreEqual("anthropic:claude-opus-5-5@high", claude.Single(level => level.Level == AdaptiveLevel.Medium).Critics.Single().Format());
+        var claude = AdaptiveProposals.Propose([new("anthropic", "claude-sonnet-5-6", false), new("anthropic", "claude-opus-5-6", false), new("anthropic", "claude-haiku-5-5", false)]);
+        Assert.AreEqual("anthropic:claude-sonnet-5-6@low", Written(claude, AdaptiveLevel.Low), "Sonnet at a low effort, not Haiku.");
+        Assert.AreEqual("anthropic:claude-sonnet-5-6@high", claude.Single(level => level.Level == AdaptiveLevel.Medium).Model.Format());
+        Assert.AreEqual("anthropic:claude-opus-5-6@high", claude.Single(level => level.Level == AdaptiveLevel.Medium).Critics.Single().Format());
 
         Assert.AreEqual(0, AdaptiveProposals.Propose([new("other", "llama", false)]).Count);
+        Assert.AreEqual(0, AdaptiveProposals.Propose([new("claude-code", "haiku", true, "Haiku 5.5")]).Count, "Haiku alone makes no proposal.");
+    }
 
-        // Claude Code's haiku may be another version than the one measured: its alias is proposed only for Haiku 5.5.
-        var olderHaiku = AdaptiveProposals.Propose(
+    [TestMethod]
+    public void AdaptiveProposals_TakeTheClaudeModelsAsClaudeCodeNamesThem_AndNotTheOnesBeforeThem()
+    {
+        // The models as Claude Code 2.1.354 lists them: an alias for the newest version, the id for the one before it.
+        var listed = AdaptiveProposals.Propose(
         [
-            new("codex", "gpt-6.1-sol", true, "GPT-6.1-Sol"),
-            new("claude-code", "sonnet", true, "Sonnet 5.5"),
-            new("claude-code", "haiku", true, "Haiku 4.5"),
+            new("codex", "gpt-6.2-sol", true, "GPT-6.2-Sol"),
+            new("claude-code", "claude-opus-5-5", true, "Opus 5.5"),
+            new("claude-code", "claude-sonnet-5-5", true, "Sonnet 5.5"),
+            new("claude-code", "opus", true, "Opus 5.6"),
+            new("claude-code", "fable", true, "Fable 5.2"),
+            new("claude-code", "sonnet", true, "Sonnet 5.6"),
+            new("claude-code", "haiku", true, "Haiku 5.5"),
         ]);
-        Assert.AreEqual(0, olderHaiku.Single(level => level.Level == AdaptiveLevel.Low).Critics.Count);
-        Assert.AreEqual("claude-code:sonnet@high", olderHaiku.Single(level => level.Level == AdaptiveLevel.Medium).Critics.Single().Format());
+        Assert.AreEqual("codex:gpt-6.2-sol@medium <- claude-code:sonnet@low", Written(listed, AdaptiveLevel.Low));
+        Assert.AreEqual("codex:gpt-6.2-sol@max <- claude-code:sonnet@high", Written(listed, AdaptiveLevel.Medium));
+        Assert.AreEqual("codex:gpt-6.2-sol@high <- claude-code:opus@medium", Written(listed, AdaptiveLevel.High));
+        Assert.AreEqual("codex:gpt-6.2-sol@max <- claude-code:opus@high", Written(listed, AdaptiveLevel.Max));
+
+        // An older CLI, whose aliases are still the 5.5 models: they are not proposed.
+        var older = AdaptiveProposals.Propose(
+        [
+            new("codex", "gpt-6.2-sol", true, "GPT-6.2-Sol"),
+            new("claude-code", "opus", true, "Opus 5.5"),
+            new("claude-code", "sonnet", true, "Sonnet 5.5"),
+        ]);
+        Assert.AreEqual("codex:gpt-6.2-sol@medium", Written(older, AdaptiveLevel.Medium));
     }
 
     // A proposed level as one line: the model of its turns, then its critics.

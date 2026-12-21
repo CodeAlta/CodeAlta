@@ -246,9 +246,9 @@ public sealed record AdaptiveModelSettings(AdaptiveLevel DefaultLevel, IReadOnly
 }
 
 /// <summary>
-/// The combinations of models Adaptive proposes for the providers that are configured: GPT-6.1 Sol for the turns with a
-/// Claude model, of another family, as the critic (the combination measured in November 2026), a cheaper model below it
-/// and a longer effort with stronger critics above it, and what it proposes when only one family is there.
+/// The combinations of models Adaptive proposes for the providers that are configured: GPT-6.2 Sol for the turns with a
+/// Claude model, of another family, as the critic (the combination measured in November 2026), a critic that thinks less
+/// below it and GPT-6.3 Astra with Claude Opus above it, and what it proposes when only one family is there.
 /// </summary>
 public static class AdaptiveProposals
 {
@@ -258,7 +258,7 @@ public static class AdaptiveProposals
     /// <param name="Subscription">Whether the provider runs on a subscription (Codex, Claude Code), which a proposal prefers.</param>
     /// <param name="DisplayName">
     /// The name the provider gives the model, or <see langword="null"/>: an alias (<c>sonnet</c>) is proposed only when it
-    /// names the version a proposal is made for, as Claude Code's <c>haiku</c> may be another one.
+    /// names the version a proposal is made for, as an older Claude Code's <c>sonnet</c> is an older Sonnet.
     /// </param>
     public sealed record Candidate(string ProviderKey, string ModelId, bool Subscription, string? DisplayName = null);
 
@@ -270,30 +270,26 @@ public static class AdaptiveProposals
     {
         ArgumentNullException.ThrowIfNull(candidates);
         var list = candidates.ToArray();
-        var sol = Find(list, "6.1", "gpt-6.1-sol");
-        var sonnet = Find(list, "5.5", "claude-sonnet-5-5", "sonnet");
-        var opus = Find(list, "5.5", "claude-opus-5-5", "opus");
-        var haiku = Find(list, "5.5", "claude-haiku-5-5", "haiku");
+        var sol = Find(list, "6.2", "gpt-6.2-sol");
+        var sonnet = Find(list, "5.6", "claude-sonnet-5-6", "sonnet");
+        var opus = Find(list, "5.6", "claude-opus-5-6", "opus");
         if (sol is not null && (sonnet ?? opus) is { } critic)
         {
-            // Both families. Medium is the combination measured in November 2026 on SWE-bench Pro and Terminal-Bench (Sol
-            // at medium, a Sonnet critic). Low spends less: GPT-6.1 Terra when it is there, and a Haiku critic. High and Max
-            // spend more: a longer effort for the turns, and Claude Fable 5.2 as the critic when it is there.
-            var terra = Find(list, "6.1", "gpt-6.1-terra");
-            var fable = Find(list, "5.2", "claude-fable-5-2", "fable");
+            // Both families. Low is the combination measured in November 2026 on SWE-bench Pro and Terminal-Bench (Sol at
+            // medium, a Sonnet critic), with GPT-6.2 Sol and Sonnet 5.6 in the place of the GPT-6.1 Sol and Sonnet 5.5
+            // measured, and a critic that thinks less. Medium has Sol think at its longest and the critic longer. High and Max
+            // run on GPT-6.3 Astra with an Opus critic, both at a medium effort for High and a high one for Max; without
+            // Astra, on Sol thinking longer.
+            var astra = Find(list, "6.3", "gpt-6.3-astra");
             var strong = opus ?? critic;
-            (Candidate Model, AgentReasoningEffort Effort)[] two = ReferenceEquals(strong, critic)
-                ? [(critic, AgentReasoningEffort.High)]
-                : [(critic, AgentReasoningEffort.High), (strong, AgentReasoningEffort.High)];
             return
             [
-                Level(AdaptiveLevel.Low, terra ?? sol, terra is null ? AgentReasoningEffort.Low : AgentReasoningEffort.Medium,
-                    haiku is null ? [] : [(haiku, AgentReasoningEffort.XHigh)]),
-                Level(AdaptiveLevel.Medium, sol, AgentReasoningEffort.Medium, [(critic, AgentReasoningEffort.High)]),
-                Level(AdaptiveLevel.High, sol, AgentReasoningEffort.High,
-                    [fable is null ? (strong, AgentReasoningEffort.High) : (fable, AgentReasoningEffort.Low)]),
-                Level(AdaptiveLevel.Max, sol, AgentReasoningEffort.XHigh,
-                    fable is null ? two : [(fable, AgentReasoningEffort.High), (strong, AgentReasoningEffort.High)]),
+                Level(AdaptiveLevel.Low, sol, AgentReasoningEffort.Medium, [(critic, AgentReasoningEffort.Low)]),
+                Level(AdaptiveLevel.Medium, sol, AgentReasoningEffort.Max, [(critic, AgentReasoningEffort.High)]),
+                Level(AdaptiveLevel.High, astra ?? sol, astra is null ? AgentReasoningEffort.High : AgentReasoningEffort.Medium,
+                    [(strong, AgentReasoningEffort.Medium)]),
+                Level(AdaptiveLevel.Max, astra ?? sol, astra is null ? AgentReasoningEffort.Max : AgentReasoningEffort.High,
+                    [(strong, AgentReasoningEffort.High)]),
             ];
         }
 
@@ -309,13 +305,12 @@ public static class AdaptiveProposals
             ];
         }
 
-        if ((sonnet ?? opus ?? haiku) is { } claude)
+        if ((sonnet ?? opus) is { } turns)
         {
-            var turns = sonnet ?? opus ?? claude;
             var review = opus ?? turns;
             return
             [
-                Level(AdaptiveLevel.Low, haiku ?? turns, AgentReasoningEffort.High, []),
+                Level(AdaptiveLevel.Low, turns, AgentReasoningEffort.Low, []),
                 Level(AdaptiveLevel.Medium, turns, AgentReasoningEffort.High, ReferenceEquals(review, turns) ? [] : [(review, AgentReasoningEffort.High)]),
                 Level(AdaptiveLevel.High, review, AgentReasoningEffort.High, ReferenceEquals(review, turns) ? [] : [(turns, AgentReasoningEffort.High)]),
                 Level(AdaptiveLevel.Max, review, AgentReasoningEffort.XHigh, [(turns, AgentReasoningEffort.High)]),

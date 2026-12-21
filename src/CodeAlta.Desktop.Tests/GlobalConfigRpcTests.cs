@@ -828,7 +828,7 @@ type = "fake-agent"
                 {
                     Descriptor = new ModelProviderDescriptor(new ModelProviderId("codex"), "Codex"),
                     Availability = ModelProviderAvailability.Ready,
-                    Models = [new AgentModelInfo("sol"), new AgentModelInfo("gpt-6.1-sol")],
+                    Models = [new AgentModelInfo("sol"), new AgentModelInfo("gpt-6.2-sol")],
                 },
             ],
             SessionSpace = (_, _) => Task.FromResult<SessionSpaceRecord?>(new("business", null)),
