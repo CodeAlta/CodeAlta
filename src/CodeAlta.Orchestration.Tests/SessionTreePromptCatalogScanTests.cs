@@ -20,13 +20,19 @@ public sealed class SessionTreePromptCatalogScanTests
         await using var f = await Fixture.CreateAsync(promptCount: 1, registry: registry);
         var options = HeadlessTestRoot.Options(provider, f.ProjectA.ProjectPath);
         var session = await f.Runtime.CreateProjectSessionAsync(f.ProjectA, options, "Running");
-        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // The provider can start before the session actor records the active run that IsFolderAtWorkAsync reads.
+        var projected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        f.Runtime.RunEventObserver += envelope =>
+        {
+            if (envelope.SessionId == session.SessionId && envelope.Event is AgentContentCompletedEvent { Kind: AgentContentKind.User, RunId: not null })
+                projected.TrySetResult();
+        };
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        provider.Script(session.SessionId, ScriptedTurnProvider.WaitThenReply(release.Task, "Done", started));
+        provider.Script(session.SessionId, ScriptedTurnProvider.WaitThenReply(release.Task, "Done"));
         var send = f.Runtime.SendAsync(session, options, new AgentSendOptions { Input = AgentInput.Text("work") });
         try
         {
-            await started.Task.WithinAsync(TestDeadlines.Hang);
+            await projected.Task.WithinAsync(TestDeadlines.Hang);
             f.ResetPromptScans();
             Assert.IsTrue(await f.Runtime.IsFolderAtWorkAsync(f.ProjectA.ProjectPath, exceptSessionId: null));
             Assert.IsFalse(await f.Runtime.IsFolderAtWorkAsync(f.ProjectB.ProjectPath, exceptSessionId: null));
