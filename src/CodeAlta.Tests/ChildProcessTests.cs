@@ -139,6 +139,34 @@ public sealed class ChildProcessTests
         Assert.IsNull(process.ExitCode);
     }
 
+    [TestMethod]
+    public async Task HasExited_AndExitCode_HoldWhileAnotherThreadDisposesTheProcess()
+    {
+        // The reader of an agent asks how it ended while its owner disposes it. The process asked is this one, which
+        // runs on: it has no exit code, before its disposal or after.
+        for (var round = 0; round < 2000; round++)
+        {
+            var process = ChildProcess.Attach(Process.GetProcessById(Environment.ProcessId));
+            _ = process.Process.SafeHandle; // Open, as the one of a process that was started.
+            using var together = new Barrier(2);
+            var state = Task.Run(() =>
+            {
+                together.SignalAndWait();
+                for (var time = 0; time < 20; time++)
+                {
+                    _ = process.HasExited;
+                    Assert.IsNull(process.ExitCode);
+                }
+            });
+            together.SignalAndWait();
+            process.Dispose();
+            await state.WithinAsync(TestTime.Seconds(30));
+
+            Assert.IsTrue(process.HasExited, "One that can no longer be asked has ended.");
+            Assert.IsNull(process.ExitCode);
+        }
+    }
+
     public TestContext TestContext { get; set; } = null!;
 
     [TestMethod]

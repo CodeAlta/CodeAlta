@@ -32,11 +32,15 @@ public enum ChildProcessStreams
 /// The process inherits no handle of this one but its standard ones. Each of its streams is read or written by its
 /// owner, is nothing (an input that ends at once, an output that is dropped), or is the one of this process. Disposing
 /// it closes the streams its owner read or wrote, which disposing a <see cref="System.Diagnostics.Process"/> does not,
-/// and releases the process; it does not end it: <see cref="StopAsync(TimeSpan, TimeSpan)"/> does.
+/// and releases the process; it does not end it: <see cref="StopAsync(TimeSpan, TimeSpan)"/> does. One thread may ask
+/// whether the process ended and how while another one disposes it.
 /// </remarks>
 public sealed class ChildProcess : IDisposable
 {
     private readonly ChildProcessStreams _streams;
+    // A Process asked while another thread disposes it fails in ways it does not document (COMException,
+    // NullReferenceException): it is asked and disposed one at a time.
+    private readonly Lock _gate = new();
     private int _disposed;
 
     private ChildProcess(Process process, ChildProcessStreams streams)
@@ -70,7 +74,7 @@ public sealed class ChildProcess : IDisposable
         {
             try
             {
-                return Process.HasExited;
+                lock (_gate) return Process.HasExited;
             }
             catch (Exception exception) when (exception is InvalidOperationException or Win32Exception)
             {
@@ -80,8 +84,8 @@ public sealed class ChildProcess : IDisposable
     }
 
     /// <summary>
-    /// Gets the exit code of the process; null while it runs, and for a process that can no longer be asked (it was
-    /// disposed).
+    /// Gets the exit code of the process; null while it runs, for a process that can no longer be asked (it was
+    /// disposed), and on Unix for a process this one did not start, whose exit status cannot be read.
     /// </summary>
     public int? ExitCode
     {
@@ -89,9 +93,9 @@ public sealed class ChildProcess : IDisposable
         {
             try
             {
-                return Process.HasExited ? Process.ExitCode : null;
+                lock (_gate) return Process.TryWaitForExitStatus(TimeSpan.Zero, out var status) ? status?.ExitCode : null;
             }
-            catch (Exception exception) when (exception is InvalidOperationException or Win32Exception)
+            catch (Exception exception) when (exception is InvalidOperationException or Win32Exception or PlatformNotSupportedException)
             {
                 return null;
             }
@@ -293,7 +297,7 @@ public sealed class ChildProcess : IDisposable
         if (_streams.HasFlag(ChildProcessStreams.Input)) Close(static process => process.StandardInput, Process);
         if (_streams.HasFlag(ChildProcessStreams.Output)) Close(static process => process.StandardOutput, Process);
         if (_streams.HasFlag(ChildProcessStreams.Error)) Close(static process => process.StandardError, Process);
-        Process.Dispose();
+        lock (_gate) Process.Dispose();
     }
 
     private static void Close(Func<Process, IDisposable> stream, Process process)
