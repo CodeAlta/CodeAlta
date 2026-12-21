@@ -149,8 +149,10 @@ function AllFixture() {
 type Played = { nested: boolean; files: string[]; cut: Record<string, number>; added: string[]; binary: string[] };
 const played = { nested: false, files: ["a.txt", "b.txt"], cut: {}, added: [], binary: [], version: 1 } as Played & { version: number };
 const revisionOf = (file: string) => played.binary.includes(file) ? `rev-${file}-binary` : played.cut[file] ? `rev-${file}-${played.cut[file]}` : `rev-${file}`;
-const panelText = (text: string, file: string, changed = false) => {
-  const named = text.replace("line 1\n", `${file} line 1\n`), cut = played.cut[file];
+const panelText = (text: string, file: { path: string; worktree?: string }, changed = false) => {
+  // Two nested checkouts can show the same path. Give their models distinct text.
+  const name = played.nested ? `${file.worktree ?? "/repo/api"}/${file.path}` : file.path;
+  const named = text.replace("line 1\n", `${name} line 1\n`), cut = played.cut[file.path];
   return cut ? named.split("\n").slice(0, cut).join("\n").replace("line 3", changed ? "line 3 changed" : "line 3") + "\n" : named;
 };
 const gitApi = {
@@ -163,10 +165,10 @@ const gitApi = {
   file: async (request: { path: string; worktree?: string }) => {
     state.calls.push(`file:${request.worktree}:${request.path}`);
     return played.binary.includes(request.path)
-      ? { status: "ok", projectId: "p", path: request.path, revision: revisionOf(request.path), originalState: "text", modifiedState: "binary", original: panelText(original, request.path), modified: null }
-      : played.added.includes(request.path) ? { status: "ok", projectId: "p", path: request.path, revision: revisionOf(request.path), originalState: "absent", modifiedState: "text", original: null, modified: panelText(modified, request.path, true) }
+      ? { status: "ok", projectId: "p", path: request.path, revision: revisionOf(request.path), originalState: "text", modifiedState: "binary", original: panelText(original, request), modified: null }
+      : played.added.includes(request.path) ? { status: "ok", projectId: "p", path: request.path, revision: revisionOf(request.path), originalState: "absent", modifiedState: "text", original: null, modified: panelText(modified, request, true) }
       : { status: "ok", projectId: "p", path: request.path, revision: revisionOf(request.path), originalState: "text", modifiedState: "text",
-        original: panelText(original, request.path), modified: panelText(modified, request.path, true) };
+        original: panelText(original, request), modified: panelText(modified, request, true) };
   },
 };
 const checkout: Worktree = { path: "/repo", name: "repo", branch: "main", head: "1234567", main: true, project: true, locked: false, missing: false, folder: "/repo", busy: false };

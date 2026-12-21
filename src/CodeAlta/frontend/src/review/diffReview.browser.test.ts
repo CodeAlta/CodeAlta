@@ -294,9 +294,10 @@ test("the review of the changes is written and shown in the diffs of the Changes
     const drawn = `JSON.stringify(${boxes}.map(box => [box.getAttribute("aria-label"), box.value]).sort())`;
     const are = (...editors: [string, string][]) => until(`${drawn} === ${JSON.stringify(JSON.stringify(editors))}`, drawn);
     const active = `[document.activeElement?.tagName, document.activeElement?.getAttribute("aria-label")]`;
-    const reviewPanel = async (...show: unknown[]) => {
-      await evaluate(`${f}.show(${["panel", ...show].map(item => JSON.stringify(item)).join(", ")})`);
-      await until(`!!${row("b.txt")} && ${diffOf("a.txt")}`, `${panel}?.textContent`, testLimit(10_000));
+    const reviewPanel = async (strict = true, play: { nested?: boolean; added?: string[] } = {}) => {
+      await evaluate(`${f}.show("panel", ${strict}, ${JSON.stringify(play)})`);
+      const first = play.nested ? `${f}.compared("/repo/api/a.txt")` : diffOf("a.txt");
+      await until(`!!${row("b.txt")} && ${first}`, `${panel}?.textContent`, testLimit(10_000));
       await clickOn(`${panel}.querySelector(".changes-review-toggle")`);
       await until(`${panel}.dataset.review === "true"`);
       await frames();
@@ -307,7 +308,12 @@ test("the review of the changes is written and shown in the diffs of the Changes
       await frames();
     };
     const begin = async (line: number, label: string, text: string) => {
-      await click(await glyph("new", line));
+      // The first comparison folds unchanged lines and moves the margin. Click the + drawn for this line.
+      const add = `${panel}.querySelector(".changes-diff .editor.modified .review-glyph-add")`;
+      await until(`${f}.lineChanges() !== null && ${f}.lineTop("new", ${line}) !== null`, `${f}.lineChanges()`);
+      await page.mouse("mouseMoved", await glyph("new", line));
+      await until(`Math.round(${add}?.getBoundingClientRect().top) === ${f}.lineTop("new", ${line})`);
+      await clickOn(add);
       await until(`!!${box(label)} && document.activeElement === ${box(label)}`, `[${drawn}, ${active}]`);
       if (text) await type(text);
     };
@@ -323,14 +329,13 @@ test("the review of the changes is written and shown in the diffs of the Changes
       assert.equal(await value(`${f}.state.calls.includes("open:null:api/a.txt")`), true);
       await begin(51, "Comment on line 51 of a.txt", "API draft");
       await evaluate(`${f}.review("changes", "/repo/ui")`);
-      await until(`${picker}?.value === "/repo/ui" && ${f}.state.calls.includes("file:/repo/ui:a.txt") && ${diffOf("a.txt")}`);
+      await until(`${picker}?.value === "/repo/ui" && ${f}.compared("/repo/ui/a.txt")`, `[${f}.shownText("new"), ${f}.state.calls]`);
       await are();
-      await frames();
       await begin(51, "Comment on line 51 of a.txt", "UI only");
       await key("Enter", ctrl);
       await until(`${f}.state.calls.includes("add:/repo/ui:a.txt")`);
       await evaluate(`${picker}.value = "/repo/api"; ${picker}.dispatchEvent(new Event("change", { bubbles: true }))`);
-      await until(`${picker}?.value === "/repo/api" && ${diffOf("a.txt")}`);
+      await until(`${picker}?.value === "/repo/api" && ${f}.compared("/repo/api/a.txt")`);
       await are(["Comment on line 51 of a.txt", "API draft"]);
       for (const dark of [false, true]) {
         await evaluate(`document.documentElement.classList.toggle("bp6-dark", ${dark}); ${panel}.parentElement.style.width = "520px"`);
