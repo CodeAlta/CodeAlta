@@ -1543,6 +1543,31 @@ public sealed class AcpTurnExecutorTests
         Assert.AreEqual("https://aistudio.google.com/apikey", methods[2].VariablesPage?.AbsoluteUri);
     }
 
+    // The page of the Antigravity CLI for its sign-in in the browser stays blank from 1.5.32 on: the sign-in with a code
+    // in a terminal is the one offered with Google, while the CLI lists it.
+    [TestMethod]
+    public void SignInMethods_OfTheAntigravityCli_LeaveOutItsBrowserSignIn_WhosePageStaysBlank()
+    {
+        static AcpAgentCapabilities Initialize(string version, string methods) => AcpAgentCapabilities.Read(JsonDocument.Parse(
+            $$"""{"protocolVersion":1,"agentInfo":{"name":"Antigravity ACP Server","version":"{{version}}"},"authMethods":[{{methods}}]}""").RootElement);
+        static string[] Ids(IReadOnlyList<JsonElement> methods) => [.. methods.Select(static method => method.GetProperty("id").GetString()!)];
+        const string Browser = """{"id":"oauth-personal","name":"Continue with Google"}""";
+        const string ApiKey = """{"id":"gemini-api-key","name":"Gemini API key"}""";
+        const string Terminal = """{"id":"terminal-login","name":"Log in from the terminal","type":"terminal","args":["--login"]}""";
+        var cli = AcpAgentQuirks.For(new AcpAgentSettings("agy", ["acp"], new Dictionary<string, string>(), "antigravity-acp", "1.6.1"));
+        Assert.IsInstanceOfType(cli, typeof(AntigravityCliQuirks));
+
+        CollectionAssert.AreEqual(new[] { "gemini-api-key", "terminal-login" }, Ids(cli.SignInMethods(Initialize("1.6.1", $"{Browser},{ApiKey},{Terminal}"))));
+        CollectionAssert.AreEqual(new[] { "gemini-api-key", "terminal-login" }, Ids(cli.SignInMethods(Initialize("1.5.32", $"{Browser},{ApiKey},{Terminal}"))));
+        // Before it, the page works.
+        CollectionAssert.AreEqual(new[] { "oauth-personal", "gemini-api-key", "terminal-login" }, Ids(cli.SignInMethods(Initialize("1.5.31", $"{Browser},{ApiKey},{Terminal}"))));
+        // Without the sign-in in a terminal, the browser is the only way with Google.
+        CollectionAssert.AreEqual(new[] { "oauth-personal", "gemini-api-key" }, Ids(cli.SignInMethods(Initialize("1.6.1", $"{Browser},{ApiKey}"))));
+        // Another agent keeps all its ways.
+        var other = AcpAgentQuirks.For(new AcpAgentSettings("npx", ["--yes", "@scope/agent@1.0.0", "--acp"], new Dictionary<string, string>(), "agent", "1.0.0"));
+        CollectionAssert.AreEqual(new[] { "oauth-personal", "gemini-api-key", "terminal-login" }, Ids(other.SignInMethods(Initialize("1.6.1", $"{Browser},{ApiKey},{Terminal}"))));
+    }
+
     // An agent that reads an API key from its environment (env_var): the user gives the value, which the host keeps as a secret and
     // writes to the env of the provider; nothing is run.
     [TestMethod]

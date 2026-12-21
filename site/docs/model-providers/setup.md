@@ -282,7 +282,7 @@ Google Antigravity runs as an [ACP agent](acp-agents.md) through Google's Antigr
   <figcaption class="small text-secondary mt-2">Adding Google Antigravity from <strong>Add provider > ACP registry…</strong> installs <code>agy</code> automatically.</figcaption>
 </figure>
 
-3. Choose **Open** to open the **Google Antigravity** provider form, then choose **Sign in** in the **Account** card (or run the login command it offers in a terminal) to sign in with your Google account.
+3. Choose **Open** to open the **Google Antigravity** provider form, then choose **Sign in** in the **Account** card and **Run in a terminal** on the login command it offers: open the Google link the command prints, sign in with your Google account, and paste the code Google shows back in the terminal.
 4. Choose **Test selected provider**. Once ready, the **Account** card shows all four capability tags (**System prompt**, **CodeAlta tools**, **Images**, **Resume**) and the **Usage** card reports your 5-hour and weekly limits for Gemini models and for Claude and GPT models.
 5. Start a session with **Google Antigravity** and pick its model and reasoning effort below the prompt, as with any other provider.
 

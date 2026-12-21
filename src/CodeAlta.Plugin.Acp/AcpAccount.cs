@@ -19,7 +19,7 @@ internal sealed class AcpAccount(string probeDirectory, IAcpConnectionFactory co
         var agent = AcpAgentSettings.Read(settings);
         await using var client = await StartAsync(agent, cancellationToken).ConfigureAwait(false);
         var initialize = JsonSerializer.SerializeToElement(client.InitializeResponse, AcpClient.CreateJsonSerializerOptions());
-        return CreateMethods(agent, AcpAgentCapabilities.Read(initialize).AuthMethods);
+        return CreateMethods(agent, AcpAgentQuirks.For(agent).SignInMethods(AcpAgentCapabilities.Read(initialize)));
     }
 
     public async Task SignInAsync(PluginProviderSettings settings, string methodId, CancellationToken cancellationToken)

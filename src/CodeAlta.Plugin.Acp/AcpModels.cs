@@ -241,6 +241,13 @@ internal class AcpAgentQuirks
         IReadOnlyList<string> methodArguments)
         => [.. packageArguments, .. methodArguments];
 
+    /// <summary>Returns the ways to sign in the agent lists that CodeAlta offers: by default all of them.</summary>
+    public virtual IReadOnlyList<JsonElement> SignInMethods(AcpAgentCapabilities capabilities)
+    {
+        ArgumentNullException.ThrowIfNull(capabilities);
+        return capabilities.AuthMethods;
+    }
+
     /// <summary>Gets the provider of the catalog of models that serves the models of the agent, or <see langword="null"/> to find each by its vendor.</summary>
     public virtual string? CatalogProviderId => null;
 
@@ -566,6 +573,25 @@ internal sealed class AntigravityCliQuirks : AcpAgentQuirks
         {
             CopyExplicitIsolationVariable("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", environment, isolation);
         }
+    }
+
+    // From 1.5.32 on (seen up to 1.6.1), the page the CLI opens in the browser for `oauth-personal`
+    // (http://127.0.0.1:<port>/onboarding?login=true&acpOnboarding=1, of its embedded web UI) stays blank: it talks to
+    // the CLI over a WebSocket (/connect-websocket) that the listener of the sign-in does not serve, and uses HTTP
+    // requests in its place only under https. The CLI opens the browser itself, so the address cannot be corrected
+    // from here (useWebSocket=false). The sign-in with a code in a terminal (`agy acp --login`) opens no such page,
+    // on any system: it is the one offered with Google while the CLI lists it. Remove this once a release of the CLI
+    // shows the page again.
+    private static readonly Version BlankSignInPageSince = new(1, 5, 32);
+
+    public override IReadOnlyList<JsonElement> SignInMethods(AcpAgentCapabilities capabilities)
+    {
+        ArgumentNullException.ThrowIfNull(capabilities);
+        var methods = capabilities.AuthMethods;
+        return Version.TryParse(capabilities.AgentVersion, out var version) && version >= BlankSignInPageSince &&
+               methods.Any(static method => string.Equals(AcpJson.GetString(method, "type"), "terminal", StringComparison.Ordinal))
+            ? [.. methods.Where(static method => !string.Equals(AcpJson.GetString(method, "id"), "oauth-personal", StringComparison.Ordinal))]
+            : methods;
     }
 
     // `agy acp` advertises terminal-login with args ["--login"] (or ["acp", "--login"]): `acp` must always come first,
