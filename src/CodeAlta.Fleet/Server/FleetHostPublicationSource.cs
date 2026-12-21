@@ -116,7 +116,7 @@ public sealed class FleetHostPublicationSource : IFleetPublicationSource, IAsync
         var movedAway = _host.RuntimeService.Relinquishments.ListRelinquished();
         var epochs = Epochs();
         var sessions = snapshot.Sessions.Where(session => !movedAway.Contains(session.SessionId)).ToArray();
-        var atWork = await _host.Commands.ReadSessionsAtWorkAsync([.. sessions.Select(static session => session.SessionId)]).ConfigureAwait(false);
+        var atWork = await _host.Commands.ReadSessionsAtWorkAsync(sessions).ConfigureAwait(false);
         // A question, a command or a file change to allow, a conversation held elsewhere: the session waits for a person.
         var waiting = new HashSet<string>(await _host.ListSessionsWaitingForPersonAsync().ConfigureAwait(false), StringComparer.OrdinalIgnoreCase);
         var providerTypes = _host.ModelProviderInitializationService.CurrentStates
@@ -202,7 +202,7 @@ public sealed class FleetHostPublicationSource : IFleetPublicationSource, IAsync
 
         try
         {
-            var countedFrom = (await store.GetSessionSummaryAsync(session.SessionId, cancellationToken).ConfigureAwait(false))?.ForkedFrom?.CountedFrom;
+            var countedFrom = session.ForkedFrom?.CountedFrom;
             var turns = (await store.ReadTurnsAsync(session.SessionId, cancellationToken).ConfigureAwait(false)).Turns
                 .Where(turn => !turn.MadeElsewhere && (countedFrom is null || turn.StartedAt >= countedFrom.Value)).ToArray();
             long input = 0, output = 0;

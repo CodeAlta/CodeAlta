@@ -193,6 +193,60 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
         return projection;
     }
 
+    public async Task<IReadOnlyDictionary<string, AgentSessionCacheProjection>> GetSessionsAsync(
+        IReadOnlyCollection<string> sessionIds,
+        AgentSessionCacheProjectionContext context,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(sessionIds);
+        ArgumentNullException.ThrowIfNull(context);
+
+        var result = new Dictionary<string, AgentSessionCacheProjection>(StringComparer.OrdinalIgnoreCase);
+        var ids = NormalizeDistinctSessionIds(sessionIds);
+        if (ids.Count == 0)
+        {
+            return result;
+        }
+
+        await EnsureSchemaAsync(cancellationToken).ConfigureAwait(false);
+        var rows = await TryReadAsync<IReadOnlyList<SqliteSessionProjectionRow>?>(
+                async (connection, token) => await QueryRowsCoreAsync(connection, ids, token, withState: false).ConfigureAwait(false),
+                cancellationToken)
+            .ConfigureAwait(false);
+        if (rows is null || rows.Count == 0)
+        {
+            return result;
+        }
+
+        var writeBack = new RowWriteBack();
+        foreach (var row in rows)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var projection = await ProjectRowAsync(row, context, writeBack, cancellationToken).ConfigureAwait(false);
+            if (projection is not null)
+            {
+                result[projection.Summary.SessionId] = projection;
+            }
+        }
+
+        await WriteBackAsync(writeBack, cancellationToken).ConfigureAwait(false);
+        return result;
+    }
+
+    private static List<string> NormalizeDistinctSessionIds(IReadOnlyCollection<string> sessionIds)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var ids = new List<string>(sessionIds.Count);
+        foreach (var sessionId in sessionIds)
+        {
+            if (string.IsNullOrWhiteSpace(sessionId)) continue;
+            var trimmed = sessionId.Trim();
+            if (seen.Add(trimmed)) ids.Add(trimmed);
+        }
+
+        return ids;
+    }
+
     // The projection a row stands for, as the list gives it; null when its journal is gone (the row is removed) or can no
     // longer be projected. What it had to read from the journal is added to writeBack.
     private async Task<AgentSessionCacheProjection?> ProjectRowAsync(
@@ -1307,6 +1361,9 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
         => [.. rows.OrderByDescending(static row => row.Summary.UpdatedAt.UtcTicks)
             .ThenByDescending(static row => row.Summary.SessionId.Trim(), NoCaseComparer.Instance)];
 
+    // Stay well below SQLite's variable limit (999 on older builds) when querying a batch of session ids.
+    private const int MaxSessionIdParameters = 500;
+
     // The rows of some sessions, or of all (sessionIds null, in the order of the list).
     // withState: the rows are those of single sessions, given with the state of their provider (session_projection_cache_detail);
     // the rows of the list are given with a state that names only the session of the provider.
@@ -1316,22 +1373,28 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
         CancellationToken cancellationToken,
         bool withState = false)
     {
-        await using var command = connection.CreateCommand();
+        var rows = new List<SqliteSessionProjectionRow>();
         if (sessionIds is null)
         {
+            await using var command = connection.CreateCommand();
             command.CommandText = $"""
                 SELECT {ListColumns}
                 FROM session_projection_cache
                 ORDER BY updated_at_utc_ticks DESC, session_id COLLATE NOCASE DESC;
                 """;
+            await ReadRowsIntoAsync(command, rows, withState, cancellationToken).ConfigureAwait(false);
+            return rows;
         }
-        else
+
+        for (var offset = 0; offset < sessionIds.Count; offset += MaxSessionIdParameters)
         {
-            var names = new string[sessionIds.Count];
-            for (var index = 0; index < sessionIds.Count; index++)
+            var count = Math.Min(MaxSessionIdParameters, sessionIds.Count - offset);
+            await using var command = connection.CreateCommand();
+            var names = new string[count];
+            for (var index = 0; index < count; index++)
             {
                 names[index] = "$session_" + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                AddParameter(command, names[index], sessionIds[index].Trim());
+                AddParameter(command, names[index], sessionIds[offset + index].Trim());
             }
 
             command.CommandText = withState
@@ -1342,9 +1405,18 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
                     WHERE c.session_id IN ({string.Join(", ", names)});
                     """
                 : $"SELECT {ListColumns} FROM session_projection_cache WHERE session_id IN ({string.Join(", ", names)});";
+            await ReadRowsIntoAsync(command, rows, withState, cancellationToken).ConfigureAwait(false);
         }
 
-        var rows = new List<SqliteSessionProjectionRow>();
+        return rows;
+    }
+
+    private async ValueTask ReadRowsIntoAsync(
+        SqliteCommand command,
+        List<SqliteSessionProjectionRow> rows,
+        bool withState,
+        CancellationToken cancellationToken)
+    {
         await using var reader = await command.ExecuteReaderAsync(CommandBehavior.SequentialAccess, cancellationToken).ConfigureAwait(false);
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
@@ -1355,8 +1427,6 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
                 rows.Add(row);
             }
         }
-
-        return rows;
     }
 
     private static async Task<long> ReadRowsWrittenCoreAsync(SqliteConnection connection, CancellationToken cancellationToken)

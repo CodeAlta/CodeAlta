@@ -31,6 +31,46 @@ public interface IAgentSessionProjectionCache
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Gets cached listing-level session projections for the requested session identifiers when they have been materialized.
+    /// </summary>
+    /// <param name="sessionIds">Session identifiers.</param>
+    /// <param name="context">Projection refresh context.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The projections that were found, keyed by session identifier without case.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="sessionIds" /> or <paramref name="context" /> is <see langword="null" />.</exception>
+    /// <exception cref="AgentSessionCacheLockedException">Thrown when the cache database is locked.</exception>
+    async Task<IReadOnlyDictionary<string, AgentSessionCacheProjection>> GetSessionsAsync(
+        IReadOnlyCollection<string> sessionIds,
+        AgentSessionCacheProjectionContext context,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(sessionIds);
+        ArgumentNullException.ThrowIfNull(context);
+
+        var result = new Dictionary<string, AgentSessionCacheProjection>(StringComparer.OrdinalIgnoreCase);
+        foreach (var sessionId in sessionIds)
+        {
+            if (string.IsNullOrWhiteSpace(sessionId))
+            {
+                continue;
+            }
+
+            var trimmed = sessionId.Trim();
+            if (result.ContainsKey(trimmed))
+            {
+                continue;
+            }
+
+            if (await GetSessionAsync(trimmed, context, cancellationToken).ConfigureAwait(false) is { } projection)
+            {
+                result[projection.Summary.SessionId] = projection;
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>
     /// Upserts a projection after the authoritative journal file has been written.
     /// </summary>
     /// <param name="projection">Projection to persist.</param>

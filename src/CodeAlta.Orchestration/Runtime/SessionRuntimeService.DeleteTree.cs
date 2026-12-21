@@ -34,17 +34,99 @@ public sealed partial class SessionRuntimeService
         => AdmitAsync<IReadOnlySet<string>>(async () =>
         {
             var atWork = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var store = _sessionViewCatalog.JournalStore.CreateSessionStore();
-            foreach (var id in sessionIds)
+            if (sessionIds.Count == 0) return atWork;
+
+            var pendingPermissions = await ReadPendingPermissionSessionsAsync().ConfigureAwait(false);
+            var runningJobs = new HashSet<string>(Jobs.ListSessionsWithRunningJobs(), StringComparer.OrdinalIgnoreCase);
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var remaining = new List<string>();
+            foreach (var rawId in sessionIds)
             {
-                if (isBusy(id) || Jobs.List(id).Any(static job => job.State == SessionJobState.Running)
-                    || await IsAtWorkAsync(id).ConfigureAwait(false)
-                    || HasQueuedPromptForDeletion(await store.GetSessionAsync(id, CancellationToken.None).ConfigureAwait(false)))
+                ArgumentException.ThrowIfNullOrWhiteSpace(rawId, nameof(sessionIds));
+                var id = rawId.Trim();
+                if (!seen.Add(id)) continue;
+                if (isBusy(id) || pendingPermissions.Contains(id) || runningJobs.Contains(id)
+                    || await HasRuntimeWorkAsync(id).ConfigureAwait(false))
+                {
                     atWork.Add(id);
+                }
+                else
+                {
+                    remaining.Add(id);
+                }
+            }
+
+            if (remaining.Count > 0)
+            {
+                var store = _sessionViewCatalog.JournalStore.CreateSessionStore();
+                var listed = await store.GetListedSessionsAsync(remaining, CancellationToken.None).ConfigureAwait(false);
+                foreach (var id in remaining)
+                {
+                    if (listed.TryGetValue(id, out var metadata) && HasQueuedPromptForDeletion(metadata))
+                        atWork.Add(id);
+                }
             }
 
             return atWork;
         }, CancellationToken.None);
+
+    // Same as above, checking persisted queued prompts against metadata the caller already holds instead of reading SQLite per session.
+    internal Task<IReadOnlySet<string>> ReadSessionsAtWorkAsync(IReadOnlyCollection<AgentSessionMetadata> sessions, Func<string, bool> isBusy)
+        => AdmitAsync<IReadOnlySet<string>>(async () =>
+        {
+            var atWork = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (sessions.Count == 0) return atWork;
+
+            var pendingPermissions = await ReadPendingPermissionSessionsAsync().ConfigureAwait(false);
+            var runningJobs = new HashSet<string>(Jobs.ListSessionsWithRunningJobs(), StringComparer.OrdinalIgnoreCase);
+            foreach (var session in sessions)
+            {
+                ArgumentNullException.ThrowIfNull(session);
+                ArgumentException.ThrowIfNullOrWhiteSpace(session.SessionId, nameof(sessions));
+                var id = session.SessionId.Trim();
+                if (atWork.Contains(id)) continue;
+                if (HasQueuedPromptForDeletion(session)
+                    || isBusy(id) || pendingPermissions.Contains(id) || runningJobs.Contains(id)
+                    || await HasRuntimeWorkAsync(id).ConfigureAwait(false))
+                {
+                    atWork.Add(id);
+                }
+            }
+
+            return atWork;
+        }, CancellationToken.None);
+
+    private async Task<HashSet<string>> ReadPendingPermissionSessionsAsync()
+    {
+        var waiting = new HashSet<string>(
+            await Permissions.ListWaitingSessionsAsync().ConfigureAwait(false),
+            StringComparer.OrdinalIgnoreCase);
+        foreach (var item in await Permissions.ListAsync().ConfigureAwait(false))
+            waiting.Add(item.Handle.SessionId);
+        return waiting;
+    }
+
+    // Checks the actor's work state without creating an actor for an idle session that has none.
+    private async Task<bool> HasRuntimeWorkAsync(string sessionId)
+    {
+        if (TryGetActorForWork(sessionId, out var actor))
+        {
+            return await actor!.QueryAsync(
+                _ => ValueTask.FromResult(DeleteWorkRefusal(sessionId, unseen: true) is not null),
+                CancellationToken.None).ConfigureAwait(false);
+        }
+
+        if (_transitions.ContainsKey(sessionId) || _cloudWork.ContainsKey(sessionId) || _remoteControlWanted.ContainsKey(sessionId))
+            return true;
+        if (_entries.ContainsKey(sessionId))
+        {
+            return await GetActorForWork(sessionId).QueryAsync(
+                _ => ValueTask.FromResult(DeleteWorkRefusal(sessionId, unseen: true) is not null),
+                CancellationToken.None).ConfigureAwait(false);
+        }
+
+        return false;
+    }
 
     // A session and the sessions below it as the tree deletion finds them, with what is shown of each before it is
     // deleted; nothing is claimed.

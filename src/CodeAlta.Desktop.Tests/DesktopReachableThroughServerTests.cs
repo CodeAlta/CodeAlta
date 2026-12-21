@@ -1,4 +1,7 @@
 using System.Collections.Immutable;
+using CodeAlta.Agent;
+using CodeAlta.Agent.Runtime;
+using CodeAlta.Catalog;
 using CodeAlta.Desktop.Fleet;
 using CodeAlta.Desktop.SessionHosts;
 using CodeAlta.Fleet.Client;
@@ -135,6 +138,81 @@ public sealed class DesktopReachableThroughServerTests
         }
         finally
         {
+            try { Directory.Delete(root, recursive: true); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    [TestMethod]
+    public async Task FleetPublication_ReadsSnapshotOncePerPass_WithoutOpeningSqlitePerSession()
+    {
+        var token = TestContext.CancellationToken;
+        var root = Path.Combine(Path.GetTempPath(), "codealta-desktop-pub-tests", Guid.NewGuid().ToString("N"));
+        try
+        {
+            await using var host = await FleetNodeFixture.CreateHostAsync(root, new ScriptedFleetProvider(), false, token);
+            var createdAt = new DateTimeOffset(2026, 12, 18, 10, 0, 0, TimeSpan.Zero);
+            var store = host.SessionViewCatalog.JournalStore.CreateSessionStore();
+            const int IdleCount = 25;
+            SessionViewDescriptor? lastDescriptor = null;
+            for (var index = 0; index < IdleCount; index++)
+            {
+                var id = $"idle-{index:00}";
+                var descriptor = new SessionViewDescriptor
+                {
+                    SessionId = id,
+                    Kind = SessionViewKind.GlobalSession,
+                    ProviderId = "scripted",
+                    ProviderKey = "scripted",
+                    WorkingDirectory = host.CatalogOptions.GlobalRoot,
+                    Title = id,
+                    CreatedAt = createdAt,
+                    UpdatedAt = createdAt,
+                    LastActiveAt = createdAt,
+                };
+                lastDescriptor = descriptor;
+                await host.SessionViewCatalog.JournalStore.EnsureHeaderAsync(descriptor, token);
+                await store.UpsertSessionAsync(new AgentSessionSummary
+                {
+                    SessionId = id,
+                    ProviderId = new ModelProviderId("scripted"),
+                    ProtocolFamily = "scripted",
+                    ProviderKey = "scripted",
+                    WorkingDirectory = host.CatalogOptions.GlobalRoot,
+                    Title = id,
+                    CreatedAt = createdAt,
+                    UpdatedAt = createdAt,
+                }, token);
+                await host.SessionViewCatalog.JournalStore.AppendStateAsync(descriptor, new SessionViewLocalState { ProviderKey = "scripted" }, token);
+            }
+
+            await using var source = new FleetHostPublicationSource(host, "desk", "1.0.0", ["sessions"]);
+            // First publication populates counts cache for all idle sessions.
+            var first = await source.ReadSessionsAsync(token);
+            Assert.AreEqual(IdleCount, first.Count);
+            Assert.AreEqual(FleetSessionStates.Idle, first.Single(static session => session.SessionId == "idle-00").State);
+
+            // Second publication of all-idle sessions should not open SQLite per session (only the snapshot check).
+            var database = (ApplicationDatabase)host.SessionViewCatalog.JournalStore.ApplicationDatabase;
+            var opensBefore = database.ConnectionOpenCount;
+            var second = await source.ReadSessionsAsync(token);
+            var opens = database.ConnectionOpenCount - opensBefore;
+
+            Assert.AreEqual(IdleCount, second.Count);
+            Assert.IsLessThanOrEqualTo(3, opens, $"Expected O(1) SQLite opens for {IdleCount} sessions, got {opens}.");
+
+            // Adding a queued prompt marks that session as Running on the next publication using snapshot metadata.
+            var queuedState = new SessionViewLocalState { ProviderKey = "scripted" };
+            queuedState.QueuedPrompts.Add(new SessionViewQueuedPrompt { QueueItemId = "q1", Kind = "prompt", Prompt = "later", State = "queued" });
+            await host.SessionViewCatalog.JournalStore.AppendStateAsync(lastDescriptor!, queuedState, token);
+            var third = await source.ReadSessionsAsync(token);
+            Assert.AreEqual(FleetSessionStates.Running, third.Single(session => session.SessionId == lastDescriptor!.SessionId).State);
+            Assert.AreEqual(FleetSessionStates.Idle, third.Single(static session => session.SessionId == "idle-00").State);
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
             try { Directory.Delete(root, recursive: true); }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }

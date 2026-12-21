@@ -181,6 +181,46 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
         return (true, ToMetadata(projection.Summary, projection.State, projection.ViewState, projection.SpaceId) with { JournalHeaderJson = projection.JournalHeaderJson });
     }
 
+    // Multiple sessions as ListSessionsAsync lists them, read in a single batch through the listing cache when available.
+    internal async Task<IReadOnlyDictionary<string, AgentSessionMetadata>> GetListedSessionsAsync(
+        IReadOnlyCollection<string> sessionIds,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(sessionIds);
+        var result = new Dictionary<string, AgentSessionMetadata>(StringComparer.OrdinalIgnoreCase);
+        if (sessionIds.Count == 0)
+        {
+            return result;
+        }
+
+        if (_projectionCache is not null)
+        {
+            var projections = await _projectionCache
+                .GetSessionsAsync(sessionIds, CreateCacheProjectionContext(), cancellationToken)
+                .ConfigureAwait(false);
+            foreach (var projection in projections.Values)
+            {
+                _sessionFiles[projection.Summary.SessionId] = projection.JournalPath;
+                result[projection.Summary.SessionId] = ToMetadata(projection.Summary, projection.State, projection.ViewState, projection.SpaceId)
+                    with { JournalHeaderJson = projection.JournalHeaderJson };
+            }
+
+            return result;
+        }
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var sessionId in sessionIds)
+        {
+            if (string.IsNullOrWhiteSpace(sessionId) || !seen.Add(sessionId.Trim())) continue;
+            if (await GetSessionAsync(sessionId, cancellationToken).ConfigureAwait(false) is { } metadata)
+            {
+                result[metadata.SessionId] = metadata;
+            }
+        }
+
+        return result;
+    }
+
     /// <inheritdoc />
     public async IAsyncEnumerable<AgentSessionSummary> ListSessionSummariesAsync(
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)

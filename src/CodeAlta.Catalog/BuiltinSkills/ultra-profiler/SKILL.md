@@ -38,3 +38,4 @@ It gives the capture options, the result file, the report and the tools of its M
 - `dnx` not found, or `dotnet: command not found`: `dnx` needs the .NET 10 SDK or later. Tell the user; do not install an SDK without asking.
 - The download fails: the machine may be offline or have no access to nuget.org. Tell the user what failed.
 - On Linux, a capture needs root or `kernel.perf_event_paranoid <= 0`; on macOS, Ultra launches the program itself and cannot attach to a pid. Ultra's guide says what each system allows.
+- **CodeAlta itself on macOS**: started from its app bundle, CodeAlta replaces itself with the login shell at startup, and macOS drops `DYLD_INSERT_LIBRARIES` on the way, so the profile is empty. Launch it with `CODEALTA_LOGIN_ENVIRONMENT=1 dnx -- ultra profile ... -- <bundle>/Contents/MacOS/CodeAlta`, or through `alta`, and check that `lsof -p <pid>` lists `libUltraSampler.dylib`.
