@@ -1518,6 +1518,31 @@ public sealed class AcpTurnExecutorTests
         Assert.IsNull(methods[2].TerminalCommand);
     }
 
+    // The account reads the methods from the initialize answer as the client keeps it, typed: what says how a method
+    // signs in (its type, its variables) has to come back out of it.
+    [TestMethod]
+    public void SignInMethods_KeepTheirKindInTheInitializeAnswerTheClientKeeps()
+    {
+        var options = AcpClient.CreateJsonSerializerOptions();
+        // The first two as `agy acp` 1.6.1 lists them.
+        var response = JsonSerializer.Deserialize<InitializeResponse>("""
+            {"protocolVersion":1,"authMethods":[
+              {"id":"oauth-personal","name":"Continue with Google","description":"Log in with your Google account"},
+              {"id":"terminal-login","name":"Log in from the terminal","type":"terminal","args":["--login"]},
+              {"id":"api-key","name":"API key","type":"env_var","vars":[{"name":"GEMINI_API_KEY"}],"link":"https://aistudio.google.com/apikey"}]}
+            """, options)!;
+        var initialize = JsonSerializer.SerializeToElement(response, options);
+
+        var agent = new AcpAgentSettings("agy", ["acp"], new Dictionary<string, string>(), "antigravity-acp", "1.6.1");
+        var methods = AcpAccount.CreateMethods(agent, AcpAgentCapabilities.Read(initialize).AuthMethods);
+
+        CollectionAssert.AreEqual(new[] { "oauth-personal", "terminal-login", "api-key" }, methods.Select(static method => method.Id).ToArray());
+        Assert.IsNull(methods[0].TerminalCommand);
+        CollectionAssert.AreEqual(new[] { "agy", "acp", "--login" }, methods[1].TerminalCommand!.ToArray());
+        Assert.AreEqual("GEMINI_API_KEY", methods[2].Variables!.Single().Name);
+        Assert.AreEqual("https://aistudio.google.com/apikey", methods[2].VariablesPage?.AbsoluteUri);
+    }
+
     // An agent that reads an API key from its environment (env_var): the user gives the value, which the host keeps as a secret and
     // writes to the env of the provider; nothing is run.
     [TestMethod]
