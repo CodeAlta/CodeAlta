@@ -80,7 +80,9 @@ public sealed partial class SessionRuntimeForwardingLifetimeTests
     }
 
     [TestMethod]
-    public Task AWorkflowTurnCannotReportLate_AndTheDirectRunCanFailBeforeItsUserMessage() => Fixture.Run(async f =>
+    [DataRow(false)]
+    [DataRow(true)]
+    public Task AWorkflowTurnCannotReportLate_AndTheDirectRunCanFailBeforeItsUserMessage(bool parentEmitsIdleOnSubscribe) => Fixture.Run(async f =>
     {
         var parent = f.NewSession();
         await f.Persist(parent);
@@ -111,12 +113,16 @@ public sealed partial class SessionRuntimeForwardingLifetimeTests
             "<notify-parent>Private progress.</notify-parent>Private answer.")));
         await f.Wait(post(new AgentErrorEvent(provider, id, DateTimeOffset.UtcNow, "Old cancellation.", exception: null, runId: script)));
         await f.Wait(post(new AgentSessionUpdateEvent(provider, id, DateTimeOffset.UtcNow, script, AgentSessionUpdateKind.Idle, "late")));
-        await f.Wait(post(new AgentErrorEvent(provider, id, DateTimeOffset.UtcNow, "New failure.", exception: null, runId: new AgentRunId("fixture-1"))));
-        // Verify the full queued prompt before ReleaseSend allows the parent drain to mark it submitted and compact its text to the 160-char preview.
+        // Either the notification itself or the parent's initial Idle drains the queue. Wait for the
+        // parent send to start, not for the drain to finish: ReleaseSend lets it finish and compact the prompt.
+        f.Provider.EmitIdleOnSubscribe = parentEmitsIdleOnSubscribe;
+        var notification = f.Track(post(new AgentErrorEvent(provider, id, DateTimeOffset.UtcNow, "New failure.", exception: null, runId: new AgentRunId("fixture-1"))));
+        await f.Ready(f.Provider.SecondSendStarted.Task);
         var queued = (await f.Wait(f.Journal.ReadLatestStateAsync(parent.SessionId, parent.CreatedAt)))!.QueuedPrompts;
         Assert.AreEqual(1, queued.Count);
         StringAssert.Contains(queued.Single().Prompt, "New failure.");
         f.Provider.ReleaseSend.TrySetResult();
+        await f.Wait(notification);
         await f.Wait(direct);
         Assert.AreEqual(1, (await f.Wait(f.Journal.ReadLatestStateAsync(parent.SessionId, parent.CreatedAt)))!.QueuedPrompts.Count);
     });
