@@ -1,6 +1,10 @@
+using System.Text.Json;
 using CodeAlta.Agent;
 using CodeAlta.Catalog;
+using CodeAlta.Desktop.Mcp;
 using CodeAlta.Desktop.Rpc;
+using CodeAlta.LiveTool;
+using CodeAlta.Plugins.Abstractions;
 
 namespace CodeAlta.Desktop.Tests;
 
@@ -11,6 +15,66 @@ public sealed class ProviderUsageRpcTests
     private const string Epoch = "epoch-1";
     private static readonly DateTimeOffset Start = new(2026, 10, 8, 9, 0, 0, TimeSpan.Zero);
     private static readonly DateTimeOffset Reset = new(2026, 10, 8, 11, 0, 0, TimeSpan.Zero);
+
+    [TestMethod]
+    public async Task FavoritesAndSubscriptionReadingsAreSharedBySettingsPluginsAndMcp()
+    {
+        var fake = new Fake();
+        using var service = fake.Service();
+        var plugins = new DesktopPluginServices(NoopPluginServices.Create().Alta, new DesktopPluginUi(), providers: () => service);
+        var services = new AltaServiceCollection().Add(plugins.Providers).Add(service.RegisteredProviders());
+        var commands = new AltaCommandDispatcher(new AltaCommandRegistry(), services);
+        var alta = DesktopMcpTools.Alta(commands, null);
+        var arguments = JsonSerializer.SerializeToElement(new { args = new[] { "provider", "usage", "--favorites" } });
+        var waiting = await alta.CallAsync(arguments, default);
+        Assert.IsTrue(waiting.IsError);
+        StringAssert.Contains(waiting.Text, "provider.favoritesUnavailable");
+        Assert.IsTrue(plugins.Providers.List().All(item => item.Favorite is null));
+
+        Assert.IsTrue((await service.ReportFavoritesAsync(new(Epoch, ["CODEX", "local"]), default)).Accepted);
+        Assert.IsFalse((await service.ReportFavoritesAsync(new("old", []), default)).Accepted);
+        var listed = await commands.InvokeAsync(["provider", "list", "--detailed"]);
+        var items = Records(listed.Transcript, "alta.provider.item");
+        Assert.HasCount(3, items);
+        Assert.IsTrue(items[0].GetProperty("favorite").GetBoolean());
+        Assert.IsFalse(items[1].GetProperty("favorite").GetBoolean());
+        Assert.AreEqual(0, fake.Reads);
+
+        var response = await alta.CallAsync(arguments, default);
+        Assert.IsFalse(response.IsError, response.Text);
+        var readings = Records(response.Text, "alta.provider.usage");
+        Assert.HasCount(2, readings);
+        Assert.AreEqual("codex", readings[0].GetProperty("providerKey").GetString());
+        Assert.IsTrue(readings[0].GetProperty("favorite").GetBoolean());
+        Assert.AreEqual("pro", readings[0].GetProperty("plan").GetString());
+        Assert.AreEqual(Start, readings[0].GetProperty("observedAt").GetDateTimeOffset());
+        var limit = readings[0].GetProperty("limits")[0];
+        Assert.AreEqual(12, limit.GetProperty("usedPercent").GetInt32());
+        Assert.AreEqual(Reset, limit.GetProperty("resetsAt").GetDateTimeOffset());
+        Assert.AreEqual("local", readings[1].GetProperty("providerKey").GetString());
+        Assert.IsFalse(readings[1].GetProperty("supported").GetBoolean());
+        Assert.AreSame(await service.ReadAsync(new(Epoch, "codex", false), default), await plugins.Providers.ReadUsageAsync("codex"));
+        Assert.AreEqual(1, fake.Reads);
+
+        await service.ReportFavoritesAsync(new(Epoch, []), default);
+        Assert.IsTrue(plugins.Providers.List().All(item => item.Favorite == false));
+        var empty = await alta.CallAsync(arguments, default);
+        Assert.IsFalse(empty.IsError, empty.Text);
+        Assert.IsEmpty(Records(empty.Text, "alta.provider.usage"));
+        fake.Now = Start.AddSeconds(10);
+        fake.Read = static (_, _) => throw new IOException("private path");
+        var refreshed = await commands.InvokeAsync(["provider", "usage", "--provider", "CODEX", "--refresh"]);
+        Assert.AreEqual("failed", Records(refreshed.Transcript, "alta.provider.usage").Single().GetProperty("status").GetString());
+        Assert.IsFalse(refreshed.Transcript.Contains("private path", StringComparison.Ordinal));
+        Assert.AreEqual(2, fake.Reads);
+        var unknown = await commands.InvokeAsync(["provider", "usage", "unknown"]);
+        StringAssert.Contains(unknown.Transcript, "provider.notFound");
+    }
+
+    private static JsonElement[] Records(string transcript, string type)
+        => transcript.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(static line => JsonSerializer.Deserialize<JsonElement>(line))
+            .Where(record => record.GetProperty("type").GetString() == type).ToArray();
 
     [TestMethod]
     public async Task WithoutAnOwnedHost_NothingIsRead_AndARequestMustNameTheHostAndAProvider()
@@ -236,6 +300,9 @@ public sealed class ProviderUsageRpcTests
 
         public ProviderUsageService Service() => new(new ProviderUsageOperations(
             () => Load(),
-            (definition, token) => { Reads++; return Read(definition, token); }) { Now = () => Now, MayInstallTool = MayInstallTool }, Epoch);
+            (definition, token) => { Reads++; return Read(definition, token); }) { Now = () => Now, MayInstallTool = MayInstallTool }, Epoch)
+        {
+            RegisteredProviders = static () => [new(new("codex"), "Codex"), new(new("copilot"), "Copilot"), new(new("local"), "Local")],
+        };
     }
 }

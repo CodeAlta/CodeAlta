@@ -15,6 +15,7 @@ using CodeAlta.Orchestration.Runtime.Plugins;
 using CodeAlta.Orchestration.Runtime.SystemPrompts;
 using CodeAlta.Plugins;
 using XenoAtom.CommandLine;
+using IPluginProviderService = CodeAlta.Plugins.Abstractions.IPluginProviderService;
 
 namespace CodeAlta.LiveTool;
 
@@ -372,6 +373,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         var secrets = context.Services.Get<ProjectCatalog>() is not null;
         var llama = context.Services.Get<IAltaModelServers>() is not null;
         var policies = new List<AltaCommandPolicy>(Policies);
+        if (context.Services.Get<IPluginProviderService>() is not null) policies.Add(Read("provider usage"));
         if (context.Services.Get<SessionRuntimeService>() is not null) policies.AddRange(MemoryPolicies);
         if (context.Services.Get<CodeAlta.Catalog.Snippets.SnippetCatalog>() is not null) policies.AddRange(SnippetPolicies);
         if (spaces) policies.AddRange(SpacePolicies);
@@ -1962,6 +1964,8 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         model.Add(CreateModelListCommand(context, providerGroupAlias: true));
         model.Add(CreateProviderModelRefreshCommand(context));
         group.Add(CreateProviderListCommand(context));
+        if (context.Services.Get<IPluginProviderService>() is { } providers)
+            group.Add(CreateProviderUsageCommand(context, providers));
         group.Add(CreateProviderRefreshCommand(context));
         group.Add(model);
         return group;
@@ -2006,7 +2010,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
     {
         var detailed = false;
         var command = Leaf("list", "List registered provider ids.");
-        command.Add("detailed", "Emit one detailed metadata record per provider instead of the compact providerKeys array.", value => detailed = value is not null);
+        command.Add("detailed", "Emit metadata per provider, including favorite when known. This does not query subscriptions.", value => detailed = value is not null);
         command.Add(async (_, _) => await HandleProviderListAsync(context, detailed).ConfigureAwait(false));
         return command;
     }
@@ -5634,6 +5638,8 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         // The permission modes a new session of each provider can be given, as `session create --permission-mode` takes them;
         // left out where the host keeps no sessions.
         var runtime = context.Services.Get<SessionRuntimeService>();
+        var providers = context.Services.Get<IPluginProviderService>()?.List()
+            .ToDictionary(static provider => provider.ProviderKey, StringComparer.OrdinalIgnoreCase);
         foreach (var ProviderId in ProviderIds)
         {
             var descriptor = descriptors.FirstOrDefault(candidate => string.Equals(candidate.ProviderId.Value, ProviderId.Value, StringComparison.OrdinalIgnoreCase));
@@ -5646,6 +5652,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
                 providerKey = ProviderId.Value,
                 ProviderId = ProviderId.Value,
                 displayName = descriptor?.DisplayName,
+                favorite = providers?.GetValueOrDefault(ProviderId.Value)?.Favorite,
                 // The order its settings put its models in: provider, name or name_version.
                 modelsOrder = descriptor is null ? null : ModelOrdering.Format(descriptor.ModelOrder),
                 permissionModes = modes.Count == 0 ? null : modes.Select(static mode => PermissionModeNames.TryGetValue(mode, out var known)

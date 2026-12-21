@@ -323,6 +323,8 @@ internal sealed class PluginRuntimeServices : IPluginServices
 
     public IPluginAgentService Agents => _inner.Agents;
 
+    public IPluginProviderService Providers => _inner.Providers;
+
     public IPluginTaskService Tasks { get; }
 
     public IPluginAltaService Alta { get; }

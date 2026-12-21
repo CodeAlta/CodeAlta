@@ -170,7 +170,7 @@ export const desktopShell = Object.freeze({
   readDroppedFile: async () => ({ status: "unavailable", name: null, mediaType: null, base64: null }),
 });
 export const providerLogin = unavailableService("status", "login", "logout");
-export const providerUsage = unavailableService("read");
+export const providerUsage = unavailableService("read", "reportFavorites");
 export const managedPolicy = unavailableService("read", "refresh");
 export const projectFiles = unavailableService("read", "write", "list", "stat", "create", "rename", "delete", "image", "reveal", "openExternal", "search", "watch");
 export const projectGit = unavailableService("status", "changes", "commits", "file", "watch");

@@ -251,6 +251,8 @@ public sealed class PluginAltaCommandContributor : IAltaCommandContributor
 
         public IPluginAgentService Agents => inner.Agents;
 
+        public IPluginProviderService Providers => inner.Providers;
+
         public IPluginTaskService Tasks => inner.Tasks;
 
         public IPluginAltaService Alta { get; } = alta;

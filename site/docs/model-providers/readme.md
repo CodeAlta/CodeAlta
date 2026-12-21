@@ -187,9 +187,21 @@ Each limit is a meter. Its fill is what is used; the small mark shows how far th
 | Claude Code | The 5-hour window, the week, the weekly limit of a model, the usage credits spent | The Claude Code CLI |
 | Google Antigravity | The 5-hour window and the week of each group of models: the Gemini models, and the Claude and GPT models | The Antigravity CLI (`agy`) the provider runs |
 
-- CodeAlta asks when you open the page or the context usage, or choose **Refresh usage**, never in the background. An answer is kept for a minute.
+- CodeAlta asks when you open the page or the context usage, choose **Refresh usage**, or request a reading through a command or plugin. These share a one-minute cache. A refresh can ask again after five seconds.
 - For Codex, Claude Code and Google Antigravity, CodeAlta asks the provider's command-line program and never reads its credentials. OpenAI only exposes ChatGPT plan usage through Codex CLI, which requires its own sign-in: for a direct Codex provider, CodeAlta automatically reuses a matching **Codex CLI** provider (or lets you pair or add one from the Usage section) and falls back to `codex` on the `PATH`.
 - In a session, the limits the last turns reported are shown until the provider answers, and keep its answer up to date while the turns run.
+
+### Compare providers from a command
+
+In CodeAlta Desktop, `alta provider list --detailed` includes `favorite` on each enabled provider once the window has reported its stars. Listing providers makes no subscription requests.
+
+- `alta provider usage --favorites` reads only starred providers. During startup it returns `provider.favoritesUnavailable` until the window reports its stars. A successful empty result means no enabled provider is starred.
+- `alta provider usage --provider codex --refresh` asks for a fresh reading of one provider. Use its key from the list.
+- `alta provider usage` reads all enabled providers. A read can start the provider's CLI.
+
+The [Desktop MCP server](../ui-tools.md) accepts the same commands through its `alta` tool. For example, pass `{"args":["provider","usage","--favorites"]}`.
+
+For reporting or alerts, read each `alta.provider.usage` record by `providerKey`. Check `supported` and `status` before using `plan`, `observedAt` and `limits`. A provider with `supported: false` or a status such as `signed_out` or `failed` has no reading. Each limit has an `id` and may give `usedPercent`, `windowMinutes`, `resetsAt`, `used`, `total`, `remaining`, `unit` or `currency`. Treat missing figures as unknown. Check `unlimited` before alerting on an amount.
 
 ## Prompt caching
 

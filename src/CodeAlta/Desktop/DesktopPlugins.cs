@@ -323,7 +323,8 @@ internal static class DesktopPlugins
 /// </remarks>
 internal sealed class DesktopPluginServices(IPluginAltaService alta, DesktopPluginUi ui, DesktopCanvases? canvases = null, DesktopPluginIdentities? identities = null,
     IPluginAppFileService? appFiles = null, DesktopPluginAsks? asks = null, PluginPermissionServiceBridge? permissions = null,
-    PluginSettingsStore? settings = null, IPluginPrivateNetworkService? privateNetworks = null, IPluginMachineService? machines = null) : IPluginServices
+    PluginSettingsStore? settings = null, IPluginPrivateNetworkService? privateNetworks = null, IPluginMachineService? machines = null,
+    Func<IPluginProviderService?>? providers = null) : IPluginServices
 {
     private readonly NoopPluginServices _inner = NoopPluginServices.Create();
     private readonly DesktopPluginUi _ui = ui ?? throw new ArgumentNullException(nameof(ui));
@@ -343,6 +344,8 @@ internal sealed class DesktopPluginServices(IPluginAltaService alta, DesktopPlug
     public IPluginPromptService Prompts => _ui;
 
     public IPluginAgentService Agents => _inner.Agents;
+
+    public IPluginProviderService Providers => providers?.Invoke() ?? NoopPluginProviderService.Instance;
 
     public IPluginTaskService Tasks => _inner.Tasks;
 

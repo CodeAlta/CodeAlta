@@ -35,6 +35,9 @@ public interface IPluginServices
     /// <summary>Gets agent/provider services.</summary>
     IPluginAgentService Agents { get; }
 
+    /// <summary>Lists registered providers and reads their subscription usage on Desktop.</summary>
+    IPluginProviderService Providers => NoopPluginProviderService.Instance;
+
     /// <summary>Gets plugin-lifetime task services.</summary>
     IPluginTaskService Tasks { get; }
 

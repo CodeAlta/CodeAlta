@@ -505,6 +505,17 @@ Override `InitializeAsync`, `OnActivatedAsync`, `OnDeactivatingAsync` and `Dispo
   }, cancellationToken);
   ```
 
+- On Desktop, `Services.Providers.List()` gives enabled providers. `Favorite` is nullable until the window reports its stars. Read [subscription usage](../model-providers/readme.md#subscription-usage) from a command or background task and keep the result for rendering.
+
+  ```csharp
+  foreach (var provider in Services.Providers.List().Where(p => p.Favorite == true))
+  {
+      var usage = await Services.Providers.ReadUsageAsync(provider.ProviderKey, cancellationToken: cancellationToken);
+      if (usage.Supported && usage.Status == "ok")
+          Logger.Info($"{provider.DisplayName} has {usage.Limits.Count} limits on {usage.Plan}");
+  }
+  ```
+
 - `Services.Spaces.GetAssignedSpaces()` gives the [spaces](../spaces.md#what-a-space-has) the plugin is assigned to; an empty list means every space. CodeAlta already keeps the plugin out of other spaces: use it for what the plugin serves itself. Do not read `config.toml` yourself: declare [settings](#settings).
 - `Logger` writes to the CodeAlta log.
 - Keep no static references to host objects, and no secrets in plugin source.

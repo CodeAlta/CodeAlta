@@ -1,4 +1,5 @@
-import { useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
+import type { providerUsage } from "#neoastra";
 
 /**
  * What the list of the providers in Settings remembers between starts: the favorite providers, listed first, and
@@ -106,12 +107,44 @@ export function updateProviderListPreferences(change: (current: ProviderListPref
   return next;
 }
 
+function subscribeProviderList(listener: () => void) {
+  providerListListeners.add(listener);
+  const changed = (event: StorageEvent) => {
+    if (event.key === providerListKey || event.key === null) listener();
+  };
+  window.addEventListener("storage", changed);
+  return () => {
+    providerListListeners.delete(listener);
+    window.removeEventListener("storage", changed);
+  };
+}
+
 /** Subscribes to provider list preferences for this window. */
 export function useProviderListPreferences(): readonly [ProviderListPreferences, typeof updateProviderListPreferences] {
   const value = useSyncExternalStore(
-    listener => { providerListListeners.add(listener); return () => { providerListListeners.delete(listener); }; },
+    subscribeProviderList,
     readProviderListSnapshot,
     () => defaultProviderListPreferences,
   );
   return [value, updateProviderListPreferences] as const;
+}
+
+/** Only the main window publishes the shared preference. Serialize writes so a slow first report cannot undo a click. */
+export function useProviderFavoritesBridge(epoch: string | null, api: Pick<typeof providerUsage, "reportFavorites">) {
+  const [{ favorites }] = useProviderListPreferences();
+  const pending = useRef(Promise.resolve());
+  useEffect(() => {
+    if (!epoch) return;
+    let current = true;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    function send() {
+      pending.current = pending.current.then(async () => {
+        if (!current || !epoch) return;
+        try { await api.reportFavorites({ expectedEpoch: epoch, keys: [...favorites] }); }
+        catch { if (current) retry = setTimeout(send, 2000); }
+      });
+    }
+    send();
+    return () => { current = false; clearTimeout(retry); };
+  }, [epoch, favorites, api]);
 }
