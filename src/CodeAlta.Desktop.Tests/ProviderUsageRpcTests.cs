@@ -17,6 +17,72 @@ public sealed class ProviderUsageRpcTests
     private static readonly DateTimeOffset Reset = new(2026, 10, 8, 11, 0, 0, TimeSpan.Zero);
 
     [TestMethod]
+    public async Task AProviderServiceCapturedAtPluginStartupFollowsTheHost()
+    {
+        IPluginProviderService? attached = null;
+        var plugins = new DesktopPluginServices(NoopPluginServices.Create().Alta, new DesktopPluginUi(), providers: () => attached);
+        var providers = plugins.Providers;
+        Assert.IsEmpty(providers.List());
+
+        using var service = new Fake().Service();
+        attached = service;
+        Assert.HasCount(3, providers.List());
+        Assert.AreEqual("pro", (await providers.ReadUsageAsync("codex")).Plan);
+
+        attached = null;
+        Assert.AreEqual("unavailable", (await providers.ReadUsageAsync("codex")).Status);
+    }
+
+    [TestMethod]
+    public async Task AnUnmeteredPluginProviderIsNotAnUnknownProvider()
+    {
+        var root = Directory.CreateTempSubdirectory("codealta-provider-usage-");
+        try
+        {
+            var store = new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = root.FullName });
+            store.SaveGlobalExternalProvider("agent", "acp", new Dictionary<string, object?> { ["command"] = "other-agent" });
+            using var service = new ProviderUsageService(store, root.FullName, Epoch);
+            var usage = await service.ReadUsageAsync("agent");
+            Assert.AreEqual("ok", usage.Status);
+            Assert.IsFalse(usage.Supported);
+            Assert.AreEqual("unknown_provider", (await service.ReadUsageAsync("missing")).Status);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task APluginReadDoesNotReuseUsageOfAPreviousProviderType()
+    {
+        var provider = new CodeAltaProviderDocument { ProviderKey = "work", ProviderType = "codex" };
+        var fake = new Fake { Load = () => [provider] };
+        using var service = fake.Service();
+        Assert.AreEqual("pro", (await service.ReadAsync(new(Epoch, "work", false), default)).Plan);
+
+        provider.ProviderType = "claude-code";
+        fake.Read = static (_, _) => Task.FromResult(AgentSubscriptionUsageReading.NotSignedIn);
+        Assert.AreEqual("signed_out", (await service.ReadUsageAsync("work")).Status);
+    }
+
+    [TestMethod]
+    public async Task AFailedCliCheckDoesNotHideTheOtherUsageRecords()
+    {
+        var fake = new Fake { MayInstallTool = static definition => definition.ProviderType == "codex" ? throw new InvalidOperationException("private path") : false };
+        using var service = fake.Service();
+        var services = new AltaServiceCollection().Add<IPluginProviderService>(service);
+        var commands = new AltaCommandDispatcher(new AltaCommandRegistry(), services);
+
+        var result = await commands.InvokeAsync(["provider", "usage"]);
+        var readings = Records(result.Transcript, "alta.provider.usage");
+        Assert.HasCount(3, readings);
+        Assert.AreEqual("failed", readings[0].GetProperty("status").GetString());
+        Assert.AreEqual("pro", readings[1].GetProperty("plan").GetString());
+        Assert.IsFalse(result.Transcript.Contains("private path", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
     public async Task FavoritesAndSubscriptionReadingsAreSharedBySettingsPluginsAndMcp()
     {
         var fake = new Fake();

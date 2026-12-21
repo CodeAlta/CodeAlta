@@ -1120,7 +1120,6 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             ("providers", async () => { if (state.Providers is not null) await state.Providers.DrainAsync(); }),
             ("pseudonymizer models", () => { _pseudonymizerModels?.Dispose(); return ValueTask.CompletedTask; }), // A download stops; the workers of the models end.
             ("provider sign-in", async () => { if (state.ProviderLogin is not null) await state.ProviderLogin.CloseAsync(); }), // A running sign-in is canceled and joined.
-            ("provider usage", () => { state.ProviderUsage?.Dispose(); return ValueTask.CompletedTask; }),
             ("speech", async () => { if (state.Speech is not null) await state.Speech.CloseAsync(); }), // A download of a speech model stops, and the speech worker ends.
             ("Claude Code CLI", async () => { if (state.ClaudeCli is not null) await state.ClaudeCli.CloseAsync(); }), // So does a download of the Claude Code CLI.
             ("search", async () => { if (state.Search is not null) await state.Search.DisposeAsync(); }), // The indexer stops at the end of a line, and the index is closed.
@@ -1141,6 +1140,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         var closing = state.Closing;
         (string Name, Func<ValueTask> Step)[] steps =
         [
+            ("provider usage", () => { Interlocked.Exchange(ref state.ProviderUsage, null)?.Dispose(); return ValueTask.CompletedTask; }),
             ("tool endpoints", () => state.ToolEndpoints.DisposeAsync()),
             ("models.dev catalog", async () => { if (state.ModelsDev is not null) await state.ModelsDev.DisposeAsync(); }),
         ];

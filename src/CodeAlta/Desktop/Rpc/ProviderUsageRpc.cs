@@ -108,9 +108,10 @@ internal sealed class ProviderUsageService : IPluginProviderService, IDisposable
         var http = _http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
         var reader = _reader = new ConfiguredProviderUsageReader(stateRoot);
         _operations = new(
-            // The providers of a built-in plugin whose usage is read too (Codex CLI, the Antigravity CLI) are sections of their own type.
+            // Keep the key even when a plugin provider has no meter (for example, an ACP agent other than Antigravity).
             () => [.. store.LoadGlobalProviderDefinitions(includeDisabled: true),
-                .. store.LoadGlobalExternalProviders().Select(ConfiguredProviderUsage.DescribePluginProvider).OfType<CodeAltaProviderDocument>()],
+                .. store.LoadGlobalExternalProviders().Select(static provider => ConfiguredProviderUsage.DescribePluginProvider(provider)
+                    ?? new CodeAltaProviderDocument { ProviderKey = provider.ProviderKey })],
             (definition, cancellationToken) => reader.ReadAsync(definition, http, secretIssued, boundSecrets, cancellationToken))
         {
             ReadWithContext = (definition, definitions, cancellationToken) => reader.ReadWithSourceAsync(definition, definitions, http, secretIssued, boundSecrets, cancellationToken),
@@ -128,7 +129,7 @@ internal sealed class ProviderUsageService : IPluginProviderService, IDisposable
         if (definition is null) return Empty(code, key, supported: false);
         if (!ConfiguredProviderUsage.Supports(definition.ProviderType)) return Empty("ok", key, supported: false);
 
-        var configKey = (definition.CodexCliProvider, definition.CodexHome);
+        var configKey = (definition.ProviderType, definition.CodexCliProvider, definition.CodexHome);
         var entry = _entries.GetOrAdd(key!, static _ => new Entry());
         await entry.Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -143,11 +144,11 @@ internal sealed class ProviderUsageService : IPluginProviderService, IDisposable
 
             ProviderUsageResponse response;
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            var mayInstall = _operations.MayInstallToolWithContext?.Invoke(definition, allDefinitions)
-                             ?? _operations.MayInstallTool?.Invoke(definition) == true;
-            timeout.CancelAfter(mayInstall ? InstallReadTimeout : ReadTimeout);
             try
             {
+                var mayInstall = _operations.MayInstallToolWithContext?.Invoke(definition, allDefinitions)
+                                 ?? _operations.MayInstallTool?.Invoke(definition) == true;
+                timeout.CancelAfter(mayInstall ? InstallReadTimeout : ReadTimeout);
                 var result = _operations.ReadWithContext is { } readWithContext
                     ? await readWithContext(definition, allDefinitions, timeout.Token).ConfigureAwait(false)
                     : new ConfiguredProviderUsageResult(await _operations.Read(definition, timeout.Token).ConfigureAwait(false));
@@ -276,7 +277,7 @@ internal sealed class ProviderUsageService : IPluginProviderService, IDisposable
         public SemaphoreSlim Gate { get; } = new(1, 1);
         public ProviderUsageResponse? Response { get; set; }
         public DateTimeOffset At { get; set; }
-        public (string? CodexCliProvider, string? CodexHome) ConfigKey { get; set; }
+        public (string? ProviderType, string? CodexCliProvider, string? CodexHome) ConfigKey { get; set; }
     }
 }
 

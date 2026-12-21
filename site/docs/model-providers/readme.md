@@ -196,10 +196,10 @@ Each limit is a meter. Its fill is what is used; the small mark shows how far th
 In CodeAlta Desktop, an agent, a script or a client of the [Desktop MCP server](../ui-tools.md) reads the same usage with `alta provider usage`:
 
 - `alta provider usage` reads every enabled provider, `--favorites` only your favorite providers, and `--provider codex` one provider, by its key.
-- `--refresh` asks the provider again instead of giving the answer of the last minute.
+- `--refresh` asks the provider again unless the last reading is less than five seconds old.
 - `alta provider list --detailed` says which providers are favorites, and asks no provider.
 
-Each `alta.provider.usage` record gives the `status` of a provider, its `plan` and its `limits`: `usedPercent` and `resetsAt`, and `used`, `total` and `remaining` when the provider counts them. A provider without a reading says why in `status`, for example `signed_out`. As in Settings, a reading can start the command-line program of the provider.
+Each `alta.provider.usage` record gives the `status` of a provider, for example `signed_out`. A provider without subscription metering has `status: "ok"` and `supported: false`. A reading gives the `plan` and the `limits` when known: `usedPercent` and `resetsAt`, and `used`, `total` and `remaining` when the provider counts them. As in Settings, a reading can start the command-line program of the provider.
 
 ## Prompt caching
 

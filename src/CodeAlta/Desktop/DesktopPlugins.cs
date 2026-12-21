@@ -345,7 +345,7 @@ internal sealed class DesktopPluginServices(IPluginAltaService alta, DesktopPlug
 
     public IPluginAgentService Agents => _inner.Agents;
 
-    public IPluginProviderService Providers => providers?.Invoke() ?? NoopPluginProviderService.Instance;
+    public IPluginProviderService Providers { get; } = providers is null ? NoopPluginProviderService.Instance : new ProviderAccess(providers);
 
     public IPluginTaskService Tasks => _inner.Tasks;
 
@@ -373,6 +373,17 @@ internal sealed class DesktopPluginServices(IPluginAltaService alta, DesktopPlug
 
     // The values of the settings the plugins declare, in config.toml: each plugin is given its own view of them.
     public IPluginSettingsService Settings { get; } = (IPluginSettingsService?)settings ?? NoopPluginSettingsService.Instance;
+
+    // Plugins can retain Services.Providers from initialization, before the host attaches its registry.
+    private sealed class ProviderAccess(Func<IPluginProviderService?> resolve) : IPluginProviderService
+    {
+        private IPluginProviderService Current => resolve() ?? NoopPluginProviderService.Instance;
+
+        public IReadOnlyList<PluginProviderInfo> List() => Current.List();
+
+        public Task<ProviderUsageResponse> ReadUsageAsync(string providerKey, bool refresh = false, CancellationToken cancellationToken = default)
+            => Current.ReadUsageAsync(providerKey, refresh, cancellationToken);
+    }
 
     private sealed class RunWorkspace(DesktopPluginUi ui) : IPluginWorkspaceService
     {
