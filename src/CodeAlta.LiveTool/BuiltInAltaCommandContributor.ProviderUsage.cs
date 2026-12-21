@@ -14,7 +14,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         var command = Leaf("usage", "Read subscription limits and reset times for enabled providers in CodeAlta Desktop.");
         command.Add("<provider-id>?", "Only read this provider.", value => provider = value ?? provider);
         command.Add("provider=", "Only read this provider.", value => provider = value);
-        command.Add("favorites", "Only read providers starred in Settings.", value => favorites = value is not null);
+        command.Add("favorites", "Only read the favorite providers of Settings.", value => favorites = value is not null);
         command.Add("refresh", "Ask again even if the last reading is under a minute old (minimum interval five seconds).", value => refresh = value is not null);
         command.Add(async (_, _) => await HandleProviderUsageAsync(context, providers, provider, favorites, refresh).ConfigureAwait(false));
         AddHelpText(command,

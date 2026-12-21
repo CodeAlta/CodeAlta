@@ -505,7 +505,7 @@ Override `InitializeAsync`, `OnActivatedAsync`, `OnDeactivatingAsync` and `Dispo
   }, cancellationToken);
   ```
 
-- On Desktop, `Services.Providers.List()` gives enabled providers. `Favorite` is nullable until the window reports its stars. Read [subscription usage](../model-providers/readme.md#subscription-usage) from a command or background task and keep the result for rendering.
+- In CodeAlta Desktop, `Services.Providers.List()` gives the enabled providers and `ReadUsageAsync` the [subscription usage](../model-providers/readme.md#subscription-usage) of one, as Settings shows it. `Favorite` is null until the window is open. A reading can start the command-line program of the provider: ask from a command or a background task, and keep the result for rendering.
 
   ```csharp
   foreach (var provider in Services.Providers.List().Where(p => p.Favorite == true))

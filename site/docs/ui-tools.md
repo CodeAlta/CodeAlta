@@ -68,7 +68,7 @@ The application then has the tools of the window, and `alta`, which runs the com
 | `list_pages`, `select_page` | List the [windows](workspace/readme.md#windows) of CodeAlta Desktop, and choose the one the other tools act on. |
 | `alta` | Runs a command of CodeAlta. In the MCP server only: a session has it already. |
 
-For a report on the limits of your favorite providers, call `alta` with `{"args":["provider","usage","--favorites"]}`. See [Compare providers from a command](model-providers/readme.md#compare-providers-from-a-command).
+For the limits of your favorite providers, call `alta` with `{"args":["provider","usage","--favorites"]}`. See [Read the usage from a command](model-providers/readme.md#read-the-usage-from-a-command).
 
 ## Several windows
 

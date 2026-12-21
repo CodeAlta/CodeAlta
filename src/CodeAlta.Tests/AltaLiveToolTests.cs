@@ -2509,6 +2509,7 @@ public sealed partial class AltaLiveToolTests
         Assert.IsTrue(AltaSandboxGate.Allows("alta model list"));
         Assert.IsFalse(AltaSandboxGate.Allows("alta provider refresh"), "testing a provider starts its program outside the sandbox");
         Assert.IsFalse(AltaSandboxGate.Allows("alta provider model refresh"));
+        Assert.IsFalse(AltaSandboxGate.Allows("alta provider usage"), "reading a subscription can start the program of its provider outside the sandbox");
     }
 
     // The providers of a configuration, which a test applies by registering them itself.
