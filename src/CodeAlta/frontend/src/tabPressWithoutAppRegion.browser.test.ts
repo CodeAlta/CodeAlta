@@ -12,15 +12,28 @@ import { testLimit } from "./testTime";
 
 // What the shell does where the view has no `app-region`: a mouse press in a drag region, outside what is
 // exempted from it, starts the move of the window and is cancelled. It counts them, and cancels the press.
+// The compositor keeps the release of that press: the page never sees it, and the web view takes the button as still
+// held (`pressHeld`). It then reports the next press as a move of a pointer already pressed, with no pointer press but
+// with its mouse press, until the release of that press.
 const shellWithoutAppRegion = `(() => {
   CSS.supports = () => false;
-  window.windowMoves = 0;
+  window.windowMoves = 0; window.pressHeld = false;
+  let keptRelease = false;
   document.addEventListener("mousedown", event => {
     const target = event.target;
     if (event.button !== 0 || !(target instanceof Element) || !target.closest("[data-neoastra-drag-region]")) return;
     if (target.closest("a,button,input,select,textarea,summary,label,[role=button],[contenteditable],[data-neoastra-no-drag]")) return;
-    event.preventDefault(); window.windowMoves++;
+    event.preventDefault(); window.windowMoves++; window.pressHeld = keptRelease = true;
   });
+  window.addEventListener("pointerdown", event => {
+    keptRelease = false;
+    if (!window.pressHeld) return;
+    event.stopImmediatePropagation();
+    event.target.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, cancelable: true, composed: true, pointerId: event.pointerId,
+      pointerType: event.pointerType, isPrimary: event.isPrimary, button: 0, buttons: 1, clientX: event.clientX, clientY: event.clientY }));
+  }, true);
+  window.addEventListener("pointerup", event => { if (keptRelease) event.stopImmediatePropagation(); else window.pressHeld = false; }, true);
+  for (const type of ["mouseup", "click"]) window.addEventListener(type, event => { if (keptRelease) event.stopImmediatePropagation(); }, true);
 })()`;
 
 /** The pointer pressed and released at a point of the page, where no element is to be aimed at. */
@@ -90,6 +103,37 @@ test("a press on a tab of the title bar is not a press of the window's drag regi
     assert.equal(empty.bar, true, "the point past the tabs is on the bar itself");
     await pressAt(command, empty);
     assert.equal(await evaluate(`window.windowMoves`), 1, "a press on the empty space of the bar moves the window");
+    assert.deepEqual(exceptions, []);
+  });
+});
+
+// Once the window was moved from the application mark, the web view takes the button as still held: the press of a tab
+// comes with no pointer press, and must not move the window either, or the tabs stay out of reach until a press
+// elsewhere in the window.
+test("a press on a tab after a move of the window from the title bar is not a press of the window's drag region", { skip: !browserExecutable, timeout: testLimit(120_000) }, async () => {
+  await withSessionWindow({ settingsFixtureOwned: "true" }, async ({ command, evaluate, until, shown, press, session, title, exceptions }) => {
+    await until(`!!${session("two")} && ${session("one")}.getAttribute('aria-pressed')==='true'`, "the selected project with session one open");
+    await press(session("two"), 2);
+    await shown(["one - Project", "two - Project*"], "two tabs, the second in front");
+    await evaluate(shellWithoutAppRegion);
+    const mark = await evaluate(`(() => { const box = document.querySelector('.window-brand-mark').getBoundingClientRect(); return { x: box.left + box.width / 2, y: box.top + box.height / 2 }; })()`) as { x: number; y: number };
+    const moveWindow = async (moves: number) => {
+      await pressAt(command, mark);
+      assert.equal(await evaluate(`window.windowMoves`), moves, "a press on the application mark moves the window");
+      assert.equal(await evaluate(`window.pressHeld`), true, "the web view takes the button as still held");
+    };
+
+    // The tab behind is shown by its press.
+    await moveWindow(1);
+    await press(title("one - Project"));
+    await shown(["one - Project*", "two - Project"], "the first tab in front");
+    assert.equal(await evaluate(`window.windowMoves`), 1, "a press on a tab does not move the window");
+    assert.equal(await evaluate(`window.pressHeld`), false, "the release of the press on the tab reached the page");
+    // The close button of a tab closes it.
+    await moveWindow(2);
+    await press(`${title("one - Project")}.closest('.flexlayout__tab_button').querySelector('.flexlayout__tab_button_trailing')`);
+    await shown(["two - Project*"], "the tab in front closed by its button");
+    assert.equal(await evaluate(`window.windowMoves`), 2, "a press on a close button does not move the window");
     assert.deepEqual(exceptions, []);
   });
 });
