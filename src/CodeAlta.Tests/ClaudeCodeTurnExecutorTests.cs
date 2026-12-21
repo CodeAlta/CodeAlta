@@ -1814,7 +1814,8 @@ public sealed class ClaudeCodeTurnExecutorTests
     [TestMethod]
     public async Task SignIn_ItsEndIsInTheUsage_AndASessionWarnsOnceInItsLastDays()
     {
-        var cli = new ClaudeCodeFakeCli { CredentialExpiresAt = "2026-12-24T03:01:53.159Z" };
+        var weeksAway = DateTimeOffset.UtcNow.AddDays(30);
+        var cli = new ClaudeCodeFakeCli { CredentialExpiresAt = weeksAway.ToString("O", System.Globalization.CultureInfo.InvariantCulture) };
         await using var executor = new ClaudeCodeTurnExecutor(cli.CreateOptions());
         var updates = new List<AgentTurnSessionUpdate>();
         Task<AgentTurnResponse> Run(AgentTurnRequest request) => executor.ExecuteTurnAsync(
@@ -1828,7 +1829,7 @@ public sealed class ClaudeCodeTurnExecutorTests
 
         // Weeks away: the usage says it, nothing warns.
         var first = await Run(CreateRequest([User("one")]));
-        Assert.AreEqual(DateTimeOffset.Parse("2026-12-24T03:01:53.159Z", System.Globalization.CultureInfo.InvariantCulture), first.Usage!.SignInExpiresAt);
+        Assert.AreEqual(weeksAway, first.Usage!.SignInExpiresAt);
         Assert.IsFalse(updates.Any(static update => update.Message?.Contains("sign-in", StringComparison.Ordinal) == true));
 
         // In its last days: one warning, which says how to sign in again; the next turn does not repeat it.

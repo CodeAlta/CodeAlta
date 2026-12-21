@@ -63,7 +63,7 @@ test("every built-in scene draws in the window: its shader compiles in WebGL1, i
     await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
     const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
-    browser = spawn(browserExecutable!, [...browserBaseArgs, `--user-data-dir=${join(root, "profile")}`, "--remote-debugging-port=0", "about:blank"],
+    browser = spawn(browserExecutable!, [...browserBaseArgs, "--enable-unsafe-swiftshader", `--user-data-dir=${join(root, "profile")}`, "--remote-debugging-port=0", "about:blank"],
       { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
     const port = await waitForBrowserPort(join(root, "profile"), browser);
     const pages: { type?: string; webSocketDebuggerUrl?: string }[] = await (await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(testLimit(10_000)) })).json();
@@ -126,6 +126,7 @@ test("every built-in scene draws in the window: its shader compiles in WebGL1, i
 
       assert.ok(descriptor.preview, "the scene names its thumbnail");
       if (updatePreviews && (!updateIds || updateIds.includes(id))) {
+        assert.ok(!shader || webgl, "cannot update the thumbnail of a shader scene without WebGL");
         const made = await evaluate<{ data: string; bytes: number } | null>(`builtInScenes.encode(${JSON.stringify(capture)}, ${maximumPreviewBytes})`);
         assert.ok(made, `no WebP of the thumbnail fits in ${maximumPreviewBytes} bytes`);
         await writeFile(join(folder, descriptor.preview), Buffer.from(made.data, "base64"));
@@ -134,7 +135,8 @@ test("every built-in scene draws in the window: its shader compiles in WebGL1, i
       const kept = await evaluate<{ difference: number; correlation: number; width: number; height: number }>(
         `builtInScenes.compare(${JSON.stringify(capture)}, ${JSON.stringify(`scenes/${id}/${descriptor.preview}?v=${stamp}-${Date.now()}`)})`);
       assert.deepEqual([kept.width, kept.height], [480, 270], "the thumbnail is 480 by 270");
-      assert.ok(kept.difference < 0.03 && kept.correlation > 0.9, `the thumbnail shows the scene as it is drawn (capture it again after a change): ${JSON.stringify(kept)}`);
+      if (!shader || webgl)
+        assert.ok(kept.difference < 0.03 && kept.correlation > 0.9, `the thumbnail shows the scene as it is drawn (capture it again after a change): ${JSON.stringify(kept)}`);
       assert.deepEqual(problems, [], "no browser errors");
     });
   } finally {

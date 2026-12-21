@@ -31,7 +31,7 @@ test("a pane without a scene is the pane alone; with one, the surfaces over the 
       + await readFile(new URL("../style.css", import.meta.url), "utf8") + await readFile(new URL("../timelineEmphasis/timelineEmphasis.css", import.meta.url), "utf8") + await readFile(new URL("./scenes.css", import.meta.url), "utf8"));
     const page = join(root, "fixture.html");
     await writeFile(page, '<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="style.css"></head><body><div id="root"></div><script src="fixture.js"></script></body></html>');
-    browser = spawn(browserExecutable!, [...browserBaseArgs, `--user-data-dir=${join(root, "profile")}`, "--remote-debugging-port=0", "about:blank"],
+    browser = spawn(browserExecutable!, [...browserBaseArgs, "--enable-unsafe-swiftshader", `--user-data-dir=${join(root, "profile")}`, "--remote-debugging-port=0", "about:blank"],
       { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
     const port = await waitForBrowserPort(join(root, "profile"), browser);
     const pages: { type?: string; webSocketDebuggerUrl?: string }[] = await (await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(testLimit(10_000)) })).json();
