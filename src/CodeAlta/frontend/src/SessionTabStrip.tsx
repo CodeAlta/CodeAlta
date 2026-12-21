@@ -480,14 +480,13 @@ export function SessionTabStrip({ state, snapshot, drafts, select, close, reopen
       // A press on a tab is the dock's, which may drag it: no mouse press follows for an open menu to close on.
       if (menu && !(event.target as HTMLElement).closest(".session-tab-popup")) setMenu(null);
       drag.down(event);
-      drag.keepTabBarPress(event);
     }} onPointerMoveCapture={drag.move} onPointerUpCapture={event => {
       // A release that waits to be a click says so later, and keeps until then the click it may be the second of.
       const clicked = drag.up(event);
       if (!drag.clickAwaited()) tabClicked(clicked, event.timeStamp);
     }}
     onPointerCancelCapture={drag.end} onLostPointerCapture={drag.end}
-    onMouseDownCapture={event => keepMiddleButtonFromTab(event, ".flexlayout__tab_button")}
+    onMouseDownCapture={event => { keepMiddleButtonFromTab(event, ".flexlayout__tab_button"); drag.keepTabBarPress(event); }}
     onMouseUpCapture={event => keepMiddleButtonFromTab(event, ".flexlayout__tab_button")}
     onDragStartCapture={event => {
       if ((event.target as HTMLElement).closest('.flexlayout__tab_button')) { event.preventDefault(); event.stopPropagation(); }

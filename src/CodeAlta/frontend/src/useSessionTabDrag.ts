@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent, type RefObject } from "react";
 import { Actions, Model, TabNode, TabSetNode, type Action } from "flexlayout-react";
 import { sessionTabDrop, type SessionTabDrop } from "./sessionTabDrag";
 import { modalDialogOpen } from "./modalDialogs";
@@ -126,20 +126,25 @@ export function useSessionTabDrag(root: RefObject<HTMLDivElement | null>, model:
     return drop;
   }
   /**
-   * Keeps a press in the tabs of a title-bar tab bar that the drag did not take from starting a move of the window.
-   * In a web view without `app-region` (WebKitGTK) the window is moved by the mouse press of a title-bar tab bar,
-   * which the desktop shell cancels: the compositor then keeps the release, and the close button and the selected
-   * tab never get their click. A press whose default is prevented has no mouse press, but its click still comes.
+   * Keeps a mouse press in the tabs of a title-bar tab bar from starting a move of the window. In a web view without
+   * `app-region` (WebKitGTK) the desktop shell moves the window on the mouse press of a drag region, which reaches it
+   * from the document, and cancels that press: the compositor then keeps the release, and the close button and the
+   * selected tab never get their click. The press stops at the dock, and its click still comes.
+   *
+   * It is the mouse press that is kept, not the pointer press: once the window was moved from the rest of the title
+   * bar, the web view never saw its release and takes the button as still held, and reports every press that follows
+   * as a move of the pointer, with no pointer press, until a release. Only the mouse press comes each time.
+   *
    * The gaps between the tabs and beside them, and the space around the buttons that end the bar, are kept too, as
    * the stylesheet keeps them where `app-region` exists: a press that misses a tab or a button by a pixel moves no
    * window. The buttons themselves are no part of the shell's drag region, and keep their mouse press.
    */
-  function keepTabBarPress(event: PointerEvent<HTMLDivElement>) {
-    if (event.defaultPrevented || event.button !== 0 || cssSupportsAppRegion()) return;
+  function keepTabBarPress(event: ReactMouseEvent<HTMLDivElement>) {
+    if (event.button !== 0 || cssSupportsAppRegion()) return;
     const target = event.target as HTMLElement;
     const kept = target.closest('[data-neoastra-drag-region] :is(.flexlayout__tabset_tabbar_inner, .flexlayout__tab_toolbar)');
     if (!kept || kept.classList.contains("flexlayout__tab_toolbar") && target.closest("button")) return;
-    event.preventDefault();
+    event.preventDefault(); event.stopPropagation();
     pressOutsidePopovers(event);
   }
   function down(event: PointerEvent<HTMLDivElement>) {
@@ -291,9 +296,10 @@ function cssSupportsAppRegion() {
 }
 
 /**
- * A press whose default is prevented has no mouse press: the popovers that close on a press outside them (a menu,
+ * A press whose default is prevented has no mouse press, and one stopped at the dock does not reach the document: the
+ * popovers that close on a press outside them (a menu,
  * the form of a review) are given one, or they stay open over the tab shown next and take its keyboard back.
  */
-function pressOutsidePopovers(event: PointerEvent<HTMLDivElement>) {
+function pressOutsidePopovers(event: PointerEvent<HTMLDivElement> | ReactMouseEvent<HTMLDivElement>) {
   event.currentTarget.ownerDocument.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: event.clientX, clientY: event.clientY }));
 }
