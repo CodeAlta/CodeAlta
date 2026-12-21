@@ -342,7 +342,7 @@ public sealed class SubscriptionUsageTests
     [TestMethod]
     public void Antigravity_ReadsTheWindowsOfEachGroupOfModels()
     {
-        // What `agy --print /usage --output-format json` writes (1.5.14).
+        // What `agy usage --output-format json` writes (1.6.1), as `agy --print /usage --output-format json` did (1.5.14).
         var reading = AntigravityAccountUsage.Parse("""
             {"conversation_id":"","status":"SUCCESS","response":"Gemini Models\tWeekly Limit Remaining\t97%\t2026-11-28T18:21:12Z\n","duration_seconds":0,"num_turns":0,
              "command":{"name":"usage","data":{"description":"Within each group, models share a weekly limit and a 5-hour limit.","groups":[
@@ -388,7 +388,7 @@ public sealed class SubscriptionUsageTests
         // An API key has no plan: the answer has no group.
         Assert.AreEqual(AgentSubscriptionUsageReading.Unavailable,
             AntigravityAccountUsage.Parse("""{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[]}}}""", string.Empty, Now)!.Status);
-        // A CLI too old to know /usage answers the prompt as a model would, or not in JSON.
+        // A CLI too old to know the command answers it as a prompt, as a model would, or not in JSON.
         Assert.IsNull(AntigravityAccountUsage.Parse("""{"status":"SUCCESS","response":"I do not know /usage."}""", string.Empty, Now));
         Assert.IsNull(AntigravityAccountUsage.Parse("unknown flag: --output-format", string.Empty, Now));
     }
@@ -454,6 +454,46 @@ public sealed class SubscriptionUsageTests
         // Unaddressable explicit flag returns NotAvailable without spawning.
         var unsupported = await AntigravityAccountUsage.ReadAsync(scriptPath, dataDir, ["acp", "--app-data-dir", "other"], null, CancellationToken.None);
         Assert.AreEqual(AgentSubscriptionUsageReading.Unavailable, unsupported.Status);
+    }
+
+    [TestMethod]
+    public async Task AntigravityUsage_AsksTheUsageCommand_WhichStartsNoSignIn()
+    {
+        using var temp = new TempDirectory();
+
+        // A signed-out CLI answers its usage command with an error and exits. Asked as a prompt (`--print /usage`), it
+        // starts a sign-in and opens the browser on it (1.6.1): the marker stands for that.
+        var markerPath = Path.Combine(temp.Path, "sign-in-started.txt");
+        var scriptPath = Path.Combine(temp.Path, OperatingSystem.IsWindows() ? "fake-agy.cmd" : "fake-agy.sh");
+        if (OperatingSystem.IsWindows())
+        {
+            File.WriteAllText(scriptPath, $$$$"""
+                @echo off
+                if "%~1 %~2 %~3"=="usage --output-format json" goto usage
+                > "{{{{markerPath}}}}" echo %*
+                exit /b 0
+                :usage
+                echo Error: Please sign in to view account usage. Launch the CLI without arguments to sign in. 1>&2
+                exit /b 1
+                """);
+        }
+        else
+        {
+            File.WriteAllText(scriptPath, $$$$"""
+                #!/bin/sh
+                if [ "$*" = "usage --output-format json" ]; then
+                  echo "Error: Please sign in to view account usage. Launch the CLI without arguments to sign in." >&2
+                  exit 1
+                fi
+                printf '%s' "$*" > "{{{{markerPath}}}}"
+                """);
+            File.SetUnixFileMode(scriptPath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        var reading = await AntigravityAccountUsage.ReadAsync(scriptPath, CancellationToken.None);
+
+        Assert.AreEqual(AgentSubscriptionUsageReading.SignedOut, reading.Status);
+        Assert.IsFalse(File.Exists(markerPath), "The CLI was asked for its usage as a prompt, which starts a sign-in when it is signed out.");
     }
 
     [TestMethod]

@@ -118,10 +118,10 @@ public static class AntigravityCli
     }
 
     /// <summary>
-    /// Resolves the <c>HOME</c>/<c>USERPROFILE</c> directory for <c>agy --print /usage</c> so it matches the effective
+    /// Resolves the <c>HOME</c>/<c>USERPROFILE</c> directory for <c>agy usage</c> so it matches the effective
     /// profile of <c>agy acp</c> (honoring explicit <c>--gemini-dir</c> / <c>--app-data-dir</c> flags before
     /// <paramref name="dataDirectory"/>). Returns <see langword="false"/> when explicit flags select a layout that
-    /// <c>agy --print /usage</c> cannot target without risking reading the wrong account.
+    /// <c>agy usage</c> cannot target without risking reading the wrong account.
     /// </summary>
     internal static bool TryResolveUsageProfile(
         string? dataDirectory,
@@ -134,7 +134,7 @@ public static class AntigravityCli
         isolated = false;
         var args = arguments is null ? [] : arguments as IReadOnlyList<string> ?? [.. arguments];
 
-        // `agy --print /usage` always reads `<HOME>/.gemini/antigravity-cli`: a custom --app-data-dir cannot be addressed by HOME.
+        // `agy usage` always reads `<HOME>/.gemini/antigravity-cli`: a custom --app-data-dir cannot be addressed by HOME.
         if (TryGetFlagValue(args, "--app-data-dir", "--app_data_dir") is { Length: > 0 } appDataDir &&
             !string.Equals(appDataDir.Trim(), "antigravity-cli", StringComparison.OrdinalIgnoreCase))
         {
@@ -248,8 +248,9 @@ public static class AntigravityCli
 /// <summary>
 /// Reads what a Google AI plan has left for Antigravity by asking the Antigravity CLI, which is the one that knows
 /// the account: for each group of models, the five-hour window and the week. A short-lived process answers
-/// (<c>agy --print /usage --output-format json</c>) and exits; no model is called, and CodeAlta never reads the
-/// credentials of the CLI.
+/// (<c>agy usage --output-format json</c>, since 1.5.22 of the CLI) and exits; no model is called, and CodeAlta never
+/// reads the credentials of the CLI. Signed out, the command says so and exits, where the prompt
+/// <c>agy --print /usage</c> starts a sign-in and opens the browser on it.
 /// </summary>
 public static class AntigravityAccountUsage
 {
@@ -300,7 +301,7 @@ public static class AntigravityAccountUsage
     /// <param name="arguments">Optional arguments configured on the ACP provider, used to honor explicit profile flags.</param>
     /// <param name="environmentVariables">Optional environment variables configured on the provider.</param>
     /// <param name="cancellationToken">Stops the reading.</param>
-    /// <returns>The usage; that the CLI is missing or not signed in; or not available when its account has no limits or uses a layout <c>/usage</c> cannot target.</returns>
+    /// <returns>The usage; that the CLI is missing or not signed in; or not available when its account has no limits or uses a layout <c>agy usage</c> cannot target.</returns>
     /// <exception cref="ArgumentException"><paramref name="executable"/> is blank.</exception>
     /// <exception cref="InvalidOperationException">The CLI did not answer, or answered with something else than its usage.</exception>
     /// <exception cref="OperationCanceledException">The reading was canceled.</exception>
@@ -323,14 +324,14 @@ public static class AntigravityAccountUsage
             return AgentSubscriptionUsageReading.NoTool;
         }
 
-        // The process works in the profile of the user, or the provider's isolated data folder when configured: /usage opens no conversation.
+        // The process works in the profile of the user, or the provider's isolated data folder when configured: it opens no conversation.
         if (usageHome is not null)
         {
             Directory.CreateDirectory(usageHome);
         }
 
         var workingDirectory = usageHome ?? (string.IsNullOrWhiteSpace(home) ? Environment.CurrentDirectory : home);
-        var start = new ProcessStartInfo(executable, ["--print", "/usage", "--output-format", "json"])
+        var start = new ProcessStartInfo(executable, ["usage", "--output-format", "json"])
         {
             WorkingDirectory = workingDirectory,
         };
@@ -354,39 +355,7 @@ public static class AntigravityAccountUsage
             start.Environment["USERPROFILE"] = usageHome;
         }
 
-        var promptedForSignIn = false;
-        var run = await ProcessRunner.RunAsync(start, Timeout, input: null, async (process, token) =>
-        {
-            var written = process.StandardOutput.ReadToEndAsync(token);
-            var errors = new System.Text.StringBuilder();
-            try
-            {
-                while (await process.StandardError.ReadLineAsync(token).ConfigureAwait(false) is { } line)
-                {
-                    if (errors.Length > 0)
-                    {
-                        errors.Append('\n');
-                    }
-
-                    errors.Append(line);
-                    if (LooksSignedOut(line))
-                    {
-                        // It waits for an answer nobody gives.
-                        promptedForSignIn = true;
-                        process.Kill();
-                        break;
-                    }
-                }
-
-                return (Output: await written.ConfigureAwait(false), Error: errors.ToString());
-            }
-            catch
-            {
-                try { await written.ConfigureAwait(false); }
-                catch (Exception exception) when (exception is OperationCanceledException or IOException or ObjectDisposedException or InvalidOperationException) { }
-                throw;
-            }
-        }, cancellationToken).ConfigureAwait(false);
+        var run = await ProcessRunner.RunAsync(start, Timeout, cancellationToken).ConfigureAwait(false);
         if (run.Status == ProcessRunStatus.NotStarted)
         {
             return AgentSubscriptionUsageReading.NoTool;
@@ -394,22 +363,10 @@ public static class AntigravityAccountUsage
 
         if (run.Status == ProcessRunStatus.TimedOut)
         {
-            if (promptedForSignIn)
-            {
-                return AgentSubscriptionUsageReading.NotSignedIn;
-            }
-
             throw new InvalidOperationException($"The Antigravity CLI at '{executable}' did not answer.");
         }
 
-        var (output, error) = run.Output;
-
-        if (promptedForSignIn && !output.Contains("\"groups\"", StringComparison.Ordinal))
-        {
-            return AgentSubscriptionUsageReading.NotSignedIn;
-        }
-
-        return Parse(output, error, DateTimeOffset.UtcNow)
+        return Parse(run.StandardOutput, run.StandardError, DateTimeOffset.UtcNow)
             ?? throw new InvalidOperationException($"The Antigravity CLI at '{executable}' did not answer with its usage (exit code {run.ExitCode}).");
     }
 
