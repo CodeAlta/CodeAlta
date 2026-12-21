@@ -311,6 +311,10 @@ og_type: website
     <p>A workspace you can inspect, extend and make your own.</p>
   </div>
   <div class="alta-highlight-grid">
+    <article class="alta-highlight alta-highlight-wide">
+      <div class="alta-highlight-copy"><span class="alta-kicker">Yours by design</span><h3>Work with a view.</h3><p>Put a living scene behind your sessions: a lighthouse in a storm, an aurora over a frozen lake, neon in the rain. Choose one of 24 built-in scenes with <code>/scene</code>, give each space or project its own, or ask an agent to create one.</p><a href="{{site.basepath}}/docs/workspace/scenes/">See the scenes <i class="bi bi-arrow-right" aria-hidden="true"></i></a></div>
+      <img src="{{site.basepath}}/img/alta-desktop-scene-lighthouse.webp" alt="A Markdig session in CodeAlta Desktop over the Lighthouse Storm scene: a lit lighthouse among breaking waves behind the translucent conversation and prompt" width="2400" height="1500" loading="lazy">
+    </article>
     <article class="alta-highlight">
       <div class="alta-highlight-copy"><span class="alta-kicker">Transparent by design</span><h3>See the work, not just the answer.</h3><p>Choose how much each session may do on its own: ask first, accept edits or run freely, and turn off the tools it should not use. Read tool inputs and outputs, review modified files and follow live commands.</p><a href="{{site.basepath}}/docs/workspace/prompt/#timeline">Inside the timeline <i class="bi bi-arrow-right" aria-hidden="true"></i></a></div>
       <img src="{{site.basepath}}/img/alta-desktop-modified-files.webp" alt="A source diff showing the exact lines an agent changed" width="2400" height="1500" loading="lazy">

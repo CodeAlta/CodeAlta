@@ -1055,6 +1055,7 @@ a.alta-card,
   }
 }
 .alta-highlight-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.5rem; }
+.alta-highlight-wide { grid-column: 1 / -1; }
 .alta-highlight {
   display: flex;
   flex-direction: column;
