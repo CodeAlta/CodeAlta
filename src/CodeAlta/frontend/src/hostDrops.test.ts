@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ClipboardLimitError, needsFilePaste, readClipboardFiles, deliverHostDrop, dropSurface, hostDropEvent, readHostDrop, slideHostDropEvent, type HostDropDetail, type SlideHostDropDetail } from "./hostDrops";
+import { ClipboardLimitError, isImageOnlyHtml, needsFilePaste, readClipboardFiles, deliverHostDrop, dropSurface, hostDropEvent, readHostDrop, slideHostDropEvent, type HostDropDetail, type SlideHostDropDetail } from "./hostDrops";
 import { AttachmentError, attachmentLimits } from "./promptImages";
 
 const id = (n: number) => n.toString(16).padStart(32, "0");
@@ -30,6 +30,25 @@ test("only a trusted Linux paste of files or an image without text needs the nat
   assert.equal(needsFilePaste(true, ["image/png"], 0, "Win32"), false);
   for (const types of [["text/plain"], ["text/plain", ...uri], ["text/html", ...uri], ["text/plain", "image/png"], ["text/html"]])
     assert.equal(needsFilePaste(true, types, 0, "Linux"), false);
+});
+
+test("a Linux paste of an image copied from a web page needs the native clipboard, rich text does not", () => {
+  const copiedImage = '<meta http-equiv="content-type" content="text/html; charset=utf-8"><img src="https://images.example.com/cat.jpg" alt="A cat">';
+  assert.equal(needsFilePaste(true, ["text/html"], 0, "Linux x86_64", copiedImage), true);
+  assert.equal(needsFilePaste(true, ["text/html"], 0, "Win32", copiedImage), false);
+  assert.equal(needsFilePaste(false, ["text/html"], 0, "Linux", copiedImage), false);
+  assert.equal(needsFilePaste(true, ["text/html", "text/plain"], 0, "Linux", copiedImage), false);
+  assert.equal(needsFilePaste(true, ["text/html"], 0, "Linux", "<p>Release notes</p>"), false);
+  assert.equal(needsFilePaste(true, ["text/html"], 0, "Linux", '<p>See <img src="chart.png"> for the totals</p>'), false);
+});
+
+test("only HTML that shows nothing but images counts as a copied image", () => {
+  assert.equal(isImageOnlyHtml('<img src="a.png">'), true);
+  assert.equal(isImageOnlyHtml('<html><body><!--StartFragment--><div>&nbsp;<img src="a.png"/></div><!--EndFragment--></body></html>'), true);
+  assert.equal(isImageOnlyHtml('<style>p { color: red }</style><img src="a.png">'), true);
+  assert.equal(isImageOnlyHtml(""), false);
+  assert.equal(isImageOnlyHtml("<p>No picture here</p>"), false);
+  assert.equal(isImageOnlyHtml('<figure><img src="a.png"><figcaption>Sales by month</figcaption></figure>'), false);
 });
 
 test("a native paste reads files by id in order and stops when the draft changes", async () => {

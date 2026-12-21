@@ -9,7 +9,8 @@ export { ClipboardLimitError };
 export function promptFilePaste(event: ClipboardEvent<HTMLElement>): File[] | "clipboard" | null {
   const { files, types } = event.clipboardData;
   if (files.length) return Array.from(files);
-  return needsFilePaste(event.isTrusted, types, files.length, navigator.platform) ? "clipboard" : null;
+  const html = types.length === 1 && types[0] === "text/html" ? event.clipboardData.getData("text/html") : "";
+  return needsFilePaste(event.isTrusted, types, files.length, navigator.platform, html) ? "clipboard" : null;
 }
 
 /** Prepare a single batch for the captured draft, preserving filenames from the file manager. */
