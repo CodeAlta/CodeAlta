@@ -92,7 +92,7 @@ Click a card to open the page of its space. Each tab of the page says what its s
 | **Projects** | The projects of the space | How many |
 | **Resources** | The providers, MCP servers, skills, agent prompts and plugins its sessions can use (see [What a space has](#what-a-space-has)) | What it has, or **All shared** |
 | **New sessions** | The agent prompt, model tiers, fallback and Adaptive settings | The prompt, **Own model tiers**, **Own Adaptive settings** or **Usual settings** |
-| **Appearance** | The space's [session scene](workspace/settings.md#session-scenes), theme, color scheme and surface opacity overrides | The scene or theme override, or **Usual settings** |
+| **Appearance** | The space's [session scene](workspace/scenes.md), theme, color scheme and surface opacity overrides | The scene or theme override, or **Usual settings** |
 | **Tools** | The built-in tools its sessions do without | How many are off |
 | **Identity** | Its Git, GitHub and Jira identity and its CLI profiles (see [Identity](#identity)) | The email, or **Usual settings** |
 

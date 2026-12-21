@@ -76,7 +76,7 @@ The [install script](getting-started.md#install) installs CodeAlta Desktop (`alt
   <tbody>
     <tr class="alta-compare-group"><th scope="rowgroup" colspan="3">Application</th></tr>
     <tr><th scope="row">Settings</th><td>{{ alta_yes }} <small>One window, a page per area</small></td><td>{{ alta_yes }} <small>A dialog per area</small></td></tr>
-    <tr><th scope="row">Appearance</th><td>{{ alta_yes }} <small>Light, dark or system, 13 color schemes</small></td><td>{{ alta_yes }} <small>Terminal themes</small></td></tr>
+    <tr><th scope="row">Appearance</th><td>{{ alta_yes }} <small>Light, dark or system, 13 color schemes, 24 session scenes</small></td><td>{{ alta_yes }} <small>Terminal themes</small></td></tr>
     <tr><th scope="row">Keeps running in the notification area</th><td>{{ alta_yes }}</td><td>{{ alta_no }}</td></tr>
     <tr><th scope="row">Update and restart from the app</th><td>{{ alta_yes }}</td><td>{{ alta_no }} <small>Shows the command to run</small></td></tr>
     <tr><th scope="row">Works without a Nerd Font</th><td>{{ alta_yes }}</td><td>{{ alta_no }}</td></tr>

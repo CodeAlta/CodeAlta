@@ -6,7 +6,7 @@ title: Workspace
 
 The CodeAlta window holds your projects, your sessions and the tools around them. It is keyboard-first: most popups close back to the prompt. In CodeAlta Desktop, a character typed while nothing that takes text has the keyboard (after a click on the timeline, a button or a row, or `Esc`) is written in the prompt, which takes the keyboard. `/` there opens the search of the commands when the prompt is empty, as it does in the prompt. The **Desktop / TUI** switch on a screenshot shows each app; [Desktop and TUI](../desktop-and-tui.md) lists the differences.
 
-See also [the prompt and the timeline](prompt.md), [code, changes and terminals](code.md) and [Settings](settings.md).
+See also [the prompt and the timeline](prompt.md), [code, changes and terminals](code.md), [session scenes](scenes.md) and [Settings](settings.md).
 
 ## The window
 
