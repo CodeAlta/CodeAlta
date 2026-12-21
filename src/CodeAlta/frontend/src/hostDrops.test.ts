@@ -16,14 +16,19 @@ test("a files-dropped notice is read only when it is well formed", () => {
     assert.equal(readHostDrop(value), null, JSON.stringify(value));
 });
 
-test("only a trusted Linux URI-only paste needs the native clipboard", () => {
+test("only a trusted Linux paste of files or an image without text needs the native clipboard", () => {
   const uri = ["text/uri-list"];
   assert.equal(needsFilePaste(true, uri, 0, "Linux x86_64"), true);
   assert.equal(needsFilePaste(false, uri, 0, "Linux"), false);
   for (const platform of ["Win32", "MacIntel"])
     assert.equal(needsFilePaste(true, uri, 0, platform), false);
   assert.equal(needsFilePaste(true, uri, 1, "Linux"), false);
-  for (const types of [["Files"], ["text/plain"], ["text/plain", ...uri], ["text/html", ...uri], []])
+  for (const types of [["image/png"], ["text/html", "image/png"], ["Files"], []])
+    assert.equal(needsFilePaste(true, types, 0, "Linux"), true);
+  assert.equal(needsFilePaste(true, ["image/png"], 1, "Linux"), false);
+  assert.equal(needsFilePaste(false, ["image/png"], 0, "Linux"), false);
+  assert.equal(needsFilePaste(true, ["image/png"], 0, "Win32"), false);
+  for (const types of [["text/plain"], ["text/plain", ...uri], ["text/html", ...uri], ["text/plain", "image/png"], ["text/html"]])
     assert.equal(needsFilePaste(true, types, 0, "Linux"), false);
 });
 

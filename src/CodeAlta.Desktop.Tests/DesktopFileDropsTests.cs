@@ -47,6 +47,58 @@ public sealed class DesktopFileDropsTests
     }
 
     [TestMethod]
+    public async Task Paste_OffersAClipboardImageOnce_WhenTheClipboardHoldsNoFiles()
+    {
+        // Arrange
+        byte[] png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3];
+        var clipboard = new NeoFakeClipboard();
+        var service = new DesktopShellService { Drops = new(), Clipboard = clipboard };
+        await clipboard.WriteAsync(NeoClipboardFormat.Png, png, CancellationToken.None);
+
+        // Act
+        var files = (await service.PasteFilesAsync(new(), CancellationToken.None)).Files;
+        var read = await service.Drops!.ReadAsync(files.Single().Id, CancellationToken.None);
+        var readAgain = await service.Drops.ReadAsync(files.Single().Id, CancellationToken.None);
+
+        // Assert
+        Assert.AreEqual(DesktopShellService.PastedImageName, files[0].Name);
+        Assert.AreEqual(png.Length, files[0].Size);
+        Assert.AreEqual("ok", read.Status);
+        Assert.AreEqual("image/png", read.MediaType);
+        Assert.AreEqual(Convert.ToBase64String(png), read.Base64);
+        Assert.AreEqual("not_found", readAgain.Status);
+    }
+
+    [TestMethod]
+    public async Task Paste_IgnoresClipboardImageContentThatIsNotAPng()
+    {
+        // Arrange
+        var clipboard = new StubClipboard(() => NeoDesktopResult<byte[]>.Success("GIF89a"u8.ToArray()));
+        var service = new DesktopShellService { Drops = new(), Clipboard = clipboard };
+
+        // Act
+        var files = (await service.PasteFilesAsync(new(), CancellationToken.None)).Files;
+
+        // Assert
+        Assert.IsEmpty(files);
+    }
+
+    [TestMethod]
+    public async Task TakeContent_KeepsOnlyTheLatestPastedImage()
+    {
+        // Arrange
+        var drops = new DesktopFileDrops();
+
+        // Act
+        var older = drops.TakeContent("image.png", [1]);
+        var newer = drops.TakeContent("image.png", [2]);
+
+        // Assert
+        Assert.AreEqual("not_found", (await drops.ReadAsync(older.Id, CancellationToken.None)).Status);
+        Assert.AreEqual(Convert.ToBase64String([2]), (await drops.ReadAsync(newer.Id, CancellationToken.None)).Base64);
+    }
+
+    [TestMethod]
     public async Task Paste_RejectsMissingServicesMalformedPayloadsRemotePathsAndExcessItems()
     {
         Assert.IsEmpty((await new DesktopShellService().PasteFilesAsync(new(), CancellationToken.None)).Files);

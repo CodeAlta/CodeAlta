@@ -27,7 +27,7 @@ internal sealed class DesktopFileDrops
 
     private readonly Lock _gate = new();
     // The files that wait for the page, each with the number of its drop: the smallest is the oldest.
-    private readonly Dictionary<string, (string Path, string Name, DateTimeOffset Expires, long Sequence)> _files = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string Path, byte[]? Content, string Name, DateTimeOffset Expires, long Sequence)> _files = new(StringComparer.Ordinal);
     private long _sequence;
     private readonly TimeProvider _time;
     private readonly Func<string, Stream> _open;
@@ -124,16 +124,37 @@ internal sealed class DesktopFileDrops
         var dropped = new DesktopShellDroppedFile[files.Count];
         lock (_gate)
         {
-            foreach (var expired in _files.Where(entry => entry.Value.Expires <= now).Select(static entry => entry.Key).ToArray()) _files.Remove(expired);
+            RemoveExpired(now);
             for (var index = 0; index < files.Count; index++)
-            {
-                var id = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
-                if (_files.Count >= MaximumPendingFiles) _files.Remove(_files.MinBy(static entry => entry.Value.Sequence).Key);
-                _files[id] = (files[index].Path, files[index].Name, now + Lifetime, ++_sequence);
-                dropped[index] = new(id, files[index].Name, (int)Math.Min(files[index].Size, int.MaxValue));
-            }
+                dropped[index] = Add(files[index].Path, null, files[index].Name, files[index].Size, now);
         }
         return new(x, y, [.. folders], dropped);
+    }
+
+    internal DesktopShellDroppedFile TakeContent(string name, byte[] content)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentNullException.ThrowIfNull(content);
+        var now = _time.GetUtcNow();
+        lock (_gate)
+        {
+            RemoveExpired(now);
+            foreach (var held in _files.Where(static entry => entry.Value.Content is not null).Select(static entry => entry.Key).ToArray()) _files.Remove(held);
+            return Add(string.Empty, content, name, content.Length, now);
+        }
+    }
+
+    private void RemoveExpired(DateTimeOffset now)
+    {
+        foreach (var expired in _files.Where(entry => entry.Value.Expires <= now).Select(static entry => entry.Key).ToArray()) _files.Remove(expired);
+    }
+
+    private DesktopShellDroppedFile Add(string path, byte[]? content, string name, long size, DateTimeOffset now)
+    {
+        var id = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+        if (_files.Count >= MaximumPendingFiles) _files.Remove(_files.MinBy(static entry => entry.Value.Sequence).Key);
+        _files[id] = (path, content, name, now + Lifetime, ++_sequence);
+        return new(id, name, (int)Math.Min(size, int.MaxValue));
     }
 
     /// <summary>
@@ -143,11 +164,17 @@ internal sealed class DesktopFileDrops
     /// </summary>
     internal async Task<DesktopShellDroppedFileResponse> ReadAsync(string? id, CancellationToken cancellationToken)
     {
-        (string Path, string Name, DateTimeOffset Expires, long Sequence) file;
+        (string Path, byte[]? Content, string Name, DateTimeOffset Expires, long Sequence) file;
         lock (_gate)
         {
             if (id is null || !_files.Remove(id, out file)) return new("not_found", null, null, null);
             if (file.Expires <= _time.GetUtcNow()) return new("not_found", null, null, null);
+        }
+        if (file.Content is { } held)
+        {
+            return held.Length > MaximumFileBytes
+                ? new("too_large", file.Name, null, null)
+                : new("ok", file.Name, AgentAttachedFiles.FindMediaType(held, file.Name), Convert.ToBase64String(held));
         }
         try
         {

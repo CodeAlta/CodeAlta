@@ -266,36 +266,57 @@ internal sealed class DesktopShellService
 
     /// <summary>
     /// WebKitGTK exposes a file-manager paste as an empty URI list. Read only the native file-list format,
-    /// never paths supplied by the page. Return the same single-use ids as a drop, without folder paths.
+    /// else a PNG image, never paths supplied by the page. Return the same single-use ids as a drop, without folder paths.
     /// </summary>
     [NeoRpcMethod("pasteFiles")]
     public async Task<DesktopShellPasteFilesResponse> PasteFilesAsync(DesktopShellRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (Clipboard is null || Drops is null) return new([]);
-        NeoDesktopResult<byte[]> result;
+        if (await ReadClipboardAsync(Clipboard, NeoClipboardFormat.FileList, cancellationToken).ConfigureAwait(false) is { } fileList)
+        {
+            var listed = PastedFileList(fileList, Drops);
+            if (listed.Length > 0) return new(listed);
+        }
+        if (await ReadClipboardAsync(Clipboard, NeoClipboardFormat.Png, cancellationToken).ConfigureAwait(false) is { } image && IsPng(image))
+            return new([Drops.TakeContent(PastedImageName, image)]);
+        return new([]);
+    }
+
+    internal const string PastedImageName = "image.png";
+
+    private static ReadOnlySpan<byte> PngSignature => [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+
+    private static bool IsPng(byte[] content) => content.AsSpan().StartsWith(PngSignature);
+
+    private static async Task<byte[]?> ReadClipboardAsync(INeoClipboard clipboard, NeoClipboardFormat format, CancellationToken cancellationToken)
+    {
         try
         {
-            result = await Clipboard.ReadAsync(NeoClipboardFormat.FileList, cancellationToken).ConfigureAwait(false);
+            var result = await clipboard.ReadAsync(format, cancellationToken).ConfigureAwait(false);
+            return result.Status == NeoDesktopStatus.Success && result.Value is { Length: > 0 } bytes ? bytes : null;
         }
         catch (Exception exception) when (exception is InvalidOperationException or ObjectDisposedException)
         {
-            return new([]);
+            return null;
         }
-        if (result.Status != NeoDesktopStatus.Success || result.Value is not { Length: > 0 } bytes) return new([]);
+    }
+
+    private static DesktopShellDroppedFile[] PastedFileList(byte[] bytes, DesktopFileDrops drops)
+    {
         try
         {
             using var document = JsonDocument.Parse(bytes);
             var list = document.RootElement;
-            if (list.ValueKind != JsonValueKind.Array || list.GetArrayLength() > DesktopFileDrops.MaximumPendingFiles) return new([]);
+            if (list.ValueKind != JsonValueKind.Array || list.GetArrayLength() > DesktopFileDrops.MaximumPendingFiles) return [];
             // NeoAstra decodes remote file URIs as UNC paths. Accept only local absolute Linux paths.
             var paths = list.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.String)
                 .Select(item => item.GetString()!).Where(path => path.StartsWith('/') && !path.StartsWith("//", StringComparison.Ordinal));
-            return new(Drops.Take(0, 0, paths)?.Files ?? []);
+            return drops.Take(0, 0, paths)?.Files ?? [];
         }
         catch (JsonException)
         {
-            return new([]);
+            return [];
         }
     }
 

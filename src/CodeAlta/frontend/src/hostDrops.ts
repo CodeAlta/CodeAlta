@@ -35,10 +35,14 @@ type ReadDroppedFile = (request: { id: string }) => Promise<unknown>;
 /** Makes a file the attachment it becomes in a prompt: an image as a PNG, any other file as it is (`readAttachedFile`). */
 export type NormalizeDroppedFile = (file: File) => Promise<SessionPromptImage>;
 
-// WebKitGTK reports Dolphin files as a URI list but withholds both the URIs and File objects.
-// Never intercept links with a text representation, ordinary text, screenshots or synthetic paste events.
+// WebKitGTK reports Dolphin files as a URI list and screenshots as image data, but withholds the URIs, the image and File objects.
+// Never intercept links with a text representation, ordinary text or synthetic paste events.
 export function needsFilePaste(trusted: boolean, types: readonly string[], count: number, platform: string): boolean {
-  return trusted && platform.startsWith("Linux") && count === 0 && types.length === 1 && types[0] === "text/uri-list";
+  if (!trusted || !platform.startsWith("Linux") || count !== 0 || types.includes("text/plain")) return false;
+  const uriOnly = types.length === 1 && types[0] === "text/uri-list";
+  const image = types.some(type => type.startsWith("image/"));
+  const nothingReadable = types.every(type => type === "Files");
+  return uriOnly || image || nothingReadable;
 }
 
 /** Raised when pasted clipboard files would exceed the total attachment limit of a prompt. */
