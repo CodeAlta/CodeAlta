@@ -1,19 +1,19 @@
 {
   "libraries": {
     "markdown-it@15": {
-      "version": "15.1.1",
+      "version": "15.2.0",
       "license": "MIT",
       "files": {
         "LICENSE": "792c48c5a849a15fdf9e37e8bcf9e6d1dd13b32b46c642a748a0a46a9919d473",
-        "markdown-it.min.js": "477bf88cf6f75fe1d90c7e9f64e6494b4bb5f61c8502a13ac85257ec803f2d1c"
+        "markdown-it.min.js": "4e22618f13a4e5ed03233c744cc7f4fbf39fb37904af7afed1828cf4329e3cbc"
       }
     },
     "dompurify@3": {
-      "version": "3.5.1",
+      "version": "3.5.2",
       "license": "(MPL-2.0 OR Apache-2.0)",
       "files": {
         "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-        "purify.min.js": "a13be6d8a4a810f42894a3112b219d642e403146100afee22d923a0ae9476d64"
+        "purify.min.js": "4393b00a2550753ce7ea2b54034f88d9a0759242af9d28c4315823ee52aaf4f9"
       }
     },
     "katex@0": {
