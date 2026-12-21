@@ -407,7 +407,7 @@ public sealed class DesktopAppUpdateTests
             var proceed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var applied = new List<StagedDesktopUpdate>();
             var canceledApply = 0;
-            var failFirst = false;
+            var canceledRestart = new TaskCompletionSource<(string Restart, string State, string Cancel)>(TaskCreationOptions.RunContinuationsAsynchronously);
 
             await using var service = new AppUpdateService("1.2.0", Latest("1.3.0-beta.1", newer: true), _ => true)
             {
@@ -417,7 +417,6 @@ public sealed class DesktopAppUpdateTests
                     Assert.AreEqual("1.3.0-beta.1", version);
                     onProgress(new("downloading", 500, 1000));
                     await proceed.Task.WaitAsync(token);
-                    if (failFirst) throw new HttpRequestException("offline");
                     onProgress(new("installing", 1000, 1000));
                     return fakeStaged;
                 },
@@ -431,7 +430,6 @@ public sealed class DesktopAppUpdateTests
 
             // Stream state transitions via WatchAsync.
             using var watchCts = new CancellationTokenSource();
-            var states = new List<AppUpdateInstallState>();
             var sawDownloading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var sawReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var watching = Task.Run(async () =>
@@ -440,7 +438,6 @@ public sealed class DesktopAppUpdateTests
                 {
                     await foreach (var state in service.WatchAsync(watchCts.Token))
                     {
-                        states.Add(state);
                         if (state.State == "downloading" && state.ReceivedBytes == 500) sawDownloading.TrySetResult();
                         if (state.State == "ready") sawReady.TrySetResult();
                     }
@@ -453,21 +450,26 @@ public sealed class DesktopAppUpdateTests
 
             Assert.AreEqual("started", (await service.InstallAsync(new(), CancellationToken.None)).Status);
             await sawDownloading.Task.WithinAsync(TestTime.Seconds(5));
+
+            // Restart and cancel while the worker is still publishing ready, before it returns from preparation.
+            using var subscription = service.Subscribe(state =>
+            {
+                if (state.State != "ready" || applied.Count != 0) return;
+                var restart = service.Restart(new()).Status;
+                var restarting = service.CurrentInstallState.State;
+                var cancel = service.CancelInstallation(new()).Status;
+                canceledRestart.SetResult((restart, restarting, cancel));
+            });
             proceed.TrySetResult();
+            Assert.AreEqual(("started", "restarting", "ok"), await canceledRestart.Task.WithinAsync(TestTime.Seconds(5)));
+            Assert.AreEqual(1, applied.Count);
+            Assert.AreEqual(1, canceledApply);
             await sawReady.Task.WithinAsync(TestTime.Seconds(5));
             Assert.AreEqual("ready", service.CurrentInstallState.State);
             Assert.AreEqual("1.3.0-beta.1", service.CurrentInstallState.Version);
             Assert.AreEqual("ready", (await service.InstallAsync(new(), CancellationToken.None)).Status, "already staged");
 
-            // Restart invokes ApplyStaged and transitions to restarting.
-            Assert.AreEqual("started", service.Restart(new()).Status);
-            Assert.AreEqual("restarting", service.CurrentInstallState.State);
-            Assert.AreEqual(1, applied.Count);
-
-            // Canceling exit prompt cancels helper and restores ready state without re-downloading.
-            Assert.AreEqual("ok", service.CancelInstallation(new()).Status);
-            Assert.AreEqual(1, canceledApply);
-            Assert.AreEqual("ready", service.CurrentInstallState.State);
+            // Canceling the exit prompt keeps the staged update available for another restart.
             Assert.AreEqual("started", service.Restart(new()).Status);
             Assert.AreEqual(2, applied.Count);
 

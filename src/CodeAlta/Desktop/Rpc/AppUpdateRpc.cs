@@ -439,6 +439,9 @@ internal sealed class AppUpdateService : IAsyncDisposable
             {
                 if (!_closed && ReferenceEquals(_installCancellation, cts) && !cts.IsCancellationRequested)
                 {
+                    // A restart can be requested and canceled as soon as ready is visible. Cancellation
+                    // must then reach the restart helper, not the preparation that just finished.
+                    _installCancellation = null;
                     _staged = staged;
                     var finalBytes = Math.Max(lastTotal, _installState.ReceivedBytes);
                     _installState = new("ready", staged.Version, finalBytes, finalBytes, null);
@@ -489,7 +492,7 @@ internal sealed class AppUpdateService : IAsyncDisposable
         }
     }
 
-    private IDisposable Subscribe(Action<AppUpdateInstallState> observer)
+    internal IDisposable Subscribe(Action<AppUpdateInstallState> observer)
     {
         AppUpdateInstallState snapshot;
         lock (_gate)
