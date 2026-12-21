@@ -135,11 +135,21 @@ Your schemes are files in `~/.alta/color-schemes/`, which you can copy, share or
 
 CodeAlta Desktop can render a **scene** behind new-session drafts and conversation tabs: a static image (SVG, WebP, PNG, JPEG or AVIF), an optional animation shader over it (such as aurora, rain, falling petals, snow, glowing masks or signal pulses), or a pure theme-adaptive shader. Scenes are **None** by default and add no rendering or GPU cost when turned off.
 
+<figure class="alta-figure my-4">
+  <img src="{{site.basepath}}/img/alta-desktop-scene-session.webp" alt="CodeAlta Desktop showing a Markdig session with the Crystal Grotto scene behind translucent conversation cards and prompt bar" loading="lazy">
+  <figcaption class="small text-secondary mt-2">A session with the <strong>Crystal Grotto</strong> built-in scene: translucent conversation cards, frosted activity rows and prompt bar keep text readable over animated artwork.</figcaption>
+</figure>
+
 Open **Settings > Appearance > Scene** and click **Choose scene…** (or run `/scene` from the command palette) to browse the 24 built-in scenes — spanning scenic landscapes, all four seasons, atmospheric illustrated artwork, technical grids and pure procedural shaders — alongside any scenes you add globally, per space, per project or from skills.
 
 <figure class="alta-figure my-4">
   <img src="{{site.basepath}}/img/alta-desktop-scene-picker.webp" alt="The Choose a scene window in CodeAlta Desktop showing the gallery of built-in scenes on the left and a live preview stage with opacity and animation controls on the right" loading="lazy">
   <figcaption class="small text-secondary mt-2">The scene picker: browse by category or source, try a scene live on the draft or conversation stage, or turn on <strong>Preview in window</strong> before clicking <strong>Apply</strong>.</figcaption>
+</figure>
+
+<figure class="alta-figure my-4">
+  <img src="{{site.basepath}}/img/alta-desktop-scenes-gallery.webp" alt="Six built-in session scenes in CodeAlta Desktop: Sky Lanterns, Cyber Rain, Sunlit Atelier, Circuit Trace, Synth Grid and Autumn Foliage" loading="lazy">
+  <figcaption class="small text-secondary mt-2">Six built-in scenes with matched dark and light palettes: Sky Lanterns, Cyber Rain and Sunlit Atelier (top), and Circuit Trace, Synth Grid and Autumn Foliage (bottom).</figcaption>
 </figure>
 
 - **Match scene theme**: on by default. When you choose a scene, CodeAlta adopts its recommended theme and color scheme without overwriting your own saved palette; turn it off (or pick a theme manually) to keep yours.
