@@ -9,21 +9,20 @@ export { ClipboardLimitError };
 export function promptFilePaste(event: ClipboardEvent<HTMLElement>): File[] | "clipboard" | null {
   const { files, types } = event.clipboardData;
   if (files.length) return Array.from(files);
-  const html = types.length === 1 && types[0] === "text/html" ? event.clipboardData.getData("text/html") : "";
-  return needsFilePaste(event.isTrusted, types, files.length, navigator.platform, html) ? "clipboard" : null;
+  return needsFilePaste(event.isTrusted, types, files.length, navigator.platform) ? "clipboard" : null;
 }
 
 /** Prepare a single batch for the captured draft, preserving filenames from the file manager. */
 export async function readPromptFiles(source: readonly File[] | "clipboard", current: () => boolean,
   alreadyAttachedBytes: number, pasted: boolean, allowImages = true) {
   let refusedImages = false;
-  async function normalize(file: File) {
+  async function normalize(file: File, asPasted = pasted) {
     if (!allowImages && isImageFile(file)) { refusedImages = true; return null; }
-    return readComposerFile(file, pasted);
+    return readComposerFile(file, asPasted);
   }
   if (source === "clipboard") {
     const { files } = await desktopShell.pasteFiles({});
-    const added = await readClipboardFiles(files, desktopShell.readDroppedFile, current, alreadyAttachedBytes, normalize);
+    const added = await readClipboardFiles(files, desktopShell.readDroppedFile, current, alreadyAttachedBytes, file => normalize(file, true));
     return { added, refusedImages };
   }
   const added: SessionPromptImage[] = [];

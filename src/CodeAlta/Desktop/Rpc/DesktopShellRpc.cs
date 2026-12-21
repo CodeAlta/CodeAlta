@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Threading.Channels;
+using CodeAlta.Agent.Runtime;
 using NeoAstra.Desktop;
 using NeoAstra.Desktop.Clipboard;
 using NeoAstra.Rpc;
@@ -278,16 +279,13 @@ internal sealed class DesktopShellService
             var listed = PastedFileList(fileList, Drops);
             if (listed.Length > 0) return new(listed);
         }
-        if (await ReadClipboardAsync(Clipboard, NeoClipboardFormat.Png, cancellationToken).ConfigureAwait(false) is { } image && IsPng(image))
+        if (await ReadClipboardAsync(Clipboard, NeoClipboardFormat.Png, cancellationToken).ConfigureAwait(false) is { } image
+            && AgentAttachedFiles.FindMediaType(image, PastedImageName) == "image/png")
             return new([Drops.TakeContent(PastedImageName, image)]);
         return new([]);
     }
 
     internal const string PastedImageName = "image.png";
-
-    private static ReadOnlySpan<byte> PngSignature => [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
-
-    private static bool IsPng(byte[] content) => content.AsSpan().StartsWith(PngSignature);
 
     private static async Task<byte[]?> ReadClipboardAsync(INeoClipboard clipboard, NeoClipboardFormat format, CancellationToken cancellationToken)
     {
