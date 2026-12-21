@@ -2,11 +2,12 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import type { GlobalConfigProvider, ModelCatalogModelsRequest, ModelCatalogModelsResponse } from "#neoastra";
 import { ProviderSettings } from "./ProviderSettings";
+import { useProviderFavoritesBridge } from "./providerListOrder";
 
 const provider = (key: string): GlobalConfigProvider => ({ key, type: "openai-chat", enabled: true, displayName: key, effectiveName: key, model: null,
   reasoningEffort: null, apiUrl: "http://localhost/v1", effectiveApiUrl: "http://localhost/v1", apiKeyEnv: null, hasApiKey: false,
   defaults: { displayName: key, model: null, reasoningEffort: null, apiUrl: null, apiKeyEnv: null }, icon: null, color: null, anthropicApiKey: null, permissionMode: null, configDir: null, command: null, environment: null, modelsOrder: null });
-const state = { calls: [] as ModelCatalogModelsRequest[], saved: [] as unknown[], status: "ok", hold: false, pending: [] as (() => void)[],
+const state = { calls: [] as ModelCatalogModelsRequest[], saved: [] as unknown[], favorites: [] as string[][], status: "ok", hold: false, pending: [] as (() => void)[],
   replyEpoch: "epoch", replyProvider: null as string | null, empty: false, truncated: false, listed: 0 };
 // The first provider's template names a default model its live inventory no longer lists; "sized" exercises context-size switches.
 const providers = [
@@ -37,7 +38,17 @@ const config = {
   deleteProvider: async () => result, addBuiltInProvider: async () => result, duplicateProvider: async () => result,
 };
 Object.assign(window, { modelsFixture: state });
-createRoot(document.getElementById("root")!).render(<StrictMode><ProviderSettings epoch="epoch" config={config} readModels={readModels}
+const usage = {
+  async reportFavorites(request: { keys: readonly string[] }) {
+    state.favorites.push([...request.keys]);
+    return { accepted: true };
+  },
+};
+function FavoritesBridge() {
+  useProviderFavoritesBridge("epoch", usage);
+  return null;
+}
+createRoot(document.getElementById("root")!).render(<StrictMode><FavoritesBridge /><ProviderSettings epoch="epoch" config={config} readModels={readModels}
   readRuntime={async () => ({ status: "ok", epoch: "epoch", providers: [{ id: "sized", name: "sized", type: "openai-chat", enabled: true, isDefault: false, defaultModel: "sized-opus", availability: "Ready", reason: null, observedAt: null }], truncated: false })}
   probe={async request => ({ status: "ok", epoch: "epoch", providerId: request.providerId, availability: "Ready", reason: null })}
   filesApi={{ list: async () => ({ status: "ok", platform: "windows", locations: [] }), open: async () => ({ status: "ok" }), reveal: async () => ({ status: "ok" }) }}

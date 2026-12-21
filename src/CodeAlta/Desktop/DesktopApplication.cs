@@ -1056,7 +1056,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                     DesktopPlugins.CreateJournalCatalog(catalog), new StatisticsArchiveStore(catalog.StateRoot), state.SearchRelay, state.BrowserHost, options.Profile,
                     _pseudonymizerModels ??= new CodeAlta.Plugin.Pseudonymizer.PseudonymizerModelStore(new DesktopPseudonymizerModels(catalog, state.SherpaRuntime)), options), PluginSafeMode = DesktopPlugins.SafeMode,
                 PluginServices = state.PluginAlta is null ? null : new DesktopPluginServices(state.PluginAlta, state.PluginUi, state.Canvases, state.PluginIdentities, new DesktopPluginAppFiles(state.Assets, state.Manifest), state.PluginAsks, state.PluginPermissions, state.PluginSettingsStore,
-                    state.PrivateNetworks, state.PluginMachines),
+                    state.PrivateNetworks, state.PluginMachines, () => Volatile.Read(ref state.ProviderUsage)),
                 // With the provider types of the plugins, which start later: their providers wait for them, as the log says.
                 ConfigureModelProviders = registry =>
                 {
@@ -1120,7 +1120,6 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             ("providers", async () => { if (state.Providers is not null) await state.Providers.DrainAsync(); }),
             ("pseudonymizer models", () => { _pseudonymizerModels?.Dispose(); return ValueTask.CompletedTask; }), // A download stops; the workers of the models end.
             ("provider sign-in", async () => { if (state.ProviderLogin is not null) await state.ProviderLogin.CloseAsync(); }), // A running sign-in is canceled and joined.
-            ("provider usage", () => { state.ProviderUsage?.Dispose(); return ValueTask.CompletedTask; }),
             ("speech", async () => { if (state.Speech is not null) await state.Speech.CloseAsync(); }), // A download of a speech model stops, and the speech worker ends.
             ("Claude Code CLI", async () => { if (state.ClaudeCli is not null) await state.ClaudeCli.CloseAsync(); }), // So does a download of the Claude Code CLI.
             ("search", async () => { if (state.Search is not null) await state.Search.DisposeAsync(); }), // The indexer stops at the end of a line, and the index is closed.
@@ -1141,6 +1140,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         var closing = state.Closing;
         (string Name, Func<ValueTask> Step)[] steps =
         [
+            ("provider usage", () => { Interlocked.Exchange(ref state.ProviderUsage, null)?.Dispose(); return ValueTask.CompletedTask; }),
             ("tool endpoints", () => state.ToolEndpoints.DisposeAsync()),
             ("models.dev catalog", async () => { if (state.ModelsDev is not null) await state.ModelsDev.DisposeAsync(); }),
         ];
@@ -1319,6 +1319,12 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         var browsers = state.Browsers;
 
         var epoch = state.Epoch = Guid.NewGuid().ToString("D");
+        var usage = new ProviderUsageService(new CodeAltaConfigStore(state.Catalog), options.CatalogRoot, epoch,
+            host.ModelProviderRegistry.SecretIssued, host.ModelProviderRegistry.BoundSecrets)
+        {
+            RegisteredProviders = () => host.ModelProviderRegistry.ListProviders(),
+        };
+        Volatile.Write(ref state.ProviderUsage, usage);
         // The hosts of the sessions the window shows: the host of this process, and one per paired machine, which the
         // fleet of the instance adds and removes.
         var sessionHosts = state.SessionHosts = new SessionHosts.SessionHostRegistry(new SessionHosts.LocalSessionHost(host));
@@ -1624,7 +1630,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             // `alta provider refresh`: the providers of config.toml, applied again as Save and apply does.
             new DesktopAltaProviderConfiguration(new CodeAltaConfigStore(host.CatalogOptions), host.ModelProviderRegistry, options.CatalogRoot,
                 state.PluginProviderTypes, state.ModelsDev, () => _copilotPolicies?.RefreshSoon()), state.Notices, artifactTabs,
-            new Scenes.DesktopAltaScenes(sceneStore));
+            new Scenes.DesktopAltaScenes(sceneStore), usage);
         // A script of an automation without a model runs with these commands, as the automation allows them.
         // The person's other computers read the sessions of this one with its alta commands (sessions.read of the node API).
         desktopNode?.AttachAlta(async (args, maxBytes, token) =>
@@ -1885,9 +1891,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         // The policy of the organization of a Copilot account is read again once it signs in or out.
         state.ProviderLogin = new ProviderLoginService(configStore, globalConfig, options.CatalogRoot, epoch, _ => _copilotPolicies?.RefreshSoon());
         builder.AddProviderLoginService(state.ProviderLogin);
-        state.ProviderUsage = new ProviderUsageService(configStore, options.CatalogRoot, epoch,
-            host.ModelProviderRegistry.SecretIssued, host.ModelProviderRegistry.BoundSecrets);
-        builder.AddProviderUsageService(state.ProviderUsage);
+        builder.AddProviderUsageService(state.ProviderUsage!);
         builder.AddManagedPolicyService(new ManagedPolicyService(host.RuntimeService.ManagedPolicies, _copilotPolicies, epoch));
         builder.AddSandboxSettingsService(new SandboxSettingsService(configStore, host.RuntimeService, host.Commands, host.ProjectCatalog, host.SpaceCatalog, epoch));
         // An instance on explicit roots is automation and stays off the network: it downloads no model.

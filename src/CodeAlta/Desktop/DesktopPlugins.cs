@@ -323,7 +323,8 @@ internal static class DesktopPlugins
 /// </remarks>
 internal sealed class DesktopPluginServices(IPluginAltaService alta, DesktopPluginUi ui, DesktopCanvases? canvases = null, DesktopPluginIdentities? identities = null,
     IPluginAppFileService? appFiles = null, DesktopPluginAsks? asks = null, PluginPermissionServiceBridge? permissions = null,
-    PluginSettingsStore? settings = null, IPluginPrivateNetworkService? privateNetworks = null, IPluginMachineService? machines = null) : IPluginServices
+    PluginSettingsStore? settings = null, IPluginPrivateNetworkService? privateNetworks = null, IPluginMachineService? machines = null,
+    Func<IPluginProviderService?>? providers = null) : IPluginServices
 {
     private readonly NoopPluginServices _inner = NoopPluginServices.Create();
     private readonly DesktopPluginUi _ui = ui ?? throw new ArgumentNullException(nameof(ui));
@@ -343,6 +344,8 @@ internal sealed class DesktopPluginServices(IPluginAltaService alta, DesktopPlug
     public IPluginPromptService Prompts => _ui;
 
     public IPluginAgentService Agents => _inner.Agents;
+
+    public IPluginProviderService Providers { get; } = providers is null ? NoopPluginProviderService.Instance : new ProviderAccess(providers);
 
     public IPluginTaskService Tasks => _inner.Tasks;
 
@@ -370,6 +373,17 @@ internal sealed class DesktopPluginServices(IPluginAltaService alta, DesktopPlug
 
     // The values of the settings the plugins declare, in config.toml: each plugin is given its own view of them.
     public IPluginSettingsService Settings { get; } = (IPluginSettingsService?)settings ?? NoopPluginSettingsService.Instance;
+
+    // Plugins can retain Services.Providers from initialization, before the host attaches its registry.
+    private sealed class ProviderAccess(Func<IPluginProviderService?> resolve) : IPluginProviderService
+    {
+        private IPluginProviderService Current => resolve() ?? NoopPluginProviderService.Instance;
+
+        public IReadOnlyList<PluginProviderInfo> List() => Current.List();
+
+        public Task<ProviderUsageResponse> ReadUsageAsync(string providerKey, bool refresh = false, CancellationToken cancellationToken = default)
+            => Current.ReadUsageAsync(providerKey, refresh, cancellationToken);
+    }
 
     private sealed class RunWorkspace(DesktopPluginUi ui) : IPluginWorkspaceService
     {

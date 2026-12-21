@@ -20,6 +20,7 @@ import { SettingsSearchResults } from "./settings/SettingsSearchResults";
 import { PluginSettingsForm, pluginPageId, typedSettingsPages } from "./settings/PluginSettingsForm";
 import { parseSettingValue, settingValueSource, settingValueText, type SettingValueSource } from "./settings/settingValues";
 import { useWindowSettingBindings, useWindowSettingsBridge } from "./settings/windowSettings";
+import { useProviderFavoritesBridge } from "./providerListOrder";
 import { dismissStartupScreen } from "./startupScreen";
 import { ConfigRecoveryScreen } from "./ConfigRecoveryScreen";
 import { createAppearancePreview } from "./appearancePreview";
@@ -337,7 +338,7 @@ import { ArtifactTab } from "./artifacts/ArtifactTab";
 import { closeLiveArtifactTab, dispatchLiveArtifactAction } from "./artifacts/artifactActions";
 import { createMcpAppsHost, McpAppsContext } from "./mcpApps/mcpAppHost";
 import type { SessionDisplayView, SessionOptionsChoice, SpaceSessionResourcesResponse } from "#neoastra";
-import { globalConfig } from "#neoastra";
+import { globalConfig, providerUsage } from "#neoastra";
 import { managedPolicy } from "#neoastra";
 import { windows as windowsApi, type WindowsCurrentResponse } from "#neoastra";
 import { createWindowsHub, readWindowPage, writeWindowPage, type WindowsRequest } from "./windows/windowsHub";
@@ -4812,6 +4813,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     showOthers, setShowOthers,
     hideReleaseNotes: releaseNotesPreferences.hideOnStartup, setHideReleaseNotes: hideOnStartup => keepReleaseNotesPreferences({ ...releaseNotesPreferences, hideOnStartup }) });
   useWindowSettingsBridge(secondary ? null : settingsHub, !!pluginEpoch, windowSettings);
+  useProviderFavoritesBridge(secondary ? null : pluginEpoch, providerUsage);
   const settingValues = useMemo(() => settingValueSource(settingsHub, windowSettings, projectId), [settingsHub, windowSettings, projectId]);
   // The controls of the settings read their value again when the page changes one, or someone else changed one.
   const [settingsChanges, setSettingsChanges] = useState(0);

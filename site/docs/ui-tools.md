@@ -68,6 +68,8 @@ The application then has the tools of the window, and `alta`, which runs the com
 | `list_pages`, `select_page` | List the [windows](workspace/readme.md#windows) of CodeAlta Desktop, and choose the one the other tools act on. |
 | `alta` | Runs a command of CodeAlta. In the MCP server only: a session has it already. |
 
+For the limits of your favorite providers, call `alta` with `{"args":["provider","usage","--favorites"]}`. See [Read the usage from a command](model-providers/readme.md#read-the-usage-from-a-command).
+
 ## Several windows
 
 With tabs moved into [other windows](workspace/readme.md#windows), each window is a page. `list_pages` lists them, main window first, and marks the selected one. The other tools act on the selected window: the main one until an agent picks another with `select_page`.

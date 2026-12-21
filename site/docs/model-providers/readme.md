@@ -187,9 +187,19 @@ Each limit is a meter. Its fill is what is used; the small mark shows how far th
 | Claude Code | The 5-hour window, the week, the weekly limit of a model, the usage credits spent | The Claude Code CLI |
 | Google Antigravity | The 5-hour window and the week of each group of models: the Gemini models, and the Claude and GPT models | The Antigravity CLI (`agy`) the provider runs |
 
-- CodeAlta asks when you open the page or the context usage, or choose **Refresh usage**, never in the background. An answer is kept for a minute.
+- CodeAlta asks when you open the page or the context usage, when you choose **Refresh usage**, or when a [command](#read-the-usage-from-a-command) or a plugin asks. An answer is kept for a minute.
 - For Codex, Claude Code and Google Antigravity, CodeAlta asks the provider's command-line program and never reads its credentials. OpenAI only exposes ChatGPT plan usage through Codex CLI, which requires its own sign-in: for a direct Codex provider, CodeAlta automatically reuses a matching **Codex CLI** provider (or lets you pair or add one from the Usage section) and falls back to `codex` on the `PATH`.
 - In a session, the limits the last turns reported are shown until the provider answers, and keep its answer up to date while the turns run.
+
+### Read the usage from a command
+
+In CodeAlta Desktop, an agent, a script or a client of the [Desktop MCP server](../ui-tools.md) reads the same usage with `alta provider usage`:
+
+- `alta provider usage` reads every enabled provider, `--favorites` only your favorite providers, and `--provider codex` one provider, by its key.
+- `--refresh` asks the provider again unless the last reading is less than five seconds old.
+- `alta provider list --detailed` says which providers are favorites, and asks no provider.
+
+Each `alta.provider.usage` record gives the `status` of a provider, for example `signed_out`. A provider without subscription metering has `status: "ok"` and `supported: false`. A reading gives the `plan` and the `limits` when known: `usedPercent` and `resetsAt`, and `used`, `total` and `remaining` when the provider counts them. As in Settings, a reading can start the command-line program of the provider.
 
 ## Prompt caching
 

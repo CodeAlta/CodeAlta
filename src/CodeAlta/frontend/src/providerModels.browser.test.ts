@@ -3,6 +3,18 @@ import test from "node:test";
 import { edge, withCanvas } from "./statistics/browserHarness";
 import { testLimit } from "./testTime";
 
+test("the desktop host receives saved provider favorites and subsequent changes", { skip: !edge, timeout: testLimit(90_000) }, async () => {
+  await withCanvas(async page => {
+    await page.until(`modelsFixture.favorites.length > 0 && document.querySelector('.provider-settings-favorite')`, "initial favorites");
+    assert.deepEqual(await page.evaluate(`modelsFixture.favorites.at(-1)`), []);
+    await page.click('[aria-label="Add second to favorites"]');
+    await page.until(`modelsFixture.favorites.at(-1)?.[0] === "second"`, "favorite reported");
+    await page.click('[aria-label="Remove second from favorites"]');
+    await page.until(`modelsFixture.favorites.at(-1)?.length === 0`, "removal reported");
+    assert.equal(await page.evaluate(`modelsFixture.calls.length`), 0);
+  }, { entry: "../providerModels.mount.tsx", fixture: "modelsFixture", rpcFixture: "../demo-api.ts", width: 1600, height: 1000 });
+});
+
 test("provider default-model picker lists, searches and selects without saving and rejects obsolete reads", { skip: !edge, timeout: testLimit(90_000) }, async () => {
   await withCanvas(async page => {
     await page.until(`document.querySelector('#provider-model')`, "provider form");

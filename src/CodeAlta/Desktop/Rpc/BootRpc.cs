@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using CodeAlta.Plugins.Abstractions;
 using NeoAstra.Rpc;
 using XenoAtom.Logging;
 
@@ -410,6 +411,8 @@ internal sealed record BootClosing(string? Step, int Seconds, bool CanForceExit)
 [JsonSerializable(typeof(GlobalConfigDeleteProviderRequest))]
 [JsonSerializable(typeof(GlobalConfigDuplicateProviderRequest))]
 [JsonSerializable(typeof(ProviderUsageRequest))]
+[JsonSerializable(typeof(ProviderFavoritesRequest))]
+[JsonSerializable(typeof(ProviderFavoritesResponse))]
 [JsonSerializable(typeof(ProviderUsageResponse))]
 [JsonSerializable(typeof(ManagedPolicyRequest))]
 [JsonSerializable(typeof(ManagedPolicyResponse))]

@@ -1,8 +1,10 @@
 using System.Collections.Concurrent;
+using System.Collections.Frozen;
 using System.Globalization;
 using CodeAlta.Agent;
 using CodeAlta.Catalog;
 using CodeAlta.Hosting;
+using CodeAlta.Plugins.Abstractions;
 using NeoAstra.Rpc;
 
 namespace CodeAlta.Desktop.Rpc;
@@ -17,7 +19,7 @@ namespace CodeAlta.Desktop.Rpc;
 /// that is opened again does not ask again. Failures cross as status codes, never as the text of an exception.
 /// </remarks>
 [NeoRpcService("providerUsage", Version = 1)]
-internal sealed class ProviderUsageService : IDisposable
+internal sealed class ProviderUsageService : IPluginProviderService, IDisposable
 {
     /// <summary>How long an answer is given again without asking the provider.</summary>
     internal static readonly TimeSpan Freshness = TimeSpan.FromSeconds(60);
@@ -36,6 +38,38 @@ internal sealed class ProviderUsageService : IDisposable
     private readonly HttpClient? _http;
     private readonly ConfiguredProviderUsageReader? _reader;
     private readonly ConcurrentDictionary<string, Entry> _entries = new(StringComparer.Ordinal);
+    private FrozenSet<string>? _favorites;
+
+    internal Func<IReadOnlyList<ModelProviderDescriptor>> RegisteredProviders { get; init; } = static () => [];
+
+    /// <summary>Receives the main window's saved preferences on connection and when the selection changes.</summary>
+    [NeoRpcMethod("reportFavorites")]
+    public Task<ProviderFavoritesResponse> ReportFavoritesAsync(ProviderFavoritesRequest request, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (_epoch is null || request?.ExpectedEpoch != _epoch || request.Keys is not { Count: <= 256 }
+            || request.Keys.Any(static key => string.IsNullOrWhiteSpace(key) || key.Length > 256))
+            return Task.FromResult(new ProviderFavoritesResponse(false));
+
+        Volatile.Write(ref _favorites, request.Keys.ToFrozenSet(StringComparer.OrdinalIgnoreCase));
+        return Task.FromResult(new ProviderFavoritesResponse(true));
+    }
+
+    /// <inheritdoc />
+    public IReadOnlyList<PluginProviderInfo> List()
+    {
+        var favorites = Volatile.Read(ref _favorites);
+        return [.. RegisteredProviders().Where(static provider => provider.IsEnabled)
+            .Select(provider => new PluginProviderInfo(provider.ProviderId.Value, provider.DisplayName, favorites?.Contains(provider.ProviderId.Value)))];
+    }
+
+    /// <inheritdoc />
+    public Task<ProviderUsageResponse> ReadUsageAsync(string providerKey, bool refresh = false, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(providerKey);
+        cancellationToken.ThrowIfCancellationRequested();
+        return ReadAsync(new(_epoch, providerKey, refresh), cancellationToken);
+    }
 
     /// <summary>Creates an unavailable service for launches without an owned host.</summary>
     internal ProviderUsageService()
@@ -74,9 +108,10 @@ internal sealed class ProviderUsageService : IDisposable
         var http = _http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
         var reader = _reader = new ConfiguredProviderUsageReader(stateRoot);
         _operations = new(
-            // The providers of a built-in plugin whose usage is read too (Codex CLI, the Antigravity CLI) are sections of their own type.
+            // Keep the key even when a plugin provider has no meter (for example, an ACP agent other than Antigravity).
             () => [.. store.LoadGlobalProviderDefinitions(includeDisabled: true),
-                .. store.LoadGlobalExternalProviders().Select(ConfiguredProviderUsage.DescribePluginProvider).OfType<CodeAltaProviderDocument>()],
+                .. store.LoadGlobalExternalProviders().Select(static provider => ConfiguredProviderUsage.DescribePluginProvider(provider)
+                    ?? new CodeAltaProviderDocument { ProviderKey = provider.ProviderKey })],
             (definition, cancellationToken) => reader.ReadAsync(definition, http, secretIssued, boundSecrets, cancellationToken))
         {
             ReadWithContext = (definition, definitions, cancellationToken) => reader.ReadWithSourceAsync(definition, definitions, http, secretIssued, boundSecrets, cancellationToken),
@@ -94,7 +129,7 @@ internal sealed class ProviderUsageService : IDisposable
         if (definition is null) return Empty(code, key, supported: false);
         if (!ConfiguredProviderUsage.Supports(definition.ProviderType)) return Empty("ok", key, supported: false);
 
-        var configKey = (definition.CodexCliProvider, definition.CodexHome);
+        var configKey = (definition.ProviderType, definition.CodexCliProvider, definition.CodexHome);
         var entry = _entries.GetOrAdd(key!, static _ => new Entry());
         await entry.Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -109,11 +144,11 @@ internal sealed class ProviderUsageService : IDisposable
 
             ProviderUsageResponse response;
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            var mayInstall = _operations.MayInstallToolWithContext?.Invoke(definition, allDefinitions)
-                             ?? _operations.MayInstallTool?.Invoke(definition) == true;
-            timeout.CancelAfter(mayInstall ? InstallReadTimeout : ReadTimeout);
             try
             {
+                var mayInstall = _operations.MayInstallToolWithContext?.Invoke(definition, allDefinitions)
+                                 ?? _operations.MayInstallTool?.Invoke(definition) == true;
+                timeout.CancelAfter(mayInstall ? InstallReadTimeout : ReadTimeout);
                 var result = _operations.ReadWithContext is { } readWithContext
                     ? await readWithContext(definition, allDefinitions, timeout.Token).ConfigureAwait(false)
                     : new ConfiguredProviderUsageResult(await _operations.Read(definition, timeout.Token).ConfigureAwait(false));
@@ -175,7 +210,7 @@ internal sealed class ProviderUsageService : IDisposable
             .ToArray();
         return limits.Length == 0
             ? Empty("not_available", key, supported: true) with { SourceProviderKey = source }
-            : new("ok", key, true, Bound(usage.Plan), limits, usage.ObservedAt, SourceProviderKey: source);
+            : new("ok", key, true, Bound(usage.Plan), Array.AsReadOnly(limits), usage.ObservedAt, SourceProviderKey: source);
     }
 
     private (string Code, string? Key, CodeAltaProviderDocument? Definition, IReadOnlyList<CodeAltaProviderDocument> AllDefinitions) Resolve(string? expectedEpoch, string? requestedKey)
@@ -242,7 +277,7 @@ internal sealed class ProviderUsageService : IDisposable
         public SemaphoreSlim Gate { get; } = new(1, 1);
         public ProviderUsageResponse? Response { get; set; }
         public DateTimeOffset At { get; set; }
-        public (string? CodexCliProvider, string? CodexHome) ConfigKey { get; set; }
+        public (string? ProviderType, string? CodexCliProvider, string? CodexHome) ConfigKey { get; set; }
     }
 }
 
@@ -269,20 +304,5 @@ internal sealed record ProviderUsageOperations(
 /// <summary>Asks for the usage of one provider. <c>Refresh</c> asks the provider again instead of giving the answer of the last minute.</summary>
 internal sealed record ProviderUsageRequest(string? ExpectedEpoch, string? Key, bool Refresh);
 
-/// <summary>
-/// The usage of a subscription. <c>Supported</c> is false, with status <c>ok</c>, for a provider type that is not a
-/// subscription whose usage can be read. Other statuses: <c>signed_out</c>, <c>tool_missing</c> and
-/// <c>tool_signed_out</c> (the command-line program of the provider that is asked, named by <c>Tool</c>, is not
-/// installed, or is not signed in with the account of the provider), <c>not_available</c> (the account gives no
-/// usage), <c>failed</c>, and the codes of a provider that cannot be resolved.
-/// </summary>
-internal sealed record ProviderUsageResponse(string Status, string? Key, bool Supported, string? Plan,
-    IReadOnlyList<ProviderUsageLimit> Limits, DateTimeOffset? ObservedAt, string? Tool = null, string? SourceProviderKey = null);
-
-/// <summary>
-/// One limit: a window of time (<c>WindowMinutes</c>) or a quota, with how much is used in percent and, when the
-/// provider counts them, in units (<c>requests</c> or <c>credits</c>) or in money: <c>Currency</c> is then the ISO
-/// 4217 code of the currency of <c>Used</c>, <c>Total</c> and <c>Remaining</c>.
-/// </summary>
-internal sealed record ProviderUsageLimit(string Id, string? Name, int? UsedPercent, DateTimeOffset? ResetsAt, int? WindowMinutes,
-    decimal? Used, decimal? Total, string? Unit, bool Unlimited, decimal? Remaining, string? Currency = null);
+internal sealed record ProviderFavoritesRequest(string? ExpectedEpoch, IReadOnlyList<string> Keys);
+internal sealed record ProviderFavoritesResponse(bool Accepted);
