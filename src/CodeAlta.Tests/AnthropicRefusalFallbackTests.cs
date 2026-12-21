@@ -15,9 +15,13 @@ public sealed class AnthropicRefusalFallbackTests
     private const string Beta = "server-side-fallback-2026-07-01";
 
     [TestMethod]
+    [DataRow("claude-fable-5-2")]
     [DataRow("claude-fable-5-1")]
+    [DataRow("claude-fable-5")]
+    [DataRow("claude-opus-5-6")]
     [DataRow("claude-opus-5-5")]
     [DataRow("claude-opus-5")]
+    [DataRow("claude-sonnet-5-6")]
     [DataRow("claude-sonnet-5-5")]
     public async Task ClaudeApi_AModelThatTakesTheFallback_IsSentTheDefaultFallback(string modelId)
     {
@@ -31,7 +35,6 @@ public sealed class AnthropicRefusalFallbackTests
     [DataRow("claude-haiku-5-5")]
     [DataRow("claude-sonnet-5")]
     [DataRow("claude-opus-4-8")]
-    [DataRow("claude-fable-5")]
     public async Task ClaudeApi_AModelWithoutTheFallback_IsSentNone(string modelId)
     {
         var sent = await SendAsync(new Uri("https://api.anthropic.com"), modelId, refusalFallback: true).ConfigureAwait(false);

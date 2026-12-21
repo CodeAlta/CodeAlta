@@ -239,7 +239,8 @@ internal sealed class AnthropicAdaptiveThinkingChatClient(IChatClient inner, boo
         return document.RootElement.Clone();
     }
 
-    // The models the Claude API runs the "default" fallback for: Claude Fable 5.1, Opus 5.5, Opus 5 and Sonnet 5.5.
+    // The models the Claude API runs the "default" fallback for: Claude Fable 5, 5.1 and 5.2, Opus 5, 5.5 and 5.6, and
+    // Sonnet 5.5 and 5.6 (platform.claude.com, "Server-side fallback", December 2026).
     internal static bool TakesDefaultFallback(string? modelId)
     {
         if (!TryGetClaudeModelId(modelId, out var normalizedClaudeModelId) ||
@@ -249,9 +250,9 @@ internal sealed class AnthropicAdaptiveThinkingChatClient(IChatClient inner, boo
         }
 
         return major == 5 &&
-            (normalizedClaudeModelId.StartsWith("claude-fable-", StringComparison.Ordinal) && minor == 1 ||
-                normalizedClaudeModelId.StartsWith("claude-opus-", StringComparison.Ordinal) && minor is 0 or 5 ||
-                normalizedClaudeModelId.StartsWith("claude-sonnet-", StringComparison.Ordinal) && minor == 5);
+            (normalizedClaudeModelId.StartsWith("claude-fable-", StringComparison.Ordinal) && minor is 0 or 1 or 2 ||
+                normalizedClaudeModelId.StartsWith("claude-opus-", StringComparison.Ordinal) && minor is 0 or 5 or 6 ||
+                normalizedClaudeModelId.StartsWith("claude-sonnet-", StringComparison.Ordinal) && minor is 5 or 6);
     }
 
     // The Claude models from the fifth generation on run adaptive thinking when the request names no thinking.
