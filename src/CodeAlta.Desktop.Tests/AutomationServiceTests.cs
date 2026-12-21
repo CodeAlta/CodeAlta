@@ -126,7 +126,8 @@ public sealed class AutomationServiceTests
         Assert.AreEqual(AutomationRun.Skipped, fixture.Service.Runs(First, 10)[0].Status);
 
         start.Complete(new(AutomationRun.Completed));
-        await fixture.UntilAsync(() => !fixture.Service.IsRunning(First));
+        // The scheduler frees the slot before it records the end of the run.
+        await fixture.UntilAsync(() => !fixture.Service.IsRunning(First) && fixture.Service.Run(run.Id)?.EndedAt is not null);
         var ended = fixture.Service.Runs(First, 10)[1];
         Assert.AreEqual((AutomationRun.Completed, fixture.Clock.Now), (ended.Status, ended.EndedAt));
     }
