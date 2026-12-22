@@ -218,12 +218,11 @@ public sealed class FleetNodeApiTests
     }
 
     [TestMethod]
-    [DataRow(true, true, DisplayName = "shown")]
-    [DataRow(true, false, DisplayName = "setting off")]
-    [DataRow(false, true, DisplayName = "node shows none")]
-    public async Task SessionsState_CarriesTheSuggestionTheSessionKeeps_AsTheNodeShowsIt(bool showsPromptSuggestions, bool setting)
+    [DataRow(true, DisplayName = "setting on")]
+    [DataRow(false, DisplayName = "setting off")]
+    public async Task SessionsState_CarriesTheSuggestionTheSessionKeeps_WhileTheSettingIsOn(bool setting)
     {
-        await using var fixture = await NodeFixture.StartAsync(showsPromptSuggestions, TestContext.CancellationToken);
+        await using var fixture = await NodeFixture.StartAsync(TestContext.CancellationToken);
         var token = TestContext.CancellationToken;
         var machine = await fixture.PairViewerAsync(token);
         await using var client = await FleetNodeClient.ConnectAsync(machine, fixture.ViewerIdentity, token);
@@ -239,16 +238,16 @@ public sealed class FleetNodeApiTests
         var state = await client.GetSessionStateAsync(created.SessionId, token);
 
         Assert.IsNull(state.AttachmentGeneration, "The session has no entry: the suggestion comes from its journal.");
-        if (showsPromptSuggestions && setting)
+        if (setting)
             Assert.AreEqual(("commit it", "run-1"), (state.PromptSuggestion, state.PromptSuggestionRunId), "The node carries the bounded text and its run.");
         else
-            Assert.AreEqual((null, null), (state.PromptSuggestion, state.PromptSuggestionRunId), "A node that shows none, or whose user turned them off, carries none.");
+            Assert.AreEqual((null, null), (state.PromptSuggestion, state.PromptSuggestionRunId), "A node whose user turned them off carries none.");
     }
 
     [TestMethod]
     public async Task SessionsState_OfAnAttachedSession_FollowsTheSettingOfTheNode_AndKeepsItsIdentities()
     {
-        await using var fixture = await NodeFixture.StartAsync(showsPromptSuggestions: true, TestContext.CancellationToken);
+        await using var fixture = await NodeFixture.StartAsync(TestContext.CancellationToken);
         var token = TestContext.CancellationToken;
         var machine = await fixture.PairViewerAsync(token);
         await using var client = await FleetNodeClient.ConnectAsync(machine, fixture.ViewerIdentity, token);
@@ -285,7 +284,7 @@ public sealed class FleetNodeApiTests
     [DataRow(0, "run\u0001x", DisplayName = "control")]
     public async Task SessionsState_LeavesOutARunIdThatIsNoIdentity_AndKeepsTheSuggestion(int length, string? runId)
     {
-        await using var fixture = await NodeFixture.StartAsync(showsPromptSuggestions: true, TestContext.CancellationToken);
+        await using var fixture = await NodeFixture.StartAsync(TestContext.CancellationToken);
         var token = TestContext.CancellationToken;
         var machine = await fixture.PairViewerAsync(token);
         await using var client = await FleetNodeClient.ConnectAsync(machine, fixture.ViewerIdentity, token);
@@ -480,17 +479,13 @@ internal sealed class NodeFixture : IAsyncDisposable
 
     public PairedMachineStore ViewerMachines { get; }
 
-    public static Task<NodeFixture> StartAsync(CancellationToken cancellationToken) => StartAsync(showsPromptSuggestions: false, cancellationToken);
-
-    /// <summary>Starts a node whose host shows the next prompt a session suggests, as a desktop does, or none, as a node does.</summary>
-    public static async Task<NodeFixture> StartAsync(bool showsPromptSuggestions, CancellationToken cancellationToken)
+    public static async Task<NodeFixture> StartAsync(CancellationToken cancellationToken)
     {
         var root = new NodeTestRoot();
         var provider = new ScriptedNodeProvider();
         try
         {
-            var node = await NodeHost.StartAsync(root.Options() with { ConfigureModelProviders = provider.Register, ShowsPromptSuggestions = showsPromptSuggestions },
-                cancellationToken);
+            var node = await NodeHost.StartAsync(root.Options() with { ConfigureModelProviders = provider.Register }, cancellationToken);
             var fleet = NodeFleet.Start(node, new NodeListenOptions { Port = 0 }, "test-node", "1.0.0");
             return new NodeFixture(root, node, fleet, provider);
         }

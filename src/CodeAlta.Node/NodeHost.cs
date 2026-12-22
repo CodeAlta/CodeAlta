@@ -246,7 +246,9 @@ public sealed class NodeHost : IAsyncDisposable
             BuiltInSkillRoot = options.BuiltInSkillRoot,
             IsHeadless = true,
             HasInteractiveUi = false,
-            ShowsPromptSuggestions = options.ShowsPromptSuggestions,
+            // A person writes in the sessions of a node from a desktop or a phone, which show what the node API and the Mobile
+            // plugin carry: its sessions suggest the next prompt as those of a desktop do.
+            ShowsPromptSuggestions = true,
             OwnsLogging = false,
             // Permissions: a node is installed to run agents, as CodeAlta Desktop runs them, with the permission mode of each
             // session; it is not a headless run of altacli, whose FullTrust grants every request whatever the mode:

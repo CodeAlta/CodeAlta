@@ -291,10 +291,10 @@ Composition is deterministic and file-backed: large static prompt text belongs i
 A title carries its source (`AgentSessionSummary.TitleSource`): `user` titles are never replaced; `auto` titles change
 according to the title mode (`[sessions] title` or the session's own `title_mode`: first prompt, last message, or the
 model's `<session_title>` tag). Only the live `AgentSession` writes automatic titles, through `UpdateSummaryAsync`, so a
-rename during a run wins. In the desktop, a session the user writes in may ask the model for a `<next_prompt>`
-suggestion. Both tags are removed wherever assistant text leaves the session (timeline, journal content events, parent
-notifications, plugins); the raw assistant message keeps them. The guidance paragraphs are per run, so a change of mode
-needs no new attachment.
+rename during a run wins. In a desktop, or a node (which carries it to the desktop or the phone that drives the session),
+a session the user writes in may ask the model for a `<next_prompt>` suggestion. Both tags are removed wherever
+assistant text leaves the session (timeline, journal content events, parent notifications, plugins); the raw assistant
+message keeps them. The guidance paragraphs are per run, so a change of mode needs no new attachment.
 
 A suggestion is told after the Idle event (`AgentPromptSuggestionEvent`, not history) and kept in the summary with the
 run it answers (`AgentSessionSummary.PromptSuggestion`, `PromptSuggestionRunId`), so it outlives the attachment: idle
