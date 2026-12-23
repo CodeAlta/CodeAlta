@@ -355,7 +355,7 @@ import { GeneralSettings } from "./GeneralSettings";
 import { createHostLiveness, hostCheckInterval, hostPingInterval } from "./hostLiveness";
 import { createSlowCallWatch, installLocalCallPolicy } from "./localCalls";
 import { closingPingInterval, readHostClosing, type HostClosing } from "./hostClosing";
-import { reportToHost } from "./hostReport";
+import { createPageReports } from "./hostReport";
 import { collectSessionRetention, createSessionRetention, navigationStillWanted, type NavigationMoment } from "./sessionRetention";
 import { publishSessionRetention, watchSessionRetention } from "./sessionRetentionRpc";
 import { SessionRetentionGate } from "./SessionRetentionGate";
@@ -616,7 +616,8 @@ const demoMode = import.meta.env.VITE_DEMO_MODE === "true";
 // The account of Claude Code the last cloud session was started with: the next one starts with it.
 const cloudProviderKey = "codealta.desktop.cloudProvider.v1";
 // Every call of the page to its host waits for its answer: none is given up on a timer, and a slow one is logged.
-if (!demoMode) installLocalCallPolicy(createSlowCallWatch(reportToHost));
+const { reportToHost, reportSlowCall } = createPageReports((level, message) => boot.report({ level, message }));
+if (!demoMode) installLocalCallPolicy(createSlowCallWatch(reportSlowCall));
 const noSubscription = () => () => { };
 const noBookmarkProjects: readonly { id: string; name: string }[] = [];
 type View = "workspace" | SettingsPageId | "plugin";

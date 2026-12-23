@@ -1,6 +1,4 @@
-import { boot } from "#neoastra";
-
-/** The most reports the page sends to the log of the host in a minute; the others are counted and said with the next one. */
+/** The most reports of each kind per minute; the others are counted and said with the next one. */
 export const reportsPerMinute = 30;
 
 export type HostReport = (level: "warning" | "information", message: string) => void;
@@ -28,5 +26,7 @@ export function createHostReport(send: (level: string, message: string) => Promi
   };
 }
 
-/** The report of this page to its host. */
-export const reportToHost: HostReport = createHostReport((level, message) => boot.report({ level, message }));
+/** Slow background calls must not consume the quota for user actions such as Copy. Together they fit the host's 60 reports per minute. */
+export function createPageReports(send: (level: string, message: string) => Promise<unknown>) {
+  return { reportToHost: createHostReport(send), reportSlowCall: createHostReport(send) };
+}

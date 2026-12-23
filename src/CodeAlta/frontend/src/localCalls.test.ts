@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { NeoRpcCallOptions } from "@neoastra/client";
+import { createPageReports, reportsPerMinute } from "./hostReport";
 import { createSlowCallWatch, installLocalCallPolicy, refusedBeforeRunning, sendUntilAdmitted, withoutTimeout } from "./localCalls";
 
 function fakeTimers() {
@@ -50,6 +51,16 @@ test("a slow call is reported while it waits and when it answers, never given up
   watch.start("boot.report");
   clock.advance(60_000);
   assert.equal(reports.length, 2);
+});
+
+test("a burst of slow calls cannot suppress a message copy failure in the host log", context => {
+  context.mock.method(console, "warn", () => {});
+  const messages: string[] = [];
+  const { reportToHost, reportSlowCall } = createPageReports(async (_, text) => messages.push(text));
+  for (let i = 0; i <= reportsPerMinute; i++) reportSlowCall("warning", "Waiting for a background call.");
+  assert.equal(messages.length, reportsPerMinute);
+  reportToHost("warning", "Message copy failed: clipboard_denied.");
+  assert.equal(messages.at(-1), "Message copy failed: clipboard_denied.");
 });
 
 test("a report that throws never breaks a call", () => {
