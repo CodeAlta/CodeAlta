@@ -1,5 +1,25 @@
 import type { fleetServer, FleetDeviceView, FleetServerView } from "#neoastra";
+import { createCoalescedRead } from "../coalescedRead";
 import { waitingHolds } from "./budgets";
+
+/** Refresh the Fleet button as the host reports changes, and periodically even when its watch ends. */
+export function watchApprovals(api: Pick<typeof fleetServer, "watch">, epoch: string, read: (signal: AbortSignal) => Promise<void>) {
+  const abort = new AbortController();
+  const { signal } = abort;
+  // The directory, device and budget reads form one snapshot. A burst while it loads needs only one more snapshot.
+  const refresh = createCoalescedRead(() => signal.aborted, () => read(signal));
+  refresh.run();
+  const timer = setInterval(refresh.run, 20_000);
+  void (async () => {
+    try {
+      for await (const _ of await api.watch({ expectedEpoch: epoch }, { signal })) {
+        if (signal.aborted) break;
+        refresh.run();
+      }
+    } catch { /* The interval still reads them. */ }
+  })();
+  return () => { abort.abort(); clearInterval(timer); };
+}
 
 /** A device that waits for the approval of an owner of a server. */
 export interface WaitingApproval { server: FleetServerView; device: FleetDeviceView }

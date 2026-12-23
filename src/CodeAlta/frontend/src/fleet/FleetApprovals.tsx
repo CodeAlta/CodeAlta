@@ -6,7 +6,7 @@ import { dismissToast, showToast } from "../appToaster";
 import type { MessageKey } from "../localization";
 import { useShellLanguage } from "../shellLanguage";
 import { keyWords, waitingRuns } from "./fleetServer";
-import { continueHeldRun, heldRunToastKey, waitingApprovals, type HeldRunOutcome, type WaitingApproval } from "./approvals";
+import { continueHeldRun, heldRunToastKey, waitingApprovals, watchApprovals, type HeldRunOutcome, type WaitingApproval } from "./approvals";
 import { approvalRun, newNotifications, notificationIntent, notificationPhrase, waitingHolds } from "./budgets";
 import { signInProblem } from "./signIn";
 import { SignInAgain } from "./SignInAgain";
@@ -14,9 +14,6 @@ import { SignInAgain } from "./SignInAgain";
 /** The calls of the Fleet button. */
 export type FleetApprovalsApi = Pick<typeof fleetServer, "status" | "devices" | "approve" | "revoke" | "watch" | "budgets" | "continueRun" | "stopRun" | "readNotification" | "directory"
   | "signInSettings" | "startSignInCode" | "openSignInPage">;
-
-// How often the devices of the servers are read again, beside the changes the host says.
-const ReadInterval = 20_000;
 
 /** A run that waits for a reached budget of a server. */
 type WaitingHold = { server: FleetServerView; hold: FleetBudgetHoldView };
@@ -47,6 +44,7 @@ export function FleetApprovals({ epoch, api = fleetServer, active = false, onOpe
   const read = useCallback(async (signal: AbortSignal) => {
     if (!epoch) return;
     const status = await api.status({ expectedEpoch: epoch }, { signal, timeoutMilliseconds: 15_000 });
+    if (signal.aborted) return;
     // The button shows for any server this computer is approved on; what waits for an owner is read on the servers it owns.
     const linked = status.servers.filter(server => server.link === "approved");
     const owned = linked.filter(server => server.controller);
@@ -55,8 +53,10 @@ export function FleetApprovals({ epoch, api = fleetServer, active = false, onOpe
     const fresh: NewNotification[] = [];
     for (const server of owned) {
       const devices = await api.devices({ expectedEpoch: epoch, linkId: server.id }, { signal, timeoutMilliseconds: 15_000 }).catch(() => null);
+      if (signal.aborted) return;
       if (devices?.status === "ok") lists.push({ server, devices: devices.devices });
       const budgets = await api.budgets({ expectedEpoch: epoch, linkId: server.id }, { signal, timeoutMilliseconds: 15_000 }).catch(() => null);
+      if (signal.aborted) return;
       if (budgets?.status === "ok") {
         held.push(...waitingHolds(budgets).map(hold => ({ server, hold })));
         fresh.push(...newNotifications(budgets).map(notification => ({ server, notification })));
@@ -71,18 +71,7 @@ export function FleetApprovals({ epoch, api = fleetServer, active = false, onOpe
     setHolds(held);
     setNotes(fresh);
   }, [api, epoch]);
-  useEffect(() => {
-    if (!epoch) return;
-    const abort = new AbortController();
-    const again = () => void read(abort.signal).catch(() => { });
-    again();
-    const timer = setInterval(again, ReadInterval);
-    void (async () => {
-      try { for await (const _ of await api.watch({ expectedEpoch: epoch }, { signal: abort.signal })) if (!abort.signal.aborted) again(); }
-      catch { /* The interval still reads them. */ }
-    })();
-    return () => { abort.abort(); clearInterval(timer); };
-  }, [api, epoch, read]);
+  useEffect(() => epoch ? watchApprovals(api, epoch, read) : undefined, [api, epoch, read]);
 
   const act = useCallback(async (approval: WaitingApproval, approve: boolean) => {
     if (!epoch) return;
