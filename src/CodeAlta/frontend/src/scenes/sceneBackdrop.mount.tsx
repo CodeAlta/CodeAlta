@@ -2,6 +2,7 @@
 import { StrictMode, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
+import { Button, PopoverNext } from "@blueprintjs/core";
 import { colorSchemeOf, defaultColorScheme, schemePalette, showAppearance } from "../colorSchemes";
 import { MoreMenu } from "../promptSurface/MoreMenu";
 import { entryEmphasisProperties, defaultTimelineEmphasis, emphasisProperties } from "../timelineEmphasis/timelineEmphasis";
@@ -32,6 +33,19 @@ const theme = (dark: boolean) => showAppearance(document.documentElement, "bp6-d
   palette: schemePalette(colorSchemeOf(defaultColorScheme), dark ? "dark" : "light") });
 const noop = () => {};
 
+function Prompt() {
+  return <div className="composer-region"><section className="owned-session prompt-surface">
+    <div className="prompt-editor"><div className="monaco-editor"><div className="monaco-editor-background" /><input id="workspace-input" /></div></div>
+    <div style={{ alignSelf: "flex-end" }}><MoreMenu>
+      {["Session info", "Expand prompt editor", "Insert equation", "Insert model or agent prompt", "Snippets", "New artifact"].map(label =>
+        <Button key={label} text={label} onClick={() => Object.assign(window, { sceneMenuPicked: label })} />)}
+      <PopoverNext placement="left" content={<Button id="nested-action" text="Keep menu open" />} autoFocus={false} enforceFocus={false}>
+        <Button id="nested-actions" data-keeps-menu text="Nested actions" />
+      </PopoverNext>
+    </MoreMenu></div>
+  </section></div>;
+}
+
 function Conversation() {
   return <div className="session-workspace" data-active="true">
     <div className="session-timeline-area">
@@ -45,7 +59,7 @@ function Conversation() {
         </section>
       </div>
     </div>
-    <div className="composer-region"><section className="owned-session prompt-surface"><div className="prompt-editor"><div className="monaco-editor"><div className="monaco-editor-background" /><input id="workspace-input" /></div></div><div style={{ alignSelf: "flex-end" }}><MoreMenu>{["One", "Two", "Three", "Four", "Five"].map(label => <button key={label}>{label}</button>)}</MoreMenu></div></section></div>
+    <Prompt />
   </div>;
 }
 
@@ -54,7 +68,7 @@ function Draft() {
     <div className="session-timeline-area">
       <div className="timeline-scroll new-session-welcome"><div className="welcome-content"><p className="welcome-subtitle">Next session will start in Project.</p><p>Use the prompt below.</p></div></div>
     </div>
-    <div className="composer-region"><section className="owned-session prompt-surface"><div className="prompt-editor"><div className="monaco-editor" /></div></section></div>
+    <Prompt />
   </div>;
 }
 

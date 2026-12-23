@@ -111,17 +111,71 @@ test("a pane without a scene is the pane alone; with one, the surfaces over the 
     // The pane keeps its place and its size inside the host.
     assert.deepEqual(await evaluate("(() => { const tab = document.querySelector('.session-tab-content').getBoundingClientRect(), pane = document.querySelector('.session-workspace').getBoundingClientRect(); return [Math.round(pane.width - tab.width), Math.round(pane.height - tab.height)]; })()"), [0, 0]);
 
-    // The menu opens outside the clipped prompt, anchored to the viewport rather than the frosted surface.
-    await evaluate("document.querySelector('.prompt-surface-more > summary').click()");
-    assert.equal(await wait("document.querySelector('.prompt-surface-more-menu').style.bottom !== ''"), true);
-    const placement = await evaluate<{right: number; bottom: number; outside: boolean; hit: boolean; target: string}>(`(() => {
-      const menu = document.querySelector('.prompt-surface-more-menu'), rect = menu.getBoundingClientRect(), button = document.querySelector('.prompt-surface-more > summary').getBoundingClientRect();
-      const hit = document.elementFromPoint(rect.left + 12, rect.top + 12);
-      return {right: rect.right - Math.min(innerWidth - 8, button.right), bottom: rect.bottom - button.top + 6,
-        outside: rect.top + 12 < document.querySelector('.prompt-surface').getBoundingClientRect().top, hit: menu.contains(hit), target: hit?.className};
-    })()`);
-    assert.ok(Math.abs(placement.right) < 1 && Math.abs(placement.bottom) < 1 && placement.outside && placement.hit, JSON.stringify(placement));
-    await evaluate("document.querySelector('.prompt-surface-more').open = false");
+    // #703: WebKit clips fixed descendants of an overflow-hidden stacking context. The prompt must not create one,
+    // even while its menu is open. Check the actual layout and hit targets too: a bounding box alone misses clipping.
+    const click = async (selector: string) => {
+      const point = await evaluate<{ x: number; y: number; hit: boolean }>(`(() => {
+        const element = document.querySelector(${JSON.stringify(selector)}), rect = element.getBoundingClientRect();
+        const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+        return { x, y, hit: element.contains(document.elementFromPoint(x, y)) };
+      })()`);
+      assert.ok(point.hit, `${selector} is exposed to the pointer`);
+      const { x, y } = point;
+      await command("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
+      await command("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 });
+    };
+    const openMenu = async () => {
+      await click(".prompt-surface-more > summary");
+      assert.equal(await wait("document.querySelector('.prompt-surface-more[open]') && document.querySelector('.prompt-surface-more-menu').style.bottom !== ''"), true);
+      await frames();
+    };
+    for (const width of [1200, 480]) for (const dark of [true, false]) for (const draft of [true, false]) for (const ref of [null, "builtin:plain"]) {
+      const context = JSON.stringify({ width, dark, draft, ref });
+      await command("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });
+      await evaluate(`sceneFixture.set(${JSON.stringify(ref)}, { dark: ${dark}, draft: ${draft} }); window.sceneMenuPicked = null`);
+      await frames();
+      await openMenu();
+      assert.equal(await style(".prompt-surface", "isolation"), "auto", `${context}: no prompt-only stacking context`);
+      assert.equal(await style(".prompt-surface", "zIndex"), "auto", `${context}: opening the menu does not create a clipping layer`);
+      const placement = await evaluate<{ right: number; bottom: number; inside: boolean; abovePrompt: boolean; exposed: boolean[] }>(`(() => {
+        const menu = document.querySelector('.prompt-surface-more-menu'), rect = menu.getBoundingClientRect();
+        const button = document.querySelector('.prompt-surface-more > summary').getBoundingClientRect();
+        const items = [...menu.querySelectorAll('button')];
+        return { right: rect.right - Math.min(innerWidth - 8, button.right), bottom: rect.bottom - button.top + 6,
+          inside: rect.left >= 0 && rect.top >= 0 && rect.right <= innerWidth && rect.bottom <= innerHeight,
+          abovePrompt: items[0].getBoundingClientRect().bottom < document.querySelector('.prompt-surface').getBoundingClientRect().top,
+          exposed: items.map(item => { const r = item.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 && [r.top + 2, (r.top + r.bottom) / 2, r.bottom - 2]
+              .every(y => item.contains(document.elementFromPoint((r.left + r.right) / 2, y)));
+          }) };
+      })()`);
+      assert.ok(Math.abs(placement.right) < 1 && Math.abs(placement.bottom) < 1 && placement.inside && placement.abovePrompt
+        && placement.exposed.length === 7 && placement.exposed.every(Boolean), `${context}: ${JSON.stringify(placement)}`);
+      await click(".prompt-surface-more-menu button");
+      assert.equal(await evaluate("window.sceneMenuPicked"), "Session info", `${context}: the item above the prompt receives the click`);
+      assert.equal(await wait("!document.querySelector('.prompt-surface-more[open]')"), true);
+    }
+
+    // A control's portalled popover stays above the menu, receives clicks, and does not dismiss the menu.
+    await command("Emulation.setDeviceMetricsOverride", { width: 1200, height: 800, deviceScaleFactor: 1, mobile: false });
+    await evaluate("sceneFixture.set('builtin:plain')");
+    await frames();
+    await openMenu();
+    await click("#nested-actions");
+    assert.equal(await wait("!!document.querySelector('.bp6-portal #nested-action')"), true);
+    await evaluate("Promise.all(document.getAnimations().map(animation => animation.finished.catch(() => {})))");
+    await frames();
+    await click("#nested-action");
+    assert.equal(await evaluate("document.querySelector('.prompt-surface-more').open"), true);
+    // Outside-click and Escape still close the menu; Escape gives focus back to its summary.
+    await click("#workspace-input");
+    assert.equal(await wait("!document.querySelector('.prompt-surface-more[open]') && !document.querySelector('#nested-action')"), true);
+    await openMenu();
+    await evaluate("document.querySelector('.prompt-surface-more-menu button').focus()");
+    await command("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await command("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    assert.equal(await wait("!document.querySelector('.prompt-surface-more[open]')"), true);
+    assert.equal(await evaluate("document.activeElement === document.querySelector('.prompt-surface-more > summary')"), true);
 
     // Measure the colors Chromium actually paints, including emphasis opacity, over black and white.
     const checkHeadings = async () => {
