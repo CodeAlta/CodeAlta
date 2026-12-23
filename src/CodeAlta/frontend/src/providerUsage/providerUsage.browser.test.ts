@@ -10,6 +10,41 @@ const panel = ".provider-usage-quick-view";
 const refresh = `${panel} button[aria-label="Refresh usage"]`;
 const entries = `[...document.querySelectorAll('.provider-usage-entry')].map(e=>e.getAttribute('aria-label'))`;
 
+test("the selected gauge waits for completion, pauses while hidden and stops with its session", { skip: !edge, timeout: testLimit(60_000) }, async () => {
+  await withCanvas(async page => {
+    await page.until("document.querySelector('#usage-status').textContent==='ok'", "initial gauge");
+    // Capture only the long meter timer. Leave the browser's rendering and the harness's deadlines alone.
+    await page.evaluate(`
+      const schedule = window.setTimeout.bind(window), cancel = window.clearTimeout.bind(window);
+      window.meterTick = null;
+      window.setTimeout = (fn, delay, ...args) => {
+        if (delay !== 150000) return schedule(fn, delay, ...args);
+        window.meterTick = () => { window.meterTick = null; fn(); };
+        return -1;
+      };
+      window.clearTimeout = id => { if (id === -1) window.meterTick = null; else cancel(id); };
+      window.visible = value => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, value: value ? 'visible' : 'hidden' });
+        document.dispatchEvent(new Event('visibilitychange'));
+      };
+      ${f}.clear(); ${f}.select('slow');`);
+    await page.until(`${f}.calls.length === 1`, "slow read");
+    assert.equal(await page.evaluate("!!window.meterTick"), false, "no timer until the reading returns");
+    await page.evaluate(`${f}.finish()`);
+    await page.until("document.querySelector('#usage-status').textContent==='ok'", "slow reading arrived");
+    assert.equal(await page.evaluate("!!window.meterTick"), true, "one refresh after two and a half minutes");
+    await page.evaluate("window.visible(false); window.meterTick()");
+    assert.equal(await page.evaluate(`${f}.calls.length`), 1);
+    await page.evaluate("window.visible(true)");
+    await page.until(`${f}.calls.length === 2`, "overdue refresh when visible");
+    assert.equal(await page.evaluate("!!window.meterTick"), false);
+    await page.evaluate(`${f}.finish()`);
+    await page.until("!!window.meterTick", "rescheduled after completion");
+    await page.evaluate(`${f}.enable(false)`);
+    await page.until("!window.meterTick", "inactive session canceled the timer");
+  }, options);
+});
+
 test("provider quick view defaults to favorites, refreshes only visible providers and shares selected usage", { skip: !edge, timeout: testLimit(60_000) }, async () => {
   await withCanvas(async page => {
     await page.until("document.querySelectorAll('.provider-usage-gauge').length===2", "both selected windows");

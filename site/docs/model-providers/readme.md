@@ -192,7 +192,8 @@ The quick view starts with **Favorites** on when you have favorite providers; tu
 | Claude Code | The 5-hour window, the week, the weekly limit of a model, the usage credits spent | The Claude Code CLI |
 | Google Antigravity | The 5-hour window and the week of each group of models: the Gemini models, and the Claude and GPT models | The Antigravity CLI (`agy`) the provider runs |
 
-- CodeAlta asks for the selected provider when you show a session or open its context usage, and for the providers in view when you open **Provider usage** or the provider's Settings page. It also asks when you choose **Refresh usage**, or when a [command](#read-the-usage-from-a-command) or a plugin asks. An answer is kept for a minute.
+- While the prompt is visible, the gauges check the selected provider at most once every 2½ minutes, counted from the end of the last check. Switching tabs or windows reuses the same reading.
+- Opening **Provider usage**, context usage or the provider's Settings page uses a reading up to a minute old, as do [commands](#read-the-usage-from-a-command) and plugins. Choose **Refresh usage** to ask again.
 - For Codex, Claude Code and Google Antigravity, CodeAlta asks the provider's command-line program and never reads its credentials. OpenAI only exposes ChatGPT plan usage through Codex CLI, which requires its own sign-in: for a direct Codex provider, CodeAlta automatically reuses a matching **Codex CLI** provider (or lets you pair or add one from the Usage section) and falls back to `codex` on the `PATH`.
 - In a session, the limits the last turns reported are shown until the provider answers, and keep its answer up to date while the turns run.
 

@@ -290,6 +290,36 @@ public sealed class ProviderUsageRpcTests
     }
 
     [TestMethod]
+    public async Task ToolbarMeters_ShareALongerIntervalFromCompletion_EvenAfterAFailure()
+    {
+        var fake = new Fake();
+        fake.Read = (definition, token) =>
+        {
+            fake.Now = fake.Now.AddSeconds(40);
+            return Fake.Answer(definition, token);
+        };
+        using var service = fake.Service();
+        var meter = new ProviderUsageRequest(Epoch, "codex", false) { Passive = true };
+        var first = await service.ReadAsync(meter, default);
+        fake.Now = fake.Now.AddSeconds(149);
+        Assert.AreSame(first, await service.ReadAsync(meter, default), "Changing tabs must not poll the provider again.");
+        Assert.AreEqual(1, fake.Reads);
+
+        fake.Now = fake.Now.AddSeconds(1);
+        fake.Read = static (_, _) => Task.FromException<AgentSubscriptionUsageReading>(new TimeoutException());
+        var failed = await service.ReadAsync(meter, default);
+        Assert.AreEqual("failed", failed.Status);
+        fake.Now = fake.Now.AddSeconds(90);
+        fake.Read = Fake.Answer;
+        Assert.AreSame(failed, await service.ReadAsync(meter, default));
+        Assert.AreEqual(2, fake.Reads);
+        var refreshed = await service.ReadAsync(new(Epoch, "codex", true), default);
+        Assert.AreEqual("ok", refreshed.Status, "Manual refresh is independent of the meter interval.");
+        Assert.AreSame(refreshed, await service.ReadAsync(meter, default));
+        Assert.AreEqual(3, fake.Reads);
+    }
+
+    [TestMethod]
     public async Task ToolbarMeter_DoesNotInstallATool_AndUsesTheCacheAfterAnExplicitRead()
     {
         var fake = new Fake { MayInstallTool = static definition => definition.ProviderType == "codex" };

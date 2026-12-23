@@ -106,6 +106,9 @@ export function UsageLimitList({ limits, now = Date.now() }: { limits: readonly 
   })}</div>;
 }
 
+// The host shares the same cooldown across all toolbar meters of a provider (ProviderUsageService.MeterFreshness).
+const meterInterval = 150_000;
+
 /**
  * Reads the usage of a provider when asked: on the first render that is `active`, on `reread` (using the host cache),
  * and on `refresh` (asking the provider again). A host that does not answer leaves the provider as one that has a
@@ -123,18 +126,36 @@ export function useProviderUsage(epoch: string | null, providerKey: string | nul
     const refresh = requested.current === "refresh";
     const passive = mode === "meter" && !requested.current;
     requested.current = null;
+    let timer: number | undefined;
+    function whenVisible() {
+      if (document.visibilityState === "hidden") {
+        document.addEventListener("visibilitychange", whenVisible);
+        return;
+      }
+      document.removeEventListener("visibilitychange", whenVisible);
+      setRequest(value => value + 1);
+    }
+    function stop() {
+      abort.abort();
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", whenVisible);
+    }
+    if (passive && document.visibilityState === "hidden") { whenVisible(); return stop; }
     setLoading(true);
     const failed: ProviderUsageResponse = { status: "failed", key: providerKey, supported: mode !== "probe", plan: null,
       limits: [], observedAt: null, tool: null, sourceProviderKey: null };
     const accept = (value: ProviderUsageResponse) => {
-      if (!abort.signal.aborted) setAnswer({ epoch, providerKey, response: value });
+      if (abort.signal.aborted) return;
+      setAnswer({ epoch, providerKey, response: value });
+      // A slow provider gets the full interval after it answers, not another request while it is still busy.
+      if (mode === "meter" && value.supported) timer = window.setTimeout(whenVisible, meterInterval);
     };
     // First-time direct Codex usage reads may download the pinned Codex app-server (~160 MB).
     void api.read({ expectedEpoch: epoch, key: providerKey, refresh, passive }, { signal: abort.signal, timeoutMilliseconds: 600_000 })
       .then(value => accept(typeof value?.key === "string" && value.key.toLowerCase() === providerKey.toLowerCase() ? value : failed),
         () => accept(failed))
       .finally(() => { if (!abort.signal.aborted) setLoading(false); });
-    return () => abort.abort();
+    return stop;
   }, [api, epoch, providerKey, active, request, mode]);
   const refresh = useCallback(() => { requested.current = "refresh"; setRequest(value => value + 1); }, []);
   const reread = useCallback(() => { requested.current = "reread"; setRequest(value => value + 1); }, []);
