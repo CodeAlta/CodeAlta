@@ -1,9 +1,13 @@
 using System.Text;
+using CodeAlta.Agent;
+using CodeAlta.Agent.Runtime;
+using CodeAlta.Catalog;
 using CodeAlta.Fleet.Channels;
 using CodeAlta.Fleet.Client;
 using CodeAlta.Fleet.Identity;
 using CodeAlta.Fleet.NodeApi;
 using CodeAlta.Fleet.Protocol;
+using CodeAlta.Orchestration.Runtime;
 
 namespace CodeAlta.Node.Tests;
 
@@ -272,6 +276,47 @@ public sealed class FleetNodeApiTests
 
         settings.SaveGlobalPromptSuggestions(true);
         Assert.AreEqual(shown, await client.GetSessionStateAsync(created.SessionId, token), "Turned on again, the kept suggestion is carried again.");
+    }
+
+    [TestMethod]
+    public async Task SessionsSuggestions_ReadTheNodeSettingOnEveryTurn()
+    {
+        var token = TestContext.CancellationToken;
+        await using var fixture = await NodeFixture.StartAsync(token);
+        var machine = await fixture.PairViewerAsync(token);
+        await using var client = await FleetNodeClient.ConnectAsync(machine, fixture.ViewerIdentity, token);
+        var created = await client.CreateSessionAsync(new FleetCreateSessionParams(Title: "Suggesting session"), "create-settings", token);
+        var host = fixture.Node.Host;
+        var settings = new CodeAltaConfigStore(host.CatalogOptions);
+
+        foreach (var enabled in new[] { true, false, true })
+        {
+            settings.SaveGlobalPromptSuggestions(enabled);
+            string? instructions = null;
+            fixture.Provider.Turns.Enqueue((request, _) =>
+            {
+                instructions = AgentInstructionText.DeveloperAndSession(request);
+                return Task.FromResult(ScriptedNodeProvider.Answer("Done.\n<next_prompt>run the tests</next_prompt>"));
+            });
+            // Await the whole run, including publication after Idle, before checking the absence of a suggestion.
+            var receipt = host.Commands.AdmitSend(new(Guid.NewGuid().ToString("N"), created.SessionId, "Do it")).Receipt;
+            Assert.IsNotNull(receipt);
+            Assert.AreEqual(OwnedSessionCommandOutcome.Completed, (await receipt.Completion.WithinAsync(Patience, token)).Outcome);
+
+            Assert.IsNotNull(instructions);
+            Assert.AreEqual(enabled, instructions.Contains("Next prompt suggestion:", StringComparison.Ordinal),
+                "The node's setting controls whether the model is asked, not just whether the API carries the result.");
+            var state = await client.GetSessionStateAsync(created.SessionId, token);
+            Assert.AreEqual(enabled ? "run the tests" : null, state.PromptSuggestion);
+            Assert.AreEqual(enabled, state.PromptSuggestionRunId is not null);
+            Assert.IsNotNull(state.AttachmentGeneration, "The same attached session follows changes without a restart.");
+        }
+
+        var answers = (await host.RuntimeService.GetHistoryAsync(created.SessionId, token))
+            .OfType<AgentContentCompletedEvent>().Where(static content => content.Kind == AgentContentKind.Assistant).ToArray();
+        Assert.AreEqual(3, answers.Length);
+        Assert.IsTrue(answers.All(static answer => answer.Content.TrimEnd() == "Done."),
+            "Even an unsolicited suggestion tag is removed from the answer.");
     }
 
     [TestMethod]

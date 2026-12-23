@@ -303,8 +303,8 @@ fork, a rewind, turns brought in by catch-up or from the cloud, and a catch-up t
 outside: the session no longer ends with the turn it answered. A new runtime entry is seeded from it; a session without
 an entry reports it through `GetShownStateAsync` and `ObserveOwnedStateAsync`, read from the projection cache, never from
 the history. Both restore it only as the session would be asked for one now: in a host that shows suggestions, while the
-setting is on, never for a session with a parent. The run tells apart the same text suggested by a later run, for a
-frontend that hides the suggestion a prompt was sent after.
+setting is on, for a session without a parent or a child the user created, never for a sub-agent. The run tells apart
+the same text suggested by a later run, for a frontend that hides the suggestion a prompt was sent after.
 
 ## Compaction
 

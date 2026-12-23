@@ -1059,11 +1059,22 @@ public sealed class RemoteChildSessionsTests
         var parent = await two.CreateParentAsync(token);
         var runtime = two.Node.Host.RuntimeService;
 
-        two.Node.Provider.Turns.Enqueue((_, _) => Task.FromResult(ScriptedFleetProvider.Answer(Suggesting)));
+        var childInstructions = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        two.Node.Provider.Turns.Enqueue((request, _) =>
+        {
+            childInstructions.TrySetResult(AgentInstructionText.DeveloperAndSession(request));
+            return Task.FromResult(ScriptedFleetProvider.Answer(Suggesting));
+        });
         var child = await two.Children.CreateAsync(Request(parent.SessionId, "Run the iOS tests."), token);
         Assert.AreEqual("created", child.Status, child.Message);
+        var instructions = await childInstructions.Task.WithinAsync(Patience, token);
+        Assert.IsFalse(instructions?.Contains("Next prompt suggestion:", StringComparison.Ordinal) == true,
+            "A remote agent's child is not asked for a suggestion, even while the node offers them to people.");
         // The answer is delivered once the run ended, the moment a suggestion would be told.
         await WaitForAsync(() => two.Node.Service.AgentSessions.Take(two.Fleet.DeviceId, 10).Count == 1, "the answer of the child", token);
+        var delivery = two.Node.Service.AgentSessions.Take(two.Fleet.DeviceId, 10).Single();
+        StringAssert.Contains(delivery.Body, "Done.");
+        Assert.IsFalse(delivery.Body.Contains("<next_prompt>", StringComparison.Ordinal), "The parent never receives the suggestion tag.");
 
         two.Node.Provider.Turns.Enqueue((_, _) => Task.FromResult(ScriptedFleetProvider.Answer(Suggesting)));
         var person = await two.Machine.CreateRemoteSessionAsync(new FleetCreateSessionParams(Title: "Of a person", Prompt: "Do it"), "create-person", token);
