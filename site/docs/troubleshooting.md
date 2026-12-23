@@ -214,6 +214,13 @@ Then turn off the failing plugin in plugin management, or read the [logs](#open-
 
 **Plugin build says `plugin.cs` was treated as a project file**: source plugins need a .NET SDK that builds single C# files. Install a supported SDK, restore the files CodeAlta generated in the plugin folder if they were deleted, or start without plugins and fix the plugin.
 
+## The window stops updating (Linux)
+
+With WebKitGTK 2.54 on KDE Plasma Wayland, the window of CodeAlta Desktop can stop painting, for example in Settings: clicks are received but nothing changes until the window is resized. CodeAlta then starts with `WEBKIT_DISABLE_DMABUF_RENDERER=1` in that case. A value you set yourself is kept. [Exit CodeAlta Desktop](#another-instance-is-running) completely, then:
+
+- **Turn the workaround off**: run `WEBKIT_DISABLE_DMABUF_RENDERER=0 alta`.
+- **Try it on another desktop or WebKitGTK version** that shows the same freeze: run `WEBKIT_DISABLE_DMABUF_RENDERER=1 alta`.
+
 ## Accents cannot be typed (Linux)
 
 On Wayland with GTK 4.20 or later, CodeAlta Desktop lets GTK handle dead keys (`'` then `e` for `é`) and Compose when it detects no desktop input method. It keeps an input method you chose in GTK.

@@ -348,6 +348,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
 
             Directory.CreateDirectory(options.DataRoot);
             WarnOfSandbox(options);
+            if (OperatingSystem.IsLinux()) DesktopWebRendering.Apply();
             if (options.Network is { } network)
             {
                 var logger = LogManager.GetLogger("CodeAlta.Desktop");
