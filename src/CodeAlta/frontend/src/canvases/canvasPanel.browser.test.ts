@@ -142,7 +142,8 @@ test("a canvas tab draws what its plugin writes, sends the actions back, follows
     // A plugin that is gone has nothing to build either.
     await evaluate("canvasFixture.clear(); canvasFixture.state.probeUnknown = true; canvasFixture.scenario.status = 'plugin_stopped'");
     await evaluate("canvasFixture.render({ control: true })");
-    assert.equal(await wait(`${placeholder}?.textContent.includes('The plugin is not running.')`), true);
+    // The reason is already visible while the plugin probe is pending. Only its answer removes Rebuild.
+    assert.equal(await wait(`${placeholder}?.textContent.includes('The plugin is not running.') && ${placeholder}.querySelectorAll('button').length === 1`), true);
     assert.deepEqual(await evaluate(`[...${placeholder}.querySelectorAll('button')].map(button => button.textContent.trim())`), ["Close"]);
     await evaluate("canvasFixture.state.probeUnknown = false");
 
