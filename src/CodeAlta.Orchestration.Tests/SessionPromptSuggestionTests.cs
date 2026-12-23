@@ -84,6 +84,34 @@ public sealed class SessionPromptSuggestionTests
     }
 
     [TestMethod]
+    public async Task UserCreatedChild_IsAskedForASuggestion_AndRestoresItAfterDetach()
+    {
+        using var temp = TempDirectory.Create();
+        var provider = new AnsweringProvider { Reply = Reply };
+        await using var host = await CreateHostAsync(temp, provider, showsSuggestions: true);
+        var parent = await host.Commands.CreateDraftSessionAsync(host.CurrentProject, provider.Descriptor, "Parent");
+        await SendAsync(host, parent.SessionId);
+        var fork = await host.RuntimeService.ForkSessionAsync(new SessionForkRequest
+        {
+            SessionId = parent.SessionId,
+            ParentSessionId = parent.SessionId,
+            CreatedBy = new AltaActorProvenance { Kind = AltaActorProvenance.UserKind, CreatedAt = DateTimeOffset.UtcNow },
+        }).WithinAsync(TestDeadlines.Hang);
+        Assert.AreEqual("ok", fork.Status);
+        Assert.IsNotNull(fork.Session);
+        Assert.AreEqual(parent.SessionId, fork.Session.ParentSessionId);
+        Assert.IsNull((await ObserveAsync(host, fork.Session)).PromptSuggestion, "A child fork does not inherit its parent's suggestion.");
+
+        await SendAsync(host, fork.Session.SessionId);
+
+        StringAssert.Contains(provider.Instructions[^1], Instruction, "A person, not an agent, writes the next prompt of this child.");
+        Assert.AreEqual("run the tests", await SuggestionAsync(host, fork.Session.SessionId));
+        Assert.IsTrue(await host.RuntimeService.DetachRuntimeSessionAsync(fork.Session.SessionId).WithinAsync(TestDeadlines.Hang));
+        Assert.AreEqual("run the tests", (await ObserveAsync(host, fork.Session)).PromptSuggestion,
+            "Restoring a suggestion must distinguish a user-created child from a sub-agent.");
+    }
+
+    [TestMethod]
     public async Task HostThatShowsNoSuggestion_DoesNotAskForThem()
     {
         // The terminal UI shows none: its sessions are not asked, and a tag is still never shown.

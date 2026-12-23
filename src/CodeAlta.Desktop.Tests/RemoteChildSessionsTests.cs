@@ -1049,6 +1049,45 @@ public sealed class RemoteChildSessionsTests
 
     private static FleetSandboxConfinement Workspace => FleetSandboxFloors.ToWire(SandboxConfinement.Of(SandboxProfiles.Resolve(SandboxProfiles.Workspace, [])));
 
+    [TestMethod]
+    public async Task ASessionAnAgentOfAnotherMachineStarts_SuggestsNoPrompt_AsOneAPersonStartsThereDoes()
+    {
+        const string Suggesting = "Done.\n<next_prompt>run the tests</next_prompt>";
+        var token = TestContext.CancellationToken;
+        await using var two = await TwoHosts.StartAsync(token, startDeliveries: false, showsPromptSuggestions: true);
+        two.Node.Service.AgentSessions.WritePolicy(new FleetAgentPolicyInfo(["default"]));
+        var parent = await two.CreateParentAsync(token);
+        var runtime = two.Node.Host.RuntimeService;
+
+        var childInstructions = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        two.Node.Provider.Turns.Enqueue((request, _) =>
+        {
+            childInstructions.TrySetResult(AgentInstructionText.DeveloperAndSession(request));
+            return Task.FromResult(ScriptedFleetProvider.Answer(Suggesting));
+        });
+        var child = await two.Children.CreateAsync(Request(parent.SessionId, "Run the iOS tests."), token);
+        Assert.AreEqual("created", child.Status, child.Message);
+        var instructions = await childInstructions.Task.WithinAsync(Patience, token);
+        Assert.IsFalse(instructions?.Contains("Next prompt suggestion:", StringComparison.Ordinal) == true,
+            "A remote agent's child is not asked for a suggestion, even while the node offers them to people.");
+        // The answer is delivered once the run ended, the moment a suggestion would be told.
+        await WaitForAsync(() => two.Node.Service.AgentSessions.Take(two.Fleet.DeviceId, 10).Count == 1, "the answer of the child", token);
+        var delivery = two.Node.Service.AgentSessions.Take(two.Fleet.DeviceId, 10).Single();
+        StringAssert.Contains(delivery.Body, "Done.");
+        Assert.IsFalse(delivery.Body.Contains("<next_prompt>", StringComparison.Ordinal), "The parent never receives the suggestion tag.");
+
+        two.Node.Provider.Turns.Enqueue((_, _) => Task.FromResult(ScriptedFleetProvider.Answer(Suggesting)));
+        var person = await two.Machine.CreateRemoteSessionAsync(new FleetCreateSessionParams(Title: "Of a person", Prompt: "Do it"), "create-person", token);
+        SessionRuntimeCurrentState shown;
+        var deadline = DateTimeOffset.UtcNow + Patience;
+        while ((shown = await runtime.GetShownStateAsync(person.SessionId, token)).Entry is not { ActiveRunId: null, PromptSuggestion: not null } && DateTimeOffset.UtcNow < deadline)
+            await Task.Delay(20, token);
+        Assert.AreEqual("run the tests", shown.Entry?.PromptSuggestion, "The same answer in the session of a person suggests the next prompt.");
+
+        var state = await runtime.GetShownStateAsync(child.SessionId!, token);
+        Assert.IsNull(state.Entry?.PromptSuggestion ?? state.PromptSuggestion, "Nobody writes the next prompt of a session an agent drives.");
+    }
+
     private static RemoteChildRequest Request(string parentId, string prompt)
         => new(parentId, "test-node") { Prompt = prompt, SpaceId = "default", PermissionMode = SessionPermissionModes.Ask };
 
@@ -1108,9 +1147,11 @@ public sealed class RemoteChildSessionsTests
         // Without startDeliveries, the test takes the deliveries itself (DeliverOnceAsync).
         // With altaReads, the node answers sessions.read and sessions.act with its alta commands, as the node of the application does.
         public static async Task<TwoHosts> StartAsync(CancellationToken cancellationToken, bool startDeliveries = true,
-            Func<FleetNodeBudgetRun, Action, CancellationToken, Task<CodeAlta.Fleet.Server.FleetBudgetAdmission>>? admitBudget = null, bool altaReads = false)
+            Func<FleetNodeBudgetRun, Action, CancellationToken, Task<CodeAlta.Fleet.Server.FleetBudgetAdmission>>? admitBudget = null, bool altaReads = false,
+            bool showsPromptSuggestions = false)
         {
-            var node = await FleetNodeFixture.StartAsync(cancellationToken, null, admitBudget, null, appliesSpaceIdentities: false, null, null, altaReads: altaReads);
+            var node = await FleetNodeFixture.StartAsync(cancellationToken, null, admitBudget, null, appliesSpaceIdentities: false, null, null,
+                showsPromptSuggestions: showsPromptSuggestions, altaReads: altaReads);
             var root = Path.Combine(node.Root, "desktop");
             var global = Path.Combine(root, "global");
             var home = Path.Combine(root, "home");

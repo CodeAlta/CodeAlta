@@ -216,9 +216,9 @@ public sealed class CodeAltaHostOptions
 
     /// <summary>
     /// Gets a value indicating whether the host shows the prompts the model suggests
-    /// (<see cref="CodeAlta.Agent.AgentPromptSuggestionEvent"/>). Default false: the model is not asked for
-    /// suggestions nobody would see. Where it is true, the setting <c>[sessions] prompt_suggestions</c> of the user
-    /// turns them on and off.
+    /// (<see cref="CodeAlta.Agent.AgentPromptSuggestionEvent"/>), itself or, as a node, on the devices that drive its
+    /// sessions. Default false: the model is not asked for suggestions nobody would see. Where it is true, the setting
+    /// <c>[sessions] prompt_suggestions</c> of the user turns them on and off.
     /// </summary>
     public bool ShowsPromptSuggestions { get; init; }
 

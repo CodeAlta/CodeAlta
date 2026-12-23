@@ -1,9 +1,13 @@
 using System.Text;
+using CodeAlta.Agent;
+using CodeAlta.Agent.Runtime;
+using CodeAlta.Catalog;
 using CodeAlta.Fleet.Channels;
 using CodeAlta.Fleet.Client;
 using CodeAlta.Fleet.Identity;
 using CodeAlta.Fleet.NodeApi;
 using CodeAlta.Fleet.Protocol;
+using CodeAlta.Orchestration.Runtime;
 
 namespace CodeAlta.Node.Tests;
 
@@ -229,12 +233,11 @@ public sealed class FleetNodeApiTests
     }
 
     [TestMethod]
-    [DataRow(true, true, DisplayName = "shown")]
-    [DataRow(true, false, DisplayName = "setting off")]
-    [DataRow(false, true, DisplayName = "node shows none")]
-    public async Task SessionsState_CarriesTheSuggestionTheSessionKeeps_AsTheNodeShowsIt(bool showsPromptSuggestions, bool setting)
+    [DataRow(true, DisplayName = "setting on")]
+    [DataRow(false, DisplayName = "setting off")]
+    public async Task SessionsState_CarriesTheSuggestionTheSessionKeeps_WhileTheSettingIsOn(bool setting)
     {
-        await using var fixture = await NodeFixture.StartAsync(showsPromptSuggestions, TestContext.CancellationToken);
+        await using var fixture = await NodeFixture.StartAsync(TestContext.CancellationToken);
         var token = TestContext.CancellationToken;
         var machine = await fixture.PairViewerAsync(token);
         await using var client = await FleetNodeClient.ConnectAsync(machine, fixture.ViewerIdentity, token);
@@ -250,16 +253,16 @@ public sealed class FleetNodeApiTests
         var state = await client.GetSessionStateAsync(created.SessionId, token);
 
         Assert.IsNull(state.AttachmentGeneration, "The session has no entry: the suggestion comes from its journal.");
-        if (showsPromptSuggestions && setting)
+        if (setting)
             Assert.AreEqual(("commit it", "run-1"), (state.PromptSuggestion, state.PromptSuggestionRunId), "The node carries the bounded text and its run.");
         else
-            Assert.AreEqual((null, null), (state.PromptSuggestion, state.PromptSuggestionRunId), "A node that shows none, or whose user turned them off, carries none.");
+            Assert.AreEqual((null, null), (state.PromptSuggestion, state.PromptSuggestionRunId), "A node whose user turned them off carries none.");
     }
 
     [TestMethod]
     public async Task SessionsState_OfAnAttachedSession_FollowsTheSettingOfTheNode_AndKeepsItsIdentities()
     {
-        await using var fixture = await NodeFixture.StartAsync(showsPromptSuggestions: true, TestContext.CancellationToken);
+        await using var fixture = await NodeFixture.StartAsync(TestContext.CancellationToken);
         var token = TestContext.CancellationToken;
         var machine = await fixture.PairViewerAsync(token);
         await using var client = await FleetNodeClient.ConnectAsync(machine, fixture.ViewerIdentity, token);
@@ -287,6 +290,47 @@ public sealed class FleetNodeApiTests
     }
 
     [TestMethod]
+    public async Task SessionsSuggestions_ReadTheNodeSettingOnEveryTurn()
+    {
+        var token = TestContext.CancellationToken;
+        await using var fixture = await NodeFixture.StartAsync(token);
+        var machine = await fixture.PairViewerAsync(token);
+        await using var client = await FleetNodeClient.ConnectAsync(machine, fixture.ViewerIdentity, token);
+        var created = await client.CreateSessionAsync(new FleetCreateSessionParams(Title: "Suggesting session"), "create-settings", token);
+        var host = fixture.Node.Host;
+        var settings = new CodeAltaConfigStore(host.CatalogOptions);
+
+        foreach (var enabled in new[] { true, false, true })
+        {
+            settings.SaveGlobalPromptSuggestions(enabled);
+            string? instructions = null;
+            fixture.Provider.Turns.Enqueue((request, _) =>
+            {
+                instructions = AgentInstructionText.DeveloperAndSession(request);
+                return Task.FromResult(ScriptedNodeProvider.Answer("Done.\n<next_prompt>run the tests</next_prompt>"));
+            });
+            // Await the whole run, including publication after Idle, before checking the absence of a suggestion.
+            var receipt = host.Commands.AdmitSend(new(Guid.NewGuid().ToString("N"), created.SessionId, "Do it")).Receipt;
+            Assert.IsNotNull(receipt);
+            Assert.AreEqual(OwnedSessionCommandOutcome.Completed, (await receipt.Completion.WithinAsync(Patience, token)).Outcome);
+
+            Assert.IsNotNull(instructions);
+            Assert.AreEqual(enabled, instructions.Contains("Next prompt suggestion:", StringComparison.Ordinal),
+                "The node's setting controls whether the model is asked, not just whether the API carries the result.");
+            var state = await client.GetSessionStateAsync(created.SessionId, token);
+            Assert.AreEqual(enabled ? "run the tests" : null, state.PromptSuggestion);
+            Assert.AreEqual(enabled, state.PromptSuggestionRunId is not null);
+            Assert.IsNotNull(state.AttachmentGeneration, "The same attached session follows changes without a restart.");
+        }
+
+        var answers = (await host.RuntimeService.GetHistoryAsync(created.SessionId, token))
+            .OfType<AgentContentCompletedEvent>().Where(static content => content.Kind == AgentContentKind.Assistant).ToArray();
+        Assert.AreEqual(3, answers.Length);
+        Assert.IsTrue(answers.All(static answer => answer.Content.TrimEnd() == "Done."),
+            "Even an unsolicited suggestion tag is removed from the answer.");
+    }
+
+    [TestMethod]
     [DataRow(257, null, DisplayName = "longer than 256")]
     [DataRow(4096, null, DisplayName = "far too long")]
     [DataRow(256, null, DisplayName = "256 kept")]
@@ -296,7 +340,7 @@ public sealed class FleetNodeApiTests
     [DataRow(0, "run\u0001x", DisplayName = "control")]
     public async Task SessionsState_LeavesOutARunIdThatIsNoIdentity_AndKeepsTheSuggestion(int length, string? runId)
     {
-        await using var fixture = await NodeFixture.StartAsync(showsPromptSuggestions: true, TestContext.CancellationToken);
+        await using var fixture = await NodeFixture.StartAsync(TestContext.CancellationToken);
         var token = TestContext.CancellationToken;
         var machine = await fixture.PairViewerAsync(token);
         await using var client = await FleetNodeClient.ConnectAsync(machine, fixture.ViewerIdentity, token);
@@ -491,17 +535,13 @@ internal sealed class NodeFixture : IAsyncDisposable
 
     public PairedMachineStore ViewerMachines { get; }
 
-    public static Task<NodeFixture> StartAsync(CancellationToken cancellationToken) => StartAsync(showsPromptSuggestions: false, cancellationToken);
-
-    /// <summary>Starts a node whose host shows the next prompt a session suggests, as a desktop does, or none, as a node does.</summary>
-    public static async Task<NodeFixture> StartAsync(bool showsPromptSuggestions, CancellationToken cancellationToken)
+    public static async Task<NodeFixture> StartAsync(CancellationToken cancellationToken)
     {
         var root = new NodeTestRoot();
         var provider = new ScriptedNodeProvider();
         try
         {
-            var node = await NodeHost.StartAsync(root.Options() with { ConfigureModelProviders = provider.Register, ShowsPromptSuggestions = showsPromptSuggestions },
-                cancellationToken);
+            var node = await NodeHost.StartAsync(root.Options() with { ConfigureModelProviders = provider.Register }, cancellationToken);
             var fleet = NodeFleet.Start(node, new NodeListenOptions { Port = 0 }, "test-node", "1.0.0");
             return new NodeFixture(root, node, fleet, provider);
         }

@@ -268,9 +268,9 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         + "While a job runs, go on with other work; when only the job is left, end your turn with one line that names it, not with your answer: its result comes back to you as a prompt, and you give the final answer then.";
 
     /// <summary>
-    /// Gets or initializes whether the host shows the prompts the model suggests. False, the default: no session
-    /// asks its model for suggestions. Where it is true, a session the user writes in asks for them while the
-    /// setting <c>[sessions] prompt_suggestions</c> says so.
+    /// Gets or initializes whether the host shows the prompts the model suggests, itself or on the devices that drive
+    /// its sessions. False, the default: no session asks its model for suggestions. Where it is true, a session the
+    /// user writes in asks for them while the setting <c>[sessions] prompt_suggestions</c> says so.
     /// </summary>
     public bool ShowsPromptSuggestions { get; init; }
 
