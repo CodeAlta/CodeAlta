@@ -288,22 +288,24 @@ public sealed class RemoteSessionHostTests
         registry.TakeMembership().Add(host);
         host.Start();
         await WaitForAsync(() => host.State == RemoteMachineState.Online, "the machine to be online", token);
-        fixture.Provider.Turns.Enqueue((_, _) => Task.FromResult(ScriptedFleetProvider.Answer("Ready.")));
-        var created = await host.CreateRemoteSessionAsync(new FleetCreateSessionParams(Prompt: "Create the journal",
+        var created = await host.CreateRemoteSessionAsync(new FleetCreateSessionParams(Title: "Long message",
             Selection: new FleetModelSelection("scripted", ScriptedFleetProvider.Model)), "copy-large", token);
         Assert.IsTrue(await host.WaitListedAsync(created.SessionId, Patience, token));
         var text = new string('x', ToolCallsService.ChunkCharacters + 1000) + "\nHidden end 😀";
-        var message = new AgentContentCompletedEvent(new("scripted"), created.SessionId, DateTimeOffset.UnixEpoch, new("run"),
-            AgentContentKind.Assistant, "long-copy-message", null, text);
-        var store = fixture.Host.SessionViewCatalog.JournalStore.CreateSessionStore();
-        await store.AppendEventsAsync("test", "scripted", created.SessionId, [message], token);
-        OwnedTimelineTail tail = null!;
-        await WaitForAsync(async () =>
+        fixture.Provider.Turns.Enqueue((_, _) => Task.FromResult(ScriptedFleetProvider.Answer(text)));
+        var receipt = fixture.Host.Commands.AdmitSend(new("send-large", created.SessionId, "Give me the long answer.")).Receipt;
+        Assert.IsNotNull(receipt);
+        Assert.AreEqual(OwnedSessionCommandOutcome.Completed, (await receipt.Completion.WithinAsync(Patience, token)).Outcome);
+        await fixture.Host.RuntimeService.WhenSettledAsync(created.SessionId, token).WithinAsync(Patience, token);
+
+        // The answer fills a page by itself. The end of the turn can put it before the latest page.
+        var page = await host.ReadTimelinePageAsync(created.SessionId, null, token);
+        AgentSessionHistoryEntry? entry;
+        while ((entry = page.Entries.SingleOrDefault(static row => row.Event is AgentContentCompletedEvent { Kind: AgentContentKind.Assistant })) is null)
         {
-            tail = await host.ReadTimelineTailAsync(created.SessionId, null, token);
-            return tail.Page!.Entries.Any(entry => entry.Event is AgentContentCompletedEvent content && content.ContentId == message.ContentId);
-        }, "the long message in the remote timeline", token);
-        var entry = tail.Page!.Entries.Single(entry => entry.Event is AgentContentCompletedEvent content && content.ContentId == message.ContentId);
+            Assert.IsNotNull(page.Next, "The remote timeline contains the long answer.");
+            page = await host.ReadTimelinePageAsync(created.SessionId, page.Next, token);
+        }
         Assert.IsTrue(WorkspaceService.ProjectHistory(new([entry], null, false)).Entries.Single().TextTruncated);
         var service = new ToolCallsService(registry, "copy-epoch");
         var copied = new System.Text.StringBuilder();
