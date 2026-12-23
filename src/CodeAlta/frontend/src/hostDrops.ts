@@ -35,10 +35,10 @@ type ReadDroppedFile = (request: { id: string }) => Promise<unknown>;
 /** Makes a file the attachment it becomes in a prompt: an image as a PNG, any other file as it is (`readAttachedFile`). */
 export type NormalizeDroppedFile = (file: File) => Promise<SessionPromptImage>;
 
-// WebKitGTK reports Dolphin files as a URI list but withholds both the URIs and File objects.
-// Never intercept links with a text representation, ordinary text, screenshots or synthetic paste events.
+// WebKitGTK withholds copied files and images from the page: it gives a URI list, image or HTML types without their content.
+// A trusted Linux paste with no file and no plain text gives the prompt nothing to insert, so the host clipboard is read instead.
 export function needsFilePaste(trusted: boolean, types: readonly string[], count: number, platform: string): boolean {
-  return trusted && platform.startsWith("Linux") && count === 0 && types.length === 1 && types[0] === "text/uri-list";
+  return trusted && platform.startsWith("Linux") && count === 0 && !types.includes("text/plain");
 }
 
 /** Raised when pasted clipboard files would exceed the total attachment limit of a prompt. */

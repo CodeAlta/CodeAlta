@@ -19,7 +19,7 @@ public sealed class DesktopFileDropsTests
     private static readonly NeoPluginOwner Owner = NeoPluginOwner.DocumentSession("document-1");
 
     [TestMethod]
-    public async Task Paste_OnlyReadsTheNativeFileList_AndOffersFilesOnceWithoutPaths()
+    public async Task Paste_IgnoresPlainTextPaths_AndOffersNativeFilesOnceWithoutPaths()
     {
         if (!OperatingSystem.IsLinux()) return;
         var root = Folder();
@@ -35,7 +35,9 @@ public sealed class DesktopFileDropsTests
             Assert.IsEmpty((await service.PasteFilesAsync(new(), CancellationToken.None)).Files);
             var paths = JsonSerializer.SerializeToUtf8Bytes(new[] { first, root, "//remote.example/share/evil.txt", second });
             await clipboard.WriteAsync(NeoClipboardFormat.FileList, paths, CancellationToken.None);
-            var files = (await service.PasteFilesAsync(new(), CancellationToken.None)).Files;
+            var response = await service.PasteFilesAsync(new(), CancellationToken.None);
+            Assert.IsFalse(response.IsImage);
+            var files = response.Files;
             CollectionAssert.AreEqual(new[] { "first file.txt", "second.txt" }, files.Select(file => file.Name).ToArray());
             Assert.AreEqual(Convert.ToBase64String("one"u8), (await service.Drops.ReadAsync(files[0].Id, CancellationToken.None)).Base64);
             Assert.AreEqual("not_found", (await service.Drops.ReadAsync(files[0].Id, CancellationToken.None)).Status);
@@ -47,22 +49,193 @@ public sealed class DesktopFileDropsTests
     }
 
     [TestMethod]
+    public async Task Paste_OffersAClipboardImageOnce_WhenTheClipboardHoldsNoFiles()
+    {
+        // Arrange
+        byte[] png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3];
+        var clipboard = new NeoFakeClipboard();
+        var service = new DesktopShellService { Drops = new(), Clipboard = clipboard };
+        await clipboard.WriteAsync(NeoClipboardFormat.Png, png, CancellationToken.None);
+
+        // Act
+        var response = await service.PasteFilesAsync(new(), CancellationToken.None);
+        var files = response.Files;
+        var read = await service.Drops!.ReadAsync(files.Single().Id, CancellationToken.None);
+        var readAgain = await service.Drops.ReadAsync(files.Single().Id, CancellationToken.None);
+
+        // Assert
+        Assert.IsTrue(response.IsImage);
+        Assert.AreEqual(DesktopShellService.PastedImageName, files[0].Name);
+        Assert.AreEqual(png.Length, files[0].Size);
+        Assert.AreEqual("ok", read.Status);
+        Assert.AreEqual("image/png", read.MediaType);
+        Assert.AreEqual(Convert.ToBase64String(png), read.Base64);
+        Assert.AreEqual("not_found", readAgain.Status);
+        var wire = JsonSerializer.Serialize(response, DesktopJsonContext.Default.DesktopShellPasteFilesResponse);
+        StringAssert.Contains(wire, "\"isImage\":true");
+    }
+
+    [TestMethod]
+    public async Task Paste_PrefersNativeFilesToImages_AndKeepsTheImageFilename()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var root = Folder();
+        try
+        {
+            var path = Path.Combine(root, "image.png");
+            byte[] png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+            await File.WriteAllBytesAsync(path, png);
+            var formats = new List<NeoClipboardFormat>();
+            var clipboard = new StubClipboard(format =>
+            {
+                formats.Add(format);
+                return NeoDesktopResult<byte[]>.Success(format == NeoClipboardFormat.FileList
+                    ? JsonSerializer.SerializeToUtf8Bytes(new[] { path }) : png);
+            });
+            var service = new DesktopShellService { Drops = new(), Clipboard = clipboard };
+
+            var response = await service.PasteFilesAsync(new(), CancellationToken.None);
+
+            Assert.IsFalse(response.IsImage, "A named image file is not an unnamed clipboard image.");
+            Assert.AreEqual("image.png", response.Files.Single().Name);
+            CollectionAssert.AreEqual(new[] { NeoClipboardFormat.FileList }, formats);
+            Assert.AreEqual(Convert.ToBase64String(png), (await service.Drops.ReadAsync(response.Files[0].Id, CancellationToken.None)).Base64);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task Paste_ReadsPngAfterAnEmptyOrUnreadableFileList()
+    {
+        foreach (var fileList in new[]
+        {
+            NeoDesktopResult<byte[]>.Failure(NeoDesktopStatus.NotFound),
+            NeoDesktopResult<byte[]>.Failure(NeoDesktopStatus.Unsupported),
+            NeoDesktopResult<byte[]>.Success("[]"u8.ToArray()),
+            NeoDesktopResult<byte[]>.Success("not-json"u8.ToArray()),
+        })
+        {
+            var formats = new List<NeoClipboardFormat>();
+            byte[] png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+            var clipboard = new StubClipboard(format =>
+            {
+                formats.Add(format);
+                return format == NeoClipboardFormat.FileList ? fileList : NeoDesktopResult<byte[]>.Success(png);
+            });
+            var service = new DesktopShellService { Drops = new(), Clipboard = clipboard };
+
+            var response = await service.PasteFilesAsync(new(), CancellationToken.None);
+
+            Assert.IsTrue(response.IsImage);
+            Assert.HasCount(1, response.Files);
+            CollectionAssert.AreEqual(new[] { NeoClipboardFormat.FileList, NeoClipboardFormat.Png }, formats);
+        }
+    }
+
+    [TestMethod]
+    public async Task Paste_IgnoresClipboardImageContentThatIsNotAPng()
+    {
+        foreach (var content in new byte[][]
+        {
+            [],
+            "GIF89a"u8.ToArray(),
+            "not a PNG"u8.ToArray(),
+            [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A],
+        })
+        {
+            var clipboard = new StubClipboard(_ => NeoDesktopResult<byte[]>.Success(content));
+            var service = new DesktopShellService { Drops = new(), Clipboard = clipboard };
+
+            var response = await service.PasteFilesAsync(new(), CancellationToken.None);
+
+            Assert.IsFalse(response.IsImage);
+            Assert.IsEmpty(response.Files);
+        }
+    }
+
+    [TestMethod]
+    public async Task TakeContent_KeepsPendingImagesForDifferentComposers()
+    {
+        // Arrange
+        var drops = new DesktopFileDrops();
+
+        // Act
+        var older = drops.TakeContent("image.png", [1]);
+        var newer = drops.TakeContent("image.png", [2]);
+
+        // Assert
+        Assert.AreEqual(Convert.ToBase64String([1]), (await drops.ReadAsync(older.Id, CancellationToken.None)).Base64);
+        Assert.AreEqual(Convert.ToBase64String([2]), (await drops.ReadAsync(newer.Id, CancellationToken.None)).Base64);
+        Assert.AreEqual("not_found", (await drops.ReadAsync(older.Id, CancellationToken.None)).Status);
+        Assert.AreEqual("not_found", (await drops.ReadAsync(newer.Id, CancellationToken.None)).Status);
+    }
+
+    [TestMethod]
+    public async Task TakeContent_ExpiresUnreadImages()
+    {
+        var time = new ManualTime();
+        var drops = new DesktopFileDrops(time);
+        var image = drops.TakeContent("image.png", [1]);
+
+        time.Now += DesktopFileDrops.Lifetime;
+
+        Assert.AreEqual("not_found", (await drops.ReadAsync(image.Id, CancellationToken.None)).Status);
+    }
+
+    [TestMethod]
+    public async Task TakeContent_BoundsPendingBytesByEvictingTheOldestImage()
+    {
+        var drops = new DesktopFileDrops();
+        var content = new byte[DesktopFileDrops.MaximumFileBytes];
+        var oldest = drops.TakeContent("oldest.png", content);
+        var kept = drops.TakeContent("kept.png", [1]);
+        var fullImages = DesktopFileDrops.MaximumPendingContentBytes / content.Length;
+        for (var index = 1; index < fullImages; index++) drops.TakeContent("image.png", content);
+        var remaining = DesktopFileDrops.MaximumPendingContentBytes - fullImages * content.Length;
+        drops.TakeContent("newest.png", new byte[remaining + 1]);
+
+        Assert.AreEqual("not_found", (await drops.ReadAsync(oldest.Id, CancellationToken.None)).Status);
+        Assert.AreEqual(Convert.ToBase64String([1]), (await drops.ReadAsync(kept.Id, CancellationToken.None)).Base64);
+    }
+
+    [TestMethod]
+    public async Task TakeContent_OversizedImagesDoNotEvictPendingImages()
+    {
+        var drops = new DesktopFileDrops();
+        var kept = drops.TakeContent("kept.png", [1]);
+        var oversized = new byte[DesktopFileDrops.MaximumFileBytes + 1];
+        // More than the content budget in rejected images must not displace a readable pending image.
+        var count = DesktopFileDrops.MaximumPendingContentBytes / oversized.Length + 1;
+        var refused = drops.TakeContent("large.png", oversized);
+        for (var index = 1; index < count; index++) refused = drops.TakeContent("large.png", oversized);
+
+        Assert.AreEqual(oversized.Length, refused.Size);
+        Assert.AreEqual(new DesktopShellDroppedFileResponse("too_large", "large.png", null, null),
+            await drops.ReadAsync(refused.Id, CancellationToken.None));
+        Assert.AreEqual("not_found", (await drops.ReadAsync(refused.Id, CancellationToken.None)).Status);
+        Assert.AreEqual(Convert.ToBase64String([1]), (await drops.ReadAsync(kept.Id, CancellationToken.None)).Base64);
+    }
+
+    [TestMethod]
     public async Task Paste_RejectsMissingServicesMalformedPayloadsRemotePathsAndExcessItems()
     {
         Assert.IsEmpty((await new DesktopShellService().PasteFilesAsync(new(), CancellationToken.None)).Files);
         Assert.IsEmpty((await new DesktopShellService { Clipboard = new NeoFakeClipboard() }.PasteFilesAsync(new(), CancellationToken.None)).Files);
 
-        var throwing = new StubClipboard(() => throw new InvalidOperationException("No GTK display"));
+        var throwing = new StubClipboard(_ => throw new InvalidOperationException("No GTK display"));
         Assert.IsEmpty((await new DesktopShellService { Drops = new(), Clipboard = throwing }.PasteFilesAsync(new(), CancellationToken.None)).Files);
 
-        var malformed = new StubClipboard(() => NeoDesktopResult<byte[]>.Success("not-json"u8.ToArray()));
+        var malformed = new StubClipboard(_ => NeoDesktopResult<byte[]>.Success("not-json"u8.ToArray()));
         Assert.IsEmpty((await new DesktopShellService { Drops = new(), Clipboard = malformed }.PasteFilesAsync(new(), CancellationToken.None)).Files);
 
-        var nonLocal = new StubClipboard(() => NeoDesktopResult<byte[]>.Success(
+        var nonLocal = new StubClipboard(_ => NeoDesktopResult<byte[]>.Success(
             JsonSerializer.SerializeToUtf8Bytes(new[] { "//remote/share/a.txt", "relative/b.txt", @"C:\temp\c.txt" })));
         Assert.IsEmpty((await new DesktopShellService { Drops = new(), Clipboard = nonLocal }.PasteFilesAsync(new(), CancellationToken.None)).Files);
 
-        var tooMany = new StubClipboard(() => NeoDesktopResult<byte[]>.Success(
+        var tooMany = new StubClipboard(_ => NeoDesktopResult<byte[]>.Success(
             JsonSerializer.SerializeToUtf8Bytes(Enumerable.Range(0, DesktopFileDrops.MaximumPendingFiles + 1).Select(index => $"/tmp/{index}.txt").ToArray())));
         Assert.IsEmpty((await new DesktopShellService { Drops = new(), Clipboard = tooMany }.PasteFilesAsync(new(), CancellationToken.None)).Files);
 
@@ -71,11 +244,11 @@ public sealed class DesktopFileDropsTests
         StringAssert.Contains(wire, "\"files\":[{\"id\":\"0123456789abcdef0123456789abcdef\",\"name\":\"a.txt\",\"size\":3}]");
     }
 
-    private sealed class StubClipboard(Func<NeoDesktopResult<byte[]>> read) : INeoClipboard
+    private sealed class StubClipboard(Func<NeoClipboardFormat, NeoDesktopResult<byte[]>> read) : INeoClipboard
     {
         public NeoCapabilityInfo Support { get; } = new(NeoSupportLevel.Emulated, 1, 0, "Stub clipboard.");
         public ValueTask<NeoDesktopResult<byte[]>> ReadAsync(NeoClipboardFormat format, CancellationToken cancellationToken = default)
-            => ValueTask.FromResult(read());
+            => ValueTask.FromResult(read(format));
         public ValueTask<NeoDesktopStatus> WriteAsync(NeoClipboardFormat format, ReadOnlyMemory<byte> content, CancellationToken cancellationToken = default)
             => ValueTask.FromResult(NeoDesktopStatus.Unsupported);
         public ValueTask<NeoDesktopStatus> ClearAsync(CancellationToken cancellationToken = default)

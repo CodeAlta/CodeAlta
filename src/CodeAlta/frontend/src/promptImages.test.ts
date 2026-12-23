@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { allowsAttachments, AttachmentError, attachmentBytes, attachmentLimits, attachmentLink, createImageDrafts, fileTitle, freezeImages, isImageAttachment, isLinkAttachment, linkAttachment, pngHeader, readAttachedFile, readPastedImage, stripPngMetadata, validImages, withLinkAttachments } from "./promptImages";
+import { allowsAttachments, AttachmentError, attachmentBytes, attachmentLimits, attachmentLink, createImageDrafts, fileTitle, freezeImages, isImageAttachment, isLinkAttachment, linkAttachment, pngHeader, readAttachedFile, readComposerFile, readPastedImage, stripPngMetadata, validImages, withLinkAttachments } from "./promptImages";
 import { captureSubmission } from "./sessionOperations";
 import { deflateSync } from "node:zlib";
 
@@ -53,10 +53,15 @@ test("paste decodes clipboard raster formats before validating the normalized PN
       assert.ok(Object.isFrozen(image));
     }
     assert.equal(closed, 7); assert.equal(drawn, 7);
+    // The host distinguishes an unnamed clipboard image from a file-manager copy with the same name.
+    const namedImage = new File([clipboardPng], "image.png", { type: "image/png" });
+    assert.equal((await readComposerFile(namedImage, false)).title, "image.png");
+    assert.equal((await readComposerFile(namedImage, true)).title, "image-1");
+    assert.equal((await readComposerFile(new File([clipboardPng], "diagram.png", { type: "image/png" }), true)).title, "diagram.png");
     await assert.rejects(readPastedImage(new File(["<svg/>"], "vector", { type: "image/svg+xml" }), "Image"));
     Object.defineProperty(globalThis, "document", { configurable: true, value: { createElement: () => ({ getContext: () => null }) } });
     await assert.rejects(readPastedImage(new File([clipboardPng], "clipboard", { type: "image/png" }), "Image"));
-    assert.equal(closed, 8, "failed conversion still releases the decoded bitmap");
+    assert.equal(closed, 11, "failed conversion still releases the decoded bitmap");
   } finally {
     if (oldBitmap) Object.defineProperty(globalThis, "createImageBitmap", oldBitmap); else Reflect.deleteProperty(globalThis, "createImageBitmap");
     if (oldDocument) Object.defineProperty(globalThis, "document", oldDocument); else Reflect.deleteProperty(globalThis, "document");

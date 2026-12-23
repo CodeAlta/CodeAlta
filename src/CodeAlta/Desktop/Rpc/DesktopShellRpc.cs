@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Threading.Channels;
+using CodeAlta.Agent.Runtime;
 using NeoAstra.Desktop;
 using NeoAstra.Desktop.Clipboard;
 using NeoAstra.Rpc;
@@ -266,36 +267,54 @@ internal sealed class DesktopShellService
 
     /// <summary>
     /// WebKitGTK exposes a file-manager paste as an empty URI list. Read only the native file-list format,
-    /// never paths supplied by the page. Return the same single-use ids as a drop, without folder paths.
+    /// else a PNG image, never paths supplied by the page. Return the same single-use ids as a drop, without folder paths.
     /// </summary>
     [NeoRpcMethod("pasteFiles")]
     public async Task<DesktopShellPasteFilesResponse> PasteFilesAsync(DesktopShellRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (Clipboard is null || Drops is null) return new([]);
-        NeoDesktopResult<byte[]> result;
+        if (await ReadClipboardAsync(Clipboard, NeoClipboardFormat.FileList, cancellationToken).ConfigureAwait(false) is { } fileList)
+        {
+            var listed = PastedFileList(fileList, Drops);
+            if (listed.Length > 0) return new(listed);
+        }
+        if (await ReadClipboardAsync(Clipboard, NeoClipboardFormat.Png, cancellationToken).ConfigureAwait(false) is { } image
+            && AgentAttachedFiles.FindMediaType(image, PastedImageName) == "image/png")
+            return new([Drops.TakeContent(PastedImageName, image)], IsImage: true);
+        return new([]);
+    }
+
+    internal const string PastedImageName = "image.png";
+
+    private static async Task<byte[]?> ReadClipboardAsync(INeoClipboard clipboard, NeoClipboardFormat format, CancellationToken cancellationToken)
+    {
         try
         {
-            result = await Clipboard.ReadAsync(NeoClipboardFormat.FileList, cancellationToken).ConfigureAwait(false);
+            var result = await clipboard.ReadAsync(format, cancellationToken).ConfigureAwait(false);
+            return result.Status == NeoDesktopStatus.Success && result.Value is { Length: > 0 } bytes ? bytes : null;
         }
         catch (Exception exception) when (exception is InvalidOperationException or ObjectDisposedException)
         {
-            return new([]);
+            return null;
         }
-        if (result.Status != NeoDesktopStatus.Success || result.Value is not { Length: > 0 } bytes) return new([]);
+    }
+
+    private static DesktopShellDroppedFile[] PastedFileList(byte[] bytes, DesktopFileDrops drops)
+    {
         try
         {
             using var document = JsonDocument.Parse(bytes);
             var list = document.RootElement;
-            if (list.ValueKind != JsonValueKind.Array || list.GetArrayLength() > DesktopFileDrops.MaximumPendingFiles) return new([]);
+            if (list.ValueKind != JsonValueKind.Array || list.GetArrayLength() > DesktopFileDrops.MaximumPendingFiles) return [];
             // NeoAstra decodes remote file URIs as UNC paths. Accept only local absolute Linux paths.
             var paths = list.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.String)
                 .Select(item => item.GetString()!).Where(path => path.StartsWith('/') && !path.StartsWith("//", StringComparison.Ordinal));
-            return new(Drops.Take(0, 0, paths)?.Files ?? []);
+            return drops.Take(0, 0, paths)?.Files ?? [];
         }
         catch (JsonException)
         {
-            return new([]);
+            return [];
         }
     }
 
@@ -401,7 +420,8 @@ internal sealed record DesktopShellPickFileRequest(string? Title, string? Kind, 
 internal sealed record DesktopShellPickFolderResponse(string Status, string? Path);
 
 /// <param name="Files">The files offered by the native clipboard, without their paths.</param>
-internal sealed record DesktopShellPasteFilesResponse(DesktopShellDroppedFile[] Files);
+/// <param name="IsImage">An unnamed clipboard image, rather than files copied in the file manager.</param>
+internal sealed record DesktopShellPasteFilesResponse(DesktopShellDroppedFile[] Files, bool IsImage = false);
 
 /// <param name="Id">The id of a dropped or pasted file.</param>
 internal sealed record DesktopShellReadDroppedFileRequest(string? Id);

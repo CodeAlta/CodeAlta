@@ -16,13 +16,13 @@ export function promptFilePaste(event: ClipboardEvent<HTMLElement>): File[] | "c
 export async function readPromptFiles(source: readonly File[] | "clipboard", current: () => boolean,
   alreadyAttachedBytes: number, pasted: boolean, allowImages = true) {
   let refusedImages = false;
-  async function normalize(file: File) {
+  async function normalize(file: File, asPasted = pasted) {
     if (!allowImages && isImageFile(file)) { refusedImages = true; return null; }
-    return readComposerFile(file, pasted);
+    return readComposerFile(file, asPasted);
   }
   if (source === "clipboard") {
-    const { files } = await desktopShell.pasteFiles({});
-    const added = await readClipboardFiles(files, desktopShell.readDroppedFile, current, alreadyAttachedBytes, normalize);
+    const { files, isImage } = await desktopShell.pasteFiles({});
+    const added = await readClipboardFiles(files, desktopShell.readDroppedFile, current, alreadyAttachedBytes, file => normalize(file, isImage === true));
     return { added, refusedImages };
   }
   const added: SessionPromptImage[] = [];
