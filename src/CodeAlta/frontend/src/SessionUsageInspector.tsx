@@ -15,6 +15,7 @@ import { formatDuration } from "./toolCall";
 import type { createMutationCapability } from "./sessionOperations";
 import { useShellLanguage } from "./shellLanguage";
 import { formatLocale, type MessageKey } from "./localization";
+import { ProviderUsageQuickView } from "./providerUsage/ProviderUsageQuickView";
 
 const minimumReadInterval = 4000;
 const segmentLabels: Record<string, MessageKey> = { active: "Active context", headroom: "Input headroom", input: "Input", uncachedInput: "Uncached input",
@@ -42,14 +43,13 @@ function UsageCard({ title, aside, children }: { title: ReactNode; aside?: React
 /**
  * Compact context-usage meter for the composer bar, with a details window that carries what the TUI
  * usage popup shows: context pressure, the last operation's token breakdown, the usage of the subscription and the
- * provider's session totals. The usage of the subscription is what the provider answers, asked when the window opens
- * and on a refresh only, with what the turns reported since for its windows; until it answers, and when it cannot,
- * the windows the turns reported. It reads the last observed usage when the session is shown and again
+ * provider's session totals. The toolbar and details window share a subscription reading, supplemented by the
+ * windows the turns reported. It reads the last observed usage when the session is shown and again
  * (at most every few seconds) when `refreshKey` changes; until the host has an observation it falls
  * back to the last persisted usage record of the loaded timeline. The totals of the whole session are read from its
  * journal when the window opens and on a refresh, once each, and stay shown until the window closes.
  */
-export function SessionUsageInspector({ target, capability, refreshKey, persisted, provider, model, limit = null, generationRate, subscription = providerUsage, onOpenDocumentation }: {
+export function SessionUsageInspector({ target, capability, refreshKey, persisted, provider, model, limit = null, generationRate, subscription = providerUsage, onOpenDocumentation, active = true, localProvider = true }: {
   target: UsageTarget; capability: ReturnType<typeof createMutationCapability>;
   /** Changes when a new observation is likely (run state or live revision). */
   refreshKey?: string;
@@ -62,6 +62,8 @@ export function SessionUsageInspector({ target, capability, refreshKey, persiste
   generationRate?: number | null;
   /** Reads the usage of the subscription of the provider: all its limits, where the turns report two windows at most. */
   subscription?: Pick<typeof providerUsage, "read">;
+  /** Hidden tabs do not start provider reads; a remote provider must not read a same-named local account. */
+  active?: boolean; localProvider?: boolean;
   /** Opens a page of the user guide, for the note of a usage that is only estimated. */
   onOpenDocumentation?: (page: string, anchor: string | null) => void;
 }) {
@@ -179,9 +181,10 @@ export function SessionUsageInspector({ target, capability, refreshKey, persiste
     operation.durationMs && formatDuration(Number(operation.durationMs)) && t("duration {duration}", { duration: formatDuration(Number(operation.durationMs)) }),
     operation.cost && t("cost {cost}", { cost: costText(operation, regional) ?? operation.cost })].filter((value): value is string => !!value) : [];
   // The provider knows more than the two windows the turns report (the limit of a model, the credits spent): it is
-  // asked when the window opens. What the turns reported is shown until it answers, and when it cannot.
+  // asked for the selected provider while the session is visible. What the turns reported is shown until it answers,
+  // and when it cannot. Opening either usage view reads again through the same host cache.
   const live = useMemo(() => sessionLimits(limits), [limits]);
-  const asked = useProviderUsage(target.epoch, provider ?? null, open && allowed, subscription);
+  const asked = useProviderUsage(target.epoch, provider ?? null, active && allowed && localProvider, subscription, "meter");
   const reading = asked.response?.status === "ok" && asked.response.limits.length > 0 ? asked.response : null;
   const shownLimits = useMemo(() => reading ? withLiveWindows(providerLimits(reading.limits), live) : live, [reading, live]);
   const plan = reading?.plan ?? limits?.planType ?? null;
@@ -199,8 +202,10 @@ export function SessionUsageInspector({ target, capability, refreshKey, persiste
   const signIn = signInEnd(signInExpiresAt, Date.now(), Number.POSITIVE_INFINITY);
   const signInDate = signInExpiresAt ? new Date(signInExpiresAt).toLocaleString(regional, { dateStyle: "medium", timeStyle: "short" }) : "";
   return <>
+    {provider && localProvider && <ProviderUsageQuickView key={provider} epoch={target.epoch} provider={provider}
+      selected={asked} limits={shownLimits} api={subscription} disabled={!allowed || !active} />}
     <Button ref={trigger} id="session-usage-trigger" data-usage-target={JSON.stringify(target)} variant="minimal" className="context-usage" data-intent={intent}
-      disabled={!allowed} aria-label={label} aria-haspopup="dialog" aria-expanded={open && allowed} title={label} onClick={() => { if (capability.canMutate()) { setOpen(true); read(open ? "periodic" : "open"); } }}>
+      disabled={!allowed} aria-label={label} aria-haspopup="dialog" aria-expanded={open && allowed} title={label} onClick={() => { if (capability.canMutate()) { if (!open) asked.reread(); setOpen(true); read(open ? "periodic" : "open"); } }}>
       {usage ? <ContextRing percent={percent} /> : <AppIcon name="usage" size={15} />}
       {usage && meterPercent !== null && <span className="context-usage-text">{meterPercent}</span>}
       {usage && <span className="context-usage-tokens">{estimated && "~"}{compact(usage.used)}{usage.limit ? <><span className="context-usage-slash">/</span>{compact(usage.limit)}</> : null}</span>}

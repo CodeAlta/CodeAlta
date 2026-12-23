@@ -148,6 +148,8 @@ internal sealed class ProviderUsageService : IPluginProviderService, IDisposable
             {
                 var mayInstall = _operations.MayInstallToolWithContext?.Invoke(definition, allDefinitions)
                                  ?? _operations.MayInstallTool?.Invoke(definition) == true;
+                // Showing the toolbar alone must not download a provider tool. A later explicit read can still install it.
+                if (mayInstall && request?.Passive == true) return Empty("unavailable", key, supported: true);
                 timeout.CancelAfter(mayInstall ? InstallReadTimeout : ReadTimeout);
                 var result = _operations.ReadWithContext is { } readWithContext
                     ? await readWithContext(definition, allDefinitions, timeout.Token).ConfigureAwait(false)
@@ -302,7 +304,11 @@ internal sealed record ProviderUsageOperations(
 }
 
 /// <summary>Asks for the usage of one provider. <c>Refresh</c> asks the provider again instead of giving the answer of the last minute.</summary>
-internal sealed record ProviderUsageRequest(string? ExpectedEpoch, string? Key, bool Refresh);
+internal sealed record ProviderUsageRequest(string? ExpectedEpoch, string? Key, bool Refresh)
+{
+    /// <summary>A toolbar meter may use a cached answer or an installed tool, but never start an installation.</summary>
+    public bool Passive { get; init; }
+}
 
 internal sealed record ProviderFavoritesRequest(string? ExpectedEpoch, IReadOnlyList<string> Keys);
 internal sealed record ProviderFavoritesResponse(bool Accepted);

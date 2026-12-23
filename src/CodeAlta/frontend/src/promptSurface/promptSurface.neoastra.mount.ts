@@ -14,6 +14,18 @@ export const sessionOperations = { ...composerOperations, choices: async (reques
 const epoch = "fixture-epoch";
 const minutes = (count: number) => new Date(Date.now() + count * 60_000).toISOString();
 
+// Exercise the real composer widths with both subscription windows beside the context ring.
+export const providerUsage = {
+  read: async ({ key }: { key: string }) => ({ status: "ok", key, supported: true, plan: "pro", observedAt: new Date().toISOString(),
+    tool: null, sourceProviderKey: null, limits: [
+      { id: "five_hour", name: null, usedPercent: 35, resetsAt: minutes(120), windowMinutes: 300,
+        used: null, total: null, unit: null, unlimited: false, remaining: null, currency: null },
+      { id: "seven_day", name: null, usedPercent: 70, resetsAt: minutes(4320), windowMinutes: 10080,
+        used: null, total: null, unit: null, unlimited: false, remaining: null, currency: null },
+    ] }),
+  reportFavorites: async () => ({ accepted: true }),
+};
+
 /**
  * What the usage reading says, set by the test: the tokens used, the minutes left of the prompt cache and the days left
  * of the sign-in of the provider (null: unknown).

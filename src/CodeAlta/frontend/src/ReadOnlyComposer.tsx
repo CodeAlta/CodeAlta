@@ -28,6 +28,7 @@ import { caretAfterEdit, skillCallAtCaret, SkillChoicesContext, textAtCaret } fr
 import { pluginComposerEvent, type PluginComposerRequest } from "./pluginUi";
 import { MicButton } from "./speech/MicButton";
 import { DraftUsage } from "./promptSurface/PromptSurfaceParts";
+import { DraftProviderUsage } from "./providerUsage/ProviderUsageQuickView";
 import { useShellLanguage } from "./shellLanguage";
 import { shellAttachment, type ShellCommands, type ShellCommandTarget } from "./shellCommands/shellCommands";
 import { holdsShellOutput, useShellPrompt } from "./shellCommands/useShellPrompt";
@@ -157,7 +158,10 @@ export function ReadOnlyComposer({ sessionId, provider, draftIndicators, reason,
     onDropFiles={localDraft && localImages && !localDraft.busy ? localImages.attach : null}
     attachedBytes={localImages ? attachmentBytes(localImages.images) : 0}
     onDropFolders={localDraft && localImages && !localDraft.busy ? addFolders : null}
-    meters={localDraft?.surface && <DraftUsage contextTokens={localDraft.surface.contextTokens} />}
+    meters={localDraft?.surface && <>
+      {provider && <DraftProviderUsage key={provider} epoch={localDraft.surface.epoch} provider={provider} active={active} />}
+      <DraftUsage contextTokens={localDraft.surface.contextTokens} />
+    </>}
     more={{ items: <>
       {localDraft && localImages && <AttachMenuItems inputId={`attach-files-${sessionId}`} disabled={localDraft.busy} {...attachActions} />}
       {/* A session that does not exist yet has no information to show: the control is there, disabled. */}

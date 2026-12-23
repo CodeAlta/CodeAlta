@@ -159,6 +159,7 @@ test("the prompt surface keeps one row above and one below the editor at every w
     await size(1600);
     await command("Page.navigate", { url: pathToFileURL(page).href });
     assert.equal(await wait("!!document.querySelector('.prompt-surface .context-usage-tokens') && !!document.querySelector('.workspace-chip-counts') && !!document.querySelector('.composer-plugin-status-item')"), true, exceptions.join("\n"));
+    assert.equal(await wait("document.querySelectorAll('.provider-usage-gauge').length===2"), true, "both provider windows beside the context meter");
     // Archive in the `⋯` menu archives the session as the menu of the session in the Explorer does.
     const archive = "[...document.querySelectorAll('.prompt-surface-more-menu .bp6-button')].find(button=>button.textContent.trim()==='Archive')";
     assert.equal(await wait(`!!${archive} && !${archive}.disabled`), true);
@@ -497,6 +498,7 @@ test("the prompt surface keeps one row above and one below the editor at every w
 
     // A new session shows where it will work in the chip itself, the folder of the project until a new worktree is chosen there.
     await evaluate("fixture.draft(true)");
+    assert.equal(await wait("document.querySelectorAll('.provider-usage-gauge').length===2 && !!document.querySelector('#catalog-prompt')"), true, "check both windows while choosing a provider for a new session");
     const place = `(()=>{const part=document.querySelector('.workspace-chip-work-place');const name=part.querySelector('.workspace-chip-name');
       return {text:name.getBoundingClientRect().width>0?name.scrollWidth>name.clientWidth+1?'cut':name.textContent:null,label:part.getAttribute('aria-label'),title:part.title,worktree:part.dataset.worktree??null,
         tinted:getComputedStyle(part).backgroundColor!=='rgba(0, 0, 0, 0)',order:[...document.querySelectorAll('.workspace-chip .workspace-chip-part')].map(part=>part.classList[1])}})()`;

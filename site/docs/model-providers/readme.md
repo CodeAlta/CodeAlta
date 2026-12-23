@@ -169,6 +169,7 @@ color = "#22B8CD"
 For the subscriptions below, CodeAlta Desktop shows how much of each limit is used and when it starts over:
 
 - in the **Usage** section of the provider, in **Settings > Providers**;
+- in **Provider usage**, beside the context ring in the prompt toolbar;
 - under **Subscription usage** in the [context usage](../workspace/prompt.md#context-usage) of a session.
 
 <figure class="alta-figure my-4" style="max-width: 44rem;">
@@ -177,6 +178,10 @@ For the subscriptions below, CodeAlta Desktop shows how much of each limit is us
 </figure>
 
 Each limit is a meter. Its fill is what is used; the small mark shows how far the period has gone, so a fill past the mark uses the limit faster than time goes by. A meter turns orange from 75% and red from 90%.
+
+The prompt toolbar shows compact gauges for the selected provider, with separate labels for its short and long windows, such as **5 h** and **1 wk**. Hover for the percentage and reset time, or click to open **Provider usage**. As the pane narrows, the percentages and then the window labels move to the tooltip and panel.
+
+The quick view starts with **Favorites** on when you have favorite providers; turn it off to see all enabled providers that report usage. **Refresh usage** updates the providers in view. Each window has its own meter and reset time. Close the panel with **Close**, **Escape**, or a click outside it.
 
 {.table}
 | Provider | What is shown | Where it comes from |
@@ -187,7 +192,7 @@ Each limit is a meter. Its fill is what is used; the small mark shows how far th
 | Claude Code | The 5-hour window, the week, the weekly limit of a model, the usage credits spent | The Claude Code CLI |
 | Google Antigravity | The 5-hour window and the week of each group of models: the Gemini models, and the Claude and GPT models | The Antigravity CLI (`agy`) the provider runs |
 
-- CodeAlta asks when you open the page or the context usage, when you choose **Refresh usage**, or when a [command](#read-the-usage-from-a-command) or a plugin asks. An answer is kept for a minute.
+- CodeAlta asks for the selected provider when you show a session or open its context usage, and for the providers in view when you open **Provider usage** or the provider's Settings page. It also asks when you choose **Refresh usage**, or when a [command](#read-the-usage-from-a-command) or a plugin asks. An answer is kept for a minute.
 - For Codex, Claude Code and Google Antigravity, CodeAlta asks the provider's command-line program and never reads its credentials. OpenAI only exposes ChatGPT plan usage through Codex CLI, which requires its own sign-in: for a direct Codex provider, CodeAlta automatically reuses a matching **Codex CLI** provider (or lets you pair or add one from the Usage section) and falls back to `codex` on the `PATH`.
 - In a session, the limits the last turns reported are shown until the provider answers, and keep its answer up to date while the turns run.
 

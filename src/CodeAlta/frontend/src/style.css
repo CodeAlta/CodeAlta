@@ -1589,6 +1589,32 @@ dialog.session-info-dialog > .app-window .session-info-fields dd small { display
 .context-usage[data-intent="warning"] .context-usage-text { color: #d1980b; }
 .context-usage[data-intent="danger"] .context-usage-text { color: var(--red); }
 .context-usage-tokens { color: var(--muted); }
+
+/* Subscription windows sit beside, but are never combined with, the context window. */
+.provider-usage-trigger.bp6-button { height: 28px; min-height: 28px; padding: 0 6px; color: var(--muted); }
+.provider-usage-gauges, .provider-usage-gauge { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.provider-usage-gauges { gap: 8px; }
+.provider-usage-gauge[data-intent="warning"] .context-usage-ring-value { stroke: #d1980b; }
+.provider-usage-gauge[data-intent="danger"] .context-usage-ring-value { stroke: var(--red); }
+.provider-usage-percent { color: var(--text); }
+.provider-usage-quick-view { width: min(420px, calc(100vw - 24px)); max-height: calc(100vh - 24px); display: flex; flex-direction: column; padding: 12px; gap: 10px; }
+.provider-usage-quick-view > header, .provider-usage-entry > header { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.provider-usage-quick-view > header > strong { flex: 1; }
+.provider-usage-quick-view > .bp6-switch { margin: 0; }
+.provider-usage-entries { overflow: auto; min-height: 0; display: grid; gap: 14px; --usage-headroom: color-mix(in srgb, var(--text) 16%, transparent); }
+.provider-usage-entry { min-width: 0; display: grid; gap: 12px; }
+.provider-usage-entry + .provider-usage-entry { padding-top: 12px; border-top: 1px solid var(--line); }
+.provider-usage-entry > header strong { overflow-wrap: anywhere; min-width: 0; }
+.provider-usage-entry > header small { margin-left: auto; color: var(--muted); }
+.provider-usage-entries p { margin: 0; color: var(--muted); font-size: 12px; }
+.provider-usage-quick-view .subscription-limit-head { flex-wrap: wrap; gap: 4px 12px; }
+.provider-usage-quick-view .subscription-limit-name { overflow-wrap: anywhere; }
+.prompt-surface:not([data-density="wide"]) .provider-usage-percent,
+.prompt-surface:not([data-density="wide"]) .provider-usage-gauges > :first-child { display: none; }
+.prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .provider-usage-gauges { display: grid; gap: 0; }
+.prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .provider-usage-gauge { gap: 2px; font-size: 9px; line-height: 11px; }
+.prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .provider-usage-trigger.bp6-button { padding: 0 3px; }
+.prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .provider-usage-gauge .context-usage-ring { display: block; width: 10px; height: 10px; }
 .prompt-generation-rate { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .context-usage-details { display: flex; flex-direction: column; gap: 14px; padding: 16px 18px; overflow: auto; }
 .context-usage-headline { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
@@ -3710,7 +3736,7 @@ dialog.mcp-session-dialog[open] > .app-window > .app-window-body { padding: 0; }
 /* Where the chip has no room, the reasoning gives way first, then the agent prompt, then the provider; the model name last. */
 .prompt-surface .composer-selection-part { flex: 0 1 auto; min-width: 0; overflow: hidden; }
 .prompt-surface .composer-selection-reasoning { flex-shrink: 1000; }
-.prompt-surface .composer-selection-agent { flex-shrink: 100; }
+.prompt-surface .composer-selection-agent { flex-shrink: 100; min-width: 16px; }
 .prompt-surface .composer-selection-model { flex-shrink: 1; }
 .prompt-surface .composer-selection-permission { flex-shrink: 0; }
 .prompt-surface .composer-selection-part > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -3842,23 +3868,27 @@ dialog.mcp-session-dialog[open] > .app-window > .app-window-body { padding: 0; }
 /* The tiniest surface keeps the icon of the changes; the code editor stays in the Workspace popover. */
 .prompt-surface[data-density="tiny"] .workspace-chip-changes .workspace-chip-counts, .prompt-surface[data-density="tiny"] .workspace-chip-editor { display: none; }
 /* The reasoning is the first part of the Agent chip to go (it stays in its tooltip and its form), the agent prompt the
-   next, then the provider; the model name stays. The tiniest surface also drops the separators and the caret of the chip. */
+   next, then the provider; the model name stays. Narrow surfaces also drop the separators and the caret of the chip. */
 .prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .composer-selection-reasoning { display: none; }
 .prompt-surface[data-density="tiny"] .composer-selection-agent { display: none; }
 .prompt-surface[data-density="tiny"] .composer-selection-provider { display: none; }
-.prompt-surface[data-density="tiny"] .composer-selection-part + .composer-selection-part::before { content: none; }
-.prompt-surface[data-density="tiny"] .composer-selection.bp6-button { gap: 6px; padding: 0 7px; }
-.prompt-surface[data-density="tiny"] .composer-selection.bp6-button > svg:last-child { display: none; }
-.prompt-surface[data-density="tiny"] .composer-selection .bp6-button-text { gap: 6px; }
+.prompt-surface:is([data-density="tiny"], [data-density="narrow"]) .composer-selection-part + .composer-selection-part::before { content: none; }
+.prompt-surface:is([data-density="tiny"], [data-density="narrow"]) .composer-selection.bp6-button { gap: 6px; padding: 0 7px; }
+.prompt-surface:is([data-density="tiny"], [data-density="narrow"]) .composer-selection.bp6-button > svg:last-child { display: none; }
+.prompt-surface:is([data-density="tiny"], [data-density="narrow"]) .composer-selection .bp6-button-text { gap: 6px; }
 .prompt-surface[data-density="tiny"] .composer-selection-model-name { min-width: 4ch; }
-.prompt-surface[data-density="tiny"] .prompt-surface-end, .prompt-surface[data-density="tiny"] .prompt-surface-meters { gap: 0; }
+/* At the tightest width show the two rings, with their periods in the tooltip and quick view. */
+.prompt-surface[data-density="tiny"] .provider-usage-period { display: none; }
+.prompt-surface[data-density="tiny"] .provider-usage-trigger.bp6-button { min-width: 20px; padding: 0 2px; }
+.ide-shell .prompt-surface[data-density="tiny"] .composer-toolbar { gap: 3px; }
+.prompt-surface:is([data-density="tiny"], [data-density="narrow"]) :is(.prompt-surface-end, .prompt-surface-meters) { gap: 0; }
 .ide-shell .prompt-surface[data-density="tiny"] .history-controls { gap: 4px; margin-left: 2px; }
-.prompt-surface[data-density="tiny"] .context-usage.bp6-button, .prompt-surface[data-density="tiny"] .prompt-cache-countdown { padding: 0 4px; }
+.prompt-surface:is([data-density="tiny"], [data-density="narrow"]) :is(.context-usage.bp6-button, .prompt-cache-countdown) { padding: 0 4px; }
 /* Where room is short the end of the sign-in keeps its warning alone; the time left is in its tooltip. */
 .prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .sign-in-end { padding: 0 2px; }
 .prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .sign-in-end > span { display: none; }
 .prompt-surface:is([data-density="tiny"], [data-density="narrow"]) .prompt-generation-rate { display: none; }
-.prompt-surface[data-density="tiny"] .prompt-cache-countdown svg { display: none; }
+.prompt-surface:is([data-density="tiny"], [data-density="narrow"]) .prompt-cache-countdown svg { display: none; }
 /* Nor does the ring of the context: its tokens stay, colored by its intent, and the model name keeps room in a wider font
    (San Francisco on macOS) than Segoe UI. */
 .prompt-surface[data-density="tiny"] .context-usage-ring { display: none; }

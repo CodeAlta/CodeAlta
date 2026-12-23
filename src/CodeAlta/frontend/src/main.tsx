@@ -8332,7 +8332,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                 onHeight={height => setComposerHeights(sizes => rememberComposerHeight(sizes, composerSizeKey(status?.hostEpoch ?? null, projectId, draftScope), height))}>
                 {/* The first prompt of a session to start on another machine or in the cloud names no skill: it is not read for them there. */}
                 <ArtifactTypesContext.Provider value={draftMachine || draftCloud ? null : artifactTypes}><SkillChoicesContext.Provider value={draftMachine || draftCloud ? null : skillChoices}>
-                <ReadOnlyComposer key={draftScope} sessionId={draftScope} provider={null} draftIndicators={draftIndicators} folder={selectedProject?.path ?? null}
+                <ReadOnlyComposer key={draftScope} sessionId={draftScope} provider={draftMachine || draftCloud ? null : draftProviderKey || null} draftIndicators={draftIndicators} folder={selectedProject?.path ?? null}
                   // The commands of a session to start run in the folder of its project, on this computer.
                   shell={{ store: shellCommands, slot: draftShellSlot,
                     target: selectedProject && !selectedProject.archived && !draftCloud && !draftMachine ? { projectId: selectedProject.id } : null }}

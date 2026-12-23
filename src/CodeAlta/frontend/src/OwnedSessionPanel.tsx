@@ -1932,7 +1932,8 @@ ${value}` : value);
       permission={activeChoices && selected && permissionModes.length > 0 ? <PermissionModeSelect id={`composer-permission-${sessionId}`}
         value={chosenPermissionMode(activeChoices, selected)} modes={permissionModes} defaultMode={activeChoices.defaultPermissionMode ?? null}
         disabled={selectionDisabled} onChange={value => select("permissionMode", value)} /> : undefined} /></>}
-    meters={usageTarget && <SessionUsageInspector key={JSON.stringify(usageTarget)} target={usageTarget} capability={capability} persisted={persistedUsage} onOpenDocumentation={onOpenDocumentation}
+    meters={usageTarget && <SessionUsageInspector key={`${JSON.stringify(usageTarget)}:${selected?.providerKey ?? observedProvider ?? ""}`} target={usageTarget} capability={capability} persisted={persistedUsage} onOpenDocumentation={onOpenDocumentation}
+        active={active} localProvider={!remote && !!activeChoices && !activeChoices.machineProvider}
         generationRate={runActive && liveConnected && !compacting ? currentLive.snapshot?.session?.generationRate : null}
         limit={contextLimit === null ? null : String(contextLimit)}
         provider={selected?.providerKey ?? observedProvider ?? null} model={selected?.modelId ? activeChoices?.models.find(m => m.id === selected.modelId)?.name ?? selected.modelId : null}

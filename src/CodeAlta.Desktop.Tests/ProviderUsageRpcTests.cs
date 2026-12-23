@@ -290,6 +290,20 @@ public sealed class ProviderUsageRpcTests
     }
 
     [TestMethod]
+    public async Task ToolbarMeter_DoesNotInstallATool_AndUsesTheCacheAfterAnExplicitRead()
+    {
+        var fake = new Fake { MayInstallTool = static definition => definition.ProviderType == "codex" };
+        using var service = fake.Service();
+        var meter = new ProviderUsageRequest(Epoch, "codex", false) { Passive = true };
+        Assert.AreEqual("unavailable", (await service.ReadAsync(meter, default)).Status);
+        Assert.AreEqual(0, fake.Reads);
+        var explicitRead = await service.ReadAsync(meter with { Passive = false }, default);
+        Assert.AreEqual("ok", explicitRead.Status);
+        Assert.AreSame(explicitRead, await service.ReadAsync(meter, default));
+        Assert.AreEqual(1, fake.Reads);
+    }
+
+    [TestMethod]
     public async Task AReadThatInstallsATool_CachesFromCompletionTime()
     {
         var fake = new Fake

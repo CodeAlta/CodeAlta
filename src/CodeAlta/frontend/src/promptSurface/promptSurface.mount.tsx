@@ -176,7 +176,7 @@ function Pane({ sessionId }: { sessionId: string }) {
     <div className="composer-region"><ComposerChrome.Provider value={chrome}>
       {state.draft
         // The composer of a new session, as the window gives it: its Agent chip, its meters and Start session.
-        ? <ReadOnlyComposer key="draft" sessionId={`draft-${sessionId}`} provider={null} draftIndicators={shared.draftIndicators} active={active}
+        ? <ReadOnlyComposer key="draft" sessionId={`draft-${sessionId}`} provider="claude-code" draftIndicators={shared.draftIndicators} active={active}
           reason="Draft kept locally. Start a session to send it."
           localDraft={{ read: () => drafts.get(sessionId) ?? "", subscribe: listener => { draftListeners.add(listener); return () => draftListeners.delete(listener); },
             edit: text => { drafts.set(sessionId, text); draftListeners.forEach(listener => listener()); }, options: draftOptions,

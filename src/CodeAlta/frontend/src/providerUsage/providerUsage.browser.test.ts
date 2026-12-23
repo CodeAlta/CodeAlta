@@ -1,0 +1,88 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { edge, withCanvas } from "../statistics/browserHarness";
+import { testLimit } from "../testTime";
+
+const options = { entry: "../providerUsage/providerUsage.mount.tsx", fixture: "usageFixture", rpcFixture: "../demo-api.ts" };
+const f = "window.usageFixture";
+const trigger = ".provider-usage-trigger";
+const panel = ".provider-usage-quick-view";
+const refresh = `${panel} button[aria-label="Refresh usage"]`;
+const entries = `[...document.querySelectorAll('.provider-usage-entry')].map(e=>e.getAttribute('aria-label'))`;
+
+test("provider quick view defaults to favorites, refreshes only visible providers and shares selected usage", { skip: !edge, timeout: testLimit(60_000) }, async () => {
+  await withCanvas(async page => {
+    await page.until("document.querySelectorAll('.provider-usage-gauge').length===2", "both selected windows");
+    await page.click(trigger);
+    await page.until(`${entries}.length===1 && !document.querySelector('${refresh}').disabled`, "favorite usage loaded");
+    assert.deepEqual(await page.evaluate(entries), ["Codex"]);
+    assert.equal(await page.evaluate(`${f}.calls.every(c=>c.key==='codex')`), true, "unshown providers are not queried");
+    await page.evaluate(`${f}.clear(); ${f}.percent(35)`);
+    await page.click(refresh);
+    await page.until("document.querySelector('.provider-usage-percent')?.textContent==='35%'", "the selected gauge to update too");
+    assert.deepEqual(await page.evaluate(`${f}.calls.map(c=>[c.key,c.refresh])`), [["codex", true]]);
+    await page.click(`${panel} .bp6-switch`);
+    await page.until(`${entries}.length===3 && !document.querySelector('${refresh}').disabled`, "all enabled metered providers");
+    assert.deepEqual(await page.evaluate(entries), ["Codex", "Claude", "Signed out"]);
+    assert.equal(await page.evaluate(`${f}.calls.some(c=>c.key==='disabled')`), false);
+    assert.equal(await page.evaluate(`document.querySelector('${panel}').textContent.includes('Sign in to see the usage.')`), true);
+    await page.evaluate(`${f}.clear()`);
+    await page.click(refresh);
+    await page.until(`${f}.calls.length===3 && !document.querySelector('${refresh}').disabled`, "the providers in view refreshed");
+    assert.deepEqual(await page.evaluate(`${f}.calls.filter(c=>c.refresh).map(c=>c.key).sort()`), ["claude", "codex", "signed-out"]);
+    await page.key("Escape", 27);
+    await page.until(`!document.querySelector('${panel}')`, "Escape to dismiss");
+    await page.until(`document.activeElement?.matches('${trigger}')`, "focus restored to the gauge");
+    assert.equal(await page.evaluate("document.querySelector('textarea').value"), "Keep my draft");
+  }, options);
+});
+
+test("provider usage ignores late and foreign answers and recovers after failure", { skip: !edge, timeout: testLimit(60_000) }, async () => {
+  await withCanvas(async page => {
+    await page.until("document.querySelectorAll('.provider-usage-gauge').length===2", "the first provider");
+    await page.evaluate(`${f}.select('slow')`);
+    assert.equal(await page.evaluate("document.querySelectorAll('.provider-usage-gauge').length"), 0, "no previous provider's limits, even before effects run");
+    await page.until(`${f}.calls.some(c=>c.key==='slow')`, "the delayed read");
+    await page.evaluate(`${f}.select('claude')`);
+    await page.until(`document.querySelector('${trigger}').getAttribute('aria-label').includes('claude') && document.querySelectorAll('.provider-usage-gauge').length===2`, "the new provider");
+    await page.evaluate(`${f}.finish()`);
+    assert.equal(await page.evaluate(`${f}.calls.filter(c=>c.key==='slow').every(c=>c.signal.aborted)`), true);
+    await page.evaluate(`${f}.foreign(true); ${f}.select('foreign')`);
+    await page.until("document.querySelector('#usage-status').textContent==='failed'", "foreign limits refused");
+    assert.equal(await page.evaluate("document.querySelectorAll('.provider-usage-gauge').length"), 0);
+    await page.evaluate(`${f}.foreign(false); ${f}.fail(true); ${f}.select('codex')`);
+    await page.click(trigger);
+    await page.until(`document.querySelector('${panel}').textContent.includes('The usage could not be read.')`, "the failure status");
+    await page.evaluate(`${f}.fail(false)`);
+    await page.click(refresh);
+    await page.until("document.querySelectorAll('.provider-usage-gauge').length===2", "explicit refresh recovery");
+    await page.evaluate(`${f}.enable(false); ${f}.clear()`);
+    await page.until(`!document.querySelector('${panel}') && document.querySelector('${trigger}').disabled`, "an inactive session closes the view");
+    await page.evaluate(`${f}.select('inactive')`);
+    assert.equal(await page.evaluate(`${f}.calls.length`), 0, "hidden sessions start no usage reads");
+  }, options);
+});
+
+test("provider quick view fits a narrow pane and retries a failed provider list", { skip: !edge, timeout: testLimit(60_000) }, async () => {
+  await withCanvas(async page => {
+    await page.until("document.querySelectorAll('.provider-usage-gauge').length===2", "the gauges");
+    await page.resize(360, 400);
+    await page.evaluate(`document.querySelector('.prompt-surface').dataset.density='tiny'; ${f}.catalogFail(true)`);
+    await page.click(trigger);
+    await page.until(`document.querySelector('${panel}').textContent.includes('The provider list could not be read.')`, "the list failure");
+    await page.evaluate(`${f}.catalogFail(false)`);
+    await page.click(refresh);
+    await page.until(`${entries}.length===1 && !document.querySelector('${refresh}').disabled`, "the list retry");
+    assert.equal(await page.evaluate(`(() => { const r=document.querySelector('${panel}').getBoundingClientRect();
+      return r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight
+        && document.documentElement.scrollWidth<=innerWidth; })()`), true);
+    assert.deepEqual(await page.evaluate("[...document.querySelectorAll('.provider-usage-period')].map(e=>e.textContent)"), ["5 h", "1 wk"]);
+    await page.click(`${panel} button[aria-label="Close"]`);
+    await page.until(`!document.querySelector('${panel}')`, "Close to dismiss");
+    await page.resize(960, 680);
+    await page.click(trigger);
+    await page.until(`!!document.querySelector('${panel}')`, "the view reopened");
+    await page.click("textarea");
+    await page.until(`!document.querySelector('${panel}')`, "an outside click to dismiss");
+  }, options);
+});
