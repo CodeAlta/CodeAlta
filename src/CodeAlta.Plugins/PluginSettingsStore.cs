@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Text.Json;
 using CodeAlta.Catalog;
+using CodeAlta.Core.IO;
 using CodeAlta.Plugins.Abstractions;
 using Tomlyn;
 using Tomlyn.Model;
@@ -23,6 +24,7 @@ public sealed class PluginSettingsStore : IPluginSettingsService
 {
     private readonly string _userConfigPath;
     private readonly Func<string, string?> _projectRoot;
+    private readonly CodeAltaConfigStore? _config;
 
     /// <summary>Creates the store over the configuration of the user and the folders of the projects.</summary>
     /// <param name="userConfigPath">The path of <c>~/.alta/config.toml</c>.</param>
@@ -35,6 +37,16 @@ public sealed class PluginSettingsStore : IPluginSettingsService
         ArgumentNullException.ThrowIfNull(projectRoot);
         _userConfigPath = userConfigPath;
         _projectRoot = projectRoot;
+    }
+
+    /// <summary>Creates the store with the host's configuration layers and read/write policy.</summary>
+    /// <param name="config">The host's configuration store; overlays affect user settings, never project settings.</param>
+    /// <param name="projectRoot">Gives the folder of a project from its id; null for an unknown project.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="config"/> or <paramref name="projectRoot"/> is null.</exception>
+    internal PluginSettingsStore(CodeAltaConfigStore config, Func<string, string?> projectRoot)
+        : this((config ?? throw new ArgumentNullException(nameof(config))).ConfigPath, projectRoot)
+    {
+        _config = config;
     }
 
     /// <inheritdoc />
@@ -86,24 +98,28 @@ public sealed class PluginSettingsStore : IPluginSettingsService
         return projectId is { Length: > 0 } && _projectRoot(projectId) is { Length: > 0 } root ? Path.Combine(root, ".alta", "config.toml") : null;
     }
 
-    /// <summary>Reads the value of a setting: the one written in its file, else its default.</summary>
+    /// <summary>Reads the value of a setting: the one in its configuration (including host overlays), else its default.</summary>
     /// <param name="pluginId">The id of the plugin.</param>
     /// <param name="setting">The setting.</param>
     /// <param name="projectId">The project, for a setting of each project.</param>
-    /// <returns>The value, and whether it is written in the file; the default (or null) when the file cannot be read.</returns>
+    /// <returns>The value, and whether the configuration supplies it; the default (or null) when the configuration cannot be read.</returns>
     public (JsonElement? Value, bool Written) Read(string pluginId, PluginSettingContribution setting, string? projectId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pluginId);
         ArgumentNullException.ThrowIfNull(setting);
-        if (PathOf(setting, projectId) is not { } path || !File.Exists(path)) return (setting.Default, false);
+        if (PathOf(setting, projectId) is not { } path) return (setting.Default, false);
         try
         {
-            var model = TomlSerializer.Deserialize<TomlTable>(File.ReadAllText(path)) ?? [];
+            var content = setting.Scope == PluginSettingScope.User && _config is not null
+                ? _config.LoadGlobalConfigContent()
+                : SafeFile.ReadAllText(path);
+            if (content is null) return (setting.Default, false);
+            var model = TomlSerializer.Deserialize<TomlTable>(content) ?? [];
             if (model.TryGetValue("plugins", out var plugins) && plugins is TomlTable all && all.TryGetValue(pluginId, out var own) && own is TomlTable table
                 && table.TryGetValue(setting.Key, out var stored) && ToJson(stored) is { } value && setting.Fits(value))
                 return (value, true);
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or TomlException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or TomlException)
         {
             // A file that cannot be read gives the default: the page of the configuration says what is wrong with it.
         }
@@ -117,13 +133,16 @@ public sealed class PluginSettingsStore : IPluginSettingsService
     /// <param name="value">The value, which fits the setting; null removes it.</param>
     /// <param name="projectId">The project, for a setting of each project.</param>
     /// <exception cref="ArgumentException">The value does not fit the setting.</exception>
-    /// <exception cref="InvalidOperationException">A setting of each project is written without a project the store knows.</exception>
+    /// <exception cref="InvalidOperationException">The configuration is read-only, the user's file is ignored, or a setting of each project is written without a known project.</exception>
     /// <exception cref="IOException">The file cannot be written.</exception>
     /// <exception cref="InvalidDataException">The file is not a configuration this version reads.</exception>
     public void Write(string pluginId, PluginSettingContribution setting, JsonElement? value, string? projectId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pluginId);
         ArgumentNullException.ThrowIfNull(setting);
+        if (_config?.IsReadOnly == true) throw new InvalidOperationException("The plugin settings are read-only in this process.");
+        if (setting.Scope == PluginSettingScope.User && _config?.ConfigOptions.IgnoreUserConfig == true)
+            throw new InvalidOperationException("The user's configuration file is ignored in this process.");
         if (value is { } given && !setting.Fits(given)) throw new ArgumentException($"The value does not fit the setting '{setting.Key}'.", nameof(value));
         var path = PathOf(setting, projectId) ?? throw new InvalidOperationException($"The setting '{setting.Key}' is kept by each project: name a project.");
         string[] table = ["plugins", pluginId];

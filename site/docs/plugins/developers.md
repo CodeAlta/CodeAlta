@@ -477,6 +477,7 @@ Services.Settings.Changed += (_, change) => Logger.Info($"{change.Key} changed")
 
 - The kinds are `Boolean`, `Choice`, `Integer`, `Number`, `Text`, `Path` and `List`. A key has lower-case letters, digits and underscores; `enabled`, `required` and `spaces` are taken.
 - CodeAlta keeps the values in `config.toml` under `[plugins.<id>]`: the user's file, or the project's `.alta/config.toml` for a setting with `Scope = PluginSettingScope.Project`. Every setting of a plugin of a project is kept in its project. A value never changed is the default.
+- In `altacli`, `Services.Settings` reads the selected profile and the [command-line overrides](../command-line.md#configuration). For example, `-c plugins.builds.poll_minutes=10` changes the interval for one run without editing the file.
 - Agents only read a setting unless it says `Agents = PluginSettingAccess.ReadWrite`. Leave a setting that protects the user, opens access or deletes data to the user.
 - The values can be read from `OnActivatedAsync` on. `Changed` is raised off the window's thread while the plugin runs, never once it stops: return quickly. A hand edit of the file is read at the next `Get…`.
 - A plugin declares at most 64 settings; one that is not valid is left out, and **Settings > Plugins** says why.

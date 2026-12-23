@@ -270,7 +270,8 @@ internal sealed class PluginRuntimeServices : IPluginServices
         IPluginDatabase? database = null,
         string? pluginId = null,
         Func<CodeAlta.Catalog.SpaceAssignments>? spaceAssignments = null,
-        bool builtIn = false)
+        bool builtIn = false,
+        IPluginSettingsService? settings = null)
     {
         ArgumentNullException.ThrowIfNull(logger);
         ArgumentException.ThrowIfNullOrWhiteSpace(pluginRuntimeKey);
@@ -294,9 +295,10 @@ internal sealed class PluginRuntimeServices : IPluginServices
         Permissions = inner.Permissions is IPluginPermissionRuntimeService permissions ? permissions.ForPlugin(pluginRuntimeKey, builtIn) : NoopPluginPermissionService.Instance;
         Machines = inner.Machines is IPluginMachineRuntimeService machines ? machines.ForPlugin(pluginRuntimeKey, builtIn) : NoopPluginMachineService.Instance;
         // The settings of this plugin alone, under its id in the configuration.
-        Settings = inner.Settings is PluginSettingsStore settings
-            ? settings.ForPlugin(pluginId ?? PluginContributionRegistry.PluginIdOf(pluginRuntimeKey, null), scope == PluginScope.Project ? scopeProjectId ?? UnresolvedProjectScopeId : null)
-            : inner.Settings;
+        var hostSettings = settings ?? inner.Settings;
+        Settings = hostSettings is PluginSettingsStore store
+            ? store.ForPlugin(pluginId ?? PluginContributionRegistry.PluginIdOf(pluginRuntimeKey, null), scope == PluginScope.Project ? scopeProjectId ?? UnresolvedProjectScopeId : null)
+            : hostSettings;
     }
 
     public Logger Logger { get; }

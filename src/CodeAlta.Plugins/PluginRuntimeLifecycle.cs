@@ -210,6 +210,12 @@ public sealed record PluginActivationOptions
     /// <summary>Gets the host services exposed to plugins.</summary>
     public IPluginServices? Services { get; init; }
 
+    /// <summary>Gets the configuration layers and policy for settings when the host supplies no settings service.</summary>
+    internal CodeAltaConfigOptions Config { get; init; } = CodeAltaConfigOptions.Default;
+
+    /// <summary>Gets the current project, including a transient project not written to the catalog.</summary>
+    internal PluginProjectContext? ProjectContext { get; init; }
+
     /// <summary>Gets the activation generation.</summary>
     public int ActivationGeneration { get; init; } = 1;
 
@@ -331,6 +337,24 @@ public sealed class PluginRuntimeActivator
                 ? new PluginDatabase(applicationDatabase, discoveredType.Descriptor.RuntimeKey, lifetime.Token)
                 : null;
             if (database is not null) dependencies.Add(database);
+            // Settings are available without a frontend. Keep a supplied store (and its change notifications);
+            // otherwise read the same profile and configuration layers as the rest of the host.
+            var settings = hostServices.Settings;
+            if (settings is NoopPluginSettingsService && !string.IsNullOrWhiteSpace(options.HostInfo.UserDataDirectory))
+            {
+                var catalog = new CatalogOptions { GlobalRoot = options.HostInfo.UserDataDirectory, Config = options.Config, ReadOnlyGlobalState = true };
+                var projects = new ProjectCatalog(catalog);
+                settings = new PluginSettingsStore(new CodeAltaConfigStore(catalog), ProjectRoot);
+
+                string? ProjectRoot(string projectId)
+                {
+                    // A source plugin of a project reads that folder even when it has no catalog id.
+                    if (sourcePackage?.Root is { Scope: PluginScope.Project } own) return own.ProjectPath;
+                    if (options.ProjectContext is { } current && string.Equals(current.ProjectId, projectId, StringComparison.OrdinalIgnoreCase))
+                        return current.ProjectPath;
+                    return projects.GetByIdAsync(projectId).GetAwaiter().GetResult() is { Archived: false } project ? project.ProjectPath : null;
+                }
+            }
             var services = new PluginRuntimeServices(
                 logger,
                 discoveredType.Descriptor.RuntimeKey,
@@ -342,7 +366,8 @@ public sealed class PluginRuntimeActivator
                 database,
                 PluginContributionRegistry.PluginIdOf(discoveredType.Descriptor.RuntimeKey, sourcePackage?.PackageId),
                 options.SpaceAssignments,
-                builtIn: sourcePackage is null)
+                builtIn: sourcePackage is null,
+                settings: settings)
             {
                 SecretsOverride = options.Secrets,
                 InheritedProjectRoots = options.InheritedProjectRoots,

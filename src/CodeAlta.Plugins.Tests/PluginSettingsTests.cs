@@ -155,15 +155,213 @@ public sealed class PluginSettingsTests
         Assert.AreEqual("main", store.Read("builds", branch, "p2").Value!.Value.GetString());
     }
 
+    [TestMethod]
+    [DataRow(null, 5L)]
+    [DataRow("poll_minutes = 9", 9L)]
+    [DataRow("poll_minutes = 'invalid'", 5L)]
+    public async Task HeadlessRuntime_ReadsConfiguredSettingsAndDefaults_WithoutWritingConfiguration(string? value, long expected)
+    {
+        using var root = new TemporaryRoot();
+        var text = value is null ? null : $"[plugins.builds]\n{value}\n";
+        if (text is not null) File.WriteAllText(root.ConfigPath, text);
+        await using var runtime = new PluginRuntimeManager();
+        await runtime.StartAsync(new PluginRuntimeManagerOptions
+        {
+            GlobalRoot = root.Path, IsHeadless = true, Frontend = PluginFrontends.Cli,
+            Config = new CodeAltaConfigOptions { ReadOnly = true },
+            BuiltIns = [SettingsBuiltIn()],
+        });
+
+        var plugin = (SettingsPlugin)runtime.ActivePlugins.Single().Instance!;
+        Assert.AreEqual(expected, plugin.AtStart);
+        Assert.IsNull(plugin.ReadSettings.GetValue("undeclared"));
+        Assert.IsNull(plugin.ReadSettings.GetValue("enabled"));
+        Assert.AreEqual(text, File.Exists(root.ConfigPath) ? File.ReadAllText(root.ConfigPath) : null);
+    }
+
+    [TestMethod]
+    [DataRow(false, false, 9L)]
+    [DataRow(true, false, 5L)]
+    [DataRow(false, true, 17L)]
+    [DataRow(true, true, 17L)]
+    public async Task HeadlessRuntime_HonorsConfigurationLayers_AndIgnoredUserConfig(bool ignoreUserConfig, bool overlay, long expected)
+    {
+        using var root = new TemporaryRoot();
+        const string text = "[plugins.builds]\npoll_minutes = 9\n";
+        File.WriteAllText(root.ConfigPath, text);
+        await using var runtime = new PluginRuntimeManager();
+        await runtime.StartAsync(new PluginRuntimeManagerOptions
+        {
+            GlobalRoot = root.Path, IsHeadless = true, Frontend = PluginFrontends.Cli,
+            // Hosts that supply other services, but no settings implementation, need the same fallback.
+            Services = NoopPluginServices.Create(),
+            Config = new CodeAltaConfigOptions
+            {
+                ReadOnly = true, IgnoreUserConfig = ignoreUserConfig,
+                Overlays = overlay
+                    ? [CodeAltaConfigOverlay.FromContent("inline", "[plugins.builds]\npoll_minutes = 13\n"),
+                        CodeAltaConfigOverlay.FromAssignment("plugins.builds.poll_minutes=17")]
+                    : [],
+            },
+            BuiltIns = [SettingsBuiltIn()],
+        });
+
+        var plugin = (SettingsPlugin)runtime.ActivePlugins.Single().Instance!;
+        Assert.AreEqual(expected, plugin.AtStart);
+        var view = (PluginSettingsStore.PluginScopedSettings)plugin.ReadSettings;
+        Assert.ThrowsExactly<InvalidOperationException>(() => view.Store.Write("builds", Setting.Integer("poll_minutes", "Poll", null, 5), Json("20"), null));
+        Assert.AreEqual(text, File.ReadAllText(root.ConfigPath));
+    }
+
+    [TestMethod]
+    public void ConfigurationLayers_KeepProjectValuesSeparate_AndAreNeverWritten()
+    {
+        using var root = new TemporaryRoot();
+        var project = System.IO.Path.Combine(root.Path, "repo");
+        var catalog = new CatalogOptions
+        {
+            GlobalRoot = root.Path,
+            Config = new CodeAltaConfigOptions { Overlays = [CodeAltaConfigOverlay.FromAssignment("plugins.builds.poll_minutes=17")] },
+        };
+        var store = new PluginSettingsStore(new CodeAltaConfigStore(catalog), id => id == "own" ? project : null);
+        var poll = Setting.Integer("poll_minutes", "Poll", null, 5);
+        var projectPoll = poll with { Scope = PluginSettingScope.Project };
+        Assert.AreEqual(17L, store.Read("builds", poll, null).Value!.Value.GetInt64(), "An overlay is read without a file.");
+        Assert.IsFalse(File.Exists(root.ConfigPath));
+        Assert.AreEqual(5L, store.Read("builds", projectPoll, "own").Value!.Value.GetInt64());
+
+        store.Write("builds", poll, Json("9"), null);
+        store.Write("builds", projectPoll, Json("12"), "own");
+        Assert.AreEqual(17L, store.Read("builds", poll, null).Value!.Value.GetInt64());
+        Assert.AreEqual(12L, store.Read("builds", projectPoll, "own").Value!.Value.GetInt64());
+        Assert.AreEqual(9L, root.Store().Read("builds", poll, null).Value!.Value.GetInt64(), "The file holds the write, not the overlay.");
+
+        var ignored = new PluginSettingsStore(new CodeAltaConfigStore(new CatalogOptions
+        {
+            GlobalRoot = root.Path, Config = new CodeAltaConfigOptions { IgnoreUserConfig = true },
+        }), id => id == "own" ? project : null);
+        Assert.AreEqual(5L, ignored.Read("builds", poll, null).Value!.Value.GetInt64());
+        Assert.ThrowsExactly<InvalidOperationException>(() => ignored.Write("builds", poll, Json("20"), null));
+        Assert.AreEqual(12L, ignored.Read("builds", projectPoll, "own").Value!.Value.GetInt64());
+
+        File.WriteAllText(root.ConfigPath, "[plugins.builds");
+        Assert.AreEqual(5L, store.Read("builds", poll, null).Value!.Value.GetInt64(), "A file that no longer parses with the overlay falls back to the default.");
+    }
+
+    [TestMethod]
+    public async Task HeadlessRuntime_ReadsProjectSettings_ForAnUnregisteredCurrentProject()
+    {
+        using var root = new TemporaryRoot();
+        var project = System.IO.Path.Combine(root.Path, "repo");
+        var config = Directory.CreateDirectory(System.IO.Path.Combine(project, ".alta")).FullName;
+        File.WriteAllText(System.IO.Path.Combine(config, "config.toml"), "[plugins.builds]\nbranch = 'release'\npoll_minutes = 99\n");
+        await using var runtime = new PluginRuntimeManager();
+        await runtime.StartAsync(new PluginRuntimeManagerOptions
+        {
+            GlobalRoot = root.Path, IsHeadless = true, Frontend = PluginFrontends.Cli,
+            Config = new CodeAltaConfigOptions { ReadOnly = true },
+            ProjectContext = new PluginProjectContext { ProjectId = "current", ProjectPath = project },
+            BuiltIns = [SettingsBuiltIn()],
+        });
+
+        var plugin = (SettingsPlugin)runtime.ActivePlugins.Single().Instance!;
+        Assert.AreEqual(5L, plugin.AtStart, "A user setting does not read the project's value.");
+        Assert.AreEqual("release", plugin.ReadSettings.GetString("branch", "current"));
+        Assert.AreEqual("main", plugin.ReadSettings.GetString("branch", "unknown"));
+        Assert.AreEqual("main", plugin.ReadSettings.GetString("branch"));
+        Assert.IsFalse(File.Exists(root.ConfigPath));
+        Assert.IsFalse(Directory.Exists(System.IO.Path.Combine(root.Path, "projects")));
+    }
+
+    [TestMethod]
+    [DataRow(null)]
+    [DataRow("own")]
+    public async Task ProjectPlugin_WithoutHostSettings_ReadsOnlyItsOwnProject(string? projectId)
+    {
+        using var root = new TemporaryRoot();
+        File.WriteAllText(root.ConfigPath, "[plugins.builds]\npoll_minutes = 9\n");
+        var project = System.IO.Path.Combine(root.Path, "repo");
+        var config = Directory.CreateDirectory(System.IO.Path.Combine(project, ".alta")).FullName;
+        var projectConfig = System.IO.Path.Combine(config, "config.toml");
+        File.WriteAllText(projectConfig, "[plugins.builds]\npoll_minutes = 12\n");
+        var package = new SourcePluginPackage
+        {
+            PackageId = "builds", PackageDirectory = project, EntryFilePath = System.IO.Path.Combine(project, "plugin.cs"),
+            Root = new PluginRoot { RootPath = project, Scope = PluginScope.Project, ProjectId = projectId, ProjectPath = project },
+        };
+        var activation = await new PluginRuntimeActivator(new PluginContributionRegistry()).ActivateAsync(
+            new DiscoveredPluginType { Type = typeof(SettingsPlugin), Descriptor = Builds }, package, null,
+            new PluginActivationOptions
+            {
+                HostInfo = new PluginHostInfo { ApplicationName = "Tests", Version = "1.0", HostApiVersion = PluginAuthoringPolicy.HostApiVersion, UserDataDirectory = root.Path },
+                Config = new CodeAltaConfigOptions { ReadOnly = true, IgnoreUserConfig = true },
+            });
+        Assert.IsTrue(activation.Succeeded, string.Join("\n", activation.Diagnostics.Select(static item => item.Message)));
+        await using var active = activation.ActivePlugin!;
+        var plugin = (SettingsPlugin)active.Instance!;
+        Assert.AreEqual(12L, plugin.AtStart);
+        Assert.AreEqual(12L, plugin.ReadSettings.GetInt64("poll_minutes", "another-project"));
+        File.WriteAllText(projectConfig, "[plugins.builds]\npoll_minutes = 21\n");
+        Assert.AreEqual(21L, plugin.ReadSettings.GetInt64("poll_minutes"), "Hand edits are seen on the next read.");
+    }
+
+    [TestMethod]
+    public async Task Runtime_PreservesHostSuppliedSettingsService()
+    {
+        using var root = new TemporaryRoot();
+        File.WriteAllText(root.ConfigPath, "[plugins.builds]\npoll_minutes = 9\n");
+        IPluginSettingsService settings = new FixedSettings();
+        await using var runtime = new PluginRuntimeManager();
+        await runtime.StartAsync(new PluginRuntimeManagerOptions
+        {
+            GlobalRoot = root.Path, IsHeadless = true, Services = new WithSettings(settings),
+            BuiltIns = [SettingsBuiltIn()],
+        });
+        var plugin = (SettingsPlugin)runtime.ActivePlugins.Single().Instance!;
+        Assert.AreSame(settings, plugin.ReadSettings);
+        Assert.AreEqual(37L, plugin.AtStart);
+    }
+
+    [TestMethod]
+    public async Task HeadlessRuntime_KeepsConfigurationLayers_WhenAPluginIsReactivated()
+    {
+        using var root = new TemporaryRoot();
+        File.WriteAllText(root.ConfigPath, "[plugins.builds]\nenabled = false\npoll_minutes = 9\n");
+        await using var runtime = new PluginRuntimeManager();
+        await runtime.StartAsync(new PluginRuntimeManagerOptions
+        {
+            GlobalRoot = root.Path, IsHeadless = true, Frontend = PluginFrontends.Cli,
+            Config = new CodeAltaConfigOptions
+            {
+                ReadOnly = true, Overlays = [CodeAltaConfigOverlay.FromAssignment("plugins.builds.poll_minutes=17")],
+            },
+            BuiltIns = [SettingsBuiltIn()],
+        });
+        Assert.AreEqual(0, runtime.ActivePlugins.Count);
+
+        File.WriteAllText(root.ConfigPath, "[plugins.builds]\nenabled = true\npoll_minutes = 9\n");
+        Assert.AreEqual(PluginPackageChange.Started, await runtime.ApplyBuiltInAsync("builds"));
+        Assert.AreEqual(17L, ((SettingsPlugin)runtime.ActivePlugins.Single().Instance!).AtStart);
+    }
+
+    private static BuiltInPluginDefinition SettingsBuiltIn() => new()
+    {
+        Id = "builds", DisplayName = "Builds", PluginType = typeof(SettingsPlugin),
+        Factory = static () => new SettingsPlugin(), Frontends = PluginFrontends.All | PluginFrontends.Cli,
+    };
+
     public sealed class SettingsPlugin : PluginBase
     {
         public long? AtStart { get; private set; }
+
+        public IPluginSettingsService ReadSettings => Services.Settings;
 
         public List<PluginSettingChangedEventArgs> Told { get; } = [];
 
         public override IEnumerable<PluginSettingContribution> GetSettings()
         {
             yield return Setting.Integer("poll_minutes", "Check every", null, 5);
+            yield return Setting.Text("branch", "Branch", null, "main") with { Scope = PluginSettingScope.Project };
         }
 
         public override ValueTask OnActivatedAsync(CancellationToken cancellationToken = default)
@@ -175,7 +373,7 @@ public sealed class PluginSettingsTests
     }
 
     // The services of a host that keeps the settings of its plugins, and nothing else.
-    private sealed class WithSettings(PluginSettingsStore settings) : IPluginServices
+    private sealed class WithSettings(IPluginSettingsService settings) : IPluginServices
     {
         private readonly NoopPluginServices _inner = new(XenoAtom.Logging.LogManager.GetLogger("test"));
 
@@ -198,6 +396,13 @@ public sealed class PluginSettingsTests
         public IPluginAltaService Alta => _inner.Alta;
 
         public IPluginSettingsService Settings => settings;
+    }
+
+    private sealed class FixedSettings : IPluginSettingsService
+    {
+        public event EventHandler<PluginSettingChangedEventArgs>? Changed { add { } remove { } }
+
+        public JsonElement? GetValue(string key, string? projectId = null) => Json("37");
     }
 
     private static (long Value, bool Written) Read(PluginSettingsStore store, PluginSettingContribution setting)
