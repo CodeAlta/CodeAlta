@@ -909,6 +909,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             return ValueTask.FromResult(DecideNavigation(request, state.ArtifactViews, state.McpAppViews));
         };
         view.ProcessFailed += (_, _) => state.Retention?.ProtectionRpc.InvalidatePage();
+        DesktopPageRecovery.Follow(view, application.Dispatcher);
         view.NewWindowRequested = static _ => ValueTask.FromResult(new NeoNewWindowDecision(NeoDecisionAction.Cancel));
         // The files attached to a prompt are chosen with the dialog of the system.
         view.FileChooserRequested = request => DesktopFileChooser.ChooseAsync(window, shell.Dialogs, request,
@@ -2196,6 +2197,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         void ConfigureSecondaryView(NeoWindow secondary, global::NeoAstra.NeoAstra secondaryView)
         {
             DesktopWindowFocus.Follow(secondary, secondaryView, state.Application.Dispatcher);
+            DesktopPageRecovery.Follow(secondaryView, state.Application.Dispatcher);
             secondaryView.NavigationRequested = request => ValueTask.FromResult(DecideNavigation(request, state.ArtifactViews, state.McpAppViews));
             secondaryView.NewWindowRequested = static _ => ValueTask.FromResult(new NeoNewWindowDecision(NeoDecisionAction.Cancel));
             secondaryView.FileChooserRequested = request => DesktopFileChooser.ChooseAsync(secondary, state.Shell.Dialogs, request,
