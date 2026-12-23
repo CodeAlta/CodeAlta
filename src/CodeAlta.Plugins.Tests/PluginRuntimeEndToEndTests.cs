@@ -95,6 +95,32 @@ public sealed class PluginRuntimeEndToEndTests
 
     [TestMethod]
     [TestCategory("RequiresDotNet10FileBuild")]
+    public async Task SourcePluginThatSubscribesToItsSettingsCanUnload()
+    {
+        using var temp = new TestTempDirectory();
+        var folder = Directory.CreateDirectory(Path.Combine(temp.Path, "settings"));
+        File.WriteAllText(Path.Combine(folder.FullName, "plugin.cs"), """
+            using CodeAlta.Plugins.Abstractions;
+
+            [Plugin("settings")]
+            public sealed class SettingsPlugin : PluginBase
+            {
+                public override ValueTask OnActivatedAsync(CancellationToken cancellationToken = default)
+                {
+                    Services.Settings.Changed += (_, change) => Services.Settings.GetValue(change.Key);
+                    return ValueTask.CompletedTask;
+                }
+            }
+            """);
+        var (package, build) = await BuildSourceAsync(temp);
+        var plugin = await LoadAndActivateAsync(build, package, new PluginContributionRegistry(), temp.Path);
+        var diagnostics = await plugin.DeactivateAsync(TestTime.Seconds(5));
+        Assert.AreEqual(0, diagnostics.Count, string.Join(Environment.NewLine, diagnostics.Select(static item => item.Message)));
+        Assert.AreEqual(PluginRuntimeState.Unloaded, plugin.State);
+    }
+
+    [TestMethod]
+    [TestCategory("RequiresDotNet10FileBuild")]
     public async Task PrivatePackageDependencyBuildsLoadsAndExecutesThroughEnableDynamicLoading()
     {
         //CodeAltaPluginRuntimeStartup.RegisterMsBuildDefaults();
@@ -343,8 +369,13 @@ public sealed class PluginRuntimeEndToEndTests
 
     private static async Task<(SourcePluginPackage Package, PluginBuildResult BuildResult)> BuildSampleAsync(TestTempDirectory temp, string sampleName)
     {
-        var root = new PluginRoot { RootPath = temp.Path, Scope = PluginScope.Global };
         CopySample(sampleName, Path.Combine(temp.Path, sampleName));
+        return await BuildSourceAsync(temp);
+    }
+
+    private static async Task<(SourcePluginPackage Package, PluginBuildResult BuildResult)> BuildSourceAsync(TestTempDirectory temp)
+    {
+        var root = new PluginRoot { RootPath = temp.Path, Scope = PluginScope.Global };
         var generation = await new PluginRootBuildFileGenerator().GenerateAsync(root, new PluginRootBuildFileOptions
         {
             CodeAltaExeFolder = AppContext.BaseDirectory,

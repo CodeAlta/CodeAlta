@@ -231,6 +231,7 @@ public sealed partial class ActivePluginInstance
     {
         await DeactivatePluginInstanceAsync(_instance, CancellationToken.None).ConfigureAwait(false);
         RuntimeContext.Invalidate();
+        if (RuntimeContext.Services.Settings is PluginSettingsStore.PluginScopedSettings settings) settings.Detach();
         State = PluginRuntimeState.Deactivated;
         _instance = null;
     }

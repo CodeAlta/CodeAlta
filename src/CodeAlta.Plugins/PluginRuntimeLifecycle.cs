@@ -342,18 +342,7 @@ public sealed class PluginRuntimeActivator
             var settings = hostServices.Settings;
             if (settings is NoopPluginSettingsService && !string.IsNullOrWhiteSpace(options.HostInfo.UserDataDirectory))
             {
-                var catalog = new CatalogOptions { GlobalRoot = options.HostInfo.UserDataDirectory, Config = options.Config, ReadOnlyGlobalState = true };
-                var projects = new ProjectCatalog(catalog);
-                settings = new PluginSettingsStore(new CodeAltaConfigStore(catalog), ProjectRoot);
-
-                string? ProjectRoot(string projectId)
-                {
-                    // A source plugin of a project reads that folder even when it has no catalog id.
-                    if (sourcePackage?.Root is { Scope: PluginScope.Project } own) return own.ProjectPath;
-                    if (options.ProjectContext is { } current && string.Equals(current.ProjectId, projectId, StringComparison.OrdinalIgnoreCase))
-                        return current.ProjectPath;
-                    return projects.GetByIdAsync(projectId).GetAwaiter().GetResult() is { Archived: false } project ? project.ProjectPath : null;
-                }
+                settings = CreateSettings(options.HostInfo.UserDataDirectory, options.Config, options.ProjectContext, sourcePackage?.Root);
             }
             var services = new PluginRuntimeServices(
                 logger,
@@ -449,6 +438,20 @@ public sealed class PluginRuntimeActivator
                 ex));
             return new PluginActivationResult { Diagnostics = diagnostics };
         }
+    }
+
+    // The resolver lives on in the runtime context. Keep it out of the activation closure, which holds the plugin Type.
+    private static PluginSettingsStore CreateSettings(string home, CodeAltaConfigOptions config, PluginProjectContext? current, PluginRoot? root)
+    {
+        var catalog = new CatalogOptions { GlobalRoot = home, Config = config, ReadOnlyGlobalState = true };
+        var projects = new ProjectCatalog(catalog);
+        return new PluginSettingsStore(new CodeAltaConfigStore(catalog), projectId =>
+        {
+            // A source plugin of a project reads that folder even when it has no catalog id.
+            if (root is { Scope: PluginScope.Project }) return root.ProjectPath;
+            if (current is not null && string.Equals(current.ProjectId, projectId, StringComparison.OrdinalIgnoreCase)) return current.ProjectPath;
+            return projects.GetByIdAsync(projectId).GetAwaiter().GetResult() is { Archived: false } project ? project.ProjectPath : null;
+        });
     }
 
     // No retry or reflection fallback after a supplied factory returns null or throws (including cancellation).

@@ -204,6 +204,13 @@ public sealed class PluginSettingsStore : IPluginSettingsService
             return store.Read(pluginId, setting, project).Value;
         }
 
+        // The runtime context outlives the plugin. Release delegates and declarations from its collectible assembly.
+        internal void Detach()
+        {
+            Changed = null;
+            Volatile.Write(ref _declared, []);
+        }
+
         internal void Raise(PluginSettingChangedEventArgs change)
         {
             try
