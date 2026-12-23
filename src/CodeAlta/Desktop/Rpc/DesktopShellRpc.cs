@@ -281,7 +281,7 @@ internal sealed class DesktopShellService
         }
         if (await ReadClipboardAsync(Clipboard, NeoClipboardFormat.Png, cancellationToken).ConfigureAwait(false) is { } image
             && AgentAttachedFiles.FindMediaType(image, PastedImageName) == "image/png")
-            return new([Drops.TakeContent(PastedImageName, image)]);
+            return new([Drops.TakeContent(PastedImageName, image)], IsImage: true);
         return new([]);
     }
 
@@ -420,7 +420,8 @@ internal sealed record DesktopShellPickFileRequest(string? Title, string? Kind, 
 internal sealed record DesktopShellPickFolderResponse(string Status, string? Path);
 
 /// <param name="Files">The files offered by the native clipboard, without their paths.</param>
-internal sealed record DesktopShellPasteFilesResponse(DesktopShellDroppedFile[] Files);
+/// <param name="IsImage">An unnamed clipboard image, rather than files copied in the file manager.</param>
+internal sealed record DesktopShellPasteFilesResponse(DesktopShellDroppedFile[] Files, bool IsImage = false);
 
 /// <param name="Id">The id of a dropped or pasted file.</param>
 internal sealed record DesktopShellReadDroppedFileRequest(string? Id);

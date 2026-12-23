@@ -22,12 +22,15 @@ internal sealed class DesktopFileDrops
     /// <summary>The number of dropped files that wait for the page at most: the oldest goes first.</summary>
     internal const int MaximumPendingFiles = 256;
 
+    /// <summary>The bytes held for pending clipboard images at most, shared across the application's windows.</summary>
+    internal const int MaximumPendingContentBytes = 64 * 1024 * 1024;
+
     /// <summary>How long a dropped file waits for the page to read it.</summary>
     internal static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(2);
 
     private readonly Lock _gate = new();
     // The files that wait for the page, each with the number of its drop: the smallest is the oldest.
-    private readonly Dictionary<string, (string Path, byte[]? Content, string Name, DateTimeOffset Expires, long Sequence)> _files = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string? Path, byte[]? Content, string Name, DateTimeOffset Expires, long Sequence)> _files = new(StringComparer.Ordinal);
     private long _sequence;
     private readonly TimeProvider _time;
     private readonly Func<string, Stream> _open;
@@ -131,6 +134,7 @@ internal sealed class DesktopFileDrops
         return new(x, y, [.. folders], dropped);
     }
 
+    /// <summary>Offers clipboard content once. Oversized content keeps only a descriptor so the page can explain its refusal.</summary>
     internal DesktopShellDroppedFile TakeContent(string name, byte[] content)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
@@ -139,8 +143,7 @@ internal sealed class DesktopFileDrops
         lock (_gate)
         {
             RemoveExpired(now);
-            foreach (var held in _files.Where(static entry => entry.Value.Content is not null).Select(static entry => entry.Key).ToArray()) _files.Remove(held);
-            return Add(string.Empty, content, name, content.Length, now);
+            return Add(null, content.Length <= MaximumFileBytes ? content : null, name, content.Length, now);
         }
     }
 
@@ -149,10 +152,22 @@ internal sealed class DesktopFileDrops
         foreach (var expired in _files.Where(entry => entry.Value.Expires <= now).Select(static entry => entry.Key).ToArray()) _files.Remove(expired);
     }
 
-    private DesktopShellDroppedFile Add(string path, byte[]? content, string name, long size, DateTimeOffset now)
+    private DesktopShellDroppedFile Add(string? path, byte[]? content, string name, long size, DateTimeOffset now)
     {
         var id = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
         if (_files.Count >= MaximumPendingFiles) _files.Remove(_files.MinBy(static entry => entry.Value.Sequence).Key);
+        if (content is not null)
+        {
+            // Different composers may still be reading earlier pastes. Retain them within a shared byte budget;
+            // a flood of unread pastes must not retain MaximumPendingFiles full-sized images.
+            var pendingBytes = _files.Values.Sum(static file => file.Content?.Length ?? 0);
+            while (pendingBytes > MaximumPendingContentBytes - content.Length)
+            {
+                var oldest = _files.Where(static entry => entry.Value.Content is not null).MinBy(static entry => entry.Value.Sequence);
+                pendingBytes -= oldest.Value.Content!.Length;
+                _files.Remove(oldest.Key);
+            }
+        }
         _files[id] = (path, content, name, now + Lifetime, ++_sequence);
         return new(id, name, (int)Math.Min(size, int.MaxValue));
     }
@@ -164,17 +179,17 @@ internal sealed class DesktopFileDrops
     /// </summary>
     internal async Task<DesktopShellDroppedFileResponse> ReadAsync(string? id, CancellationToken cancellationToken)
     {
-        (string Path, byte[]? Content, string Name, DateTimeOffset Expires, long Sequence) file;
+        (string? Path, byte[]? Content, string Name, DateTimeOffset Expires, long Sequence) file;
         lock (_gate)
         {
             if (id is null || !_files.Remove(id, out file)) return new("not_found", null, null, null);
             if (file.Expires <= _time.GetUtcNow()) return new("not_found", null, null, null);
         }
-        if (file.Content is { } held)
+        if (file.Path is null)
         {
-            return held.Length > MaximumFileBytes
-                ? new("too_large", file.Name, null, null)
-                : new("ok", file.Name, AgentAttachedFiles.FindMediaType(held, file.Name), Convert.ToBase64String(held));
+            return file.Content is { } held
+                ? new("ok", file.Name, AgentAttachedFiles.FindMediaType(held, file.Name), Convert.ToBase64String(held))
+                : new("too_large", file.Name, null, null);
         }
         try
         {
