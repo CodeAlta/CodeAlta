@@ -117,10 +117,25 @@ test("the prompt surface keeps one row above and one below the editor at every w
         speed:visible('.context-usage + .prompt-generation-rate')?surface.querySelector('.prompt-generation-rate').textContent:null,
         cache:visible('.prompt-cache-countdown')?surface.querySelector('.prompt-cache-countdown').textContent:null,
         signIn:visible('.sign-in-end')?visible('.sign-in-end > span')?surface.querySelector('.sign-in-end').textContent:'icon':null,
+        // The usage of the provider: the periods and percentages in words, its bars or the line for none, and no ring, which is the context.
+        usage:(()=>{const trigger=surface.querySelector('.provider-usage-trigger'),rect=box(trigger);
+          const words=selector=>[...trigger.querySelectorAll(selector)].filter(element=>element.getBoundingClientRect().width>0).map(element=>element.textContent);
+          const bars=[...trigger.querySelectorAll('.provider-usage-bar')].map(box);
+          return {shown:visible('.provider-usage-trigger'),periods:words('.provider-usage-period'),percents:words('.provider-usage-percent'),bars:bars.length,
+            width:Math.round(rect.width),inside:bars.every(bar=>bar.width>=11&&bar.left>=rect.left&&bar.right<=rect.right&&bar.bottom<=rect.bottom)&&rect.right<=box(surface.querySelector('.context-usage')).left+1,
+            rings:trigger.querySelectorAll('.context-usage-ring').length}})(),
         send:visible('[aria-label="Send"]'),stop:visible('[aria-label="Cancel observed run"]'),workspace:visible('.workspace-chip'),browser:visible('.composer-browser-split'),mcp:visible('.composer-plugin-status-item'),
         agent:visible('.composer-selection'),more:visible('.prompt-surface-more-button'),subAgents:visible('.prompt-surface-meters .sub-agents-chip'),
         folded:!!surface.querySelector('.prompt-surface-folded .sub-agents-chip'),mark:surface.querySelector('.prompt-surface-more-mark')?.textContent??null,
         jobs:visible('.background-tasks-status')}})()`);
+    // The percentages of the usage of the provider go before the periods, and its bars always stay.
+    const assertUsage = (seen: any, periods: string[], percents: string[], where: string) => {
+      const { width, ...usage } = seen.usage;
+      assert.deepEqual(usage, { shown: true, periods: seen.density === "tiny" ? [] : periods, percents: seen.density === "wide" || seen.density === "medium" ? percents : [],
+        bars: periods.length, inside: true, rings: 0 }, `the usage of the provider at ${where}`);
+      // Where room is short, what it takes is taken from the name of the model.
+      if (seen.density === "narrow" || seen.density === "tiny") assert.ok(width <= (seen.density === "tiny" ? 20 : 40), `the usage of the provider leaves the model its room at ${where}`);
+    };
     // The microphone of a composer: inside its surface, after the `⋯` menu, just before Send.
     const microphone = (index = 0) => evaluate(`(()=>{const surface=document.querySelectorAll('.prompt-surface')[${index}];const mic=surface.querySelector('.speech-button');
       if(!mic)return null;const box=surface.getBoundingClientRect(),rect=mic.getBoundingClientRect(),send=surface.querySelector('.composer-send-group').getBoundingClientRect(),
@@ -322,6 +337,7 @@ test("the prompt surface keeps one row above and one below the editor at every w
           assert.equal(seen.apart, true, `the Agent chip does not cover the meters at ${where}`);
           assert.equal(seen.tokens, "563k/1M", `the tokens of the context are always shown at ${where}`);
           assert.equal(seen.speed, running && (density === "wide" || density === "medium") ? "≈42.5 tok/s" : null, `live rate beside the context at ${where}`);
+          assertUsage(seen, ["5 h", "1 wk"], ["35%", "70%"], where);
           assert.equal(seen.cache, "37m", `the prompt cache countdown is shown at ${where}`);
           // Where room is short the warning stays, without the time left.
           assert.equal(seen.signIn, density === "narrow" || density === "tiny" ? "icon" : "2d", `the end of the sign-in is shown at ${where}`);
@@ -595,6 +611,28 @@ test("the prompt surface keeps one row above and one below the editor at every w
     assert.equal(await wait("document.querySelector('.composer-selection-form .composer-reasoning-static[data-none]')?.textContent==='Opus 5.5 has no reasoning effort'"), true);
     assert.equal(await evaluate("!!document.querySelector('.composer-selection-form .composer-reasoning-slider')"), false);
     await picture("agent-no-reasoning-1600-dark");
+    await press("Escape", 27);
+    assert.equal(await wait("!document.querySelector('.composer-selection-form')"), true);
+
+    // A provider with one window, then with none: a session mounted again reads its usage again.
+    for (const [windows, periods, percents] of [[1, ["1 wk"], ["70%"]], [0, ["Usage"], []]] as [number, string[], string[]][]) {
+      await size(1600);
+      await evaluate(`window.fixtureUsageWindows=${windows}; fixture.draft(true)`);
+      assert.equal(await wait("!!document.querySelector('#catalog-prompt')"), true);
+      await evaluate("fixture.draft(false)");
+      assert.equal(await wait(`!document.querySelector('#catalog-prompt') && !!document.querySelector('.context-usage-tokens') && document.querySelectorAll('.provider-usage-gauge').length===${windows}`), true, `a provider with ${windows} windows`);
+      for (const [width, density] of widths) {
+        await size(width);
+        assert.equal(await wait(`document.querySelector('.prompt-surface')?.dataset.density==='${density}'`), true);
+        for (const name of ["dark", "light"] as const) {
+          await theme(name);
+          const seen = await measure(), where = `${width}px ${name} with ${windows} windows: ${JSON.stringify(seen)}`;
+          assertUsage(seen, periods, percents, where);
+          assert.ok(seen.bottom <= 38 && !seen.overflow && seen.apart, `one row, nothing covered at ${where}`);
+          await picture(`usage-${windows}-${width}-${name}`);
+        }
+      }
+    }
     assert.deepEqual(exceptions, []);
   } finally {
     // Edge's launcher can exit while the browser it started goes on: the browser itself is asked to close.

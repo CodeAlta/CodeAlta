@@ -14,7 +14,10 @@ export const sessionOperations = { ...composerOperations, choices: async (reques
 const epoch = "fixture-epoch";
 const minutes = (count: number) => new Date(Date.now() + count * 60_000).toISOString();
 
-// Exercise the real composer widths with both subscription windows beside the context ring.
+/** The subscription windows a provider reports, set by the test: both unless it says fewer. */
+const usageWindows = () => (window as Window & { fixtureUsageWindows?: number }).fixtureUsageWindows ?? 2;
+
+// Exercise the real composer widths with the subscription windows beside the context ring.
 export const providerUsage = {
   read: async ({ key }: { key: string }) => ({ status: "ok", key, supported: true, plan: "pro", observedAt: new Date().toISOString(),
     tool: null, sourceProviderKey: null, limits: [
@@ -22,7 +25,7 @@ export const providerUsage = {
         used: null, total: null, unit: null, unlimited: false, remaining: null, currency: null },
       { id: "seven_day", name: null, usedPercent: 70, resetsAt: minutes(4320), windowMinutes: 10080,
         used: null, total: null, unit: null, unlimited: false, remaining: null, currency: null },
-    ] }),
+    ].slice(2 - usageWindows()) }),
   reportFavorites: async () => ({ accepted: true }),
 };
 

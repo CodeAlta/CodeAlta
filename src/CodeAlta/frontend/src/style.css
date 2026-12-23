@@ -1594,29 +1594,48 @@ dialog.session-info-dialog > .app-window .session-info-fields dd small { display
 
 /* Subscription windows sit beside, but are never combined with, the context window. */
 .provider-usage-trigger.bp6-button { height: 28px; min-height: 28px; padding: 0 6px; color: var(--muted); }
-.provider-usage-gauges, .provider-usage-gauge { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.provider-usage-gauges { gap: 8px; }
-.provider-usage-gauge[data-intent="warning"] .context-usage-ring-value { stroke: #d1980b; }
-.provider-usage-gauge[data-intent="danger"] .context-usage-ring-value { stroke: var(--red); }
-.provider-usage-percent { color: var(--text); }
-.provider-usage-quick-view { width: min(420px, calc(100vw - 24px)); max-height: min(640px, calc(100vh - 100px)); display: flex; flex-direction: column; padding: 12px; gap: 10px; }
+.provider-usage-gauges { display: inline-flex; align-items: center; gap: 8px; }
+.provider-usage-gauge, .provider-usage-gauge-empty { display: grid; grid-template-columns: auto auto; justify-content: space-between; gap: 3px 4px; min-width: 22px; color: var(--muted); font-size: 11px; line-height: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.provider-usage-percent { color: var(--text); font-weight: 600; }
+.provider-usage-bar { grid-column: 1 / -1; height: 4px; overflow: hidden; border-radius: 2px; background: color-mix(in srgb, var(--text) 16%, transparent); }
+.provider-usage-bar > span { display: block; height: 100%; border-radius: inherit; background: var(--accent); transition: width .3s ease; }
+.provider-usage-gauge[data-intent="warning"] .provider-usage-bar > span { background: #d1980b; }
+.provider-usage-gauge[data-intent="danger"] .provider-usage-bar > span { background: var(--red); }
+.provider-usage-gauge[data-intent="warning"] .provider-usage-percent { color: #d1980b; }
+.provider-usage-gauge[data-intent="danger"] .provider-usage-percent { color: var(--red); }
+.provider-usage-gauge-empty .provider-usage-bar { height: 0; border-top: 2px dashed color-mix(in srgb, var(--text) 35%, transparent); border-radius: 0; background: none; }
+.provider-usage-quick-view { width: min(420px, calc(100vw - 24px)); max-height: var(--provider-usage-room, calc(100vh - 100px)); display: flex; flex-direction: column; padding: 10px 12px 12px; gap: 8px; }
+.provider-usage-quick-view[data-columns="2"] { width: min(760px, calc(100vw - 24px)); }
+.provider-usage-quick-view[data-columns="3"] { width: min(1120px, calc(100vw - 24px)); }
 .provider-usage-quick-view > header, .provider-usage-entry > header { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .provider-usage-quick-view > header > strong { flex: 1; }
-.provider-usage-quick-view > .bp6-switch { margin: 0; }
-.provider-usage-entries { overflow: auto; min-height: 0; display: grid; gap: 14px; --usage-headroom: color-mix(in srgb, var(--text) 16%, transparent); }
-.provider-usage-entry { min-width: 0; display: grid; gap: 12px; }
-.provider-usage-entry + .provider-usage-entry { padding-top: 12px; border-top: 1px solid var(--line); }
+.provider-usage-quick-view > header > .bp6-switch { margin: 0 6px 0 0; }
+.provider-usage-entries { overflow: auto; min-height: 0; display: grid; gap: 8px; --usage-headroom: color-mix(in srgb, var(--text) 16%, transparent); }
+/* Columns of even height, read from top to bottom; a panel without room for two of them has one. */
+.provider-usage-columns { min-width: 0; columns: 290px 1; column-gap: 8px; }
+.provider-usage-columns:empty { display: none; }
+[data-columns="2"] .provider-usage-columns { column-count: 2; }
+[data-columns="3"] .provider-usage-columns { column-count: 3; }
+.provider-usage-entry { break-inside: avoid; min-width: 0; display: grid; gap: 8px; padding: 8px 10px 10px; border: 1px solid var(--line); border-radius: 8px; }
+.provider-usage-entry:not(:last-child) { margin-bottom: 8px; }
 .provider-usage-entry > header strong { overflow-wrap: anywhere; min-width: 0; }
 .provider-usage-entry > header small { margin-left: auto; color: var(--muted); }
 .provider-usage-entries p { margin: 0; color: var(--muted); font-size: 12px; }
+.provider-usage-quick-view .subscription-limits { gap: 10px; }
+.provider-usage-quick-view .subscription-limit { gap: 5px; }
 .provider-usage-quick-view .subscription-limit-head { flex-wrap: wrap; gap: 4px 12px; }
 .provider-usage-quick-view .subscription-limit-name { overflow-wrap: anywhere; }
-.prompt-surface:not([data-density="wide"]) .provider-usage-percent,
+/* The logo goes first (the Agent chip has it), then the percentages; the bars and their periods stay. */
 .prompt-surface:not([data-density="wide"]) .provider-usage-gauges > :first-child { display: none; }
+.prompt-surface[data-density="medium"] .provider-usage-gauges { gap: 6px; }
+.prompt-surface[data-density="medium"] .provider-usage-gauge { column-gap: 3px; }
+.prompt-surface[data-density="medium"] .provider-usage-trigger.bp6-button { padding: 0 3px; }
+.prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .provider-usage-percent { display: none; }
+/* The windows then stack, each bar after its period: side by side they would take the room of the model name. */
 .prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .provider-usage-gauges { display: grid; gap: 0; }
-.prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .provider-usage-gauge { gap: 2px; font-size: 9px; line-height: 11px; }
-.prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .provider-usage-trigger.bp6-button { padding: 0 3px; }
-.prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .provider-usage-gauge .context-usage-ring { display: block; width: 10px; height: 10px; }
+.prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .provider-usage-gauge { grid-template-columns: auto 11px; align-items: center; gap: 3px; min-width: 0; color: var(--text); font-size: 10px; }
+.prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .provider-usage-gauge .provider-usage-bar { grid-column: auto; }
+.prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .provider-usage-trigger.bp6-button { padding: 0 1px; }
 .prompt-generation-rate { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .context-usage-details { display: flex; flex-direction: column; gap: 14px; padding: 16px 18px; overflow: auto; }
 .context-usage-headline { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
@@ -3879,8 +3898,10 @@ dialog.mcp-session-dialog[open] > .app-window > .app-window-body { padding: 0; }
 .prompt-surface:is([data-density="tiny"], [data-density="narrow"]) .composer-selection.bp6-button > svg:last-child { display: none; }
 .prompt-surface:is([data-density="tiny"], [data-density="narrow"]) .composer-selection .bp6-button-text { gap: 6px; }
 .prompt-surface[data-density="tiny"] .composer-selection-model-name { min-width: 4ch; }
-/* At the tightest width show the two rings, with their periods in the tooltip and quick view. */
+/* At the tightest width show the bars alone, the short period above, with their periods in the tooltip and quick view. */
 .prompt-surface[data-density="tiny"] .provider-usage-period { display: none; }
+.prompt-surface[data-density="tiny"] .provider-usage-gauges { gap: 4px; }
+.prompt-surface[data-density="tiny"] :is(.provider-usage-gauge, .provider-usage-gauge-empty) { grid-template-columns: 16px; min-width: 0; }
 .prompt-surface[data-density="tiny"] .provider-usage-trigger.bp6-button { min-width: 20px; padding: 0 2px; }
 .ide-shell .prompt-surface[data-density="tiny"] .composer-toolbar { gap: 3px; }
 .prompt-surface:is([data-density="tiny"], [data-density="narrow"]) :is(.prompt-surface-end, .prompt-surface-meters) { gap: 0; }

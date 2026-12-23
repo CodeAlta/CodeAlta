@@ -122,3 +122,40 @@ test("provider quick view fits a narrow pane and retries a failed provider list"
     await page.until(`!document.querySelector('${panel}')`, "an outside click to dismiss");
   }, options);
 });
+
+test("provider quick view shows every limit in balanced columns when there is room, and stays beside its button", { skip: !edge, timeout: testLimit(60_000) }, async () => {
+  await withCanvas(async page => {
+    // `below` lifts the prompt, as a pane under it does.
+    for (const { width, height, providers, columns, scrolls = false, below = 0 } of [
+      { width: 1600, height: 1000, providers: 5, columns: 2 },
+      { width: 900, height: 650, providers: 5, columns: 2 },
+      { width: 1600, height: 1000, providers: 10, columns: 3 },
+      { width: 1600, height: 1000, providers: 1, columns: 1 },
+      { width: 560, height: 650, providers: 5, columns: 1, scrolls: true },
+      { width: 900, height: 650, providers: 5, columns: 2, scrolls: true, below: 250 },
+    ]) {
+      const view = `${providers} providers at ${width}x${height}${below ? `, ${below} px below` : ""}`;
+      await page.resize(width, height);
+      await page.evaluate(`${f}.crowd(${providers}); document.querySelector('.ide-shell').style.paddingBottom='${below + 8}px'`);
+      await page.click(trigger);
+      await page.until(`${entries}.length===${providers} && !document.querySelector('${refresh}').disabled`, `${view} loaded`);
+      // The panel takes its place a frame after its content changed.
+      await page.until(`(() => { const r=document.querySelector('${panel}').getBoundingClientRect(), button=document.querySelector('${trigger}').getBoundingClientRect();
+        return r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=button.top; })()`, `${view} between the edges of the window and the button`);
+      const layout = await page.evaluate<{ lefts: number[]; bottoms: number[]; limits: number; resets: number; scrolls: boolean; sideways: boolean }>(`(() => {
+        const list=document.querySelector('.provider-usage-entries'), blocks=[...list.querySelectorAll('.provider-usage-entry')].map(e=>e.getBoundingClientRect());
+        const lefts=[...new Set(blocks.map(b=>Math.round(b.left)))];
+        return { lefts, bottoms: lefts.map(left=>Math.max(...blocks.filter(b=>Math.round(b.left)===left).map(b=>b.bottom))),
+          limits: list.querySelectorAll('.subscription-limit').length, resets: list.querySelectorAll('.subscription-limit-foot small').length,
+          scrolls: list.scrollHeight>list.clientHeight, sideways: list.scrollWidth>list.clientWidth }; })()`);
+      assert.equal(layout.lefts.length, columns, `${view}: columns`);
+      assert.deepEqual(layout.lefts, [...layout.lefts].sort((a, b) => a - b), `${view}: the providers read down each column, then to the right`);
+      assert.ok(Math.max(...layout.bottoms) - Math.min(...layout.bottoms) < 60, `${view}: columns end near each other (${layout.bottoms})`);
+      assert.equal(layout.scrolls, scrolls, `${view}: scrolling`);
+      assert.equal(layout.sideways, false, `${view}: nothing beside the view`);
+      if (providers === 5) assert.deepEqual([layout.limits, layout.resets], [13, 9], `${view}: every limit and reset time`);
+      await page.click(`${panel} button[aria-label="Close"]`);
+      await page.until(`!document.querySelector('${panel}')`, "Close to dismiss");
+    }
+  }, options);
+});

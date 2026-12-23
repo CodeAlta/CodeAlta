@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { Button, PopoverNext, Switch, Tag } from "@blueprintjs/core";
+import { Button, PopoverNext, Switch, Tag, type MiddlewareConfig } from "@blueprintjs/core";
 import { modelCatalog, providerUsage, type ModelCatalogProvidersResponse } from "#neoastra";
 import { ActivitySpinner } from "../ActivitySpinner";
 import { AppIcon } from "../AppIcon";
 import { ProviderIcon, useProviderName } from "../ProviderIcon";
-import { ContextRing } from "../promptSurface/PromptSurfaceParts";
 import { useProviderListPreferences } from "../providerListOrder";
 import { useShellLanguage } from "../shellLanguage";
 import { formatLocale } from "../localization";
@@ -16,6 +15,13 @@ type UsageRead = ReturnType<typeof useProviderUsage>;
 type Api = Pick<typeof providerUsage, "read">;
 type RowState = Readonly<{ loading: boolean; supported: boolean }>;
 
+/** Keeps the panel in the window, and as tall as the room beside its button: a taller one would cover the prompt controls. */
+const panelMiddleware: MiddlewareConfig = {
+  shift: { padding: 8 },
+  size: { padding: 8, apply: ({ availableHeight, elements }) =>
+    elements.floating.style.setProperty("--provider-usage-room", `${Math.max(0, Math.floor(availableHeight))}px`) },
+};
+
 /** A local draft has no turn limits yet. Use the same provider reading as the session toolbar. */
 export function DraftProviderUsage({ epoch, provider, active }: { epoch: string; provider: string; active: boolean }) {
   const selected = useProviderUsage(epoch, provider, active, providerUsage, "meter");
@@ -23,7 +29,10 @@ export function DraftProviderUsage({ epoch, provider, active }: { epoch: string;
     limits={selected.response?.status === "ok" ? providerLimits(selected.response.limits) : []} />;
 }
 
-/** The selected provider's windows, not the context size. Its button opens the usage of the providers in view. */
+/**
+ * The selected provider's windows, a small bar each as in the panel its button opens: a ring is the context size.
+ * Without a window to show, a dashed line stands for the usage, which is not a bar at 0%.
+ */
 export function ProviderUsageGauge({ provider, limits, now = Date.now() }: { provider: string; limits: readonly UsageLimit[]; now?: number }) {
   const { t, locale } = useShellLanguage();
   const name = useProviderName(provider) ?? provider;
@@ -39,12 +48,15 @@ export function ProviderUsageGauge({ provider, limits, now = Date.now() }: { pro
         until && t("Resets in {time}", { time: until }), moment].filter(Boolean).join(" · ");
       return <span key={limit.id} className="provider-usage-gauge" data-intent={limitIntent(percent)}
         role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.max(0, Math.min(100, percent))} title={label}>
-        <ContextRing percent={percent} />
         <span className="provider-usage-period">{t(gaugeWindowLabel(limit))}</span>
         <span className="provider-usage-percent">{percent}%</span>
+        <span className="provider-usage-bar"><span style={{ width: `${Math.max(0, Math.min(100, percent))}%` }} /></span>
       </span>;
     })}
-    {!windows.length && <AppIcon name="usage" size={15} />}
+    {!windows.length && <span className="provider-usage-gauge-empty">
+      <span className="provider-usage-period">{t("Usage")}</span>
+      <span className="provider-usage-bar" />
+    </span>}
   </span>;
 }
 
@@ -81,7 +93,7 @@ export function ProviderUsageQuickView({ epoch, provider, selected, limits, disa
   }, [open]);
   return <PopoverNext isOpen={open && !disabled} disabled={disabled} placement="top-end"
     shouldReturnFocusOnClose
-    popoverClassName="provider-usage-popover" middleware={{ shift: { crossAxis: true, padding: 8 } }}
+    popoverClassName="provider-usage-popover" middleware={panelMiddleware}
     onInteraction={setOpen} content={open && !disabled ? <ProviderUsageQuickViewPanel key={`${epoch}:${provider}`}
       epoch={epoch} provider={provider} selected={selected} limits={limits} api={api} catalog={catalog} titleId={id} onClose={() => setOpen(false)} /> : undefined}>
     <Button ref={trigger} variant="minimal" className="provider-usage-trigger" disabled={disabled}
@@ -120,28 +132,33 @@ function ProviderUsageQuickViewPanel({ epoch, provider, selected, limits, api, c
   const visible = visibleUsageProviders(list?.providers ?? [], favorites, favoritesOnly);
   const loading = !failed && (!list || visible.some(value => states[value.id]?.loading !== false));
   const empty = !!list && visible.every(value => states[value.id]?.supported === false);
+  // Two columns hold what most people have; a third one is for a list that would scroll in two.
+  const shown = visible.filter(value => states[value.id]?.supported !== false).length;
+  const columns = shown > 6 ? 3 : shown > 1 ? 2 : 1;
   function refresh() {
     if (!list) { setListRequest(value => value + 1); return; }
     setRefreshVersion(value => value + 1);
     if (visible.some(value => value.id.toLowerCase() === provider.toLowerCase() && states[value.id]?.supported !== false)) selected.refresh();
   }
-  return <section id={titleId} className="provider-usage-quick-view" role="dialog" aria-labelledby={`${titleId}-title`} onKeyDown={event => {
+  return <section id={titleId} className="provider-usage-quick-view" data-columns={columns} role="dialog" aria-labelledby={`${titleId}-title`} onKeyDown={event => {
     // Never let Enter or prompt shortcuts submit a draft.
     if (event.key !== "Escape" && event.key !== "Tab") event.stopPropagation();
   }}>
     <header>
       <strong id={`${titleId}-title`}>{t("Provider usage")}</strong>
+      <Switch checked={favoritesOnly} label={t("Favorites")} onChange={event => setFavoritesOnly(event.currentTarget.checked)} />
       <Button variant="minimal" size="small" icon={<AppIcon name="refresh" size={14} />} onClick={refresh}
         disabled={loading} aria-label={t("Refresh usage")} title={t("Refresh usage")} />
       <Button variant="minimal" size="small" icon={<AppIcon name="close" size={14} />} onClick={onClose} aria-label={t("Close")} title={t("Close")} />
     </header>
-    <Switch checked={favoritesOnly} label={t("Favorites")} onChange={event => setFavoritesOnly(event.currentTarget.checked)} />
     <div className="provider-usage-entries" aria-busy={loading}>
       {!list && !failed && <p role="status">{t("Reading the usage…")}</p>}
       {failed && <p role="status">{t("The provider list could not be read.")}</p>}
-      {visible.map(value => <ProviderUsageQuickViewRow key={value.id} epoch={epoch} provider={value} api={api}
-        selected={value.id.toLowerCase() === provider.toLowerCase() ? selected : undefined}
-        limits={value.id.toLowerCase() === provider.toLowerCase() ? limits : undefined} refreshVersion={refreshVersion} onState={onState} />)}
+      <div className="provider-usage-columns">
+        {visible.map(value => <ProviderUsageQuickViewRow key={value.id} epoch={epoch} provider={value} api={api}
+          selected={value.id.toLowerCase() === provider.toLowerCase() ? selected : undefined}
+          limits={value.id.toLowerCase() === provider.toLowerCase() ? limits : undefined} refreshVersion={refreshVersion} onState={onState} />)}
+      </div>
       {empty && <p role="status">{t("No providers in this view report usage.")}</p>}
       {list?.truncated && <p>{t("More entries are not shown.")}</p>}
     </div>
