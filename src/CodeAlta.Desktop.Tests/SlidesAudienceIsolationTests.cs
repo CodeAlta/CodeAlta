@@ -63,6 +63,8 @@ public sealed class SlidesAudienceIsolationTests
             // Navigation gate allows audience URL in an iframe only while open, and never on main frame.
             Assert.AreEqual(NeoDecisionAction.Allow, DesktopApplication.DecideNavigation(new NeoNavigationRequest(new Uri(show.AudienceUrl), false), views).Action);
             Assert.AreEqual(NeoDecisionAction.Cancel, DesktopApplication.DecideNavigation(new NeoNavigationRequest(new Uri(show.AudienceUrl), true), views).Action);
+            var unknownFrame = new NeoNavigationRequest(new Uri(show.AudienceUrl), true) { IsMainFrameKnown = false };
+            Assert.AreEqual(NeoDecisionAction.AllowSubframe, DesktopApplication.DecideNavigation(unknownFrame, views).Action);
 
             // 1. Audience index.html and referenced asset return 200 OK with ZERO helper injection, opaque-origin CORP/CORS, and ZERO leaks.
             var indexResp = views.GetResponse(Req(show.AudienceUrl, NeoResourceKind.Document));
@@ -123,6 +125,7 @@ public sealed class SlidesAudienceIsolationTests
             var afterStop = views.GetResponse(Req(show.AudienceUrl, NeoResourceKind.Document));
             Assert.AreEqual(404, afterStop!.StatusCode, "Audience route must return 404 immediately after Stop.");
             Assert.AreEqual(NeoDecisionAction.Cancel, DesktopApplication.DecideNavigation(new NeoNavigationRequest(new Uri(show.AudienceUrl), false), views).Action);
+            Assert.AreEqual(NeoDecisionAction.Cancel, DesktopApplication.DecideNavigation(unknownFrame, views).Action);
 
             // 5. Closing the owner view automatically revokes any active audience snapshot, and starting on a closed view returns null.
             var show2 = controller.Start(view, "rev-2");
