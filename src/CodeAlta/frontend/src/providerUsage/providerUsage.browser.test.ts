@@ -74,8 +74,9 @@ test("provider quick view fits a narrow pane and retries a failed provider list"
     await page.click(refresh);
     await page.until(`${entries}.length===1 && !document.querySelector('${refresh}').disabled`, "the list retry");
     assert.equal(await page.evaluate(`(() => { const r=document.querySelector('${panel}').getBoundingClientRect();
-      return r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight
-        && document.documentElement.scrollWidth<=innerWidth; })()`), true);
+      const button=document.querySelector('${trigger}').getBoundingClientRect();
+      return r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=button.top
+        && document.documentElement.scrollWidth<=innerWidth; })()`), true, "the panel leaves its trigger accessible");
     assert.deepEqual(await page.evaluate("[...document.querySelectorAll('.provider-usage-period')].map(e=>e.textContent)"), ["5 h", "1 wk"]);
     await page.click(`${panel} button[aria-label="Close"]`);
     await page.until(`!document.querySelector('${panel}')`, "Close to dismiss");

@@ -1599,7 +1599,7 @@ dialog.session-info-dialog > .app-window .session-info-fields dd small { display
 .provider-usage-gauge[data-intent="warning"] .context-usage-ring-value { stroke: #d1980b; }
 .provider-usage-gauge[data-intent="danger"] .context-usage-ring-value { stroke: var(--red); }
 .provider-usage-percent { color: var(--text); }
-.provider-usage-quick-view { width: min(420px, calc(100vw - 24px)); max-height: calc(100vh - 24px); display: flex; flex-direction: column; padding: 12px; gap: 10px; }
+.provider-usage-quick-view { width: min(420px, calc(100vw - 24px)); max-height: min(640px, calc(100vh - 100px)); display: flex; flex-direction: column; padding: 12px; gap: 10px; }
 .provider-usage-quick-view > header, .provider-usage-entry > header { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .provider-usage-quick-view > header > strong { flex: 1; }
 .provider-usage-quick-view > .bp6-switch { margin: 0; }
