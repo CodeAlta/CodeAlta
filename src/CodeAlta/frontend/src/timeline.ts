@@ -948,8 +948,3 @@ export function friendly(value: string): string {
   if (!value) return "";
   return value.replaceAll("_", " ").replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/^./, character => character.toUpperCase());
 }
-
-export async function writeMarkdown(writeText: (text: string) => Promise<void>, markdown: string): Promise<"copied" | "failed"> {
-  try { await writeText(markdown); return "copied"; }
-  catch { return "failed"; }
-}

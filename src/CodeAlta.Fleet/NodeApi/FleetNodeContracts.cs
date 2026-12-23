@@ -602,11 +602,13 @@ public sealed record FleetSessionState(string SessionId, Guid RuntimeInstanceId,
 
 /// <summary>The parameters of <c>sessions.history</c>.</summary>
 /// <param name="SessionId">The session.</param>
-/// <param name="Cursor">The cursor a previous window gave (<see cref="FleetHistoryResult.Next"/>); null for the first window.</param>
+/// <param name="Cursor">The cursor a previous window gave (<see cref="FleetHistoryResult.Next"/>); null for the first window.
+/// For <c>record</c>, the decimal journal offset of the one record to read.</param>
 /// <param name="Direction"><c>backward</c> (default: the latest records, then older ones) or <c>forward</c> (from the start).</param>
 /// <param name="Format">
 /// <c>entries</c> (default: <see cref="FleetHistoryResult.Entries"/>, each record projected and cut) or <c>events</c>
 /// (<see cref="FleetHistoryResult.Events"/>: the journal's own events, which a desktop shows in its timeline).
+/// <c>record</c> returns that same event format for one offset, without the legacy forward page's record-size limit.
 /// </param>
 /// <param name="Known">
 /// For the latest <c>events</c> window (backward, no cursor): the stamp a previous one gave; the node answers

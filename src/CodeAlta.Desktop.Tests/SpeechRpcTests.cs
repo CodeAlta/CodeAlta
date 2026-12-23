@@ -207,7 +207,11 @@ public sealed class SpeechRpcTests
         Assert.AreEqual(NeoPermissionDecision.AllowOnce, DesktopApplication.DecidePermission(new(NeoPermissionKind.ClipboardRead, page), microphoneAllowed: false));
         Assert.AreEqual(NeoPermissionDecision.DenyOnce, DesktopApplication.DecidePermission(new(NeoPermissionKind.ClipboardRead, null), microphoneAllowed: false));
         Assert.AreEqual(NeoPermissionDecision.DenyOnce, DesktopApplication.DecidePermission(new(NeoPermissionKind.ClipboardRead, new Uri("https://example.com/")), microphoneAllowed: false));
-        foreach (var kind in Enum.GetValues<NeoPermissionKind>().Where(static kind => kind is not (NeoPermissionKind.Microphone or NeoPermissionKind.LocalFonts or NeoPermissionKind.ClipboardRead)))
+        // Copy is allowed to the application, never to an artifact, MCP app, website or unidentified origin.
+        Assert.AreEqual(NeoPermissionDecision.AllowOnce, DesktopApplication.DecidePermission(new(NeoPermissionKind.ClipboardWrite, page), microphoneAllowed: false));
+        foreach (var origin in new Uri?[] { null, new("https://example.com/"), new("app://other/"), new("artifact://view/"), new("mcpapp://view/") })
+            Assert.AreEqual(NeoPermissionDecision.DenyOnce, DesktopApplication.DecidePermission(new(NeoPermissionKind.ClipboardWrite, origin), microphoneAllowed: false));
+        foreach (var kind in Enum.GetValues<NeoPermissionKind>().Where(static kind => kind is not (NeoPermissionKind.Microphone or NeoPermissionKind.LocalFonts or NeoPermissionKind.ClipboardRead or NeoPermissionKind.ClipboardWrite)))
         {
             Assert.AreEqual(NeoPermissionDecision.DenyOnce, DesktopApplication.DecidePermission(new(kind, page), microphoneAllowed: true), kind.ToString());
         }

@@ -12,6 +12,14 @@ public sealed class DesktopMessageTextTests
     private const string Session = "session";
 
     [TestMethod]
+    public async Task MessageReadFailures_KeepOnlySafeStatusCodes()
+    {
+        var service = new ToolCallsService((_, _, _) => Task.FromException<AgentEvent?>(new IOException("private message and file path")), null, Epoch);
+        Assert.AreEqual(new MessageTextResponse("read_failed", null),
+            await service.ReadMessageAsync(new(Epoch, Session, "10", 0), CancellationToken.None));
+    }
+
+    [TestMethod]
     public async Task AMessageTheHistoryShortens_IsReadWhole_InParts()
     {
         var text = string.Concat(Enumerable.Range(0, 30_000).Select(static index => $"line {index}\n"));

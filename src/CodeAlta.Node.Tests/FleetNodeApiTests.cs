@@ -202,6 +202,17 @@ public sealed class FleetNodeApiTests
             "The window holds the prompt the viewer sent.");
         var forward = await client.ReadHistoryAsync(new FleetHistoryParams(created.SessionId, Direction: "forward"), token);
         Assert.IsTrue(forward.Entries.Count > 0);
+        var answerOffset = history.Entries.Single(entry => entry.Type == "content" && entry.Kind == "Assistant").Offset;
+        var one = await client.ReadHistoryAsync(new FleetHistoryParams(created.SessionId,
+            answerOffset.ToString(System.Globalization.CultureInfo.InvariantCulture), "forward", "record"), token);
+        Assert.AreEqual(answerOffset, one.Events!.Single().Offset);
+        Assert.IsNull(one.Next);
+        foreach (var invalidOffset in new string?[] { null, "-1", "1.5", "9223372036854775808", "private/path" })
+        {
+            var invalid = await Assert.ThrowsExactlyAsync<FleetException>(() => client.ReadHistoryAsync(
+                new FleetHistoryParams(created.SessionId, invalidOffset, "forward", "record"), token));
+            Assert.AreEqual(FleetErrorCodes.InvalidParams, invalid.Error.Code);
+        }
 
         var queued = await client.QueueAsync(created.SessionId, "Next prompt", "queue-1", token);
         Assert.AreEqual("queued", queued.Status);

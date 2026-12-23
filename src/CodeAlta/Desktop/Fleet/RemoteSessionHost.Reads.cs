@@ -17,7 +17,7 @@ namespace CodeAlta.Desktop.Fleet;
 
 internal sealed partial class RemoteSessionHost
 {
-    // The journal each session was last read at, for the reads of one record (a forward window from its offset).
+    // The last revision of a session, for record reads on older nodes that only serve forward windows.
     private readonly ConcurrentDictionary<string, AgentHistoryRevision> _revisions = new(StringComparer.OrdinalIgnoreCase);
 
     /// <inheritdoc />
@@ -63,6 +63,28 @@ internal sealed partial class RemoteSessionHost
     public async Task<AgentEvent?> ReadHistoryRecordAsync(string sessionId, long offset, CancellationToken cancellationToken)
     {
         if (offset < 0) throw new AgentSessionHistoryException("invalid_cursor");
+        try
+        {
+            var result = await RequireClient().ReadHistoryAsync(new FleetHistoryParams(sessionId,
+                offset.ToString(CultureInfo.InvariantCulture), "forward", "record"), cancellationToken).ConfigureAwait(false);
+            return ToPage(sessionId, result, backward: false).Entries.FirstOrDefault(entry => entry.Offset == offset)?.Event;
+        }
+        catch (FleetException exception) when (exception.Error.Code == FleetErrorCodes.InvalidParams && exception.Error.Hint is null)
+        {
+            // A node before 5.5 does not know the record format. Keep its existing read path, never a partial entry.
+        }
+        catch (FleetException exception) when (exception.Error.Code == FleetNodeErrorCodes.SessionNotFound)
+        {
+            throw new AgentSessionHistoryException("missing_session");
+        }
+        catch (FleetException exception) when (exception.Error.Code == FleetErrorCodes.ServerBusy)
+        {
+            throw new OwnedWorkspaceBusyException();
+        }
+        catch (FleetException exception) when (exception.Error.Code == FleetErrorCodes.InvalidParams)
+        {
+            throw new AgentSessionHistoryException("invalid_cursor");
+        }
         if (offset == 0) return await ReadForwardAsync(null).ConfigureAwait(false);
         if (_revisions.TryGetValue(sessionId, out var cached) && offset < cached.Length)
         {

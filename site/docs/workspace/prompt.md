@@ -322,7 +322,7 @@ The timeline shows:
 
 CodeAlta Desktop opens a session on its latest messages; earlier turns load as you scroll up. **Load all messages**, at the top, loads them all; **Stop** keeps what was loaded.
 
-A very long message shows its start, with a line that says the rest is too long to show there: **Show the whole message** reads the rest.
+A very long message shows its start, with a line that says the rest is too long to show there: **Show the whole message** reads the rest. The message's **Copy** button reads the whole message without expanding it, including in a remote session. If the message cannot be read or the clipboard refuses it, the row says why and how to retry; it never silently copies only the visible start. The failure code is recorded in **Logs**, without the message or clipboard contents.
 
 ### Focused timeline
 

@@ -60,6 +60,7 @@ public sealed class FleetNodePrivateSessionTests
         await RefusedAsync(() => client.ReadHistoryAsync(new FleetHistoryParams(hidden), token), "history");
         await RefusedAsync(() => client.ReadHistoryAsync(new FleetHistoryParams(hidden, Direction: "forward"), token), "forward history");
         await RefusedAsync(() => client.ReadHistoryAsync(new FleetHistoryParams(hidden, Format: "events"), token), "timeline");
+        await RefusedAsync(() => client.ReadHistoryAsync(new FleetHistoryParams(hidden, Cursor: "0", Format: "record"), token), "one history record");
         await RefusedAsync(() => client.WatchAsync(hidden, token), "watch");
         await RefusedAsync(() => client.SendAsync(hidden, "Hello", retryKey: "send-hidden", cancellationToken: token), "send");
         await RefusedAsync(() => client.QueueAsync(hidden, "Later", "queue-hidden", token), "queue");

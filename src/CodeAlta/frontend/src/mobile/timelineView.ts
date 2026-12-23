@@ -4,7 +4,7 @@
 // A card is one line that opens on a tap; what is open stays open while the page shows the session.
 import { activityDuration } from "../timelineActivity/activityText";
 import { plainResult } from "../workflows/scriptResult";
-import { copyText } from "./clipboard";
+import { copyText } from "../clipboard";
 import type { ToolCallDetail, ToolOutputPage, ToolOutputPlace } from "./contract";
 import { activityLine, el, icon } from "./dom";
 import { previewLine, type HostPrompt } from "./hostPrompt";

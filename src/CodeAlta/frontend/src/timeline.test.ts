@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { HistoryResponse } from "#neoastra";
-import { buildTimelineItems, conversationChangedErrorKind, formatDetails, latestNotes, notSentSubtitle, unsentPrompt, writeMarkdown } from "./timeline";
+import { buildTimelineItems, conversationChangedErrorKind, formatDetails, latestNotes, notSentSubtitle, unsentPrompt } from "./timeline";
 import { translate } from "./localization";
 import { changedParts, promptDocument, promptProblem, promptTokens, shortHash } from "./systemPrompt";
 
@@ -693,13 +693,9 @@ test("notes use the latest set or clear event", () => {
   ]), "# Current");
 });
 
-test("details formatting and clipboard outcomes are deterministic", async () => {
+test("details formatting is deterministic", () => {
   assert.equal(formatDetails("{\"value\":1}"), "{\n  \"value\": 1\n}");
   assert.equal(formatDetails("literal"), "literal");
-  let copied = "";
-  assert.equal(await writeMarkdown(async text => { copied = text; }, "# Result"), "copied");
-  assert.equal(copied, "# Result");
-  assert.equal(await writeMarkdown(async () => { throw new Error("denied"); }, "x"), "failed");
 });
 
 test("an edit shows the lines it added and removed, and its diff first among its fields", () => {

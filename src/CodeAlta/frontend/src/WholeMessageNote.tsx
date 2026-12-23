@@ -16,17 +16,17 @@ const idle: WholeMessageState = Object.freeze({ status: "idle" });
  */
 export function useWholeMessage(offset: string | null): Readonly<{ state: WholeMessageState; load: (() => void) | null }> {
   const read = useContext(MessageReaderContext);
-  const [state, setState] = useState<Readonly<{ offset: string | null; value: WholeMessageState }>>({ offset, value: idle });
+  const [state, setState] = useState<Readonly<{ offset: string | null; reader: typeof read; value: WholeMessageState }>>({ offset, reader: read, value: idle });
   const reading = useRef<AbortController | null>(null);
-  useEffect(() => () => { reading.current?.abort(); reading.current = null; }, [offset]);
+  useEffect(() => () => { reading.current?.abort(); reading.current = null; }, [offset, read]);
   const load = read && offset ? () => {
     reading.current?.abort();
     const controller = new AbortController();
     reading.current = controller;
-    setState({ offset, value: { status: "loading" } });
-    void read(offset, controller.signal).then(value => { if (!controller.signal.aborted) setState({ offset, value }); });
+    setState({ offset, reader: read, value: { status: "loading" } });
+    void read(offset, controller.signal).then(value => { if (!controller.signal.aborted) setState({ offset, reader: read, value }); });
   } : null;
-  return { state: state.offset === offset ? state.value : idle, load };
+  return { state: state.offset === offset && state.reader === read ? state.value : idle, load };
 }
 
 /** The line under a message the timeline shows the start of: it says so, and reads the rest when asked. */

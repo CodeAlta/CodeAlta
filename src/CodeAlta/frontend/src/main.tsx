@@ -64,7 +64,7 @@ import { archivedSessions, loadWorkspace, omittedSessions, sessionListChange, se
 import { History } from "./HistoryPanel";
 import { BackgroundCallsContext } from "./BackgroundTaskViews";
 import { backgroundCalls, runningBackgroundTasks, type BackgroundCallState } from "./backgroundTasks";
-import { MessageLinksContext } from "./TimelineMessage";
+import { MessageCopyReporterContext, MessageLinksContext } from "./TimelineMessage";
 import { markdownHrefKind, openMarkdownLink, type MarkdownLinkScope } from "./markdownLinks";
 import { createMarkdownImageCache, markdownImageRequest, type MarkdownImages } from "./markdownImages";
 import { MarkdownChartDataContext, MarkdownImagesContext, MarkdownLinkScopeContext, TerminalPasteContext } from "./MarkdownContent";
@@ -256,6 +256,7 @@ import { WorkflowsPanel } from "./workflows/WorkflowsPanel";
 import { RunTab } from "./workflows/RunTab";
 import { OpenRunContext } from "./workflows/openRun";
 import { createMessageReader, MessageReaderContext } from "./wholeMessage";
+import type { MessageCopyFailure } from "./messageCopy";
 import { createWorkflowsHub } from "./workflows/workflowsHub";
 import { ScriptRunActionsContext } from "./scriptCard/SaveAsScript";
 import { SessionResumeContext } from "./resumeCard/TimelineResumeCard";
@@ -9319,7 +9320,10 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
     [toolRecords, pluginEpoch, session.id, rewinds]);
   // The whole text of a message the history page shows the start of, read when its card asks for it.
   const readMessage = useMemo(() => pluginEpoch === null ? null : createMessageReader(toolCalls.readMessage, pluginEpoch, session.id),
-    [pluginEpoch, session.id]);
+    [pluginEpoch, session.id, rewinds]);
+  const reportMessageCopyFailure = useCallback((reason: MessageCopyFailure) => {
+    reportToHost("warning", `Message copy failed: ${reason}.`);
+  }, []);
   // The window of a fork or a rewind of this session: a command, a prompt of the timeline or the menu of its row
   // asks for it, and the pane that has the session shows it.
   const branchRequest = useSyncExternalStore(branch ? branch.requests.subscribe : noSubscription, () => branch?.requests.forSession(session.id) ?? null);
@@ -9406,7 +9410,7 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
   const [quoteComposer, setQuoteComposer] = useState<{ insertQuote: (quote: string) => boolean } | null>(null);
   const canQuoteSelection = !demoMode && ownedSession && !session.archived && !heldElsewhere
     && !inCloud(session) && !elsewhere.covers && observing && askMode === "none" && canAdmit();
-  return <ArtifactTypesContext.Provider value={session.machineId ? null : artifactTypes}><SkillChoicesContext.Provider value={session.machineId ? null : skillChoices}><MarkdownLinkScopeContext.Provider value={linkScope}><SessionResumeContext.Provider value={resumeHub}><ScriptRunActionsContext.Provider value={scriptActions}><ClaudeCliEpochContext.Provider value={cliHost}><BackgroundCallsContext.Provider value={backgroundCallStates}><PaneObservingContext.Provider value={observing}><MessageReaderContext.Provider value={readMessage}><div className="session-workspace" data-side-source={canAskSideQuestion(ownedSession, session, inCloud(session)) ? session.id : undefined} data-quote-target={canQuoteSelection && quoteComposer ? "true" : undefined} inert={!canAdmit() || !visible} data-active={active} style={ownWidth} ref={composer.workspaceRef} onFocusCapture={onActivate} onPointerDownCapture={onActivate} {...timelineFind.keys}>
+  return <ArtifactTypesContext.Provider value={session.machineId ? null : artifactTypes}><SkillChoicesContext.Provider value={session.machineId ? null : skillChoices}><MarkdownLinkScopeContext.Provider value={linkScope}><SessionResumeContext.Provider value={resumeHub}><ScriptRunActionsContext.Provider value={scriptActions}><ClaudeCliEpochContext.Provider value={cliHost}><BackgroundCallsContext.Provider value={backgroundCallStates}><PaneObservingContext.Provider value={observing}><MessageCopyReporterContext.Provider value={reportMessageCopyFailure}><MessageReaderContext.Provider value={readMessage}><div className="session-workspace" data-side-source={canAskSideQuestion(ownedSession, session, inCloud(session)) ? session.id : undefined} data-quote-target={canQuoteSelection && quoteComposer ? "true" : undefined} inert={!canAdmit() || !visible} data-active={active} style={ownWidth} ref={composer.workspaceRef} onFocusCapture={onActivate} onPointerDownCapture={onActivate} {...timelineFind.keys}>
     {infoOpen && <SessionInfoDialog info={sessionInfoView(snapshot, session, selectedProjectId)} demo={demoMode} onClose={closeInfo}
       // The conversation of the Claude Code CLI the session continues: read when the window opens; another provider has none.
       conversation={ownedSession && !demoMode && session.providerConversation === true
@@ -9516,7 +9520,7 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
             asks={askActions} inputs={inputReviewer} permissions={permissionReviewer} /> : null} />
         </div>
       </>}
-  </div></MessageReaderContext.Provider></PaneObservingContext.Provider></BackgroundCallsContext.Provider></ClaudeCliEpochContext.Provider></ScriptRunActionsContext.Provider></SessionResumeContext.Provider></MarkdownLinkScopeContext.Provider></SkillChoicesContext.Provider></ArtifactTypesContext.Provider>;
+  </div></MessageReaderContext.Provider></MessageCopyReporterContext.Provider></PaneObservingContext.Provider></BackgroundCallsContext.Provider></ClaudeCliEpochContext.Provider></ScriptRunActionsContext.Provider></SessionResumeContext.Provider></MarkdownLinkScopeContext.Provider></SkillChoicesContext.Provider></ArtifactTypesContext.Provider>;
 }
 
 function DemoConversation({ session }: { session: WorkspaceSession }) {

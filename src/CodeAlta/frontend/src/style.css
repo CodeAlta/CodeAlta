@@ -458,6 +458,8 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .copy-markdown:hover { color: var(--text); }
 .copy-copied { color: var(--green); }
 .copy-failed { color: var(--red); }
+.message-copy-failure { color: var(--red); font-size: 12px; margin: 4px 0; overflow-wrap: anywhere; }
+.timeline-message .copy-markdown:is(.copy-copying, .copy-failed) { opacity: 1; pointer-events: auto; }
 .timeline-summary { overflow-wrap: anywhere; color: var(--muted) !important; font-size: 12px; }
 .timeline-primary-code { display: block; width: fit-content; max-width: 100%; margin-top: 5px; padding: 3px 6px; overflow: hidden; border-radius: 5px; background: var(--panel-3); font: 11px/1.45 var(--code-font); text-overflow: ellipsis; white-space: nowrap; }
 .long-message-toggle { display: inline-flex; align-items: center; gap: 5px; margin-top: 6px; }

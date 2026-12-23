@@ -1,11 +1,11 @@
-import { memo, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { createContext, memo, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ReviewPromptCard } from "./review/ReviewPromptCard";
 import { reviewPromptSummary } from "./review/reviewPrompt";
 import { BackgroundCallsContext } from "./BackgroundTaskViews";
 import { AppIcon } from "./AppIcon";
 import { MarkdownContent, MarkdownLinkScopeContext, MarkdownLinksContext } from "./MarkdownContent";
 import { PluginHtml } from "./PluginHtml";
-import { externalOriginSubtitles, notSentSubtitle, wholeMessageBody, writeMarkdown, type TimelineItem } from "./timeline";
+import { externalOriginSubtitles, notSentSubtitle, wholeMessageBody, type TimelineItem } from "./timeline";
 import { SessionReference } from "./SessionReference";
 import { useShellLanguage } from "./shellLanguage";
 import { timelineTime } from "./sessionTime";
@@ -41,6 +41,9 @@ import { ScriptResultFacts } from "./workflows/ScriptResultFacts";
 import { parseWorkflowResult } from "./workflows/scriptResult";
 import { useWholeMessage, WholeMessageNote } from "./WholeMessageNote";
 import { flashTimelineTarget } from "./timelineReveal";
+import { MessageReaderContext } from "./wholeMessage";
+import { copyText } from "./clipboard";
+import { copyTimelineMessage, messageCopyProblem, type MessageCopyFailure } from "./messageCopy";
 
 const longBodyThreshold = 1200;
 const previewLength = 240;
@@ -48,6 +51,8 @@ const commandPreviewLength = 80;
 
 /** The host-owned opener of the links of a message: the one of every Markdown of the window. A detached fixture has none. */
 export const MessageLinksContext = MarkdownLinksContext;
+/** Reports only a known diagnostic code to the local application's log, even for a remote session. */
+export const MessageCopyReporterContext = createContext<((reason: MessageCopyFailure) => void) | null>(null);
 
 // Display-only command identity, never a command parser or execution target.
 export function commandPreview(source: string): string {
@@ -131,7 +136,12 @@ export const TimelineMessage = memo(function TimelineMessage({ item, canInspect,
   const bookmark = marks && bookmarkable ? () => { if (!modalDialogOpen() && (canInspect?.() ?? true)) marks.toggle(item.key); } : null;
   const article = useRef<HTMLElement>(null);
   const [branchMenu, setBranchMenu] = useState<{ x: number; y: number } | null>(null);
-  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
+  const [copyState, setCopyState] = useState<"idle" | "copying" | "copied" | "failed">("idle");
+  const [copyFailure, setCopyFailure] = useState<MessageCopyFailure | null>(null);
+  const copyFailureId = useId();
+  const readMessage = useContext(MessageReaderContext);
+  const reportCopyFailure = useContext(MessageCopyReporterContext);
+  const canCopy = !!item.copyMarkdown || !!item.textShortened;
   const [details, setDetails] = useState<{ item: TimelineItem; origin: HTMLButtonElement; current?: () => boolean } | null>(null);
   const latestItem = useRef(item); latestItem.current = item;
   // Reconciliation may allocate an identical presentation on an unrelated App render.
@@ -190,26 +200,43 @@ export const TimelineMessage = memo(function TimelineMessage({ item, canInspect,
   const reset = useRef<number | undefined>(undefined);
   const active = useRef(false);
   const copySequence = useRef(0);
+  const copying = useRef<AbortController | null>(null);
   useLayoutEffect(() => {
     active.current = true;
     setCopyState("idle");
+    setCopyFailure(null);
     return () => {
       active.current = false;
       copySequence.current++;
+      copying.current?.abort();
+      copying.current = null;
       if (reset.current !== undefined) window.clearTimeout(reset.current);
       reset.current = undefined;
     };
-  }, [item.key, item.eventType, item.category, item.title, item.timestamp, item.copyMarkdown, item.truncated, item.bodyOmitted]);
+  }, [item.key, item.eventType, item.category, item.title, item.timestamp, item.copyMarkdown, item.truncated, item.bodyOmitted, item.textShortened, readMessage]);
   async function copy() {
-    const text = whole.state.status === "ok" && shownBody ? shownBody : item.copyMarkdown;
-    if (!text || !active.current) return;
+    if (!canCopy || !active.current || copying.current) return;
+    const controller = new AbortController();
+    copying.current = controller;
     const sequence = ++copySequence.current;
     if (reset.current !== undefined) window.clearTimeout(reset.current);
     reset.current = undefined;
-    setCopyState("idle");
-    const state = await writeMarkdown(value => navigator.clipboard.writeText(value), text);
+    setCopyState("copying");
+    setCopyFailure(null);
+    const result = await copyTimelineMessage(item, readMessage, whole.state.status === "ok" ? whole.state : null,
+      controller.signal, text => copyText(window, text));
+    controller.abort(); // A refused clipboard may have ended before the read; do not keep fetching it.
     if (!active.current || sequence !== copySequence.current) return;
-    setCopyState(state);
+    copying.current = null;
+    if (result === "aborted") { setCopyState("idle"); return; }
+    if (result !== "copied") {
+      setCopyState("failed");
+      setCopyFailure(result);
+      // No source, exception message or stack enters either log. Reporting cannot turn a handled copy failure into a rejection.
+      try { reportCopyFailure?.(result); } catch { console.warn("Message copy failed:", result); }
+      return;
+    }
+    setCopyState("copied");
     reset.current = window.setTimeout(() => {
       if (!active.current || sequence !== copySequence.current) return;
       reset.current = undefined;
@@ -234,7 +261,8 @@ export const TimelineMessage = memo(function TimelineMessage({ item, canInspect,
     : item.title === "Waiting for a free slot" || item.title === "Waiting for a free request" ? t(item.title) : item.title;
   // The agent prompt by its name, then the size of the prompt.
   const promptFacts = prompt ? [prompt.name, prompt.tokens > 0 ? t("{count} tokens", { count: promptTokens(prompt.tokens) }) : null].filter(Boolean).join(" · ") : null;
-  const copyLabel = copyState === "copied" ? t("Copied") : copyState === "failed" ? t("Copy failed") : t("Copy {title} as Markdown", { title });
+  const copyLabel = copyFailure ? t(messageCopyProblem(copyFailure)) : copyState === "copying" ? t("Copying…")
+    : copyState === "copied" ? t("Copied") : t("Copy {title} as Markdown", { title });
   // A tool call has its own window, which the timeline holds: it follows the call while it runs. A row that is
   // no call (an output whose call is not in the window) keeps the details of its record.
   const callWindow = item.category === "tool" && !!item.toolCall && !!onOpenTool && !!rowKey;
@@ -297,14 +325,17 @@ export const TimelineMessage = memo(function TimelineMessage({ item, canInspect,
             onClick={() => branch("fork")}><AppIcon name="branch" size={15} /></button>}
           {branch && <button type="button" className="branch-from-message" aria-label={t("Rewind to here")} title={t("Rewind to here")} aria-haspopup="dialog"
             onClick={() => branch("rewind")}><AppIcon name="rewind" size={15} /></button>}
-          {item.copyMarkdown && <button type="button" className={`copy-markdown copy-${copyState}`} onClick={() => void copy()}
-            aria-label={copyLabel} title={copyLabel}><AppIcon name={copyState === "copied" ? "checked" : copyState === "failed" ? "error" : "copy"} size={15} /><span className="sr-only" aria-live="polite">{copyState === "idle" ? "" : copyLabel}</span></button>}
+          {canCopy && <button type="button" className={`copy-markdown copy-${copyState}`} onClick={() => void copy()}
+            disabled={copyState === "copying"} aria-busy={copyState === "copying"} aria-describedby={copyFailure ? copyFailureId : undefined}
+            aria-label={copyLabel} title={copyLabel}>{copyState === "copying" ? <ActivitySpinner size={15} />
+              : <AppIcon name={copyState === "copied" ? "checked" : copyState === "failed" ? "error" : "copy"} size={15} />}<span className="sr-only" aria-live="polite">{copyState === "idle" || copyFailure ? "" : copyLabel}</span></button>}
           {/* The last of the actions: it stays drawn on a bookmarked message, beside the time. */}
           {bookmark && <button type="button" className="bookmark-message" aria-pressed={!!bookmarkId} aria-label={t(bookmarkId ? "Remove bookmark" : "Bookmark this message")}
             title={t(bookmarkId ? "Remove bookmark" : "Bookmark this message")} onClick={bookmark}><AppIcon name="bookmark" size={15} /></button>}
           <time title={timestamp.title} dateTime={timestamp.dateTime}>{timestamp.label}</time>
         </span>
       </div>
+      {copyFailure && <p id={copyFailureId} role="alert" className="message-copy-failure">{copyLabel}</p>}
       {toolTile && codePreview && <code className="tool-command-preview">{codePreview}</code>}
       {/* A path too long for the tile loses its start: its last names say which file it is. */}
       {toolTile && !codePreview && item.summary && (/[\\/]/.test(item.summary) && !/\s/.test(item.summary)

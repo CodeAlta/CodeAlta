@@ -328,14 +328,26 @@ public sealed partial class FleetNodeService
         var events = parameters.Format switch
         {
             null or "entries" => false,
-            "events" => true,
-            _ => throw new FleetException(FleetErrorCodes.InvalidParams, null, "The format of a history window is 'entries' or 'events'."),
+            "events" or "record" => true,
+            _ => throw new FleetException(FleetErrorCodes.InvalidParams, null, "The format of a history window is 'entries', 'events' or 'record'."),
         };
-        var cursor = parameters.Cursor is null ? null : ParseCursor(sessionId, parameters.Cursor, backward);
+        var singleRecord = parameters.Format == "record";
+        var cursor = singleRecord || parameters.Cursor is null ? null : ParseCursor(sessionId, parameters.Cursor, backward);
         AgentSessionHistoryPage page;
         string? stamp = null;
         try
         {
+            if (singleRecord)
+            {
+                if (parameters.Cursor is not { Length: > 0 and <= 19 }
+                    || !long.TryParse(parameters.Cursor, NumberStyles.None, CultureInfo.InvariantCulture, out var offset))
+                    throw new FleetException(FleetErrorCodes.InvalidParams, null, "A record read requires a nonnegative journal offset.");
+                // A message/tool window reads the same whole record as the local desktop, not a projected or shortened history entry.
+                var record = await _host.WorkspaceReads.ReadHistoryRecordAsync(sessionId, offset, cancellationToken).ConfigureAwait(false);
+                if (record is null) return new FleetHistoryResult([], null, false) { Events = [] };
+                using var json = JsonDocument.Parse(record.ToJson());
+                return new FleetHistoryResult([], null, false) { Events = [new(offset, null, json.RootElement.Clone())] };
+            }
             if (events && backward)
             {
                 // The timeline route: the events with the end of their records and the revision, as the desktop reads them.

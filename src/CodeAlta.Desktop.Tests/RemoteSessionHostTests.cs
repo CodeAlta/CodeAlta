@@ -245,6 +245,14 @@ public sealed class RemoteSessionHostTests
         Assert.IsTrue(forward.Entries.Count > 0);
         var record = await host.ReadHistoryRecordAsync(created.SessionId, tail.Page.Entries[^1].Offset, token);
         Assert.AreEqual(tail.Page.Entries[^1].Event.GetType(), record?.GetType(), "One record is read by its offset.");
+        // Message Copy uses this same RPC on local and remote sessions; it reads the node, not a local journal path.
+        var answer = tail.Page.Entries.First(entry => entry.Event is AgentContentCompletedEvent { Kind: AgentContentKind.Assistant });
+        var messageService = new ToolCallsService(registry, "copy-epoch");
+        var copied = await messageService.ReadMessageAsync(new("copy-epoch", created.SessionId,
+            answer.Offset.ToString(System.Globalization.CultureInfo.InvariantCulture), 0), token);
+        Assert.AreEqual("ok", copied.Status);
+        Assert.AreEqual(((AgentContentCompletedEvent)answer.Event).Content, copied.Text!.Text);
+        Assert.IsFalse(copied.Text.More);
 
         Assert.AreEqual(0, (await host.ListPermissionsAsync(created.SessionId, token)).Entries.Count);
         _ = host.ListAsks(created.SessionId);
@@ -266,6 +274,51 @@ public sealed class RemoteSessionHostTests
         Assert.IsNull(WorkspaceService.WithRemoteSessions(local, [host], static _ => null, _ => false).Sessions.Single(session => session.Id == created.SessionId).MachineId);
         Assert.AreEqual(machine.DeviceId, WorkspaceService.WithRemoteSessions(local, [host], static _ => null, _ => true).Sessions.Single(session => session.Id == created.SessionId).MachineId,
             "The read-only copy of a moved session gives its row to the live one.");
+    }
+
+    [TestMethod]
+    public async Task RemoteHost_ReadsLongMessagesWhole_WithoutLegacyPageLimit()
+    {
+        var token = TestContext.CancellationToken;
+        await using var fixture = await FleetNodeFixture.StartAsync(token);
+        var machine = await fixture.PairViewerAsync(token);
+        await using var host = new RemoteSessionHost(machine, cancellation => FleetNodeClient.ConnectAsync(machine, fixture.ViewerIdentity, cancellation), Quick,
+            localDeviceId: fixture.ViewerIdentity.DeviceId);
+        var registry = new SessionHostRegistry(new SessionHostRegistryTests.RecordingSessionHost(null));
+        registry.TakeMembership().Add(host);
+        host.Start();
+        await WaitForAsync(() => host.State == RemoteMachineState.Online, "the machine to be online", token);
+        fixture.Provider.Turns.Enqueue((_, _) => Task.FromResult(ScriptedFleetProvider.Answer("Ready.")));
+        var created = await host.CreateRemoteSessionAsync(new FleetCreateSessionParams(Prompt: "Create the journal",
+            Selection: new FleetModelSelection("scripted", ScriptedFleetProvider.Model)), "copy-large", token);
+        Assert.IsTrue(await host.WaitListedAsync(created.SessionId, Patience, token));
+        var text = new string('x', ToolCallsService.ChunkCharacters + 1000) + "\nHidden end 😀";
+        var message = new AgentContentCompletedEvent(new("scripted"), created.SessionId, DateTimeOffset.UnixEpoch, new("run"),
+            AgentContentKind.Assistant, "long-copy-message", null, text);
+        var store = fixture.Host.SessionViewCatalog.JournalStore.CreateSessionStore();
+        await store.AppendEventsAsync("test", "scripted", created.SessionId, [message], token);
+        OwnedTimelineTail tail = null!;
+        await WaitForAsync(async () =>
+        {
+            tail = await host.ReadTimelineTailAsync(created.SessionId, null, token);
+            return tail.Page!.Entries.Any(entry => entry.Event is AgentContentCompletedEvent content && content.ContentId == message.ContentId);
+        }, "the long message in the remote timeline", token);
+        var entry = tail.Page!.Entries.Single(entry => entry.Event is AgentContentCompletedEvent content && content.ContentId == message.ContentId);
+        Assert.IsTrue(WorkspaceService.ProjectHistory(new([entry], null, false)).Entries.Single().TextTruncated);
+        var service = new ToolCallsService(registry, "copy-epoch");
+        var copied = new System.Text.StringBuilder();
+        var parts = 0;
+        MessageTextResponse reply;
+        do
+        {
+            reply = await service.ReadMessageAsync(new("copy-epoch", created.SessionId,
+                entry.Offset.ToString(System.Globalization.CultureInfo.InvariantCulture), copied.Length), token);
+            Assert.AreEqual("ok", reply.Status);
+            Assert.IsTrue(++parts <= 2, "the complete message fits in two nonempty parts");
+            Assert.IsFalse(string.IsNullOrEmpty(reply.Text?.Text));
+            copied.Append(reply.Text!.Text);
+        } while (reply.Text.More);
+        Assert.AreEqual(text, copied.ToString(), "the whole remote record, beyond the legacy 128 KiB limit and one RPC chunk");
     }
 
     [TestMethod]
