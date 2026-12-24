@@ -152,6 +152,36 @@ public sealed class ConfiguredProviderRegistrationTests
     }
 
     [TestMethod]
+    [DataRow(null)]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ClaudeCodeRegistration_GivesNativeSubagentsOfTheConfigurationFile(bool? nativeSubagents)
+    {
+        using var temp = TestTempDirectory.Create();
+        var path = Path.Combine(temp.Path, "config.toml");
+        var setting = nativeSubagents is { } enabled ? $"native_subagents = {enabled.ToString().ToLowerInvariant()}" : "";
+        File.WriteAllText(path, $"""
+            [providers.claude]
+            type = "claude-code"
+            {setting}
+            """);
+        var store = new CodeAlta.Catalog.CodeAltaConfigStore(new CodeAlta.Catalog.CatalogOptions { GlobalRoot = temp.Path });
+        var definition = store.LoadGlobalProviderDefinitions(includeDisabled: true).Single();
+
+        store.SaveGlobalProviderDefinitions([definition]);
+        definition = new CodeAlta.Catalog.CodeAltaConfigStore(new CodeAlta.Catalog.CatalogOptions { GlobalRoot = temp.Path })
+            .LoadGlobalProviderDefinitions(includeDisabled: true).Single();
+        Assert.AreEqual(nativeSubagents, definition.NativeSubagents);
+        Assert.IsTrue(ConfiguredModelProviderRegistryBuilder.TryCreateProviderRegistration(definition, temp.Path, null, out _, out var createRuntime));
+        await using var runtime = Assert.IsInstanceOfType<CodeAlta.Agent.Claude.ClaudeCodeModelProviderRuntime>(createRuntime());
+        var optionsField = runtime.GetType().GetFields(BindingFlags.Instance | BindingFlags.NonPublic)
+            .Single(static field => field.FieldType == typeof(CodeAlta.Agent.Claude.ClaudeCodeModelProviderRuntimeOptions));
+        var options = Assert.IsInstanceOfType<CodeAlta.Agent.Claude.ClaudeCodeModelProviderRuntimeOptions>(optionsField.GetValue(runtime));
+
+        Assert.AreEqual(nativeSubagents == true, options.NativeSubagents);
+    }
+
+    [TestMethod]
     [DataRow("flex")]
     [DataRow("prioroty")]
     public void CodexOptions_RejectInvalidServiceTier(string tier)

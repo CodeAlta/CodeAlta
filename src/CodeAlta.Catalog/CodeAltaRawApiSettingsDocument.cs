@@ -401,6 +401,9 @@ public sealed class CodeAltaProviderDocument
     [JsonPropertyName("use_native_memory")]
     public bool? UseNativeMemory { get; set; }
 
+    [JsonPropertyName("native_subagents")]
+    public bool? NativeSubagents { get; set; }
+
     /// <summary>
     /// Gets or sets whether an <c>anthropic</c> provider asks the Claude API to run a request its safety classifiers
     /// decline again on another model (<c>fallbacks: "default"</c>), for the models that take it; true when absent.

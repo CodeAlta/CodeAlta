@@ -264,6 +264,7 @@ internal sealed partial class ModelProviderEditorItemViewModel
         definition.PermissionMode = runsCli && !UseDefaultPermissionMode ? NormalizeText(PermissionMode) : null;
         definition.Arguments = runsCli ? definition.Arguments : null;
         definition.AnthropicApiKey = runsCli ? definition.AnthropicApiKey : null;
+        definition.NativeSubagents = runsCli ? definition.NativeSubagents : null;
         // Edited in the TOML of the provider too; only the anthropic type reads it.
         definition.RefusalFallback = ProviderType == "anthropic" ? definition.RefusalFallback : null;
         definition.PromptCacheTtl = ProviderType == "anthropic" ? definition.PromptCacheTtl : null;

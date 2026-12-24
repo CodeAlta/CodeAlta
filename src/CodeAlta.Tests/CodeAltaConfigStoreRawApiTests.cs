@@ -656,6 +656,7 @@ public sealed class CodeAltaConfigStoreRawApiTests
     [DataRow("permission_mode = \"plan\"", "permission_mode")]
     [DataRow("anthropic_api_key = \"use\"", "anthropic_api_key")]
     [DataRow("config_dir = \"~/.claude-work\"", "config_dir")]
+    [DataRow("native_subagents = true", "native_subagents")]
     [DataRow("codex_home = \"~/.codex-work\"", "codex_home")]
     [DataRow("codex_cli_provider = \"codex-cli\"", "codex_cli_provider")]
     [DataRow("env = { CLAUDE_CODE_OAUTH_TOKEN = \"x\" }", "env")]

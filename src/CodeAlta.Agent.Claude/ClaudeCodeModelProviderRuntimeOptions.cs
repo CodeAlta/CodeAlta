@@ -96,6 +96,8 @@ public sealed class ClaudeCodeModelProviderRuntimeOptions
     /// </summary>
     public bool UseNativeMemory { get; init; }
 
+    public bool NativeSubagents { get; init; }
+
     /// <summary>
     /// Reads the <c>anthropic_api_key</c> setting of a provider: <c>use</c>, <c>ignore</c>, or empty to follow the
     /// answer Claude Code saved.

@@ -176,10 +176,11 @@ internal sealed class ClaudeCodeFakeCli : IClaudeCodeTransportFactory
 
     /// <summary>The options of a provider that runs this CLI.</summary>
     public ClaudeCodeModelProviderRuntimeOptions CreateOptions(string providerKey = "claude-code", string? configDirectory = null, TimeSpan? startupTimeout = null,
-        AgentProviderProcesses? providerProcesses = null, string? signInHintOfHost = null)
+        AgentProviderProcesses? providerProcesses = null, string? signInHintOfHost = null, bool nativeSubagents = false)
         => new()
         {
             ProviderKey = providerKey,
+            NativeSubagents = nativeSubagents,
             SignInHintOfHost = signInHintOfHost,
             ProviderProcesses = providerProcesses,
             ConfigDirectory = configDirectory,

@@ -1364,6 +1364,27 @@ type = "fake-agent"
     }
 
     [TestMethod]
+    public async Task SaveProvider_KeepsNativeSubagentsOfClaudeCode_AndOfNoOtherType()
+    {
+        await using var fixture = new Fixture("""
+            [providers.claude]
+            type = "claude-code"
+            native_subagents = true
+            """);
+        var listed = fixture.Service.Providers(new(Epoch));
+        var edit = new GlobalConfigProviderEdit("claude", "claude-code", true, "Claude", null, null, null, null, null, true);
+
+        var kept = fixture.Service.SaveProvider(new(Epoch, listed.Revision, "claude", edit, false, false));
+        Assert.AreEqual("ok", kept.Status, kept.Message);
+        StringAssert.Contains(File.ReadAllText(fixture.ConfigPath), "native_subagents = true");
+
+        var retyped = fixture.Service.SaveProvider(new(Epoch, kept.Revision, "claude",
+            edit with { Type = "anthropic", ApiKeyEnv = "CODEALTA_ANTHROPIC_API_KEY", ClearApiKey = false }, false, false));
+        Assert.AreEqual("ok", retyped.Status, retyped.Message);
+        Assert.IsFalse(File.ReadAllText(fixture.ConfigPath).Contains("native_subagents", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
     public async Task SaveProvider_WritesTheConfigFolderOfClaudeCode_AndOfNoOtherType()
     {
         await using var fixture = new Fixture(ProvidersConfig);

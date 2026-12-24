@@ -245,6 +245,20 @@ public sealed class ClaudeCodeProviderTests
         Assert.IsNull(ClaudeCodePrompts.ScriptRefusal(null, "write_file", commandsThroughCodeAlta: false), "no mode of a session: the host decides");
     }
 
+    [TestMethod]
+    public void AppendSystemPrompt_OffersTheSubagentToolOfTheCli_OnlyWithNativeSubagentsAndTheShell()
+    {
+        static string Prompt(bool hasShell, bool nativeSubagents)
+            => ClaudeCodePrompts.CreateAppendSystemPrompt(null, hasGateway: true, hasShell, shellOfCodeAlta: false, scriptsRefuseChanges: false, nativeSubagents);
+
+        StringAssert.Contains(Prompt(hasShell: true, nativeSubagents: true), "only a child session is visible to the user");
+        Assert.DoesNotContain("no subagent tool of Claude Code", Prompt(hasShell: true, nativeSubagents: true));
+        Assert.AreEqual(ClaudeCodePrompts.CreateAppendSystemPrompt(null, hasGateway: true, hasShell: true), Prompt(hasShell: true, nativeSubagents: false));
+        Assert.AreEqual(ClaudeCodePrompts.CreateAppendSystemPrompt(null, hasGateway: true, hasShell: false), Prompt(hasShell: false, nativeSubagents: true));
+        StringAssert.Contains(Prompt(hasShell: false, nativeSubagents: true), "no subagent tool of Claude Code");
+        StringAssert.Contains(Prompt(hasShell: true, nativeSubagents: false), "- What CodeAlta has its own way for, do its way: the user sees and manages it in the CodeAlta window. That is `alta session` for everything you delegate (a sub-agent is a child session of CodeAlta, as the instructions describe, also for a search or a review of your own: this session has no subagent tool of Claude Code), `alta ask` for questions to the user, `alta skill` for the skills the instructions list, the plan mode and the plan files as the instructions describe them, `alta notes` and `alta reminder`, and `alta artifact` for a page or another artifact the user opens, reviews and shares (this session has no Artifact tool of Claude Code).");
+    }
+
     private sealed class NoHost : IAgentProcessHost
     {
         public string Key => "none";
@@ -286,6 +300,24 @@ public sealed class ClaudeCodeProviderTests
         Assert.IsFalse(with.Arguments.Contains("--restricted") || with.Arguments.Contains("--strict-mcp-config"));
         // Turning the shell on or off starts another process, which resumes the conversation.
         Assert.AreNotEqual(new ClaudeCodeLaunchKey(null, null, null), new ClaudeCodeLaunchKey(null, null, null, WithoutShell: true));
+    }
+
+    [TestMethod]
+    [DataRow(false, false, "--disallowedTools=Agent,Task,Workflow,Artifact")]
+    [DataRow(false, true, "--disallowedTools=Agent,Task,Workflow,Bash,PowerShell,Monitor,EnterWorktree,Skill,SendMessage,RemoteTrigger,Artifact")]
+    [DataRow(true, false, "--disallowedTools=Artifact")]
+    [DataRow(true, true, "--disallowedTools=Agent,Task,Workflow,Bash,PowerShell,Monitor,EnterWorktree,Skill,SendMessage,RemoteTrigger,Artifact")]
+    public void Launcher_KeepsTheSubagentToolsOfTheCli_OnlyWhenTheProviderAsksAndTheSessionHasItsShell(bool nativeSubagents, bool withoutShell, string disallowed)
+    {
+        var options = new ClaudeCodeModelProviderRuntimeOptions
+        {
+            ProviderKey = "claude-code",
+            NativeSubagents = nativeSubagents,
+        };
+
+        var launch = ClaudeCodeLauncher.Create("/bin/claude", options, new ClaudeCodeLaunchKey(null, null, null, WithoutShell: withoutShell), null, null, withTools: true, delegatesToSessions: true);
+
+        Assert.AreEqual(disallowed, launch.Arguments.Single(static argument => argument.StartsWith("--disallowedTools", StringComparison.Ordinal)));
     }
 
     [TestMethod]

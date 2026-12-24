@@ -233,6 +233,7 @@ internal static class CodeAltaConfigDocumentCopy
         AnthropicApiKey = provider.AnthropicApiKey,
         DisableClaudeMds = provider.DisableClaudeMds,
         UseNativeMemory = provider.UseNativeMemory,
+        NativeSubagents = provider.NativeSubagents,
         RefusalFallback = provider.RefusalFallback,
         PromptCacheTtl = provider.PromptCacheTtl,
         ConfigDir = provider.ConfigDir,

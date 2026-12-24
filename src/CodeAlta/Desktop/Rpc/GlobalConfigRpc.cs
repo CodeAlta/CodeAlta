@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Text.Json.Serialization;
 using CodeAlta.Agent;
+using CodeAlta.Agent.Claude;
 using CodeAlta.Agent.ModelCatalog;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.ModelTiers;
@@ -709,17 +710,18 @@ internal sealed partial class GlobalConfigService
             definition.ApiUrl = Optional(edit.ApiUrl);
             definition.ApiKeyEnv = Optional(edit.ApiKeyEnv);
             // Only the CLI of Claude Code reads that variable by itself.
-            definition.AnthropicApiKey = definition.ProviderType == "claude-code" ? anthropicApiKey : null;
-            definition.DisableClaudeMds = definition.ProviderType == "claude-code"
+            definition.AnthropicApiKey = definition.ProviderType == ClaudeCodeModelProviderRuntime.ProviderType ? anthropicApiKey : null;
+            definition.DisableClaudeMds = definition.ProviderType == ClaudeCodeModelProviderRuntime.ProviderType
                 ? (edit.DisableClaudeMds is { } disableClaudeMds ? (disableClaudeMds ? true : null) : definition.DisableClaudeMds)
                 : null;
-            definition.UseNativeMemory = definition.ProviderType == "claude-code"
+            definition.UseNativeMemory = definition.ProviderType == ClaudeCodeModelProviderRuntime.ProviderType
                 ? (edit.UseNativeMemory is { } useNativeMemory ? (useNativeMemory ? true : null) : definition.UseNativeMemory)
                 : null;
+            definition.NativeSubagents = definition.ProviderType == ClaudeCodeModelProviderRuntime.ProviderType ? definition.NativeSubagents : null;
             // So is its configuration folder: the account it runs with.
-            definition.ConfigDir = definition.ProviderType == "claude-code" ? Optional(edit.ConfigDir) : null;
+            definition.ConfigDir = definition.ProviderType == ClaudeCodeModelProviderRuntime.ProviderType ? Optional(edit.ConfigDir) : null;
             // And the variables it starts with: a token of the account, which a sandbox on macOS needs.
-            definition.Env = definition.ProviderType == "claude-code" ? environment : null;
+            definition.Env = definition.ProviderType == ClaudeCodeModelProviderRuntime.ProviderType ? environment : null;
             // The settings of the TOML that only the anthropic type reads are kept for it, and left behind otherwise.
             definition.RefusalFallback = definition.ProviderType == "anthropic" ? definition.RefusalFallback : null;
             definition.PromptCacheTtl = definition.ProviderType == "anthropic" ? definition.PromptCacheTtl : null;
@@ -1172,14 +1174,14 @@ internal sealed partial class GlobalConfigService
 
     private const int MaximumProviders = 64;
     private static readonly ImmutableArray<string> ProviderTypes =
-        ["openai-chat", "openai-responses", "azure-openai", "anthropic", "google-genai", "vertex-ai", "mistral", "mistral-vibe", "codex", "copilot", "xai", "claude-code", "llama-cpp"];
+        ["openai-chat", "openai-responses", "azure-openai", "anthropic", "google-genai", "vertex-ai", "mistral", "mistral-vibe", "codex", "copilot", "xai", ClaudeCodeModelProviderRuntime.ProviderType, "llama-cpp"];
     private static readonly ImmutableArray<string> ReasoningEfforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "persistent"];
 
     /// <summary>
     /// The permission modes a provider that runs the Claude Code CLI can start its sessions in, as the provider reports
     /// them. The configuration store holds <c>permission_mode</c> to the same list.
     /// </summary>
-    private static IReadOnlyList<string> PermissionModes => ConfiguredModelProviderRegistryBuilder.GetPermissionModes("claude-code");
+    private static IReadOnlyList<string> PermissionModes => ConfiguredModelProviderRegistryBuilder.GetPermissionModes(ClaudeCodeModelProviderRuntime.ProviderType);
 
     /// <summary>Provider types that take a permission mode: the ones that run the Claude Code CLI.</summary>
     // The order the file names, as the form shows it; a value of a newer version is shown as it is.

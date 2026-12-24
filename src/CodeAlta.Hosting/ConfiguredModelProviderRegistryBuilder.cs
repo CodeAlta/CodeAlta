@@ -893,6 +893,7 @@ public static class ConfiguredModelProviderRegistryBuilder
             ApiKeyPolicy = ClaudeCodeModelProviderRuntimeOptions.ParseApiKeyPolicy(definition.AnthropicApiKey),
             DisableClaudeMds = definition.DisableClaudeMds == true,
             UseNativeMemory = definition.UseNativeMemory == true,
+            NativeSubagents = definition.NativeSubagents == true,
             SingleModelId = NormalizeText(definition.SingleModelId),
             ModelsIncludeRegex = NormalizeText(definition.ModelsIncludeRegex),
             DefaultModelId = NormalizeText(definition.Model),
