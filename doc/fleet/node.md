@@ -287,7 +287,8 @@ secret is accepted and its setting still allows it, and says so in the answer. T
 that the first connection back is accepted; a refused secret or a one-way answer takes it back. The single six-word check
 covers both keys, and each side revokes or narrows the other on its own. On a private network that says where it is (Tailscale, or one a plugin brings:
 [plugins](../plugins.md)), its links name it there first, so that a laptop away
-from home reaches it. When it exits, it is offline. A machine that must stay reachable runs `altanode`, and the desktop
+from home reaches it. Any other VPN the computer is connected to when it starts listening is told from its network adapters
+alone, and its address comes next: container, virtual machine and mobile broadband adapters are not VPNs. When it exits, it is offline. A machine that must stay reachable runs `altanode`, and the desktop
 opens it in client mode ([architecture](architecture.md#the-desktop-one-session-host-abstraction)).
 
 A desktop linked to a server is reached through its relay too, once the person lets it be (**Let my other computers reach

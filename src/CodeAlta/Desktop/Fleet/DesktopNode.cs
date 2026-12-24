@@ -74,6 +74,7 @@ internal sealed class DesktopNode : IAsyncDisposable
     private string? _problem;
     private string? _tailnet;
     private string? _network;
+    private bool _onVpn;
     private bool _disposed;
 
     /// <summary>Creates the node of this computer; it listens once <see cref="StartAsync"/> finds it turned on.</summary>
@@ -118,6 +119,10 @@ internal sealed class DesktopNode : IAsyncDisposable
 
     /// <summary>Gets the name of the private network <see cref="TailnetName"/> is on, such as <c>Tailscale</c>; null otherwise.</summary>
     public string? NetworkName => Volatile.Read(ref _network);
+
+    public Func<IPEndPoint, FleetListenerDescription> DescribeListener { get; init; } = FleetListenAddresses.DescribeListener;
+
+    public bool OnVpn => Volatile.Read(ref _onVpn);
 
     /// <summary>
     /// Gets the policies of the servers of this computer, as it verified them: the work their relays or the paired computers start
@@ -544,7 +549,9 @@ internal sealed class DesktopNode : IAsyncDisposable
         try
         {
             var listener = FleetDirectListener.Start(new IPEndPoint(ListenAddress, port), service.ServeAsync);
-            Volatile.Write(ref _addresses, FleetListenAddresses.Describe(listener.LocalEndPoint));
+            var described = DescribeListener(listener.LocalEndPoint);
+            Volatile.Write(ref _addresses, described.Addresses);
+            Volatile.Write(ref _onVpn, described.OnVpn);
             Volatile.Write(ref _listener, listener);
             Log(false, $"This computer listens for its paired computers on port {listener.LocalEndPoint.Port}.");
             // Found beside the start, which does not wait for Tailscale to answer.
@@ -574,6 +581,7 @@ internal sealed class DesktopNode : IAsyncDisposable
         Volatile.Write(ref _problem, null);
         Volatile.Write(ref _tailnet, null);
         Volatile.Write(ref _network, null);
+        Volatile.Write(ref _onVpn, false);
         if (listener is null) return;
         await listener.DisposeAsync().ConfigureAwait(false);
         Log(false, "This computer no longer listens for its paired computers.");

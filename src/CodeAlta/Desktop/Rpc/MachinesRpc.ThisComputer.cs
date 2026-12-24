@@ -196,6 +196,7 @@ internal sealed partial class MachinesService
             PairBothWays = node.PairBothWays,
             Servers = servers,
             Network = node.TailnetName is null ? null : node.NetworkName,
+            Vpn = node.OnVpn && node.TailnetName is null,
         };
     }
 }
@@ -225,6 +226,8 @@ internal sealed record ThisComputerView(string Status, bool Visible, bool Listen
 
     /// <summary>Gets the name of the private network of <see cref="Tailnet"/>, such as Tailscale, while it listens there.</summary>
     public string? Network { get; init; }
+
+    public bool Vpn { get; init; }
 
     internal static ThisComputerView Refused(string status) => new(status, false, false, null, null, 0, [], null, null, []);
 }

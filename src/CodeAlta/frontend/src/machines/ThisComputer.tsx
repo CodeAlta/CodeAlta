@@ -82,6 +82,7 @@ export function ThisComputerBody({ view, busy, problem, onVisible, onReachable, 
     <p className="muted-text">{t("Another CodeAlta Desktop of yours pairs with this computer as with a machine: it sees, drives and starts its sessions while CodeAlta runs here, encrypted from end to end. Nothing is reachable until you turn it on.")}</p>
     {view.visible && view.listening && <div className="this-computer-reach muted-text">
       {view.tailnet && <div><Tag minimal round intent="success" icon={<AppIcon name="remote" size={11} />}>{view.network ?? "Tailscale"}</Tag> {t("On your private network as {name}: reached away from home too.", { name: view.tailnet })}</div>}
+      {view.vpn && <div><Tag minimal round intent="success" icon={<AppIcon name="remote" size={11} />}>VPN</Tag> {t("Reached by the devices on this VPN.")}</div>}
       <div>{t("Reached at {addresses}", { addresses: view.addresses.join(", ") })}</div>
     </div>}
     {view.visible && <div className="this-computer-both-ways" data-setting="machines.this_computer.pair_both_ways">

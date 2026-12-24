@@ -1,6 +1,7 @@
 using System.Net;
 using CodeAlta.Desktop.Fleet;
 using CodeAlta.Desktop.Rpc;
+using CodeAlta.Fleet.Channels;
 using CodeAlta.Fleet.Client;
 using CodeAlta.Fleet.Identity;
 using CodeAlta.Fleet.NodeApi;
@@ -277,6 +278,59 @@ public sealed class DesktopNodeTests
     }
 
     [TestMethod]
+    public async Task this_computer_on_a_vpn_shows_it_with_its_address_first()
+    {
+        var token = TestContext.CancellationToken;
+        var root = NewRoot();
+        try
+        {
+            await using var desk = await Desktop.StartAsync(root, "desk", token, OnVpn);
+            var page = new MachinesService(desk.Fleet, "e") { Node = desk.Node };
+            Assert.IsFalse(page.ThisComputer(new("e")).Vpn, "nothing listens yet");
+
+            var on = await page.SetVisibleAsync(new("e", true), token);
+
+            Assert.IsTrue(on.Vpn);
+            Assert.AreEqual($"10.8.0.2:{on.Port}", on.Addresses[0]);
+            Assert.AreEqual((null, null), (on.Tailnet, on.Network));
+            Assert.AreEqual($"10.8.0.2:{on.Port}", page.CreatePairingLink(new("e")).Addresses[0]);
+
+            var off = await page.SetVisibleAsync(new("e", false), token);
+            Assert.IsFalse(off.Vpn, "it no longer listens there");
+        }
+        finally
+        {
+            Delete(root);
+        }
+    }
+
+    [TestMethod]
+    public async Task this_computer_on_tailscale_and_a_vpn_names_tailscale_first()
+    {
+        var token = TestContext.CancellationToken;
+        var root = NewRoot();
+        try
+        {
+            var tailnet = new CodeAlta.Desktop.Mcp.DesktopTailnetNode("desk.tail1234.ts.net", [IPAddress.Parse("100.64.0.7")]);
+            await using var desk = await Desktop.StartAsync(root, "desk", token, OnVpn, _ => Task.FromResult<CodeAlta.Desktop.Mcp.DesktopTailnetNode?>(tailnet));
+            var page = new MachinesService(desk.Fleet, "e") { Node = desk.Node };
+            await page.SetVisibleAsync(new("e", true), token);
+            await WaitAsync(() => desk.Node.TailnetName is not null, token);
+
+            var view = page.ThisComputer(new("e"));
+
+            Assert.AreEqual(("desk.tail1234.ts.net", "Tailscale", false), (view.Tailnet, view.Network, view.Vpn));
+            CollectionAssert.AreEqual(new[] { $"desk.tail1234.ts.net:{view.Port}", $"100.64.0.7:{view.Port}", $"10.8.0.2:{view.Port}", $"127.0.0.1:{view.Port}" }, view.Addresses);
+        }
+        finally
+        {
+            Delete(root);
+        }
+    }
+
+    private static FleetListenerDescription OnVpn(IPEndPoint endPoint) => new([$"10.8.0.2:{endPoint.Port}", $"127.0.0.1:{endPoint.Port}"], true);
+
+    [TestMethod]
     public async Task OnePairingFromALinkOfADesktop_GoesBothWays_WithTheSameTrust()
     {
         var token = TestContext.CancellationToken;
@@ -432,14 +486,19 @@ public sealed class DesktopNodeTests
 
         public DesktopNode Node { get; }
 
-        public static async Task<Desktop> StartAsync(string root, string name, CancellationToken cancellationToken)
+        public static async Task<Desktop> StartAsync(string root, string name, CancellationToken cancellationToken,
+            Func<IPEndPoint, FleetListenerDescription>? describeListener = null, Func<CancellationToken, Task<CodeAlta.Desktop.Mcp.DesktopTailnetNode?>>? findTailnet = null)
         {
             var host = await FleetNodeFixture.CreateHostAsync(Path.Combine(root, name), new ScriptedFleetProvider(), false, cancellationToken);
             var fleetRoot = Path.Combine(root, name + "-fleet");
             var registry = new CodeAlta.Desktop.SessionHosts.SessionHostRegistry(new SessionHostRegistryTests.RecordingSessionHost(null));
             var fleet = new DesktopFleet(fleetRoot, registry.TakeMembership(), name, null,
                 new RemoteSessionHostOptions { MinimumBackoff = TimeSpan.FromMilliseconds(50), MaximumBackoff = TimeSpan.FromSeconds(30), ListInterval = TimeSpan.FromMilliseconds(100) });
-            var node = new DesktopNode(host, name, "1.0.0", fleetRoot) { ListenAddress = IPAddress.Loopback, PortOverride = 0, PairedBack = fleet.AddPairedBackAsync };
+            var node = new DesktopNode(host, name, "1.0.0", fleetRoot)
+            {
+                ListenAddress = IPAddress.Loopback, PortOverride = 0, PairedBack = fleet.AddPairedBackAsync, FindTailnet = findTailnet,
+                DescribeListener = describeListener ?? FleetListenAddresses.DescribeListener,
+            };
             return new Desktop(host, fleet, node);
         }
 

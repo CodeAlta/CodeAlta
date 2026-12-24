@@ -258,7 +258,7 @@ function setSecret(name: string, value: string) {
 const epoch = "12345678-1234-1234-1234-123456789abc";
 const thisComputerApi = { ...machines, ...api, list: async () => ({ status: "ok", hostEpoch: epoch, machines: [] }),
   thisComputer: async (): Promise<ThisComputerView> => ({ status: "ok", visible: false, listening: false, name: "desktop", words: null,
-    port: 2587, addresses: [], tailnet: null, problem: null, devices: [], reachable: false, servers: [], network: null, pairBothWays: true }) };
+    port: 2587, addresses: [], tailnet: null, problem: null, devices: [], reachable: false, servers: [], network: null, vpn: false, pairBothWays: true }) };
 const managedSettingsApi: NonNullable<Parameters<typeof MachinesSettings>[0]["api"]> = { ...thisComputerApi,
   list: async () => ({ status: "ok", hostEpoch: epoch, machines: [machine("managed", "build-box", ["view", "drive", "start", "manage"])] }),
   moveSettings: async () => ({ status: "ok", receiveMoves: false, machineName: "desktop" }),
