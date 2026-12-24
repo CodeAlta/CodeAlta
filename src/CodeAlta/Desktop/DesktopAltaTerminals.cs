@@ -8,8 +8,9 @@ namespace CodeAlta.Desktop;
 /// shows. A terminal a session creates stays once its program has ended, so that what it wrote can still be read.
 /// </summary>
 /// <param name="terminals">The terminals of the application.</param>
+/// <param name="settings">The settings reported by the main window.</param>
 /// <param name="acceptsInput">Whether a session may type in a terminal: not in a host that has the user review the commands of its sessions.</param>
-internal sealed class DesktopAltaTerminals(DesktopTerminals terminals, bool acceptsInput = true) : IAltaTerminals
+internal sealed class DesktopAltaTerminals(DesktopTerminals terminals, Settings.DesktopSettings settings, bool acceptsInput = true) : IAltaTerminals
 {
     /// <summary>How long nothing has to be written for a terminal whose shell reports nothing to be at rest.</summary>
     internal static readonly TimeSpan Quiet = TimeSpan.FromMilliseconds(1500);
@@ -22,7 +23,12 @@ internal sealed class DesktopAltaTerminals(DesktopTerminals terminals, bool acce
 
     /// <inheritdoc />
     public IReadOnlyList<AltaTerminalShell> ListShells()
-        => [.. terminals.Profiles.Select(static profile => new AltaTerminalShell(profile.Id, profile.Name, profile.FileName))];
+    {
+        // Only the command lists the chosen shell first. The picker needs the system default first to reset the choice.
+        var preferred = settings.TerminalShell;
+        return [.. terminals.Profiles.OrderByDescending(profile => string.Equals(profile.Id, preferred, StringComparison.OrdinalIgnoreCase))
+            .Select(static profile => new AltaTerminalShell(profile.Id, profile.Name, profile.FileName))];
+    }
 
     /// <inheritdoc />
     public IReadOnlyList<AltaTerminal> List() => [.. terminals.List().Select(Terminal)];
@@ -33,7 +39,7 @@ internal sealed class DesktopAltaTerminals(DesktopTerminals terminals, bool acce
         ArgumentNullException.ThrowIfNull(request);
         // A shell that is asked for by name is that one, never the default one in its place.
         if (request.Shell is { } shell && !terminals.Profiles.Any(profile => string.Equals(profile.Id, shell, StringComparison.OrdinalIgnoreCase))) return new("unknown_shell", null);
-        var (status, terminal) = terminals.Create(new TerminalRequest(request.ProjectId, request.SessionId, request.Folder, request.Shell, request.Title, Agent: true));
+        var (status, terminal) = terminals.Create(new TerminalRequest(request.ProjectId, request.SessionId, request.Folder, request.Shell ?? settings.TerminalShell, request.Title, Agent: true));
         return new(status, terminal is null ? null : Terminal(terminal.Describe()));
     }
 

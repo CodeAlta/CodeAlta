@@ -13,6 +13,7 @@ import { projectSortStorageKey } from "./explorer/projectRail";
 import { projectRailVisibilityKey } from "./explorer/projectRailVisibility";
 import { landingAnimationKey, landingStartupKey } from "./landing/landingPreferences";
 import { languageStorageKey } from "./localization";
+import { terminalLookKey } from "./terminal/terminalLook";
 import { recentSessionCountKey, subAgentCountKey } from "./recentSessions";
 import { confirmationStorageKey, darkerStorageKey, themeStorageKey } from "./windowPreferences";
 import { devToolsAnswerLimit, pageWaitLimit, testLimit, testLimitRanOut } from "./testTime";
@@ -76,7 +77,7 @@ test("Settings navigation preserves preferences, shell capabilities and manual c
       await evaluate(`(()=>{const input=document.getElementById(${JSON.stringify(id)});input.value=${JSON.stringify(value)};input.dispatchEvent(new Event('change',{bubbles:true}));})()`); await frames();
     };
     const stored = (key: string) => evaluate(`localStorage.getItem(${JSON.stringify(key)})`);
-    const seed = { [languageStorageKey]: "en", [themeStorageKey]: "light", [darkerStorageKey]: "on", [colorSchemeStorageKey]: colorSchemeIds[1],
+    const seed = { [terminalLookKey]: JSON.stringify({ shell: "pwsh", fontSize: 16 }), [languageStorageKey]: "en", [themeStorageKey]: "light", [darkerStorageKey]: "on", [colorSchemeStorageKey]: colorSchemeIds[1],
       [projectSortStorageKey]: "recent", [recentSessionCountKey]: "17", [subAgentCountKey]: "9", [projectRailVisibilityKey]: "collapsed",
       [changesPreferencesKey]: JSON.stringify({ view: "all", sideBySide: false }), [landingStartupKey]: "off", [landingAnimationKey]: "off",
       [confirmationStorageKey("sessionDelete")]: "skip", [confirmationStorageKey("projectArchive")]: "skip" };
@@ -95,7 +96,13 @@ test("Settings navigation preserves preferences, shell capabilities and manual c
       assert.equal(await evaluate("document.querySelector('#settings-darker').checked && document.querySelector('#settings-darker').disabled && document.querySelector('#settings-rail-collapsed').checked"), true);
       // The width the host keeps, or the default of a conversation (three quarters) in a window without a host.
       assert.equal(await evaluate("document.querySelector('.settings-session-width output').textContent"), owned ? "80%" : "75%");
+      // Before a terminal is opened, the host already knows the shell picked in Terminal options.
+      const reportedShell = "settingsOrganization.reported.get('general.terminal_shell')";
+      if (owned) await until(`${reportedShell}==='pwsh'`);
       await select("General");
+      const shell = `document.querySelector('[data-setting="general.terminal_shell"] select')`;
+      if (owned) await until(`${shell}?.value==='pwsh'`);
+      else assert.equal(await evaluate(`!!${shell}`), false);
       assert.equal(await evaluate("document.querySelector('#settings-language').value"), "en");
       assert.deepEqual(await evaluate("['settings-landing-startup','settings-landing-animation'].map(id=>document.getElementById(id).checked)"), [false, false]);
       assert.equal(await evaluate("!!document.querySelector('#settings-reconnect-remote-control')"), owned);
@@ -114,6 +121,15 @@ test("Settings navigation preserves preferences, shell capabilities and manual c
       assert.equal(await stored(confirmationStorageKey("sessionDelete")), "ask"); assert.equal(await stored(confirmationStorageKey("projectArchive")), "ask");
       await select("General"); await evaluate("document.querySelector('#settings-landing-startup').click();document.querySelector('#settings-landing-animation').click()");
       if (owned) {
+        await evaluate(`${shell}.value='default'; ${shell}.dispatchEvent(new Event('change',{bubbles:true}))`);
+        await until(`${reportedShell}==='default'`);
+        const look = JSON.parse(await stored(terminalLookKey));
+        assert.equal(look.shell, null);
+        assert.equal(look.fontSize, 16, "Changing the shell keeps the other terminal options.");
+        // A terminal in another window changes the same preference.
+        await evaluate(`localStorage.setItem('${terminalLookKey}', JSON.stringify({shell:'pwsh',fontSize:16}));
+          window.dispatchEvent(new StorageEvent('storage',{key:'${terminalLookKey}'}))`);
+        await until(`${reportedShell}==='pwsh' && ${shell}?.value==='pwsh'`);
         await evaluate("document.querySelector('#settings-reconnect-remote-control').click()");
         await change("settings-on-close", "exit");
         await evaluate("document.querySelector('#settings-keep-awake').click()"); await frames();

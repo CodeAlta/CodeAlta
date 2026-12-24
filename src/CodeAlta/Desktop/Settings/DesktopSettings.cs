@@ -71,6 +71,19 @@ internal sealed class DesktopSettings : IAltaSettings
     /// <summary>Gets the catalog of the built-in settings.</summary>
     internal DesktopSettingsCatalog Catalog => _catalog;
 
+    /// <summary>The shell chosen in the window, or null to follow the system's default.</summary>
+    internal string? TerminalShell
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _window.TryGetValue("general.terminal_shell", out var value) && value.ValueKind == JsonValueKind.String
+                    && value.GetString() is { Length: > 0 and <= TerminalsService.MaximumIdUnits } id && id != "default" ? id : null;
+            }
+        }
+    }
+
     /// <summary>Chooses the window Settings opens in, and brings it to the front; null for the main one, as it is.</summary>
     internal Func<string?, string>? Router { get; set; }
 

@@ -1,10 +1,17 @@
 // An isolated shell for the real Settings pages. Every mutation is recorded here, never sent to a host.
-import { desktopShell as baseShell, memory as baseMemory, settings as baseSettings } from "./projectFocus.neoastra.mount";
+import { desktopShell as baseShell, memory as baseMemory, settings as baseSettings, terminals as baseTerminals } from "./projectFocus.neoastra.mount";
 export * from "./projectFocus.neoastra.mount";
 
+export const terminals = { ...baseTerminals, profiles: async () => ({ status: "ok", platform: "linux", build: 0,
+  profiles: [{ id: "bash", name: "bash" }, { id: "pwsh", name: "PowerShell" }] }) };
 const toolValues = new Map<string, string>();
+const reported = new Map<string, string>();
 export const settings = {
   ...baseSettings,
+  async reportWindow({ values }: { values: { id: string; value: string }[] }) {
+    for (const { id, value } of values) reported.set(id, JSON.parse(value));
+    return { status: "ok" };
+  },
   async otherTools() {
     const folder = JSON.parse(toolValues.get("other_tools.claude.folder") ?? '""');
     return { status: "ok", folders: [
@@ -33,7 +40,7 @@ function save(kind: string, request: unknown, change: object) {
   localStorage.setItem("organizationShell", JSON.stringify(preferences));
   return Promise.resolve({ ...preferences });
 }
-Object.assign(window, { settingsOrganization: { calls, preferences } });
+Object.assign(window, { settingsOrganization: { calls, preferences, reported } });
 // Memory answers with its settings and nothing remembered: its page shows its two tabs.
 export const memory = {
   ...baseMemory,

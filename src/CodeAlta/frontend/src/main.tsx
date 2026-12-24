@@ -3621,7 +3621,16 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     if (epoch) void terminals.open({ expectedEpoch: epoch, address }).catch(() => { /* The link is not opened. */ });
   }));
   const terminalList = useSyncExternalStore(terminalWorkspace.hub.subscribe, terminalWorkspace.hub.list);
+  const terminalSystem = useSyncExternalStore(terminalWorkspace.hub.subscribe, terminalWorkspace.hub.system);
   const [terminalLook, setTerminalLook] = useState(() => restoreTerminalLook(() => localStorage.getItem(terminalLookKey)));
+  // Another window can change the terminal options. Only the main window reports the shared shell to the host.
+  useEffect(() => {
+    const changed = (event: StorageEvent) => {
+      if (event.key === terminalLookKey || event.key === null) setTerminalLook(restoreTerminalLook(() => localStorage.getItem(terminalLookKey)));
+    };
+    window.addEventListener("storage", changed);
+    return () => window.removeEventListener("storage", changed);
+  }, []);
   useEffect(() => { terminalWorkspace.setLook(terminalLook); }, [terminalWorkspace, terminalLook]);
   function changeTerminalLook(look: TerminalLook) {
     setTerminalLook(look);
@@ -4812,6 +4821,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     recentSessionCount, setRecentSessionCount: setRecentSessionCount, subAgentCount, setSubAgentCount,
     railCollapsed: railState.desktopCollapsed, setRailCollapsed: setDesktopCollapsed, titleBarButtons, setTitleBarButtons, confirms, setConfirm, singleTab, setSingleTab, keepHiddenTabs, setKeepHiddenTabs,
     language: language.choice, setLanguage: language.setLanguage,
+    terminalShell: terminalLook.shell, terminalProfiles: terminalSystem?.profiles, defaultLabel: t("Default"),
+    setTerminalShell: shell => changeTerminalLook({ ...terminalLook, shell }),
     showOthers, setShowOthers,
     hideReleaseNotes: releaseNotesPreferences.hideOnStartup, setHideReleaseNotes: hideOnStartup => keepReleaseNotesPreferences({ ...releaseNotesPreferences, hideOnStartup }) });
   useWindowSettingsBridge(secondary ? null : settingsHub, !!pluginEpoch, windowSettings);
@@ -4820,6 +4831,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   // The controls of the settings read their value again when the page changes one, or someone else changed one.
   const [settingsChanges, setSettingsChanges] = useState(0);
   const settingsRevision = useMemo(() => ({ windowSettings, settingsChanges }), [windowSettings, settingsChanges]);
+  const terminalShellSetting = settingEntries.find(entry => entry.id === "general.terminal_shell" && entry.available);
   const instanceSetting = settingEntries.find(entry => entry.id === "instance.id" && entry.available);
   // The pages of the plugins in Settings: their settings canvases, and a page for the settings of a plugin that has none.
   const allPluginPages = useMemo(() => [...pluginPages, ...typedSettingsPages(settingEntries)], [pluginPages, settingEntries]);
@@ -8407,6 +8419,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
           : null}
         turnAlerts={owned && typeof shellPreferences?.turnAlerts === "string" ? { mode: turnAlertMode(shellPreferences.turnAlerts), platform: shellPreferences.platform, set: setTurnAlerts } : null}
         externalEditor={owned ? { api: externalEditorSettings, onChanged: externalOpener.accept } : null}
+        terminalShell={owned && terminalShellSetting && terminalSystem?.profiles.length ? { entry: terminalShellSetting, source: settingValues, revision: settingsRevision } : null}
         instance={owned && instanceSetting ? { entry: instanceSetting, source: settingValues, revision: settingsRevision } : null} />
       : settingsSection === "permissions" ? <PermissionSettings confirms={{ ...confirms, set: setConfirm }} tools={owned && status?.hostEpoch ? { epoch: status.hostEpoch, api: globalConfig } : null}
         managed={owned && status?.hostEpoch ? { epoch: status.hostEpoch, api: managedPolicy } : null}

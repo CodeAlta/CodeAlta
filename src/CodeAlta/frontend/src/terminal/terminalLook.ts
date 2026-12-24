@@ -43,6 +43,22 @@ export function restoreTerminalLook(read: () => string | null): TerminalLook {
   } catch { return defaultTerminalLook; }
 }
 
+/** The shell in Settings uses the same profile ids as terminal options. A reset follows the system again. */
+export function terminalShellSetting(shell: string | null, profiles: readonly { id: string; name: string }[] | undefined,
+  defaultLabel: string, change: (shell: string | null) => void) {
+  const choices = [{ value: "default", label: profiles?.length ? `${defaultLabel} (${profiles[0].name})` : defaultLabel },
+    ...(profiles ?? []).map(profile => ({ value: profile.id, label: profile.name }))];
+  return {
+    value: shell && (!profiles || profiles.some(profile => profile.id === shell)) ? shell : "default",
+    choices,
+    set(value: unknown) {
+      if (typeof value !== "string" || !choices.some(choice => choice.value === value)) return "Unknown terminal shell.";
+      change(value === "default" ? null : value);
+      return null;
+    },
+  };
+}
+
 export function persistTerminalLook(write: (value: string) => void, look: TerminalLook): boolean {
   try { write(JSON.stringify(look)); return true; }
   catch { return false; }

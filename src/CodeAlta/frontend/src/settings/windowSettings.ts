@@ -11,6 +11,8 @@ import { useModelListPreferences } from "../modelCatalog/modelRows";
 import { maximumModelPickerRows, minimumModelPickerRows, modelPickerPreferences, useModelPickerRows } from "../modelPicker";
 import { usePluginViewPreferences } from "../plugins/pluginView";
 import { useProviderListPreferences } from "../providerListOrder";
+import { terminalShellSetting } from "../terminal/terminalLook";
+import type { TerminalSystem } from "../terminal/terminalHub";
 import { useTimelineEmphasis } from "../timelineEmphasis/useTimelineEmphasis";
 import { titleBarButtonsChoices, type TitleBarButtons } from "../titleBar/titleBarFold";
 import { themes, type Confirmation, type Theme } from "../windowPreferences";
@@ -21,7 +23,7 @@ import { writeExpired } from "./settingValues";
 export const windowSettingIds = Object.freeze(["appearance.theme", "appearance.darker", "appearance.color_scheme", "appearance.code_font", "appearance.prompt_font",
   "appearance.code_font_size", "appearance.interface_text_size", "appearance.project_sort", "appearance.recent_sessions", "appearance.sub_agents",
   "appearance.collapse_rail", "appearance.title_bar_buttons", "appearance.focused_timeline", "appearance.folded_images",
-  "appearance.entry_appearance", "appearance.changes_view", "general.language", "general.welcome_at_startup", "general.animate_welcome",
+  "appearance.entry_appearance", "appearance.changes_view", "general.language", "general.welcome_at_startup", "general.animate_welcome", "general.terminal_shell",
   "spaces.show_others", "providers.enabled_first", "models.group_by_provider", "plugins.pictures", "about.release_notes.hide_on_startup",
   "permissions.confirm_session_delete", "permissions.confirm_project_archive", "permissions.confirm_plugin_stop", "sessions.single_tab", "sessions.keep_hidden_tabs", "models.picker_rows",
   "speech.microphone"] as const);
@@ -44,6 +46,7 @@ export type WindowSettingSources = Readonly<{
   singleTab: boolean; setSingleTab(value: boolean): void;
   keepHiddenTabs: boolean; setKeepHiddenTabs(value: boolean): void;
   language: string; setLanguage(value: string): void;
+  terminalShell: string | null; terminalProfiles?: TerminalSystem["profiles"]; defaultLabel: string; setTerminalShell(shell: string | null): void;
   showOthers: boolean; setShowOthers(value: boolean): void;
   hideReleaseNotes: boolean; setHideReleaseNotes(value: boolean): void;
 }>;
@@ -66,6 +69,7 @@ export function useWindowSettingBindings(sources: WindowSettingSources): Readonl
   const [modelList, setModelList] = useModelListPreferences();
   const [pluginView, setPluginView] = usePluginViewPreferences();
   const latest = useRef(sources); latest.current = sources;
+  const { terminalShell, terminalProfiles, defaultLabel } = sources;
   const { theme, darker, colorScheme, customSchemes, projectSort, recentSessionCount, subAgentCount, railCollapsed, titleBarButtons, confirms, singleTab, keepHiddenTabs, language, showOthers, hideReleaseNotes } = sources;
   return useMemo(() => {
     const now = () => latest.current;
@@ -94,6 +98,7 @@ export function useWindowSettingBindings(sources: WindowSettingSources): Readonl
       "appearance.folded_images": { value: emphasis.foldedImages, set: bool(value => setEmphasis({ ...emphasis, foldedImages: value })) },
       "appearance.entry_appearance": { value: { enabled: emphasis.enabled, types: emphasis.types }, set: () => "The appearance of the entries is changed on its page." },
       "appearance.changes_view": { value: changes.view, set: value => value === "file" || value === "all" ? (setChanges({ view: value }), null) : "Changes are shown file by file (file) or all at once (all)." },
+      "general.terminal_shell": terminalShellSetting(terminalShell, terminalProfiles, defaultLabel, value => now().setTerminalShell(value)),
       "general.language": { value: language, set: value => validLanguage(value) ? (now().setLanguage(value), null) : "Unknown language." },
       "general.welcome_at_startup": { value: landing.openAtStartup, set: bool(value => landingPreferences.set("openAtStartup", value)) },
       "general.animate_welcome": { value: landing.animate, set: bool(value => landingPreferences.set("animate", value)) },
@@ -112,7 +117,7 @@ export function useWindowSettingBindings(sources: WindowSettingSources): Readonl
     };
     return new Map(Object.entries(entries));
   }, [theme, darker, colorScheme, customSchemes, fonts, setFonts, projectSort, recentSessionCount, subAgentCount, railCollapsed, titleBarButtons, emphasis, setEmphasis, changes, setChanges,
-    landing, confirms, singleTab, keepHiddenTabs, language, showOthers, hideReleaseNotes, pickerRows, providerList.enabledFirst, setProviderList, modelList.grouped, setModelList, pluginView.images, setPluginView]);
+    landing, confirms, singleTab, keepHiddenTabs, language, terminalShell, terminalProfiles, defaultLabel, showOthers, hideReleaseNotes, pickerRows, providerList.enabledFirst, setProviderList, modelList.grouped, setModelList, pluginView.images, setPluginView]);
 }
 
 /**

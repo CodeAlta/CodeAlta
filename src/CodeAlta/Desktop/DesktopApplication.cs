@@ -1607,7 +1607,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         // `alta release-notes` reads them; the dialog opens through the requests of Settings to the page.
         var releaseNotes = state.ReleaseNotes = new Rpc.DesktopReleaseNotes(new CodeAltaReleaseNotes(DesktopCommandLine.Version), DesktopCommandLine.Version, desktopSettings);
         var altaCommands = state.AltaCommands = DesktopAltaTools.Attach(host, reminders.Reminders, state.PluginAlta, changesView, editorView,
-            new DesktopAltaTerminals(terminals, acceptsInput: !options.ReviewOwnedCommandPermissions),
+            new DesktopAltaTerminals(terminals, desktopSettings, acceptsInput: !options.ReviewOwnedCommandPermissions),
             new DesktopAltaAutomations(automations, host.ProjectCatalog, acceptsCommands: !options.ReviewOwnedCommandPermissions, placement,
                 fleetServers is { } waitingServers ? waitingServers.WaitingRunsAsync : null), worktrees, pluginWorkshop, workItems, new DesktopAltaAppearance(shell), spaceView,
             // A command a session starts in the background, what it types in a terminal, the command it gives an

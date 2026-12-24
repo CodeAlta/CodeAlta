@@ -159,7 +159,9 @@ CodeAlta Desktop has terminals: your own shell, in a tab under your sessions.
   <figcaption class="small text-secondary mt-2">The options of the terminals.</figcaption>
 </figure>
 
-The default shell is PowerShell on Windows and your login shell on macOS and Linux. On Windows you can also choose the Command Prompt, Git Bash or a WSL distribution. The built-in font has the icons many prompts use.
+The default shell is PowerShell on Windows and your login shell on macOS and Linux. Choose another in **Terminal options > Shell** or **Settings > General > Terminal**. The choice applies to new terminals, including those an agent opens. `alta terminal shells` lists the default first. `alta terminal create --shell <id>` overrides it for one terminal. The setting is `general.terminal_shell` in `alta settings`.
+
+On Windows you can also choose the Command Prompt, Git Bash or a WSL distribution. The built-in font has the icons many prompts use.
 
 ## Commands from a message
 

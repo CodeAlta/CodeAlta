@@ -77,7 +77,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         var command = Leaf("create", "Create a terminal and start its shell.");
         command.Add("project=", "Project the terminal is listed under: id, slug or path. Defaults to the project of the calling session, then to the cwd.", value => options.Project = value);
         command.Add("cwd=", "Folder the shell starts in. Defaults to the working directory of the calling session, then to the project folder.", value => options.Folder = value);
-        command.Add("shell=", "Interpreter to start, an id from `alta terminal shells`. Defaults to the first one.", value => options.Shell = value);
+        command.Add("shell=", "Interpreter to start, an id from `alta terminal shells`. Defaults to the shell chosen in Terminal options, listed first.", value => options.Shell = value);
         command.Add("title=", "Title shown to the user. Defaults to the folder.", value => options.Title = value);
         command.Add("command=", "Command line to type in the new terminal, followed by Enter.", value => options.Command = value);
         command.Add("show", "Open the tab of the terminal in the window.", value => options.Show = value is not null);

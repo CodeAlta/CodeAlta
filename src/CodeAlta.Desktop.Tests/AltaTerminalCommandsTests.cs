@@ -1,7 +1,9 @@
+using System.Collections.Frozen;
 using System.Text;
 using System.Text.Json;
 using CodeAlta.Catalog;
 using CodeAlta.Core.Terminals;
+using CodeAlta.Desktop.Settings;
 using CodeAlta.Desktop.Terminals;
 using CodeAlta.LiveTool;
 
@@ -18,11 +20,11 @@ public sealed class AltaTerminalCommandsTests
     {
         private readonly string _root;
 
-        private Fixture(string root, ProjectCatalog projects, ProjectDescriptor project, ProjectDescriptor other, bool acceptsInput, AltaCommandReviewPolicy? policy, AltaDisabledTools? tools)
+        private Fixture(string root, ProjectCatalog projects, ProjectDescriptor project, ProjectDescriptor other, bool acceptsInput, AltaCommandReviewPolicy? policy, AltaDisabledTools? tools, TerminalProfiles? profiles)
         {
             (_root, Project, Other) = (root, project, other);
             var shell = OperatingSystem.IsWindows() ? @"C:\shell\sh" : "/shell/sh";
-            var profiles = new TerminalProfiles(name => name == "SHELL" ? shell : null, path => path == shell, static () => [], static _ => [], windows: false, mac: false);
+            profiles ??= new TerminalProfiles(name => name == "SHELL" ? shell : null, path => path == shell, static () => [], static _ => [], windows: false, mac: false);
             Terminals = new DesktopTerminals("1.2.3", profiles, start =>
             {
                 Starts.Add(start);
@@ -30,7 +32,7 @@ public sealed class AltaTerminalCommandsTests
                 Programs.Add(program);
                 return program;
             }, TimeProvider.System);
-            var services = new AltaServiceCollection().Add(projects).Add<IAltaTerminals>(new DesktopAltaTerminals(Terminals, acceptsInput));
+            var services = new AltaServiceCollection().Add(projects).Add<IAltaTerminals>(new DesktopAltaTerminals(Terminals, Settings, acceptsInput));
             if (policy is not null) services.Add(policy);
             if (tools is not null) services.Add(tools);
             var registry = new AltaCommandRegistry();
@@ -42,19 +44,20 @@ public sealed class AltaTerminalCommandsTests
         public ProjectDescriptor Project { get; }
         public ProjectDescriptor Other { get; }
         public DesktopTerminals Terminals { get; }
+        public DesktopSettings Settings { get; } = new(DesktopSettingsCatalog.Load(), FrozenDictionary<string, DesktopSettingBinding>.Empty);
         public AltaCommandDispatcher Alta { get; }
         public AltaCallerIdentity Session { get; }
         public List<FakeTerminalProgram> Programs { get; } = [];
         public List<PseudoTerminalStart> Starts { get; } = [];
 
-        public static async Task<Fixture> CreateAsync(bool acceptsInput = true, AltaCommandReviewPolicy? policy = null, AltaDisabledTools? tools = null)
+        public static async Task<Fixture> CreateAsync(bool acceptsInput = true, AltaCommandReviewPolicy? policy = null, AltaDisabledTools? tools = null, TerminalProfiles? profiles = null)
         {
             var root = Directory.CreateTempSubdirectory("codealta-alta-terminal-").FullName;
             var projects = new ProjectCatalog(new CatalogOptions { GlobalRoot = Directory.CreateDirectory(Path.Combine(root, "global")).FullName });
             var project = await projects.UpsertFromPathAsync(Directory.CreateDirectory(Path.Combine(root, "app")).FullName);
             var other = await projects.UpsertFromPathAsync(Directory.CreateDirectory(Path.Combine(root, "other")).FullName);
             Directory.CreateDirectory(Path.Combine(project.ProjectPath, "src"));
-            return new Fixture(root, projects, project, other, acceptsInput, policy, tools);
+            return new Fixture(root, projects, project, other, acceptsInput, policy, tools, profiles);
         }
 
         // Runs a command as the session, in the folder of its project.
@@ -128,6 +131,48 @@ public sealed class AltaTerminalCommandsTests
         }
         var shell = await fixture.One("alta.terminal.shell", "terminal", "shells");
         Assert.AreEqual(("sh", "True"), (Text(shell, "id"), Text(shell, "default")));
+    }
+
+    [TestMethod]
+    public async Task ShellsAndCreate_UseTheWindowChoice_UnlessTheCallerNamesAShell()
+    {
+        const string bash = "/bin/bash", pwsh = "/opt/mise/bin/pwsh";
+        var installed = new HashSet<string> { bash, pwsh };
+        var profiles = new TerminalProfiles(name => name == "SHELL" ? bash : null, installed.Contains,
+            static () => [], static _ => [bash, pwsh], windows: false, mac: false);
+        await using var fixture = await Fixture.CreateAsync(profiles: profiles);
+        void Choose(string shell) => fixture.Settings.ReportWindow([("general.terminal_shell", SettingValues.Of(shell), null)], null, null);
+        async Task<string?> DefaultShell()
+        {
+            var (code, records, text) = await fixture.Run(["terminal", "shells"]);
+            Assert.AreEqual(AltaExitCodes.Success, code, text);
+            var onlyDefault = records.Single(record => Text(record, "default") == "True");
+            Assert.AreEqual(Text(records.First(record => Text(record, "type") == "alta.terminal.shell"), "id"), Text(onlyDefault, "id"));
+            return Text(onlyDefault, "id");
+        }
+
+        Assert.AreEqual("bash", await DefaultShell());
+        Choose("pwsh");
+        Assert.AreEqual("pwsh", await DefaultShell());
+        await fixture.Create("--show");
+        Assert.AreEqual(pwsh, fixture.Starts[^1].FileName);
+        Assert.AreEqual("bash", fixture.Terminals.Profiles[0].Id, "The picker still knows which shell is the system default.");
+        await fixture.Create("--shell", "bash");
+        Assert.AreEqual(bash, fixture.Starts[^1].FileName);
+        await fixture.Create();
+        Assert.AreEqual(pwsh, fixture.Starts[^1].FileName, "An explicit choice is for one terminal only.");
+
+        installed.Remove(pwsh);
+        Assert.AreEqual("bash", await DefaultShell());
+        await fixture.Create();
+        Assert.AreEqual(bash, fixture.Starts[^1].FileName);
+        Assert.AreEqual(AltaExitCodes.NotFound, (await fixture.Run(["terminal", "create", "--shell", "pwsh"])).Code);
+        installed.Add(pwsh);
+        Assert.AreEqual("pwsh", await DefaultShell());
+        Choose("default");
+        Assert.AreEqual("bash", await DefaultShell());
+        await fixture.Create();
+        Assert.AreEqual(bash, fixture.Starts[^1].FileName);
     }
 
     [TestMethod]

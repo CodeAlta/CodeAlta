@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { TerminalItem } from "#neoastra";
 import { applicationKey, folderName, terminalKeyAction, terminalTabLabel, terminalTheme, terminalsOf, type TerminalKey } from "./terminals";
-import { defaultTerminalLook, maximumTerminalFontSize, minimumTerminalFontSize, persistTerminalLook, restoreTerminalLook } from "./terminalLook";
+import { defaultTerminalLook, maximumTerminalFontSize, minimumTerminalFontSize, persistTerminalLook, restoreTerminalLook, terminalShellSetting } from "./terminalLook";
 
 const key = (name: string, modifiers = ""): TerminalKey => ({ key: name, ctrlKey: modifiers.includes("c"), altKey: modifiers.includes("a"), shiftKey: modifiers.includes("s"), metaKey: modifiers.includes("m") });
 const terminal = (id: string, projectId: string | null, more: Partial<TerminalItem> = {}): TerminalItem => ({
@@ -91,6 +91,22 @@ test("a terminal takes its colors from the window: its theme, its accent and its
     for (const [name, value] of Object.entries(theme)) assert.match(value, /^#[0-9a-f]{6}([0-9a-f]{2})?$/i, name);
     assert.notEqual(theme.foreground, theme.background);
   }
+});
+
+test("terminal options and Settings use the same saved shell, never a command or path", () => {
+  const profiles = [{ id: "bash", name: "bash" }, { id: "pwsh", name: "PowerShell" }];
+  const look = restoreTerminalLook(() => '{"shell":"pwsh","fontSize":16}');
+  const changed: (string | null)[] = [];
+  const setting = terminalShellSetting(look.shell, profiles, "Default", shell => changed.push(shell));
+  assert.equal(setting.value, "pwsh");
+  assert.deepEqual(setting.choices.map(choice => choice.value), ["default", "bash", "pwsh"]);
+  assert.equal(terminalShellSetting("missing", profiles, "Default", () => {}).value, "default");
+  assert.equal(terminalShellSetting("pwsh", undefined, "Default", () => {}).value, "pwsh", "retain the saved choice while profiles load");
+  assert.ok(setting.set("/tmp/not-a-profile"));
+  assert.ok(setting.set("pwsh -c echo"));
+  assert.equal(setting.set("pwsh"), null);
+  assert.equal(setting.set("default"), null);
+  assert.deepEqual(changed, ["pwsh", null]);
 });
 
 test("the look of the terminals is kept, and anything that is not a look restores the default", () => {

@@ -11,7 +11,7 @@ import type { SettingEntry } from "./settings/settingsCatalog";
 import type { SettingValueSource } from "./settings/settingValues";
 
 /** Window behavior preferences; their existing stores and shell callbacks remain owned by the window. */
-export function GeneralSettings({ remoteControl, closing, keepAwake, deepLinks, turnAlerts, externalEditor, instance }: {
+export function GeneralSettings({ remoteControl, closing, keepAwake, deepLinks, turnAlerts, externalEditor, terminalShell, instance }: {
   /** Whether the sessions that had Remote Control on have it turned on again when CodeAlta starts. */
   remoteControl?: { reconnect: boolean; set: (value: boolean) => void } | null;
   /** What closing the window does; absent where the application cannot stay anywhere without it. */
@@ -24,6 +24,8 @@ export function GeneralSettings({ remoteControl, closing, keepAwake, deepLinks, 
   turnAlerts?: { mode: TurnAlertMode; platform: string; set: (value: TurnAlertMode) => void } | null;
   /** The editor folders are opened in beside the code editor; absent where the window has no host to ask. */
   externalEditor?: { api: ExternalEditorSettingsApi; onChanged?: (reply: ExternalEditorsResponse) => void } | null;
+  /** The default shell for new terminals, also chosen in a terminal's options. */
+  terminalShell?: { entry: SettingEntry; source: SettingValueSource; revision?: unknown } | null;
   /** The id of this instance (`instance.id`), read and changed through the settings of the host; absent where the window has no host to ask. */
   instance?: { entry: SettingEntry; source: SettingValueSource; revision?: unknown } | null;
 }) {
@@ -90,6 +92,12 @@ export function GeneralSettings({ remoteControl, closing, keepAwake, deepLinks, 
         </Field>
       </Card>}
       {externalEditor && <ExternalEditorSettings api={externalEditor.api} onChanged={externalEditor.onChanged} />}
+      {terminalShell && <Card className="appearance-settings" aria-labelledby="settings-terminal-title">
+        <h2 id="settings-terminal-title">{t("Terminal")}</h2>
+        <Field setting="general.terminal_shell" label={t("Shell")} notice={<p className="settings-field-help">{t("Applies to new terminals")}</p>}>
+          <SettingControl {...terminalShell} label={t("Shell")} />
+        </Field>
+      </Card>}
       {instance && <Card className="appearance-settings" aria-labelledby="settings-instance-title">
         <h2 id="settings-instance-title">{t("This instance")}</h2>
         <Field setting="instance.id" label={t("Instance ID")}
