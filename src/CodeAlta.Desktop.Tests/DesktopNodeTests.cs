@@ -278,7 +278,7 @@ public sealed class DesktopNodeTests
     }
 
     [TestMethod]
-    public async Task this_computer_on_a_vpn_shows_it_with_its_address_first()
+    public async Task ThisComputerOnAVpn_ShowsItWithItsAddressFirst()
     {
         var token = TestContext.CancellationToken;
         var root = NewRoot();
@@ -305,7 +305,7 @@ public sealed class DesktopNodeTests
     }
 
     [TestMethod]
-    public async Task this_computer_on_tailscale_and_a_vpn_names_tailscale_first()
+    public async Task ThisComputerOnTailscaleAndAVpn_NamesTailscaleFirst()
     {
         var token = TestContext.CancellationToken;
         var root = NewRoot();
@@ -333,7 +333,7 @@ public sealed class DesktopNodeTests
     private static FleetListenerDescription NoVpn(IPEndPoint endPoint) => new([$"192.168.1.5:{endPoint.Port}", $"127.0.0.1:{endPoint.Port}"], false);
 
     [TestMethod]
-    public async Task vpn_connected_later_comes_first_in_the_next_link()
+    public async Task VpnConnectedLater_ComesFirstInTheNextLink()
     {
         var token = TestContext.CancellationToken;
         var root = NewRoot();
@@ -365,7 +365,7 @@ public sealed class DesktopNodeTests
     }
 
     [TestMethod]
-    public async Task vpn_that_went_away_is_no_longer_named()
+    public async Task VpnThatWentAway_IsNoLongerNamed()
     {
         var token = TestContext.CancellationToken;
         var root = NewRoot();
@@ -392,7 +392,7 @@ public sealed class DesktopNodeTests
     }
 
     [TestMethod]
-    public async Task addresses_are_empty_while_the_listener_stops()
+    public async Task Addresses_AreEmptyWhileTheListenerStops()
     {
         var token = TestContext.CancellationToken;
         var root = NewRoot();

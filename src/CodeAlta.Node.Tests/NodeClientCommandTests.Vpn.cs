@@ -11,7 +11,7 @@ public sealed partial class NodeClientCommandTests
     private static readonly FleetListenNetwork Vpn = new("wg0", "wg0", NetworkInterfaceType.Unknown, [IPAddress.Parse("10.8.0.2")]);
 
     [TestMethod]
-    public async Task pair_on_a_vpn_lists_its_address_first()
+    public async Task PairOnAVpn_ListsItsAddressFirst()
     {
         using var root = new NodeTestRoot();
         await RunListeningOnAllAsync(root, () => [Lan, Vpn], async () =>
@@ -19,7 +19,7 @@ public sealed partial class NodeClientCommandTests
     }
 
     [TestMethod]
-    public async Task pair_after_a_vpn_connected_names_it()
+    public async Task PairAfterAVpnConnected_NamesIt()
     {
         using var root = new NodeTestRoot();
         IReadOnlyList<FleetListenNetwork> networks = [Lan];

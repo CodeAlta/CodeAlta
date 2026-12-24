@@ -18,7 +18,7 @@ public sealed class FleetListenAddressesTests
     [DataRow("Office L2TP", "Office L2TP", NetworkInterfaceType.Ppp, "10.8.0.2")]
     [DataRow("Office L2TP", "Office L2TP", NetworkInterfaceType.Ppp, "172.31.0.2")]
     [DataRow("Office L2TP", "Office L2TP", NetworkInterfaceType.Ppp, "192.168.9.2")]
-    public void vpn_address_comes_first(string name, string description, NetworkInterfaceType type, string address)
+    public void VpnAddress_ComesFirst(string name, string description, NetworkInterfaceType type, string address)
     {
         var described = FleetListenAddresses.DescribeListener(EveryNetwork, "desk",
             [Network("eth0", NetworkInterfaceType.Ethernet, "192.168.1.5"), new(name, description, type, [IPAddress.Parse(address)])]);
@@ -39,7 +39,7 @@ public sealed class FleetListenAddressesTests
     [DataRow("tunl0", NetworkInterfaceType.Tunnel, "10.42.0.1")]
     [DataRow("wwan0", NetworkInterfaceType.Unknown, "10.100.3.4")]
     [DataRow("ppp0", NetworkInterfaceType.Ppp, "203.0.113.9")]
-    public void lan_container_and_vm_adapters_never_lead(string name, NetworkInterfaceType type, string address)
+    public void LanContainerAndVmAdapters_NeverLead(string name, NetworkInterfaceType type, string address)
     {
         var described = FleetListenAddresses.DescribeListener(EveryNetwork, "desk", [Network(name, type, address)]);
 
@@ -52,7 +52,7 @@ public sealed class FleetListenAddressesTests
     [DataRow("::ffff:127.0.0.1", "127.0.0.1:2587")]
     [DataRow("::1", "[::1]:2587")]
     [DataRow("192.168.1.5", "192.168.1.5:2587")]
-    public void loopback_listener_names_no_vpn(string bound, string expected)
+    public void LoopbackListener_NamesNoVpn(string bound, string expected)
     {
         var described = FleetListenAddresses.DescribeListener(new IPEndPoint(IPAddress.Parse(bound), 2587), "desk",
             [Network("wg0", NetworkInterfaceType.Unknown, "10.8.0.2")]);
@@ -62,7 +62,7 @@ public sealed class FleetListenAddressesTests
     }
 
     [TestMethod]
-    public void ipv6_addresses_are_listed_for_an_ipv6_listener_only_and_never_lead()
+    public void IPv6Addresses_AreListedForAnIPv6ListenerOnly_AndNeverLead()
     {
         FleetListenNetwork[] networks = [Network("wg0", NetworkInterfaceType.Unknown, "fe80::1", "fd00::2")];
 
@@ -75,7 +75,7 @@ public sealed class FleetListenAddressesTests
     }
 
     [TestMethod]
-    public void only_addresses_valid_for_a_pairing_link_are_named_up_to_its_limit()
+    public void OnlyAddressesValidForAPairingLink_AreNamedUpToItsLimit()
     {
         var many = Enumerable.Range(1, PairingPayload.MaxAddresses + 1).Select(static last => $"192.168.1.{last}").ToArray();
 
@@ -85,7 +85,7 @@ public sealed class FleetListenAddressesTests
     }
 
     [TestMethod]
-    public void this_machine_is_named_among_the_addresses_of_its_real_networks()
+    public void ThisMachine_IsNamedAmongTheAddressesOfItsRealNetworks()
     {
         CollectionAssert.Contains(FleetListenAddresses.Describe(EveryNetwork).ToArray(), $"{Dns.GetHostName()}:2587");
         Assert.ThrowsExactly<ArgumentNullException>(() => FleetListenAddresses.DescribeListener(null!));

@@ -14,7 +14,7 @@ namespace CodeAlta.Plugin.Mobile.Tests;
 public sealed class MobileOwnAddressTests
 {
     [TestMethod]
-    public async Task own_address_applied_gives_its_qr_code()
+    public async Task OwnAddressApplied_GivesItsQrCode()
     {
         await using var fixture = OnHost();
         var port = FreePort.Next();
@@ -37,7 +37,7 @@ public sealed class MobileOwnAddressTests
     [DataRow("https://Desk.example:443", "https://desk.example", "desk.example")]
     [DataRow("https://bücher.example", "https://xn--bcher-kva.example", "xn--bcher-kva.example")]
     [DataRow("https://[fd00::2]:8443", "https://[fd00::2]:8443", "[fd00::2]:8443")]
-    public async Task own_address_is_served_and_another_host_is_refused(string typed, string served, string phoneHost)
+    public async Task OwnAddress_IsServedAndAnotherHostIsRefused(string typed, string served, string phoneHost)
     {
         await using var fixture = OnHost();
         var port = FreePort.Next();
@@ -70,7 +70,7 @@ public sealed class MobileOwnAddressTests
     [DataRow("https://[::1]:8443")]
     [DataRow("http://desk.example")]
     [DataRow("desk.example")]
-    public async Task own_address_with_path_user_info_or_loopback_gives_no_code_and_is_not_logged(string typed)
+    public async Task OwnAddressWithPathUserInfoOrLoopback_GivesNoCodeAndIsNotLogged(string typed)
     {
         MobileStatus started = null!, applied = null!;
         MobileSettingsView refused = null!;
@@ -106,7 +106,7 @@ public sealed class MobileOwnAddressTests
     [TestMethod]
     [DataRow("")]
     [DataRow("  ")]
-    public async Task missing_own_address_says_an_https_address_is_needed(string typed)
+    public async Task MissingOwnAddress_SaysAnHttpsAddressIsNeeded(string typed)
     {
         await using var fixture = OnHost();
         var port = FreePort.Next();
@@ -126,7 +126,7 @@ public sealed class MobileOwnAddressTests
     [DataRow("http://desk.example")]
     [DataRow("desk.example:8443")]
     [DataRow("ftp://desk.example")]
-    public async Task own_address_without_https_says_it_must_start_with_https(string typed)
+    public async Task OwnAddressWithoutHttps_SaysItMustStartWithHttps(string typed)
     {
         await using var fixture = OnHost();
         var port = FreePort.Next();
@@ -142,7 +142,7 @@ public sealed class MobileOwnAddressTests
     }
 
     [TestMethod]
-    public async Task missing_own_address_after_another_network_served_shows_no_code()
+    public async Task MissingOwnAddressAfterAnotherNetworkServed_ShowsNoCode()
     {
         var port = FreePort.Next();
         var cli = new FakeTailscaleCli()
@@ -163,7 +163,7 @@ public sealed class MobileOwnAddressTests
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
-    public async Task own_address_that_reaches_this_page_serves(bool namesLoopback)
+    public async Task OwnAddressThatReachesThisPage_Serves(bool namesLoopback)
     {
         var proxy = new OwnProxy { Host = namesLoopback ? static local => $"127.0.0.1:{local}" : null };
         await using var fixture = OnHost(proxy: proxy);
@@ -182,7 +182,7 @@ public sealed class MobileOwnAddressTests
     [DoNotParallelize]
     [DataRow(false)]
     [DataRow(true)]
-    public async Task unreachable_own_address_says_what_must_be_in_place(bool silent)
+    public async Task UnreachableOwnAddress_SaysWhatMustBeInPlace(bool silent)
     {
         var proxy = new OwnProxy
         {
@@ -214,7 +214,7 @@ public sealed class MobileOwnAddressTests
     [DataRow("redirect")]
     [DataRow("foreign")]
     [DataRow("oversized")]
-    public async Task own_address_with_redirect_or_foreign_or_oversized_answer_is_not_reached(string kind)
+    public async Task OwnAddressWithRedirectOrForeignOrOversizedAnswer_IsNotReached(string kind)
     {
         var (port, sitePort) = (FreePort.Next(), FreePort.Next());
         using var site = new HttpListener();
@@ -249,7 +249,7 @@ public sealed class MobileOwnAddressTests
     }
 
     [TestMethod]
-    public async Task own_address_whose_proxy_rewrites_the_host_is_not_reached()
+    public async Task OwnAddressWhoseProxyRewritesTheHost_IsNotReached()
     {
         var proxy = new OwnProxy { Host = static _ => "backend.internal" };
         await using var fixture = OnHost(proxy: proxy);
@@ -265,7 +265,7 @@ public sealed class MobileOwnAddressTests
     }
 
     [TestMethod]
-    public async Task try_again_serves_once_the_own_address_is_fixed()
+    public async Task TryAgain_ServesOnceTheOwnAddressIsFixed()
     {
         var down = true;
         await using var fixture = OnHost(proxy: new OwnProxy { Before = _ => down ? throw new HttpRequestException("down") : Task.CompletedTask });
@@ -285,7 +285,7 @@ public sealed class MobileOwnAddressTests
     }
 
     [TestMethod]
-    public async Task own_address_that_is_refused_is_not_kept_for_another_network()
+    public async Task OwnAddressThatIsRefused_IsNotKeptForAnotherNetwork()
     {
         await using var fixture = OnHost();
         var port = FreePort.Next();
@@ -301,7 +301,7 @@ public sealed class MobileOwnAddressTests
     }
 
     [TestMethod]
-    public async Task own_address_with_a_password_sent_with_tailscale_is_refused_and_not_written()
+    public async Task OwnAddressWithAPasswordSentWithTailscale_IsRefusedAndNotWritten()
     {
         await using var fixture = new Fixture(new FakeTailscaleCli(installed: false));
         var port = FreePort.Next();
@@ -317,7 +317,7 @@ public sealed class MobileOwnAddressTests
     }
 
     [TestMethod]
-    public async Task own_address_is_not_offered_on_a_node()
+    public async Task OwnAddress_IsNotOfferedOnANode()
     {
         var port = FreePort.Next();
         await using var node = OnHost(PluginFrontends.Node);
