@@ -256,9 +256,10 @@ function setSecret(name: string, value: string) {
 }
 
 const epoch = "12345678-1234-1234-1234-123456789abc";
+let thisComputerChange: Partial<ThisComputerView> = {};
 const thisComputerApi = { ...machines, ...api, list: async () => ({ status: "ok", hostEpoch: epoch, machines: [] }),
   thisComputer: async (): Promise<ThisComputerView> => ({ status: "ok", visible: false, listening: false, name: "desktop", words: null,
-    port: 2587, addresses: [], tailnet: null, problem: null, devices: [], reachable: false, servers: [], network: null, pairBothWays: true }) };
+    port: 2587, addresses: [], tailnet: null, problem: null, devices: [], reachable: false, servers: [], network: null, vpn: false, pairBothWays: true, ...thisComputerChange }) };
 const managedSettingsApi: NonNullable<Parameters<typeof MachinesSettings>[0]["api"]> = { ...thisComputerApi,
   list: async () => ({ status: "ok", hostEpoch: epoch, machines: [machine("managed", "build-box", ["view", "drive", "start", "manage"])] }),
   moveSettings: async () => ({ status: "ok", receiveMoves: false, machineName: "desktop" }),
@@ -270,6 +271,7 @@ function Fixture() {
   const [focusTicket, setFocusTicket] = useState(0);
   Object.assign(window, { machineFixture: { calls, show: setShown, oldNode: () => { oldNode = true; },
     refreshMachinePage: () => setFocusTicket(ticket => ticket + 1),
+    thisComputer: (change: Partial<ThisComputerView>) => { thisComputerChange = change; setShown("this-computer"); setFocusTicket(ticket => ticket + 1); },
     // The phone scanned the code: it connected and the code ended; the page reads it at its next poll.
     phoneConnects: () => { nodeMobile.phones++; nodeMobile.code = false; },
     refuseEnable: () => { nodeMobile.enableRefused = true; },
@@ -277,7 +279,7 @@ function Fixture() {
   // A node whose connection to a server it joined fails after its .NET runtime was replaced under it: only the node knows why.
   managedServers = shown === "joinable" ? [{ name: "Work", state: "disconnected",
     message: "transport_error Could not load file or assembly 'System.Net.WebSockets.Client, Version=10.0.0.0'." }] : [];
-  if (shown === "this-computer") return <MachinesSettings epoch={epoch} api={thisComputerApi} />;
+  if (shown === "this-computer") return <MachinesSettings key={focusTicket} epoch={epoch} api={thisComputerApi} />;
   if (shown === "settings-managed") return <MachinesSettings epoch={epoch} api={managedSettingsApi} focus={{ id: "managed", ticket: focusTicket }} />;
   return <MachinePage key={shown} epoch={epoch} api={api}
     machine={shown === "managed" ? machine("managed", "build-box", ["view", "drive", "start", "manage"])

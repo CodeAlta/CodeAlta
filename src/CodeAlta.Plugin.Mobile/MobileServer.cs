@@ -26,8 +26,14 @@ internal sealed record MobileServerOptions
     /// <summary>Gets whether to use the developer instance's cookie on the shared hostname.</summary>
     public bool IsDeveloper { get; init; }
 
+    /// <summary>Gets whether the publication requires secure cookies even when a proxy rewrites its headers. Defaults to secure.</summary>
+    public Func<bool> RequireSecureCookies { get; init; } = static () => true;
+
     /// <summary>Gets the host names the requests may name, beside the loopback ones: the name of this computer on the tailnet, with its port.</summary>
     public required Func<IReadOnlyCollection<string>> Hosts { get; init; }
+
+    /// <summary>Gets the id of the page in this run, which the check of the owner's address compares.</summary>
+    public string PageId { get; init; } = "";
 
     /// <summary>Gets the files of the application's page, where the page of the phones is.</summary>
     public required IPluginAppFileService Files { get; init; }
@@ -72,6 +78,9 @@ internal sealed partial class MobileServer : IAsyncDisposable
 {
     /// <summary>The cookie a phone signs in with.</summary>
     internal const string CookieName = "alta_mobile";
+
+    // @law: this path answers without a key, so it says nothing but which page this is.
+    internal const string ReachPath = "/api/reach";
 
     /// <summary>What the page of the phones may do: its own scripts and requests, inline styles (the diagrams), nothing else.</summary>
     internal const string PagePolicy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; "
@@ -157,12 +166,16 @@ internal sealed partial class MobileServer : IAsyncDisposable
         {
             var body = await BodyAsync(context.Request, ct).ConfigureAwait(false);
             if (body is null || await _options.Access.SignInAsync(MobileAlta.Text(body, "token"), ct).ConfigureAwait(false) is not { } key) return Results.Unauthorized();
+            var https = context.Request.Headers.Origin.ToString().StartsWith("https://", StringComparison.OrdinalIgnoreCase);
             context.Response.Cookies.Append(PhoneCookieName, key, new CookieOptions
             {
-                HttpOnly = true, SameSite = SameSiteMode.Strict, Secure = !IsLoopback(context.Request.Host.Host), Path = "/", MaxAge = TimeSpan.FromDays(30),
+                HttpOnly = true, SameSite = SameSiteMode.Strict,
+                Secure = _options.RequireSecureCookies() || https || !IsLoopback(context.Request.Host.Host), Path = "/", MaxAge = TimeSpan.FromDays(30),
             });
             return Json(new JsonObject { ["key"] = key });
         });
+
+        app.MapGet(ReachPath, () => Results.Text(_options.PageId));
 
         var api = app.MapGroup("/api").AddEndpointFilter(async (invocation, next) =>
         {
@@ -432,7 +445,7 @@ internal sealed partial class MobileServer : IAsyncDisposable
     {
         if (!host.HasValue) return false;
         if (IsLoopback(host.Host)) return host.Port == _options.Port;
-        return _options.Hosts().Contains(host.Value, StringComparer.OrdinalIgnoreCase);
+        return _options.Hosts().Contains(host.ToUriComponent(), StringComparer.OrdinalIgnoreCase);
     }
 
     private static bool IsLoopback(string host) => host is "127.0.0.1" or "localhost" or "[::1]";

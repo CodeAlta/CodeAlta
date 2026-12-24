@@ -64,6 +64,7 @@ internal sealed class DesktopNode : IAsyncDisposable
     private readonly TrustedDeviceStore _trusted;
     private readonly Lazy<FleetAgentSessions> _agentSessions;
     private readonly SemaphoreSlim _changes = new(1, 1);
+    private readonly Lock _published = new();
     private DesktopNodeSettings _settings;
     private DeviceIdentity? _identity;
     private FleetNodeService? _service;
@@ -71,9 +72,11 @@ internal sealed class DesktopNode : IAsyncDisposable
     // Ends the relayed channels when the person no longer lets the servers reach this computer; null while they do not.
     private CancellationTokenSource? _relays;
     private IReadOnlyList<string> _addresses = [];
+    private IReadOnlyList<string> _tailnetAddresses = [];
     private string? _problem;
     private string? _tailnet;
     private string? _network;
+    private bool _onVpn;
     private bool _disposed;
 
     /// <summary>Creates the node of this computer; it listens once <see cref="StartAsync"/> finds it turned on.</summary>
@@ -118,6 +121,10 @@ internal sealed class DesktopNode : IAsyncDisposable
 
     /// <summary>Gets the name of the private network <see cref="TailnetName"/> is on, such as <c>Tailscale</c>; null otherwise.</summary>
     public string? NetworkName => Volatile.Read(ref _network);
+
+    public Func<IPEndPoint, FleetListenerDescription> DescribeListener { get; init; } = FleetListenAddresses.DescribeListener;
+
+    public bool OnVpn => Volatile.Read(ref _onVpn);
 
     /// <summary>
     /// Gets the policies of the servers of this computer, as it verified them: the work their relays or the paired computers start
@@ -364,8 +371,15 @@ internal sealed class DesktopNode : IAsyncDisposable
     public DesktopNodePairing CreatePairing()
     {
         // A link names where this computer listens: the node API alone, which its servers relay to, makes none.
-        if (Volatile.Read(ref _listener) is null || Volatile.Read(ref _service) is not { } service)
+        if (Volatile.Read(ref _listener) is not { } listener || Volatile.Read(ref _service) is not { } service)
             throw new InvalidOperationException("This computer does not listen: let your other computers pair with it first.");
+        var described = DescribeListener(listener.LocalEndPoint);
+        lock (_published)
+        {
+            if (!ReferenceEquals(Volatile.Read(ref _listener), listener)) throw new InvalidOperationException("This computer stopped listening.");
+            Publish(described);
+        }
+
         var (offer, outcome) = service.Pairing.CreateOffer(Name, Addresses, LinkLifetime, manages: false, bothWays: PairBothWays && PairedBack is not null);
         _ = outcome.ContinueWith(_ => Changed?.Invoke(), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         return new DesktopNodePairing(offer.ToUri(), offer.Fingerprint.ToShortWords(), offer.ExpiresAt, offer.Addresses);
@@ -544,7 +558,7 @@ internal sealed class DesktopNode : IAsyncDisposable
         try
         {
             var listener = FleetDirectListener.Start(new IPEndPoint(ListenAddress, port), service.ServeAsync);
-            Volatile.Write(ref _addresses, FleetListenAddresses.Describe(listener.LocalEndPoint));
+            Publish(DescribeListener(listener.LocalEndPoint));
             Volatile.Write(ref _listener, listener);
             Log(false, $"This computer listens for its paired computers on port {listener.LocalEndPoint.Port}.");
             // Found beside the start, which does not wait for Tailscale to answer.
@@ -566,14 +580,31 @@ internal sealed class DesktopNode : IAsyncDisposable
         Log(false, "This computer no longer serves the channels its servers relay.");
     }
 
+    private void Publish(FleetListenerDescription described)
+    {
+        Volatile.Write(ref _addresses, AfterTailnet(described.Addresses));
+        Volatile.Write(ref _onVpn, described.OnVpn);
+    }
+
+    private string[] AfterTailnet(IEnumerable<string> addresses)
+        => [.. Volatile.Read(ref _tailnetAddresses).Concat(addresses).Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(PairingPayload.IsValidAddress).Take(PairingPayload.MaxAddresses)];
+
     private async Task StopListeningCoreAsync()
     {
-        var listener = Volatile.Read(ref _listener);
-        Volatile.Write(ref _listener, null);
-        Volatile.Write(ref _addresses, []);
-        Volatile.Write(ref _problem, null);
-        Volatile.Write(ref _tailnet, null);
-        Volatile.Write(ref _network, null);
+        FleetDirectListener? listener;
+        lock (_published)
+        {
+            listener = Volatile.Read(ref _listener);
+            Volatile.Write(ref _listener, null);
+            Volatile.Write(ref _addresses, []);
+            Volatile.Write(ref _tailnetAddresses, []);
+            Volatile.Write(ref _problem, null);
+            Volatile.Write(ref _tailnet, null);
+            Volatile.Write(ref _network, null);
+            Volatile.Write(ref _onVpn, false);
+        }
+
         if (listener is null) return;
         await listener.DisposeAsync().ConfigureAwait(false);
         Log(false, "This computer no longer listens for its paired computers.");
@@ -599,16 +630,21 @@ internal sealed class DesktopNode : IAsyncDisposable
             return;
         }
 
-        if (tailnet is null || !ReferenceEquals(Volatile.Read(ref _listener), listener)) return;
+        if (tailnet is null) return;
         var port = listener.LocalEndPoint.Port;
         var first = new List<string>();
         if (!IPAddress.TryParse(tailnet.Name, out _)) first.Add($"{tailnet.Name}:{port}");
         first.AddRange(tailnet.Addresses.Where(address => address.AddressFamily == ListenAddress.AddressFamily || ListenAddress.Equals(IPAddress.IPv6Any))
             .Select(address => FleetDirectConnector.Format(address, port)));
-        Volatile.Write(ref _addresses, [.. first.Concat(Volatile.Read(ref _addresses)).Distinct(StringComparer.OrdinalIgnoreCase)
-            .Where(PairingPayload.IsValidAddress).Take(PairingPayload.MaxAddresses)]);
-        Volatile.Write(ref _network, tailnet.Network);
-        Volatile.Write(ref _tailnet, tailnet.Name);
+        lock (_published)
+        {
+            if (!ReferenceEquals(Volatile.Read(ref _listener), listener)) return;
+            Volatile.Write(ref _tailnetAddresses, first);
+            Volatile.Write(ref _addresses, AfterTailnet(Volatile.Read(ref _addresses)));
+            Volatile.Write(ref _network, tailnet.Network);
+            Volatile.Write(ref _tailnet, tailnet.Name);
+        }
+
         Log(false, $"This computer is reached on {tailnet.Network} as {tailnet.Name}.");
         Changed?.Invoke();
     }

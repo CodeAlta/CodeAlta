@@ -30,7 +30,7 @@ those that name `Node` run on a node; `altacli` never starts a plugin that names
 | `altanode install [--user \| --system [--account <name> [--password-stdin]]] [run options] [--dry-run]` | Installs and starts the service of this OS (below), which runs `altanode run` with the options given. `--dry-run` prints the definition and the commands. |
 | `altanode uninstall [--system [--account <name>]]` | Stops and removes the service; keeps the profile. |
 | `altanode secrets key-file` | Moves the key of the node's secrets from the Keychain or libsecret into a private file, for a node started at boot. |
-| `altanode pair` | Shows a pairing code and QR code (in the terminal) for a desktop to scan. The first slice prints the `codealta-pair://` link only, and waits until a device redeems it or it expires. |
+| `altanode pair` | Shows a pairing code and QR code (in the terminal) for a desktop to scan. The first slice prints the `codealta-pair://` link only, and waits until a device redeems it or it expires. When the node runs with `--listen-all`, each new link refreshes its private-network presence (Tailscale first) and adapter addresses, with other connected VPNs before local addresses. |
 | `altanode join <server-url> [--token <enrollment>]` | Enrolls in a fleet: with an enrollment token, or by a device code a person approves. |
 | `altanode status` | Where the node listens, its paired devices, the sessions at work, its versions and its update, the service, and whether it will still run after a restart or a logout. Later: the fleet connections, the providers' readiness. |
 | `altanode logs [--follow] [--lines <n>]` | The node's log (`logs/altanode.log`), followed across its daily rolls. |
@@ -287,7 +287,8 @@ secret is accepted and its setting still allows it, and says so in the answer. T
 that the first connection back is accepted; a refused secret or a one-way answer takes it back. The single six-word check
 covers both keys, and each side revokes or narrows the other on its own. On a private network that says where it is (Tailscale, or one a plugin brings:
 [plugins](../plugins.md)), its links name it there first, so that a laptop away
-from home reaches it. When it exits, it is offline. A machine that must stay reachable runs `altanode`, and the desktop
+from home reaches it. Any other VPN the computer is connected to, when it starts listening or when a link is made, is told from its network adapters
+alone, and its address comes next: container, virtual machine and mobile broadband adapters are not VPNs. When it exits, it is offline. A machine that must stay reachable runs `altanode`, and the desktop
 opens it in client mode ([architecture](architecture.md#the-desktop-one-session-host-abstraction)).
 
 A desktop linked to a server is reached through its relay too, once the person lets it be (**Let my other computers reach

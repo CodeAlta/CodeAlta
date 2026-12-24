@@ -1,5 +1,5 @@
 import { useEffect, useState, type KeyboardEvent } from "react";
-import { Button, Callout, Card, NumericInput, Radio, RadioGroup, Switch, type Intent } from "@blueprintjs/core";
+import { Button, Callout, Card, InputGroup, NumericInput, Radio, RadioGroup, Switch, type Intent } from "@blueprintjs/core";
 import { ActivitySpinner } from "../../ActivitySpinner";
 import { AppIcon } from "../../AppIcon";
 import { ConfirmPopover } from "../../ConfirmPopover";
@@ -23,6 +23,7 @@ type Notice = Readonly<{ text: string; intent: Intent }>;
 type ProviderPage = Readonly<{
   /** Its name: a brand as it is, or words of the page. */
   name: string;
+  label?: MessageKey;
   help?: MessageKey;
   /** The line of a network the page has no words for, in the words of the network. */
   description?: string;
@@ -40,6 +41,10 @@ const pages: Readonly<Record<string, ProviderPage>> = {
   devtunnel: {
     name: "Dev Tunnels", address: "Address of the Dev Tunnel", unserved: "Not served through Dev Tunnels", apply: "Apply to open the Dev Tunnel.",
     help: "Any phone opens the page through a Dev Tunnel, signed in with your GitHub account. This computer needs the devtunnel command line.",
+  },
+  "own-address": {
+    name: "own-address", label: "My own HTTPS address", address: "Address of the page", unserved: "Not served", apply: "Apply to show the QR code of your address.",
+    help: "Run a reverse proxy on this computer to serve your HTTPS address and forward to the port below. This computer and the phone must trust its certificate. Keep the address inside your VPN.",
   },
 };
 
@@ -115,7 +120,7 @@ export function MobileSettings({ api, onOpenMobile }: { api: MobileSettingsApi; 
       aria-describedby={problem ? "mobile-settings-port-problem" : undefined} inputClassName="mobile-settings-port"
       onValueChange={(_value, text) => onEdit(text)} onKeyDown={enter} />;
   const portNotice = (portProblem || httpsProblem) && <p id="mobile-settings-port-problem" className="settings-field-help" role="alert">{t("A port is a number from 1024 to 65535.")}</p>;
-  const name = (id: string) => pageOf(id, settings.providers).name;
+  const name = (id: string) => { const named = pageOf(id, settings.providers); return named.label ? t(named.label) : named.name; };
   // The address card follows the provider chosen on the page; until it is applied, the address of the other provider is not this one.
   const applied = provider === settings.provider.id;
   const served = !!settings.address;
@@ -140,6 +145,10 @@ export function MobileSettings({ api, onOpenMobile }: { api: MobileSettingsApi; 
           {settings.providers.map(network => <Radio key={network.id} value={network.id} label={name(network.id)} />)}
         </RadioGroup>
       </Field>
+      {shown.includes("ownAddress") && <Field setting="plugins.mobile.own_address" label={t("Your HTTPS address")} htmlFor="mobile-settings-own-address">
+        <InputGroup id="mobile-settings-own-address" type="url" value={fields.ownAddress} disabled={busy} maxLength={512} spellCheck={false} placeholder="https://desk.example"
+          onChange={event => edit({ ownAddress: event.target.value })} onKeyDown={enter} />
+      </Field>}
       <Field setting="plugins.mobile.port" label={t("Port on this computer")} htmlFor="mobile-settings-port" notice={!shown.includes("httpsPort") && portNotice}>
         {portField("mobile-settings-port", fields.port, portProblem, text => edit({ port: text }))}
       </Field>

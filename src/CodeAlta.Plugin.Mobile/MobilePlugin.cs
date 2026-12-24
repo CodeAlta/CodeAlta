@@ -65,6 +65,7 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
 
     // The networks of the tests; null for those of the host.
     private readonly Func<IReadOnlyList<IPrivateNetworkProvider>>? _networks;
+    private readonly OwnAddressNetwork _ownAddress;
     private readonly bool _hasConversationIndex;
     private readonly MobileLive _live;
     private readonly MobilePushEvents _pushEvents = new();
@@ -108,6 +109,7 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
     internal MobilePlugin(Func<IReadOnlyList<IPrivateNetworkProvider>>? networks, bool hasConversationIndex = true)
     {
         _networks = networks;
+        _ownAddress = new OwnAddressNetwork(() => _settings.OwnAddress, () => OwnAddressHandler?.Invoke());
         _hasConversationIndex = hasConversationIndex;
         _live = new MobileLive { SteerProbe = CanSteerAsync };
     }
@@ -117,7 +119,10 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
 
     /// <summary>The networks that publish the view, in the order the settings page offers them.</summary>
     internal IReadOnlyList<IPrivateNetworkProvider> Networks()
-        => [.. (_networks?.Invoke() ?? Services.PrivateNetworks.Providers).Where(static network => network.Capabilities.HasFlag(PrivateNetworkCapabilities.Publish))];
+        => [.. (_networks?.Invoke() ?? HostNetworks()).Where(static network => network.Capabilities.HasFlag(PrivateNetworkCapabilities.Publish))];
+
+    private IReadOnlyList<IPrivateNetworkProvider> HostNetworks()
+        => Context.Host.Frontend == PluginFrontends.Desktop ? [.. Services.PrivateNetworks.Providers, _ownAddress] : Services.PrivateNetworks.Providers;
 
     // The network of an id, or null when this computer has none with it now (a plugin that brings it may not run yet).
     private IPrivateNetworkProvider? NetworkOf(string id) => Networks().FirstOrDefault(network => string.Equals(network.Id, id, StringComparison.OrdinalIgnoreCase));
@@ -154,6 +159,8 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
 
     /// <summary>Gets the port a developer instance serves on, whatever the settings say; the tests give a free one.</summary>
     internal int DeveloperPort { get; init; } = DefaultDeveloperPort;
+
+    internal Func<HttpMessageHandler>? OwnAddressHandler { get; init; }
 
     // The developer instance always serves its own port, without changing either saved port.
     private int Served(int port) => Context.Host.IsDeveloper ? DeveloperPort : port;
@@ -284,7 +291,10 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
         _machines = machines;
         var server = new MobileServer(new MobileServerOptions
         {
-            Port = port, Access = _access!, IsDeveloper = Context.Host.IsDeveloper, Hosts = () => _state.PublicHost is { } host ? [host] : [],
+            Port = port, Access = _access!, IsDeveloper = Context.Host.IsDeveloper, PageId = _ownAddress.PageId,
+            // An own-address proxy may strip Origin and replace Host; its cookies still travel over HTTPS only.
+            RequireSecureCookies = () => _settings.Mode == OwnAddressNetwork.ProviderId || _network is OwnAddressNetwork,
+            Hosts = () => (_state.PublicHost ?? _ownAddress.CheckedHost) is { } host ? [host] : [],
             Files = Services.AppFiles, Sessions = sessions, Api = api, Search = new MobileSearch(Services.Alta, sessions, _hasConversationIndex),
             Asks = asks, Permissions = permissions, Live = _live, Push = _push, Machines = machines, Logger = Logger, WorkItems = !node,
         });
@@ -499,11 +509,13 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
         // The switch of the other machines, on the tab, names nothing else: the port in use is kept.
         var scopeAlone = request is { Provider: null, Port: null, HttpsPort: null, ShowOtherMachines: not null };
         if (!scopeAlone && !IsPort(request.Port)) return Settings() with { Error = $"The port on this computer must be a number from {MinimumPort} to {MaximumPort}." };
+        if (request.OwnAddress is not null && OwnAddressNetwork.Refusal(request.OwnAddress) is { } refused) return Settings() with { Error = refused };
         var id = request.Provider ?? _settings.Mode;
         var chosen = NetworkOf(id);
         if (chosen is null) return Settings() with { Error = "Phones connect through " + string.Join(" or ", Networks().Select(static network => network.DisplayName)) + "." };
         if (chosen.Capabilities.HasFlag(PrivateNetworkCapabilities.PublicPort) && request.HttpsPort is { } asked && !IsPort(asked))
             return Settings() with { Error = $"The port of {chosen.DisplayName} must be a number from {MinimumPort} to {MaximumPort}." };
+        if (chosen is OwnAddressNetwork && OwnAddressNetwork.Refusal(request.OwnAddress ?? _settings.OwnAddress) is { } refusal) return Settings() with { Error = refusal };
         MobileSettingsView view;
         var scopeOnly = false;
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -519,6 +531,7 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
             {
                 Mode = chosen.Id, Port = request.Port ?? old.Port, HttpsPort = request.HttpsPort ?? old.HttpsPort,
                 ShowOtherMachines = Context.Host.Frontend == PluginFrontends.Desktop && (request.ShowOtherMachines ?? old.ShowOtherMachines),
+                OwnAddress = request.OwnAddress ?? old.OwnAddress,
             };
             if (next == old && _provider is not null) return Settings();
             if (_provider is not null && next == old with { ShowOtherMachines = next.ShowOtherMachines })
@@ -758,6 +771,7 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
         {
             HasOtherMachines = Services.Machines.HasMachines,
             ShowOtherMachines = settings.ShowOtherMachines,
+            OwnAddress = settings.OwnAddress,
             Providers = [.. Networks().Select(static network => new MobileNetworkView(network.Id, network.DisplayName, network.Description,
                 network.Capabilities.HasFlag(PrivateNetworkCapabilities.PublicPort)))],
         };
@@ -852,7 +866,7 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
         {
             Id = SettingsCanvasId,
             Title = "Mobile",
-            Description = "How phones connect (Tailscale or Dev Tunnels), the ports of the mobile view, and the access of the phones.",
+            Description = "How phones connect, the address and ports of the mobile view, and the access of the phones.",
             Icon = "smartphone",
             Scope = PluginCanvasScope.Application,
             Placement = PluginCanvasPlacement.Settings,
@@ -980,6 +994,9 @@ internal sealed record MobileSettings
 
     /// <summary>Gets the id of the private network phones connect through: <c>tailscale</c>, <c>devtunnel</c>, or one a plugin brings.</summary>
     public string Mode { get; init; } = MobilePlugin.DefaultProvider;
+
+    /// <summary>Gets the HTTPS address of the owner that forwards to the page, as typed, for <see cref="OwnAddressNetwork"/>.</summary>
+    public string? OwnAddress { get; init; }
 }
 
 /// <summary>An action of the provider the tab asks for.</summary>
@@ -1076,7 +1093,11 @@ public interface IMobileHostControl
 /// <param name="Port">The port of the server on this computer.</param>
 /// <param name="HttpsPort">The HTTPS port on the tailnet, for Tailscale; null keeps the one of now.</param>
 /// <param name="ShowOtherMachines">Whether to lend phones this computer's remote access; null keeps the explicit choice.</param>
-internal sealed record MobileSettingsChange(string? Provider, int? Port, int? HttpsPort, bool? ShowOtherMachines = null);
+internal sealed record MobileSettingsChange(string? Provider, int? Port, int? HttpsPort, bool? ShowOtherMachines = null)
+{
+    /// <summary>Gets the HTTPS address of the owner, for <see cref="OwnAddressNetwork"/>; null keeps the one of now.</summary>
+    public string? OwnAddress { get; init; }
+}
 
 /// <summary>What the settings page shows.</summary>
 /// <param name="Port">The port of the server on this computer.</param>
@@ -1092,6 +1113,9 @@ internal sealed record MobileSettingsView(int Port, int HttpsPort, string? Addre
 
     /// <summary>Gets whether the user explicitly lent the phone this computer's remote access.</summary>
     public bool ShowOtherMachines { get; init; }
+
+    /// <summary>Gets the HTTPS address of the owner, as typed, or null.</summary>
+    public string? OwnAddress { get; init; }
 
     /// <summary>Gets why the settings that were asked for are refused, or null.</summary>
     public string? Error { get; init; }

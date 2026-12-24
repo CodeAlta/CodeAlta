@@ -88,16 +88,17 @@ public sealed partial class FleetNodeService
         }
     }
 
-    private Task<FleetPairingOffer> CreatePairingOfferAsync(FleetNodeCall call, FleetPairingCreateParams parameters, CancellationToken cancellationToken)
+    private async Task<FleetPairingOffer> CreatePairingOfferAsync(FleetNodeCall call, FleetPairingCreateParams parameters, CancellationToken cancellationToken)
     {
-        var addresses = _options.PairingAddresses();
+        var addresses = _options.PairingAddressesAsync is { } refresh
+            ? await refresh(cancellationToken).ConfigureAwait(false) : _options.PairingAddresses();
         if (addresses.Count == 0) throw new FleetException(FleetNodeErrorCodes.Unavailable, null, "The node does not listen: there is no address to pair with.");
         var lifetime = parameters.LifetimeSeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : PairingOfferService.DefaultLifetime;
         if (lifetime < TimeSpan.FromSeconds(10) || lifetime > PairingOfferService.MaxLifetime)
             throw new FleetException(FleetErrorCodes.InvalidParams, null, "A pairing code lives from 10 seconds to 24 hours.");
         var (offer, _) = Pairing.CreateOffer(_options.Name, [.. addresses.Take(PairingPayload.MaxAddresses)], lifetime, parameters.Manage);
         LogInfo($"A pairing code{(parameters.Manage ? " for a device that manages the node" : "")} was made, valid until {offer.ExpiresAt:O}.");
-        return Task.FromResult(new FleetPairingOffer(offer.ToUri(), offer.ExpiresAt, offer.Addresses));
+        return new FleetPairingOffer(offer.ToUri(), offer.ExpiresAt, offer.Addresses);
     }
 
     private async Task<FleetPairingOutcome> WaitPairingAsync(FleetNodeCall call, FleetEmpty parameters, CancellationToken cancellationToken)

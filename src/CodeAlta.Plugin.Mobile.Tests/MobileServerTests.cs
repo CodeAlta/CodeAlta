@@ -161,6 +161,26 @@ public sealed partial class MobileServerTests
     }
 
     [TestMethod]
+    [DataRow(false, "https://desk.example", true)]
+    [DataRow(false, null, false)]
+    [DataRow(true, "https://desk.example", true)]
+    [DataRow(true, null, true)]
+    public async Task TheCookieBehindALoopbackHost_UsesPublicationPolicyAndHttpsOrigin(bool requireSecure, string? origin, bool secure)
+    {
+        await using var fixture = await Fixture.StartAsync(secureCookies: requireSecure);
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/login")
+        {
+            Content = new StringContent(new JsonObject { ["token"] = fixture.Token }.ToJsonString(), Encoding.UTF8, "application/json"),
+        };
+        if (origin is not null) request.Headers.Add("Origin", origin);
+
+        using var login = await fixture.Client.SendAsync(request);
+
+        Assert.AreEqual(HttpStatusCode.OK, login.StatusCode);
+        Assert.AreEqual(secure, login.Headers.GetValues("Set-Cookie").Single().Contains("; secure", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [TestMethod]
     public async Task APageOfATimeline_IsReadFromItsEnd_AndCompressed()
     {
         await using var fixture = await Fixture.StartAsync();
@@ -902,7 +922,7 @@ public sealed partial class MobileServerTests
         /// <summary>The pairing token of the QR code.</summary>
         internal string Token => Access.PairingToken!;
 
-        internal static async Task<Fixture> StartAsync(IPluginMachineService? machines = null, Func<bool>? enabled = null, FakeSpaces? scope = null, bool workItems = true)
+        internal static async Task<Fixture> StartAsync(IPluginMachineService? machines = null, Func<bool>? enabled = null, FakeSpaces? scope = null, bool workItems = true, bool secureCookies = false)
         {
             var port = FreePort.Next();
             var alta = new FakeAlta();
@@ -928,6 +948,7 @@ public sealed partial class MobileServerTests
             var server = new MobileServer(new MobileServerOptions
             {
                 Port = port, Access = access, Hosts = () => ["desk.tail1234.ts.net:2584"], Files = files, Sessions = sessions,
+                RequireSecureCookies = () => secureCookies,
                 // An answer the session takes long to take is said pending at once: no test waits the seconds of a phone.
                 Api = api, Search = new MobileSearch(alta, sessions), Asks = mobileAsks, Permissions = mobilePermissions, Live = live, Push = push, Machines = router, Logger = XenoAtom.Logging.LogManager.GetLogger("mobile-tests"), WorkItems = workItems,
             });

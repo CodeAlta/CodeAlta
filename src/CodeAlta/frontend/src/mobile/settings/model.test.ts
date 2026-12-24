@@ -38,6 +38,19 @@ test("a port is a whole number from 1024 to 65535, and Apply sends the fields of
   assert.equal(changedSettings({ ...answer, provider: { ...answer.provider, id: "devtunnel" } }, { ...fields, provider: "devtunnel" }), null);
   assert.deepEqual([fieldsOf("tailscale"), fieldsOf("devtunnel"), fieldsOf("pigeons")], [["httpsPort"], [], []]);
 });
+test("own_address_field_is_sent_with_apply", () => {
+  const settings = readMobileSettings({ ...answer, ownAddress: null, providers: [...answer.providers, { id: "own-address", name: "My own HTTPS address", description: "", publicPort: false }] })!;
+  assert.deepEqual(fieldsOf("own-address", settings.providers), ["ownAddress"]);
+  assert.equal(draftOf(settings).ownAddress, "", "nothing was typed yet");
+  const chosen = { ...draftOf(settings), provider: "own-address", ownAddress: " https://desk.example:8443 " };
+  assert.deepEqual(changedSettings(settings, chosen), { provider: "own-address", port: 2584, ownAddress: "https://desk.example:8443" });
+  assert.deepEqual(changedSettings(settings, { ...chosen, provider: "tailscale", port: "2585" }), { provider: "tailscale", port: 2585, httpsPort: 2584 }, "another network leaves the address as the plugin has it");
+  assert.equal(changedSettings(settings, { ...chosen, provider: "tailscale" }), null, "an address typed for another network changes nothing");
+  const applied = readMobileSettings({ ...settings, provider: { ...settings.provider, id: "own-address" }, ownAddress: "https://desk.example:8443" })!;
+  assert.equal(draftOf(applied).ownAddress, "https://desk.example:8443", "the page shows the address again");
+  assert.equal(changedSettings(applied, draftOf(applied)), null, "nothing changed");
+  assert.deepEqual(changedSettings(applied, { ...draftOf(applied), ownAddress: "https://home.example" }), { provider: "own-address", port: 2584, ownAddress: "https://home.example" });
+});
 test("a network a plugin brings asks for the port of the network when the plugin says it takes one", () => {
   const settings = readMobileSettings({ ...answer, providers: [...answer.providers, { id: "acme-vpn", name: "Acme VPN", description: "Your Acme VPN.", publicPort: true }, { id: "zt", name: "Zero", publicPort: false }] })!;
   assert.deepEqual(settings.providers.map(network => network.name), ["Tailscale", "Dev Tunnels", "Acme VPN", "Zero"]);

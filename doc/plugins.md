@@ -100,7 +100,9 @@ plugins (`IPrivateNetworkSource`), in one `PrivateNetworkRegistry` of the deskto
 `Services.PrivateNetworks`. A network says where this computer is on it (`Presence`: the fleet names it so in its pairing
 links) or publishes a page of the loopback address at an HTTPS address (`Publish`: the Mobile plugin). One id names one
 network, CodeAlta's first; a network that fails is passed over, never fatal. The publisher keeps its own state through its
-host, so the Mobile plugin knows no network by name.
+host, so the Mobile plugin knows no network of the registry by name. The plugin adds one of its own on a desktop,
+`OwnAddressNetwork`: an HTTPS address of the person. It publishes nothing: it asks the address for the id its server
+made in this run, and serves only when that id comes back.
 For a server reached over SSH, the same registry recognizes its public address through `OwnsAddress`. The matching
 provider diagnoses or publishes through `IPrivateNetworkRemoteHost`; only that host knows SSH and elevation, and only
 an explicit publication request permits changes. Network-specific commands and diagnostics stay in the provider,

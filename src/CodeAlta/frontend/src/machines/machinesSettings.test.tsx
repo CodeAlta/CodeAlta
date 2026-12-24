@@ -40,7 +40,7 @@ test("a machine added through the server is one of the person's machines: listed
 });
 
 const thisComputer = (change: Partial<ThisComputerView> = {}): ThisComputerView => ({ status: "ok", visible: false, listening: false, name: "DESKTOP-ALEX", words: null,
-  port: 2587, addresses: [], tailnet: null, problem: null, devices: [], reachable: false, servers: [], network: null, pairBothWays: true, ...change });
+  port: 2587, addresses: [], tailnet: null, problem: null, devices: [], reachable: false, servers: [], network: null, vpn: false, pairBothWays: true, ...change });
 const renderThisComputer = (view: ThisComputerView) => renderToStaticMarkup(createElement(ShellLanguageContext.Provider, { value: { locale: "en", choice: "en", setLanguage: never } },
   createElement(ThisComputerBody, { view, busy: false, onVisible: never, onReachable: never, onPairBothWays: never, onPair: never, onPermission: never, onRevoke: never })));
 
@@ -62,6 +62,31 @@ test("this computer is reachable by nobody until the person lets their other com
   const blocked = renderThisComputer(thisComputer({ visible: true, listening: false, problem: "Port 2587 cannot be opened" }));
   assert.ok(blocked.includes(english("This computer cannot listen for your other computers.")), blocked);
   assert.ok(blocked.includes("Port 2587 cannot be opened"));
+});
+
+test("vpn_text_promises_the_devices_of_this_vpn_only", () => {
+  const onVpn = { visible: true, listening: true, vpn: true, addresses: ["10.8.0.2:2587", "desk:2587"] };
+  const shown = renderThisComputer(thisComputer(onVpn));
+  assert.ok(shown.includes(">VPN<"), shown);
+  assert.ok(shown.includes("Reached by the devices on this VPN."), shown);
+  assert.ok(shown.includes("Reached at 10.8.0.2:2587, desk:2587"), shown);
+  assert.ok(!shown.includes("away from home"), "a VPN reaches its own devices, no farther");
+  assert.ok(!renderThisComputer(thisComputer({ ...onVpn, vpn: false })).includes(">VPN<"), "no VPN, none named");
+  for (const locale of ["es", "fr", "de", "ja", "zh-CN"] as const)
+    assert.notEqual(translate(locale, "Reached by the devices on this VPN."), "Reached by the devices on this VPN.", locale);
+});
+
+test("without_a_vpn_it_says_so_and_lists_its_addresses_without_warning", () => {
+  const none = "This computer has no VPN connection of its own.";
+  const local = { visible: true, listening: true, addresses: ["desk:2587", "192.168.1.5:2587"] };
+  const shown = renderThisComputer(thisComputer(local));
+  assert.ok(shown.includes(none), shown);
+  assert.ok(shown.includes("Reached at desk:2587, 192.168.1.5:2587"), shown);
+  assert.ok(!shown.includes('role="alert"'), "not an error: no warning");
+  assert.ok(!renderThisComputer(thisComputer({ ...local, vpn: true })).includes(none), "on a VPN");
+  assert.ok(!renderThisComputer(thisComputer({ ...local, tailnet: "desk.tail1234.ts.net" })).includes(none), "a tailnet is a VPN too");
+  for (const locale of ["es", "fr", "de", "ja", "zh-CN"] as const)
+    assert.notEqual(translate(locale, none as Parameters<typeof translate>[1]), none, locale);
 });
 
 test("a pairing goes both ways unless the person turns it off, and the switch shows only once other computers may pair", () => {

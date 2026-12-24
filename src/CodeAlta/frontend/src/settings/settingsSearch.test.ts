@@ -114,7 +114,7 @@ test("active plugin settings pages are found in Settings search and Global Searc
   // An exact plugin-page title stays #1 in Global Search even when the plugin contributes 6+ settings on that page.
   const mobileEntries = [
     ...builtInSettings,
-    ...["connect_phone", "provider", "port", "https_port", "show_other_machines", "reset_access"].map(key => ({
+    ...["connect_phone", "provider", "own_address", "port", "https_port", "show_other_machines", "reset_access"].map(key => ({
       id: `plugins.mobile.${key}`, page: "plugin/builtin:mobile/mobile-settings", section: "Connection", label: `Mobile ${key}`,
       help: null, keywords: ["mobile"], kind: "complex" as const, choices: [], minimum: null, maximum: null, defaultValue: null,
       owner: "plugin" as const, writable: false, agents: "read" as const, scopes: ["user"] as const, applies: "now" as const,

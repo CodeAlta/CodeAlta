@@ -352,6 +352,21 @@ test("the computer that manages a machine lets agents of other machines in, spac
     }, options);
   });
 
+test("This computer shows VPN reachability and a neutral no-VPN state", { skip: !edge, timeout: testLimit(90_000) }, async () => {
+  await withCanvas(async page => {
+    await page.evaluate(`window.machineFixture.thisComputer({ visible: true, listening: true, addresses: ['desk:2587', '192.168.1.5:2587'] })`);
+    await page.until(`document.querySelector('.this-computer-reach')?.textContent.includes('This computer has no VPN connection of its own.')`, "no VPN");
+    assert.equal(await page.evaluate(`document.querySelector('.this-computer-reach [role=alert]')`), null);
+    await page.evaluate(`window.machineFixture.thisComputer({ visible: true, listening: true, vpn: true, addresses: ['10.8.0.2:2587', 'desk:2587'] })`);
+    await page.until(`document.querySelector('.this-computer-reach')?.textContent.includes('Reached by the devices on this VPN.')`, "the VPN");
+    assert.equal(await page.evaluate(`document.querySelector('.this-computer-reach').textContent.includes('no VPN connection')`), false);
+    await page.evaluate(`window.machineFixture.thisComputer({ visible: true, listening: true, tailnet: 'desk.tail.example', network: 'Tailscale', addresses: ['desk.tail.example:2587'] })`);
+    await page.until(`document.querySelector('.this-computer-reach')?.textContent.includes('On your private network as desk.tail.example')`, "Tailscale");
+    assert.equal(await page.evaluate(`document.querySelector('.this-computer-reach').textContent.includes('no VPN connection')`), false);
+    assert.deepEqual(page.problems, []);
+  }, options);
+});
+
 test("This computer lets its owner set the agent policy without turning on pairing", { skip: !edge, timeout: testLimit(90_000) }, async () => {
   await withCanvas(async page => {
     await page.evaluate(`window.machineFixture.show('this-computer')`);

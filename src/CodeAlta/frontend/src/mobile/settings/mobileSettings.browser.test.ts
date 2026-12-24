@@ -115,6 +115,37 @@ test("the settings page of Mobile opens the Mobile tab, shows its ports and its 
     assert.equal(await wait("document.getElementById('mobile-settings-address')?.textContent === 'Address of the Dev Tunnel'"), true);
     assert.equal(await evaluate("document.querySelector('.mobile-settings-address').textContent"), "Not served through Dev Tunnels");
 
+    // Own HTTPS: select it, edit its address, cancel, then apply. The actual plugin owns validation.
+    await evaluate(`document.querySelector('input[name="mobile-settings-mode"][value="own-address"]').click()`);
+    assert.equal(await wait("document.getElementById('mobile-settings-own-address')"), true);
+    assert.equal(await evaluate("document.getElementById('mobile-settings-https-port')"), null);
+    assert.equal(await evaluate("document.querySelector('[data-setting=\"plugins.mobile.own_address\"] label').textContent"), "Your HTTPS address");
+    assert.equal(await evaluate("document.querySelector('[data-setting=\"plugins.mobile.provider\"] .settings-field-help').textContent.includes('reverse proxy')"), true);
+    await type("mobile-settings-own-address", "https://desk.example:8443");
+    await evaluate(`${button("Cancel")}.click()`);
+    assert.equal(await wait("!document.getElementById('mobile-settings-own-address')"), true);
+    await evaluate(`document.querySelector('input[name="mobile-settings-mode"][value="own-address"]').click()`);
+    assert.equal(await wait("document.getElementById('mobile-settings-own-address')?.value === ''"), true);
+    await type("mobile-settings-own-address", " https://desk.example:8443 ");
+    await evaluate(`${button("Apply")}.click()`);
+    assert.equal(await wait("mobileSettingsFixture.state.calls.includes('own:https://desk.example:8443')"), true);
+    assert.equal(await wait("document.getElementById('mobile-settings-own-address')?.value === 'https://desk.example:8443'"), true);
+    assert.equal(await evaluate("document.querySelector('.mobile-settings-address').textContent"), "Not served");
+    assert.equal(await evaluate("[...document.querySelectorAll('.mobile-settings, .mobile-settings .bp6-card')].every(element => element.scrollWidth <= element.clientWidth)"), true);
+    // Blank stays blank; an unsupported address is refused without replacing the last saved value.
+    await type("mobile-settings-own-address", "");
+    await evaluate(`${button("Apply")}.click()`);
+    assert.equal(await wait("mobileSettingsFixture.state.calls.includes('own:')"), true);
+    await evaluate("mobileSettingsFixture.state.refuse = 'The address must start with https://.'");
+    await type("mobile-settings-own-address", "http://desk.example");
+    await evaluate(`${button("Apply")}.click()`);
+    assert.equal(await wait("document.querySelector('.mobile-settings-notice')?.textContent === 'The address must start with https://.'"), true);
+    assert.equal(await evaluate("mobileSettingsFixture.state.settings.ownAddress"), "");
+    assert.equal(await evaluate("document.getElementById('mobile-settings-own-address').value"), "http://desk.example");
+    await evaluate(`${button("Cancel")}.click()`);
+    assert.equal(await wait("document.getElementById('mobile-settings-own-address')?.value === ''"), true);
+    await evaluate("mobileSettingsFixture.state.refuse = null");
+
     // Reset access asks first, in a popover beside its button; Cancel leaves the access as it is.
     await evaluate(`${button("Reset access")}.click()`);
     assert.equal(await wait("document.querySelector('.confirm-form p')?.textContent === 'Every phone will need to scan the new code.'"), true);
