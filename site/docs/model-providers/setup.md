@@ -69,7 +69,7 @@ A session of this provider is a Claude Code session shown in CodeAlta:
 - Claude Code keeps its own system prompt, tools (`Read`, `Edit`, `Bash`...), settings, permission rules, hooks and skills. CodeAlta adds its own instructions (agent prompt, skills, `AGENTS.md`, `.alta/rules/`) and sends changes with your next prompt.
 - Claude Code normally loads project and account instructions. Set `disable_claude_mds = true` or set `CLAUDE_CODE_DISABLE_CLAUDE_MDS` to `"1"` in a Claude settings file's `env` object for CodeAlta to load them instead. User instructions include `~/.claude/CLAUDE.md` and `~/.claude/rules/`. CodeAlta follows links in user rules except to sensitive files or folders. See [who loads which files](../memory.md#claude-code-interoperability).
 - CodeAlta's tools reach it as MCP tools named `mcp__codealta__<name>`: the `alta` tool, plugin tools and the tools of the MCP servers you activated.
-- What it delegates is a [sub-agent](../sessions/delegation.md#sub-agents) of CodeAlta, which you can open, follow and stop. Claude Code's own subagent tool and workflows are not used: the subagents of `.claude/agents` and `~/.claude/agents` are [agent prompts](../prompts.md#claude-code-subagents) of CodeAlta, which a session can select or give to a sub-agent.
+- What it delegates is a [sub-agent](../sessions/delegation.md#sub-agents) of CodeAlta, which you can open, follow and stop. Claude Code's own subagent tool and workflows are not used unless you set `native_subagents = true`. Native subagents do not appear as CodeAlta sessions: you cannot open, steer or stop one as a session. A session with the shell turned off never has them. Either way, the subagents of `.claude/agents` and `~/.claude/agents` are [agent prompts](../prompts.md#claude-code-subagents) of CodeAlta, which a session can select or give to a sub-agent.
 - Its tool calls, output and diffs appear in the timeline; the session is saved, resumed, queued and steered like any other. Claude Code keeps the conversation in its transcript under `projects` of the account folder; when that transcript is gone, the session goes on in a new conversation that starts with the history CodeAlta recorded.
 - The same conversation can be continued in VS Code and in a terminal: see [Claude Code sessions in VS Code and in a terminal](../sessions/claude-code.md) and [Claude Code sessions from VS Code and terminals](../sessions/claude-code.md).
 - A permission that your Claude Code settings do not decide follows the [permission mode](../workspace/settings.md#tool-permissions) of the session. A question of Claude opens CodeAlta's question form.
@@ -94,6 +94,7 @@ permission_mode = "default"      # optional: default, acceptEdits, plan, auto, d
 anthropic_api_key = "ignore"     # optional: use or ignore ANTHROPIC_API_KEY (default: your answer in Claude Code)
 disable_claude_mds = false       # optional: true hands instruction loading to CodeAlta
 use_native_memory = false        # optional: keep Claude Code's native auto-memory instead of disabling it when CodeAlta Memory is on
+native_subagents = false         # optional: true keeps Claude Code's subagent tools; those subagents are not CodeAlta sessions
 args = ["--add-dir", "/specs"]   # optional: more arguments for the CLI
 
 [providers.claude-code.env]      # optional: variables the CLI starts with (Environment in the editor)

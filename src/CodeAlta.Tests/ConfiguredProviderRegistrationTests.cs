@@ -152,6 +152,30 @@ public sealed class ConfiguredProviderRegistrationTests
     }
 
     [TestMethod]
+    public void ClaudeCodeRegistration_GivesNativeSubagentsOfTheConfigurationFile()
+    {
+        using var temp = TestTempDirectory.Create();
+        var path = Path.Combine(temp.Path, "config.toml");
+        File.WriteAllText(path, """
+            [providers.claude]
+            type = "claude-code"
+            native_subagents = true
+            """);
+        var store = new CodeAlta.Catalog.CodeAltaConfigStore(new CodeAlta.Catalog.CatalogOptions { GlobalRoot = temp.Path });
+        var definition = store.LoadGlobalProviderDefinitions(includeDisabled: true).Single();
+
+        store.SaveGlobalProviderDefinitions([definition]);
+        Assert.IsTrue(ConfiguredModelProviderRegistryBuilder.TryCreateProviderRegistration(definition, temp.Path, null, out _, out var createRuntime));
+        var runtime = Assert.IsInstanceOfType<CodeAlta.Agent.Claude.ClaudeCodeModelProviderRuntime>(createRuntime());
+        var optionsField = runtime.GetType().GetFields(BindingFlags.Instance | BindingFlags.NonPublic)
+            .Single(static field => field.FieldType == typeof(CodeAlta.Agent.Claude.ClaudeCodeModelProviderRuntimeOptions));
+        var options = Assert.IsInstanceOfType<CodeAlta.Agent.Claude.ClaudeCodeModelProviderRuntimeOptions>(optionsField.GetValue(runtime));
+
+        StringAssert.Contains(File.ReadAllText(path), "native_subagents = true");
+        Assert.IsTrue(options.NativeSubagents);
+    }
+
+    [TestMethod]
     [DataRow("flex")]
     [DataRow("prioroty")]
     public void CodexOptions_RejectInvalidServiceTier(string tier)

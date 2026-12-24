@@ -1,4 +1,5 @@
 using CodeAlta.Agent;
+using CodeAlta.Agent.Claude;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.ModelTiers;
 using CodeAlta.Orchestration.Runtime;
@@ -89,7 +90,7 @@ internal sealed partial class GlobalConfigService
             if (state.Availability != ModelProviderAvailability.Ready || !state.Descriptor.IsEnabled) continue;
             var key = state.ProviderId.Value;
             if (scope.SpaceId is not null && !scope.IsProviderAvailable(key)) continue;
-            var subscription = state.Descriptor.ProviderType is "codex" or "codex-cli" or "claude-code";
+            var subscription = state.Descriptor.ProviderType is "codex" or "codex-cli" or ClaudeCodeModelProviderRuntime.ProviderType;
             candidates.AddRange(state.Models.Select(model => new AdaptiveProposals.Candidate(key, model.Id, subscription, model.DisplayName)));
         }
 

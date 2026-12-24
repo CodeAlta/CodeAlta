@@ -196,8 +196,9 @@ internal static class ClaudeCodeLauncher
         // A subagent of the CLI works where the user does not see it: no session, no timeline, nothing to steer or
         // stop. The model has the sessions of CodeAlta for that, and is not offered both. A session without the
         // shell runs no command either.
+        // @law: a provider with native_subagents is offered both, except in a session without the shell.
         var disallowed = new List<string>();
-        if (delegatesToSessions || key.WithoutShell) disallowed.Add(SubagentTools);
+        if ((delegatesToSessions && !options.NativeSubagents) || key.WithoutShell) disallowed.Add(SubagentTools);
         if (key.WithoutShell)
         {
             disallowed.Add(ShellTools);

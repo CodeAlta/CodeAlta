@@ -3947,6 +3947,7 @@ public sealed partial class CodeAltaConfigStore
             RejectUnsupportedField(definition, "anthropic_api_key", definition.AnthropicApiKey);
             RejectUnsupportedField(definition, "disable_claude_mds", definition.DisableClaudeMds);
             RejectUnsupportedField(definition, "use_native_memory", definition.UseNativeMemory);
+            RejectUnsupportedField(definition, "native_subagents", definition.NativeSubagents);
             RejectUnsupportedField(definition, "config_dir", definition.ConfigDir);
             RejectUnsupportedField(definition, "env", definition.Env is { Count: > 0 } ? definition.Env : null);
         }
@@ -4681,6 +4682,7 @@ public sealed partial class CodeAltaConfigStore
                !string.IsNullOrWhiteSpace(definition.AnthropicApiKey) ||
                definition.DisableClaudeMds is not null ||
                definition.UseNativeMemory is not null ||
+               definition.NativeSubagents is not null ||
                definition.RefusalFallback is not null ||
                !string.IsNullOrWhiteSpace(definition.PromptCacheTtl) ||
                !string.IsNullOrWhiteSpace(definition.ConfigDir) ||
@@ -4801,6 +4803,7 @@ public sealed partial class CodeAltaConfigStore
             AnthropicApiKey = definition.AnthropicApiKey,
             DisableClaudeMds = definition.DisableClaudeMds,
             UseNativeMemory = definition.UseNativeMemory,
+            NativeSubagents = definition.NativeSubagents,
             RefusalFallback = definition.RefusalFallback,
             PromptCacheTtl = definition.PromptCacheTtl,
             ConfigDir = definition.ConfigDir,

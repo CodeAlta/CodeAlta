@@ -95,6 +95,9 @@ internal static class ClaudeCodePrompts
     /// <param name="shellOfCodeAlta">Whether its commands run with the <c>shell_command</c> of CodeAlta.</param>
     /// <param name="scriptsRefuseChanges">Whether the session has <c>exec</c>, in a mode where the CLI decides what runs.</param>
     public static string CreateAppendSystemPrompt(string? developerInstructions, bool hasGateway, bool hasShell, bool shellOfCodeAlta, bool scriptsRefuseChanges)
+        => CreateAppendSystemPrompt(developerInstructions, hasGateway, hasShell, shellOfCodeAlta, scriptsRefuseChanges, nativeSubagents: false);
+
+    public static string CreateAppendSystemPrompt(string? developerInstructions, bool hasGateway, bool hasShell, bool shellOfCodeAlta, bool scriptsRefuseChanges, bool nativeSubagents)
     {
         const string Prefix = ClaudeCodeLauncher.McpToolPrefix;
         var builder = new StringBuilder();
@@ -140,7 +143,10 @@ internal static class ClaudeCodePrompts
             // Claude Code has a tool of its own for most of what CodeAlta does with its sessions, questions,
             // skills, plans and notes. The instructions name the way of CodeAlta without saying it wins. Its
             // subagent tool is the one it is started without (ClaudeCodeLauncher): what it delegates is a session.
-            builder.AppendLine($"- What CodeAlta has its own way for, do its way: the user sees and manages it in the CodeAlta window. That is `{GatewayTool} session` for everything you delegate (a sub-agent is a child session of CodeAlta, as the instructions describe, also for a search or a review of your own: this session has no subagent tool of Claude Code), `{GatewayTool} ask` for questions to the user, `{GatewayTool} skill` for the skills the instructions list, the plan mode and the plan files as the instructions describe them, `{GatewayTool} notes` and `{GatewayTool} reminder`, and `{GatewayTool} artifact` for a page or another artifact the user opens, reviews and shares (this session has no Artifact tool of Claude Code).");
+            var delegation = nativeSubagents && hasShell
+                ? $"`{GatewayTool} session` for what you delegate as a child session of CodeAlta, as the instructions describe (your own subagent tool of Claude Code is available too: the difference is that only a child session is visible to the user as a session, to follow, steer or stop)"
+                : $"`{GatewayTool} session` for everything you delegate (a sub-agent is a child session of CodeAlta, as the instructions describe, also for a search or a review of your own: this session has no subagent tool of Claude Code)";
+            builder.AppendLine($"- What CodeAlta has its own way for, do its way: the user sees and manages it in the CodeAlta window. That is {delegation}, `{GatewayTool} ask` for questions to the user, `{GatewayTool} skill` for the skills the instructions list, the plan mode and the plan files as the instructions describe them, `{GatewayTool} notes` and `{GatewayTool} reminder`, and `{GatewayTool} artifact` for a page or another artifact the user opens, reviews and shares (this session has no Artifact tool of Claude Code).");
             // The CLI tells the model that a background command starts it again when it ends. CodeAlta shows that
             // turn as a run, but only a process that is still there starts it: a reminder does not depend on it.
             if (hasShell)

@@ -57,6 +57,27 @@ public sealed class ClaudeCodeSessionTests
     }
 
     [TestMethod]
+    public async Task Initialize_OffersBothKindsOfSubagents_WhenTheProviderAsks()
+    {
+        using var directory = TestTempDirectory.Create();
+        var cli = new ClaudeCodeFakeCli();
+        await using var runtime = new ClaudeCodeModelProviderRuntime(cli.CreateOptions(nativeSubagents: true));
+        var alta = new AgentToolDefinition(
+            new AgentToolSpec("alta", "The live tool.", JsonDocument.Parse("""{"type":"object"}""").RootElement.Clone()),
+            static (_, _) => Task.FromResult(new AgentToolResult(true, [])));
+        await using var session = await CreateSessionAsync(runtime, directory, tools: [alta]);
+
+        await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("hello") }).WithinAsync(Timeout);
+
+        var process = SessionProcess(cli);
+        var appended = process.InitializeRequest.GetProperty("appendSystemPrompt").GetString()!;
+        CollectionAssert.Contains(process.Launch.Arguments.ToArray(), "--disallowedTools=Artifact");
+        Assert.DoesNotContain("no subagent tool of Claude Code", appended);
+        StringAssert.Contains(appended, "only a child session is visible to the user");
+        StringAssert.Contains(appended, "`alta session`");
+    }
+
+    [TestMethod]
     public async Task Initialize_AppendsTheInstructionsOfCodeAltaAndRegistersItsTools()
     {
         using var directory = TestTempDirectory.Create();
