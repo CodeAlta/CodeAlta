@@ -580,8 +580,9 @@ export function startMobile(window: Window & typeof globalThis) {
   const chartData = (id: string, seq: number): ChartData => ({ key: `${id}\n${seq}`, read: path => api.chartData(id, seq, path) });
   const readsFiles = (id: string | null) => !!id && abilityFor(id).offers("linked-files");
   const blocksView = createTimelineView({
-    document, fill: (element, text, redraw, seq) => {
-      const drawn = markdown.fill(element, text, redraw, seq === undefined || !detail.id || !readsFiles(detail.id) ? undefined : { chartData: chartData(detail.id, seq) });
+    document, fill: (element, text, redraw, seq, userMessage) => {
+      const drawn = markdown.fill(element, text, redraw, { userMessage,
+        chartData: seq !== undefined && detail.id && readsFiles(detail.id) ? chartData(detail.id, seq) : null });
       dressTasks(element);
       return drawn;
     }, session: () => detail.id,

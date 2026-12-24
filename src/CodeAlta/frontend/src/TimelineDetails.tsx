@@ -22,6 +22,7 @@ export function TimelineDetails(props: TimelineDetailsProps) {
 
 function MessageDetails({ item, current, onClose }: TimelineDetailsProps) {
   const { t } = useShellLanguage();
+  const userMessage = item.category === "user" && !item.delegated;
   const dialog = useRef<HTMLDialogElement>(null);
   const close = useRef<HTMLButtonElement>(null);
   const composing = useRef(false);
@@ -47,8 +48,8 @@ function MessageDetails({ item, current, onClose }: TimelineDetailsProps) {
     <div className="dialog-panes">
     {item.html && <section className="detail-pane"><PluginHtml html={item.html} pluginKey={item.pluginKey} script={{ path: item.script ?? null, problem: item.scriptProblem ?? null }} onCommand={onClose} /></section>}
     {item.summary && !item.html && <section className="detail-pane"><CodePreview text={item.summary} /></section>}
-    {item.markdown && item.category !== "file" && <section className="detail-pane"><MarkdownContent source={item.markdown} timelineCodeBlocks /></section>}
-    {item.detailMarkdown && item.category !== "file" && item.detailMarkdown !== item.markdown && <section className="detail-pane"><MarkdownContent source={item.detailMarkdown} timelineCodeBlocks /></section>}
+    {item.markdown && item.category !== "file" && <section className="detail-pane"><MarkdownContent source={item.markdown} userMessage={userMessage} timelineCodeBlocks /></section>}
+    {item.detailMarkdown && item.category !== "file" && item.detailMarkdown !== item.markdown && <section className="detail-pane"><MarkdownContent source={item.detailMarkdown} userMessage={userMessage} timelineCodeBlocks /></section>}
     {item.detailSections?.map((detail, index) => <section className="detail-pane plugin-detail" key={index}><h3>{detail.header}</h3>
       {detail.html ? <PluginHtml html={detail.html} pluginKey={item.pluginKey} onCommand={onClose} /> : <MarkdownContent source={detail.markdown ?? ""} timelineCodeBlocks />}</section>)}
     {item.toolFields?.map(field => field.path === "diff"

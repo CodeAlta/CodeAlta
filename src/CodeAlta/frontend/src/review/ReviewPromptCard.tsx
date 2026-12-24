@@ -29,6 +29,6 @@ export function ReviewPromptCard({ summary, text, onOpenLink }: { summary: Revie
       <AppIcon name={open ? "chevronDown" : "chevronRight"} size={13} />
       <span className="sr-only">{t(open ? "Hide the review" : "Show the review")}</span>
     </button>
-    {open && <div id={id} className="review-prompt-body"><MarkdownContent source={text} timelineCodeBlocks onOpenLink={onOpenLink} /></div>}
+    {open && <div id={id} className="review-prompt-body"><MarkdownContent source={text} userMessage timelineCodeBlocks onOpenLink={onOpenLink} /></div>}
   </div>;
 }

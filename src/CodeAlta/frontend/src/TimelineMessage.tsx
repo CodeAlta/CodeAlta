@@ -103,6 +103,8 @@ export const TimelineMessage = memo(function TimelineMessage({ item, canInspect,
   rowKey, onOpenTool, toolOutputs, onBranch }: TimelineMessageProps) {
   const { t, locale } = useShellLanguage();
   const job = item.jobResult;
+  // Agent deliveries and job results use the user role for transport, but keep their authored rendering.
+  const userMessage = item.category === "user" && !item.delegated && !job;
   toolTile ||= !!job;
   // The row of a system prompt is one line that opens its window, wherever it is pressed.
   const prompt = item.prompt;
@@ -375,7 +377,7 @@ export const TimelineMessage = memo(function TimelineMessage({ item, canInspect,
         <div id={bodyId}>{expanded ? <MarkdownContent source={shownBody ?? body} timelineCodeBlocks onOpenLink={messageLink} />
           : <p className="long-message-preview">{t("Preview (plain text):")} {plainTextPreview(body)}…</p>}</div>
       </> : reviewSummary && body ? <ReviewPromptCard summary={reviewSummary} text={body} onOpenLink={messageLink} />
-        : shownBody && <MarkdownContent source={shownBody} timelineCodeBlocks onOpenLink={messageLink} skillMentions={item.category === "user" ? item.skills : undefined} />)}
+        : shownBody && <MarkdownContent source={shownBody} userMessage={userMessage} timelineCodeBlocks onOpenLink={messageLink} skillMentions={item.category === "user" ? item.skills : undefined} />)}
       {shortened && !compact && <WholeMessageNote state={whole.state} load={whole.load} />}
       {item.images && <TimelineImages images={item.images} source={imageSource} />}
       {item.attachments && <AttachedFileChips attachments={item.attachments} />}

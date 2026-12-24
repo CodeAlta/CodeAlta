@@ -25,7 +25,7 @@ export type TimelineViewOptions = Readonly<{
    * Renders Markdown into an element; `redraw` is called once a diagram of it is drawn. Says whether it has a diagram. `seq` is the
    * sequence number of the message, whose charts read the data files it names.
    */
-  fill: (element: HTMLElement, text: string, redraw: () => void, seq?: number) => boolean;
+  fill: (element: HTMLElement, text: string, redraw: () => void, seq?: number, userMessage?: boolean) => boolean;
   /** The session the timeline shows. */
   session: () => string | null;
   /** What the machine of the session offers (`linked-files`...); absent: everything. */
@@ -130,10 +130,12 @@ export function createTimelineView(options: TimelineViewOptions) {
   }
 
   function fillMessage(content: HTMLElement, block: MessageBlock, text: string): boolean {
-    const redraw = () => { options.fill(content, text, redraw, block.seq); dressLinkedImages(content, block); };
-    const diagram = options.fill(content, text, redraw, block.seq);
-    dressLinkedImages(content, block);
-    return diagram;
+    const redraw = (): boolean => {
+      const diagram = options.fill(content, text, redraw, block.seq, block.role === "user" && !block.host);
+      dressLinkedImages(content, block);
+      return diagram;
+    };
+    return redraw();
   }
 
   // ---- Messages ----

@@ -58,8 +58,10 @@ type ViewedPicture = Readonly<{ address: string; title: string; image: MarkdownI
  * A text of Markdown, rendered through the sanitizing boundary. A message breaks its lines where its text does;
  * a `document` (a file, the instructions of a skill) is wrapped in its source, and its lines follow each other.
  */
-export function MarkdownContent({ source, timelineCodeBlocks = false, document: asDocument = false, sourceLines = false, onOpenLink, webImages = null, skillMentions }: {
+export function MarkdownContent({ source, timelineCodeBlocks = false, document: asDocument = false, userMessage = false, sourceLines = false, onOpenLink, webImages = null, skillMentions }: {
   source: string; timelineCodeBlocks?: boolean; document?: boolean;
+  /** Preserve literal HTML in a user's message without changing its Markdown or source. */
+  userMessage?: boolean;
   /**
    * What draws the images of the web the text shows (the text of a tracker, whose host reads them with its sign-in):
    * they are links marked as pictures, drawn once read. Without it an image of the web is its alternative text.
@@ -101,8 +103,8 @@ export function MarkdownContent({ source, timelineCodeBlocks = false, document: 
   const [drawn, setDrawn] = useState(0);
   const rendered = useMemo(() => {
     const pending = markdownPending();
-    return { html: render(source, timelineCodeBlocks, pending, { document: asDocument, sourceLines, webImages: !!webImages, terminalBlocks, expandableDiagrams, chartData }), pending };
-  }, [render, source, timelineCodeBlocks, asDocument, sourceLines, !!webImages, terminalBlocks, expandableDiagrams, chartData, appearance, drawn]);
+    return { html: render(source, timelineCodeBlocks, pending, { document: asDocument, userMessage, sourceLines, webImages: !!webImages, terminalBlocks, expandableDiagrams, chartData }), pending };
+  }, [render, source, timelineCodeBlocks, asDocument, userMessage, sourceLines, !!webImages, terminalBlocks, expandableDiagrams, chartData, appearance, drawn]);
   const html = rendered.html;
   useEffect(() => {
     const { diagrams: undrawn, charts: uncharted, math } = rendered.pending;

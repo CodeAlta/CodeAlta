@@ -32,11 +32,13 @@ export const containerInfoAttribute = "data-container-info";
  * in its source at any width: with `breaks: false` a line that follows another continues its paragraph.
  */
 export function createMarkdownParser(options: Readonly<{ breaks?: boolean;
+  /** False for user prompts: tags and generic type arguments are literal text, not authored HTML. */
+  html?: boolean;
   /** Written on each link of the Markdown that names a file, as `data-file-link`: what tells it from an `<a>` that the text wrote in HTML. */
   fileLinkMark?: string;
   /** Written on the placeholders of the formulas and the footnotes: what tells them from HTML that the text wrote. */
   placeholderMark?: string }> = {}) {
-  const md = new MarkdownIt("commonmark", { html: true, breaks: options.breaks ?? true, linkify: true, typographer: false })
+  const md = new MarkdownIt("commonmark", { html: options.html ?? true, breaks: options.breaks ?? true, linkify: true, typographer: false })
     .enable(["table", "strikethrough", "linkify"]);
   const placeholderMark = options.placeholderMark ?? "";
   markdownMath(md, placeholderMark);
@@ -123,6 +125,7 @@ export function createMarkdownParser(options: Readonly<{ breaks?: boolean;
   }, { alt: ["paragraph", "reference", "blockquote", "list"] });
   // Slide directive comments (`<!-- slide ... -->` and `<!-- include: ... -->`) render as clean visual dividers in Preview.
   md.block.ruler.before("html_block", "slide_directive", (state, startLine, _endLine, silent) => {
+    if (!md.options.html) return false;
     const pos = state.bMarks[startLine] + state.tShift[startLine];
     const max = state.eMarks[startLine];
     if (state.sCount[startLine] - state.blkIndent >= 4) return false;

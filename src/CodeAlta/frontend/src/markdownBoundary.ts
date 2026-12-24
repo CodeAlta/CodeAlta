@@ -125,6 +125,8 @@ const fileImageAttribute = "data-file-image";
  * With `sourceLines`, each block says which lines of the text it comes from, in `data-source-lines` (see `markdownSourceLines`).
  */
 export type MarkdownRenderOptions = Readonly<{ document?: boolean; sourceLines?: boolean;
+  /** A user's message keeps HTML and generic type arguments as text, while still rendering Markdown. */
+  userMessage?: boolean;
   /** Whether a code block of a shell has a button that pastes its commands in a terminal: where the window can open one. */
   terminalBlocks?: boolean;
   /** Whether the images of the web are links marked as pictures, as those of the disk: the text of a tracker, whose host reads its images. */
@@ -146,8 +148,8 @@ export function createMarkdownRenderer(view: Window & typeof globalThis, labels:
   const fileLinks = new WeakSet<Node>();
   // The placeholders of the parser (formulas) carry a mark of their own, which no text knows either.
   const placeholderMark = view.crypto?.randomUUID?.() ?? `${Math.random()}${Math.random()}`;
-  const parsers = { message: createMarkdownParser({ fileLinkMark, placeholderMark }),
-    document: createMarkdownParser({ breaks: false, fileLinkMark, placeholderMark }) };
+  // Most rows use only one mode. Create just the parsers this renderer needs.
+  const parsers: Partial<Record<"message" | "userMessage" | "document", ReturnType<typeof createMarkdownParser>>> = {};
   // The formulas drawn by this renderer, most recently used last.
   const drawnFormulas = new Map<string, string>();
   // The lines of a block are the parser's when they carry the mark of the render being sanitized, which no text knows:
@@ -599,7 +601,8 @@ export function createMarkdownRenderer(view: Window & typeof globalThis, labels:
       // The body of a document keeps the lines it has in the whole text, after its front matter.
       const frontMatterLines = frontMatterLineCount(source, body);
       const mark = options.sourceLines ? randomMark() : null;
-      const parse = options.document ? parsers.document : parsers.message;
+      const mode = options.userMessage ? "userMessage" : options.document ? "document" : "message";
+      const parse = parsers[mode] ??= createMarkdownParser({ html: mode !== "userMessage", breaks: mode !== "document", fileLinkMark, placeholderMark });
       const parsed = mark === null ? parse(body, undefined, options.webImages) : parse(body, { mark, firstLine: frontMatterLines + 1 }, options.webImages);
       const html = options.webImages ? webImageLinks(parsed) : parsed;
       let fragment: DocumentFragment;

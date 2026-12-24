@@ -15,6 +15,37 @@ test("parser output explicitly remains untrusted: useful and hostile raw HTML re
   // Safety is tested through actual MarkdownContent, not claimed by the pure parser.
 });
 
+test("user Markdown preserves the unfenced generic type and Razor markup reported in #713", () => {
+  const parse = createMarkdownParser({ html: false });
+  assert.equal(parse("Show me IApiRequest<T>"), "<p>Show me IApiRequest&lt;T&gt;</p>\n");
+  const source = "What about\n<ViewModelScope Model=@ViewModel>\n  <EditForm Model=@ViewModel.Model/>\n</ViewModelScope>";
+  const html = parse(source);
+  for (const tag of ["&lt;ViewModelScope Model=@ViewModel&gt;", "&lt;EditForm Model=@ViewModel.Model/&gt;", "&lt;/ViewModelScope&gt;"]) {
+    assert.ok(html.includes(tag), tag);
+  }
+  assert.doesNotMatch(html, /<\/?(?:ViewModelScope|EditForm)\b/);
+});
+
+test("literal user HTML does not change Markdown, escapes, autolinks or code fences", () => {
+  const source = "# Heading\n\n**bold** and *emphasis* with `IApiRequest<T>`\nnext line\n\n"
+    + "- item\n\n[link](https://example.invalid/) <https://example.invalid/>\n\n"
+    + "\\<T> &lt;T&gt;\n\n```razor\r\n<ViewModelScope Model=@ViewModel>\r\n  <EditForm Model=@ViewModel.Model/>\r\n</ViewModelScope>\r\n```\n\n"
+    + "| A | B |\n| - | - |\n| one | two |\n\n~~removed~~";
+  assert.equal(createMarkdownParser({ html: false })(source), createMarkdownParser()(source));
+});
+
+test("user HTML is text, including comments that otherwise become slide directives", () => {
+  const parse = createMarkdownParser({ html: false });
+  for (const source of ["<b>literal</b>", "<script>literal</script>", '<img src="local.png">',
+    '<!-- slide id="example" -->', "<!-- include: slides/example.md -->", "<?xml version='1.0'?>", "<!DOCTYPE html>"]) {
+    const html = parse(source);
+    assert.ok(html.includes("&lt;"), source);
+    assert.doesNotMatch(html, /<(?:b|script|img)\b|data-container|<!--|<\?/);
+  }
+  // The opt-in must not change the default parser used by assistant, tool and plugin Markdown.
+  assert.equal(createMarkdownParser()("<b>literal</b>"), "<p><b>literal</b></p>\n");
+});
+
 test("plain code preserves text/newlines without authorizing timeline attributes or language loaders", () => {
   const parse = createMarkdownParser();
   const source = "```ts\r\n<a> & \u754c\u{1f642}\r\n```\r\n\r\n    indented\n\n```bad\"class\nplain\n```";

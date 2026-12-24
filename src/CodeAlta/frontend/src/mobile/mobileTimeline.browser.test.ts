@@ -79,7 +79,7 @@ test("the phone timeline shows what the host sent as what it is, images, and the
     session("s-redis", "Research: Redis", "p1", 5, {}, { parentId: "t1" }),
   ];
   server.state.events.set("t1", [
-    event("user.message", "Why does the login page look broken?", 0, { attachments: [{ title: "login.png", mediaType: "image/png", id: "20261027-01-login.png" }, { title: "notes.txt", mediaType: "text/plain", id: "20261027-02-notes.txt" }] }),
+    event("user.message", "Why does the login page look broken?\nShow me IApiRequest<T> and <EditForm Model=@ViewModel.Model/>", 0, { attachments: [{ title: "login.png", mediaType: "image/png", id: "20261027-01-login.png" }, { title: "notes.txt", mediaType: "text/plain", id: "20261027-02-notes.txt" }] }),
     event("activity.turn.started", "turn", 1),
     event("assistant.reasoning", "**Looking at a login screen to see why it does not fit on a small phone and how to fix it properly**", 2),
     event("activity.toolcall.started", "view_image", 3, { activityId: "view-1" }),
@@ -206,6 +206,8 @@ test("the phone timeline shows what the host sent as what it is, images, and the
     assert.deepEqual(await evaluate("[...document.querySelectorAll('#timeline > li:not(.day-mark)')].map(li => li.dataset.host ? 'host:' + li.dataset.host : li.className)"),
       ["msg msg-user", "activity", "msg msg-assistant", "host:job", "host:agent", "host:host", "host:workflow"]);
     assert.equal(await evaluate("document.querySelectorAll('.msg-user').length"), 1, "only the prompt the user typed is theirs");
+    assert.ok((await evaluate<string>("document.querySelector('.msg-user .markdown-content').textContent")).includes("IApiRequest<T> and <EditForm Model=@ViewModel.Model/>"),
+      "the phone shows the same literal type arguments and tags as Desktop");
     assert.ok(!(await evaluate<string>("[...document.querySelectorAll('.msg-user')].map(e => e.textContent).join()")).includes("[CodeAlta"), "no envelope as a prompt of the user");
 
     // The first line can use the space over the facts; only the second shares it with them.
