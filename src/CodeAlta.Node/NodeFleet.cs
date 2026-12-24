@@ -41,18 +41,19 @@ internal sealed class NodeFleet : IAsyncDisposable
 
     private readonly DeviceIdentity _identity;
     private readonly FleetDirectListener? _listener;
+    private readonly Func<IReadOnlyList<string>> _addresses;
     private readonly string? _listenerFile;
     private readonly Fleet.ModelServerProviderRefresh _providerModels;
     // The watch of the configuration file, which applies a provider edited by hand.
     private IDisposable? _configurationWatch;
 
-    private NodeFleet(DeviceIdentity identity, FleetNodeService service, FleetDirectListener? listener, IReadOnlyList<string> addresses, string? listenerFile,
+    private NodeFleet(DeviceIdentity identity, FleetNodeService service, FleetDirectListener? listener, Func<IReadOnlyList<string>> addresses, string? listenerFile,
         Fleet.ModelServerProviderRefresh providerModels)
     {
         _identity = identity;
         Service = service;
         _listener = listener;
-        Addresses = addresses;
+        _addresses = addresses;
         _listenerFile = listenerFile;
         _providerModels = providerModels;
     }
@@ -66,8 +67,8 @@ internal sealed class NodeFleet : IAsyncDisposable
     /// <summary>Gets the end point the listener is bound to; null for a node that does not listen, which devices reach through its servers only.</summary>
     public IPEndPoint? EndPoint => _listener?.LocalEndPoint;
 
-    /// <summary>Gets the addresses a pairing code names, those of this machine first.</summary>
-    public IReadOnlyList<string> Addresses { get; }
+    /// <summary>Gets the addresses a pairing code made now names, that of a connected VPN first.</summary>
+    public IReadOnlyList<string> Addresses => _addresses();
 
     /// <summary>Starts the node API and its listener.</summary>
     /// <param name="node">The running node.</param>
@@ -155,7 +156,7 @@ internal sealed class NodeFleet : IAsyncDisposable
         FleetDirectListener? listener = null;
         try
         {
-            IReadOnlyList<string> addresses = [];
+            Func<IReadOnlyList<string>> addresses = static () => [];
             var trusted = new TrustedDeviceStore(catalog);
             var providers = new NodeProviders(node.Host, node.ModelCatalog) { PluginProviderTypes = node.PluginProviderTypes };
             // The programs the providers run follow the versions this release of CodeAlta pins, in the background.
@@ -163,7 +164,7 @@ internal sealed class NodeFleet : IAsyncDisposable
             service = new FleetNodeService(new FleetNodeServiceOptions
             {
                 Host = node.Host, Identity = identity, TrustedDevices = trusted, Name = name, Version = version,
-                AcceptsWork = () => node.AcceptsWork, PairingAddresses = () => addresses, RequestStop = requestStop, CloneRoot = node.Options.CloneRoot,
+                AcceptsWork = () => node.AcceptsWork, PairingAddresses = () => addresses(), RequestStop = requestStop, CloneRoot = node.Options.CloneRoot,
                 Updating = () => node.AdmissionPaused, UpdateStatus = updateStatus, Metrics = metrics, Automations = node.Automations,
                 Management = management,
                 ModelServers = modelServers,
@@ -209,11 +210,12 @@ internal sealed class NodeFleet : IAsyncDisposable
             if (listen.Enabled)
             {
                 listener = FleetDirectListener.Start(new IPEndPoint(listen.Address, listen.Port), service.ServeAsync);
-                addresses = DescribeAddresses(listener.LocalEndPoint);
+                var endPoint = listener.LocalEndPoint;
+                addresses = () => node.Options.DescribeListener(endPoint);
                 // A session in a sandbox does not reach the listener: the key of the node, which only this machine may use, drives it.
                 if (node.ReservedPorts is { } reserved) reserved.Listener = listener.LocalEndPoint.Port;
                 file = Path.Combine(catalog.FleetRoot, ListenerFileName);
-                WriteListenerFile(file, new NodeListenerFile { ProcessId = Environment.ProcessId, DeviceId = identity.DeviceId, Port = listener.LocalEndPoint.Port, Addresses = [.. addresses] });
+                WriteListenerFile(file, new NodeListenerFile { ProcessId = Environment.ProcessId, DeviceId = identity.DeviceId, Port = listener.LocalEndPoint.Port, Addresses = [.. addresses()] });
             }
 
             // The moves this node took and a stop left unfinished end by its own decisions: a committed one is installed,
@@ -276,9 +278,6 @@ internal sealed class NodeFleet : IAsyncDisposable
             return null;
         }
     }
-
-    // The addresses of a pairing code, as a desktop that other computers pair with describes its own.
-    internal static IReadOnlyList<string> DescribeAddresses(IPEndPoint endPoint) => FleetListenAddresses.Describe(endPoint);
 
     private static void WriteListenerFile(string path, NodeListenerFile file)
     {
