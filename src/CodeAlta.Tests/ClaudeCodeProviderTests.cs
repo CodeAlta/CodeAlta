@@ -304,6 +304,7 @@ public sealed class ClaudeCodeProviderTests
 
     [TestMethod]
     [DataRow(false, false, "--disallowedTools=Agent,Task,Workflow,Artifact")]
+    [DataRow(false, true, "--disallowedTools=Agent,Task,Workflow,Bash,PowerShell,Monitor,EnterWorktree,Skill,SendMessage,RemoteTrigger,Artifact")]
     [DataRow(true, false, "--disallowedTools=Artifact")]
     [DataRow(true, true, "--disallowedTools=Agent,Task,Workflow,Bash,PowerShell,Monitor,EnterWorktree,Skill,SendMessage,RemoteTrigger,Artifact")]
     public void Launcher_KeepsTheSubagentToolsOfTheCli_OnlyWhenTheProviderAsksAndTheSessionHasItsShell(bool nativeSubagents, bool withoutShell, string disallowed)

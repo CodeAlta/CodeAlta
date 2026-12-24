@@ -59,6 +59,41 @@ public sealed class ModelProviderEditorItemViewModelTests
     }
 
     [TestMethod]
+    [DataRow(null, "claude-code")]
+    [DataRow(false, "claude-code")]
+    [DataRow(true, "claude-code")]
+    [DataRow(null, "anthropic")]
+    [DataRow(false, "anthropic")]
+    [DataRow(true, "anthropic")]
+    public void ToDocument_KeepsNativeSubagentsOnlyForClaudeCode(bool? nativeSubagents, string providerType)
+    {
+        var source = new CodeAltaProviderDocument
+        {
+            ProviderKey = "claude",
+            ProviderType = "claude-code",
+            Enabled = false,
+            NativeSubagents = nativeSubagents,
+        };
+        var item = ModelProviderEditorItemViewModel.FromDocument(source);
+        item.ProviderType = providerType;
+        item.UseDefaultDisplayName = false;
+        item.DisplayName = "Edited";
+
+        var document = item.ToDocument();
+        var expected = providerType == "claude-code" ? nativeSubagents : null;
+        Assert.AreEqual(expected, document.NativeSubagents);
+        Assert.AreEqual("Edited", document.DisplayName);
+        Assert.AreEqual(nativeSubagents, source.NativeSubagents, "Editing a copy leaves the source unchanged.");
+
+        using var temp = TestTempDirectory.Create();
+        var store = new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = temp.Path });
+        store.SaveGlobalProviderDefinitions([document]);
+        var reloaded = store.LoadGlobalProviderDefinitions(includeDisabled: true).Single();
+        Assert.AreEqual(providerType, reloaded.ProviderType);
+        Assert.AreEqual(expected, reloaded.NativeSubagents);
+    }
+
+    [TestMethod]
     public void ToDocument_KeepsTheRulesThatHideModels_WhichTheEditorDoesNotShow()
     {
         var item = ModelProviderEditorItemViewModel.FromDocument(new CodeAltaProviderDocument

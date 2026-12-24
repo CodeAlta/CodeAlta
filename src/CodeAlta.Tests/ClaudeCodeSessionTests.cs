@@ -233,7 +233,9 @@ public sealed class ClaudeCodeSessionTests
     }
 
     [TestMethod]
-    public async Task ASessionWithoutTheShell_StartsTheCliWithoutItsShellTools_AndDeniesThemWithoutAsking()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ASessionWithoutTheShell_StartsTheCliWithoutItsShellTools_AndDeniesThemWithoutAsking(bool nativeSubagents)
     {
         using var directory = TestTempDirectory.Create();
         var cli = new ClaudeCodeFakeCli();
@@ -248,7 +250,7 @@ public sealed class ClaudeCodeSessionTests
             process.EmitResult("No shell here.", user);
         };
         var asked = 0;
-        await using var runtime = new ClaudeCodeModelProviderRuntime(cli.CreateOptions());
+        await using var runtime = new ClaudeCodeModelProviderRuntime(cli.CreateOptions(nativeSubagents: nativeSubagents));
         await using var session = await runtime.CreateSessionAsync(new AgentSessionCreateOptions
         {
             ProviderKey = runtime.Descriptor.ProviderId.Value,
@@ -1413,9 +1415,11 @@ public sealed class ClaudeCodeSessionTests
     }
 
     [TestMethod]
-    [DataRow(false, DisplayName = "Disabled by name")]
-    [DataRow(true, DisplayName = "Disabled by pattern")]
-    public async Task AConnectorTheSessionTurnsOff_IsDeniedBeforeTheAutomationCanApproveIt(bool usePattern)
+    [DataRow(false, false)]
+    [DataRow(true, false)]
+    [DataRow(false, true)]
+    [DataRow(true, true)]
+    public async Task AConnectorTheSessionTurnsOff_IsDeniedBeforeTheAutomationCanApproveIt(bool usePattern, bool nativeSubagents)
     {
         using var directory = TestTempDirectory.Create();
         var cli = new ClaudeCodeFakeCli();
@@ -1460,10 +1464,10 @@ public sealed class ClaudeCodeSessionTests
 
             process.EmitResult("Done.", user);
         };
-        // The automation would approve either connector call if asked.
+        // The automation would approve either connector call if asked, including with native subagents enabled.
         var hooks = new ApprovingToolHooks(SendMessage, ReadChannel);
         var asked = 0;
-        await using var runtime = new ClaudeCodeModelProviderRuntime(cli.CreateOptions());
+        await using var runtime = new ClaudeCodeModelProviderRuntime(cli.CreateOptions(nativeSubagents: nativeSubagents));
         await using var session = await runtime.CreateSessionAsync(new AgentSessionCreateOptions
         {
             ProviderKey = runtime.Descriptor.ProviderId.Value,
