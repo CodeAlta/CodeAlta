@@ -42,12 +42,12 @@ export const mobileSettingsMessages = {
     "適用すると tailnet にページが公開されます。", "应用以将页面发布到 tailnet。"],
   "My own HTTPS address": ["Mi propia dirección HTTPS", "Ma propre adresse HTTPS", "Meine eigene HTTPS-Adresse", "自分の HTTPS アドレス", "我自己的 HTTPS 地址"],
   "Your HTTPS address": ["Tu dirección HTTPS", "Votre adresse HTTPS", "Ihre HTTPS-Adresse", "あなたの HTTPS アドレス", "你的 HTTPS 地址"],
-  "Phones open an HTTPS address of yours, for example over the VPN of your router. Something of yours must answer there with a certificate the phone trusts, and forward to the port below on this computer.": [
-    "Los teléfonos abren una dirección HTTPS tuya, por ejemplo a través de la VPN de tu router. Un servicio tuyo debe responder ahí con un certificado en el que confíe el teléfono y reenviar al puerto de abajo de este equipo.",
-    "Les téléphones ouvrent une adresse HTTPS à vous, par exemple via le VPN de votre routeur. Un service à vous doit y répondre avec un certificat accepté par le téléphone, et rediriger vers le port ci-dessous de cet ordinateur.",
-    "Telefone öffnen eine eigene HTTPS-Adresse von Ihnen, zum Beispiel über das VPN Ihres Routers. Dort muss ein Dienst von Ihnen mit einem Zertifikat antworten, dem das Telefon vertraut, und an den Port unten auf diesem Computer weiterleiten.",
-    "スマートフォンは、たとえばルーターの VPN 経由で、あなたの HTTPS アドレスを開きます。そのアドレスでは、スマートフォンが信頼する証明書を使うサービスが応答し、このコンピューターの下のポートに転送する必要があります。",
-    "手机会打开你自己的 HTTPS 地址，例如通过路由器的 VPN。该地址必须由你的服务使用手机信任的证书响应，并转发到此计算机的下方端口。"],
+  "Run a reverse proxy on this computer to serve your HTTPS address and forward to the port below. This computer and the phone must trust its certificate. Keep the address inside your VPN.": [
+    "Ejecuta un proxy inverso en este equipo para servir tu dirección HTTPS y reenviar al puerto de abajo. Este equipo y el teléfono deben confiar en su certificado. Mantén la dirección dentro de tu VPN.",
+    "Lancez un proxy inverse sur cet ordinateur pour servir votre adresse HTTPS et transmettre les requêtes au port ci-dessous. Cet ordinateur et le téléphone doivent accepter son certificat. Gardez cette adresse à l’intérieur de votre VPN.",
+    "Betreiben Sie auf diesem Computer einen Reverse-Proxy, der Ihre HTTPS-Adresse bereitstellt und an den Port unten weiterleitet. Dieser Computer und das Telefon müssen seinem Zertifikat vertrauen. Halten Sie die Adresse innerhalb Ihres VPN.",
+    "このコンピューターでリバースプロキシを実行し、自分の HTTPS アドレスから下のポートへ転送してください。このコンピューターとスマートフォンの両方で証明書を信頼する必要があります。アドレスは VPN 内でのみ公開してください。",
+    "在此计算机上运行反向代理，提供你的 HTTPS 地址并转发到下方端口。此计算机和手机都必须信任其证书。请仅在你的 VPN 内提供该地址。"],
   "Apply to show the QR code of your address.": ["Aplica para mostrar el código QR de tu dirección.", "Appliquez pour afficher le code QR de votre adresse.", "Übernehmen Sie, um den QR-Code Ihrer Adresse anzuzeigen.", "適用するとアドレスの QR コードが表示されます。", "应用以显示你的地址的二维码。"],
   "Address of the page": ["Dirección de la página", "Adresse de la page", "Adresse der Seite", "ページのアドレス", "页面地址"],
   "Not served": ["No se sirve", "Non servi", "Nicht bereitgestellt", "提供されていません", "未提供"],

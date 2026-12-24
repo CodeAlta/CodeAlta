@@ -292,6 +292,8 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
         var server = new MobileServer(new MobileServerOptions
         {
             Port = port, Access = _access!, IsDeveloper = Context.Host.IsDeveloper, PageId = _ownAddress.PageId,
+            // An own-address proxy may strip Origin and replace Host; its cookies still travel over HTTPS only.
+            RequireSecureCookies = () => _settings.Mode == OwnAddressNetwork.ProviderId || _network is OwnAddressNetwork,
             Hosts = () => (_state.PublicHost ?? _ownAddress.CheckedHost) is { } host ? [host] : [],
             Files = Services.AppFiles, Sessions = sessions, Api = api, Search = new MobileSearch(Services.Alta, sessions, _hasConversationIndex),
             Asks = asks, Permissions = permissions, Live = _live, Push = _push, Machines = machines, Logger = Logger, WorkItems = !node,
@@ -864,7 +866,7 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
         {
             Id = SettingsCanvasId,
             Title = "Mobile",
-            Description = "How phones connect (Tailscale or Dev Tunnels), the ports of the mobile view, and the access of the phones.",
+            Description = "How phones connect, the address and ports of the mobile view, and the access of the phones.",
             Icon = "smartphone",
             Scope = PluginCanvasScope.Application,
             Placement = PluginCanvasPlacement.Settings,

@@ -96,9 +96,17 @@ public sealed class PrivateNetworkRegistry : IPluginPrivateNetworkService
     /// </summary>
     /// <param name="cancellationToken">Stops the search.</param>
     /// <returns>This computer on a network, or null when it is on none of them now.</returns>
-    public async Task<PrivateNetworkFound?> FindThisComputerAsync(CancellationToken cancellationToken)
+    public Task<PrivateNetworkFound?> FindThisComputerAsync(CancellationToken cancellationToken) => FindThisComputerAsync(this, cancellationToken);
+
+    /// <summary>Finds this computer through the private networks supplied by a host, in their priority order.</summary>
+    /// <param name="networks">The networks of the host.</param>
+    /// <param name="cancellationToken">Stops the search.</param>
+    /// <returns>This computer on a network, or null when none finds it.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="networks"/> is null.</exception>
+    public static async Task<PrivateNetworkFound?> FindThisComputerAsync(IPluginPrivateNetworkService networks, CancellationToken cancellationToken)
     {
-        foreach (var provider in Providers.Where(static provider => provider.Capabilities.HasFlag(PrivateNetworkCapabilities.Presence)))
+        ArgumentNullException.ThrowIfNull(networks);
+        foreach (var provider in networks.Providers.Where(static provider => provider.Capabilities.HasFlag(PrivateNetworkCapabilities.Presence)))
         {
             try
             {
@@ -111,7 +119,7 @@ public sealed class PrivateNetworkRegistry : IPluginPrivateNetworkService
             }
             catch (Exception exception) when (exception is not OutOfMemoryException)
             {
-                if (LogManager.IsInitialized) _logger.Warn(exception, $"The private network {provider.Id} could not say where this computer is.");
+                if (LogManager.IsInitialized) LogManager.GetLogger("CodeAlta.PrivateNetworks").Warn(exception, $"The private network {provider.Id} could not say where this computer is.");
             }
         }
 

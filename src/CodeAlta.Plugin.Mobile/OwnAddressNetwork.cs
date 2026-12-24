@@ -30,7 +30,11 @@ internal sealed class OwnAddressNetwork(Func<string?> address, Func<HttpMessageH
 
     public IPrivateNetworkPublisher CreatePublisher(IPrivateNetworkHost host) => new Publisher(this, address);
 
-    internal static HttpMessageHandler CreateHandler() => new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false };
+    internal static HttpMessageHandler CreateHandler() => new SocketsHttpHandler
+    {
+        AllowAutoRedirect = false, UseProxy = false, UseCookies = false, Credentials = null, PreAuthenticate = false,
+        ActivityHeadersPropagator = null,
+    };
 
     // @law: phones name the punycode form of a host in their requests, and the server lets in only the host of this address.
     internal static string? Origin(string? typed)

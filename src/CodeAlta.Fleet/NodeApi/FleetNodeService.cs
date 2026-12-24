@@ -66,6 +66,9 @@ public sealed class FleetNodeServiceOptions
     /// <summary>Gets the addresses a pairing offer names: those the node listens on, as <c>host:port</c>.</summary>
     public Func<IReadOnlyList<string>> PairingAddresses { get; init; } = static () => [];
 
+    /// <summary>Gets what refreshes the addresses for a new offer asynchronously; null uses <see cref="PairingAddresses"/>.</summary>
+    public Func<CancellationToken, Task<IReadOnlyList<string>>>? PairingAddressesAsync { get; init; }
+
     /// <summary>Gets the clock of the offers.</summary>
     public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
 

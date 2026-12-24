@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.NetworkInformation;
 using CodeAlta.Fleet.Channels;
 using CodeAlta.Fleet.Identity;
+using CodeAlta.Plugins.Abstractions;
 
 namespace CodeAlta.Node.Tests;
 
@@ -31,6 +32,69 @@ public sealed partial class NodeClientCommandTests
 
             CollectionAssert.AreEqual(new[] { "10.8.0.2", "box", "192.168.1.5", "127.0.0.1" }, await ReadPairingHostsAsync(root));
         });
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task PairingPrefersTailscaleRegardlessOfAdapterOrder(bool tailscaleFirst)
+    {
+        var endPoint = new IPEndPoint(IPAddress.Any, 2587);
+        // macOS does not identify Tailscale in the adapter name.
+        var tailscale = new FleetListenNetwork("utun4", "utun4", NetworkInterfaceType.Unknown, [IPAddress.Parse("100.64.0.7")]);
+        var addresses = FleetListenAddresses.DescribeListener(endPoint, "box", tailscaleFirst ? [tailscale, Vpn, Lan] : [Lan, Vpn, tailscale]).Addresses;
+        var network = new PairingNetwork(new("box.tail.example", [IPAddress.Parse("100.64.0.7"), IPAddress.Parse("fd7a::7")]));
+
+        var preferred = await NodeFleet.DescribePairingAddressesAsync(endPoint, addresses, network, TestContext.CancellationToken);
+
+        CollectionAssert.AreEqual(new[] { "box.tail.example:2587", "100.64.0.7:2587" }, preferred.Take(2).ToArray());
+        Assert.AreEqual(1, preferred.Count(static address => address == "100.64.0.7:2587"));
+        Assert.IsFalse(preferred.Contains("[fd7a::7]:2587"), "an IPv4 listener cannot offer IPv6");
+        Assert.AreEqual(1, network.Reads);
+        network.Presence = null;
+        CollectionAssert.AreEqual(addresses.ToArray(),
+            (await NodeFleet.DescribePairingAddressesAsync(endPoint, addresses, network, TestContext.CancellationToken)).ToArray(), "a disconnected network is not retained");
+    }
+
+    [TestMethod]
+    public async Task PairingPrivateNetwork_UsesUsableIPv6OnlyOnDualStackListeners()
+    {
+        var network = new PairingNetwork(new("box.tail.example", [IPAddress.Parse("fe80::7"), IPAddress.Parse("fd7a::7")]));
+        var addresses = new[] { "box:2587", "[fd00::2]:2587" };
+        var preferred = await NodeFleet.DescribePairingAddressesAsync(new(IPAddress.IPv6Any, 2587), addresses, network, TestContext.CancellationToken);
+        CollectionAssert.AreEqual(new[] { "box.tail.example:2587", "[fd7a::7]:2587", "box:2587", "[fd00::2]:2587" }, preferred.ToArray());
+        CollectionAssert.AreEqual(addresses,
+            (await NodeFleet.DescribePairingAddressesAsync(new(IPAddress.Any, 2587), addresses, network, TestContext.CancellationToken)).ToArray());
+    }
+
+    [TestMethod]
+    [DataRow("127.0.0.1")]
+    [DataRow("::1")]
+    [DataRow("192.168.1.5")]
+    public async Task PairingForABoundAddress_DoesNotAdvertiseOtherNetworks(string bound)
+    {
+        var endPoint = new IPEndPoint(IPAddress.Parse(bound), 2587);
+        var addresses = FleetListenAddresses.Describe(endPoint);
+        var network = new PairingNetwork(new("box.tail.example", [IPAddress.Parse("100.64.0.7")]));
+        CollectionAssert.AreEqual(addresses.ToArray(),
+            (await NodeFleet.DescribePairingAddressesAsync(endPoint, addresses, network, TestContext.CancellationToken)).ToArray());
+        Assert.AreEqual(0, network.Reads);
+    }
+
+    private sealed class PairingNetwork(PrivateNetworkPresence? presence) : IPluginPrivateNetworkService, IPrivateNetworkProvider
+    {
+        public PrivateNetworkPresence? Presence { get; set; } = presence;
+        public int Reads { get; private set; }
+        public IReadOnlyList<IPrivateNetworkProvider> Providers => [this];
+        public string Id => "tailscale";
+        public string DisplayName => "Tailscale";
+        public PrivateNetworkCapabilities Capabilities => PrivateNetworkCapabilities.Presence;
+
+        public ValueTask<PrivateNetworkPresence?> FindThisComputerAsync(CancellationToken cancellationToken)
+        {
+            Reads++;
+            return ValueTask.FromResult(Presence);
+        }
     }
 
     private async Task RunListeningOnAllAsync(NodeTestRoot root, Func<IReadOnlyList<FleetListenNetwork>> networks, Func<Task> whileRunning)

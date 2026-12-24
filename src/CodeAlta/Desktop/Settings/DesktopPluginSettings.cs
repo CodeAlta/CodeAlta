@@ -169,10 +169,11 @@ internal sealed class DesktopPluginSettings : IDesktopSettingsExtension
     };
 
     private static IEnumerable<AltaSettingDescriptor> BuiltInCanvasSettings(ActivePluginInstance plugin)
+        => BuiltInCanvasSettings(plugin.Descriptor.RuntimeKey,
+            PluginContributionRegistry.PluginIdOf(plugin.Descriptor.RuntimeKey, plugin.SourcePackage?.PackageId), plugin.Descriptor.DisplayName);
+
+    internal static IEnumerable<AltaSettingDescriptor> BuiltInCanvasSettings(string runtimeKey, string pluginId, string? name)
     {
-        var runtimeKey = plugin.Descriptor.RuntimeKey;
-        var pluginId = PluginContributionRegistry.PluginIdOf(runtimeKey, plugin.SourcePackage?.PackageId);
-        var name = plugin.Descriptor.DisplayName;
         if (runtimeKey == "builtin:browser")
         {
             const string page = "plugin/builtin:browser/browser-settings";
@@ -216,7 +217,10 @@ internal sealed class DesktopPluginSettings : IDesktopSettingsExtension
             yield return Entry("connect_phone", "Connect a phone", "Connect a phone", null, AltaSettingKinds.Complex,
                 "pair phone", "qr code", "mobile tab");
             yield return Entry("provider", "Connection", "Phones connect through", null, AltaSettingKinds.Complex,
-                "private network", "tailscale", "tailnet", "dev tunnels", "publish");
+                "private network", "tailscale", "tailnet", "dev tunnels", "vpn", "own https address", "publish");
+            yield return Entry("own_address", "Connection", "Your HTTPS address",
+                "The address phones open through your reverse proxy on this computer.", AltaSettingKinds.Complex,
+                "my own https address", "vpn", "router", "reverse proxy", "certificate");
             yield return Entry("port", "Connection", "Port on this computer", null, AltaSettingKinds.Complex,
                 "local port", "listener", "loopback");
             yield return Entry("https_port", "Connection", "Port on the tailnet", null, AltaSettingKinds.Complex,

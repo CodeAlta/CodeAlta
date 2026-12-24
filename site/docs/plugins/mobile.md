@@ -149,7 +149,7 @@ A plugin can bring another VPN or tunnel (see [A private network](developers.md#
 
 ### Your own HTTPS address
 
-When the VPN runs on your router, or this computer is in no VPN that CodeAlta knows, CodeAlta Desktop can use an HTTPS address of yours. CodeAlta publishes nothing there: a reverse proxy of yours must answer at that address, with a certificate the phone trusts, and forward to the **Port on this computer** at `127.0.0.1`. It must keep the `Host` header of the phone, or name `127.0.0.1` with that port.
+When the VPN runs on your router, or this computer is in no VPN that CodeAlta knows, CodeAlta Desktop can use an HTTPS address of yours. Run a reverse proxy on this computer to serve that address and forward to the **Port on this computer** at `127.0.0.1`. This computer and the phone must trust its certificate. Keep the address inside your VPN. The proxy must keep the `Host` header of the phone, or name `127.0.0.1` with that port.
 
 1. In **Settings > Extensions > Mobile**, choose **My own HTTPS address** under **Phones connect through**.
 2. Type the address in **Your HTTPS address**, such as `https://desk.example:8443`: a name and a port if it has one, with no path, user name or password. Then **Apply**.

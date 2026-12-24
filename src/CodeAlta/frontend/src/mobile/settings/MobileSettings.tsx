@@ -44,7 +44,7 @@ const pages: Readonly<Record<string, ProviderPage>> = {
   },
   "own-address": {
     name: "own-address", label: "My own HTTPS address", address: "Address of the page", unserved: "Not served", apply: "Apply to show the QR code of your address.",
-    help: "Phones open an HTTPS address of yours, for example over the VPN of your router. Something of yours must answer there with a certificate the phone trusts, and forward to the port below on this computer.",
+    help: "Run a reverse proxy on this computer to serve your HTTPS address and forward to the port below. This computer and the phone must trust its certificate. Keep the address inside your VPN.",
   },
 };
 
@@ -149,7 +149,7 @@ export function MobileSettings({ api, onOpenMobile }: { api: MobileSettingsApi; 
         <InputGroup id="mobile-settings-own-address" type="url" value={fields.ownAddress} disabled={busy} maxLength={512} spellCheck={false} placeholder="https://desk.example"
           onChange={event => edit({ ownAddress: event.target.value })} onKeyDown={enter} />
       </Field>}
-      <Field setting="plugins.mobile.port"label={t("Port on this computer")} htmlFor="mobile-settings-port" notice={!shown.includes("httpsPort") && portNotice}>
+      <Field setting="plugins.mobile.port" label={t("Port on this computer")} htmlFor="mobile-settings-port" notice={!shown.includes("httpsPort") && portNotice}>
         {portField("mobile-settings-port", fields.port, portProblem, text => edit({ port: text }))}
       </Field>
       {shown.includes("httpsPort") && <Field setting="plugins.mobile.https_port" label={t(provider === "tailscale" ? "Port on the tailnet" : "Port on the network")} htmlFor="mobile-settings-https-port" notice={portNotice}>

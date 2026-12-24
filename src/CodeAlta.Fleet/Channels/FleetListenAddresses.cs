@@ -15,7 +15,7 @@ public static class FleetListenAddresses
     // @law: a VPN has a name of its owner's choice, so the adapters that look like one are named: macOS VM bridges, the tunnels of container networks, mobile broadband.
     private static readonly string[] NotVpnNames = ["bridge", "flannel", "cilium", "wireguard.cali", "tunl", "ww"];
 
-    private static readonly IPNetwork[] PrivateNetworks = [IPNetwork.Parse("10.0.0.0/8"), IPNetwork.Parse("172.16.0.0/12"), IPNetwork.Parse("192.168.0.0/16")];
+    private static readonly IPNetwork[] PrivateNetworks = [IPNetwork.Parse("10.0.0.0/8"), IPNetwork.Parse("172.16.0.0/12"), IPNetwork.Parse("192.168.0.0/16"), IPNetwork.Parse("fc00::/7")];
 
     // @law: IF_TYPE_PROP_VIRTUAL, which .NET does not name: the adapters of WireGuard and OpenVPN on Windows.
     private const NetworkInterfaceType WindowsVirtualAdapter = (NetworkInterfaceType)53;
@@ -45,11 +45,13 @@ public static class FleetListenAddresses
         var bound = endPoint.Address.IsIPv4MappedToIPv6 ? endPoint.Address.MapToIPv4() : endPoint.Address;
         if (!bound.Equals(IPAddress.Any) && !bound.Equals(IPAddress.IPv6Any)) return new(Valid([FleetDirectConnector.Format(bound, port)]), false);
 
+        bool Usable(IPAddress address) => address.AddressFamily == AddressFamily.InterNetwork
+            || bound.Equals(IPAddress.IPv6Any) && address.AddressFamily == AddressFamily.InterNetworkV6 && !address.IsIPv6LinkLocal;
         var vpn = networks.Where(IsVpn).SelectMany(static network => network.Addresses)
-            .Where(static address => address.AddressFamily == AddressFamily.InterNetwork)
+            .Where(Usable)
             .Select(address => FleetDirectConnector.Format(address, port)).ToArray();
         var others = networks.SelectMany(static network => network.Addresses)
-            .Where(address => address.AddressFamily == AddressFamily.InterNetwork || bound.Equals(IPAddress.IPv6Any) && !address.IsIPv6LinkLocal)
+            .Where(Usable)
             .Select(address => FleetDirectConnector.Format(address, port));
         return new(Valid([.. vpn, $"{host}:{port}", .. others, FleetDirectConnector.Format(IPAddress.Loopback, port)]), vpn.Length > 0);
     }

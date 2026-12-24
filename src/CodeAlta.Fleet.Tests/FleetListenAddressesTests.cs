@@ -62,15 +62,29 @@ public sealed class FleetListenAddressesTests
     }
 
     [TestMethod]
-    public void IPv6Addresses_AreListedForAnIPv6ListenerOnly_AndNeverLead()
+    public void UsableIPv6VpnAddresses_LeadForAnIPv6ListenerOnly()
     {
         FleetListenNetwork[] networks = [Network("wg0", NetworkInterfaceType.Unknown, "fe80::1", "fd00::2")];
 
         var ipv6 = FleetListenAddresses.DescribeListener(new IPEndPoint(IPAddress.IPv6Any, 2587), "desk", networks);
         var ipv4 = FleetListenAddresses.DescribeListener(EveryNetwork, "desk", networks);
 
-        CollectionAssert.AreEqual(new[] { "desk:2587", "[fd00::2]:2587", "127.0.0.1:2587" }, ipv6.Addresses.ToArray());
-        Assert.IsFalse(ipv6.OnVpn);
+        CollectionAssert.AreEqual(new[] { "[fd00::2]:2587", "desk:2587", "127.0.0.1:2587" }, ipv6.Addresses.ToArray());
+        Assert.IsTrue(ipv6.OnVpn);
+        CollectionAssert.AreEqual(new[] { "desk:2587", "127.0.0.1:2587" }, ipv4.Addresses.ToArray());
+    }
+
+    [TestMethod]
+    [DataRow("utun4", NetworkInterfaceType.Unknown)]
+    [DataRow("Office VPN", NetworkInterfaceType.Ppp)]
+    public void IPv6OnlyVpn_HasNoAddressForAnIPv4Listener(string name, NetworkInterfaceType type)
+    {
+        var networks = new[] { Network(name, type, "fd00::2") };
+        var ipv6 = FleetListenAddresses.DescribeListener(new IPEndPoint(IPAddress.IPv6Any, 2587), "desk", networks);
+        Assert.AreEqual("[fd00::2]:2587", ipv6.Addresses[0]);
+        Assert.IsTrue(ipv6.OnVpn);
+        var ipv4 = FleetListenAddresses.DescribeListener(EveryNetwork, "desk", networks);
+        Assert.IsFalse(ipv4.OnVpn);
         CollectionAssert.AreEqual(new[] { "desk:2587", "127.0.0.1:2587" }, ipv4.Addresses.ToArray());
     }
 

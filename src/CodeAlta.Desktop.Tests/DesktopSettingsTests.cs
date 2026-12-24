@@ -72,6 +72,19 @@ public sealed class DesktopSettingsTests
     }
 
     [TestMethod]
+    public void MobileOwnAddress_IsDiscoverableOnItsSettingsPageWithoutExposingItsValue()
+    {
+        var settings = DesktopPluginSettings.BuiltInCanvasSettings("builtin:mobile", "mobile", "Mobile").ToArray();
+        var own = settings.Single(static setting => setting.Id == "plugins.mobile.own_address");
+        Assert.AreEqual(("Your HTTPS address", "plugin/builtin:mobile/mobile-settings", "Connection", AltaSettingKinds.Complex),
+            (own.Label, own.Page, own.Section, own.Kind));
+        Assert.AreEqual(AltaSettingAccess.Read, own.Agents);
+        Assert.IsFalse(own.Writable);
+        Assert.IsNull(own.Default);
+        CollectionAssert.Contains(own.Keywords.ToArray(), "reverse proxy");
+    }
+
+    [TestMethod]
     public void EverySettingTheHostKeeps_HasABinding_AndEveryBindingASetting()
     {
         using var fixture = Fixture.Create();

@@ -264,7 +264,7 @@ A machine that serves a few sessions well can say so: beyond its limit, the work
 
 The link works once and expires after 10 minutes (`altanode pair --minutes <n>` gives it more). Pairing again with a new link replaces the machine, for example after its address changed.
 
-On a machine connected to a VPN (WireGuard, OpenVPN…), a node that runs with `--listen-all` names its address there first in the link: the devices on that VPN reach it. Connect the VPN before you type `altanode pair`; the node needs no restart.
+On a machine connected to a VPN (WireGuard, OpenVPN…), a node that runs with `--listen-all` names its address there first in the link: the devices on that VPN reach it. Tailscale takes precedence when it is also connected. Connect the VPN before you type `altanode pair`; the node needs no restart.
 
 A paired computer may see the sessions of the machine, drive them and start new ones. Moving sessions to the machine stays off (see [Move a session](sessions.md#move-a-session)). A computer also manages the machine only when you ask, the first one included: `altanode pair --manage` makes a link for that, and **Add a machine…** > **Over SSH** has **Manage it from this computer** (off until you tick it). Its row then says **Managed from here** (see [Manage a machine from CodeAlta Desktop](#manage-a-machine-from-codealta-desktop)).
 

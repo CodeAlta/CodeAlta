@@ -130,6 +130,23 @@ test("the Mobile tab shows the code of the phone page, and what keeps a phone ou
     await wait("document.querySelector('.mobile-qr')", "the code after Try again");
     assert.equal(await evaluate("mobileFixture.state.calls.filter(c => c === 'mobile.retry').length"), 2);
 
+    // An own HTTPS address never offers a code before the plugin verifies it. Retry shows the code once ready.
+    const ownProvider = { id: "own-address", name: "My own HTTPS address", url: null };
+    await publish(status(unreachable, { ...ownProvider, state: "no-address", detail: "Type your HTTPS address in Settings." }));
+    await wait("document.querySelector('.mobile-problem')?.textContent.includes('An HTTPS address is needed.')", "the missing address");
+    assert.equal(await evaluate("document.querySelectorAll('.mobile-qr').length"), 0);
+    assert.deepEqual(await text(".mobile-problem-actions button"), []);
+    await publish(status(unreachable, { ...ownProvider, state: "not-reached", detail: "Check your reverse proxy." }));
+    await wait("document.querySelector('.mobile-problem')?.textContent.includes('The address does not reach the phone page.')", "the unreachable address");
+    assert.equal(await evaluate("document.querySelectorAll('.mobile-qr').length"), 0);
+    const ownAddress = "https://desk.example:8443";
+    await evaluate(`mobileFixture.state.afterRetry = ${JSON.stringify(status({ address: ownAddress, connectUrl: `${ownAddress}/#k=fixture` },
+      { ...ownProvider, url: ownAddress, state: "serving", detail: "" }))}`);
+    assert.equal(await press(".mobile-problem-actions button", "Try again"), true);
+    await wait("document.querySelector('.mobile-qr')", "the verified own-address code");
+    assert.deepEqual(await text(".mobile-address code"), [ownAddress]);
+    assert.deepEqual(await text(".mobile-instruction"), ["Scan it with the camera of the phone."]);
+
     // The port is taken by another program: which, and the likely reason when the plugin says none.
     await publish(status({ ...unreachable, server: "port-in-use" }, { state: "stopped", detail: "" }));
     await wait("document.querySelector('.mobile-problem[data-problem=server]')", "the server problem");

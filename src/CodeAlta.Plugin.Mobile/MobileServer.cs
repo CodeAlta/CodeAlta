@@ -26,6 +26,9 @@ internal sealed record MobileServerOptions
     /// <summary>Gets whether to use the developer instance's cookie on the shared hostname.</summary>
     public bool IsDeveloper { get; init; }
 
+    /// <summary>Gets whether the publication requires secure cookies even when a proxy rewrites its headers. Defaults to secure.</summary>
+    public Func<bool> RequireSecureCookies { get; init; } = static () => true;
+
     /// <summary>Gets the host names the requests may name, beside the loopback ones: the name of this computer on the tailnet, with its port.</summary>
     public required Func<IReadOnlyCollection<string>> Hosts { get; init; }
 
@@ -166,7 +169,8 @@ internal sealed partial class MobileServer : IAsyncDisposable
             var https = context.Request.Headers.Origin.ToString().StartsWith("https://", StringComparison.OrdinalIgnoreCase);
             context.Response.Cookies.Append(PhoneCookieName, key, new CookieOptions
             {
-                HttpOnly = true, SameSite = SameSiteMode.Strict, Secure = https || !IsLoopback(context.Request.Host.Host), Path = "/", MaxAge = TimeSpan.FromDays(30),
+                HttpOnly = true, SameSite = SameSiteMode.Strict,
+                Secure = _options.RequireSecureCookies() || https || !IsLoopback(context.Request.Host.Host), Path = "/", MaxAge = TimeSpan.FromDays(30),
             });
             return Json(new JsonObject { ["key"] = key });
         });

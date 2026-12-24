@@ -165,6 +165,9 @@ internal sealed class NodeFleet : IAsyncDisposable
             {
                 Host = node.Host, Identity = identity, TrustedDevices = trusted, Name = name, Version = version,
                 AcceptsWork = () => node.AcceptsWork, PairingAddresses = () => addresses(), RequestStop = requestStop, CloneRoot = node.Options.CloneRoot,
+                PairingAddressesAsync = token => listener is { } listening
+                    ? DescribePairingAddressesAsync(listening.LocalEndPoint, addresses(), node.Options.PrivateNetworks ?? node.PluginServices?.PrivateNetworks, token)
+                    : Task.FromResult<IReadOnlyList<string>>([]),
                 Updating = () => node.AdmissionPaused, UpdateStatus = updateStatus, Metrics = metrics, Automations = node.Automations,
                 Management = management,
                 ModelServers = modelServers,
@@ -277,6 +280,22 @@ internal sealed class NodeFleet : IAsyncDisposable
         {
             return null;
         }
+    }
+
+    // Ask the network itself, not an adapter's display name: macOS calls VPN adapters utunN, and their order changes.
+    internal static async Task<IReadOnlyList<string>> DescribePairingAddressesAsync(IPEndPoint endPoint, IReadOnlyList<string> addresses,
+        CodeAlta.Plugins.Abstractions.IPluginPrivateNetworkService? networks, CancellationToken cancellationToken)
+    {
+        if (networks is null || (!endPoint.Address.Equals(IPAddress.Any) && !endPoint.Address.Equals(IPAddress.IPv6Any))) return addresses;
+        var found = await CodeAlta.Plugins.PrivateNetworks.PrivateNetworkRegistry.FindThisComputerAsync(networks, cancellationToken).ConfigureAwait(false);
+        if (found is null) return addresses;
+        var usable = found.Presence.Addresses.Where(address => address.AddressFamily == AddressFamily.InterNetwork
+            || endPoint.Address.Equals(IPAddress.IPv6Any) && address.AddressFamily == AddressFamily.InterNetworkV6 && !address.IsIPv6LinkLocal).ToArray();
+        if (usable.Length == 0) return addresses;
+        var first = new List<string>();
+        if (!IPAddress.TryParse(found.Presence.Name, out _)) first.Add($"{found.Presence.Name}:{endPoint.Port}");
+        first.AddRange(usable.Select(address => FleetDirectConnector.Format(address, endPoint.Port)));
+        return [.. first.Concat(addresses).Where(PairingPayload.IsValidAddress).Distinct(StringComparer.OrdinalIgnoreCase).Take(PairingPayload.MaxAddresses)];
     }
 
     private static void WriteListenerFile(string path, NodeListenerFile file)

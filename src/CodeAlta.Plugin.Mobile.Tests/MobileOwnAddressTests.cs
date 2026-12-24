@@ -14,6 +14,19 @@ namespace CodeAlta.Plugin.Mobile.Tests;
 public sealed class MobileOwnAddressTests
 {
     [TestMethod]
+    public void AddressCheck_UsesOnlyTheChosenAddressWithoutCredentialsOrCookies()
+    {
+        using var handler = (SocketsHttpHandler)OwnAddressNetwork.CreateHandler();
+        Assert.IsFalse(handler.AllowAutoRedirect);
+        Assert.IsFalse(handler.UseProxy);
+        Assert.IsFalse(handler.UseCookies);
+        Assert.IsFalse(handler.PreAuthenticate);
+        Assert.IsNull(handler.Credentials);
+        Assert.IsNull(handler.ActivityHeadersPropagator);
+        Assert.IsNull(handler.SslOptions.RemoteCertificateValidationCallback, "the platform validates the certificate");
+    }
+
+    [TestMethod]
     public async Task OwnAddressApplied_GivesItsQrCode()
     {
         await using var fixture = OnHost();
@@ -176,6 +189,11 @@ public sealed class MobileOwnAddressTests
         var status = await StatusAsync(fixture);
         Assert.AreEqual("serving", status.Provider.State, status.Provider.Detail);
         Assert.IsNotNull(status.Qr);
+        using var phone = new HttpClient(new HttpClientHandler { UseProxy = false }) { BaseAddress = new Uri($"http://127.0.0.1:{port}") };
+        using var login = await SendAsync(phone, HttpMethod.Post, "/api/login",
+            namesLoopback ? $"127.0.0.1:{port}" : "desk.example:8443", content: JsonContent.Create(new { token = fixture.Plugin.PairingToken }));
+        Assert.AreEqual(HttpStatusCode.OK, login.StatusCode);
+        StringAssert.Contains(login.Headers.GetValues("Set-Cookie").Single(), "; secure", "own HTTPS always requires a secure cookie, even without Origin");
     }
 
     [TestMethod]
