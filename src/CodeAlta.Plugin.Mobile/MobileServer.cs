@@ -432,7 +432,7 @@ internal sealed partial class MobileServer : IAsyncDisposable
     {
         if (!host.HasValue) return false;
         if (IsLoopback(host.Host)) return host.Port == _options.Port;
-        return _options.Hosts().Contains(host.Value, StringComparer.OrdinalIgnoreCase);
+        return _options.Hosts().Contains(host.ToUriComponent(), StringComparer.OrdinalIgnoreCase);
     }
 
     private static bool IsLoopback(string host) => host is "127.0.0.1" or "localhost" or "[::1]";

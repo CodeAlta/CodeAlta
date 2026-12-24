@@ -147,6 +147,16 @@ Turning the setting off, **Reset access**, or a change of the [spaces](#spaces) 
 
 A plugin can bring another VPN or tunnel (see [A private network](developers.md#a-private-network)): it is offered under **Phones connect through** beside Tailscale and Dev Tunnels, with what it needs, and the Mobile tab shows its buttons, such as its sign-in. A choice of it stays when that plugin is off; Tailscale serves the page meanwhile, and **Try again** goes back to it once the plugin runs.
 
+### Your own HTTPS address
+
+When the VPN runs on your router, or this computer is in no VPN that CodeAlta knows, CodeAlta Desktop can use an HTTPS address of yours. CodeAlta publishes nothing there: a reverse proxy of yours must answer at that address, with a certificate the phone trusts, and forward to the **Port on this computer** at `127.0.0.1`. It must keep the `Host` header of the phone, or name `127.0.0.1` with that port.
+
+1. In **Settings > Extensions > Mobile**, choose **My own HTTPS address** under **Phones connect through**.
+2. Type the address in **Your HTTPS address**, such as `https://desk.example:8443`: a name and a port if it has one, with no path, user name or password. Then **Apply**.
+3. Connect the phone to your VPN and scan the QR code of the Mobile tab.
+
+CodeAlta doesn't check that the address answers: if the phone opens nothing, check the VPN, the certificate and the proxy. A node doesn't offer this choice.
+
 ## Without Tailscale: Dev Tunnels
 
 A [Dev Tunnel](https://learn.microsoft.com/azure/developer/dev-tunnels/overview) of Microsoft gives the phone page an HTTPS address, such as `https://bold-tree-x1y2-2584.euw.devtunnels.ms`, that only your GitHub account opens: nothing to install on the phone, and nothing to change on your router.
@@ -187,7 +197,8 @@ With more than the Default space, the **Mobile** card of **Settings > Plugins** 
 </figure>
 
 - **Connect a phone**: **Open the Mobile tab** closes Settings and shows the QR code to scan.
-- **Phones connect through**: **Tailscale**, or **Dev Tunnels** (see [above](#without-tailscale-dev-tunnels)).
+- **Phones connect through**: **Tailscale**, **Dev Tunnels** (see [above](#without-tailscale-dev-tunnels)), or [**My own HTTPS address**](#your-own-https-address).
+- **Your HTTPS address**: with your own address, the one phones open.
 - **Port on this computer**: the port of the page on `127.0.0.1`, 2584 at first.
 - **Port on the tailnet**: with Tailscale, the HTTPS port Tailscale Serve publishes the page on, 2584 at first.
 - **Address on the tailnet** or **Address of the Dev Tunnel**: the address of the page while it is served.

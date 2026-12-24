@@ -6,12 +6,13 @@
 export const minimumPort = 1024, maximumPort = 65535;
 
 /** A field of the settings some providers need, beside the port of this computer that all have. */
-export type MobileProviderField = "httpsPort";
+export type MobileProviderField = "httpsPort" | "ownAddress";
 
 /** The fields of each provider. A provider the page does not know has the port of the network when the plugin says it takes one. */
 const providerFields: Readonly<Record<string, readonly MobileProviderField[]>> = {
   tailscale: ["httpsPort"],
   devtunnel: [],
+  "own-address": ["ownAddress"],
 };
 
 /** A private network phones can connect through, as the plugin offers it: Tailscale, Dev Tunnels, or one a plugin brings. */
@@ -36,13 +37,14 @@ export type MobileSettingsView = Readonly<{
   /** Whether this desktop reaches other machines, and whether its owner lent them to its phones. */
   hasOtherMachines?: boolean;
   showOtherMachines?: boolean;
+  ownAddress?: string;
 }>;
 
 /** What a person chooses and types, until it is applied. */
-export type MobileSettingsDraft = Readonly<{ provider: string; port: string; httpsPort: string }>;
+export type MobileSettingsDraft = Readonly<{ provider: string; port: string; httpsPort: string; ownAddress?: string }>;
 
 /** What Apply sends to `mobile.settings.set`: the fields of the provider chosen, the others left as the plugin has them. */
-export type MobileSettingsChange = Readonly<{ provider: string; port: number; httpsPort?: number; showOtherMachines?: boolean }>;
+export type MobileSettingsChange = Readonly<{ provider: string; port: number; httpsPort?: number; ownAddress?: string; showOtherMachines?: boolean }>;
 
 const text = (value: unknown, limit: number): string | null => typeof value === "string" && value.length <= limit ? value : null;
 const isPort = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= minimumPort && value <= maximumPort;
@@ -68,6 +70,7 @@ export function readMobileSettings(value: unknown): MobileSettingsView | null {
     address: address && /^https:\/\//u.test(address) ? address : null, server, serverDetail: text(record.serverDetail, 600) || null,
     error: text(record.error, 600) || null,
     ...typeof record.hasOtherMachines === "boolean" ? { hasOtherMachines: record.hasOtherMachines, showOtherMachines: record.showOtherMachines === true } : {},
+    ...typeof record.ownAddress === "string" ? { ownAddress: record.ownAddress } : {},
   };
 }
 
@@ -81,7 +84,7 @@ export function readPort(value: string): number | null {
 
 /** The fields as the plugin's settings fill them, before anything is chosen or typed. */
 export function draftOf(settings: MobileSettingsView): MobileSettingsDraft {
-  return { provider: settings.provider.id, port: String(settings.port), httpsPort: String(settings.httpsPort) };
+  return { provider: settings.provider.id, port: String(settings.port), httpsPort: String(settings.httpsPort), ownAddress: settings.ownAddress ?? "" };
 }
 
 /** The fields of a provider: those the page knows, or the port of the network for a network of a plugin that takes one. */
@@ -98,10 +101,12 @@ export function changedSettings(settings: MobileSettingsView, draft: MobileSetti
   const port = readPort(draft.port);
   const httpsPort = fields.includes("httpsPort") ? readPort(draft.httpsPort) : settings.httpsPort;
   if (port === null || httpsPort === null) return null;
-  const same = draft.provider === settings.provider.id && port === settings.port && httpsPort === settings.httpsPort;
+  const saved = settings.ownAddress ?? "", ownAddress = fields.includes("ownAddress") ? (draft.ownAddress ?? "").trim() : saved;
+  const same = draft.provider === settings.provider.id && port === settings.port && httpsPort === settings.httpsPort && ownAddress === saved;
   if (same) return null;
   return {
     provider: draft.provider, port,
     ...(fields.includes("httpsPort") ? { httpsPort } : {}),
+    ...(fields.includes("ownAddress") ? { ownAddress } : {}),
   };
 }
