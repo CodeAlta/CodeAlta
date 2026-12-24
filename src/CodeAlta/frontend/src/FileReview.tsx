@@ -162,14 +162,6 @@ export function FileReview({ epoch, scope, path, disabled = false, handle, onLea
     focus: () => { if (reading) document?.focus(); else editor?.focus(); },
   };
   useEffect(() => () => { if (handle) handle.current = null; }, [handle]);
-  // "Go to Ask File" (Ctrl+G Ctrl+E) reaches the review through its element.
-  useEffect(() => {
-    const node = root.current;
-    if (!node) return;
-    const focus = () => { if (reading) document?.focus(); else editor?.focus(); };
-    node.addEventListener("codealta-ask-file-focus", focus);
-    return () => node.removeEventListener("codealta-ask-file-focus", focus);
-  }, [editor, reading, document]);
   // The source was hidden while the document was read: it takes its place again, and the keyboard.
   useLayoutEffect(() => { if (!reading && editor) { editor.layout(); editor.focus(); } }, [reading, editor]);
 

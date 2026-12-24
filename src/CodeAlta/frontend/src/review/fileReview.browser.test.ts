@@ -164,6 +164,30 @@ test("a Markdown file is reviewed block by block, and a review request is answer
       await type("Tomorrow");
       await until(`!${disabled}`);
 
+      // The switch of the card shows the conversation again; the file and what was answered wait for it.
+      const mode = `document.querySelector("#ask-file").dataset.mode`;
+      const view = (label: string) => `[...document.querySelectorAll("#ask-form .ask-view button")].find(button => button.textContent === "${label}")`;
+      const shownFile = `document.querySelector("#ask-file .file-review")`;
+      assert.equal(await value(mode), "file");
+      assert.deepEqual(await value(`[...document.querySelectorAll("#ask-form .ask-view button")].map(button => button.textContent)`), ["File", "Conversation"]);
+      await evaluate(`${shownFile}.dataset.kept = "yes"`);
+      await clickOn(view("Conversation"));
+      await until(`${mode} === "conversation"`);
+      assert.equal(await value(`document.querySelector('#ask-form textarea[aria-label="Other answer"]').value`), "Tomorrow");
+      await clickOn(view("File"));
+      await until(`${mode} === "file"`);
+      assert.equal(await value(`${shownFile}.dataset.kept`), "yes");
+      // "Review file" and "Go to Ask File" bring the file back too, with the keyboard.
+      const fileFocused = `!!document.activeElement?.closest("#ask-file .file-review")`;
+      await clickOn(view("Conversation"));
+      await until(`${mode} === "conversation"`);
+      await clickOn(`[...document.querySelectorAll("#ask-form .ask-actions button")].find(button => button.textContent === "Review file")`);
+      await until(`${mode} === "file" && ${fileFocused}`);
+      await clickOn(view("Conversation"));
+      await until(`${mode} === "conversation"`);
+      await evaluate(`document.querySelector("#ask-form .ask-form[data-file]").dispatchEvent(new CustomEvent("codealta-ask-file-focus"))`);
+      await until(`${mode} === "file" && ${fileFocused}`);
+
       await clickOn(`document.querySelector('#ask-form .review-verdict[data-verdict="approved"]')`);
       await until(`document.querySelector("#ask-form .review-verdict input:checked")?.value === "approved"`);
       await clickOn(`document.querySelector('#ask-form textarea[aria-label="Overall comment (optional)"]')`);

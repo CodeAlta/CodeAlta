@@ -4998,7 +4998,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       case "attachFiles": case "attachFolder": case "attachIssues":
         return view === "workspace" && !fileTabs.active && !!composerInFront()?.querySelector("input[data-attach-input]:not(:disabled)");
       case "dictate": return view === "workspace" && !fileTabs.active && speechEnabled(speech.getState());
-      case "focusAskFile": return session && !!visibleAsk(".ask-file-review");
+      case "focusAskFile": return session && !!visibleAsk(".ask-form[data-file]");
       case "closeTab": case "previousTab": case "nextTab": return tabs.open.length + fileTabs.open.length > 0;
       case "switchTabs": return view === "workspace" && !!snapshot && paneNodeIds(shownDockLayout(), frontTab).length > 1;
       case "reopenTab": return tabs.closed.length + fileTabs.closed.length > 0;
@@ -5156,7 +5156,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
         if (selectedSession) void openSessionElsewhere(openElsewhereCommandAction[command], selectedSession);
         break;
       case "focusSidebar": runShortcut("focusProjects"); break;
-      case "focusAskFile": visibleAsk(".ask-file-review")?.dispatchEvent(new CustomEvent("codealta-ask-file-focus")); break;
+      case "focusAskFile": visibleAsk(".ask-form[data-file]")?.dispatchEvent(new CustomEvent("codealta-ask-file-focus")); break;
       case "toggleNavigator": toggleProjects(); break;
       case "modelSelector": invokeComposerControl(activeComposerControl(".composer-selection")); break;
       case "attachFiles": case "attachFolder": case "attachIssues": {
@@ -8135,7 +8135,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                   question: sessionArchiveQuestion.render(row, "composer") } : null} branch={owned && !row.machineId ? branchHost : null} bookmarks={owned && !row.machineId ? bookmarkHost : null}
                 lineage={lineage && source ? <SessionLineageBanner lineage={lineage} title={source.title}
                   onOpen={source.exists ? () => void openAutomationSession(lineage.sourceId) : undefined} /> : undefined}
-                remoteControlRequest={remoteControlAsk?.sessionId === row.id ? remoteControlAsk.request : null} snapshot={listing} selectedProjectId={tab.projectId}
+                remoteControlRequest={remoteControlAsk?.sessionId === row.id ? remoteControlAsk.request : null} snapshot={listing} selectedProjectId={tab.projectId} plansFolder={projectPlansFolder(workState.plansFolders, workState.settings, tab.projectId)}
                 cloud={owned && cloudOf(row) ? { provider: providerName(providerLogos, row.providerKey) ?? row.providerKey ?? null,
                   projectPath: listing.projects.find(project => project.id === row.projectId)?.path ?? null, onOpenLink: url => openCloudLink(url, row.id),
                   onChanged: refreshSessionList, onTerminal: reply => runCloudReturnInTerminal(row, reply),
@@ -9093,7 +9093,7 @@ function promptBackComposer(sessionId: string): PromptBackComposer {
 // The run of a session whose prompt was last given back to its composer: a prompt is given back once, whatever reads the window again.
 const unsentPromptKey = (sessionId: string) => `codealta.desktop.unsentPrompt.${sessionId}`;
 
-function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellCommands, canAdmit, remoteControlRequest = null, cloud = null, session, snapshot, selectedProjectId, preferredComposerHeight, onComposerHeight, infoTrigger: sharedInfoTrigger, infoLifetime, remindersTrigger: sharedRemindersTrigger, compactTrigger: sharedCompactTrigger, onOpenReminders, onOpenAttachments, onOpenHelp, onOpenCommands, onOpenDocumentation, readReminders, reminderActions, status, mutation, submissions, timelineImages, toolRecords, steering, compaction, abortRuns, queue, draftIndicators, askActions, display, scrollMemory, runtimeReader, permissionReviewer, heldReviewer, inputReviewer, configuration: configurationSnapshot, selections, timelineCommand, onOpenCatalog, visible = true, active = true, observing = true, notesHidden = false, notesMemory, onActivate, notesReader, activeReminderCount = null, autoSend = null, onRunActivity, automation, workCards, rewinds = 0, branch = null, bookmarks = null, lineage, waitingSubSessions, subSessions, onStopSubAgents, archive = null, sessionSpaces = null, heldElsewhere = null }: {
+function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellCommands, canAdmit, remoteControlRequest = null, cloud = null, session, snapshot, selectedProjectId, plansFolder, preferredComposerHeight, onComposerHeight, infoTrigger: sharedInfoTrigger, infoLifetime, remindersTrigger: sharedRemindersTrigger, compactTrigger: sharedCompactTrigger, onOpenReminders, onOpenAttachments, onOpenHelp, onOpenCommands, onOpenDocumentation, readReminders, reminderActions, status, mutation, submissions, timelineImages, toolRecords, steering, compaction, abortRuns, queue, draftIndicators, askActions, display, scrollMemory, runtimeReader, permissionReviewer, heldReviewer, inputReviewer, configuration: configurationSnapshot, selections, timelineCommand, onOpenCatalog, visible = true, active = true, observing = true, notesHidden = false, notesMemory, onActivate, notesReader, activeReminderCount = null, autoSend = null, onRunActivity, automation, workCards, rewinds = 0, branch = null, bookmarks = null, lineage, waitingSubSessions, subSessions, onStopSubAgents, archive = null, sessionSpaces = null, heldElsewhere = null }: {
   sideQuestions: SideQuestions;
   shellCommands: ShellCommands;
   canAdmit: () => boolean;
@@ -9152,6 +9152,8 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
   session: WorkspaceSession;
   snapshot: WorkspaceSnapshot;
   selectedProjectId: string | null;
+  /** The folder of the plans of the project. */
+  plansFolder?: string;
   preferredComposerHeight: number | undefined;
   onComposerHeight: (height: number | undefined) => void;
   infoTrigger: RefObject<HTMLButtonElement | null>;
@@ -9470,7 +9472,7 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
           <LiveSessionPanel observing={observing} store={display} hostEpoch={status.hostEpoch} sessionId={session.id} capability={mutation!.capability} />
           <div className="timeline-notices" ref={setTimelineNotices} />
           {status.ownedAsksEnabled && <AskPanel observing={observing} epoch={status.hostEpoch} sessionId={session.id} actions={askActions} capability={mutation!.capability} refreshTrigger={askRefresh}
-            projectId={selectedProjectId} idle={running !== true} formSlot={askFormSlot} fileSlot={askFileSlot} onMode={setAskMode}
+            projectId={selectedProjectId} plansFolder={plansFolder} idle={running !== true} formSlot={askFormSlot} fileSlot={askFileSlot} onMode={setAskMode}
             onSideQuestion={!session.machineId ? () => { shellCommands.close(session.id); sideQuestions.compose(session.id); } : undefined}
             onOpenChanges={showReviewChanges && ((id, checkout, kind) => {
               const project = snapshot?.projects.find(candidate => candidate.id === id);

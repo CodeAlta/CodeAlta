@@ -7,7 +7,7 @@ import { askInPlace, showAskDetails } from "./workspacePresentation";
 import { useShellLanguage } from "./shellLanguage";
 import type { MessageKey } from "./localization";
 import { ObservationStatus } from "./ObservationStatus";
-import { Button, Dialog, DialogBody, DialogFooter, TextArea } from "@blueprintjs/core";
+import { Button, Dialog, DialogBody, DialogFooter, SegmentedControl, TextArea } from "@blueprintjs/core";
 import { MarkdownContent } from "./MarkdownContent";
 import { AppIcon } from "./AppIcon";
 import { showToast } from "./appToaster";
@@ -15,7 +15,7 @@ import { FileReview, type FileReviewHandle } from "./FileReview";
 import { questionAnswered, questionTabTitle, selectedChoices, submitStep, toggleChoice } from "./askReview";
 import { modalDialogOpen } from "./modalDialogs";
 import { ReviewVerdictPicker } from "./review/SubmitReviewForm";
-import { canSubmitReview, defaultVerdict, threadCounts, type ReviewVerdict } from "./review/reviewThreads";
+import { canSubmitReview, defaultVerdict, isPlanPath, threadCounts, type ReviewVerdict } from "./review/reviewThreads";
 import { useReviewList, useReviewsHub } from "./review/useReviews";
 import type { ReviewScope, ReviewTarget } from "./review/reviewsHub";
 import { maximumReviewText } from "./review/ReviewThreadCard";
@@ -25,11 +25,16 @@ const notices = Object.freeze({
   invalid: "The answer is invalid or exceeds the 8,192-character aggregate limit.",
 } satisfies Partial<Record<Notice, MessageKey>>);
 
-/** What an open ask takes over in its session: nothing, the prompt (questions), or the prompt and the timeline (a file to review). */
-export type AskMode = "none" | "questions" | "file";
+/**
+ * What an open ask takes over in its session: nothing, the prompt (questions), or the prompt and the timeline (a file to
+ * review). "conversation" is a file review whose file gives way to the timeline for a moment: the card stays as it is.
+ */
+export type AskMode = "none" | "questions" | "file" | "conversation";
 type Props = { epoch: string; sessionId: string; actions: ReturnType<typeof createAskActions>; capability: ReturnType<typeof createMutationCapability>; refreshTrigger?: RefObject<(() => void) | null>; observing?: boolean;
   /** The session's project, whose folder holds the file an ask gives for review; null for a session without one. */
   projectId?: string | null;
+  /** The folder of the plans of that project: the switch of a review names a file there a plan. */
+  plansFolder?: string;
   /** No run of the session is active. An ask is presented once the run that asked has ended. */
   idle?: boolean;
   /** Where the questions go: the place of the prompt. Without it they are shown where this panel is. */
@@ -58,10 +63,10 @@ function draftSource(epoch: string, sessionId: string, head: NonNullable<AskPage
  * The asks of a session. A pending ask takes the place of the prompt with its questions, one per tab. A review
  * request adds its verdict (Approve, Request changes, Comment) and an overall comment to the form, with the
  * request's message; for a file (a plan) it also takes the place of the timeline with the file, where blocks and
- * lines are commented and the file edited, and for the changes it offers to open them in the Changes tab. Submit
- * sends the answers and the review as the next prompt of the session.
+ * lines are commented and the file edited (a switch of the card shows the conversation again), and for the changes it
+ * offers to open them in the Changes tab. Submit sends the answers and the review as the next prompt of the session.
  */
-export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger, observing = true, projectId = null, idle = true, formSlot, fileSlot, onOpenChanges = null, onMode, onSideQuestion }: Props) {
+export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger, observing = true, projectId = null, plansFolder, idle = true, formSlot, fileSlot, onOpenChanges = null, onMode, onSideQuestion }: Props) {
   const { t } = useShellLanguage();
   const [pageState, setPage] = useState<{ epoch: string; sessionId: string; version: number; page: AskPage }>();
   const [readPending, setReadPending] = useState<{ epoch: string; sessionId: string; version: number } | null>(null);
@@ -73,6 +78,8 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
   const [discard, setDiscard] = useState<number | null>(null);
   const [visited, setVisited] = useState<{ source: string; indexes: ReadonlySet<number> } | null>(null);
   const [presented, setPresented] = useState<string | null>(null);
+  // The ask whose file gave way to the conversation: the next one shows its file again.
+  const [conversationOf, setConversationOf] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const [saving, setSaving] = useState(false);
   const review = useRef<FileReviewHandle | null>(null);
@@ -160,14 +167,16 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
   const inPlace = askInPlace(formSlot !== undefined, head?.immediate === true, idle);
   const asking = presentable && (inPlace || (presented === source && !!formSlot));
   const reviewing = asking && !!file && !!fileSlot;
-  const mode: AskMode = !asking || inPlace ? "none" : reviewing ? "file" : "questions";
+  const conversation = reviewing && conversationOf === source;
+  const mode: AskMode = !asking || inPlace ? "none" : reviewing ? conversation ? "conversation" : "file" : "questions";
   const modeChanged = useRef(onMode); modeChanged.current = onMode;
   useLayoutEffect(() => { modeChanged.current?.(mode); }, [mode]);
   useEffect(() => () => modeChanged.current?.("none"), []);
   // The questions take the keyboard when they appear, as the prompt they replace had it. Their place is
   // shown by the session a moment after this panel asks for it, and only the session in front has one.
+  const shown = mode !== "none";
   useEffect(() => {
-    if (mode === "none") return;
+    if (!shown) return;
     let attempts = 12;
     let frame = requestAnimationFrame(function focus() {
       const input = form.current?.querySelector<HTMLElement>("[data-ask-question] input:checked, [data-ask-question] textarea, [data-ask-question] input");
@@ -179,7 +188,7 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
       } else if (--attempts > 0) frame = requestAnimationFrame(focus);
     });
     return () => cancelAnimationFrame(frame);
-  }, [mode, source]);
+  }, [shown, source]);
   const seen = visited?.source === source ? visited.indexes : new Set<number>();
   useEffect(() => {
     if (!asking || !source) return;
@@ -187,6 +196,14 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
       : { source, indexes: new Set([...(current?.source === source ? current.indexes : []), questionIndex]) });
   }, [asking, source, questionIndex]);
   useEffect(() => { setConfirmation(null); }, [source]);
+  const showFile = () => { flushSync(() => setConversationOf(null)); review.current?.focus(); };
+  // "Go to Ask File" (Ctrl+G Ctrl+E) reaches the file through the card, which shows while the file does not.
+  useEffect(() => {
+    const node = form.current;
+    if (!node || !reviewing) return;
+    node.addEventListener("codealta-ask-file-focus", showFile);
+    return () => node.removeEventListener("codealta-ask-file-focus", showFile);
+  });
 
   const show = (next: number, origin: HTMLElement | null): boolean => {
     if (blocked || !head || !source || sourceAuthority.current !== source || scope !== previousScope.current
@@ -317,7 +334,7 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
   const reviewName = requested?.kind === "file" && requested.path ? requested.path.slice(requested.path.lastIndexOf("/") + 1) : null;
   const textLabel = question?.freeform?.title ?? t(question?.choices.length ? "Other answer" : "Answer");
   const questions = asking && head && (question || requested) ? <fieldset className="ask-card ask-form" ref={form} disabled={blocked} onKeyDown={formKey} data-ask-keys=""
-    data-review={requested?.kind}>
+    data-review={requested?.kind} data-file={reviewing || undefined}>
     <legend className="sr-only">{t("Original ask {id} · {state}", { id: head.handle.askId, state: t("pending") })}</legend>
     <header className="ask-head">
       {requested ? <span className="ask-badge"><AppIcon name="chat" size={14} />{t("Review requested")}
@@ -336,6 +353,9 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
             <span className="ask-step-title">{item.title}</span>
           </button></li>)}
       </ol>}
+      {reviewing && !inPlace && <SegmentedControl className="ask-view" size="small" value={conversation ? "conversation" : "file"}
+        onValueChange={value => { if (value === "file") setConversationOf(null); else setConversationOf(source); }}
+        options={[{ value: "file", label: t(isPlanPath(file?.path, plansFolder) ? "Plan" : "File") }, { value: "conversation", label: t("Conversation") }]} />}
     </header>
     {requested?.message && <div className="ask-review-message"><MarkdownContent source={requested.message} /></div>}
     {requested && requested.kind !== "file" && <div className="ask-review-changes">
@@ -374,7 +394,7 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
         {question && question.choices.length > 0 && <><kbd>1</kbd>{question.choices.length > 1 && <>–<kbd>{Math.min(question.choices.length, 9)}</kbd></>}{t("select or clear")}</>}
         <kbd>Esc</kbd>{t("cancel")}
       </small>
-      {reviewing && <Button size="small" variant="minimal" icon={<AppIcon name="fileText" size={14} />} text={t("Review file")} title="Ctrl+G Ctrl+E" onClick={() => review.current?.focus()} />}
+      {reviewing && <Button size="small" variant="minimal" icon={<AppIcon name="fileText" size={14} />} text={t("Review file")} title="Ctrl+G Ctrl+E" onClick={showFile} />}
       {onSideQuestion && <Button variant="minimal" className="composer-side-questions" icon={<AppIcon name="chat" size={16} />}
         title={t("Ask a side question about this session (/ask)")} aria-label={t("Ask a side question about this session (/ask)")} onClick={onSideQuestion} />}
       <Button size="small" variant="minimal" disabled={reading || !pageUsable} text={t("Cancel")} onClick={requestCancel} />
