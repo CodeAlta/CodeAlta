@@ -163,9 +163,10 @@ internal sealed partial class MobileServer : IAsyncDisposable
         {
             var body = await BodyAsync(context.Request, ct).ConfigureAwait(false);
             if (body is null || await _options.Access.SignInAsync(MobileAlta.Text(body, "token"), ct).ConfigureAwait(false) is not { } key) return Results.Unauthorized();
+            var https = context.Request.Headers.Origin.ToString().StartsWith("https://", StringComparison.OrdinalIgnoreCase);
             context.Response.Cookies.Append(PhoneCookieName, key, new CookieOptions
             {
-                HttpOnly = true, SameSite = SameSiteMode.Strict, Secure = !IsLoopback(context.Request.Host.Host), Path = "/", MaxAge = TimeSpan.FromDays(30),
+                HttpOnly = true, SameSite = SameSiteMode.Strict, Secure = https || !IsLoopback(context.Request.Host.Host), Path = "/", MaxAge = TimeSpan.FromDays(30),
             });
             return Json(new JsonObject { ["key"] = key });
         });

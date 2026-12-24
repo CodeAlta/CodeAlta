@@ -285,6 +285,38 @@ public sealed class MobileOwnAddressTests
     }
 
     [TestMethod]
+    public async Task own_address_that_is_refused_is_not_kept_for_another_network()
+    {
+        await using var fixture = OnHost();
+        var port = FreePort.Next();
+        await fixture.StartAsync(port, 4443);
+        var before = fixture.State.Read();
+        var (page, _) = await fixture.OpenAsync(MobilePlugin.SettingsCanvasId);
+
+        var answer = await page.InvokeAsync<MobileSettingsChange, MobileSettingsView>("mobile.settings.set",
+            new MobileSettingsChange(MobilePlugin.DefaultProvider, port, 4444) { OwnAddress = "https://user:password@desk.example" });
+
+        Assert.AreEqual(OwnAddressNetwork.Invalid, answer.Error);
+        Assert.AreEqual(before, fixture.State.Read(), "nothing of a refused change is written");
+    }
+
+    [TestMethod]
+    public async Task own_address_with_a_password_sent_with_tailscale_is_refused_and_not_written()
+    {
+        await using var fixture = new Fixture(new FakeTailscaleCli(installed: false));
+        var port = FreePort.Next();
+        await fixture.StartAsync(port, 4443);
+        var saved = fixture.State.Read();
+        var (settings, _) = await fixture.OpenAsync(MobilePlugin.SettingsCanvasId);
+
+        var refused = await settings.InvokeAsync<MobileSettingsChange, MobileSettingsView>("mobile.settings.set",
+            new MobileSettingsChange(MobilePlugin.DefaultProvider, port, 4444) { OwnAddress = "https://user:password@desk.example" });
+
+        Assert.AreEqual(OwnAddressNetwork.Invalid, refused.Error);
+        Assert.AreEqual(saved, fixture.State.Read(), "nothing of a refused change is written");
+    }
+
+    [TestMethod]
     public async Task own_address_is_not_offered_on_a_node()
     {
         var port = FreePort.Next();

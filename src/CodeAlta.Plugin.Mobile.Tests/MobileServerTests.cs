@@ -161,6 +161,24 @@ public sealed partial class MobileServerTests
     }
 
     [TestMethod]
+    [DataRow("https://desk.example", true)]
+    [DataRow(null, false)]
+    public async Task TheCookieBehindALoopbackHost_IsSecureWhenThePageIsHttps(string? origin, bool secure)
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/login")
+        {
+            Content = new StringContent(new JsonObject { ["token"] = fixture.Token }.ToJsonString(), Encoding.UTF8, "application/json"),
+        };
+        if (origin is not null) request.Headers.Add("Origin", origin);
+
+        using var login = await fixture.Client.SendAsync(request);
+
+        Assert.AreEqual(HttpStatusCode.OK, login.StatusCode);
+        Assert.AreEqual(secure, login.Headers.GetValues("Set-Cookie").Single().Contains("; secure", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [TestMethod]
     public async Task APageOfATimeline_IsReadFromItsEnd_AndCompressed()
     {
         await using var fixture = await Fixture.StartAsync();

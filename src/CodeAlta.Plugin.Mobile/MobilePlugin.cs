@@ -507,6 +507,7 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
         // The switch of the other machines, on the tab, names nothing else: the port in use is kept.
         var scopeAlone = request is { Provider: null, Port: null, HttpsPort: null, ShowOtherMachines: not null };
         if (!scopeAlone && !IsPort(request.Port)) return Settings() with { Error = $"The port on this computer must be a number from {MinimumPort} to {MaximumPort}." };
+        if (request.OwnAddress is not null && OwnAddressNetwork.Refusal(request.OwnAddress) is { } refused) return Settings() with { Error = refused };
         var id = request.Provider ?? _settings.Mode;
         var chosen = NetworkOf(id);
         if (chosen is null) return Settings() with { Error = "Phones connect through " + string.Join(" or ", Networks().Select(static network => network.DisplayName)) + "." };
