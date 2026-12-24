@@ -330,6 +330,96 @@ public sealed class DesktopNodeTests
 
     private static FleetListenerDescription OnVpn(IPEndPoint endPoint) => new([$"10.8.0.2:{endPoint.Port}", $"127.0.0.1:{endPoint.Port}"], true);
 
+    private static FleetListenerDescription NoVpn(IPEndPoint endPoint) => new([$"192.168.1.5:{endPoint.Port}", $"127.0.0.1:{endPoint.Port}"], false);
+
+    [TestMethod]
+    public async Task vpn_connected_later_comes_first_in_the_next_link()
+    {
+        var token = TestContext.CancellationToken;
+        var root = NewRoot();
+        try
+        {
+            Func<IPEndPoint, FleetListenerDescription> network = NoVpn;
+            var tailnet = new CodeAlta.Desktop.Mcp.DesktopTailnetNode("desk.tail1234.ts.net", [IPAddress.Parse("100.64.0.7")]);
+            await using var desk = await Desktop.StartAsync(root, "desk", token, endPoint => network(endPoint));
+            await using var roaming = await Desktop.StartAsync(root, "roaming", token, endPoint => network(endPoint),
+                _ => Task.FromResult<CodeAlta.Desktop.Mcp.DesktopTailnetNode?>(tailnet));
+            var page = new MachinesService(desk.Fleet, "e") { Node = desk.Node };
+            Assert.IsFalse((await page.SetVisibleAsync(new("e", true), token)).Vpn);
+            await roaming.Node.SetVisibleAsync(true, token);
+            await WaitAsync(() => roaming.Node.TailnetName is not null, token);
+
+            network = OnVpn;
+            var link = page.CreatePairingLink(new("e"));
+
+            Assert.AreEqual($"10.8.0.2:{desk.Node.Port}", link.Addresses[0]);
+            Assert.IsTrue(page.ThisComputer(new("e")).Vpn);
+            var port = roaming.Node.Port;
+            CollectionAssert.AreEqual(new[] { $"desk.tail1234.ts.net:{port}", $"100.64.0.7:{port}", $"10.8.0.2:{port}", $"127.0.0.1:{port}" },
+                roaming.Node.CreatePairing().Addresses.ToArray(), "the tailnet stays first");
+        }
+        finally
+        {
+            Delete(root);
+        }
+    }
+
+    [TestMethod]
+    public async Task vpn_that_went_away_is_no_longer_named()
+    {
+        var token = TestContext.CancellationToken;
+        var root = NewRoot();
+        try
+        {
+            Func<IPEndPoint, FleetListenerDescription> network = OnVpn;
+            await using var desk = await Desktop.StartAsync(root, "desk", token, endPoint => network(endPoint));
+            var page = new MachinesService(desk.Fleet, "e") { Node = desk.Node };
+            Assert.IsTrue((await page.SetVisibleAsync(new("e", true), token)).Vpn);
+
+            network = NoVpn;
+            var link = page.CreatePairingLink(new("e"));
+
+            var view = page.ThisComputer(new("e"));
+            Assert.IsFalse(view.Vpn);
+            var expected = new[] { $"192.168.1.5:{view.Port}", $"127.0.0.1:{view.Port}" };
+            CollectionAssert.AreEqual(expected, link.Addresses);
+            CollectionAssert.AreEqual(expected, view.Addresses);
+        }
+        finally
+        {
+            Delete(root);
+        }
+    }
+
+    [TestMethod]
+    public async Task addresses_are_empty_while_the_listener_stops()
+    {
+        var token = TestContext.CancellationToken;
+        var root = NewRoot();
+        try
+        {
+            Action whileReading = static () => { };
+            await using var desk = await Desktop.StartAsync(root, "desk", token, endPoint =>
+            {
+                whileReading();
+                return OnVpn(endPoint);
+            });
+            var page = new MachinesService(desk.Fleet, "e") { Node = desk.Node };
+            await page.SetVisibleAsync(new("e", true), token);
+
+            whileReading = () => desk.Node.SetVisibleAsync(false, token).GetAwaiter().GetResult();
+            var link = page.CreatePairingLink(new("e"));
+
+            Assert.AreEqual("not_listening", link.Status);
+            Assert.AreEqual(0, desk.Node.Addresses.Count);
+            Assert.IsFalse(desk.Node.OnVpn);
+        }
+        finally
+        {
+            Delete(root);
+        }
+    }
+
     [TestMethod]
     public async Task OnePairingFromALinkOfADesktop_GoesBothWays_WithTheSameTrust()
     {

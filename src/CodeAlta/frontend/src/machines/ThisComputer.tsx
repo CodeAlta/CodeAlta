@@ -83,6 +83,7 @@ export function ThisComputerBody({ view, busy, problem, onVisible, onReachable, 
     {view.visible && view.listening && <div className="this-computer-reach muted-text">
       {view.tailnet && <div><Tag minimal round intent="success" icon={<AppIcon name="remote" size={11} />}>{view.network ?? "Tailscale"}</Tag> {t("On your private network as {name}: reached away from home too.", { name: view.tailnet })}</div>}
       {view.vpn && <div><Tag minimal round intent="success" icon={<AppIcon name="remote" size={11} />}>VPN</Tag> {t("Reached by the devices on this VPN.")}</div>}
+      {!view.vpn && !view.tailnet && <div>{t("This computer has no VPN connection of its own.")}</div>}
       <div>{t("Reached at {addresses}", { addresses: view.addresses.join(", ") })}</div>
     </div>}
     {view.visible && <div className="this-computer-both-ways" data-setting="machines.this_computer.pair_both_ways">
