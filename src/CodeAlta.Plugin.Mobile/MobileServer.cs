@@ -29,6 +29,9 @@ internal sealed record MobileServerOptions
     /// <summary>Gets the host names the requests may name, beside the loopback ones: the name of this computer on the tailnet, with its port.</summary>
     public required Func<IReadOnlyCollection<string>> Hosts { get; init; }
 
+    /// <summary>Gets the id of the page in this run, which the check of the owner's address compares.</summary>
+    public string PageId { get; init; } = "";
+
     /// <summary>Gets the files of the application's page, where the page of the phones is.</summary>
     public required IPluginAppFileService Files { get; init; }
 
@@ -72,6 +75,9 @@ internal sealed partial class MobileServer : IAsyncDisposable
 {
     /// <summary>The cookie a phone signs in with.</summary>
     internal const string CookieName = "alta_mobile";
+
+    // @law: this path answers without a key, so it says nothing but which page this is.
+    internal const string ReachPath = "/api/reach";
 
     /// <summary>What the page of the phones may do: its own scripts and requests, inline styles (the diagrams), nothing else.</summary>
     internal const string PagePolicy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; "
@@ -163,6 +169,8 @@ internal sealed partial class MobileServer : IAsyncDisposable
             });
             return Json(new JsonObject { ["key"] = key });
         });
+
+        app.MapGet(ReachPath, () => Results.Text(_options.PageId));
 
         var api = app.MapGroup("/api").AddEndpointFilter(async (invocation, next) =>
         {

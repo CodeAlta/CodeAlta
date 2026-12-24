@@ -66,6 +66,16 @@ test("a provider or a state the tab has no words for: the plugin's line under a 
   assert.equal(mobileView(serving({ connectUrl: null, address: null, qr: null }, { id: "pigeons", state: "pending", working: true })).waiting, "The phone page is starting.");
 });
 
+test("an own address that is not ready says why, with no code, and Try again once something of the owner can be fixed", () => {
+  const own = (state: string) => mobileView(serving({ connectUrl: null, address: null, qr: null }, { id: "own-address", name: "My own HTTPS address", state, url: null, detail: "line of the plugin" }));
+  const said = (state: string) => own(state).problems.map(problem => [problem.title, problem.detail, problem.retry]);
+  assert.deepEqual(said("no-address"), [["An HTTPS address is needed.", "line of the plugin", false]]);
+  assert.deepEqual(said("not-reached"), [["The address does not reach the phone page.", "line of the plugin", true]]);
+  assert.deepEqual(said("failed"), [["The phone page could not be published.", "line of the plugin", true]]);
+  assert.deepEqual([own("no-address").code, own("not-reached").code], [null, null]);
+  assert.equal(mobileView(serving({}, { id: "own-address" })).instruction, "Scan it with the camera of the phone.");
+});
+
 test("served: the code, the address and nothing wrong", () => {
   const view = mobileView(serving());
   assert.equal(view.code?.address, "https://pc.tail1.ts.net:8443");

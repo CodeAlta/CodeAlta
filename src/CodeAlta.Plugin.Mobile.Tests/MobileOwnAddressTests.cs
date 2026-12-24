@@ -4,6 +4,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using CodeAlta.Plugins.Abstractions;
+using CodeAlta.Plugins.PrivateNetworks;
 using XenoAtom.Logging;
 using static CodeAlta.Plugin.Mobile.Tests.MobileSettingsTests;
 
@@ -103,6 +104,187 @@ public sealed class MobileOwnAddressTests
     }
 
     [TestMethod]
+    [DataRow("")]
+    [DataRow("  ")]
+    public async Task missing_own_address_says_an_https_address_is_needed(string typed)
+    {
+        await using var fixture = OnHost();
+        var port = FreePort.Next();
+        await fixture.StartAsync(port, 4443);
+
+        var answer = await ApplyAsync(fixture, port, typed);
+
+        Assert.IsNull(answer.Error, "the choice is kept: the address may come later");
+        var status = await StatusAsync(fixture);
+        Assert.AreEqual((OwnAddressNetwork.ProviderId, "no-address"), (status.Provider.Id, status.Provider.State));
+        StringAssert.Contains(status.Provider.Detail, "an HTTPS address is needed");
+        Assert.AreEqual((null, null, null), (status.ConnectUrl, status.Address, status.Qr));
+        Assert.AreEqual(OwnAddressNetwork.ProviderId, fixture.State.Read().Mode);
+    }
+
+    [TestMethod]
+    [DataRow("http://desk.example")]
+    [DataRow("desk.example:8443")]
+    [DataRow("ftp://desk.example")]
+    public async Task own_address_without_https_says_it_must_start_with_https(string typed)
+    {
+        await using var fixture = OnHost();
+        var port = FreePort.Next();
+        await fixture.StartAsync(port, 4443);
+
+        var answer = await ApplyAsync(fixture, port, typed);
+
+        StringAssert.Contains(answer.Error, "must start with https://");
+        var status = await StatusAsync(fixture);
+        Assert.AreEqual((null, null, null), (status.ConnectUrl, status.Address, status.Qr));
+        var path = await ApplyAsync(fixture, port, "HTTPS://desk.example/phones");
+        Assert.AreEqual(OwnAddressNetwork.Invalid, path.Error, "an https address with a path is told what is wrong with it");
+    }
+
+    [TestMethod]
+    public async Task missing_own_address_after_another_network_served_shows_no_code()
+    {
+        var port = FreePort.Next();
+        var cli = new FakeTailscaleCli()
+            .Answer("status --json", FakeTailscaleCli.Running)
+            .Answer("serve status --json", "{}")
+            .Answer($"serve --bg --https=4443 http://127.0.0.1:{port}", "");
+        await using var fixture = new Fixture(cli, plugin: new MobilePlugin(() => [new TailscaleNetwork(cli), new OwnAddressNetwork(static () => null)]));
+        await fixture.StartAsync(port, 4443);
+        Assert.IsNotNull((await StatusAsync(fixture)).Qr, "Tailscale serves the page first");
+
+        await ApplyAsync(fixture, port, "");
+
+        var status = await StatusAsync(fixture);
+        Assert.AreEqual((OwnAddressNetwork.ProviderId, "no-address"), (status.Provider.Id, status.Provider.State));
+        Assert.AreEqual((null, null, null), (status.ConnectUrl, status.Address, status.Qr), "the code of the network of before is gone");
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task own_address_that_reaches_this_page_serves(bool namesLoopback)
+    {
+        var proxy = new OwnProxy { Host = namesLoopback ? static local => $"127.0.0.1:{local}" : null };
+        await using var fixture = OnHost(proxy: proxy);
+        var port = FreePort.Next();
+        await fixture.StartAsync(port, 4443);
+
+        await ApplyAsync(fixture, port, "https://desk.example:8443");
+
+        CollectionAssert.AreEqual(new[] { ("https://desk.example:8443", HttpStatusCode.OK) }, proxy.Answers.ToArray(), "the page answers its own check through the address");
+        var status = await StatusAsync(fixture);
+        Assert.AreEqual("serving", status.Provider.State, status.Provider.Detail);
+        Assert.IsNotNull(status.Qr);
+    }
+
+    [TestMethod]
+    [DoNotParallelize]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task unreachable_own_address_says_what_must_be_in_place(bool silent)
+    {
+        var proxy = new OwnProxy
+        {
+            Before = silent ? static ct => Task.Delay(Timeout.Infinite, ct) : static _ => throw new HttpRequestException("No route to host (desk.example:8443)"),
+        };
+        MobileStatus status = null!;
+        var log = await LoggedAsync(async () =>
+        {
+            await using var fixture = OnHost(proxy: proxy);
+            var port = FreePort.Next();
+            await fixture.StartAsync(port, 4443);
+
+            await ApplyAsync(fixture, port, "https://desk.example:8443");
+
+            status = await StatusAsync(fixture);
+            StringAssert.Contains(status.Provider.Detail, $"http://127.0.0.1:{port}");
+            using var phone = new HttpClient(new HttpClientHandler { UseProxy = false }) { BaseAddress = new Uri($"http://127.0.0.1:{port}") };
+            using var page = await SendAsync(phone, HttpMethod.Get, "/", "desk.example:8443");
+            Assert.AreEqual(HttpStatusCode.MisdirectedRequest, page.StatusCode, "an address that is not served is let in no longer");
+        });
+
+        Assert.AreEqual((OwnAddressNetwork.ProviderId, "not-reached"), (status.Provider.Id, status.Provider.State), status.Provider.Detail);
+        foreach (var said in new[] { "does not reach", "VPN", "certificate", "Host" }) StringAssert.Contains(status.Provider.Detail, said);
+        Assert.AreEqual((null, null, null), (status.ConnectUrl, status.Address, status.Qr));
+        foreach (var line in log) Assert.IsFalse(line.Contains("desk.example", StringComparison.OrdinalIgnoreCase), line);
+    }
+
+    [TestMethod]
+    [DataRow("redirect")]
+    [DataRow("foreign")]
+    [DataRow("oversized")]
+    public async Task own_address_with_redirect_or_foreign_or_oversized_answer_is_not_reached(string kind)
+    {
+        var (port, sitePort) = (FreePort.Next(), FreePort.Next());
+        using var site = new HttpListener();
+        site.Prefixes.Add($"http://127.0.0.1:{sitePort}/");
+        site.Start();
+        var answering = AnswerAsync();
+        await using var fixture = OnHost(proxy: new OwnProxy { OtherSite = sitePort });
+        await fixture.StartAsync(port, 4443);
+
+        await ApplyAsync(fixture, port, "https://desk.example:8443");
+
+        var status = await StatusAsync(fixture);
+        Assert.AreEqual("not-reached", status.Provider.State, status.Provider.Detail);
+        Assert.AreEqual((null, null, null), (status.ConnectUrl, status.Address, status.Qr));
+        Assert.AreEqual(kind != "oversized", await answering, "an answer without end is not read to its end");
+
+        async Task<bool> AnswerAsync()
+        {
+            var response = (await site.GetContextAsync()).Response;
+            try
+            {
+                if (kind == "redirect") response.Redirect($"http://127.0.0.1:{port}/api/reach");
+                for (var sent = 0; sent < (kind == "oversized" ? 512 : 0); sent++) await response.OutputStream.WriteAsync(new byte[64 * 1024]);
+                response.Close();
+                return true;
+            }
+            catch (Exception exception) when (exception is HttpListenerException or IOException)
+            {
+                return false;
+            }
+        }
+    }
+
+    [TestMethod]
+    public async Task own_address_whose_proxy_rewrites_the_host_is_not_reached()
+    {
+        var proxy = new OwnProxy { Host = static _ => "backend.internal" };
+        await using var fixture = OnHost(proxy: proxy);
+        var port = FreePort.Next();
+        await fixture.StartAsync(port, 4443);
+
+        await ApplyAsync(fixture, port, "https://desk.example:8443");
+
+        CollectionAssert.AreEqual(new[] { ("https://desk.example:8443", HttpStatusCode.MisdirectedRequest) }, proxy.Answers.ToArray(), "the page refuses a host nobody named, as it would the phone");
+        var status = await StatusAsync(fixture);
+        Assert.AreEqual("not-reached", status.Provider.State, status.Provider.Detail);
+        Assert.AreEqual((null, null, null), (status.ConnectUrl, status.Address, status.Qr));
+    }
+
+    [TestMethod]
+    public async Task try_again_serves_once_the_own_address_is_fixed()
+    {
+        var down = true;
+        await using var fixture = OnHost(proxy: new OwnProxy { Before = _ => down ? throw new HttpRequestException("down") : Task.CompletedTask });
+        var port = FreePort.Next();
+        await fixture.StartAsync(port, 4443);
+        await ApplyAsync(fixture, port, "https://desk.example:8443");
+        Assert.AreEqual("not-reached", (await StatusAsync(fixture)).Provider.State);
+        Assert.AreEqual("https://desk.example:8443", fixture.State.Read().OwnAddress, "the address is kept while it is fixed");
+
+        down = false;
+        var (tab, _) = await fixture.OpenAsync(MobilePlugin.CanvasId);
+        var retried = await tab.InvokeAsync<MobileEmpty, MobileStatus>("mobile.retry", new MobileEmpty());
+
+        Assert.AreEqual("serving", retried.Provider.State, retried.Provider.Detail);
+        Assert.AreEqual($"https://desk.example:8443/#k={fixture.Plugin.PairingToken}", retried.ConnectUrl);
+        Assert.IsNotNull(retried.Qr);
+    }
+
+    [TestMethod]
     public async Task own_address_is_not_offered_on_a_node()
     {
         var port = FreePort.Next();
@@ -155,8 +337,37 @@ public sealed class MobileOwnAddressTests
         return await phone.SendAsync(request);
     }
 
-    private static Fixture OnHost(PluginFrontends frontend = PluginFrontends.Desktop)
-        => new(new FakeTailscaleCli(installed: false), plugin: new MobilePlugin()) { Frontend = frontend };
+    private static Fixture OnHost(PluginFrontends frontend = PluginFrontends.Desktop, OwnProxy? proxy = null)
+    {
+        MobilePlugin plugin = null!;
+        plugin = new MobilePlugin { OwnAddressHandler = () => new ProxiedHandler(proxy ?? new OwnProxy(), () => plugin.ListeningPort) };
+        return new(new FakeTailscaleCli(installed: false), plugin: plugin) { Frontend = frontend };
+    }
+
+    private sealed class OwnProxy
+    {
+        internal Func<int?, string>? Host { get; init; }
+
+        internal Func<CancellationToken, Task>? Before { get; init; }
+
+        internal int? OtherSite { get; init; }
+
+        internal ConcurrentQueue<(string Address, HttpStatusCode Status)> Answers { get; } = new();
+    }
+
+    private sealed class ProxiedHandler(OwnProxy proxy, Func<int?> port) : DelegatingHandler(OwnAddressNetwork.CreateHandler())
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var asked = request.RequestUri!;
+            if (proxy.Before is { } before) await before(cancellationToken);
+            if (proxy.OtherSite is null) request.Headers.Host = proxy.Host?.Invoke(port()) ?? asked.Authority;
+            request.RequestUri = new Uri($"http://127.0.0.1:{proxy.OtherSite ?? port()}{asked.PathAndQuery}");
+            var answer = await base.SendAsync(request, cancellationToken);
+            proxy.Answers.Enqueue((asked.GetLeftPart(UriPartial.Authority), answer.StatusCode));
+            return answer;
+        }
+    }
 
     private static async Task<MobileSettingsView> ApplyAsync(Fixture fixture, int port, string address)
     {

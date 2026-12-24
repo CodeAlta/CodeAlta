@@ -109,7 +109,7 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
     internal MobilePlugin(Func<IReadOnlyList<IPrivateNetworkProvider>>? networks, bool hasConversationIndex = true)
     {
         _networks = networks;
-        _ownAddress = new OwnAddressNetwork(() => _settings.OwnAddress);
+        _ownAddress = new OwnAddressNetwork(() => _settings.OwnAddress, () => OwnAddressHandler?.Invoke());
         _hasConversationIndex = hasConversationIndex;
         _live = new MobileLive { SteerProbe = CanSteerAsync };
     }
@@ -159,6 +159,8 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
 
     /// <summary>Gets the port a developer instance serves on, whatever the settings say; the tests give a free one.</summary>
     internal int DeveloperPort { get; init; } = DefaultDeveloperPort;
+
+    internal Func<HttpMessageHandler>? OwnAddressHandler { get; init; }
 
     // The developer instance always serves its own port, without changing either saved port.
     private int Served(int port) => Context.Host.IsDeveloper ? DeveloperPort : port;
@@ -289,7 +291,8 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
         _machines = machines;
         var server = new MobileServer(new MobileServerOptions
         {
-            Port = port, Access = _access!, IsDeveloper = Context.Host.IsDeveloper, Hosts = () => _state.PublicHost is { } host ? [host] : [],
+            Port = port, Access = _access!, IsDeveloper = Context.Host.IsDeveloper, PageId = _ownAddress.PageId,
+            Hosts = () => (_state.PublicHost ?? _ownAddress.CheckedHost) is { } host ? [host] : [],
             Files = Services.AppFiles, Sessions = sessions, Api = api, Search = new MobileSearch(Services.Alta, sessions, _hasConversationIndex),
             Asks = asks, Permissions = permissions, Live = _live, Push = _push, Machines = machines, Logger = Logger, WorkItems = !node,
         });
@@ -509,7 +512,7 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
         if (chosen is null) return Settings() with { Error = "Phones connect through " + string.Join(" or ", Networks().Select(static network => network.DisplayName)) + "." };
         if (chosen.Capabilities.HasFlag(PrivateNetworkCapabilities.PublicPort) && request.HttpsPort is { } asked && !IsPort(asked))
             return Settings() with { Error = $"The port of {chosen.DisplayName} must be a number from {MinimumPort} to {MaximumPort}." };
-        if (chosen is OwnAddressNetwork && OwnAddressNetwork.Origin(request.OwnAddress ?? _settings.OwnAddress) is null) return Settings() with { Error = OwnAddressNetwork.Invalid };
+        if (chosen is OwnAddressNetwork && OwnAddressNetwork.Refusal(request.OwnAddress ?? _settings.OwnAddress) is { } refusal) return Settings() with { Error = refusal };
         MobileSettingsView view;
         var scopeOnly = false;
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);

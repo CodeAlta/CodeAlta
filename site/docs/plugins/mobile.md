@@ -155,7 +155,12 @@ When the VPN runs on your router, or this computer is in no VPN that CodeAlta kn
 2. Type the address in **Your HTTPS address**, such as `https://desk.example:8443`: a name and a port if it has one, with no path, user name or password. Then **Apply**.
 3. Connect the phone to your VPN and scan the QR code of the Mobile tab.
 
-CodeAlta doesn't check that the address answers: if the phone opens nothing, check the VPN, the certificate and the proxy. A node doesn't offer this choice.
+CodeAlta opens the address from this computer first, and shows the QR code only when the address answers with this page. Until then, the Mobile tab says why:
+
+- **An HTTPS address is needed**: type yours in **Settings > Extensions > Mobile**.
+- **The address does not reach the phone page**: check that this computer is connected to the VPN and trusts the certificate, and that the proxy forwards to the port, keeps the `Host` header, and neither redirects nor asks for a sign-in of its own. Then choose **Try again**.
+
+An address that doesn't start with `https://`, or that has a path, a user name or a password, is refused on **Apply**, and the network in use stays. When CodeAlta starts before the VPN is connected, choose **Try again** once it is. A node doesn't offer this choice.
 
 ## Without Tailscale: Dev Tunnels
 
@@ -186,6 +191,7 @@ With more than the Default space, the **Mobile** card of **Settings > Plugins** 
 - On a node, the five-minute code is printed by a command that any program of the same user can run. A session in the default `node` [sandbox](../sessions/sandbox.md) reaches neither the key of the node nor its local control nor the port of the page, so it cannot pair a phone or answer its own request. A session that runs without a sandbox holds everything its user holds on that machine, this included: keep sessions of a node sandboxed.
 - Turn the plugin off in **Settings > Plugins**: the page stops, and Tailscale no longer serves it.
 - Through Dev Tunnels, only the GitHub account of the tunnel reaches the page, and every request needs the key a phone gets with the QR code, as with Tailscale. The tunnel goes through the servers of Microsoft, over HTTPS, and so does the pairing token of the QR code, in the address the phone opens. Going back to Tailscale, or turning the plugin off, stops the tunnel.
+- With your own HTTPS address, what opens that address opens the sign-in page: keep it inside your VPN. To check the address, CodeAlta asks the page there for a random id made at each start. The id says nothing else and gives no access; every other request for your sessions needs the key of a phone.
 
 ## Settings
 

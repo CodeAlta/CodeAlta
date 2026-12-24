@@ -118,6 +118,7 @@ export type MobileText = "The phone page is starting." | "Tailscale is starting 
   | "Scan it with the camera of the phone."
   | "Dev Tunnels is opening the tunnel." | "Waiting for the sign-in in the browser…"
   | "The Dev Tunnels command line is not installed." | "Sign in to Dev Tunnels." | "The Dev Tunnel did not open." | "The Dev Tunnel is closed."
+  | "An HTTPS address is needed." | "The address does not reach the phone page."
   | "Install Dev Tunnels" | "Sign in with GitHub" | "The phone page could not be published.";
 
 /** A button of a problem that runs an action of the provider (`mobile.act`): words of the tab, or the words of a network it does not know. */
@@ -197,6 +198,14 @@ const providers: Readonly<Record<string, ProviderText>> = {
     },
     waiting: { pending: "Dev Tunnels is opening the tunnel.", "signing-in": "Waiting for the sign-in in the browser…" },
     instruction: "Scan it with the camera of the phone. The first time, the phone signs in with the same GitHub account.",
+  },
+  "own-address": {
+    problems: {
+      "no-address": { title: "An HTTPS address is needed." },
+      "not-reached": { title: "The address does not reach the phone page.", retry: true },
+    },
+    waiting: {},
+    instruction: "Scan it with the camera of the phone.",
   },
 };
 
