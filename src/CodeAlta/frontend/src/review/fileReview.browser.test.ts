@@ -164,7 +164,7 @@ test("a Markdown file is reviewed block by block, and a review request is answer
       await type("Tomorrow");
       await until(`!${disabled}`);
 
-      // The switch of the card shows the conversation again; the file and what was answered wait for it.
+      // The switch of the card sets the review aside for the conversation; the file and what was answered wait for it.
       const mode = `document.querySelector("#ask-file").dataset.mode`;
       const view = (label: string) => `[...document.querySelectorAll("#ask-form .ask-view button")].find(button => button.textContent === "${label}")`;
       const shownFile = `document.querySelector("#ask-file .file-review")`;
@@ -173,26 +173,60 @@ test("a Markdown file is reviewed block by block, and a review request is answer
       await evaluate(`${shownFile}.dataset.kept = "yes"`);
       await clickOn(view("Conversation"));
       await until(`${mode} === "conversation"`);
-      assert.equal(await value(`document.querySelector('#ask-form textarea[aria-label="Other answer"]').value`), "Tomorrow");
+      // Only the bar is left, and Escape there does not cancel the request.
+      assert.equal(await value(`!!document.querySelector("#ask-form .ask-answer, #ask-form .ask-question, #ask-form .review-verdict")`), false);
+      await evaluate(`${view("Conversation")}.focus()`);
+      await key("Escape");
+      assert.equal(await value(`!!document.querySelector(".ask-confirmation")`), false);
       await clickOn(view("File"));
       await until(`${mode} === "file"`);
       assert.equal(await value(`${shownFile}.dataset.kept`), "yes");
-      // "Review file" and "Go to Ask File" bring the file back too, with the keyboard.
+      assert.equal(await value(`document.querySelector('#ask-form textarea[aria-label="Other answer"]').value`), "Tomorrow");
+      // "Go to Ask File" brings the file back too, with the keyboard.
       const fileFocused = `!!document.activeElement?.closest("#ask-file .file-review")`;
-      await clickOn(view("Conversation"));
-      await until(`${mode} === "conversation"`);
-      await clickOn(`[...document.querySelectorAll("#ask-form .ask-actions button")].find(button => button.textContent === "Review file")`);
-      await until(`${mode} === "file" && ${fileFocused}`);
       await clickOn(view("Conversation"));
       await until(`${mode} === "conversation"`);
       await evaluate(`document.querySelector("#ask-form .ask-form[data-file]").dispatchEvent(new CustomEvent("codealta-ask-file-focus"))`);
       await until(`${mode} === "file" && ${fileFocused}`);
 
-      await clickOn(`document.querySelector('#ask-form .review-verdict[data-verdict="approved"]')`);
-      await until(`document.querySelector("#ask-form .review-verdict input:checked")?.value === "approved"`);
-      await clickOn(`document.querySelector('#ask-form textarea[aria-label="Overall comment (optional)"]')`);
+      // While the agent works nothing is submitted; the file it changed is read again once it stops.
+      await evaluate(`${f}.state.setIdle(false)`);
+      await until(`${disabled} && !!document.querySelector("#ask-form .ask-busy")`);
+      await evaluate(`${f}.host.files.set("plan.md", ${f}.plan + "\\n\\nRevised by the agent.")`);
+      await evaluate(`${f}.state.setIdle(true)`);
+      await until(`!${disabled} && !document.querySelector("#ask-form .ask-busy")`);
+      await until(`document.querySelector("#ask-file .markdown-content").textContent.includes("Revised by the agent.")`);
+
+      const approved = `document.querySelector('#ask-form .review-verdict[data-verdict="approved"]')`;
+      const verdict = `document.querySelector("#ask-form .review-verdict input:checked")?.value`;
+      const overall = `document.querySelector('#ask-form textarea[aria-label="Overall comment (optional)"]')`;
+      await clickOn(approved);
+      await until(`${verdict} === "approved"`);
+      await clickOn(overall);
       await type("Looks good, go on.");
-      await until(`document.querySelector('#ask-form textarea[aria-label="Overall comment (optional)"]').value === "Looks good, go on."`);
+      await until(`${overall}.value === "Looks good, go on."`);
+
+      // The agent asks again for the same file while the review is set aside: the new request opens on the file, with
+      // the overall comment and without the verdict of the version before, whose answer stays readable.
+      await clickOn(view("Conversation"));
+      await until(`${mode} === "conversation"`);
+      await evaluate(`${f}.host.page = { ...${f}.host.page, head: { ...${f}.host.page.head,
+        handle: { ...${f}.host.page.head.handle, askId: "55555555-5555-4555-8555-555555555555" } } }`);
+      await until(`${mode} === "file" && ${overall}?.value === "Looks good, go on."`, mode, 10_000);
+      assert.equal(await value(`${verdict} ?? null`), null);
+      assert.match(await value<string>(`document.querySelector("#ask-form .ask-review-verdict").textContent`), /The agent asked again: choose your verdict\./);
+      assert.match(await value<string>(`document.querySelector(".ask-draft-recovery").textContent`), /Tomorrow/);
+      await clickOn(`document.querySelector('#ask-form textarea[aria-label="Other answer"]')`);
+      await type("Tomorrow");
+      assert.equal(await value(disabled), true, "the answer waits for a verdict");
+      await clickOn(approved);
+      await until(`${verdict} === "approved" && !${disabled}`);
+      // A question of a script goes before the review, which comes back as it was.
+      await evaluate(`${f}.waiting = ${f}.host.page; ${f}.host.page = { ...${f}.waiting, head: { ...${f}.waiting.head, immediate: true,
+        handle: { ...${f}.waiting.head.handle, askId: "66666666-6666-4666-8666-666666666666" }, request: { questions: ${f}.waiting.head.request.questions, review: null } } }`);
+      await until(`!document.querySelector("#ask-form .review-verdict") && !!document.querySelector("#ask-form .ask-question")`, undefined, 10_000);
+      await evaluate(`${f}.host.page = ${f}.waiting`);
+      await until(`${verdict} === "approved" && !${disabled}`, undefined, 10_000);
       assert.equal(await value(`document.querySelector("#ask-form .ask-answer").textContent`), "Submit review");
       assert.equal(await value(disabled), false);
       await clickOn(`document.querySelector("#ask-form .ask-answer")`);
@@ -200,9 +234,24 @@ test("a Markdown file is reviewed block by block, and a review request is answer
       const answer = await value<{ expectedHostEpoch: string; action: { answers: unknown[]; review: unknown; handle: { askId: string } } }>(`${f}.host.answers[0]`);
       assert.deepEqual(answer.action.review, { verdict: "approved", overall: "Looks good, go on." });
       assert.deepEqual(answer.action.answers, [{ questionIndex: 0, selectedChoiceIndexes: [], freeformText: "Tomorrow" }]);
-      assert.equal(answer.action.handle.askId, "44444444-4444-4444-8444-444444444444");
+      assert.equal(answer.action.handle.askId, "55555555-5555-4555-8555-555555555555");
       assert.equal(answer.expectedHostEpoch, "11111111-1111-4111-8111-111111111111");
       assert.deepEqual(await value(`${f}.host.cancels.length`), 0);
+    });
+
+    await t.test("requests that replace each other leave no card of a verdict alone, and never lock the form", async () => {
+      const chosen = `document.querySelector("#ask-form .review-verdict input:checked")?.value ?? null`;
+      for (let round = 1; round <= 9; round++) {
+        const askId = `77777777-7777-4777-8777-77777777777${round}`;
+        await evaluate(`${f}.host.page = { ...${f}.waiting, head: { ...${f}.waiting.head, handle: { ...${f}.waiting.head.handle, askId: "${askId}" } } }`);
+        await until(`document.querySelector("#ask-form .review-verdict input")?.name === "ask-${askId}-verdict"
+          && (${chosen}) === ${round === 1 ? '"changes_requested"' : "null"}`, chosen, 10_000);
+        assert.equal(await value(`document.querySelector("#ask-form .ask-form").disabled`), false, `round ${round}`);
+        await clickOn(`document.querySelector('#ask-form .review-verdict[data-verdict="approved"]')`);
+        await until(`(${chosen}) === "approved"`);
+      }
+      // The answer to the first request is all there is to recover.
+      assert.deepEqual(await value(`[...document.querySelectorAll(".ask-draft-recovery")].map(card => /Tomorrow/.test(card.textContent))`), [true]);
     });
 
     await t.test("a worktree-only ignored plan is read from the request's checkout, without asking git for a diff", async () => {

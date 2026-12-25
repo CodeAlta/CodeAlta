@@ -9212,6 +9212,8 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
   const askRefresh = useRef<(() => void) | null>(null);
   // An open ask takes the place of the prompt with its questions and, with a file to review, of the timeline.
   const [askMode, setAskMode] = useState<AskMode>("none");
+  // An ask in the place of the prompt. A review set aside for the conversation leaves the prompt as it is.
+  const askCovers = askMode === "file" || askMode === "questions";
   const [askFormSlot, setAskFormSlot] = useState<HTMLDivElement | null>(null);
   const [askFileSlot, setAskFileSlot] = useState<HTMLDivElement | null>(null);
   const [running, setRunning] = useState<boolean | null>(null);
@@ -9393,7 +9395,7 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
   const holderEpoch = ownedSession && !demoMode && session.providerConversation === true ? status?.hostEpoch ?? null : null;
   const readHolder = useMemo(() => holderEpoch
     ? async () => (await readClaudeCodeConversation(claudeCodeOpenHostApi, holderEpoch, session.id))?.held ?? null : null, [holderEpoch, session.id]);
-  const elsewhere = useConversationElsewhere(readHolder, active && observing, running === true || askMode !== "none");
+  const elsewhere = useConversationElsewhere(readHolder, active && observing, running === true || askCovers);
   const sessionChrome = useMemo(() => elsewhere.covers ? { ...chrome, promptCover: <ConversationElsewhereBanner elsewhere={elsewhere} /> } : chrome,
     // The banner reads its holder: a new holder makes a new one.
     [chrome, elsewhere.covers, elsewhere.held]);
@@ -9425,7 +9427,7 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
   useEffect(() => { resumeHub?.noteRunning(running === true); }, [resumeHub, running]);
   const [quoteComposer, setQuoteComposer] = useState<{ insertQuote: (quote: string) => boolean } | null>(null);
   const canQuoteSelection = !demoMode && ownedSession && !session.archived && !heldElsewhere
-    && !inCloud(session) && !elsewhere.covers && observing && askMode === "none" && canAdmit();
+    && !inCloud(session) && !elsewhere.covers && observing && !askCovers && canAdmit();
   return <ArtifactTypesContext.Provider value={session.machineId ? null : artifactTypes}><SkillChoicesContext.Provider value={session.machineId ? null : skillChoices}><MarkdownLinkScopeContext.Provider value={linkScope}><SessionResumeContext.Provider value={resumeHub}><ScriptRunActionsContext.Provider value={scriptActions}><ClaudeCliEpochContext.Provider value={cliHost}><BackgroundCallsContext.Provider value={backgroundCallStates}><PaneObservingContext.Provider value={observing}><MessageCopyReporterContext.Provider value={reportMessageCopyFailure}><MessageReaderContext.Provider value={readMessage}><div className="session-workspace" data-side-source={canAskSideQuestion(ownedSession, session, inCloud(session)) ? session.id : undefined} data-quote-target={canQuoteSelection && quoteComposer ? "true" : undefined} inert={!canAdmit() || !visible} data-active={active} style={ownWidth} ref={composer.workspaceRef} onFocusCapture={onActivate} onPointerDownCapture={onActivate} {...timelineFind.keys}>
     {infoOpen && <SessionInfoDialog info={sessionInfoView(snapshot, session, selectedProjectId)} demo={demoMode} onClose={closeInfo}
       // The conversation of the Claude Code CLI the session continues: read when the window opens; another provider has none.
@@ -9490,7 +9492,7 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
           fallbackMarkdown={historyNotes} hidden={notesHidden} reader={notesReader} memory={notesMemory} />
         {workCards}
         {bookmarks && bookmarkMarks && <BookmarkRail sessionId={session.id} hub={bookmarks.hub} marks={bookmarkMarks} scroll={timeline.elementRef} onGo={bookmarks.go} step={bookmarkStep} />}
-        <SelectionCommentLayer sessionId={session.id} scroll={timeline.elementRef} active={active && observing} blocked={askMode !== "none"} onQuote={canQuoteSelection ? quoteComposer?.insertQuote : null} />
+        <SelectionCommentLayer sessionId={session.id} scroll={timeline.elementRef} active={active && observing} blocked={askCovers} onQuote={canQuoteSelection ? quoteComposer?.insertQuote : null} />
         {!timeline.following && <button type="button" className="timeline-bottom-button" onClick={() => { newest.cancel(); timeline.jump(); }}><AppIcon name="arrowDown" size={14} />{t("Jump to latest visible")}</button>}
         </div>
         {/* Message navigation is announced to assistive technology only: nothing is written above the prompt. */}
@@ -9499,11 +9501,11 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
         <ConversationElsewhereLine elsewhere={elsewhere} shown={!elsewhere.covers} />
         {/* A session of another machine whose run waits for a seat there: its place, Start now and Take out of the queue. */}
         {session.machineId && <QueuedSessionNotice session={session} epoch={status?.hostEpoch} />}
-        <div className="composer-resize-bar" ref={composer.barRef} hidden={askMode !== "none"}>
+        <div className="composer-resize-bar" ref={composer.barRef} hidden={askCovers}>
           <ComposerSplitter {...composer.splitter} />
         </div>
-        <div ref={composer.regionRef} className={`composer-region${composer.height === undefined || askMode !== "none" ? "" : " resized"}`} data-ask={askMode}
-          style={askMode !== "none" ? undefined : composer.regionStyle}>
+        <div ref={composer.regionRef} className={`composer-region${composer.height === undefined || askCovers ? "" : " resized"}`} data-ask={askMode}
+          style={askCovers ? undefined : composer.regionStyle}>
         <SessionWidthGrips sessionId={session.id} />
         <div className="ask-form-slot" ref={setAskFormSlot} hidden={askMode === "none"} />
         <SessionComposerGate snapshot={snapshot} projectId={selectedProjectId} session={session} chrome={sessionChrome}

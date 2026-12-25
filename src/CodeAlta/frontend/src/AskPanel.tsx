@@ -27,7 +27,8 @@ const notices = Object.freeze({
 
 /**
  * What an open ask takes over in its session: nothing, the prompt (questions), or the prompt and the timeline (a file to
- * review). "conversation" is a file review whose file gives way to the timeline for a moment: the card stays as it is.
+ * review). "conversation" is a file review set aside: the timeline and the prompt are back, under a bar that holds the
+ * review.
  */
 export type AskMode = "none" | "questions" | "file" | "conversation";
 type Props = { epoch: string; sessionId: string; actions: ReturnType<typeof createAskActions>; capability: ReturnType<typeof createMutationCapability>; refreshTrigger?: RefObject<(() => void) | null>; observing?: boolean;
@@ -48,8 +49,11 @@ type Props = { epoch: string; sessionId: string; actions: ReturnType<typeof crea
 type Confirmation = "cancel" | "cancelUnsaved" | "submitUnsaved";
 type Draft = { id: number; epoch: string; sessionId: string; source: string; handle: AskHandle;
   questions: readonly AskQuestion[]; text: Record<number, string>; choices: Record<number, number[]>; detached: boolean;
-  /** The verdict and the overall comment of a review request; no verdict yet is the default one. */
-  verdict: ReviewVerdict | null; overall: string };
+  /** What a review request asks to review, its verdict and its overall comment; no verdict yet is the default one. */
+  review: ReviewAsked; verdict: ReviewVerdict | null; overall: string;
+  /** The review was asked again after the user worked on it: no verdict is the default one, the user chooses it again. */
+  verdictAgain: boolean };
+type ReviewAsked = NonNullable<AskPage["head"]>["request"]["review"];
 type RetainedAction = ReturnType<ReturnType<typeof createAskActions>["forSession"]>[number];
 const maximumDrafts = 8;
 
@@ -59,12 +63,24 @@ function draftSource(epoch: string, sessionId: string, head: NonNullable<AskPage
   return JSON.stringify([epoch, sessionId, askWireHandle(head.handle), head.request.review, head.request.questions]);
 }
 
+// Whether two review requests ask for the same file or changes.
+function sameReview(first: ReviewAsked, second: ReviewAsked): boolean {
+  return !!first && !!second && first.kind === second.kind && first.path === second.path
+    && first.projectId === second.projectId && first.checkout === second.checkout;
+}
+
+const answeredDraft = (draft: Draft) => Object.values(draft.text).some(Boolean) || Object.values(draft.choices).some(chosen => chosen.length > 0);
+
+// A draft whose ask is gone stays readable while it holds something written or chosen for a question; a verdict alone does not.
+const setAside = (draft: Draft): Draft[] => draft.overall || answeredDraft(draft) ? [{ ...draft, detached: true }] : [];
+
 /**
  * The asks of a session. A pending ask takes the place of the prompt with its questions, one per tab. A review
  * request adds its verdict (Approve, Request changes, Comment) and an overall comment to the form, with the
  * request's message; for a file (a plan) it also takes the place of the timeline with the file, where blocks and
- * lines are commented and the file edited (a switch of the card shows the conversation again), and for the changes it
- * offers to open them in the Changes tab. Submit sends the answers and the review as the next prompt of the session.
+ * lines are commented and the file edited, and for the changes it offers to open them in the Changes tab. A switch of
+ * the card of a file sets the review aside to read the conversation and write to the agent: it waits with what was
+ * written. Submit sends the answers and the review as the next prompt of the session, once the session is idle.
  */
 export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger, observing = true, projectId = null, plansFolder, idle = true, formSlot, fileSlot, onOpenChanges = null, onMode, onSideQuestion }: Props) {
   const { t } = useShellLanguage();
@@ -78,7 +94,7 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
   const [discard, setDiscard] = useState<number | null>(null);
   const [visited, setVisited] = useState<{ source: string; indexes: ReadonlySet<number> } | null>(null);
   const [presented, setPresented] = useState<string | null>(null);
-  // The ask whose file gave way to the conversation: the next one shows its file again.
+  // The ask set aside for the conversation: the next one shows its file again.
   const [conversationOf, setConversationOf] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const [saving, setSaving] = useState(false);
@@ -98,7 +114,7 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
     setQuestionSelection(null);
     setPage(undefined);
     setNotice("refresh");
-    setDrafts(current => current.map(d => JSON.stringify([d.epoch, d.sessionId]) === old ? { ...d, detached: true } : d));
+    setDrafts(current => current.flatMap(d => JSON.stringify([d.epoch, d.sessionId]) === old ? setAside(d) : [d]));
   }, [scope]);
   const canMutate = useSyncExternalStore(capability.subscribe, capability.canMutate);
   useEffect(() => actions.subscribe(() => repaint(value => value + 1)), [actions]);
@@ -119,8 +135,18 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
       const source = next.head?.state === "pending" ? draftSource(epoch, sessionId, next.head) : null;
       if (sourceAuthority.current !== source) setQuestionSelection(null);
       sourceAuthority.current = source; // Fence old DOM handlers before the next page commits.
-      setDrafts(current => current.map(d => !d.detached && d.epoch === epoch && d.sessionId === sessionId && d.source !== source
-        ? { ...d, detached: true } : d));
+      setDrafts(current => current.flatMap(d => {
+        if (d.detached || d.epoch !== epoch || d.sessionId !== sessionId || d.source === source) return [d];
+        const asked = next.head;
+        // A question of a script goes before the ask that waits, which comes back after it.
+        if (asked?.immediate) return [d];
+        if (!source || !asked || !(d.overall || d.verdict || d.verdictAgain) || !sameReview(d.review, asked.request.review)) return setAside(d);
+        // The same review asked again keeps the overall comment. The verdict was of the version before: it is chosen
+        // again, so that a default never approves in its place. The answers of its questions stay with it.
+        const carried: Draft = { id: ++nextDraft.current, epoch, sessionId, source, handle: asked.handle, questions: asked.request.questions,
+          text: {}, choices: {}, detached: false, review: asked.request.review, verdict: null, overall: d.overall, verdictAgain: true };
+        return [...setAside({ ...d, overall: "" }), carried];
+      }));
       setPage({ epoch, sessionId, version, page: next });
       setNotice(next.head ? "pending" : "empty");
     }).catch(() => { if (!controller.signal.aborted && version === readVersion.current && scope === previousScope.current) {
@@ -155,7 +181,7 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
   const reviewTarget: ReviewTarget | null = requested ? requested.kind === "file" ? requested.path ? { kind: "file", path: requested.path } : null : { kind: requested.kind } : null;
   const reviewed = useReviewList(hub, reviewScope, reviewTarget);
   const reviewCounts = threadCounts(reviewed.threads);
-  const verdict: ReviewVerdict = active?.verdict ?? defaultVerdict(reviewCounts.draft + reviewCounts.open);
+  const verdict: ReviewVerdict | null = active?.verdict ?? (active?.verdictAgain ? null : defaultVerdict(reviewCounts.draft + reviewCounts.open));
   // An ask is presented once the run that asked has ended, and stays until it is answered, cancelled or replaced.
   const presentable = !!head && head.state === "pending" && !!source && !actions.blocked(head.handle);
   useEffect(() => {
@@ -168,6 +194,14 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
   const asking = presentable && (inPlace || (presented === source && !!formSlot));
   const reviewing = asking && !!file && !!fileSlot;
   const conversation = reviewing && conversationOf === source;
+  // A run started while the ask waits, by a prompt or by a job that ended: an answer is another prompt, after it.
+  const busy = !inPlace && !idle;
+  // That run may have changed the file under review.
+  const wasIdle = useRef(idle);
+  useEffect(() => {
+    if (idle && !wasIdle.current) review.current?.reload();
+    wasIdle.current = idle;
+  }, [idle]);
   const mode: AskMode = !asking || inPlace ? "none" : reviewing ? conversation ? "conversation" : "file" : "questions";
   const modeChanged = useRef(onMode); modeChanged.current = onMode;
   useLayoutEffect(() => { modeChanged.current?.(mode); }, [mode]);
@@ -231,17 +265,18 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
       const index = current.findIndex(d => !d.detached && d.epoch === epoch && d.sessionId === sessionId && d.source === source);
       if (index < 0 && current.length >= maximumDrafts) return current;
       const base: Draft = index < 0 ? { id: ++nextDraft.current, epoch, sessionId, source, handle: captured.handle,
-        questions: captured.request.questions, text: {}, choices: {}, detached: false, verdict: null, overall: "" } : current[index];
+        questions: captured.request.questions, text: {}, choices: {}, detached: false, review: captured.request.review,
+        verdict: null, overall: "", verdictAgain: false } : current[index];
       const next = [...current];
       if (index < 0) next.push(update(base)); else next[index] = update(base);
       return next;
     });
   };
   const answered = (item: AskQuestion, index: number) => questionAnswered(item, active?.choices[index], active?.text[index]);
-  const reviewSendable = !requested || canSubmitReview(reviewCounts, verdict, active?.overall ?? "");
+  const reviewSendable = !requested || !!verdict && canSubmitReview(reviewCounts, verdict, active?.overall ?? "");
   const sendable = reviewSendable && head?.request.questions.every(answered);
   const submit = (kind: "answer" | "cancel") => {
-    if ((kind === "answer" && !sendable) || blocked || reading || !pageUsable || !head || !source || sourceAuthority.current !== source
+    if ((kind === "answer" && (!sendable || busy)) || blocked || reading || !pageUsable || !head || !source || sourceAuthority.current !== source
       || draftSource(epoch, sessionId, head) !== source) return;
     try {
       const answers = kind === "cancel" ? [] : head.request.questions.map((item, index) => ({
@@ -249,14 +284,14 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
         selectedChoiceIndexes: selectedChoices(item, active?.choices[index]),
         freeformText: active?.text[index] || null,
       }));
-      const reviewAnswer = kind === "answer" && head.request.review ? { verdict: verdict, overall: active?.overall || null } : null;
+      const reviewAnswer = kind === "answer" && head.request.review && verdict ? { verdict, overall: active?.overall || null } : null;
       const original = captureAskAction(epoch, head.handle, answers, crypto.randomUUID(), reviewAnswer);
       void actions.submit(kind, original, () => capability.canSubmit({ expectedEpoch: epoch }),
         () => { capability.observe({ status: "stale_epoch", epoch }); });
       // Only a captured owner entry owns a submitted answer. A cancelled ask retains its unsent
       // local text as read-only recovery; neither path acknowledges or removes the owner entry.
       if (actions.get(original.action.actionId)) setDrafts(current => kind === "answer"
-        ? current.filter(d => d.id !== active?.id) : current.map(d => d.id === active?.id ? { ...d, detached: true } : d));
+        ? current.filter(d => d.id !== active?.id) : current.flatMap(d => d.id === active?.id ? setAside(d) : [d]));
     } catch { setNotice("invalid"); }
   };
   // Submit advances before it submits: every question is shown once before the answer leaves.
@@ -264,7 +299,7 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
     if (blocked || !head) return;
     const step = submitStep(seen, questionIndex, count);
     if (step.kind === "show") { show(step.index, origin); return; }
-    if (!sendable) return;
+    if (!sendable || busy) return;
     if (review.current?.dirty()) setConfirmation("submitUnsaved"); else submit("answer");
   };
   const requestCancel = () => { if (!blocked && !reading && pageUsable) setConfirmation(review.current?.dirty() ? "cancelUnsaved" : "cancel"); };
@@ -279,7 +314,7 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
     submit(kind);
   };
   const formKey = (event: ReactKeyboardEvent<HTMLFieldSetElement>) => {
-    if (event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.altKey || event.metaKey || !head) return;
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.altKey || event.metaKey || !head || conversation) return;
     const target = event.target;
     if (!(target instanceof HTMLElement) || target.matches(":disabled")) return;
     const key = event.key.toLowerCase();
@@ -334,13 +369,13 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
   const reviewName = requested?.kind === "file" && requested.path ? requested.path.slice(requested.path.lastIndexOf("/") + 1) : null;
   const textLabel = question?.freeform?.title ?? t(question?.choices.length ? "Other answer" : "Answer");
   const questions = asking && head && (question || requested) ? <fieldset className="ask-card ask-form" ref={form} disabled={blocked} onKeyDown={formKey} data-ask-keys=""
-    data-review={requested?.kind} data-file={reviewing || undefined}>
+    data-review={requested?.kind} data-file={reviewing || undefined} data-compact={conversation || undefined}>
     <legend className="sr-only">{t("Original ask {id} · {state}", { id: head.handle.askId, state: t("pending") })}</legend>
     <header className="ask-head">
       {requested ? <span className="ask-badge"><AppIcon name="chat" size={14} />{t("Review requested")}
         <span className="ask-review-what" title={requested.path ?? undefined}>{requested.title ?? reviewName ?? t(requested.kind === "branch" ? "The changes of the branch" : "The uncommitted changes")}</span></span>
         : <span className="ask-badge"><AppIcon name="ask" size={14} />{t(count === 1 ? "A question for you" : "Questions for you")}</span>}
-      {count > 1 && <ol className="ask-steps" role="tablist" aria-label={t("Questions")} onKeyDown={event => {
+      {count > 1 && !conversation && <ol className="ask-steps" role="tablist" aria-label={t("Questions")} onKeyDown={event => {
         if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
         show(questionIndex + (event.key === "ArrowRight" ? 1 : -1), event.target instanceof HTMLElement ? event.target : null);
         event.preventDefault(); event.stopPropagation();
@@ -357,6 +392,7 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
         onValueChange={value => { if (value === "file") setConversationOf(null); else setConversationOf(source); }}
         options={[{ value: "file", label: t(isPlanPath(file?.path, plansFolder) ? "Plan" : "File") }, { value: "conversation", label: t("Conversation") }]} />}
     </header>
+    {!conversation && <>
     {requested?.message && <div className="ask-review-message"><MarkdownContent source={requested.message} /></div>}
     {requested && requested.kind !== "file" && <div className="ask-review-changes">
       <span><AppIcon name="changes" size={14} />{t("Comment on the changes in the Changes tab, then submit the review here or there.")}</span>
@@ -386,22 +422,25 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
         onChange={value => edit(current => ({ ...current, verdict: value }))} />
       <label className="ask-freeform"><span>{t("Overall comment (optional)")}</span><TextArea fill autoResize rows={1} maxLength={maximumReviewText} aria-label={t("Overall comment (optional)")}
         value={active?.overall ?? ""} onChange={event => { const value = event.target.value; edit(current => ({ ...current, overall: value })); }} /></label>
-      {!reviewSendable && <small className="ask-hint">{t("Write a comment or an overall comment to send a comment-only review.")}</small>}
+      {!reviewSendable && <small className="ask-hint">{t(verdict ? "Write a comment or an overall comment to send a comment-only review." : "The agent asked again: choose your verdict.")}</small>}
     </div>}
     <footer className="ask-actions">
       <small className="ask-hint">
-        <kbd>Enter</kbd>{t(remaining ? "next" : "send")}
-        {question && question.choices.length > 0 && <><kbd>1</kbd>{question.choices.length > 1 && <>–<kbd>{Math.min(question.choices.length, 9)}</kbd></>}{t("select or clear")}</>}
-        <kbd>Esc</kbd>{t("cancel")}
+        {busy ? <span className="ask-busy" role="status">{t("Submit when the agent stops.")}</span> : <>
+          <kbd>Enter</kbd>{t(remaining ? "next" : "send")}
+          {question && question.choices.length > 0 && <><kbd>1</kbd>{question.choices.length > 1 && <>–<kbd>{Math.min(question.choices.length, 9)}</kbd></>}{t("select or clear")}</>}
+          <kbd>Esc</kbd>{t("cancel")}
+        </>}
       </small>
-      {reviewing && <Button size="small" variant="minimal" icon={<AppIcon name="fileText" size={14} />} text={t("Review file")} title="Ctrl+G Ctrl+E" onClick={showFile} />}
+      {reviewing && <Button size="small" variant="minimal" icon={<AppIcon name="fileText" size={14} />} text={t("Review file")} title="Ctrl+G Ctrl+E" onClick={() => review.current?.focus()} />}
       {onSideQuestion && <Button variant="minimal" className="composer-side-questions" icon={<AppIcon name="chat" size={16} />}
         title={t("Ask a side question about this session (/ask)")} aria-label={t("Ask a side question about this session (/ask)")} onClick={onSideQuestion} />}
       <Button size="small" variant="minimal" disabled={reading || !pageUsable} text={t("Cancel")} onClick={requestCancel} />
       {count > 1 && <Button size="small" variant="outlined" disabled={questionIndex === 0} icon={<AppIcon name="chevronLeft" size={14} />} text={t("Back")} onClick={event => { show(questionIndex - 1, event.currentTarget); }} />}
-      <Button className="ask-answer" intent="primary" size="small" disabled={reading || !pageUsable || !remaining && !sendable} text={t(remaining ? "Next" : requested ? "Submit review" : "Submit")}
+      <Button className="ask-answer" intent="primary" size="small" disabled={reading || !pageUsable || !remaining && (!sendable || busy)} text={t(remaining ? "Next" : requested ? "Submit review" : "Submit")}
         endIcon={<AppIcon name={remaining ? "chevronRight" : "send"} size={14} />} onClick={event => submitOrAdvance(event.currentTarget)} />
     </footer>
+    </>}
   </fieldset> : null;
   const dialog = confirmation && <Dialog isOpen className="ask-confirmation" title={t(confirmation === "submitUnsaved" ? "Submit Ask" : "Cancel Ask")}
     isCloseButtonShown={false} canOutsideClickClose={false} onClose={() => setConfirmation(null)}>
@@ -445,6 +484,7 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
             {text && <pre aria-label={t("Unsubmitted answer for {title}", { title: item.title })}>{text}</pre>}
           </div> : null;
         })}
+        {d.overall && <pre aria-label={t("Overall comment (optional)")}>{d.overall}</pre>}
       </div>)}
       {inPlace && questions}
       {unsettled.map(entry => <div className="ask-unsettled" key={entry.request.action.actionId} role="status">

@@ -53,18 +53,20 @@ const worktreePath = ".alta/plans/worktree-only.md";
 host.files.set(worktreePath, "# Worktree-only ignored plan\n\nRead this copy, not the main checkout.");
 const worktreeReads: unknown[] = [];
 
-const state = { sideQuestions: 0, show: (_: "file" | "ask" | "worktree") => { } };
+const state = { sideQuestions: 0, show: (_: "file" | "ask" | "worktree") => { }, setIdle: (_: boolean) => { } };
 
 function Ask() {
   const [formSlot, setFormSlot] = useState<HTMLElement | null>(null);
   const [fileSlot, setFileSlot] = useState<HTMLElement | null>(null);
   const [mode, setMode] = useState<AskMode>("none");
+  const [idle, setIdle] = useState(true);
+  state.setIdle = setIdle;
   useEffect(() => askHub.connect(epoch), []);
   return <ReviewsHubContext.Provider value={askHub}>
     {/* As the session shows the slot: only while the file is what shows. */}
     <div id="ask-file" ref={setFileSlot} data-mode={mode} style={{ width: 1000, height: 500, display: mode === "file" ? "flex" : "none", flexDirection: "column" }} />
     <div id="ask-form" ref={setFormSlot} style={{ width: 1000 }} />
-    <AskPanel onSideQuestion={() => state.sideQuestions++} epoch={epoch} sessionId={sessionId} actions={askActions} capability={capability} projectId="p" idle formSlot={formSlot} fileSlot={fileSlot} onMode={setMode} />
+    <AskPanel onSideQuestion={() => state.sideQuestions++} epoch={epoch} sessionId={sessionId} actions={askActions} capability={capability} projectId="p" idle={idle} formSlot={formSlot} fileSlot={fileSlot} onMode={setMode} />
   </ReviewsHubContext.Provider>;
 }
 

@@ -264,6 +264,39 @@ public sealed class OwnedSessionAskServiceTests
     }
 
     [TestMethod]
+    public async Task ReviewRequest_ReplacesTheOneThatWaitsForTheSameTarget()
+    {
+        var owner = new OwnedSessionAskService(true, static (_, _) => throw new AssertFailedException("No send expected."));
+        var sends = new List<OwnedSessionAskExecution>();
+        async Task<string> Ask(string path)
+        {
+            // Each request is of a send of its own: one ask per send.
+            var send = owner.CreateExecution(Guid.NewGuid(), "session", default);
+            sends.Add(send);
+            send.Bind(Guid.NewGuid(), 1, new("fixture"));
+            await send.StartedAsync(new("run" + sends.Count), default);
+            return owner.QueueFromSession("session", new() { Review = new() { Kind = "file", Path = path, ProjectId = "p" } })!.AskId;
+        }
+
+        try
+        {
+            var first = await Ask("plan.md");
+            var other = await Ask("notes.md");
+            var second = await Ask("plan.md");
+
+            Assert.IsFalse(owner.IsPending("session", first));
+            Assert.IsTrue(owner.IsPending("session", second));
+            // Another file keeps its own request, which is now the oldest.
+            Assert.AreEqual(other, owner.List("session").Head!.Handle.AskId);
+        }
+        finally
+        {
+            foreach (var send in sends) send.Close();
+            owner.CloseAdmission(); await Join(owner);
+        }
+    }
+
+    [TestMethod]
     public async Task AReviewRound_OfAPlainQuestion_IsRefused()
     {
         var owner = new OwnedSessionAskService(true, static (_, _) => throw new AssertFailedException("No send expected."));

@@ -30,6 +30,8 @@ export type FileReviewHandle = Readonly<{
   /** Saves the edits; false when nothing was written. */
   save: () => Promise<boolean>;
   focus: () => void;
+  /** Reads the file again, unless it has unsaved edits. */
+  reload: () => void;
 }>;
 
 /** Whether a file is shown rendered first: a Markdown document. */
@@ -160,6 +162,12 @@ export function FileReview({ epoch, scope, path, disabled = false, handle, onLea
     dirty: () => latest.current.state.dirty,
     save: () => saveLatest.current(),
     focus: () => { if (reading) document?.focus(); else editor?.focus(); },
+    reload: () => {
+      if (latest.current.state.dirty) return;
+      setGeneration(value => value + 1);
+      // The threads are placed again on the text now on disk.
+      void hub?.refresh();
+    },
   };
   useEffect(() => () => { if (handle) handle.current = null; }, [handle]);
   // The source was hidden while the document was read: it takes its place again, and the keyboard.
