@@ -65,13 +65,15 @@ export function createAskView(options: Readonly<{
   let lastTop = 0;
   const currentCard = () => root.querySelector<HTMLElement>(":scope > .ask-card");
 
-  // The card goes up over the end of the file, which ends with as much room: folding the card never moves the text.
+  // The card goes up over the end of the file, which ends with as much room: folding the card never moves the text. Over a
+  // keyboard (`data-keyboard`) the two share the height instead, the card first.
   function fit() {
     const card = currentCard();
     if (!card) return;
-    const over = pane.isConnected && !pane.hidden;
+    const typing = root.hasAttribute("data-keyboard"), over = !typing && pane.isConnected && !pane.hidden;
     card.style.marginTop = over ? `${-card.offsetHeight}px` : "";
-    if (over && !card.hasAttribute("data-folded")) pane.style.paddingBottom = `${card.offsetHeight}px`;
+    if (typing) pane.style.paddingBottom = "";
+    else if (over && !card.hasAttribute("data-folded")) pane.style.paddingBottom = `${card.offsetHeight}px`;
   }
   const Observer = document.defaultView?.ResizeObserver;
   const resizes = Observer ? new Observer(fit) : null;
@@ -141,6 +143,8 @@ export function createAskView(options: Readonly<{
     root.insertBefore(card, root.querySelector(":scope > #foot"));
     resizes?.disconnect();
     resizes?.observe(card, { box: "border-box" });
+    // The bar changes its height when a keyboard comes or goes.
+    resizes?.observe(root);
   }
 
   // An answer on its way, or whose outcome is unknown: the badge and one line, nothing to change.

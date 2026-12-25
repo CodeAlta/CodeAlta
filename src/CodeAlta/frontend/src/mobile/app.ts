@@ -1483,8 +1483,12 @@ export function startMobile(window: Window & typeof globalThis) {
     let above = 0;
     if (bar === askBar) {
       const height = viewport?.height ?? window.innerHeight, file = askBar.dataset.view === "file";
-      // A file under review takes the screen under the top bar. Another ask scrolls in the bar, which leaves the top of the screen to the timeline.
-      askBar.style.maxHeight = `${Math.round(file ? height - $("bar").offsetHeight : height * 0.72)}px`;
+      // A keyboard covers part of the window, where a browser does not shrink the page for it: the card says how it then lays out.
+      askBar.toggleAttribute("data-keyboard", !!viewport && window.innerHeight - viewport.height * viewport.scale > 150);
+      // A file under review takes what is seen under the top bar, which a browser may have moved out of sight for its keyboard.
+      // Another ask scrolls in the bar, which leaves the top of the screen to the timeline.
+      const top = file ? Math.max(0, $("bar").getBoundingClientRect().bottom - (viewport?.offsetTop ?? 0)) : 0;
+      askBar.style.maxHeight = `${Math.round(file ? height - top : height * 0.72)}px`;
       askBar.style.height = file ? askBar.style.maxHeight : "";
       // The timeline behind a file keeps its place.
       if (file) return;

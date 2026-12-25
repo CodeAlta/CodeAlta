@@ -332,6 +332,35 @@ test("the phone page answers the questions and the review requests of agents as 
     await command("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: shots ? 3 : 2, mobile: true });
     await waitFor("document.querySelector('#ask .ask-card').offsetHeight < document.getElementById('ask').offsetHeight * 0.56", "half the screen again");
 
+    // Over a keyboard, which covers the window and may move the top bar out of sight: the card has the height it needs from
+    // the top of what is seen, and the file what is left.
+    const keyboard = (height: number, offsetTop: number) => evaluate(`(() => {
+      for (const [name, value] of [["height", ${height}], ["offsetTop", ${offsetTop}]]) if (${height}) Object.defineProperty(visualViewport, name, { configurable: true, value }); else delete visualViewport[name];
+      visualViewport.dispatchEvent(new Event("resize"));
+    })()`);
+    const typing = () => evaluate<{ top: number; bottom: number; file: number; above: boolean; card: number; scrolls: boolean; answerInside: boolean }>(`(() => {
+      const box = selector => document.querySelector(selector).getBoundingClientRect();
+      const bar = box('#ask'), file = box('#ask .ask-file'), card = box('#ask .ask-card'), answer = box('#ask .ask-answer'), element = document.querySelector('#ask .ask-card');
+      return { top: bar.top, bottom: bar.bottom, file: file.height, above: file.bottom <= card.top + 1, card: card.height,
+        scrolls: element.scrollHeight > element.clientHeight + 1, answerInside: answer.top >= card.top && answer.bottom <= card.bottom + 1 };
+    })()`);
+    await keyboard(680, 100);
+    await waitFor("document.querySelector('#ask .ask-file').getBoundingClientRect().bottom <= document.querySelector('#ask .ask-card').getBoundingClientRect().top + 1", "the file above the card");
+    const fitting = await typing();
+    assert.ok(fitting.top === 100 && fitting.bottom === 780, `nothing of the conversation above: ${JSON.stringify(fitting)}`);
+    assert.ok(!fitting.scrolls && fitting.file > 8 && fitting.above && fitting.answerInside, JSON.stringify(fitting));
+    assert.equal(await evaluate(shown("#ask #foot")), false);
+    await shot("07-review-keyboard.png");
+    await keyboard(360, 100);
+    await waitFor("document.querySelector('#ask .ask-card').offsetHeight < 360", "a smaller keyboard window");
+    const cramped = await typing();
+    assert.ok(cramped.top === 100 && cramped.card > 330 && cramped.file < 8 && cramped.scrolls && cramped.answerInside, JSON.stringify(cramped));
+    await shot("07-review-keyboard-cramped.png");
+    await keyboard(0, 0);
+    await waitFor(`document.querySelector('#ask .ask-card').offsetHeight < document.getElementById('ask').offsetHeight * 0.56
+      && document.querySelector('#ask .ask-card').getBoundingClientRect().top < document.querySelector('#ask .ask-file').getBoundingClientRect().bottom - 100`, "over the end of the file again");
+    assert.equal(await evaluate(shown("#ask #foot")), true);
+
     // Any scroll folds it, up too: a tap anywhere on the folded bar brings it back, and the bar says what waits.
     await scrollFile(300);
     await waitFor(folded, "folded again");
