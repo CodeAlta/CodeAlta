@@ -387,26 +387,28 @@ test("the phone page answers the questions and the review requests of agents as 
     await waitFor(`document.querySelector('#ask .ask-review-counts')?.textContent.includes("3 comments")`, "the comments written meanwhile");
     assert.equal(await evaluate(folded), true);
     await click("#ask .ask-unfold");
-    // It stays while the reader writes in it.
-    await evaluate(`document.querySelector('#ask textarea[data-field="overall"]').focus({ preventScroll: true })`);
+    // It stays while the reader writes in it, over a keyboard. Once that closed, the focus left in the field does not count.
+    await evaluate(`document.querySelector('#ask textarea[data-field="overall"]').focus({ preventScroll: true }); document.getElementById('ask').setAttribute("data-keyboard", "")`);
     await scrollFile(600);
     await new Promise(resolve => setTimeout(resolve, 300));
-    assert.equal(await evaluate(folded), false);
-    await evaluate("document.activeElement.blur()");
-    // The end of the file leaves it folded. Brought back there, it lies under the last line, and stays when the file gets
-    // shorter by itself.
+    assert.equal(await evaluate(folded), false, "over a keyboard");
+    await evaluate(`document.getElementById('ask').removeAttribute("data-keyboard")`);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    await scrollFile(500);
+    await waitFor(folded, "the keyboard closed, the field still focused");
+    await click("#ask .ask-unfold");
+    // At the end of the file it is back, under the last line.
     await scrollFile(700);
     await waitFor(folded, "folded before the end");
     await scrollFile("pane.scrollHeight");
-    await new Promise(resolve => setTimeout(resolve, 300));
-    assert.equal(await evaluate(folded), true, "the end leaves it folded");
-    await click("#ask .ask-unfold");
+    await waitFor(`!(${folded})`, "back at the end");
     assert.equal(await evaluate("[...document.querySelectorAll('#ask .ask-file-content li')].at(-1).getBoundingClientRect().bottom <= document.querySelector('#ask .ask-card').getBoundingClientRect().top + 1"), true, "the last line above the card");
-    await shot("08-review-end.png");
-    await evaluate(`(() => { const pane = document.querySelector('#ask .ask-file'); pane.style.paddingBottom = parseFloat(pane.style.paddingBottom) - 40 + "px"; })()`);
+    // A tap folds it there too, and it stays folded.
+    await click("#ask .ask-file-content li:last-child");
     await new Promise(resolve => setTimeout(resolve, 300));
-    assert.equal(await evaluate(folded), false, "a shorter file is not a scroll");
-    await evaluate(`(() => { const pane = document.querySelector('#ask .ask-file'); pane.style.paddingBottom = parseFloat(pane.style.paddingBottom) + 40 + "px"; })()`);
+    assert.equal(await evaluate(folded), true, "a tap at the end");
+    await click("#ask .ask-unfold");
+    await shot("08-review-end.png");
 
     // Cancel asks first, as the desktop does: keep answering, or leave without a response.
     await click("#ask .ask-cancel");

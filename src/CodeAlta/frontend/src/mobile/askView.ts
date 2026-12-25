@@ -37,7 +37,7 @@ export const askTextLimitHint = `The answers hold ${askLimits.answerText} charac
  * Submit. It is drawn again when another question is shown; a choice or a keystroke only updates it. The review of a file
  * has the file above the card, and a switch that leaves only its head, for the conversation; the root says which, in
  * `data-view`. The card of a file lies over its end and folds to its head when the reader scrolls the file or taps its
- * text. Only a tap on that head brings it back, so that it never comes over what is being read.
+ * text, so that it never comes over what is being read: it comes back at the end of the file or on a tap on that head.
  */
 export function createAskView(options: Readonly<{
   document: Document;
@@ -71,9 +71,11 @@ export function createAskView(options: Readonly<{
     const card = currentCard();
     if (!card) return;
     const typing = root.hasAttribute("data-keyboard"), over = !typing && pane.isConnected && !pane.hidden;
-    card.style.marginTop = over ? `${-card.offsetHeight}px` : "";
+    // The exact height: a rounded one changes the pane by a pixel when the card folds, which scrolls a file read to its end.
+    const height = card.getBoundingClientRect().height;
+    card.style.marginTop = over ? `${-height}px` : "";
     if (typing) pane.style.paddingBottom = "";
-    else if (over && !card.hasAttribute("data-folded")) pane.style.paddingBottom = `${card.offsetHeight}px`;
+    else if (over && !card.hasAttribute("data-folded")) pane.style.paddingBottom = `${height}px`;
   }
   const Observer = document.defaultView?.ResizeObserver;
   const resizes = Observer ? new Observer(fit) : null;
@@ -86,14 +88,14 @@ export function createAskView(options: Readonly<{
   }
 
   pane.addEventListener("scroll", () => {
-    const top = pane.scrollTop, moved = top - lastTop;
-    if (Math.abs(moved) < 8) return;
+    const top = pane.scrollTop, end = pane.scrollHeight - pane.clientHeight - top < 24;
+    const moved = top - lastTop;
+    if (!end && Math.abs(moved) < 8) return;
     lastTop = top;
-    // A file that got shorter under the reader, at its end, moved by itself.
-    if (moved < 0 && pane.scrollHeight - pane.clientHeight - top < 1) return;
-    // It stays while the reader writes in it. Near the top, a scroll may be the bounce of a pull.
-    const writing = document.activeElement?.tagName === "TEXTAREA" && root.contains(document.activeElement);
-    if (top > 8 && !writing) fold(true);
+    if (end) { fold(false); return; }
+    // It stays while the reader writes in it, over a keyboard: the focus stays in a field once the keyboard closed. Near
+    // the top, a scroll may be the bounce of a pull.
+    if (top > 8 && !root.hasAttribute("data-keyboard")) fold(true);
   }, { passive: true });
 
   function syncPane() {
