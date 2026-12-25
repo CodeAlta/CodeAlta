@@ -407,7 +407,7 @@ textarea:focus, select:focus { outline: 2px solid var(--accent); outline-offset:
 .ask-file > * { flex: none; }
 .ask-file-intro { display: grid; gap: .5rem; padding-bottom: .625rem; border-bottom: 1px solid var(--line); }
 .ask-file-text { margin: 0; white-space: pre-wrap; font-size: .8125rem; }
-/* The card of a file lies over its end and takes half the screen at most; a scroll folds it to the switch and a button. */
+/* The card of a file lies over its end and takes half the screen at most; a scroll or a tap on the file folds it to the switch and a button. */
 .ask-bar[data-view="file"] .ask-card { position: relative; flex: none; max-height: 55%; overflow-y: auto; overscroll-behavior: contain; box-shadow: 0 -6px 14px rgb(0 0 0 / .2); }
 .ask-bar[data-view="file"] .ask-card > * { flex: none; }
 /* Half of a short screen (a phone held sideways) holds too little of it: there the card takes most. */

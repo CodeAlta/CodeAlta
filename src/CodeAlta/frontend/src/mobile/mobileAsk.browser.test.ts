@@ -57,7 +57,7 @@ test("the phone page answers the questions and the review requests of agents as 
   server.state.asks.set("s1", questions);
   server.state.asks.set("s2", review);
   server.state.asks.set("s4", scripted);
-  server.state.askFiles.set("s2", "# Cache plan\n\n" + Array.from({ length: 80 }, (_, index) => `- Step ${index + 1} of the plan.`).join("\n"));
+  server.state.askFiles.set("s2", "# Cache plan\n\nSee [the cache notes](notes.md).\n\n" + Array.from({ length: 80 }, (_, index) => `- Step ${index + 1} of the plan.`).join("\n"));
   // The project of the review keeps its plans in `docs`.
   server.state.machines = fixtureMachines().slice(0, 1);
   server.state.work = [workItem("earlier", "An earlier plan", "p1", { kind: "plan", file: "docs/earlier.md" })];
@@ -375,19 +375,38 @@ test("the phone page answers the questions and the review requests of agents as 
     await waitFor(folded, "a scroll up folds an open card");
     await click("#ask .ask-unfold");
     assert.equal(await evaluate(folded), false);
+    // A tap on the text of the file folds it, not one on a link there.
+    await click("#ask .ask-file-content a");
+    assert.equal(await evaluate(folded), false, "a link keeps what it does");
+    await click("#ask .ask-file-content li");
+    assert.equal(await evaluate(folded), true, "a tap on the text");
+    // A comment written on the computer draws the card again, folded as it was.
+    server.state.asks.set("s2", { ...asking, review: { ...asking.review!, comments: 3 } });
+    // Another mark makes the page read the ask again.
+    server.push({ ...server.state.sessions[1].live!, asking: { ...mark(server.state.asks.get("s2")!), immediate: true } });
+    await waitFor(`document.querySelector('#ask .ask-review-counts')?.textContent.includes("3 comments")`, "the comments written meanwhile");
+    assert.equal(await evaluate(folded), true);
+    await click("#ask .ask-unfold");
     // It stays while the reader writes in it.
     await evaluate(`document.querySelector('#ask textarea[data-field="overall"]').focus({ preventScroll: true })`);
     await scrollFile(600);
     await new Promise(resolve => setTimeout(resolve, 300));
     assert.equal(await evaluate(folded), false);
     await evaluate("document.activeElement.blur()");
-    // At the end of the file it is back, under the last line.
+    // The end of the file leaves it folded. Brought back there, it lies under the last line, and stays when the file gets
+    // shorter by itself.
     await scrollFile(700);
     await waitFor(folded, "folded before the end");
     await scrollFile("pane.scrollHeight");
-    await waitFor(`!(${folded})`, "back at the end");
+    await new Promise(resolve => setTimeout(resolve, 300));
+    assert.equal(await evaluate(folded), true, "the end leaves it folded");
+    await click("#ask .ask-unfold");
     assert.equal(await evaluate("[...document.querySelectorAll('#ask .ask-file-content li')].at(-1).getBoundingClientRect().bottom <= document.querySelector('#ask .ask-card').getBoundingClientRect().top + 1"), true, "the last line above the card");
     await shot("08-review-end.png");
+    await evaluate(`(() => { const pane = document.querySelector('#ask .ask-file'); pane.style.paddingBottom = parseFloat(pane.style.paddingBottom) - 40 + "px"; })()`);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    assert.equal(await evaluate(folded), false, "a shorter file is not a scroll");
+    await evaluate(`(() => { const pane = document.querySelector('#ask .ask-file'); pane.style.paddingBottom = parseFloat(pane.style.paddingBottom) + 40 + "px"; })()`);
 
     // Cancel asks first, as the desktop does: keep answering, or leave without a response.
     await click("#ask .ask-cancel");

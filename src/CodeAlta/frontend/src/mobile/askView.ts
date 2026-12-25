@@ -36,8 +36,8 @@ export const askTextLimitHint = `The answers hold ${askLimits.answerText} charac
  * question with its choices as numbered cards and its text field, the verdict of a review, and Cancel, Back and Next or
  * Submit. It is drawn again when another question is shown; a choice or a keystroke only updates it. The review of a file
  * has the file above the card, and a switch that leaves only its head, for the conversation; the root says which, in
- * `data-view`. The card of a file lies over its end and folds to its head while the reader scrolls, either way, so that it
- * never comes over what is being read again: it comes back at the end of the file or on a tap on that head.
+ * `data-view`. The card of a file lies over its end and folds to its head when the reader scrolls the file or taps its
+ * text. Only a tap on that head brings it back, so that it never comes over what is being read.
  */
 export function createAskView(options: Readonly<{
   document: Document;
@@ -86,11 +86,11 @@ export function createAskView(options: Readonly<{
   }
 
   pane.addEventListener("scroll", () => {
-    const top = pane.scrollTop, end = pane.scrollHeight - pane.clientHeight - top < 24;
-    const moved = top - lastTop;
-    if (!end && Math.abs(moved) < 8) return;
+    const top = pane.scrollTop, moved = top - lastTop;
+    if (Math.abs(moved) < 8) return;
     lastTop = top;
-    if (end) { fold(false); return; }
+    // A file that got shorter under the reader, at its end, moved by itself.
+    if (moved < 0 && pane.scrollHeight - pane.clientHeight - top < 1) return;
     // It stays while the reader writes in it. Near the top, a scroll may be the bounce of a pull.
     const writing = document.activeElement?.tagName === "TEXTAREA" && root.contains(document.activeElement);
     if (top > 8 && !writing) fold(true);
@@ -222,6 +222,8 @@ export function createAskView(options: Readonly<{
       head.append(steps);
     }
     form.append(head);
+    // The same card drawn again, as when a comment is written on the computer, stays folded.
+    if (!conversation && drawn.startsWith(`form\n${ask.id}\n${ask.revision}\n`) && currentCard()?.hasAttribute("data-folded")) form.toggleAttribute("data-folded", true);
     if (conversation) {
       place(form);
       drawn = key();
@@ -434,6 +436,9 @@ export function createAskView(options: Readonly<{
     const button = (event.target as Element | null)?.closest<HTMLButtonElement>("button");
     // The whole folded card is the way back to it; its switch keeps what it does.
     if (!button && (event.target as Element | null)?.closest(".ask-card[data-folded]")) { fold(false); return; }
+    // A tap on the text of the file folds it; a link or a diagram there keeps what it does.
+    const text = event.target as Element | null;
+    if (text && pane.contains(text) && !text.closest("a, button, summary, .markdown-diagram")) { fold(true); return; }
     if (!shown || !button || button.disabled || !root.contains(button)) return;
     if (button.dataset.view !== undefined) {
       shown.draft.conversation = button.dataset.view === "conversation";
