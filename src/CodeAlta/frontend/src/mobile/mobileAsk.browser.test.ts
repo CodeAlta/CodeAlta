@@ -249,6 +249,7 @@ test("the phone page answers the questions and the review requests of agents as 
     assert.equal(await evaluate("document.querySelector('#ask .ask-file').clientHeight"), fileHeight);
     assert.equal(await evaluate(shown("#ask .ask-answer")), false);
     assert.ok(await evaluate<number>("document.querySelector('#ask .ask-card').offsetHeight") < 80, "one line");
+    assert.equal(await text("#ask .ask-unfold"), "Review", "no question to count");
     await shot("04-review-folded.png");
 
     // The conversation: the card is a bar above the composer, which sends a prompt while the review waits.
@@ -322,14 +323,27 @@ test("the phone page answers the questions and the review requests of agents as 
     assert.ok(tall.card <= tall.bar * 0.56 && tall.answerInside, JSON.stringify(tall));
     assert.equal(await fits(), true, "nothing wider than the phone");
     await shot("07-review-questions.png");
+    // A short screen, as over a keyboard or on a phone held sideways: the card takes most of it.
+    await command("Emulation.setDeviceMetricsOverride", { width: 390, height: 460, deviceScaleFactor: shots ? 3 : 2, mobile: true });
+    await waitFor("(() => { const bar = document.getElementById('ask'); return bar.offsetHeight < 460 && document.querySelector('#ask .ask-card').offsetHeight > bar.offsetHeight * 0.8; })()", "a taller card on a short screen");
+    const short = await measure();
+    assert.ok(short.card <= short.bar * 0.86 && short.answerInside, JSON.stringify(short));
+    await shot("07-review-questions-short.png");
+    await command("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: shots ? 3 : 2, mobile: true });
+    await waitFor("document.querySelector('#ask .ask-card').offsetHeight < document.getElementById('ask').offsetHeight * 0.56", "half the screen again");
 
-    // A scroll down folds it, a scroll up or the button brings it back.
+    // Any scroll folds it, up too: a tap anywhere on the folded bar brings it back, and the bar says what waits.
     await scrollFile(300);
     await waitFor(folded, "folded again");
+    assert.equal(await text("#ask .ask-unfold"), "Review · 2 questions");
+    await shot("07-review-questions-folded.png");
     await scrollFile(200);
-    await waitFor(`!(${folded})`, "back on a scroll up");
-    await scrollFile(400);
-    await waitFor(folded, "folded once more");
+    await new Promise(resolve => setTimeout(resolve, 300));
+    assert.equal(await evaluate(folded), true, "a scroll up leaves it folded");
+    await click("#ask .ask-head");
+    assert.equal(await evaluate(folded), false, "a tap on the bar");
+    await scrollFile(150);
+    await waitFor(folded, "a scroll up folds an open card");
     await click("#ask .ask-unfold");
     assert.equal(await evaluate(folded), false);
     // It stays while the reader writes in it.

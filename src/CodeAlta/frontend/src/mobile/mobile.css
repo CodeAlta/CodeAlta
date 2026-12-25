@@ -407,12 +407,15 @@ textarea:focus, select:focus { outline: 2px solid var(--accent); outline-offset:
 .ask-file > * { flex: none; }
 .ask-file-intro { display: grid; gap: .5rem; padding-bottom: .625rem; border-bottom: 1px solid var(--line); }
 .ask-file-text { margin: 0; white-space: pre-wrap; font-size: .8125rem; }
-/* The card of a file lies over its end and takes half the screen at most; reading on folds it to the switch and a button. */
+/* The card of a file lies over its end and takes half the screen at most; a scroll folds it to the switch and a button. */
 .ask-bar[data-view="file"] .ask-card { position: relative; flex: none; max-height: 55%; overflow-y: auto; overscroll-behavior: contain; box-shadow: 0 -6px 14px rgb(0 0 0 / .2); }
 .ask-bar[data-view="file"] .ask-card > * { flex: none; }
+/* Half of a short screen (over a keyboard, a phone held sideways) holds too little of it: there the card takes most. */
+.ask-bar[data-view="file"] { container-type: size; }
+@container (max-height: 490px) { .ask-bar[data-view="file"] .ask-card { max-height: 85%; } }
 /* Its buttons stay at its bottom edge: the row covers the padding of the card, so that nothing shows under it. */
 .ask-bar[data-view="file"] .ask-actions { position: sticky; bottom: -.625rem; margin: 0 -.75rem -.625rem; padding: .5rem .75rem .625rem; background: var(--panel); }
-.ask-bar[data-view="file"] .ask-card[data-folded] { padding-block: .375rem; }
+.ask-bar[data-view="file"] .ask-card[data-folded] { padding-block: .375rem; cursor: pointer; }
 .ask-card[data-folded] > :not(legend, .ask-head), .ask-card[data-folded] :is(.ask-badge, .ask-steps), .ask-card:not([data-folded]) .ask-unfold { display: none; }
 .ask-unfold { min-height: 36px; padding: 0 14px; border: 1px solid var(--accent); border-radius: 999px; background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--text); font: inherit; font-size: .8125rem; cursor: pointer; }
 .ask-card[data-folded] .ask-view { margin-left: 0; margin-right: auto; }

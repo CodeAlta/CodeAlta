@@ -172,6 +172,10 @@ export function askCommentsText(comments: number | null): string {
   return `Your review · ${comments === 0 ? "No comment yet" : comments === 1 ? "1 comment to send" : `${comments} comments to send`}`;
 }
 
+/** The button of a folded review card, which says the questions that wait in it: "Review · 2 questions". */
+export const askUnfoldText = (questions: number): string =>
+  questions === 0 ? "Review" : questions === 1 ? "Review · 1 question" : `Review · ${questions} questions`;
+
 /** The choices a question answers with: every checked box for a multi-select question, else the single choice. */
 export const askChoices = (ask: Ask, draft: AskDraft, index: number): number[] => {
   const question = ask.questions[index];

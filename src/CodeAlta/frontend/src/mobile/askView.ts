@@ -1,6 +1,6 @@
 import { questionAnswered, questionTabTitle, toggleChoice } from "../askReview";
 import {
-  askBadge, askChoices, askCommentsText, askGo, askHasFile, askLimits, askPrimaryLabel, askReviewHint, askReviewSendable, askReviewWhat, askReviewWhere, askSendable, askStep, askTextRoom, askVerdict, askVerdicts,
+  askBadge, askChoices, askCommentsText, askGo, askHasFile, askLimits, askPrimaryLabel, askReviewHint, askReviewSendable, askReviewWhat, askReviewWhere, askSendable, askStep, askTextRoom, askUnfoldText, askVerdict, askVerdicts,
   type AskDraft,
 } from "./ask";
 import type { Ask } from "./contract";
@@ -36,8 +36,8 @@ export const askTextLimitHint = `The answers hold ${askLimits.answerText} charac
  * question with its choices as numbered cards and its text field, the verdict of a review, and Cancel, Back and Next or
  * Submit. It is drawn again when another question is shown; a choice or a keystroke only updates it. The review of a file
  * has the file above the card, and a switch that leaves only its head, for the conversation; the root says which, in
- * `data-view`. The card of a file lies over its end and, like the bars of a browser, folds to its head while the reader
- * scrolls on, then comes back on a scroll up, at the end of the file or on a tap.
+ * `data-view`. The card of a file lies over its end and folds to its head while the reader scrolls, either way, so that it
+ * never comes over what is being read again: it comes back at the end of the file or on a tap on that head.
  */
 export function createAskView(options: Readonly<{
   document: Document;
@@ -88,9 +88,10 @@ export function createAskView(options: Readonly<{
     const moved = top - lastTop;
     if (!end && Math.abs(moved) < 8) return;
     lastTop = top;
-    // It stays while the reader writes in it. Near the top, a scroll down may be the bounce of a pull.
+    if (end) { fold(false); return; }
+    // It stays while the reader writes in it. Near the top, a scroll may be the bounce of a pull.
     const writing = document.activeElement?.tagName === "TEXTAREA" && root.contains(document.activeElement);
-    fold(!end && moved > 0 && top > 8 && !writing);
+    if (top > 8 && !writing) fold(true);
   }, { passive: true });
 
   function syncPane() {
@@ -195,7 +196,7 @@ export function createAskView(options: Readonly<{
       }
       head.append(views);
       if (!conversation) {
-        const unfold = make("button", "ask-unfold", "Review");
+        const unfold = make("button", "ask-unfold", askUnfoldText(count));
         unfold.type = "button";
         head.append(unfold);
       }
@@ -427,6 +428,8 @@ export function createAskView(options: Readonly<{
       return;
     }
     const button = (event.target as Element | null)?.closest<HTMLButtonElement>("button");
+    // The whole folded card is the way back to it; its switch keeps what it does.
+    if (!button && (event.target as Element | null)?.closest(".ask-card[data-folded]")) { fold(false); return; }
     if (!shown || !button || button.disabled || !root.contains(button)) return;
     if (button.dataset.view !== undefined) {
       shown.draft.conversation = button.dataset.view === "conversation";
