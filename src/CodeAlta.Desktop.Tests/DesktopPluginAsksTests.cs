@@ -96,6 +96,8 @@ public sealed class DesktopPluginAsksTests
         var ask = (await asks.GetPendingAsync("session-1"))!;
         Assert.IsEmpty(ask.Questions);
         Assert.AreEqual(new PluginAskReview { Kind = "file", Path = Plan, Title = "The plan", Message = "Is it **right**?", Comments = 1 }, ask.Review);
+        Assert.AreEqual("# Plan\n\n- one\n- two\n", await asks.ReadReviewFileAsync("session-1", ask.AskId), "the file under review");
+        Assert.IsNull(await asks.ReadReviewFileAsync("session-1", "another"), "only for the request that waits");
 
         var outcome = await asks.AnswerAsync(new(Guid.NewGuid(), "session-1", ask.AskId, ask.Revision), [], new("changes_requested", "Shorter."));
         Assert.AreEqual("admitted", outcome.Status);

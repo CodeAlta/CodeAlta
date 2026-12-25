@@ -267,6 +267,7 @@ internal sealed partial class MobileServer : IAsyncDisposable
             await BodyAsync(request, ct).ConfigureAwait(false) is { } body ? Json(await _options.Api.RenameAsync(id, body, ct).ConfigureAwait(false)) : Invalid());
         api.MapPost("/sessions/{id}/delete", async (string id, CancellationToken ct) => Json(await _options.Api.DeleteAsync(id, ct).ConfigureAwait(false)));
         api.MapGet("/sessions/{id}/ask", async (string id, CancellationToken ct) => Json(await _options.Asks.GetAsync(id, ct).ConfigureAwait(false)));
+        api.MapGet("/sessions/{id}/ask/file", async (string id, string? ask, CancellationToken ct) => Json(await _options.Asks.ReadFileAsync(id, ask, ct).ConfigureAwait(false)));
         api.MapPost("/sessions/{id}/ask/answer", async (string id, HttpRequest request, CancellationToken ct) =>
             await BodyAsync(request, ct).ConfigureAwait(false) is { } body ? Json(await _options.Asks.AnswerAsync(id, body, ct).ConfigureAwait(false)) : Invalid());
         api.MapPost("/sessions/{id}/ask/cancel", async (string id, HttpRequest request, CancellationToken ct) =>

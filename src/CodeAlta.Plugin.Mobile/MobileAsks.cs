@@ -11,6 +11,9 @@ namespace CodeAlta.Plugin.Mobile;
 /// </summary>
 internal sealed class MobileAsks(IPluginAskService asks, MobileSessions sessions, TimeSpan? patience = null)
 {
+    /// <summary>What the phone draws of a file under review at most, in characters.</summary>
+    internal const int MaximumFileCharacters = 256 * 1024;
+
     // The limits of an ask (AltaAskValidator): 12 questions of 20 choices; those of the text are the host's.
     private const int MaximumQuestions = 12, MaximumChoices = 20;
 
@@ -30,6 +33,22 @@ internal sealed class MobileAsks(IPluginAskService asks, MobileSessions sessions
         if (await sessions.FindAsync(id, cancellationToken).ConfigureAwait(false) is null) return null;
         var ask = asks.HasAsks ? await asks.GetPendingAsync(id, cancellationToken).ConfigureAwait(false) : null;
         return new JsonObject { ["ask"] = ask is null ? null : ToJson(ask), ["error"] = null };
+    }
+
+    /// <summary>
+    /// The file of the review a session waits on, which the phone draws: <c>{ text, truncated }</c>, or why it cannot. The
+    /// phone names the ask, never a path: the host reads the file that request asks to review.
+    /// </summary>
+    /// <returns>The file, or null when the phone does not see the session or names no ask.</returns>
+    internal async Task<JsonObject?> ReadFileAsync(string id, string? askId, CancellationToken cancellationToken)
+    {
+        if (!MobileApi.IsId(askId) || await sessions.FindAsync(id, cancellationToken).ConfigureAwait(false) is null) return null;
+        var text = asks.HasAsks ? await asks.ReadReviewFileAsync(id, askId!, cancellationToken).ConfigureAwait(false) : null;
+        if (text is null) return Error("This file could not be read on the computer.");
+        var length = Math.Min(text.Length, MaximumFileCharacters);
+        // A character of two parts stays whole.
+        if (length < text.Length && char.IsHighSurrogate(text[length - 1])) length--;
+        return new JsonObject { ["text"] = text[..length], ["truncated"] = length < text.Length, ["error"] = null };
     }
 
     /// <summary>

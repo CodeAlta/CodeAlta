@@ -175,6 +175,18 @@ internal sealed class SessionAsksService
         }
     }
 
+    /// <summary>The text of the file a review request asks to review, read as the window reads the files of a project.</summary>
+    /// <returns>The text; null for another review, or when the file cannot be read.</returns>
+    internal async Task<string?> ReadFileAsync(AltaReviewTarget target, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        if (target.Kind != ReviewTargets.File || await ScopeAsync(target, cancellationToken).ConfigureAwait(false) is not { } scope) return null;
+        // As a reload, which is not the opening of a recent file.
+        var read = await new ProjectFilesService(projects!, _epoch)
+            .ReadAsync(new(_epoch, scope.Project.Id, target.Path, Reload: true, Worktree: scope.Checkout), cancellationToken).ConfigureAwait(false);
+        return read.Status == "ok" ? read.Content : null;
+    }
+
     // The checkout of the review a request asks for; null when the host keeps no reviews or the project is gone.
     private async Task<ReviewScope?> ScopeAsync(AltaReviewTarget target, CancellationToken token)
     {

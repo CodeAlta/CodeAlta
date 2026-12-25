@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { browserBaseArgs, browserExecutable, endBrowser, waitForBrowserPort } from "../browserTarget";
 import type { Ask } from "./contract";
-import { pageFiles, session, startFixtureServer } from "./fixtureServer";
+import { fixtureMachines, pageFiles, session, startFixtureServer, workItem } from "./fixtureServer";
 import { devToolsAnswerLimit, pageWaitLimit, testLimit, testLimitRanOut } from "../testTime";
 
 const edge = browserExecutable;
@@ -57,6 +57,10 @@ test("the phone page answers the questions and the review requests of agents as 
   server.state.asks.set("s1", questions);
   server.state.asks.set("s2", review);
   server.state.asks.set("s4", scripted);
+  server.state.askFiles.set("s2", "# Cache plan\n\n" + Array.from({ length: 80 }, (_, index) => `- Step ${index + 1} of the plan.`).join("\n"));
+  // The project of the review keeps its plans in `docs`.
+  server.state.machines = fixtureMachines().slice(0, 1);
+  server.state.work = [workItem("earlier", "An earlier plan", "p1", { kind: "plan", file: "docs/earlier.md" })];
   const failures: string[] = [];
   try {
     browser = spawn(edge!, [...browserBaseArgs, `--user-data-dir=${join(directory, "profile")}`, "--remote-debugging-port=0", "about:blank"],
@@ -222,13 +226,50 @@ test("the phone page answers the questions and the review requests of agents as 
     assert.match(await text("#ask .ask-notice") ?? "", /Check the session on the computer/);
     assert.equal(await fits(), true, "nothing wider than the phone");
 
-    // A review request: its message, where its comments are written, and the verdict of the desktop.
+    // A review request of a file: the file above a short card, headed by the message and where comments are written.
     await evaluate(`location.hash = "#/session/s2"`);
     await waitFor(shown("#ask .ask-review-verdict"), "the review request");
     assert.equal((await text("#ask .ask-badge"))?.trim(), "Review requestedplan.md");
-    assert.equal(await text("#ask .ask-review-message strong"), "cache");
-    assert.match(await text("#ask .ask-review-where") ?? "", /on the computer/);
-    assert.equal(await text("#ask .ask-review-counts"), "Your review · No comment yet");
+    await waitFor(`document.querySelector('#ask .ask-file-content h1')?.textContent === "Cache plan"`, "the file under review");
+    assert.equal(await text("#ask .ask-file .ask-review-message strong"), "cache");
+    assert.match(await text("#ask .ask-file .ask-review-where") ?? "", /on the computer/);
+    assert.equal(await evaluate("document.querySelector('#ask .ask-card .ask-review-message, #ask .ask-card .ask-review-where')"), null);
+    assert.deepEqual(await texts("#ask .ask-view button"), ["Plan", "Conversation"]);
+    const cardHeight = await evaluate<number>("document.querySelector('#ask .ask-card').offsetHeight");
+    const fileHeight = await evaluate<number>("document.querySelector('#ask .ask-file').clientHeight");
+    assert.ok(cardHeight < 300 && fileHeight - cardHeight > 350, `a short card (${cardHeight}) over the file (${fileHeight})`);
+    assert.equal(await evaluate(shown("#ask .ask-review-counts")), false, "no count without a comment");
+    await shot("03-review-file.png");
+
+    // Reading on folds the card, without moving the file.
+    const folded = "document.querySelector('#ask .ask-card').hasAttribute('data-folded')";
+    const scrollFile = (top: number | string) => evaluate(`(() => { const pane = document.querySelector('#ask .ask-file'); pane.scrollTop = ${top}; })()`);
+    await scrollFile(300);
+    await waitFor(folded, "the card folded");
+    assert.equal(await evaluate("document.querySelector('#ask .ask-file').clientHeight"), fileHeight);
+    assert.equal(await evaluate(shown("#ask .ask-answer")), false);
+    assert.ok(await evaluate<number>("document.querySelector('#ask .ask-card').offsetHeight") < 80, "one line");
+    await shot("04-review-folded.png");
+
+    // The conversation: the card is a bar above the composer, which sends a prompt while the review waits.
+    await click('#ask .ask-view button[data-view="conversation"]');
+    await waitFor(`${shown("#composer")} && ${shown("#prompt")}`, "the composer of the conversation");
+    assert.equal(await evaluate("document.querySelector('#ask .ask-answer, #ask .ask-review-verdict')"), null, "the bar only");
+    assert.equal(await evaluate(shown("#ask .ask-file")), false);
+    assert.equal(await evaluate("document.getElementById('ask').getBoundingClientRect().bottom <= document.getElementById('composer').getBoundingClientRect().top + 1"), true, "the bar above the composer");
+    assert.equal(await fits(), true, "nothing wider than the phone");
+    await shot("05-review-conversation.png");
+    // While the session runs on that prompt, the review stays, and cannot be submitted.
+    server.push({ ...server.state.sessions[1].live!, live: "running", asking: mark(review) });
+    await new Promise(resolve => setTimeout(resolve, 300));
+    assert.equal(await evaluate(shown("#ask .ask-card")), true, "the review stays while the session runs");
+    server.state.askFiles.set("s2", server.state.askFiles.get("s2")! + "\n- Revised by the agent.");
+    await click('#ask .ask-view button[data-view="file"]');
+    await waitFor(`document.querySelector('#ask .ask-answer')?.disabled && ${shown("#ask .ask-busy")}`, "no answer while the session runs");
+    assert.equal(await evaluate("document.querySelector('#ask .ask-file').scrollTop"), 300, "the place in the file is kept");
+    server.push({ ...server.state.sessions[1].live!, live: "idle", asking: mark(review) });
+    await waitFor(`!document.querySelector('#ask .ask-answer').disabled && document.querySelector('#ask .ask-file-content').textContent.includes("Revised by the agent.")`, "the file read again once the run ended");
+    assert.equal(await evaluate("document.getElementById('composer').hidden"), true);
     assert.deepEqual(await texts("#ask .review-verdict strong"), ["Approve", "Request changes", "Comment"]);
     assert.equal(await evaluate("document.querySelector('#ask .review-verdict[data-selected]')?.dataset.verdict"), "approved", "no comment: approval");
     assert.equal(await text("#ask .ask-answer"), "Submit review");
@@ -238,7 +279,26 @@ test("the phone page answers the questions and the review requests of agents as 
     await typeInto('#ask textarea[data-field="overall"]', "Fine, but name the tables.");
     await waitFor(`!document.querySelector('#ask .ask-answer').disabled`, "something to say");
     assert.equal(await fits(), true, "nothing wider than the phone");
-    await shot("03-review.png");
+
+    // A question of a script goes before the review, which comes back as it was.
+    server.state.asks.set("s2", scripted);
+    server.push({ ...server.state.sessions[1].live!, asking: mark(scripted) });
+    await waitFor(`document.querySelector('#ask .ask-question h4')?.textContent === "Deploy the cache now?"`, "the question of the script");
+    server.state.asks.set("s2", review);
+    server.push({ ...server.state.sessions[1].live!, asking: mark(review) });
+    await waitFor(`document.querySelector('#ask .review-verdict[data-selected]')?.dataset.verdict === "commented"`, "the review with its verdict");
+
+    // The agent asks again for the same file: the overall comment stays, the verdict is chosen again.
+    const revised: Ask = { ...review, id: "ask6", revision: "0" };
+    server.state.asks.set("s2", revised);
+    server.push({ ...server.state.sessions[1].live!, asking: mark(revised) });
+    await waitFor("document.querySelector('#ask .review-verdict') && !document.querySelector('#ask .review-verdict[data-selected], #ask .review-verdict input:checked')", "the new request, without a verdict");
+    assert.equal(await evaluate(disabled), true);
+    assert.equal(await text("#ask .ask-review-hint"), "The agent asked again: choose your verdict.");
+    assert.equal(await evaluate(`document.querySelector('#ask textarea[data-field="overall"]').value`), "Fine, but name the tables.");
+    await click('#ask input[data-verdict="commented"]');
+    assert.equal(await evaluate(disabled), false);
+    await shot("06-review.png");
 
     // An answer the session did not take says why, and the review stays to be answered.
     server.state.askResult = { ok: false, status: "rejected", error: "This question was answered or changed meanwhile." };
@@ -247,12 +307,51 @@ test("the phone page answers the questions and the review requests of agents as 
     assert.deepEqual((posts("/api/sessions/s2/ask/answer")[0].body as { review: unknown }).review, { verdict: "commented", overall: "Fine, but name the tables." });
     assert.equal(await evaluate(shown("#ask .ask-card")), true);
 
+    // A review that also asks questions: its card takes half the screen at most, with its buttons in reach.
+    const asking: Ask = { ...review, id: "ask7", revision: "0", questions: questions.questions, review: { ...review.review!, title: "Cache" } };
+    server.state.asks.set("s2", asking);
+    server.push({ ...server.state.sessions[1].live!, asking: mark(asking) });
+    await waitFor(`document.querySelector('#ask .ask-question h4') && document.querySelector('#ask .ask-file-content h1') && !(${folded})`, "the review with questions");
+    await click('#ask input[data-verdict="commented"]');
+    const measure = () => evaluate<{ bar: number; card: number; answerInside: boolean }>(`(() => {
+      const box = selector => document.querySelector(selector).getBoundingClientRect();
+      const card = box('#ask .ask-card'), answer = box('#ask .ask-answer');
+      return { bar: box('#ask').height, card: card.height, answerInside: answer.top >= card.top && answer.bottom <= card.bottom + 1 };
+    })()`);
+    const tall = await measure();
+    assert.ok(tall.card <= tall.bar * 0.56 && tall.answerInside, JSON.stringify(tall));
+    assert.equal(await fits(), true, "nothing wider than the phone");
+    await shot("07-review-questions.png");
+
+    // A scroll down folds it, a scroll up or the button brings it back.
+    await scrollFile(300);
+    await waitFor(folded, "folded again");
+    await scrollFile(200);
+    await waitFor(`!(${folded})`, "back on a scroll up");
+    await scrollFile(400);
+    await waitFor(folded, "folded once more");
+    await click("#ask .ask-unfold");
+    assert.equal(await evaluate(folded), false);
+    // It stays while the reader writes in it.
+    await evaluate(`document.querySelector('#ask textarea[data-field="overall"]').focus({ preventScroll: true })`);
+    await scrollFile(600);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    assert.equal(await evaluate(folded), false);
+    await evaluate("document.activeElement.blur()");
+    // At the end of the file it is back, under the last line.
+    await scrollFile(700);
+    await waitFor(folded, "folded before the end");
+    await scrollFile("pane.scrollHeight");
+    await waitFor(`!(${folded})`, "back at the end");
+    assert.equal(await evaluate("[...document.querySelectorAll('#ask .ask-file-content li')].at(-1).getBoundingClientRect().bottom <= document.querySelector('#ask .ask-card').getBoundingClientRect().top + 1"), true, "the last line above the card");
+    await shot("08-review-end.png");
+
     // Cancel asks first, as the desktop does: keep answering, or leave without a response.
     await click("#ask .ask-cancel");
     await waitFor(shown("#ask-cancel-sheet"), "the confirmation of the cancel");
     assert.equal(await text("#ask-cancel-title"), "Cancel Ask");
     assert.equal(await evaluate("document.activeElement?.id"), "ask-cancel-keep", "the safe choice has the focus");
-    await shot("04-cancel.png");
+    await shot("09-cancel.png");
     await click("#ask-cancel-keep");
     await waitFor(`!(${shown("#ask-cancel-sheet")})`, "the confirmation closed");
     assert.equal(posts("/api/sessions/s2/ask/cancel").length, 0);
@@ -262,7 +361,7 @@ test("the phone page answers the questions and the review requests of agents as 
     await waitFor(`document.getElementById('ask').hidden && !document.getElementById('composer').hidden`, "the composer after the cancel");
     const cancel = posts("/api/sessions/s2/ask/cancel");
     assert.equal(cancel.length, 1);
-    assert.deepEqual({ ...(cancel[0].body as object), actionId: "" }, { actionId: "", askId: "ask2", revision: "3" });
+    assert.deepEqual({ ...(cancel[0].body as object), actionId: "" }, { actionId: "", askId: "ask7", revision: "0" });
 
     assert.deepEqual(failures, [], "no error, no policy violation");
   } finally {

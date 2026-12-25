@@ -16,14 +16,33 @@ export type AskDraft = {
   seen: Set<number>;
   choices: Map<number, number[]>;
   text: Map<number, string>;
-  /** The verdict chosen; null keeps the one the comments give. */
+  /** The verdict chosen; null keeps the one the comments give, unless `verdictAgain`. */
   verdict: AskVerdict | null;
+  /** The review was asked again after the user worked on it: no verdict is given by default, the user chooses it again. */
+  verdictAgain: boolean;
   overall: string;
+  /** The review of a file is set aside to read the conversation and write to the agent. */
+  conversation: boolean;
+  /** The ask was shown: the review of a file then stays while the session runs again. */
+  shown: boolean;
   /** The id of the answer or the cancel on its way: sent again with it, it is never sent twice. */
   actionId: string | null;
 };
 
-export const newAskDraft = (): AskDraft => ({ index: 0, seen: new Set([0]), choices: new Map(), text: new Map(), verdict: null, overall: "", actionId: null });
+export const newAskDraft = (): AskDraft => ({ index: 0, seen: new Set([0]), choices: new Map(), text: new Map(), verdict: null, verdictAgain: false, overall: "", conversation: false, shown: false, actionId: null });
+
+/** Whether an ask reviews a file, which the phone draws above the card. */
+export const askHasFile = (ask: Ask | null | undefined): boolean => ask?.review?.kind === "file" && !!ask.review.path;
+
+/**
+ * The draft an ask starts with when it asks again for the review of the same file: it keeps the overall comment, on the
+ * file. The verdict was of the version before: it is chosen again, so that a default never approves in its place. The
+ * answers stay with their questions. Null when the review was not worked on.
+ */
+export function askCarry(previous: Ask, draft: AskDraft, next: Ask): AskDraft | null {
+  return askHasFile(next) && previous.id !== next.id && previous.review?.kind === "file" && previous.review.path === next.review!.path
+    && (draft.overall || draft.verdict || draft.verdictAgain) ? { ...newAskDraft(), overall: draft.overall, verdictAgain: true } : null;
+}
 
 /** The key of the draft of an ask of a session. */
 export const askDraftKey = (sessionId: string, ask: Pick<Ask, "id">) => `${sessionId}\n${ask.id}`;
@@ -47,14 +66,15 @@ export const newAskLocal = (): AskLocal => ({ sending: false, note: "", submitte
  * How the ask takes the place of the composer: `form` while it waits for the user, `sending` while an answer goes to the
  * session, `unknown` when an answer went and the computer cannot tell whether the session got it; null leaves the composer.
  * An ask is shown once the run that asked has ended, as the desktop presents it, except a question of a script (`immediate`),
- * which waits for the answer while its turn runs.
+ * which waits for the answer while its turn runs. The review of a file that was `shown` stays while the session runs again,
+ * such as on a prompt the user sent from the conversation.
  */
-export function askMode(ask: Ask | null | undefined, live: Live | null | undefined, local: AskLocal | undefined): "form" | "sending" | "unknown" | "elsewhere" | null {
+export function askMode(ask: Ask | null | undefined, live: Live | null | undefined, local: AskLocal | undefined, shown = false): "form" | "sending" | "unknown" | "elsewhere" | null {
   if (!ask) return null;
   const elsewhere = askElsewhere(ask);
   if (!elsewhere && ask.questions.length === 0 && !ask.review) return null;
   if (local?.sending && !elsewhere) return "sending";
-  const visible = ask.immediate === true || !isBusy(live?.live);
+  const visible = ask.immediate === true || !isBusy(live?.live) || shown && askHasFile(ask);
   if (!visible) return null;
   if (elsewhere) return "elsewhere";
   if (ask.state === "indeterminate") return "unknown";
@@ -119,17 +139,27 @@ export const askReviewWhere = (review: AskReview): string => review.kind === "fi
   : "Comments on the changes are written in the Changes tab on the computer; those written there go with this review.";
 
 /** The verdicts of a review, as the desktop names them. */
-export const askVerdicts: readonly Readonly<{ value: AskVerdict; label: string; detail: string }>[] = [
-  { value: "approved", label: "Approve", detail: "the agent goes on, or commits" },
-  { value: "changes_requested", label: "Request changes", detail: "the agent revises" },
-  { value: "commented", label: "Comment", detail: "the agent answers, no verdict" },
+export const askVerdicts: readonly Readonly<{ value: AskVerdict; label: string }>[] = [
+  { value: "approved", label: "Approve" },
+  { value: "changes_requested", label: "Request changes" },
+  { value: "commented", label: "Comment" },
 ];
 
-/** The verdict the answer carries: the one chosen, else changes asked when there are comments to send, approval otherwise. */
-export const askVerdict = (ask: Ask, draft: AskDraft): AskVerdict => draft.verdict ?? defaultVerdict(ask.review?.comments ?? 0);
+/**
+ * The verdict the answer carries: the one chosen, else changes asked when there are comments to send, approval otherwise.
+ * Null while the user has to choose it again.
+ */
+export const askVerdict = (ask: Ask, draft: AskDraft): AskVerdict | null => draft.verdict ?? (draft.verdictAgain ? null : defaultVerdict(ask.review?.comments ?? 0));
 
-export const askReviewSendable = (ask: Ask, draft: AskDraft): boolean =>
-  !ask.review || canSubmitReview({ draft: ask.review.comments ?? 0, open: 0 }, askVerdict(ask, draft), draft.overall);
+export function askReviewSendable(ask: Ask, draft: AskDraft): boolean {
+  if (!ask.review) return true;
+  const verdict = askVerdict(ask, draft);
+  return !!verdict && canSubmitReview({ draft: ask.review.comments ?? 0, open: 0 }, verdict, draft.overall);
+}
+
+/** Why the review cannot be sent yet. */
+export const askReviewHint = (ask: Ask, draft: AskDraft): string => askVerdict(ask, draft)
+  ? "Write a comment or an overall comment to send a comment-only review." : "The agent asked again: choose your verdict.";
 
 /** The answers must fit, every choice question needs an answer and a comment-only review needs something to say. */
 export const askSendable = (ask: Ask, draft: AskDraft): boolean => askTextFits(ask, draft) && draft.overall.length <= askLimits.overallComment
@@ -170,9 +200,10 @@ export function askAnswer(ask: Ask, draft: AskDraft, actionId: string): AskAnswe
     choices: askChoices(ask, draft, index),
     text: draft.text.get(index) || null,
   }));
+  const verdict = ask.review ? askVerdict(ask, draft) : null;
   return {
     actionId, askId: ask.id, revision: ask.revision, answers,
-    ...(ask.review ? { review: { verdict: askVerdict(ask, draft), overall: draft.overall || null } } : {}),
+    ...(verdict ? { review: { verdict, overall: draft.overall || null } } : {}),
   };
 }
 

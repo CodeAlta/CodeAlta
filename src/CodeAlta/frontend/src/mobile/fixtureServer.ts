@@ -53,6 +53,8 @@ export async function startFixtureServer(files: Readonly<Record<string, Readonly
     providerError: null as string | null,
     /** The asks the sessions wait on: an answer or a cancel that goes ends it. */
     asks: new Map<string, Ask>(),
+    /** The text of the file each file review asks to review, by session; a session without one cannot be read. */
+    askFiles: new Map<string, string>(),
     /** What the next answer or cancel of an ask becomes; null: it goes. */
     askResult: null as AskResult | null,
     /** What becomes of the ask when the next answer or cancel is refused or still goes; null leaves it as it is. */
@@ -325,7 +327,7 @@ export async function startFixtureServer(files: Readonly<Record<string, Readonly
       }
       return send(response, 200, { job, text: state.jobOutput.get(jobId) ?? "", truncated: false, error: null });
     }
-    const found = /^\/api\/sessions\/([^/]+)(?:\/(events\/latest|events|prompt|abort|archive-children|archive|restore|rename|delete|choices|provider|ask|ask\/answer|ask\/cancel|permissions|permissions\/resolve|takeover))?$/.exec(path);
+    const found = /^\/api\/sessions\/([^/]+)(?:\/(events\/latest|events|prompt|abort|archive-children|archive|restore|rename|delete|choices|provider|ask|ask\/file|ask\/answer|ask\/cancel|permissions|permissions\/resolve|takeover))?$/.exec(path);
     if (found) {
       const id = sid(decodeURIComponent(found[1])), action = found[2];
       // An archived session is out of the list, and can still be restored.
@@ -397,6 +399,10 @@ export async function startFixtureServer(files: Readonly<Record<string, Readonly
         return send(response, 200, result);
       }
       if (action === "ask") return send(response, 200, { ask: state.asks.get(id) ?? null, error: null });
+      if (action === "ask/file") {
+        const text = state.askFiles.get(id);
+        return send(response, 200, text === undefined ? { error: "This file could not be read on the computer." } : { text, truncated: false, error: null });
+      }
       if (action === "ask/answer" || action === "ask/cancel") {
         const result = state.askResult ?? { ok: true, status: action === "ask/answer" ? "admitted" : "cancelled", error: null };
         state.askResult = null;

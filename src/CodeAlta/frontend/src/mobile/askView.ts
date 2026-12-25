@@ -1,13 +1,22 @@
 import { questionAnswered, questionTabTitle, toggleChoice } from "../askReview";
 import {
-  askBadge, askChoices, askCommentsText, askGo, askLimits, askPrimaryLabel, askReviewSendable, askReviewWhat, askReviewWhere, askSendable, askStep, askTextRoom, askVerdict, askVerdicts,
+  askBadge, askChoices, askCommentsText, askGo, askHasFile, askLimits, askPrimaryLabel, askReviewHint, askReviewSendable, askReviewWhat, askReviewWhere, askSendable, askStep, askTextRoom, askVerdict, askVerdicts,
   type AskDraft,
 } from "./ask";
 import type { Ask } from "./contract";
 import { el, icon, iconSvg } from "./dom";
 
-/** What the card of an ask shows besides the ask: an answer on its way, and why the last one did not go. */
-export type AskViewState = Readonly<{ sending: boolean; note: string }>;
+/** The file under review as the computer gave it: `text` is null when it could not be read, and `error` says why. */
+export type AskViewFile = Readonly<{ text: string | null; truncated: boolean; error: string | null }>;
+
+/**
+ * What the card of an ask shows besides the ask: an answer on its way, why the last one did not go, whether the session runs
+ * again, the file under review once it was read, and whether that file is a plan.
+ */
+export type AskViewState = Readonly<{ sending: boolean; note: string; busy: boolean; file: AskViewFile | null; plan: boolean }>;
+
+const sameFile = (first: AskViewFile, second: AskViewFile | null) => first === second
+  || !!second && first.text === second.text && first.truncated === second.truncated && first.error === second.error;
 
 /** What the card is: the questions to answer, or a line read-only while an answer goes or when its outcome is unknown. */
 export type AskViewMode = "form" | "sending" | "unknown" | "elsewhere";
@@ -25,7 +34,10 @@ export const askTextLimitHint = `The answers hold ${askLimits.answerText} charac
 /**
  * The card of an ask in place of the composer, as the desktop draws it: the badge, the steps of several questions, the
  * question with its choices as numbered cards and its text field, the verdict of a review, and Cancel, Back and Next or
- * Submit. It is drawn again when another question is shown; a choice or a keystroke only updates it.
+ * Submit. It is drawn again when another question is shown; a choice or a keystroke only updates it. The review of a file
+ * has the file above the card, and a switch that leaves only its head, for the conversation; the root says which, in
+ * `data-view`. The card of a file lies over its end and, like the bars of a browser, folds to its head while the reader
+ * scrolls on, then comes back on a scroll up, at the end of the file or on a tap.
  */
 export function createAskView(options: Readonly<{
   document: Document;
@@ -34,6 +46,8 @@ export function createAskView(options: Readonly<{
   markdown: (element: HTMLElement, text: string) => void;
   onSubmit: () => void;
   onCancel: () => void;
+  /** The review of a file was set aside for the conversation, or taken up again. */
+  onViewChange: () => void;
   /** The card changed its height. */
   onResize: () => void;
 }>) {
@@ -41,6 +55,92 @@ export function createAskView(options: Readonly<{
   const make = <K extends keyof HTMLElementTagNameMap>(tag: K, className?: string | null, text?: string | number | null) => el(document, tag, className, text);
   let shown: { ask: Ask; draft: AskDraft; state: AskViewState; mode: AskViewMode } | null = null;
   let drawn = "";
+
+  // The file under review: kept in the card's root, so that reading it again and coming back to it keep the place.
+  const pane = make("div", "ask-file"), intro = make("div", "ask-file-intro"), content = make("div", "ask-file-content");
+  pane.append(intro, content);
+  // The ask the pane shows, the file it drew, and where the reader was when it left the screen.
+  let paneAsk = "", paneFile: AskViewFile | null = null, paneScroll = 0;
+  // Where the reader last was in the file, which tells the way it scrolls.
+  let lastTop = 0;
+  const currentCard = () => root.querySelector<HTMLElement>(":scope > .ask-card");
+
+  // The card goes up over the end of the file, which ends with as much room: folding the card never moves the text.
+  function fit() {
+    const card = currentCard();
+    if (!card) return;
+    const over = pane.isConnected && !pane.hidden;
+    card.style.marginTop = over ? `${-card.offsetHeight}px` : "";
+    if (over && !card.hasAttribute("data-folded")) pane.style.paddingBottom = `${card.offsetHeight}px`;
+  }
+  const Observer = document.defaultView?.ResizeObserver;
+  const resizes = Observer ? new Observer(fit) : null;
+
+  function fold(folded: boolean) {
+    const card = currentCard();
+    if (!card || card.hasAttribute("data-folded") === folded) return;
+    card.toggleAttribute("data-folded", folded);
+    fit();
+  }
+
+  pane.addEventListener("scroll", () => {
+    const top = pane.scrollTop, end = pane.scrollHeight - pane.clientHeight - top < 24;
+    const moved = top - lastTop;
+    if (!end && Math.abs(moved) < 8) return;
+    lastTop = top;
+    // It stays while the reader writes in it. Near the top, a scroll down may be the bounce of a pull.
+    const writing = document.activeElement?.tagName === "TEXTAREA" && root.contains(document.activeElement);
+    fold(!end && moved > 0 && top > 8 && !writing);
+  }, { passive: true });
+
+  function syncPane() {
+    if (!shown || shown.mode !== "form" || !askHasFile(shown.ask) || shown.draft.conversation) {
+      if (pane.isConnected && !pane.hidden) paneScroll = pane.scrollTop;
+      pane.hidden = true;
+      return;
+    }
+    const { ask, state } = shown, review = ask.review!;
+    const was = pane.isConnected && !pane.hidden;
+    if (pane.parentElement !== root) root.insertBefore(pane, root.querySelector(":scope > .ask-card"));
+    if (paneAsk !== ask.id) {
+      paneAsk = ask.id;
+      paneFile = null;
+      paneScroll = lastTop = 0;
+      const where = make("p", "ask-review-where");
+      where.append(icon(document, "computer"), make("span", null, askReviewWhere(review)));
+      intro.replaceChildren(...message(ask), where);
+      content.replaceChildren(make("p", "ask-hint", "Loading…"));
+    }
+    pane.hidden = false;
+    const file = state.file, drawnFile = paneFile;
+    if (file) paneFile = file;
+    if (file && !sameFile(file, drawnFile)) {
+      const parts: HTMLElement[] = file.error ? [make("p", "ask-note", file.error)] : [];
+      if (file.text !== null && /\.(md|markdown)$/i.test(review.path!)) {
+        const body = make("div", "markdown-content");
+        options.markdown(body, file.text);
+        parts.push(body);
+      } else if (file.text !== null) parts.push(make("pre", "ask-file-text", file.text));
+      if (file.truncated) parts.push(make("p", "ask-hint", "Only the start of the file is shown: read the rest on the computer."));
+      content.replaceChildren(...parts);
+    }
+    if (!was) pane.scrollTop = lastTop = paneScroll;
+  }
+
+  function message(ask: Ask): HTMLElement[] {
+    if (!ask.review?.message) return [];
+    const element = make("div", "ask-review-message markdown-content");
+    options.markdown(element, ask.review.message);
+    return [element];
+  }
+
+  // The card goes before the footer, in the place of the one before; what else the bar holds stays.
+  function place(card: HTMLElement) {
+    root.querySelector(":scope > .ask-card")?.remove();
+    root.insertBefore(card, root.querySelector(":scope > #foot"));
+    resizes?.disconnect();
+    resizes?.observe(card, { box: "border-box" });
+  }
 
   // An answer on its way, or whose outcome is unknown: the badge and one line, nothing to change.
   function drawNotice(ask: Ask, mode: Exclude<AskViewMode, "form">) {
@@ -55,7 +155,9 @@ export function createAskView(options: Readonly<{
     else line.append(icon(document, "computer"));
     line.append(make("span", null, askNotices[mode]));
     card.append(badge, line);
-    root.replaceChildren(card, ...Array.from(root.children).filter(child => child.id === "foot"));
+    place(card);
+    delete root.dataset.view;
+    syncPane();
     drawn = key();
     options.onResize();
   }
@@ -65,6 +167,8 @@ export function createAskView(options: Readonly<{
     const { ask, draft, mode } = shown;
     if (mode !== "form") { drawNotice(ask, mode); return; }
     const count = ask.questions.length, question = ask.questions[draft.index], review = ask.review;
+    const reviewsFile = askHasFile(ask), conversation = reviewsFile && draft.conversation;
+    if (reviewsFile) root.dataset.view = conversation ? "conversation" : "file"; else delete root.dataset.view;
     const form = make("fieldset", "ask-card ask-form");
     form.dataset.review = review?.kind ?? "";
     form.append(make("legend", "sr-only", askBadge(ask)));
@@ -78,7 +182,25 @@ export function createAskView(options: Readonly<{
       badge.append(what);
     }
     head.append(badge);
-    if (count > 1) {
+    if (reviewsFile) {
+      const views = make("div", "ask-view");
+      views.setAttribute("role", "group");
+      views.setAttribute("aria-label", "View");
+      for (const [value, label] of [["file", ""], ["conversation", "Conversation"]]) {
+        const button = make("button", null, label);
+        button.type = "button";
+        button.dataset.view = value;
+        button.setAttribute("aria-pressed", String((value === "conversation") === conversation));
+        views.append(button);
+      }
+      head.append(views);
+      if (!conversation) {
+        const unfold = make("button", "ask-unfold", "Review");
+        unfold.type = "button";
+        head.append(unfold);
+      }
+    }
+    if (count > 1 && !conversation) {
       const steps = make("ol", "ask-steps");
       steps.setAttribute("aria-label", "Questions");
       ask.questions.forEach((item, index) => {
@@ -95,16 +217,18 @@ export function createAskView(options: Readonly<{
       head.append(steps);
     }
     form.append(head);
-
-    if (review?.message) {
-      const message = make("div", "ask-review-message markdown-content");
-      options.markdown(message, review.message);
-      form.append(message);
+    if (conversation) {
+      place(form);
+      drawn = key();
+      sync();
+      return;
     }
-    if (review) {
+
+    // The message of a file and where its comments are written head the file, which leaves the card short.
+    if (review && !reviewsFile) {
       const where = make("p", "ask-review-where");
       where.append(icon(document, "computer"), make("span", null, askReviewWhere(review)));
-      form.append(where);
+      form.append(...message(ask), where);
     }
 
     if (question) {
@@ -154,7 +278,9 @@ export function createAskView(options: Readonly<{
       const verdict = make("div", "ask-review-verdict");
       verdict.setAttribute("role", "group");
       verdict.setAttribute("aria-label", "Your review");
-      verdict.append(make("span", "ask-review-counts", askCommentsText(review.comments)));
+      const counts = make("span", "ask-review-counts", askCommentsText(review.comments));
+      counts.hidden = !review.comments;
+      verdict.append(counts);
       const group = make("div", "review-verdicts");
       group.setAttribute("role", "radiogroup");
       group.setAttribute("aria-label", "Verdict");
@@ -166,7 +292,7 @@ export function createAskView(options: Readonly<{
         input.name = "ask-verdict";
         input.value = item.value;
         input.dataset.verdict = item.value;
-        label.append(input, make("strong", null, item.label), make("small", null, item.detail));
+        label.append(input, make("strong", null, item.label));
         group.append(label);
       }
       const overall = make("label", "ask-freeform");
@@ -175,9 +301,10 @@ export function createAskView(options: Readonly<{
       box.maxLength = askLimits.overallComment;
       box.dataset.field = "overall";
       box.setAttribute("aria-label", "Overall comment (optional)");
+      box.placeholder = "Overall comment (optional)";
       box.value = draft.overall;
-      overall.append(make("span", null, "Overall comment (optional)"), box);
-      verdict.append(group, overall, make("small", "ask-hint ask-review-hint", "Write a comment or an overall comment to send a comment-only review."));
+      overall.append(box);
+      verdict.append(group, overall, make("small", "ask-hint ask-review-hint"));
       form.append(verdict);
     }
 
@@ -198,8 +325,8 @@ export function createAskView(options: Readonly<{
     const primary = make("button", "primary ask-answer");
     primary.type = "button";
     actions.append(primary);
-    form.append(note, actions);
-    root.replaceChildren(form, ...Array.from(root.children).filter(child => child.id === "foot"));
+    form.append(note, make("p", "ask-hint ask-busy", "Submit when the agent stops."), actions);
+    place(form);
     drawn = key();
     sync();
   }
@@ -208,10 +335,16 @@ export function createAskView(options: Readonly<{
   function sync() {
     if (!shown) return;
     const { ask, draft, state } = shown;
+    syncPane();
     const form = root.querySelector<HTMLFieldSetElement>("fieldset.ask-form");
     if (!form) return;
     form.disabled = state.sending;
     form.setAttribute("aria-busy", String(state.sending));
+    // The folder of the plans may be read after the card is drawn.
+    const fileView = form.querySelector(".ask-view [data-view='file']"), fileLabel = state.plan ? "Plan" : "File";
+    if (fileView && fileView.textContent !== fileLabel) fileView.textContent = fileLabel;
+    // Set aside, the card is its head only.
+    if (root.dataset.view === "conversation") { options.onResize(); return; }
     for (const button of Array.from(form.querySelectorAll<HTMLButtonElement>("[data-step]"))) {
       const index = Number(button.dataset.step);
       const current = index === draft.index;
@@ -235,7 +368,10 @@ export function createAskView(options: Readonly<{
     }
     const sendable = askSendable(ask, draft), step = askStep(ask, draft);
     const hint = form.querySelector<HTMLElement>(".ask-review-hint");
-    if (hint) hint.hidden = askReviewSendable(ask, draft);
+    if (hint) {
+      hint.hidden = askReviewSendable(ask, draft);
+      hint.textContent = askReviewHint(ask, draft);
+    }
     // The text answers share one limit: the box of a question has what the others left.
     const text = form.querySelector<HTMLTextAreaElement>("textarea[data-field='text']");
     if (text) {
@@ -251,12 +387,14 @@ export function createAskView(options: Readonly<{
       primary.replaceChildren(make("span", null, label));
       primary.insertAdjacentHTML("beforeend", iconSvg(step.kind === "show" ? "chevron" : "send"));
     }
-    primary.disabled = step.kind === "submit" && !sendable;
+    primary.disabled = step.kind === "submit" && (!sendable || state.busy);
+    form.querySelector<HTMLElement>(".ask-busy")!.hidden = !state.busy;
     form.querySelector(".ask-note")!.textContent = state.note;
+    fit();
     options.onResize();
   }
 
-  const key = () => shown ? `${shown.mode}\n${shown.ask.id}\n${shown.ask.revision}\n${shown.draft.index}\n${shown.ask.review?.comments ?? ""}` : "";
+  const key = () => shown ? `${shown.mode}\n${shown.ask.id}\n${shown.ask.revision}\n${shown.draft.index}\n${shown.draft.conversation}\n${shown.ask.review?.comments ?? ""}` : "";
 
   // Another question: it is drawn, and the choice or the field it has takes the focus, as the tab it replaces had it.
   function go(index: number) {
@@ -290,7 +428,12 @@ export function createAskView(options: Readonly<{
     }
     const button = (event.target as Element | null)?.closest<HTMLButtonElement>("button");
     if (!shown || !button || button.disabled || !root.contains(button)) return;
-    if (button.dataset.step !== undefined) go(Number(button.dataset.step));
+    if (button.dataset.view !== undefined) {
+      shown.draft.conversation = button.dataset.view === "conversation";
+      draw();
+      options.onViewChange();
+    } else if (button.classList.contains("ask-unfold")) fold(false);
+    else if (button.dataset.step !== undefined) go(Number(button.dataset.step));
     else if (button.classList.contains("ask-back")) go(shown.draft.index - 1);
     else if (button.classList.contains("ask-cancel")) options.onCancel();
     else if (button.classList.contains("ask-answer")) {
@@ -302,7 +445,7 @@ export function createAskView(options: Readonly<{
   return {
     /** Shows an ask with its draft, as a form or a read-only card, or nothing. */
     show(ask: Ask | null, draft: AskDraft | null, state: AskViewState, mode: AskViewMode = "form") {
-      if (!ask || !draft) { shown = null; drawn = ""; root.querySelector(".ask-card")?.remove(); return; }
+      if (!ask || !draft) { shown = null; drawn = ""; root.querySelector(".ask-card")?.remove(); delete root.dataset.view; syncPane(); return; }
       shown = { ask, draft, state, mode };
       if (key() !== drawn || !root.querySelector(".ask-card")) draw(); else if (mode === "form") sync();
     },
