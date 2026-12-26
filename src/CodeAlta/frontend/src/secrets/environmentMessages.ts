@@ -91,5 +91,28 @@ export const environmentMessages = {
     "{name} のセッションはこれを受け取らなくなります。", "{name} 的会话将不再获得它。"],
   "Name of the environment variable": ["Nombre de la variable de entorno", "Nom de la variable d’environnement", "Name der Umgebungsvariable", "環境変数の名前", "环境变量名称"],
   "Value of the environment variable": ["Valor de la variable de entorno", "Valeur de la variable d’environnement", "Wert der Umgebungsvariable", "環境変数の値", "环境变量的值"],
+  "Reload system variables": ["Recargar las variables del sistema", "Recharger les variables du système", "Systemvariablen neu laden", "システムの環境変数を再読み込み", "重新加载系统变量"],
+  "Use the environment variables saved in the system since CodeAlta started. Open sessions get them at their next prompt.": [
+    "Usa las variables de entorno guardadas en el sistema desde que se inició CodeAlta. Las sesiones abiertas las reciben con su próximo prompt.",
+    "Utilise les variables d’environnement enregistrées dans le système depuis le démarrage de CodeAlta. Les sessions ouvertes les reçoivent à leur prochain prompt.",
+    "Übernimmt die Umgebungsvariablen, die seit dem Start von CodeAlta im System gespeichert wurden. Offene Sitzungen erhalten sie beim nächsten Prompt.",
+    "CodeAlta の起動後にシステムに保存された環境変数を使います。開いているセッションは次のプロンプトから受け取ります。",
+    "使用 CodeAlta 启动后保存到系统中的环境变量。已打开的会话会在下一次提示时获得它们。"],
+  "The variables of the system cannot be reloaded on this system yet. Restart CodeAlta to use new ones.": [
+    "Las variables del sistema aún no se pueden recargar en este sistema. Reinicia CodeAlta para usar las nuevas.",
+    "Les variables du système ne peuvent pas encore être rechargées sur ce système. Redémarrez CodeAlta pour utiliser les nouvelles.",
+    "Die Systemvariablen können auf diesem System noch nicht neu geladen werden. Starten Sie CodeAlta neu, um neue zu verwenden.",
+    "このシステムでは、環境変数の再読み込みにまだ対応していません。新しい変数を使うには CodeAlta を再起動してください。",
+    "此系统尚不支持重新加载系统变量。请重启 CodeAlta 以使用新的变量。"],
+  "The variables of the system could not be read. Nothing was changed.": [
+    "No se pudieron leer las variables del sistema. No se cambió nada.",
+    "Les variables du système n’ont pas pu être lues. Rien n’a été modifié.",
+    "Die Systemvariablen konnten nicht gelesen werden. Es wurde nichts geändert.",
+    "システムの環境変数を読み取れませんでした。何も変更されていません。",
+    "无法读取系统变量。未做任何更改。"],
+  "The system variables have not changed.": ["Las variables del sistema no han cambiado.", "Les variables du système n’ont pas changé.", "Die Systemvariablen haben sich nicht geändert.", "システムの環境変数に変更はありません。", "系统变量没有变化。"],
+  "Updated {updated}.": ["Se actualizó: {updated}.", "Mis à jour : {updated}.", "Aktualisiert: {updated}.", "更新: {updated}。", "已更新：{updated}。"],
+  "Removed {removed}.": ["Se eliminó: {removed}.", "Supprimé : {removed}.", "Entfernt: {removed}.", "削除: {removed}。", "已移除：{removed}。"],
+  "Updated {updated}; removed {removed}.": ["Se actualizó: {updated}; se eliminó: {removed}.", "Mis à jour : {updated} ; supprimé : {removed}.", "Aktualisiert: {updated}; entfernt: {removed}.", "更新: {updated}、削除: {removed}。", "已更新：{updated}；已移除：{removed}。"],
   "Project environment": ["Entorno del proyecto", "Environnement du projet", "Projektumgebung", "プロジェクトの環境変数", "项目环境变量"],
 } satisfies Record<string, Row>;

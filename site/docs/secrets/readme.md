@@ -47,6 +47,17 @@ NODE_ENV = "development"
 
 In a monorepo, sub-projects inherit these settings and can override them. `[env]` takes precedence over the project's [CLI profiles](../spaces.md#command-line-tools) and the space identity. Shell commands, agent CLIs, jobs and terminals for the project use the resulting environment. A reference CodeAlta cannot resolve on this computer leaves the setting out; the session warning names it. An attached session keeps its environment until it attaches again.
 
+## Reload the system variables
+
+A program reads the environment variables of the system when it starts. After an installer or you changed them in Windows, choose **Reload system variables** in the **Environment** tab, or ask the agent to run `alta environment reload`, instead of restarting CodeAlta. The result names the variables that were updated and removed, never their values.
+
+- A value saved in Windows, for the computer or for your account, replaces the one CodeAlta has. A variable you deleted there is removed.
+- Variables that came from what started CodeAlta, such as a terminal, stay. So do the folders it added to `Path`, and the proxy set in **Settings > Network**.
+- New sessions, jobs and terminals get the new variables at once. An open session gets them at the first prompt you send while it is idle: its agent program and MCP servers then start again, which ends the commands the agent left running in the background, and the conversation goes on. A running turn and the prompts in its queue keep the old ones, and so do programs that already run.
+- An API key a provider reads from an environment variable is read again when you run `alta provider refresh`.
+
+On macOS and Linux the button and the command are not available yet: restart CodeAlta there.
+
 ## Limit a secret to projects
 
 In **Secrets**, select the secret and edit **Projects**. **All projects** allows the same uses as an unrestricted secret. A project restriction also covers its declared sub-projects and sessions in its worktrees. Other projects and uses without a project, like a model provider key, cannot use that secret: the session starts without it, and **Activity** shows the refusal.

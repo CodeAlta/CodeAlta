@@ -68,7 +68,7 @@ const listing: SecretsList = {
 // What the projects of the catalog set, as the host reads their configuration: one with variables, one of them naming a
 // secret that is not set here; one with a CLI profile only; one with nothing, which is only offered.
 const environment: EnvironmentList = {
-  status: "ok",
+  status: "ok", canReloadSystem: true,
   projects: [
     { id: "acme-web", name: "acme-web", icon: null, path: "C:\\code\\acme-web\\.alta\\config.toml", secrets: ["ACME_GH_TOKEN"], profiles: [], issues: [],
       variables: [
@@ -97,6 +97,7 @@ const api = {
   list: async () => listing, setSecret: said("setSecret"), rotateSecret: ok, deleteSecret: ok, setVariable: said("setVariable"), deleteVariable: ok,
   setSecretProjects: said("setSecretProjects"), listEnvironment: async () => environment,
   setProjectEnvironment: said("setProjectEnvironment"), deleteProjectEnvironment: said("deleteProjectEnvironment"),
+  reloadSystemEnvironment: async () => ({ status: "ok", updated: ["Path", "VULKAN_SDK"], removed: ["OLD_SDK"] }),
   saveProvider: async () => ({ status: "ok", message: null, provider: null }), removeProvider: async () => ({ status: "ok", message: null, provider: null }),
   unlockProvider: async () => ({ status: "ok", message: null, provider: null }), lockProvider: async () => ({ status: "ok", message: null, provider: null }),
   testProvider: async () => ({ status: "ok", message: null, provider: null }),

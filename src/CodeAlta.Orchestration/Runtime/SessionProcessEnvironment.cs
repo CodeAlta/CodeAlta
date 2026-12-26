@@ -23,7 +23,7 @@ public static class SessionProcessEnvironment
     public const string AgentName = "codealta";
 
     /// <summary>Adds the variables of a session to the environment its processes start with.</summary>
-    /// <param name="environment">The environment of the session (the identity of its space), whose other variables are kept.</param>
+    /// <param name="environment">The environment of the session (the identity of its space), whose other variables and revision are kept.</param>
     /// <param name="sessionId">The session.</param>
     /// <param name="providerKey">The key of its provider.</param>
     /// <param name="model">Its model, or <see langword="null"/> when it names none.</param>
@@ -42,7 +42,7 @@ public static class SessionProcessEnvironment
             new(SessionIdVariable, sessionId),
             new(ModelVariable, FormatModel(providerKey, model, reasoningEffort)),
             new(AgentVariable, AgentName),
-        ]);
+        ]) { Revision = environment.Revision };
     }
 
     /// <summary>Writes the model of a session as a model reference: <c>provider</c>, <c>provider:model</c> or <c>provider:model@reasoning</c>.</summary>

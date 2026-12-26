@@ -522,7 +522,9 @@ public sealed class SessionRuntimeServiceTests
     }
 
     [TestMethod]
-    public async Task EnsureCoordinatorSessionAsync_AttachesAnIdleSessionAgainOnceItsProviderIsRegisteredAgain()
+    [DataRow(false, DisplayName = "Its provider is registered again")]
+    [DataRow(true, DisplayName = "The environment variables of the application changed")]
+    public async Task EnsureCoordinatorSessionAsync_AttachesAnIdleSessionAgainOnceWhatItStartedWithChanged(bool environment)
     {
         using var temp = new TempDirectory();
         var providerId = new ModelProviderId("saved-provider");
@@ -542,7 +544,8 @@ public sealed class SessionRuntimeServiceTests
         Assert.AreEqual(first, await runtime.EnsureCoordinatorSessionAsync(session, options).ConfigureAwait(false), "Nothing changed: the attachment is kept.");
 
         // The settings of the provider were saved, which registers it again: the next send runs with them.
-        Register();
+        if (environment) runtime.RenewProcessEnvironment();
+        else Register();
         var second = await runtime.EnsureCoordinatorSessionAsync(session, options).ConfigureAwait(false);
 
         Assert.AreNotEqual(first, second);
@@ -552,7 +555,9 @@ public sealed class SessionRuntimeServiceTests
     }
 
     [TestMethod]
-    public async Task EnsureCoordinatorSessionAsync_KeepsTheProviderOfASessionThatRuns_WhenTheProviderIsRegisteredAgain()
+    [DataRow(false, DisplayName = "Its provider is registered again")]
+    [DataRow(true, DisplayName = "The environment variables of the application changed")]
+    public async Task EnsureCoordinatorSessionAsync_KeepsTheAttachmentOfASessionThatRuns_WhenWhatItStartedWithChanges(bool environment)
     {
         using var temp = new TempDirectory();
         var providerId = new ModelProviderId("saved-while-running");
@@ -571,9 +576,10 @@ public sealed class SessionRuntimeServiceTests
         await runtime.SendAsync(session, options, new AgentSendOptions { Input = new AgentInput([new AgentInputItem.Text("hello")]) })
             .WithinAsync(TestTime.Seconds(2)).ConfigureAwait(false);
 
-        Register();
+        if (environment) runtime.RenewProcessEnvironment();
+        else Register();
 
-        Assert.AreEqual(first, await runtime.EnsureCoordinatorSessionAsync(session, options).ConfigureAwait(false), "A run is not stopped by a saved setting.");
+        Assert.AreEqual(first, await runtime.EnsureCoordinatorSessionAsync(session, options).ConfigureAwait(false), "A run is not stopped by a change.");
         Assert.AreEqual(1, recorder.ResumeCount);
         Assert.AreEqual(0, recorder.AbortCount);
     }

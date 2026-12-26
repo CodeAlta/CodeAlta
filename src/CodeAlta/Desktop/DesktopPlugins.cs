@@ -459,7 +459,7 @@ internal sealed class DesktopPluginIdentities : IPluginIdentityService
     // What a plugin is given: references only, as the space has them.
     internal static PluginIdentity ToPlugin(CodeAlta.Orchestration.Runtime.SessionIdentity identity)
         => identity.IsUsual
-            ? PluginIdentity.Usual with { SpaceId = identity.SpaceId }
+            ? PluginIdentity.Usual with { SpaceId = identity.SpaceId, Environment = identity.Environment }
             : new PluginIdentity
             {
                 SpaceId = identity.SpaceId,

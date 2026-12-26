@@ -30,7 +30,7 @@ const listing: SecretsList = {
   ...noCredentials, projects,
 };
 const environment: EnvironmentList = {
-  status: "ok",
+  status: "ok", canReloadSystem: true,
   projects: [
     { id: "acme-web", name: "acme-web", icon: null, path: "C:\\code\\acme-web\\.alta\\config.toml", secrets: ["ACME_GH_TOKEN", "NPM_TOKEN"], profiles: [],
       issues: [],
@@ -200,7 +200,7 @@ test("the environment lists only the projects that set one, with what is missing
   assert.deepEqual(missingSecrets(environment), ["NPM_TOKEN"]);
 
   const html = render(createElement(EnvironmentTab, { environment, listing, busy: false, run: never, actions: { setVariable: never, deleteVariable: never },
-    picking: false, onPicking: never, onSetValue: never, onOpenFile: never, onOpenSpace: never, initialSelected: "acme-web" }));
+    onReloadSystem: never, picking: false, onPicking: never, onSetValue: never, onOpenFile: never, onOpenSpace: never, initialSelected: "acme-web" }));
   assert.match(html, /data-project="acme-web"/);
   assert.match(html, /data-project="acme-api"/);
   assert.doesNotMatch(html, /data-project="docs"/, "a project that sets nothing is not listed");

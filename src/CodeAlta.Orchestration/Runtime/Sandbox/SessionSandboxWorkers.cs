@@ -23,6 +23,9 @@ internal sealed record SessionSandboxStart(string SessionId, string ProviderId, 
     public string? VariableProblem { get; init; }
 
     public Agent.OtherToolFolders? OtherTools { get; init; }
+
+    /// <summary>Gets the revision of the environment of the application the session was attached with.</summary>
+    public long EnvironmentRevision { get; init; }
 }
 
 /// <summary>
@@ -40,7 +43,8 @@ internal sealed class SessionSandboxWorkers : IAsyncDisposable
     private readonly ConcurrentDictionary<string, Slot> _slots = new(StringComparer.OrdinalIgnoreCase);
     private readonly CancellationTokenSource _closing = new();
     private readonly Task _sweeping;
-    private SandboxHost? _discovered;
+    // By the revision of the environment of the application: a session that runs keeps the worker it has when it changes.
+    private readonly ConcurrentDictionary<long, SandboxHost> _discovered = new();
 
     public SessionSandboxWorkers(ISandboxBackend backend, Func<string> commandLine, Func<SandboxHost> host, IReadOnlySet<int> reservedPorts)
         : this(backend, commandLine, host, () => reservedPorts)
@@ -272,7 +276,7 @@ internal sealed class SessionSandboxWorkers : IAsyncDisposable
 
     private SandboxHost Host(SessionSandboxStart start)
     {
-        var host = _discovered ??= _host();
+        var host = _discovered.GetOrAdd(start.EnvironmentRevision, _ => _host());
         return start.OtherTools is { } tools ? host.WithOtherTools(tools) : host;
     }
 

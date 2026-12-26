@@ -85,7 +85,7 @@ services the host registered. Nothing is shared between invocations.
 | `task`, `plan`, `bookmark` | Follow-up tasks and plans of a project (`.alta/tasks`, `.alta/plans`), bookmarks of the instance. |
 | `issue` | Issues and pull requests from the trackers plugins give for a project. |
 | `plugin` | Inspect plugins and their API; in the desktop, create, build and reload source plugins ([plugins](plugins.md)). |
-| `diff`, `editor`, `canvas`, `landing`, `documentation`, `terminal`, `window`, `appearance`, `automation`, `search`, `settings` | Desktop surfaces: they exist only where the desktop host registers their service (`IAltaChangesView`, `IAltaEditorView`, `IAltaCanvasView`, `IAltaTerminals`, `IAltaWindows`, `IAltaAutomations`, `SearchService`, `IAltaSettings`...). |
+| `diff`, `editor`, `canvas`, `landing`, `documentation`, `terminal`, `window`, `appearance`, `automation`, `search`, `settings`, `environment` | Desktop surfaces: they exist only where the desktop host registers their service (`IAltaChangesView`, `IAltaEditorView`, `IAltaCanvasView`, `IAltaTerminals`, `IAltaWindows`, `IAltaAutomations`, `SearchService`, `IAltaSettings`, `IAltaSystemEnvironment`...). |
 | Plugin roots | `mcp` ([MCP](mcp.md)), `ui` (the window's UI tools), `statistics` ([statistics](statistics.md)), `jira`. |
 
 `note`, `skills activate`, `skills_activate` and `issues` are compatibility aliases.

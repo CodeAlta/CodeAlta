@@ -334,6 +334,12 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             yield return CreateReleaseNotesCommand(context.Invocation);
         }
 
+        // The environment variables of the application: only a host that can reload them.
+        if (context.Invocation.Services.Get<IAltaSystemEnvironment>() is not null)
+        {
+            yield return CreateEnvironmentCommand(context.Invocation);
+        }
+
         // The issues and the pull requests of projects, from the trackers the plugins of the host know.
         if (context.Invocation.Services.Get<CodeAlta.Plugins.PluginRuntimeManager>() is not null)
         {
@@ -384,6 +390,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         if (context.Services.Get<CodeAlta.Artifacts.ArtifactService>() is not null
             && context.Services.Get<IAltaArtifactLiveViews>() is not null) policies.AddRange(ArtifactViewPolicies);
         if (releaseNotes) policies.AddRange(ReleaseNotesPolicies);
+        if (context.Services.Get<IAltaSystemEnvironment>() is not null) policies.AddRange(EnvironmentPolicies);
         if (spaces && context.Services.Get<IAltaSpaceView>() is not null) policies.Add(SpaceSwitchPolicy);
         if (appearance) policies.AddRange(AppearancePolicies);
         if (scenes) policies.AddRange(ScenePolicies);

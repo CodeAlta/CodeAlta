@@ -394,7 +394,10 @@ public sealed partial class SessionRuntimeService
             WithheldVariables = _entries.TryGetValue(sessionId, out var attached) ? attached.Identity.SharedSecretVariables : [],
         };
         var (withValues, problem) = await SandboxVariablesOfAsync(sessionId, profile, cancellationToken).ConfigureAwait(false);
-        return new SessionSandboxStart(sessionId, providerId, withValues, folders, environment?.Variables ?? [], commandGuard) { VariableProblem = problem, OtherTools = tools };
+        return new SessionSandboxStart(sessionId, providerId, withValues, folders, environment?.Variables ?? [], commandGuard)
+        {
+            VariableProblem = problem, OtherTools = tools, EnvironmentRevision = environment?.Revision ?? Volatile.Read(ref _environmentRevision),
+        };
     }
 
     // The secrets the project of an attached session gives its sandbox: the variables whose secrets only the project gets, as

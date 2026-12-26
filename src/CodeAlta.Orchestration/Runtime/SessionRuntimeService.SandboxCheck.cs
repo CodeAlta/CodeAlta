@@ -64,6 +64,7 @@ public sealed partial class SessionRuntimeService
                 new SandboxSessionFolders { WorkingDirectory = folder, Scratchpad = scratchpad }, [], CommandGuard: false)
             {
                 VariableProblem = variableProblem,
+                EnvironmentRevision = Volatile.Read(ref _environmentRevision),
             };
             var stopwatch = Stopwatch.StartNew();
             var (lease, failure) = await TryAcquireCheckWorkerAsync(start, cancellationToken).ConfigureAwait(false);

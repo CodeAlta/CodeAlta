@@ -598,6 +598,7 @@ internal sealed record BootClosing(string? Step, int Seconds, bool CanForceExit)
 [JsonSerializable(typeof(SecretsActionResult))]
 [JsonSerializable(typeof(SecretProjectsRequest))]
 [JsonSerializable(typeof(ProjectEnvironmentList))]
+[JsonSerializable(typeof(SystemEnvironmentResult))]
 [JsonSerializable(typeof(ProjectEnvironmentWriteRequest))]
 [JsonSerializable(typeof(ProjectEnvironmentDeleteRequest))]
 [JsonSerializable(typeof(CredentialActionResult))]

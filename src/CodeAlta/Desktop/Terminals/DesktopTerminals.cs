@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
+using CodeAlta.Core.Processes;
 using CodeAlta.Core.Terminals;
 
 namespace CodeAlta.Desktop.Terminals;
@@ -99,6 +100,13 @@ internal sealed class DesktopTerminals
     internal Func<TerminalRequest, CodeAlta.Agent.AgentProcessEnvironment?>? Identity { get; init; }
 
     /// <summary>
+    /// Gets or initializes the environment variables of the system: the application can run for days, and what was installed
+    /// since it started is on the path of a new terminal, as in any terminal opened from the desktop. Null for those of the
+    /// application alone.
+    /// </summary>
+    internal SystemEnvironment? SystemVariables { get; init; }
+
+    /// <summary>
     /// Gets or initializes what sets the proxy of the application in the environment of a terminal, which on Windows reads
     /// the variables of the user again (<c>[network.proxy]</c>); null for none.
     /// </summary>
@@ -150,7 +158,7 @@ internal sealed class DesktopTerminals
         PseudoTerminal program;
         try
         {
-            var environment = TerminalEnvironment.Create(id, _version);
+            var environment = TerminalEnvironment.Create(id, _version, SystemVariables);
             Network?.Invoke(environment);
             foreach (var (name, value) in Identity?.Invoke(request)?.Variables ?? []) environment[name] = value;
             var arguments = profile.Arguments;
@@ -209,7 +217,7 @@ internal sealed class DesktopTerminals
         PseudoTerminal started;
         try
         {
-            var environment = TerminalEnvironment.Create(id, _version);
+            var environment = TerminalEnvironment.Create(id, _version, SystemVariables);
             Network?.Invoke(environment);
             foreach (var (name, value) in program.Environment)
             {

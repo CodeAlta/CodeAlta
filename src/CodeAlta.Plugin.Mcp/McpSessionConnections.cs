@@ -177,8 +177,9 @@ internal sealed class McpSessionConnections : IAsyncDisposable
     // Runs one use of the connections of a session: a call or a listing, one at a time.
     private async Task<T> UseAsync<T>(string sessionId, McpRuntimeRequest request, Func<Entry, CancellationToken, Task<T>> use, CancellationToken cancellationToken)
     {
-        // A session attached again with another identity has other servers: the ones of its last identity close when idle.
-        var key = string.Join('\n', sessionId, request.ProjectDirectory, request.Home.Key, McpRuntimeService.EnvironmentKey(request.Environment));
+        // A session attached again with another identity, or since the environment of the application changed, has other
+        // servers: the ones it had close when idle.
+        var key = string.Join('\n', sessionId, request.ProjectDirectory, request.Home.Key, request.Environment?.Revision ?? 0, McpRuntimeService.EnvironmentKey(request.Environment));
         while (true)
         {
             Entry entry;

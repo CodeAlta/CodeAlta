@@ -50,6 +50,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     private readonly ConcurrentDictionary<string, RemoteControlRequest> _remoteControlWanted = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _identityGate = new();
     private readonly HashSet<string> _newSessionIds = new(StringComparer.OrdinalIgnoreCase);
+    // How many times the environment of the application changed (RenewProcessEnvironment).
+    private long _environmentRevision;
     private bool _disposed;
 
     /// <summary>The catalog used by this host, including its plugin prompt roots.</summary>
@@ -1031,6 +1033,13 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             ? await Identities.ResolveAsync(record.SpaceId, record.ProjectId, sessionId, record.ParentSessionId, cancellationToken).ConfigureAwait(false)
             : SessionIdentity.Usual;
     }
+
+    /// <summary>
+    /// Tells the sessions that the environment variables of the application changed. An idle session is attached again at its
+    /// next prompt, so that its provider, its tools and its sandbox start with them; a session that runs keeps the
+    /// environment it has until it is idle.
+    /// </summary>
+    public void RenewProcessEnvironment() => Interlocked.Increment(ref _environmentRevision);
 
     /// <summary>
     /// Gets the environment the programs a session starts get (a background job, a command): the one its attachment was
@@ -2209,14 +2218,15 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         bool Reusable(RuntimeSessionEntry entry) => entry.Matches(options, prompt) && string.Equals(entry.WorktreeDirectory, worktree, StringComparison.Ordinal)
             && !entry.MemorySnapshotInvalidated
             && entry.SideForkOpened.HasValue == session.SideForkOpened.HasValue
-            && UsesCurrentProvider(entry) && AgentToolPatterns.SameAs(entry.DisabledToolPatterns, GetDisabledToolPatterns(session.SessionId));
+            && IsCurrent(entry) && AgentToolPatterns.SameAs(entry.DisabledToolPatterns, GetDisabledToolPatterns(session.SessionId));
         // A provider whose settings were saved is registered again: an idle attachment is attached again, to run with
-        // them. One that runs, or that another caller configured, keeps the provider it started with, and so does one
-        // whose provider is no longer registered.
-        bool UsesCurrentProvider(RuntimeSessionEntry entry)
+        // them, and so is one that started before the environment of the application changed. One that runs, or that another
+        // caller configured, keeps what it started with; one whose provider is no longer registered keeps its provider.
+        bool IsCurrent(RuntimeSessionEntry entry)
         {
             if (entry.HasActiveRun || entry.QueueDrainInProgress || (ownedCommand && !HasOwnedCommandDefaults(entry)))
                 return true;
+            if (entry.ProcessEnvironment.Revision != Volatile.Read(ref _environmentRevision)) return false;
             var current = _agentHub.GetProviderRegistrationVersion(entry.ProviderKey);
             return current == 0 || current == entry.ProviderRegistrationVersion;
         }
@@ -2422,6 +2432,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         // without it, as the session is told, once denied or not answered in time.
         // Stopping the session, or closing the runtime, ends that wait at once.
         SessionIdentity identity;
+        // Read first: a change while the session attaches has it attached again at its next prompt.
+        var environmentRevision = Volatile.Read(ref _environmentRevision);
         if (string.IsNullOrWhiteSpace(session.SessionId))
         {
             identity = await Identities.ResolveAsync(session.SpaceId, session.ProjectRef, session.SessionId, session.ParentSessionId, cancellationToken).ConfigureAwait(false);
@@ -2437,6 +2449,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 secretAttachment, sandboxVariables, secretWait.Token, cancellationToken).ConfigureAwait(false);
         }
 
+        identity = identity with { Environment = new AgentProcessEnvironment(identity.Environment.Variables) { Revision = environmentRevision } };
         if (identity.SecretProblems.Count > 0 && !_disposed && !string.IsNullOrWhiteSpace(session.SessionId))
             _events.TryPublish(new SessionHostEvent(session.SessionId, DateTimeOffset.UtcNow, AgentSessionUpdateKind.Warning, string.Join(" ", identity.SecretProblems)));
         // What the programs of the session start with: the identity of its space, and the variables that name the session.
