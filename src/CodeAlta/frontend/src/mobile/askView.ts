@@ -444,6 +444,8 @@ export function createAskView(options: Readonly<{
     if (!shown || !button || button.disabled || !root.contains(button)) return;
     if (button.dataset.view !== undefined) {
       shown.draft.conversation = button.dataset.view === "conversation";
+      // The switch of a folded card brings it back, also on the view already shown.
+      fold(false);
       draw();
       options.onViewChange();
     } else if (button.classList.contains("ask-unfold")) fold(false);

@@ -380,6 +380,9 @@ test("the phone page answers the questions and the review requests of agents as 
     assert.equal(await evaluate(folded), false, "a link keeps what it does");
     await click("#ask .ask-file-content li");
     assert.equal(await evaluate(folded), true, "a tap on the text");
+    await click('#ask .ask-view button[data-view="file"]');
+    assert.equal(await evaluate(folded), false, "the view already shown, on a folded card");
+    await click("#ask .ask-file-content li");
     // A comment written on the computer draws the card again, folded as it was.
     server.state.asks.set("s2", { ...asking, review: { ...asking.review!, comments: 3 } });
     // Another mark makes the page read the ask again.
