@@ -355,13 +355,13 @@ test("the phone page answers the questions and the review requests of agents as 
     assert.ok(!fitting.scrolls && fitting.file > 8 && fitting.above && fitting.answerInside, JSON.stringify(fitting));
     assert.equal(await evaluate(shown("#ask #foot")), false);
     await shot("07-review-keyboard.png");
-    await command("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: shots ? 3 : 2, mobile: true });
-    await waitFor("innerHeight === 844", "the phone as before");
     await keyboard(360, 100);
     await waitFor("document.querySelector('#ask .ask-card').offsetHeight < 360", "a smaller keyboard window");
     const cramped = await typing();
     assert.ok(cramped.top === 100 && cramped.card > 330 && cramped.file < 8 && cramped.scrolls && cramped.answerInside, JSON.stringify(cramped));
     await shot("07-review-keyboard-cramped.png");
+    await command("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: shots ? 3 : 2, mobile: true });
+    await waitFor("innerHeight === 844", "the phone as before");
     await keyboard(0, 0);
     await waitFor(`document.querySelector('#ask .ask-card').offsetHeight < document.getElementById('ask').offsetHeight * 0.56
       && document.querySelector('#ask .ask-card').getBoundingClientRect().top < document.querySelector('#ask .ask-file').getBoundingClientRect().bottom - 100`, "over the end of the file again");
