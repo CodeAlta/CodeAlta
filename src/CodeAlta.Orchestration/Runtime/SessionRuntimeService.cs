@@ -11,6 +11,7 @@ using CodeAlta.Catalog;
 using CodeAlta.Catalog.Skills;
 using CodeAlta.Catalog.Storage;
 using CodeAlta.Catalog.Worktrees;
+using CodeAlta.Core.Processes;
 using CodeAlta.Orchestration.Jobs;
 using CodeAlta.Orchestration.Runtime.Actors;
 using CodeAlta.Orchestration.Runtime.Memory;
@@ -50,7 +51,9 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     private readonly ConcurrentDictionary<string, RemoteControlRequest> _remoteControlWanted = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _identityGate = new();
     private readonly HashSet<string> _newSessionIds = new(StringComparer.OrdinalIgnoreCase);
-    // How many times the environment of the application changed (RenewProcessEnvironment).
+    // How many times the environment of the application changed (ChangeProcessEnvironment), and what it was before each change.
+    private readonly Lock _environmentGate = new();
+    private readonly Dictionary<long, IReadOnlyDictionary<string, string>> _earlierEnvironments = [];
     private long _environmentRevision;
     private bool _disposed;
 
@@ -1035,11 +1038,30 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     }
 
     /// <summary>
-    /// Tells the sessions that the environment variables of the application changed. An idle session is attached again at its
-    /// next prompt, so that its provider, its tools and its sandbox start with them; a session that runs keeps the
-    /// environment it has until it is idle.
+    /// Changes the environment variables of the application. An idle session is attached again at its next prompt, so that
+    /// its provider, its tools and its sandbox start with them; a session that runs keeps the environment it has until it
+    /// is idle.
     /// </summary>
-    public void RenewProcessEnvironment() => Interlocked.Increment(ref _environmentRevision);
+    /// <param name="change">Changes the variables of the process, and says whether any changed.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="change"/> is null.</exception>
+    public void ChangeProcessEnvironment(Func<bool> change)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        lock (_environmentGate)
+        {
+            // A sandbox may start later for a session of before: it keeps out the secrets the application had then.
+            var before = SystemEnvironment.GetProcessVariables();
+            if (!change()) return;
+            _earlierEnvironments[_environmentRevision] = before;
+            Volatile.Write(ref _environmentRevision, _environmentRevision + 1);
+        }
+    }
+
+    // The variables the application had at a revision of its environment.
+    internal IReadOnlyDictionary<string, string> ProcessEnvironmentAt(long revision)
+    {
+        lock (_environmentGate) return _earlierEnvironments.GetValueOrDefault(revision) ?? SystemEnvironment.GetProcessVariables();
+    }
 
     /// <summary>
     /// Gets the environment the programs a session starts get (a background job, a command): the one its attachment was

@@ -10,8 +10,8 @@ namespace CodeAlta.Desktop;
 /// </summary>
 /// <param name="system">The variables of the system.</param>
 /// <param name="network">Sets the proxy of the settings in the variables, which a saved one does not replace; null for none.</param>
-/// <param name="changed">Called after a reload that changed something.</param>
-internal sealed class DesktopSystemEnvironment(SystemEnvironment system, Action<IDictionary<string, string>>? network, Action changed) : IAltaSystemEnvironment
+/// <param name="apply">Runs the change of the variables, which says whether any changed (<c>SessionRuntimeService.ChangeProcessEnvironment</c>).</param>
+internal sealed class DesktopSystemEnvironment(SystemEnvironment system, Action<IDictionary<string, string>>? network, Action<Func<bool>> apply) : IAltaSystemEnvironment
 {
     /// <summary>Gets whether the variables of the system can be read again here.</summary>
     public bool IsSupported => system.IsSupported;
@@ -19,9 +19,9 @@ internal sealed class DesktopSystemEnvironment(SystemEnvironment system, Action<
     /// <inheritdoc />
     public SystemEnvironmentReload Reload()
     {
-        var result = system.Reload(network);
+        var result = new SystemEnvironmentReload(SystemEnvironmentReloadStatus.NotSupported, [], []);
+        apply(() => (result = system.Reload(network)).HasChanges);
         if (!result.HasChanges) return result;
-        changed();
         // The names only: a value can be a secret.
         LogManager.GetLogger("CodeAlta.Desktop").Info($"Environment variables reloaded. Updated: {string.Join(", ", result.Updated)}. Removed: {string.Join(", ", result.Removed)}.");
         return result;

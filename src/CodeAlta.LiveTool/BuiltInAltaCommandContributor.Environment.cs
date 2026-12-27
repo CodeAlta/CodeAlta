@@ -13,7 +13,7 @@ internal sealed partial class BuiltInAltaCommandContributor
     {
         var group = Group("environment", "Read the environment variables of the system again, after an installer or the user changed them.");
         var reload = Leaf("reload", "Apply the environment variables saved in Windows (of the computer and of the user) to CodeAlta, without a restart.");
-        reload.Add((_, _) => new ValueTask<int>(HandleEnvironmentReload(context)));
+        reload.Add(async (_, _) => await HandleEnvironmentReloadAsync(context).ConfigureAwait(false));
         AddHelpText(reload,
             "It prints an `alta.environment.reloaded` record with the names of the variables that were updated (added or changed) and removed, never their values.",
             "What starts afterwards has the new variables: sessions, jobs, terminals. An open session, this one included, gets them at the first prompt it receives while it is idle; a running turn and the prompts of its queue keep the old ones. To use them at once in this session, start the command with `alta job start`.",
@@ -24,8 +24,13 @@ internal sealed partial class BuiltInAltaCommandContributor
         return group;
     }
 
-    private static int HandleEnvironmentReload(AltaCommandContext context)
+    private static async Task<int> HandleEnvironmentReloadAsync(AltaCommandContext context)
     {
+        // It restarts the agent of every open session, and changes what the commands the user reviews run.
+        if (ReviewsCommands(context))
+            return PermissionDenied(context, "environment.reloadDenied", "The user reviews the commands of this session: it cannot reload the environment variables. Ask the user to choose Reload system variables in Settings > Secrets and environment > Environment.");
+        if (await ShellTurnedOffAsync(context).ConfigureAwait(false))
+            return PermissionDenied(context, "environment.shellDisabled", ShellTurnedOffMessage("reload the environment variables"));
         var result = context.Services.Get<IAltaSystemEnvironment>()?.Reload();
         if (result is not { Status: SystemEnvironmentReloadStatus.Reloaded })
         {

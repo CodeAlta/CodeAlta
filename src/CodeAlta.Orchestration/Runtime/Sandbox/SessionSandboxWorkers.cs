@@ -38,7 +38,7 @@ internal sealed class SessionSandboxWorkers : IAsyncDisposable
 
     private readonly ISandboxBackend _backend;
     private readonly Func<string> _commandLine;
-    private readonly Func<SandboxHost> _host;
+    private readonly Func<long, SandboxHost> _host;
     private readonly Func<IReadOnlySet<int>> _reservedPorts;
     private readonly ConcurrentDictionary<string, Slot> _slots = new(StringComparer.OrdinalIgnoreCase);
     private readonly CancellationTokenSource _closing = new();
@@ -46,14 +46,15 @@ internal sealed class SessionSandboxWorkers : IAsyncDisposable
     // By the revision of the environment of the application: a session that runs keeps the worker it has when it changes.
     private readonly ConcurrentDictionary<long, SandboxHost> _discovered = new();
 
-    public SessionSandboxWorkers(ISandboxBackend backend, Func<string> commandLine, Func<SandboxHost> host, IReadOnlySet<int> reservedPorts)
+    public SessionSandboxWorkers(ISandboxBackend backend, Func<string> commandLine, Func<long, SandboxHost> host, IReadOnlySet<int> reservedPorts)
         : this(backend, commandLine, host, () => reservedPorts)
     {
     }
 
+    // host: this computer, at a revision of the environment of the application.
     // reservedPorts: the ports of CodeAlta no sandbox reaches now, read at each start: a worker started with others is
     // started again, as for another policy.
-    public SessionSandboxWorkers(ISandboxBackend backend, Func<string> commandLine, Func<SandboxHost> host, Func<IReadOnlySet<int>> reservedPorts)
+    public SessionSandboxWorkers(ISandboxBackend backend, Func<string> commandLine, Func<long, SandboxHost> host, Func<IReadOnlySet<int>> reservedPorts)
     {
         _backend = backend;
         _commandLine = commandLine;
@@ -276,7 +277,7 @@ internal sealed class SessionSandboxWorkers : IAsyncDisposable
 
     private SandboxHost Host(SessionSandboxStart start)
     {
-        var host = _discovered.GetOrAdd(start.EnvironmentRevision, _ => _host());
+        var host = _discovered.GetOrAdd(start.EnvironmentRevision, _host);
         return start.OtherTools is { } tools ? host.WithOtherTools(tools) : host;
     }
 

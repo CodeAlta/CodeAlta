@@ -55,6 +55,7 @@ A program reads the environment variables of the system when it starts. After an
 - Variables that came from what started CodeAlta, such as a terminal, stay. So do the folders it added to `Path`, and the proxy set in **Settings > Network**.
 - New sessions, jobs and terminals get the new variables at once. An open session gets them at the first prompt you send while it is idle: its agent program and MCP servers then start again, which ends the commands the agent left running in the background, and the conversation goes on. A running turn and the prompts in its queue keep the old ones, and so do programs that already run.
 - An API key a provider reads from an environment variable is read again when you run `alta provider refresh`.
+- A session whose commands you review, or a sandboxed one, cannot run the command: use the button.
 
 On macOS and Linux the button and the command are not available yet: restart CodeAlta there.
 

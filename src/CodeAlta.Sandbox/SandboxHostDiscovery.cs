@@ -1,7 +1,7 @@
-using System.Collections;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using CodeAlta.Core.Processes;
 using MxcFilesystem = Microsoft.Mxc.Sdk.V1.Policy.Filesystem;
 
 namespace CodeAlta.Sandbox;
@@ -55,15 +55,20 @@ public static class SandboxHostDiscovery
     /// <returns>The host.</returns>
     /// <exception cref="ArgumentNullException">An argument is null.</exception>
     public static SandboxHost Current(string dataRoot, IEnumerable<string> secretFolders)
+        => Current(dataRoot, secretFolders, SystemEnvironment.GetProcessVariables());
+
+    /// <summary>Reads the host with the environment variables the application had at some time.</summary>
+    /// <param name="dataRoot">Where the sandboxes keep their data (<see cref="DefaultDataRoot"/>).</param>
+    /// <param name="secretFolders">The folders of CodeAlta that hold secrets when they are not <c>~/.alta</c> (its global and state roots).</param>
+    /// <param name="variables">The environment variables of the application.</param>
+    /// <returns>The host.</returns>
+    /// <exception cref="ArgumentNullException">An argument is null.</exception>
+    public static SandboxHost Current(string dataRoot, IEnumerable<string> secretFolders, IReadOnlyDictionary<string, string> variables)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(dataRoot);
         ArgumentNullException.ThrowIfNull(secretFolders);
-        var environment = new Dictionary<string, string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-        foreach (DictionaryEntry entry in Environment.GetEnvironmentVariables())
-        {
-            if (entry.Key is string key && entry.Value is string value) environment[key] = value;
-        }
-
+        ArgumentNullException.ThrowIfNull(variables);
+        var environment = new Dictionary<string, string>(variables, OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         return new SandboxHost
         {
             DataRoot = dataRoot,

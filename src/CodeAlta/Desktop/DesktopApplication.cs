@@ -1442,7 +1442,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             async (projectPath, token) => await host.Identities.ResolveAsync(spaceView.ShownSpaceId ?? CodeAlta.Catalog.SpaceDescriptor.DefaultId,
                 await ProjectIdOfAsync(projectPath, token).ConfigureAwait(false), token).ConfigureAwait(false));
         Action<IDictionary<string, string>>? applyProxy = options.Network is { Sandboxed: false } network ? network.Proxy.ApplyTo : null;
-        state.SystemEnvironment = new DesktopSystemEnvironment(state.SystemVariables, applyProxy, host.RuntimeService.RenewProcessEnvironment);
+        state.SystemEnvironment = new DesktopSystemEnvironment(state.SystemVariables, applyProxy, host.RuntimeService.ChangeProcessEnvironment);
         var terminals = state.Terminals = new Terminals.DesktopTerminals(DesktopCommandLine.Version, Path.Combine(options.DataRoot, "terminal"))
         {
             Network = applyProxy,

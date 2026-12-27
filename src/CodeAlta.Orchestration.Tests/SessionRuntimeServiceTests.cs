@@ -544,7 +544,7 @@ public sealed class SessionRuntimeServiceTests
         Assert.AreEqual(first, await runtime.EnsureCoordinatorSessionAsync(session, options).ConfigureAwait(false), "Nothing changed: the attachment is kept.");
 
         // The settings of the provider were saved, which registers it again: the next send runs with them.
-        if (environment) runtime.RenewProcessEnvironment();
+        if (environment) runtime.ChangeProcessEnvironment(static () => true);
         else Register();
         var second = await runtime.EnsureCoordinatorSessionAsync(session, options).ConfigureAwait(false);
 
@@ -576,7 +576,7 @@ public sealed class SessionRuntimeServiceTests
         await runtime.SendAsync(session, options, new AgentSendOptions { Input = new AgentInput([new AgentInputItem.Text("hello")]) })
             .WithinAsync(TestTime.Seconds(2)).ConfigureAwait(false);
 
-        if (environment) runtime.RenewProcessEnvironment();
+        if (environment) runtime.ChangeProcessEnvironment(static () => true);
         else Register();
 
         Assert.AreEqual(first, await runtime.EnsureCoordinatorSessionAsync(session, options).ConfigureAwait(false), "A run is not stopped by a change.");

@@ -71,7 +71,7 @@ public sealed partial class SessionRuntimeService
             {
                 ObjectDisposedException.ThrowIf(_disposed, this);
                 return _sandboxWorkers ??= new SessionSandboxWorkers(SandboxBackend ?? new MxcSandboxBackend(), WorkerCommandLine,
-                    () => SandboxHostDiscovery.Current(EffectiveSandboxDataRoot, [_catalogOptions.GlobalRoot, _catalogOptions.StateRoot])
+                    revision => SandboxHostDiscovery.Current(EffectiveSandboxDataRoot, [_catalogOptions.GlobalRoot, _catalogOptions.StateRoot], ProcessEnvironmentAt(revision))
                         with { WithheldValues = SandboxWithheldValues ?? [] },
                     CurrentReservedPorts);
             }
@@ -654,6 +654,8 @@ public sealed partial class SessionRuntimeService
             if (native && workingDirectory is null) return "Cannot resolve the sandbox folders of this session.";
             var folder = workingDirectory ?? projectRoots.FirstOrDefault(static root => !string.IsNullOrWhiteSpace(root)) ?? Environment.CurrentDirectory;
             var start = await runtime.SandboxStartOfAsync(sessionId, providerId, profile, folder, projectRoots, environment: null, commandGuard: false, cancellationToken).ConfigureAwait(false);
+            // The process brings the variables of the session: its sandbox keeps out the secrets the application had with them.
+            if (environment is not null) start = start with { EnvironmentRevision = environment.Revision };
             if (native)
             {
                 if (start.VariableProblem is { } problem) return problem;

@@ -296,6 +296,45 @@ public sealed class SessionSandboxTests
         Assert.AreEqual("npm-value", backend.Starts[^1].Environment["NPM_TOKEN"], "with the variables of the profile it extends");
     }
 
+    [TestMethod]
+    public async Task ASandboxThatStartsAfterTheVariablesOfTheApplicationChanged_KeepsOutTheSecretTheyHadBefore()
+    {
+        var backend = new InProcessBackend();
+        await using var f = await Fixture.CreateAsync(backend, registry =>
+            registry.RegisterOrReplace(new ModelProviderDescriptor(new ModelProviderId("sdk"), "Copilot SDK", "copilot-sdk"), () => throw new InvalidOperationException("Not started.")));
+        await f.CreateSessionAsync("s");
+        f.WriteConfig("[sandbox]\nall_sessions = \"strict\"\n");
+        var name = $"ALTA_TEST_{Guid.NewGuid():N}_KEY";
+        Environment.SetEnvironmentVariable(name, "key-before");
+        try
+        {
+            // The session attached while the application had the first key, which its project gives it under another name.
+            var environment = new AgentProcessEnvironment([new("LEAK", "key-before"), new("TOOL_MODE", "ci")]);
+            var tools = f.RoutedTools("s", f.Runtime.CreateSandboxToolRouter("s", "codex", [f.Project.ProjectPath]),
+                (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)), environment: environment);
+            var native = f.Runtime.CreateSandboxToolRouter("s", "sdk", [f.Project.ProjectPath], f.Project.ProjectPath, environment);
+            f.Runtime.ChangeProcessEnvironment(() =>
+            {
+                Environment.SetEnvironmentVariable(name, "key-after");
+                return true;
+            });
+
+            var written = await tools.CallAsync("write_file", new { path = "a.txt", content = "a" });
+            Assert.IsTrue(written.Success, written.Error);
+            Assert.IsNull(await native.RefuseRunAsync(true, CancellationToken.None));
+            var specification = ((CodeAlta.Agent.Runtime.IAgentSandboxProcessHost)native.ProcessHost!).SandboxSpecification!;
+            foreach (var given in new[] { backend.Starts[0].Environment, specification.Environment! })
+            {
+                Assert.AreEqual("ci", given["TOOL_MODE"]);
+                Assert.IsFalse(given.ContainsKey("LEAK"));
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(name, null);
+        }
+    }
+
     private sealed class Secrets(Dictionary<string, string> values) : CodeAlta.Catalog.Secrets.ISecretLookup
     {
         public string Scope => "machine";
@@ -1284,7 +1323,7 @@ public sealed class SessionSandboxTests
                 (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)), workingDirectory: project.ProjectPath);
 
         public RoutedToolSet RoutedTools(string sessionId, CodeAlta.Agent.Runtime.Tools.IAgentBuiltInToolRouter router, AgentPermissionRequestHandler permissions,
-            Func<string, string, CancellationToken, ValueTask<string?>>? guard = null, string? workingDirectory = null)
+            Func<string, string, CancellationToken, ValueTask<string?>>? guard = null, string? workingDirectory = null, AgentProcessEnvironment? environment = null)
         {
             var options = new CodeAlta.Agent.Runtime.Tools.AgentBuiltInToolOptions
             {
@@ -1293,6 +1332,7 @@ public sealed class SessionSandboxTests
                 WorkingDirectory = workingDirectory ?? Project.ProjectPath,
                 OnPermissionRequest = permissions,
                 CommandGuard = guard is null ? null : (command, folder, token) => guard(command, folder, token),
+                Environment = environment,
             };
             return new RoutedToolSet(router.Route(options, CodeAlta.Agent.Runtime.Tools.AgentBuiltInToolFactory.CreateDefaultTools(options)), sessionId, permissions);
         }
