@@ -27,6 +27,12 @@ test("the smallest layout of the composer keeps everything but the editor, which
   assert.equal(promptEditorMinimum, 64);
   // An editor already at its least height gives nothing back.
   assert.deepEqual(composerMinimum(158, 150, 64), { surface: 150, region: 158 });
+  // Fractional sub-pixel heights (e.g. 150% DPI where 1px borders snap to 0.667px) round up once per bound
+  // and stay invariant when flex-grow stretches the surface and editor by the same slack (#723).
+  assert.deepEqual(composerMinimum(231.3333, 150, 64.6667), { surface: 150, region: 232 });
+  assert.deepEqual(composerMinimum(232, 150.6667, 65.3333), { surface: 150, region: 232 });
+  // Float32 noise slightly above an integer does not bump the ceiling by an extra pixel.
+  assert.deepEqual(composerMinimum(158.0001, 150.0001, 64), { surface: 150, region: 158 });
 });
 
 test("the composer cannot be made smaller than its smallest layout, which comes before the timeline's reserve", () => {
