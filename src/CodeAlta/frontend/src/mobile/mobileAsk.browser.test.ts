@@ -344,13 +344,19 @@ test("the phone page answers the questions and the review requests of agents as 
       return { top: bar.top, bottom: bar.bottom, file: file.height, above: file.bottom <= card.top + 1, card: card.height,
         scrolls: element.scrollHeight > element.clientHeight + 1, answerInside: answer.top >= card.top && answer.bottom <= card.bottom + 1 };
     })()`);
-    await keyboard(680, 100);
+    // The fonts of the system decide what the card needs: the keyboard of a tall phone leaves that and some room for the file.
+    const roomy = await evaluate<number>("document.querySelector('#ask .ask-card').scrollHeight") + 60;
+    await command("Emulation.setDeviceMetricsOverride", { width: 390, height: roomy + 300, deviceScaleFactor: shots ? 3 : 2, mobile: true });
+    await waitFor(`innerHeight === ${roomy + 300}`, "a tall phone");
+    await keyboard(roomy, 100);
     await waitFor("document.querySelector('#ask .ask-file').getBoundingClientRect().bottom <= document.querySelector('#ask .ask-card').getBoundingClientRect().top + 1", "the file above the card");
     const fitting = await typing();
-    assert.ok(fitting.top === 100 && fitting.bottom === 780, `nothing of the conversation above: ${JSON.stringify(fitting)}`);
+    assert.ok(fitting.top === 100 && fitting.bottom === 100 + roomy, `nothing of the conversation above: ${JSON.stringify(fitting)}`);
     assert.ok(!fitting.scrolls && fitting.file > 8 && fitting.above && fitting.answerInside, JSON.stringify(fitting));
     assert.equal(await evaluate(shown("#ask #foot")), false);
     await shot("07-review-keyboard.png");
+    await command("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: shots ? 3 : 2, mobile: true });
+    await waitFor("innerHeight === 844", "the phone as before");
     await keyboard(360, 100);
     await waitFor("document.querySelector('#ask .ask-card').offsetHeight < 360", "a smaller keyboard window");
     const cramped = await typing();
