@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Collections.Concurrent;
+using System.Collections.Immutable;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -55,6 +56,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     private readonly Lock _environmentGate = new();
     private readonly Dictionary<long, IReadOnlyDictionary<string, string>> _earlierEnvironments = [];
     private long _environmentRevision;
+    // The variables the sessions set for themselves (SetSessionVariable), until the application ends.
+    private readonly ConcurrentDictionary<string, ImmutableSortedDictionary<string, string>> _sessionVariables = new(StringComparer.OrdinalIgnoreCase);
     private bool _disposed;
 
     /// <summary>The catalog used by this host, including its plugin prompt roots.</summary>
@@ -1064,9 +1067,37 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     }
 
     /// <summary>
+    /// Sets a variable for what one session starts, until the application ends: its next jobs, and its agent and its
+    /// commands from the first prompt it gets while it is idle. Other sessions, the application and MCP servers do not get it.
+    /// </summary>
+    /// <param name="sessionId">The session.</param>
+    /// <param name="name">The name of the variable.</param>
+    /// <param name="value">The value the processes get (<see cref="SessionProcessEnvironment.ResolveValue"/>); null takes back what was set.</param>
+    /// <returns>Whether anything changed.</returns>
+    /// <exception cref="ArgumentException">The session is blank, or the name is not the one of a variable.</exception>
+    public bool SetSessionVariable(string sessionId, string name, string? value)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        if (!SpaceJiraIdentity.IsVariableName(name)) throw new ArgumentException($"'{name}' is not the name of a variable.", nameof(name));
+        lock (_environmentGate)
+        {
+            var before = SessionVariablesOf(sessionId);
+            var after = value is null ? before.Remove(name) : before.SetItem(name, value);
+            if (ReferenceEquals(before, after)) return false;
+            if (after.IsEmpty) _sessionVariables.TryRemove(sessionId, out _);
+            else _sessionVariables[sessionId] = after;
+            return true;
+        }
+    }
+
+    private ImmutableSortedDictionary<string, string> SessionVariablesOf(string? sessionId)
+        => sessionId is not null && _sessionVariables.TryGetValue(sessionId, out var variables) ? variables : SessionProcessEnvironment.NoVariables;
+
+    /// <summary>
     /// Gets the environment the programs a session starts get (a background job, a command): the one its attachment was
     /// given, for a session that is attached; otherwise the environment of its identity with the variables that name the
-    /// session and its saved model (<see cref="SessionProcessEnvironment"/>).
+    /// session and its saved model (<see cref="SessionProcessEnvironment"/>). It has the variables the session set for
+    /// itself as they are now.
     /// </summary>
     /// <param name="sessionId">The session.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
@@ -1075,12 +1106,20 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     public async Task<AgentProcessEnvironment> GetSessionProcessEnvironmentAsync(string sessionId, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
-        if (_entries.TryGetValue(sessionId, out var entry) && !entry.IsTerminated) return entry.ProcessEnvironment;
+        var variables = SessionVariablesOf(sessionId);
+        if (_entries.TryGetValue(sessionId, out var entry) && !entry.IsTerminated)
+        {
+            return ReferenceEquals(entry.SessionVariables, variables) ? entry.ProcessEnvironment
+                : SessionProcessEnvironment.WithMarkers(SessionProcessEnvironment.WithVariables(entry.Identity.Environment, variables),
+                    entry.SessionId, entry.ProviderKey, entry.Model, entry.ReasoningEffort);
+        }
+
         var identity = await GetSessionIdentityAsync(sessionId, cancellationToken).ConfigureAwait(false);
         var session = await ResolveOwnedSessionAsync(sessionId, cancellationToken).ConfigureAwait(false);
         return session is null
             ? identity.Environment
-            : SessionProcessEnvironment.WithMarkers(identity.Environment, session.SessionId, session.ResolvedProviderKey, session.ModelId, session.ReasoningEffort);
+            : SessionProcessEnvironment.WithMarkers(SessionProcessEnvironment.WithVariables(identity.Environment, variables),
+                session.SessionId, session.ResolvedProviderKey, session.ModelId, session.ReasoningEffort);
     }
 
     internal async Task<SessionViewDescriptor?> ResolveOwnedSessionAsync(string sessionId, CancellationToken cancellationToken, bool resolveAgentPrompt = true)
@@ -2242,13 +2281,15 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             && entry.SideForkOpened.HasValue == session.SideForkOpened.HasValue
             && IsCurrent(entry) && AgentToolPatterns.SameAs(entry.DisabledToolPatterns, GetDisabledToolPatterns(session.SessionId));
         // A provider whose settings were saved is registered again: an idle attachment is attached again, to run with
-        // them, and so is one that started before the environment of the application changed. One that runs, or that another
-        // caller configured, keeps what it started with; one whose provider is no longer registered keeps its provider.
+        // them, and so is one that started before the environment of the application, or the variables the session set for
+        // itself, changed. One that runs, or that another caller configured, keeps what it started with; one whose provider
+        // is no longer registered keeps its provider.
         bool IsCurrent(RuntimeSessionEntry entry)
         {
             if (entry.HasActiveRun || entry.QueueDrainInProgress || (ownedCommand && !HasOwnedCommandDefaults(entry)))
                 return true;
-            if (entry.ProcessEnvironment.Revision != Volatile.Read(ref _environmentRevision)) return false;
+            if (entry.ProcessEnvironment.Revision != Volatile.Read(ref _environmentRevision)
+                || !ReferenceEquals(entry.SessionVariables, SessionVariablesOf(entry.SessionId))) return false;
             var current = _agentHub.GetProviderRegistrationVersion(entry.ProviderKey);
             return current == 0 || current == entry.ProviderRegistrationVersion;
         }
@@ -2456,6 +2497,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         SessionIdentity identity;
         // Read first: a change while the session attaches has it attached again at its next prompt.
         var environmentRevision = Volatile.Read(ref _environmentRevision);
+        var sessionVariables = SessionVariablesOf(session.SessionId);
         if (string.IsNullOrWhiteSpace(session.SessionId))
         {
             identity = await Identities.ResolveAsync(session.SpaceId, session.ProjectRef, session.SessionId, session.ParentSessionId, cancellationToken).ConfigureAwait(false);
@@ -2474,8 +2516,9 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         identity = identity with { Environment = new AgentProcessEnvironment(identity.Environment.Variables) { Revision = environmentRevision } };
         if (identity.SecretProblems.Count > 0 && !_disposed && !string.IsNullOrWhiteSpace(session.SessionId))
             _events.TryPublish(new SessionHostEvent(session.SessionId, DateTimeOffset.UtcNow, AgentSessionUpdateKind.Warning, string.Join(" ", identity.SecretProblems)));
-        // What the programs of the session start with: the identity of its space, and the variables that name the session.
-        var processEnvironment = SessionProcessEnvironment.WithMarkers(identity.Environment, session.SessionId,
+        // What the programs of the session start with: the identity of its space, the variables it set for itself, and those
+        // that name the session.
+        var processEnvironment = SessionProcessEnvironment.WithMarkers(SessionProcessEnvironment.WithVariables(identity.Environment, sessionVariables), session.SessionId,
             options.ProviderKey ?? session.ResolvedProviderKey, options.Model, options.ReasoningEffort);
 
         AgentSessionHandleId sessionHandleId;
@@ -2760,6 +2803,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             SessionKind = session.SessionKind,
             Identity = identity,
             ProcessEnvironment = processEnvironment,
+            SessionVariables = sessionVariables,
             ProviderRegistrationVersion = providerVersion,
             PermissionMode = permissionMode,
             OwnSandbox = ownSandbox,
@@ -7296,6 +7340,9 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
 
         // What the programs of the attachment start with: the environment of the identity and the variables of the session.
         public AgentProcessEnvironment ProcessEnvironment { get; init; } = AgentProcessEnvironment.Empty;
+
+        // The variables the session had set for itself when it attached (SetSessionVariable).
+        public ImmutableSortedDictionary<string, string> SessionVariables { get; init; } = SessionProcessEnvironment.NoVariables;
 
         /// <summary>The built-in tools the attachment runs without.</summary>
         public IReadOnlySet<string> DisabledTools { get; init; } = System.Collections.Frozen.FrozenSet<string>.Empty;

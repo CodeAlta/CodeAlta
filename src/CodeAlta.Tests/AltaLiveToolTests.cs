@@ -4482,6 +4482,75 @@ public sealed partial class AltaLiveToolTests
     }
 
     [TestMethod]
+    public async Task EnvironmentSet_GivesTheSessionThatCallsAVariable_AndNoOther()
+    {
+        using var root = TempDirectory.Create();
+        var options = new CatalogOptions { GlobalRoot = root.Path };
+        var providerId = new ModelProviderId("environment-session");
+        var runtime = CreateRuntime(options, new StatefulProviderRuntime(providerId));
+        await using var _ = runtime.ConfigureAwait(false);
+        var services = new AltaServiceCollection()
+            .Add(options)
+            .Add(new ProjectCatalog(options))
+            .Add(new SessionViewCatalog(options))
+            .Add<IAltaSystemEnvironment>(new UnchangedSystemEnvironment())
+            .Add(runtime);
+        var dispatcher = CreateDispatcher(services);
+        async Task<AltaCallerIdentity> SessionAsync()
+        {
+            var created = await dispatcher.InvokeAsync(["session", "create", "--global", "--provider", providerId.Value], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
+            return new AltaCallerIdentity
+            {
+                Kind = "agent",
+                SourceSessionId = ReadJsonLines(created.Stdout).Single(static line => line.GetProperty("type").GetString() == "alta.session.created").GetProperty("sessionId").GetString()!,
+            };
+        }
+        var (caller, other) = (await SessionAsync().ConfigureAwait(false), await SessionAsync().ConfigureAwait(false));
+        async Task<string?> ValueAsync(AltaCallerIdentity session, string name)
+            => (await runtime.GetSessionProcessEnvironmentAsync(session.SourceSessionId!).ConfigureAwait(false)).Get(name);
+
+        var set = await dispatcher.InvokeAsync(["environment", "set", "SDK_ROOT", "sdk-2"], caller: caller).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Success, set.ExitCode, set.Stdout);
+        Assert.IsFalse(set.Stdout.Contains("sdk-2", StringComparison.Ordinal));
+        Assert.AreEqual(("sdk-2", null), (await ValueAsync(caller, "SDK_ROOT").ConfigureAwait(false), await ValueAsync(other, "SDK_ROOT").ConfigureAwait(false)));
+        Assert.IsNull(Environment.GetEnvironmentVariable("SDK_ROOT"));
+
+        // A value extends the one the session has from the application.
+        Assert.AreEqual(AltaExitCodes.Success, (await dispatcher.InvokeAsync(["environment", "set", "PATH", "sdk-bin;${env:PATH}"], caller: caller).ConfigureAwait(false)).ExitCode);
+        Assert.AreEqual("sdk-bin;" + Environment.GetEnvironmentVariable("PATH"), await ValueAsync(caller, "PATH").ConfigureAwait(false));
+
+        foreach (var (name, value, code) in new[]
+                 {
+                     ("DEPLOY_TOKEN", "typed", "usage.invalidVariable"),
+                     ("HARMLESS", "${secret:DEPLOY_KEY}", "usage.invalidVariable"),
+                     ("CODEALTA_HOME", "elsewhere", "usage.invalidVariable"),
+                     ("HARMLESS", "${env:ALTA_TEST_NOT_SET}", "usage.unknownVariable"),
+                 })
+        {
+            var refused = await dispatcher.InvokeAsync(["environment", "set", name, value], caller: caller).ConfigureAwait(false);
+            Assert.AreEqual(AltaExitCodes.Usage, refused.ExitCode, name);
+            StringAssert.Contains(refused.Stdout, code, name);
+        }
+
+        var noSession = await dispatcher.InvokeAsync(["environment", "set", "SDK_ROOT", "x"], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
+        StringAssert.Contains(noSession.Stdout, "usage.missingSession");
+        Assert.IsFalse(AltaSandboxGate.Allows("alta environment set"));
+
+        Assert.AreEqual(AltaExitCodes.Success, (await dispatcher.InvokeAsync(["environment", "unset", "SDK_ROOT"], caller: caller).ConfigureAwait(false)).ExitCode);
+        Assert.IsNull(await ValueAsync(caller, "SDK_ROOT").ConfigureAwait(false));
+
+        // The user reviews the commands: they do not run with variables the user did not see.
+        var reviewed = CreateDispatcher(services.Add(new AltaCommandReviewPolicy(AcceptsCommands: false)));
+        foreach (var arguments in new string[][] { ["environment", "set", "SDK_ROOT", "x"], ["environment", "unset", "PATH"], ["environment", "reload"] })
+            Assert.AreEqual(AltaExitCodes.PolicyDenied, (await reviewed.InvokeAsync(arguments, caller: caller).ConfigureAwait(false)).ExitCode, string.Join(' ', arguments));
+    }
+
+    private sealed class UnchangedSystemEnvironment : IAltaSystemEnvironment
+    {
+        public CodeAlta.Core.Processes.SystemEnvironmentReload Reload() => new(CodeAlta.Core.Processes.SystemEnvironmentReloadStatus.Reloaded, [], []);
+    }
+
+    [TestMethod]
     public async Task Job_IsABackgroundTaskOfItsSession_ThatTheUserStops()
     {
         using var root = TempDirectory.Create();

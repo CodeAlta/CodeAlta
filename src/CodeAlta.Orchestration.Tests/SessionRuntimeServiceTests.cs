@@ -522,9 +522,10 @@ public sealed class SessionRuntimeServiceTests
     }
 
     [TestMethod]
-    [DataRow(false, DisplayName = "Its provider is registered again")]
-    [DataRow(true, DisplayName = "The environment variables of the application changed")]
-    public async Task EnsureCoordinatorSessionAsync_AttachesAnIdleSessionAgainOnceWhatItStartedWithChanged(bool environment)
+    [DataRow("provider", DisplayName = "Its provider is registered again")]
+    [DataRow("application", DisplayName = "The environment variables of the application changed")]
+    [DataRow("session", DisplayName = "It set a variable for itself")]
+    public async Task EnsureCoordinatorSessionAsync_AttachesAnIdleSessionAgainOnceWhatItStartedWithChanged(string change)
     {
         using var temp = new TempDirectory();
         var providerId = new ModelProviderId("saved-provider");
@@ -544,7 +545,8 @@ public sealed class SessionRuntimeServiceTests
         Assert.AreEqual(first, await runtime.EnsureCoordinatorSessionAsync(session, options).ConfigureAwait(false), "Nothing changed: the attachment is kept.");
 
         // The settings of the provider were saved, which registers it again: the next send runs with them.
-        if (environment) runtime.ChangeProcessEnvironment(static () => true);
+        if (change == "application") runtime.ChangeProcessEnvironment(static () => true);
+        else if (change == "session") Assert.IsTrue(runtime.SetSessionVariable("session-1", "TOOL_MODE", "ci"));
         else Register();
         var second = await runtime.EnsureCoordinatorSessionAsync(session, options).ConfigureAwait(false);
 
@@ -555,9 +557,10 @@ public sealed class SessionRuntimeServiceTests
     }
 
     [TestMethod]
-    [DataRow(false, DisplayName = "Its provider is registered again")]
-    [DataRow(true, DisplayName = "The environment variables of the application changed")]
-    public async Task EnsureCoordinatorSessionAsync_KeepsTheAttachmentOfASessionThatRuns_WhenWhatItStartedWithChanges(bool environment)
+    [DataRow("provider", DisplayName = "Its provider is registered again")]
+    [DataRow("application", DisplayName = "The environment variables of the application changed")]
+    [DataRow("session", DisplayName = "It set a variable for itself")]
+    public async Task EnsureCoordinatorSessionAsync_KeepsTheAttachmentOfASessionThatRuns_WhenWhatItStartedWithChanges(string change)
     {
         using var temp = new TempDirectory();
         var providerId = new ModelProviderId("saved-while-running");
@@ -576,7 +579,8 @@ public sealed class SessionRuntimeServiceTests
         await runtime.SendAsync(session, options, new AgentSendOptions { Input = new AgentInput([new AgentInputItem.Text("hello")]) })
             .WithinAsync(TestTime.Seconds(2)).ConfigureAwait(false);
 
-        if (environment) runtime.ChangeProcessEnvironment(static () => true);
+        if (change == "application") runtime.ChangeProcessEnvironment(static () => true);
+        else if (change == "session") Assert.IsTrue(runtime.SetSessionVariable("session-1", "TOOL_MODE", "ci"));
         else Register();
 
         Assert.AreEqual(first, await runtime.EnsureCoordinatorSessionAsync(session, options).ConfigureAwait(false), "A run is not stopped by a change.");

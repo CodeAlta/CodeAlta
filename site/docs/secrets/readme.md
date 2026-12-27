@@ -57,7 +57,17 @@ A program reads the environment variables of the system when it starts. After an
 - An API key a provider reads from an environment variable is read again when you run `alta provider refresh`.
 - A session whose commands you review, or a sandboxed one, cannot run the command: use the button.
 
-On macOS and Linux the button and the command are not available yet: restart CodeAlta there.
+On macOS and Linux the button and the command are not available yet: restart CodeAlta there, or [set the variable in a session](#set-a-variable-in-one-session).
+
+## Set a variable in one session
+
+Ask the agent to run `alta environment set NAME VALUE` to give its own session a variable, on every system. `alta environment unset NAME` takes it back. CodeAlta keeps it in memory until it exits: nothing is saved in the project or in the system, and no other session gets it.
+
+- `${env:NAME}` in the value is a variable as the session has it now, as in `alta environment set Path "C:\VulkanSDK\1.4.370.0\Bin;${env:Path}"`.
+- The jobs and terminals the session starts get the variable at once. Its agent and its commands get it at the first prompt you send while the session is idle, when the agent program starts again. MCP servers do not get it.
+- It goes over the project environment, and stays after a reload of the system variables.
+- Secrets are refused: set them in the [project environment](#project-environment).
+- A session whose commands you review, or a sandboxed one, cannot set a variable this way. It sets it in the command that needs it, where you see it.
 
 ## Limit a secret to projects
 

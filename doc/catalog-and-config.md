@@ -271,8 +271,9 @@ are stored, never a secret.
 - **Identity.** On hosts that apply space identities, `SessionIdentityResolver` builds one process environment from
   the space identity, then the project's CLI profiles, then the project's `[env]`. The project configuration inherits
   the monorepo's settings; the CLI profile validator and scoped secret resolver apply to `[env]` too. A shadowed
-  assignment is not resolved. The attachment keeps the resulting environment for the processes of the session. A
-  profile separates accounts; it is not a sandbox.
+  assignment is not resolved. The attachment keeps the resulting environment for the processes of the session, with the
+  variables the session set for itself (`alta environment set`, kept in memory) over it. A profile separates accounts;
+  it is not a sandbox.
 
 Which space a window shows, and its tabs, belong to the page's local storage, not the catalog.
 
