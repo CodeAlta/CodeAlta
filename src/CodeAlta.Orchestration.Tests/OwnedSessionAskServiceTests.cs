@@ -286,8 +286,13 @@ public sealed class OwnedSessionAskServiceTests
 
             Assert.IsFalse(owner.IsPending("session", first));
             Assert.IsTrue(owner.IsPending("session", second));
-            // Another file keeps its own request, which is now the oldest.
-            Assert.AreEqual(other, owner.List("session").Head!.Handle.AskId);
+            // It takes the place of the one it replaces: a review the user is writing never gives way to another file.
+            Assert.AreEqual(second, owner.List("session").Head!.Handle.AskId);
+
+            var otherAgain = await Ask("notes.md");
+            Assert.IsFalse(owner.IsPending("session", other));
+            Assert.IsTrue(owner.IsPending("session", otherAgain));
+            Assert.AreEqual(second, owner.List("session").Head!.Handle.AskId, "a request further back keeps its place too");
         }
         finally
         {

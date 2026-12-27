@@ -98,15 +98,15 @@ public sealed class OwnedSessionAskService
         }
     }
 
-    // A session asks again for a review it still waits for: the user answers the latest request only. One that is
-    // being answered stays.
+    // A session asks again for a review it still waits for: the user answers the latest request only, in the place of the
+    // one before, so that what they were writing does not give way to another ask. One that is being answered stays.
     private void Replace(string sessionId, string newest, AltaReviewTarget review)
     {
         foreach (var pending in _queue.GetPending(sessionId))
         {
             if (pending.AskId != newest && pending.Request.Review is { } older
                 && (older.Kind, older.Path, older.ProjectId, older.Checkout) == (review.Kind, review.Path, review.ProjectId, review.Checkout)
-                && _queue.TryRemove(sessionId, pending.AskId).Accepted)
+                && _queue.TryReplace(sessionId, pending.AskId, newest).Accepted)
                 Forget(pending.AskId);
         }
     }

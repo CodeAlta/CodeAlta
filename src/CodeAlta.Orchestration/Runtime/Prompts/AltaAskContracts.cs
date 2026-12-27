@@ -362,6 +362,40 @@ public sealed partial class AltaAskService : IAltaAskService
         return new AltaAskRemovalResult { Accepted = true, NotificationErrors = NotifyQueueChanged(sessionId) };
     }
 
+    /// <summary>
+    /// Removes a pending ask of a session, as long as no answer is being submitted for it, and gives its place in the
+    /// queue to another ask of that session, which keeps its own place when it is the earlier one.
+    /// </summary>
+    /// <param name="sessionId">The session.</param>
+    /// <param name="askId">The ask to remove.</param>
+    /// <param name="replacementId">The queued ask that replaces it.</param>
+    /// <returns>Whether it was replaced; nothing changes when either ask is not in the queue.</returns>
+    internal AltaAskRemovalResult TryReplace(string sessionId, string askId, string replacementId)
+    {
+        lock (_gate)
+        {
+            if (!_queues.TryGetValue(sessionId, out var queue)) return new AltaAskRemovalResult { Accepted = false };
+            var entries = queue.ToList();
+            var replaced = entries.FindIndex(entry => string.Equals(entry.Snapshot.AskId, askId, StringComparison.Ordinal));
+            var replacement = entries.FindIndex(entry => string.Equals(entry.Snapshot.AskId, replacementId, StringComparison.Ordinal));
+            if (replaced < 0 || replacement < 0 || replaced == replacement
+                || entries[replaced].Snapshot.ResponseState != AltaAskResponseState.Pending)
+            {
+                return new AltaAskRemovalResult { Accepted = false };
+            }
+
+            entries[Math.Min(replaced, replacement)] = entries[replacement];
+            entries.RemoveAt(Math.Max(replaced, replacement));
+            queue.Clear();
+            foreach (var entry in entries)
+            {
+                queue.Enqueue(entry);
+            }
+        }
+
+        return new AltaAskRemovalResult { Accepted = true, NotificationErrors = NotifyQueueChanged(sessionId) };
+    }
+
     private IReadOnlyList<string> NotifyQueueChanged(string sessionId)
     {
         var observers = QueueChanged;
