@@ -155,7 +155,7 @@ In CodeAlta Desktop, a session you click opens in one tab whose title is in *ita
 
 A session you create is kept from the start. Closing a tab never deletes a session. `Ctrl+W` (`Cmd+W` on macOS) or a middle click closes a tab: `Ctrl+W` closes the tab of the pane you last clicked in, such as a pane docked on the right. `Ctrl+Shift+T` reopens the last closed one. A pane at the top too narrow for its tabs beside the buttons of the title bar shows them below it.
 
-`Ctrl+Tab` goes back to the tab you used last in the pane. Keep holding `Ctrl` to see the tabs in the order you used them, press `Tab` again to go further back, and release `Ctrl` to switch.
+`Ctrl+Tab` goes back to the tab you used last in the pane. Keep holding `Ctrl` to see the tabs in the order you used them, press `Tab` again to go further back, and release `Ctrl` to switch. While the list is open, click a tab to switch to it, or the cross of the highlighted or pointed tab to close it.
 
 <figure class="alta-figure my-4">
   <img src="{{site.basepath}}/img/alta-desktop-tab-switcher.webp" alt="Ctrl+Tab held over a session of CodeAlta: the list of the four tabs of the pane in the order they were used, the scriban session highlighted below the current one" loading="lazy">

@@ -891,7 +891,8 @@ export function ProjectEditor({ tab, projectName, epoch, visible, active, platfo
   return <section ref={root} className="project-editor" data-active={active} data-side={side ?? "none"} data-narrow={narrow} data-file-tab-keys data-find-files-keys
     data-find-keys={previewFind.available || undefined} tabIndex={-1}
     aria-label={`${t("Editor")} · ${projectName ?? tab.projectPath}`} onFocusCapture={onActivate} onPointerDownCapture={onActivate} onKeyDownCapture={keyDown}>
-    <TabSwitcher ref={fileSwitcher} current={active && visible ? files.active : null} items={switcherFiles} show={showRecentFile} />
+    <TabSwitcher ref={fileSwitcher} current={active && visible ? files.active : null} items={switcherFiles} show={showRecentFile}
+      closeTab={path => { const asks = held(path); close([path]); return !asks; }} />
     {side !== null && <>
       <aside className="editor-side" style={{ width: preferences.width }}>
         <div className="editor-side-views" role="tablist" aria-label={t("Editor")}>
