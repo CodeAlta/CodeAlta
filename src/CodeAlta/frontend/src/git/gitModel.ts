@@ -53,6 +53,11 @@ export type RefBadge = Readonly<{ kind: "head" | "branch" | "remote" | "tag"; na
   /** The other checkout that is on the branch. */
   worktree?: string }>;
 
+/** The full names git has for a branch, a branch of a remote and a tag: a short one can be the name of two of them. */
+export const headRef = (name: string) => `refs/heads/${name}`;
+export const remoteRef = (name: string) => `refs/remotes/${name}`;
+export const tagRef = (name: string) => `refs/tags/${name}`;
+
 const remoteName = (name: string, remotes: readonly string[]) => remotes.find(remote => name.startsWith(`${remote}/`)) ?? name.slice(0, Math.max(0, name.indexOf("/")));
 
 /** The remote and the branch of `origin/feature/a`, with the remotes the repository has: their names can hold slashes too. */
@@ -129,7 +134,7 @@ export function filterNames<T extends { readonly name: string }>(items: readonly
 /** An action as the page asks for it: only what it needs, the rest is unset. */
 export type GitAction = Readonly<{ action: string } & Partial<Omit<ProjectGitActionRequest, "action" | "expectedEpoch" | "projectId" | "worktree">>>;
 
-const unset = { name: null, newName: null, target: null, remote: null, url: null, message: null, mode: null, force: false, prune: false, setUpstream: false, checkout: false,
+const unset = { name: null, newName: null, target: null, expected: null, remote: null, url: null, message: null, mode: null, force: false, prune: false, setUpstream: false, checkout: false,
   autostash: false, untracked: false, mainline: false } as const;
 
 /** The whole request of an action. */
@@ -149,6 +154,8 @@ const statusTexts: Readonly<Record<string, MessageKey>> = {
   no_operation: "There is no operation in progress any more.",
   changed: "The repository changed meanwhile. Look again, then retry.",
   markers: "The file still has conflict marks.",
+  unchecked: "Git could not say whether files have conflicts, so nothing was done.",
+  message_too_long: "The message is too long: git takes 16,384 characters here.",
   diverged: "The branch and its upstream both have commits of their own: pull with a merge or a rebase.",
   rejected: "The remote has commits this branch does not have: pull first, then push again.",
   no_upstream: "The branch follows no branch of a remote yet: publish it first.",
@@ -193,9 +200,9 @@ export const operationSteps = (operation: ProjectGitOperation) => ({ proceed: op
 /** How the Git view is laid out; kept for the next tab and the next start. */
 export type GitPreferences = Readonly<{ mode: GitMode; scope: "all" | "head"; refsVisible: boolean; refsWidth: number; inspectorHeight: number;
   /** The sections and folders of the sidebar that are closed. */
-  closed: readonly string[]; pull: "ff" | "merge" | "rebase" }>;
+  closed: readonly string[] }>;
 export const gitPreferencesKey = "codealta.desktop.git.v1";
-export const defaultGitPreferences: GitPreferences = Object.freeze({ mode: "changes", scope: "all", refsVisible: true, refsWidth: 240, inspectorHeight: 340, closed: Object.freeze(["tags", "branches:alta/"]), pull: "ff" });
+export const defaultGitPreferences: GitPreferences = Object.freeze({ mode: "changes", scope: "all", refsVisible: true, refsWidth: 240, inspectorHeight: 340, closed: Object.freeze(["tags", "branches:alta/"]) });
 export const refsWidth = (value: number) => Math.min(520, Math.max(170, Math.round(value)));
 export const inspectorHeight = (value: number) => Math.min(1200, Math.max(120, Math.round(value)));
 
@@ -209,7 +216,6 @@ export function restoreGitPreferences(read: () => string | null): GitPreferences
     return { mode: value.mode === "history" ? "history" : "changes", scope: value.scope === "head" ? "head" : "all", refsVisible: value.refsVisible !== false,
       refsWidth: Number.isFinite(value.refsWidth) ? refsWidth(value.refsWidth as number) : base.refsWidth,
       inspectorHeight: Number.isFinite(value.inspectorHeight) ? inspectorHeight(value.inspectorHeight as number) : base.inspectorHeight,
-      closed: Array.isArray(value.closed) ? value.closed.filter((item): item is string => typeof item === "string" && item.length <= 300).slice(0, 300) : base.closed,
-      pull: value.pull === "merge" || value.pull === "rebase" ? value.pull : "ff" };
+      closed: Array.isArray(value.closed) ? value.closed.filter((item): item is string => typeof item === "string" && item.length <= 300).slice(0, 300) : base.closed };
   } catch { return base; }
 }

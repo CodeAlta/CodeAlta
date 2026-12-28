@@ -152,12 +152,13 @@ export function useHistory({ api, epoch, projectId, checkout, query, tips, visib
     if (walk.current?.key === key && walk.current.tips === `${tips}:${attempt}`) return;
     const abort = new AbortController();
     const shown = latest.current.key === key ? latest.current.value : null;
-    // As many as were shown: the view does not lose its place because a commit was made.
-    const wanted = Math.min(largestPage, Math.max(firstPage, shown?.commits.length ?? 0));
+    // As many as were shown, in as many pages as that takes: the view does not lose its place because a commit was made.
+    const quiet = !!shown?.commits.length, wanted = Math.max(firstPage, shown?.commits.length ?? 0);
     let commits: ProjectGitHistoryCommit[] = [], snapshot: string | null = null, walked = 0;
     const known = new Set<string>();
     const show = (value: HistoryState) => { const next = { key, value }; latest.current = next; setState(next); };
-    const page = async (limit: number, quiet: boolean) => {
+    // Reads a page, and shows it unless it is `quiet`; says whether there are more.
+    const page = async (limit: number, quiet: boolean): Promise<boolean> => {
       const { scope, search } = query;
       const request: ProjectGitHistoryRequest = { expectedEpoch: epoch, projectId, worktree: checkout, scope: scope.kind, reference: scope.kind === "ref" ? scope.reference : null,
         exclude: scope.kind === "ref" ? query.exclude : null, firstParent: query.firstParent, words: search.words, author: search.author, path: search.path, snapshot, skip: walked, limit };
@@ -168,8 +169,8 @@ export function useHistory({ api, epoch, projectId, checkout, query, tips, visib
       const draw = () => { frame ||= requestAnimationFrame(() => { frame = 0; if (!ended && !abort.signal.aborted && !quiet) show({ commits, status: "loading", more: false }); }); };
       try {
         for await (const event of await api.history(request, { signal: abort.signal })) {
-          if (abort.signal.aborted) return;
-          if (event.kind === "end") { status = event.status ?? "read_failed"; more = event.more; snapshot = event.snapshot ?? snapshot; continue; }
+          if (abort.signal.aborted) return false;
+          if (event.kind === "end") { status = event.status ?? "read_failed"; more = status === "ok" && event.more; snapshot = event.snapshot ?? snapshot; walked = event.next || walked; continue; }
           // The commit that an id names comes first, and once more where the walk meets it.
           const added = (event.commits ?? []).filter(commit => !known.has(commit.id));
           for (const commit of added) known.add(commit.id);
@@ -179,14 +180,15 @@ export function useHistory({ api, epoch, projectId, checkout, query, tips, visib
       } catch { /* What was read is shown, with what asks for the rest again. */ }
       ended = true;
       cancelAnimationFrame(frame);
-      if (abort.signal.aborted) return;
-      walked += limit;
+      if (abort.signal.aborted) return false;
       // A page that failed can be asked again, and leaves what was read before it.
-      show({ commits, status, more: status === "ok" && more });
+      if (!quiet || !more || commits.length >= wanted) show({ commits: quiet && status !== "ok" ? shown!.commits : commits, status, more });
+      return more;
     };
+    const start = async () => { while (await page(Math.min(largestPage, Math.max(1, wanted - commits.length)), quiet) && quiet && commits.length < wanted) { /* The next page. */ } };
     let reading = true;
     if (!shown) show(nothingYet);
-    void page(wanted, !!shown?.commits.length).finally(() => { reading = false; });
+    void start().finally(() => { reading = false; });
     walk.current = { key, tips: `${tips}:${attempt}`, next: async limit => {
       if (reading || abort.signal.aborted || latest.current.key !== key || !latest.current.value.more) return;
       reading = true;

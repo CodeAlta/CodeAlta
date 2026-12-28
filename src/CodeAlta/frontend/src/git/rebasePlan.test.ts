@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { keptCommits, meltsInto, moveRow, plannedMessage, planChanges, planProblem, planSteps, rebaseRows, withAction, withMessage, writesMessage, type RebaseRow } from "./rebasePlan";
+import { keptCommits, meltsInto, messageLimit, moveRow, plannedMessage, planChanges, planProblem, planSteps, rebaseRows, withAction, withMessage, writesMessage, type RebaseRow } from "./rebasePlan";
 
 const commits = ["d", "c", "b", "a"].map(id => ({ id, shortId: id, author: "Ada", time: null, message: `add ${id}`, published: false }));
 const plan = (...actions: RebaseRow["action"][]) => actions.reduce<readonly RebaseRow[]>((rows, action, index) => action === "pick" ? rows : withAction(rows, index, action), rebaseRows(commits));
@@ -26,6 +26,11 @@ test("only a message that was written is sent", () => {
   const reworded = withMessage(plan("pick", "reword", "pick", "pick"), 1, " better c\n");
   assert.deepEqual(planSteps(reworded).map(step => step.message), [null, null, "better c", null]);
   assert.equal(planProblem(withMessage(reworded, 1, " ")), "A commit needs a message.");
+  // One that is written, or put together from squashed ones, has to fit: nothing of it is cut.
+  assert.equal(planProblem(withMessage(reworded, 1, "x".repeat(messageLimit))), null);
+  assert.equal(planProblem(withMessage(reworded, 1, "x".repeat(messageLimit + 1))), "The message is too long: git takes 16,384 characters here.");
+  const long = commits.map(item => ({ ...item, message: "y".repeat(messageLimit / 2) }));
+  assert.equal(planProblem(withAction(rebaseRows(long), 2, "squash")), "The message is too long: git takes 16,384 characters here.");
   // The message goes with the action that asked for it.
   assert.deepEqual(planSteps(withAction(reworded, 1, "pick")).map(step => step.message), [null, null, null, null]);
 });

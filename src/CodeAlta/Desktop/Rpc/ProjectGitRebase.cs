@@ -24,8 +24,12 @@ internal static class ProjectGitRebase
     /// <param name="Commit">The commit whose author and place are kept.</param>
     /// <param name="Melted">The commits melted into it, in order.</param>
     /// <param name="Message">Its new message; null to keep its own.</param>
-    /// <param name="Combined">The commits whose messages are put together, when no new message was written: its own and those of the squashed ones; empty otherwise.</param>
-    internal sealed record Group(string Commit, IReadOnlyList<string> Melted, string? Message, IReadOnlyList<string> Combined);
+    /// <param name="Squashed">Those of the melted commits whose messages count.</param>
+    internal sealed record Group(string Commit, IReadOnlyList<string> Melted, string? Message, IReadOnlyList<string> Squashed)
+    {
+        /// <summary>Gets the commits whose messages are put together, when no new message was written: its own and those of the squashed ones; empty otherwise.</summary>
+        public IReadOnlyList<string> Combined => Message is null && Squashed.Count > 0 ? [Commit, .. Squashed] : [];
+    }
 
     /// <summary>
     /// Checks the steps against the commits of the range and groups them. Every commit is named once, so that one that was
@@ -50,9 +54,7 @@ internal static class ProjectGitRebase
                     break;
                 case "squash" or "fixup" when groups.Count > 0:
                     var into = groups[^1];
-                    IReadOnlyList<string> combined = into.Message is not null || step.Action == "fixup" ? into.Combined
-                        : [.. into.Combined.Count == 0 ? [into.Commit] : into.Combined, step.Commit!];
-                    groups[^1] = into with { Melted = [.. into.Melted, step.Commit!], Combined = combined };
+                    groups[^1] = into with { Melted = [.. into.Melted, step.Commit!], Squashed = step.Action == "fixup" ? into.Squashed : [.. into.Squashed, step.Commit!] };
                     break;
                 case "drop":
                     dropped.Add(step.Commit!);
@@ -77,11 +79,64 @@ internal static class ProjectGitRebase
         foreach (var group in groups)
         {
             text.Append("pick ").Append(group.Commit).Append('\n');
-            foreach (var commit in group.Melted) text.Append("fixup ").Append(commit).Append('\n');
-            if (messages.TryGetValue(group.Commit, out var message)) text.Append("fixup -C ").Append(message).Append('\n');
+            foreach (var commit in group.Melted) text.Append("fixup ").Append(commit).Append(group.Squashed.Contains(commit) ? SquashMark : "").Append('\n');
+            if (messages.TryGetValue(group.Commit, out var message)) text.Append("fixup -C ").Append(message).Append(MessageMark).Append('\n');
         }
 
         return text.ToString();
+    }
+
+    // Comments git keeps with its instructions. They say which commit was squashed, whose message counts, and which one only
+    // holds a message: what is needed to change the instructions when the commit they are melted into is left out.
+    private const string SquashMark = " # squash", MessageMark = " # message";
+
+    /// <summary>What is left to do when a rebase goes on without the commit it stopped at.</summary>
+    /// <param name="Instructions">The instructions that are left.</param>
+    /// <param name="Combined">The commits whose messages are put together for the one that takes its place; empty when that one keeps its own.</param>
+    /// <param name="GroupLength">How much of the instructions is about that commit.</param>
+    internal sealed record Remaining(string Instructions, IReadOnlyList<string> Combined, int GroupLength)
+    {
+        /// <summary>The instructions with the commit that holds the message put together.</summary>
+        public string WithMessage(string commit) => Instructions.Insert(GroupLength, $"fixup -C {commit}{MessageMark}\n");
+    }
+
+    /// <summary>
+    /// Changes the instructions of a rebase that goes on without the commit it stopped at. The first commit that was to be
+    /// melted into it takes its place, with the others melted into that one, instead of all of them into the commit before;
+    /// a message that was meant for the commit goes with it.
+    /// </summary>
+    /// <param name="done">The instructions git did, the one it stopped at last.</param>
+    /// <param name="todo">Those that are left.</param>
+    /// <returns>The new instructions, or null when nothing depends on the commit.</returns>
+    internal static Remaining? WithoutLast(string done, string todo)
+    {
+        // A commit that is melted itself leaves the group it is part of in place.
+        if (Lines(done).LastOrDefault(IsInstruction) is not { } last || Word(last) is not ("pick" or "p" or "reword" or "r" or "edit" or "e")) return null;
+        var lines = Lines(todo).Where(IsInstruction).ToArray();
+        var melted = lines.TakeWhile(static line => Word(line) is "fixup" or "f" or "squash" or "s").ToArray();
+        if (melted.Length == 0) return null;
+        var commits = melted.Where(static line => !line.EndsWith(MessageMark, StringComparison.Ordinal)).ToArray();
+        var text = new StringBuilder();
+        IReadOnlyList<string> combined = [];
+        if (commits.Length > 0)
+        {
+            text.Append("pick ").Append(Commit(commits[0])).Append('\n');
+            foreach (var line in commits[1..]) text.Append(line).Append('\n');
+            var squashed = commits[1..].Where(static line => line.EndsWith(SquashMark, StringComparison.Ordinal)).Select(Commit).ToArray();
+            if (squashed.Length > 0) combined = [Commit(commits[0]), .. squashed];
+        }
+
+        var length = text.Length;
+        foreach (var line in lines[melted.Length..]) text.Append(line).Append('\n');
+        // Git takes instructions without any for a rebase to give up.
+        if (text.Length == 0) text.Append("noop\n");
+        return new(text.ToString(), combined, length);
+
+        static string[] Lines(string text) => text.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        static bool IsInstruction(string line) => line[0] != '#';
+        static string Word(string line) => line.Split(' ', 2)[0];
+        // The word after the command and its options (-C, -c).
+        static string Commit(string line) => line.Split(' ', StringSplitOptions.RemoveEmptyEntries).Skip(1).FirstOrDefault(static word => word[0] != '-') ?? "";
     }
 
     /// <summary>Reads the version of <c>git version 2.54.0 (Apple Git-157)</c>; null when it says none.</summary>

@@ -118,6 +118,12 @@ test("a search stops the walk before it, and says what it found", options, async
   assert.deepEqual(await evaluate("(({ words, author, path }) => ({ words, author, path }))(gitFixture.state.pages.at(-1))"), { words: ["search"], author: "grace", path: null });
   await until("document.querySelector('.git-list-footer').textContent === '1 commit found'", "the count");
   assert.equal(await evaluate("document.querySelectorAll('.git-graph').length"), 0, "what a search found is not joined by lines");
+  // Hundreds of commits without a line between them would each keep a lane, in a graph nobody sees.
+  await evaluate("gitFixture.state.laidOut = 0; document.activeElement.select()");
+  await type("change");
+  await until("document.querySelector('.git-list-footer').textContent.includes('Load more') || document.querySelector('.git-list-footer').textContent === '899 commits found'", "many commits");
+  await until(`(document.querySelector('.git-list').scrollTop = 1e9, document.querySelector('.git-list-footer').textContent === '899 commits found')`, "all of them");
+  assert.equal(await evaluate("gitFixture.state.laidOut"), 0, "no graph is laid out for a search");
   await key("Escape", 27);
   await until(rowOf("Merge the parser"), "the whole history again");
   await evaluate("document.querySelector('.git-search input').focus()");
@@ -136,7 +142,7 @@ test("the history is narrowed to one branch, to what it has of its own and to fi
   assert.equal(await evaluate(`!!(${rowOf("Merge the parser")})`), false);
   await click(".git-bar button", "Not in origin/main");
   await until("document.querySelectorAll('.git-row').length === 1", "only its own commit");
-  assert.equal(await evaluate("gitFixture.state.pages.at(-1).exclude"), "origin/main");
+  assert.equal(await evaluate("gitFixture.state.pages.at(-1).exclude"), "refs/remotes/origin/main");
   await evaluate("document.querySelector('.git-only button').click()");
   await until(rowOf("Merge the parser"), "every branch again");
   await click(".git-bar button", "Current branch");
@@ -190,7 +196,7 @@ test("fetch, pull and push do what they say, and what git refuses says how to go
   await evaluate("gitFixture.state.answers = {}");
   await click(".git-dialog button", "Force push");
   await closed();
-  assert.deepEqual(await lastAction(), { action: "push", force: true });
+  assert.deepEqual(await lastAction(), { action: "push", name: "main", target: "refs/remotes/origin/main", force: true, expected: await evaluate("gitFixture.id(2)") }, "only the commit that is shown for the remote is replaced");
   // One that takes long can be stopped.
   await evaluate("gitFixture.state.holdAction = true");
   await until(`${found(view + ".git-tools button", "Fetch")} && !${found(view + ".git-tools button", "Fetch")}.disabled`, "ready");
@@ -333,6 +339,53 @@ test("nothing is cut in a narrow pane", options, async () => {
     assert.deepEqual(await evaluate(`[...document.querySelectorAll('${view}.changes-header, ${view}.git-bar, ${view}.git-list')].filter(item => item.scrollWidth > item.clientWidth + 1).map(item => item.className)`), [], `${width}`);
     assert.deepEqual(await evaluate(`[...document.querySelectorAll('${view}.changes-header button, ${view}.git-bar button')].filter(item => item.checkVisibility() && item.getBoundingClientRect().right > ${width} + 1).map(item => item.textContent || item.ariaLabel)`), [], `${width}`);
   }
+});
+
+test("a pull that is chosen from the menu is not the one of the button after", options, async () => {
+  await open();
+  await settled();
+  await click(view + ".git-tools button", "How to pull");
+  await click(".bp6-popover .bp6-menu-item", "Merge when they diverged");
+  await until("gitFixture.state.actions.length === 1", "the merge");
+  assert.deepEqual(await lastAction(), { action: "pull", mode: "merge" });
+  await until("!document.querySelector('.git-running')", "the end");
+  await click(view + ".git-tools button", "Pull");
+  await until("gitFixture.state.actions.length === 2", "the button");
+  assert.deepEqual(await lastAction(), { action: "pull", mode: "ff" });
+});
+
+test("a commit made while the history is read far down leaves the rows where they are", options, async () => {
+  await open(undefined, "gitFixture.history.push(...Array.from({ length: 700 }, (_, index) => gitFixture.commit(gitFixture.id(index, 'e'), `Older ${index}`, index < 699 ? [gitFixture.id(index + 1, 'e')] : [], 20000 + index)))");
+  await until(`(document.querySelector('.git-list').scrollTop = 1e9, ${rowOf("Older 699")})`, "more than one page can hold");
+  await settled();
+  await evaluate("document.querySelector('.git-list').scrollTop = 28 * 1200");
+  const first = "[...document.querySelectorAll('.git-row')].find(row => row.getBoundingClientRect().top >= document.querySelector('.git-list').getBoundingClientRect().top)?.dataset.commit";
+  await until(`${first} === gitFixture.id(296, 'e')`, "a place far down");
+  await evaluate("gitFixture.history.unshift(gitFixture.commit(gitFixture.id(1, 'f'), 'Made meanwhile', [gitFixture.id(0)], -1)); gitFixture.state.pages.length = 0; gitFixture.state.overview = { ...gitFixture.state.overview, revision: 'r2', tipsRevision: 't2' }; document.querySelector('.changes-refresh').click()");
+  await until("document.querySelector('.git-list').scrollTop === 28 * 1201", "one row further down");
+  assert.equal(await evaluate(first), await evaluate("gitFixture.id(296, 'e')"), "the same commit is there");
+  assert.deepEqual(await evaluate("gitFixture.state.pages.map(page => [page.skip, page.limit])"), [[0, 1000], [1000, 603]], "as many as were shown are read again");
+});
+
+test("a list that is cut says so, and worktrees are made only of the project", options, async () => {
+  await open(undefined, "gitFixture.state.truncated = true; gitFixture.state.overview = { ...gitFixture.overviewOf(), truncated: true }");
+  await settled();
+  assert.match(await evaluate("document.querySelector('.git-refs-warning').textContent"), /too many branches and tags/u);
+  await click(view + ".git-tools button", "Commit…");
+  await dialog("Commit");
+  await until("document.querySelector('.git-dialog').textContent.includes('More files changed than are listed')", "the files that are missing");
+  await open(undefined, "");
+  await settled();
+  await click(".git-refs-heading button", "Create a worktree…");
+  await dialog("Create a worktree");
+  await click(".git-dialog button", "Create");
+  await closed();
+  assert.equal(await evaluate("gitFixture.state.calls.at(-1).base"), await evaluate("gitFixture.id(0)"), "from the commit that is shown, wherever the project is");
+  await open({ path: null, mode: "history", worktree: "/code/app/inner" }, "gitFixture.state.overview = { ...gitFixture.overviewOf(), root: '/code/app/inner', repositories: [{ root: '/code/app/inner', path: 'inner', changedFiles: 0, insertions: 0, deletions: 0 }] }");
+  await settled();
+  assert.equal(await evaluate(`${found(".git-refs-heading button", "Create a worktree…")}.disabled`), true);
+  await menuOf(rowOf("Change 3"));
+  assert.equal(await evaluate(`!!${found(".session-tab-popup [role=menuitem]", "Create a worktree here…")}`), false);
 });
 
 test("the page had no error", options, () => assert.deepEqual(problems, []));

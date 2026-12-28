@@ -2,9 +2,9 @@ import type { ProjectGitBranch, ProjectGitHistoryCommit, ProjectGitRemote, Proje
 import type { MessageKey } from "../localization";
 import type { SessionMenuEntry } from "../SessionTabMenu";
 import type { Worktree } from "../worktrees/worktrees";
-import { splitRemoteBranch, type GitAction, type GitOverview } from "./gitModel";
+import { headRef, remoteRef, splitRemoteBranch, tagRef, type GitAction, type GitOverview } from "./gitModel";
 
-/** What the Git view asks before it does something: a form or a question. */
+/** What the Git view asks before it does something: a form or a question. A `target` is a full name or a commit, its `label` what is shown. */
 export type GitDialog =
   | Readonly<{ kind: "branch"; target: string | null; label: string }>
   | Readonly<{ kind: "rename"; branch: string }>
@@ -35,11 +35,13 @@ export type GitContext = Readonly<{
   /** Moves the checkout to a branch, a new one that follows it for one of a remote. */
   checkOut: (branch: string) => void;
   copy: (text: string, said: string) => void;
-  /** Shows only the history of a branch, a tag or a commit. */
+  /** Shows only the history of a branch or a tag, by its full name, or of a commit. */
   showOnly: (reference: string, label: string) => void;
   /** Shows a checkout of the repository: its folder, null for the folder of the project. */
   showWorktree: (worktree: Worktree) => void;
   worktrees: readonly Worktree[];
+  /** Whether worktrees can be made: only of the repository of the project, not of one inside its folder. */
+  canAddWorktree: boolean;
   /** Opens the folder of a worktree in the external editor or in the file manager. */
   external: Readonly<{ editor: string | null; explorer: string | null; open: (target: "editor" | "explorer", path: string) => void }> | null;
 }>;
@@ -59,7 +61,7 @@ export function heldBy(overview: GitOverview, t: Translate): string | null {
   return overview.operation ? t("An operation is in progress") : overview.conflicts.length ? t("Resolve every conflict first") : overview.busy ? t("A session is working here") : null;
 }
 
-/** The menu of what the branches have in common: `name` is a branch, a branch of a remote, a tag or a commit. */
+/** The menu of what the branches have in common: `target` is a branch, a branch of a remote or a commit. */
 function onto({ t, overview, open }: GitContext, target: string, label: string): SessionMenuEntry[] {
   const current = currentName(overview), held = heldBy(overview, t) !== null;
   return [
@@ -84,12 +86,12 @@ export function branchMenu(context: GitContext, branch: ProjectGitBranch): Sessi
     ...held(context),
     ...elsewhere ? [{ key: "elsewhere", label: t("Show its worktree {name}", { name: elsewhere.name }), icon: icon.worktree, onSelect: () => context.showWorktree(elsewhere) }]
       : [{ key: "checkout", label: t("Check out"), icon: icon.open, disabled: branch.current || stays || !!branch.worktree && !branch.current, onSelect: () => context.checkOut(branch.name) }],
-    { key: "only", label: t("Show only this branch"), icon: icon.only, onSelect: () => context.showOnly(branch.name, branch.name) },
+    { key: "only", label: t("Show only this branch"), icon: icon.only, onSelect: () => context.showOnly(headRef(branch.name), branch.name) },
     { key: "copy", label: t("Copy the name"), icon: icon.copy, onSelect: () => copy(branch.name, t("Copied {text}", { text: branch.name })) },
-    ...branch.current ? [] : [divider("d1"), ...onto(context, branch.name, branch.name)],
+    ...branch.current ? [] : [divider("d1"), ...onto(context, headRef(branch.name), branch.name)],
     divider("d2"),
-    { key: "branch", label: t("Create a branch here…"), icon: icon.add, onSelect: () => open({ kind: "branch", target: branch.name, label: branch.name }) },
-    ...branch.worktree ? [] : [{ key: "worktree", label: t("Check out in a new worktree…"), icon: icon.worktree, onSelect: () => open({ kind: "worktree", branch: branch.name, base: null, label: branch.name }) }],
+    { key: "branch", label: t("Create a branch here…"), icon: icon.add, onSelect: () => open({ kind: "branch", target: headRef(branch.name), label: branch.name }) },
+    ...branch.worktree || !context.canAddWorktree ? [] : [{ key: "worktree", label: t("Check out in a new worktree…"), icon: icon.worktree, onSelect: () => open({ kind: "worktree", branch: branch.name, base: null, label: branch.name }) }],
     ...remotes.length ? [
       ...branch.upstream && !branch.gone
         ? [{ key: "push", label: t("Push to {upstream}", { upstream: branch.upstream }), icon: icon.push, disabled: !pushAction(overview, branch, false), onSelect: () => pushBranch(context, branch, false) },
@@ -113,20 +115,19 @@ export function pushBranch({ t, overview, perform }: Pick<GitContext, "t" | "ove
 }
 
 /**
- * How a branch is pushed. The current one goes where the configuration of git says; another one to the branch of the same
- * name of its remote. Null for a branch that follows one of another name while it is not checked out: git has no short way
- * to say that, and a guess could make a branch nobody wanted.
+ * How a branch is pushed to the one it follows, whatever that one is called: the host refuses when it follows another one
+ * by then. With `force`, only the commit that is shown for it can be replaced. Null when there is none to push to.
  */
 export function pushAction(overview: GitOverview, branch: ProjectGitBranch, force: boolean): GitAction | null {
-  if (branch.current) return { action: "push", force };
-  if (!branch.upstream) return null;
-  const upstream = splitRemoteBranch(branch.upstream, overview.remotes.map(remote => remote.name));
-  return upstream.branch === branch.name ? { action: "push", name: branch.name, remote: upstream.remote, force } : null;
+  const there = branch.gone ? undefined : overview.remoteBranches.find(item => item.name === branch.upstream);
+  // An upstream that is not listed can still be pushed to; what it is at is not known, so it is not replaced.
+  if (!branch.upstream || branch.gone || force && !there) return null;
+  return { action: "push", name: branch.name, target: remoteRef(branch.upstream), force, expected: force ? there!.commit : null };
 }
 
 export function confirmForcePush({ t, overview, open }: Pick<GitContext, "t" | "overview" | "open">, branch: ProjectGitBranch) {
   const action = pushAction(overview, branch, true);
-  if (action) open({ kind: "confirm", title: t("Force push this branch?"), subject: branch.name,
+  if (action) open({ kind: "confirm", title: t("Force push this branch?"), subject: `${branch.name} → ${branch.upstream}`,
     detail: t("The remote branch is replaced by yours. Git refuses when somebody pushed commits you have not fetched."), confirm: t("Force push"), danger: true, action,
     running: t("Pushing {name}…", { name: branch.name }), done: t("Pushed {name}", { name: branch.name }) });
 }
@@ -140,10 +141,10 @@ export function remoteBranchMenu(context: GitContext, branch: ProjectGitRemoteBr
     ...held(context),
     { key: "checkout", label: local ? t("Check out {branch}", { branch: name }) : t("Check out as {branch}", { branch: name }), icon: icon.open,
       disabled: heldBy(overview, t) !== null || overview.branches.some(item => item.name === name && (item.current || item.worktree)), onSelect: () => context.checkOut(local ? name : branch.name) },
-    { key: "only", label: t("Show only this branch"), icon: icon.only, onSelect: () => context.showOnly(branch.name, branch.name) },
+    { key: "only", label: t("Show only this branch"), icon: icon.only, onSelect: () => context.showOnly(remoteRef(branch.name), branch.name) },
     { key: "copy", label: t("Copy the name"), icon: icon.copy, onSelect: () => copy(branch.name, t("Copied {text}", { text: branch.name })) },
-    divider("d1"), ...onto(context, branch.name, branch.name), divider("d2"),
-    { key: "branch", label: t("Create a branch here…"), icon: icon.add, onSelect: () => open({ kind: "branch", target: branch.name, label: branch.name }) },
+    divider("d1"), ...onto(context, remoteRef(branch.name), branch.name), divider("d2"),
+    { key: "branch", label: t("Create a branch here…"), icon: icon.add, onSelect: () => open({ kind: "branch", target: remoteRef(branch.name), label: branch.name }) },
     divider("d3"),
     { key: "delete", label: t("Delete on {remote}…", { remote }), icon: icon.trash, danger: true, onSelect: () => open({ kind: "confirm", title: t("Delete this branch on the remote?"), subject: branch.name,
       detail: t("The branch is deleted on {remote}, for everybody. Your local branches stay.", { remote }), confirm: t("Delete on {remote}", { remote }), danger: true,
@@ -155,7 +156,7 @@ export function remoteBranchMenu(context: GitContext, branch: ProjectGitRemoteBr
 export function tagMenu(context: GitContext, tag: ProjectGitTag): SessionMenuEntry[] {
   const { t, overview, open, perform, copy } = context;
   return [
-    { key: "only", label: t("Show only its history"), icon: icon.only, onSelect: () => context.showOnly(tag.name, tag.name) },
+    { key: "only", label: t("Show only its history"), icon: icon.only, onSelect: () => context.showOnly(tagRef(tag.name), tag.name) },
     { key: "copy", label: t("Copy the name"), icon: icon.copy, onSelect: () => copy(tag.name, t("Copied {text}", { text: tag.name })) },
     divider("d1"),
     { key: "branch", label: t("Create a branch here…"), icon: icon.add, onSelect: () => open({ kind: "branch", target: tag.commit, label: tag.name }) },
@@ -228,7 +229,7 @@ export function commitMenu(context: GitContext, commit: Pick<ProjectGitHistoryCo
     ...held(context),
     { key: "branch", label: t("Create a branch here…"), icon: icon.add, onSelect: () => open({ kind: "branch", target: commit.id, label }) },
     { key: "tag", label: t("Create a tag here…"), icon: icon.tag, onSelect: () => open({ kind: "tag", target: commit.id, label }) },
-    { key: "worktree", label: t("Create a worktree here…"), icon: icon.worktree, onSelect: () => open({ kind: "worktree", branch: null, base: commit.id, label }) },
+    ...context.canAddWorktree ? [{ key: "worktree", label: t("Create a worktree here…"), icon: icon.worktree, onSelect: () => open({ kind: "worktree", branch: null, base: commit.id, label }) }] : [],
     { key: "checkout", label: t("Check out this commit"), icon: icon.open, disabled: stays || here && overview.detached,
       onSelect: () => perform({ action: "checkoutCommit", target: commit.id }, t("Checking out {name}…", { name: label }), t("Checked out {name}", { name: label })) },
     { key: "only", label: t("Show only its history"), icon: icon.only, onSelect: () => context.showOnly(commit.id, label) },

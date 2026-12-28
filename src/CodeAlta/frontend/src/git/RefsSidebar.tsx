@@ -9,7 +9,7 @@ import { compactSessionTime } from "../sessionTime";
 import { useShellLanguage } from "../shellLanguage";
 import type { Worktree } from "../worktrees/worktrees";
 import { branchMenu, remoteBranchMenu, remoteMenu, stashMenu, tagMenu, worktreeMenu, type GitContext } from "./gitCommands";
-import { filterNames, nameTree, splitRemoteBranch, type GitPreferences, type NameRow } from "./gitModel";
+import { filterNames, headRef, nameTree, remoteRef, splitRemoteBranch, tagRef, type GitPreferences, type NameRow } from "./gitModel";
 
 /** The most rows a section shows: a longer one is narrowed with the filter. */
 const rowLimit = 400;
@@ -33,7 +33,7 @@ export function RefsSidebar({ context, preferences, update, checkout, selected, 
   checkout: (worktree: Worktree) => boolean;
   /** The commit that is selected in the history. */
   selected: string | null;
-  /** The branch the history is narrowed to. */
+  /** The branch the history is narrowed to, by its full name. */
   shownRef: string | null;
   onJump: (commit: string, reference: string, label: string) => void; onStash: (stash: ProjectGitStash) => void;
   onMenu: (items: SessionMenuEntry[], title: string, at: Readonly<{ x: number; y: number }>, anchor: HTMLElement) => void;
@@ -91,12 +91,12 @@ export function RefsSidebar({ context, preferences, update, checkout, selected, 
   }
   const branchRow = (branch: ProjectGitBranch, name: string, depth: number) => {
     const elsewhere = !!branch.worktree && !branch.current;
-    return row({ key: `branch:${branch.name}`, icon: branch.current ? "check" : elsewhere ? "worktree" : "branch", name, depth, active: selected === branch.commit && (shownRef === null || shownRef === branch.name), marked: branch.current,
+    return row({ key: `branch:${branch.name}`, icon: branch.current ? "check" : elsewhere ? "worktree" : "branch", name, depth, active: selected === branch.commit && (shownRef === null || shownRef === headRef(branch.name)), marked: branch.current,
       title: [branch.name, branch.upstream ? t("Follows {upstream}", { upstream: branch.upstream }) : "", elsewhere ? t("Checked out in {path}", { path: branch.worktree! }) : ""].filter(Boolean).join("\n"), extra: <Track branch={branch} />,
-      menu: () => branchMenu(context, branch), onPress: () => onJump(branch.commit, branch.name, branch.name), onOpen: branch.current || elsewhere ? undefined : () => context.checkOut(branch.name) });
+      menu: () => branchMenu(context, branch), onPress: () => onJump(branch.commit, headRef(branch.name), branch.name), onOpen: branch.current || elsewhere ? undefined : () => context.checkOut(branch.name) });
   };
-  const remoteBranchRow = (item: { name: string; branch: ProjectGitRemoteBranch }, name: string, depth: number) => row({ key: `remote:${item.branch.name}`, icon: "branch", name, depth, active: selected === item.branch.commit && shownRef === item.branch.name,
-    title: item.branch.name, menu: () => remoteBranchMenu(context, item.branch), onPress: () => onJump(item.branch.commit, item.branch.name, item.branch.name) });
+  const remoteBranchRow = (item: { name: string; branch: ProjectGitRemoteBranch }, name: string, depth: number) => row({ key: `remote:${item.branch.name}`, icon: "branch", name, depth, active: selected === item.branch.commit && shownRef === remoteRef(item.branch.name),
+    title: item.branch.name, menu: () => remoteBranchMenu(context, item.branch), onPress: () => onJump(item.branch.commit, remoteRef(item.branch.name), item.branch.name) });
 
   function section(key: string, label: MessageKey, count: number, content: () => ReactNode, add?: Readonly<{ label: MessageKey; onPress: () => void; disabled?: boolean }>, empty?: MessageKey) {
     const shut = closed.has(key) && !filtering;
@@ -134,6 +134,7 @@ export function RefsSidebar({ context, preferences, update, checkout, selected, 
       // The keyboard comes in where it was, or at the branch that is checked out.
       onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setWithin(false); }}
       onFocus={event => { setWithin(true); if (event.target === event.currentTarget) ((current && event.currentTarget.querySelector<HTMLElement>(`[data-row="${CSS.escape(current)}"]`)) || event.currentTarget.querySelector<HTMLElement>("[data-current]") || event.currentTarget.querySelector<HTMLElement>('[role="treeitem"]'))?.focus(); }}>
+      {overview.truncated && <p className="git-refs-warning"><AppIcon name="warning" size={13} />{t("The repository has too many branches and tags to list them all: some are missing here.")}</p>}
       {section("branches", "Branches", filterNames(overview.branches, filter).length, () => <>
         {overview.detached && head && !filtering && row({ key: "head", icon: "check", name: "HEAD", marked: true, title: t("The checkout is at this commit, on no branch"), extra: <code>{overview.branch}</code>, menu: () => [
           { key: "branch", label: t("Create a branch here…"), icon: "branchPlus", onSelect: () => open({ kind: "branch", target: head, label: "HEAD" }) }], onPress: () => onJump(head, head, "HEAD") })}
@@ -144,7 +145,7 @@ export function RefsSidebar({ context, preferences, update, checkout, selected, 
         title: `${worktree.path}${worktree.branch ? `\n${t("Branch {branch}", { branch: worktree.branch })}` : ""}${worktree.missing ? `\n${t("The folder is gone.")}` : ""}${worktree.locked ? `\n${t("Locked")}` : ""}`,
         extra: worktree.busy ? <span className="git-refs-busy" title={t("A session is working here")}><ActivitySpinner size={11} /></span> : <small>{worktree.missing ? t("Folder gone") : worktree.branch === worktree.name ? "" : worktree.branch ?? worktree.head}</small>,
         menu: () => worktreeMenu(context, worktree, checkout(worktree)), onPress: () => { if (!worktree.missing) context.showWorktree(worktree); } })),
-        { label: "Create a worktree…", disabled: !head, onPress: () => open({ kind: "worktree", branch: null, base: null, label: null }) })}
+        { label: "Create a worktree…", disabled: !head || !context.canAddWorktree, onPress: () => open({ kind: "worktree", branch: null, base: null, label: null }) })}
       {section("remotes", "Remotes", filtering ? remoteRows.filter(group => group.count).length : remoteRows.length, () => remoteRows.filter(group => !filtering || group.count).map(({ remote, count, rows }) => {
         const key = `remote:${remote}`, shut = closed.has(key) && !filtering, known = overview.remotes.find(item => item.name === remote);
         return <div key={key} role="none">
@@ -154,7 +155,7 @@ export function RefsSidebar({ context, preferences, update, checkout, selected, 
       {section("stashes", "Stashes", stashes.length, () => stashes.map(({ stash }) => row({ key: `stash:${stash.commit}`, icon: "archive", name: stash.message, title: stash.message, active: selected === stash.commit,
         extra: <small>{compactSessionTime(stash.time, locale).label}</small>, menu: () => stashMenu(context, stash), onPress: () => onStash(stash) })), { label: "Stash the changes…", disabled: !head || overview.busy, onPress: () => open({ kind: "stash" }) }, "No stash.")}
       {section("tags", "Tags", tags.length, () => <>{tags.slice(0, rowLimit).map((tag: ProjectGitTag) => row({ key: `tag:${tag.name}`, icon: "tag", name: tag.name, title: tag.name, active: selected === tag.commit,
-        extra: <small>{compactSessionTime(tag.time, locale).label}</small>, menu: () => tagMenu(context, tag), onPress: () => onJump(tag.commit, tag.name, tag.name) }))}{more(tags.length)}</>,
+        extra: <small>{compactSessionTime(tag.time, locale).label}</small>, menu: () => tagMenu(context, tag), onPress: () => onJump(tag.commit, tagRef(tag.name), tag.name) }))}{more(tags.length)}</>,
         { label: "Create a tag…", disabled: !head, onPress: () => open({ kind: "tag", target: null, label: overview.branch ?? "HEAD" }) }, "No tag.")}
       {filtering && !branches.length && !trees.length && !tags.length && !stashes.length && !remoteRows.some(group => group.count) && <p className="git-refs-empty">{t("Nothing matches the filter.")}</p>}
     </div>

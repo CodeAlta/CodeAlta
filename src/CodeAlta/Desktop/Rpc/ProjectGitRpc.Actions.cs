@@ -6,15 +6,19 @@ using NeoAstra.Rpc;
 
 namespace CodeAlta.Desktop.Rpc;
 
-// What the Git view does to a repository. One action runs at a time in a repository; one that changes the files or the
-// branch of a checkout waits while a session is at work there. What git refuses comes back with what git said.
+// What the Git view does to a repository. One action runs at a time in a repository, and one that changes it also excludes
+// what the worktrees service does there; one that changes the files or the branch of a checkout is refused while a session
+// is at work in it. What git refuses comes back with what git said.
 internal sealed partial class ProjectGitService
 {
     /// <summary>The files one commit names at most.</summary>
     internal const int MaximumCommitFiles = ProjectGitChanges.MaximumFiles * 2;
 
-    // The repositories (their shared git folder) an action runs in now.
-    private readonly ConcurrentDictionary<string, bool> _acting = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+    // The repositories an action runs in now, those that only talk to a remote included.
+    private readonly ConcurrentDictionary<string, bool> _acting = new(StringComparer.Ordinal);
+
+    /// <summary>The folder of the files git is given: lists of paths and the instructions of a rebase.</summary>
+    internal string TemporaryFolder { get; init; } = Path.GetTempPath();
 
     /// <summary>Runs git for an action: its folder, arguments, time limit and environment.</summary>
     internal Func<string, IReadOnlyList<string>, TimeSpan, IReadOnlyDictionary<string, string>, CancellationToken, Task<GitRun>> RunAction { get; init; }
@@ -34,15 +38,131 @@ internal sealed partial class ProjectGitService
                 repository => StashAsync(repository, request), cancellationToken),
             "resolve" => InRepositoryAsync(request.ExpectedEpoch, request.ProjectId, request.Worktree, true, repository => ResolveConflictAsync(repository, request), cancellationToken),
             "continue" or "skip" or "abort" => InRepositoryAsync(request.ExpectedEpoch, request.ProjectId, request.Worktree, true,
-                repository => ProjectGitRefs.ReadOperation(repository.GitDirectory) is { } operation && ProjectGitActions.OperationArguments(operation.Kind, request.Action) is { } arguments
-                    ? RunPlanAsync(repository, new([arguments], MovesCheckout: true), CancellationToken.None) : Task.FromResult(new ProjectGitActionResponse("no_operation")), cancellationToken),
+                repository => OperationAsync(repository, request.Action), cancellationToken),
+            // One that names no remote goes where the branch goes already.
+            "push" when request.Remote is null => InRepositoryAsync(request.ExpectedEpoch, request.ProjectId, request.Worktree, false,
+                repository => PushAsync(repository, request, cancellationToken), cancellationToken, remoteOnly: true),
+            "merge" when ProjectGitActions.Plan(request) is not null => InRepositoryAsync(request.ExpectedEpoch, request.ProjectId, request.Worktree, true, async repository =>
+                await RunPlanAsync(repository, ProjectGitActions.Plan(request with { Target = await ShortNameAsync(repository, request.Target!).ConfigureAwait(false) })!, CancellationToken.None).ConfigureAwait(false), cancellationToken),
             _ => ProjectGitActions.Plan(request) is { } plan
                 ? InRepositoryAsync(request.ExpectedEpoch, request.ProjectId, request.Worktree, plan.MovesCheckout,
                     // A pull is not stopped half way: only what leaves the checkout alone is.
-                    repository => RunPlanAsync(repository, plan, plan is { Network: true, MovesCheckout: false } ? cancellationToken : CancellationToken.None), cancellationToken)
+                    repository => RunPlanAsync(repository, plan, plan.RemoteOnly ? cancellationToken : CancellationToken.None), cancellationToken, plan.RemoteOnly)
                 : Task.FromResult(new ProjectGitActionResponse("invalid")),
         };
     }
+
+    // The shortest name that means one branch alone: a merge writes it in its message, as `topic`, or `heads/topic` beside a tag of that name.
+    private async Task<string> ShortNameAsync(Repository repository, string reference)
+    {
+        if (!reference.StartsWith("refs/", StringComparison.Ordinal)) return reference;
+        var output = Text(await RunAsync(repository.WorkTree, ["-c", "core.warnAmbiguousRefs=true", "for-each-ref", "--format=%(refname)%1f%(refname:short)", reference], MaximumListBytes, CancellationToken.None).ConfigureAwait(false));
+        return output?.Trim().Split('\u001f') is [var name, var shortName] && name == reference && IsRevision(shortName) ? shortName : reference;
+    }
+
+    // Pushes a branch to the one it follows, as long as that is still the one the page shows.
+    private async Task<ProjectGitActionResponse> PushAsync(Repository repository, ProjectGitActionRequest request, CancellationToken cancellationToken)
+    {
+        if (!ProjectGitActions.IsBranch(request.Name) || request.Force && (request.Expected is null || !ProjectGitChanges.IsObjectId(request.Expected))) return new("invalid");
+        var output = Text(await RunAsync(repository.WorkTree, ["for-each-ref", "--format=%(refname)%1f%(upstream)%1f%(upstream:remotename)%1f%(upstream:remoteref)", "refs/heads/" + request.Name],
+            MaximumListBytes, cancellationToken).ConfigureAwait(false));
+        if (output is null) return new("git_failed");
+        // A name can also be the folder of other branches, which git lists too.
+        if (Array.Find([.. output.Split('\n').Select(static line => line.TrimEnd('\r').Split('\u001f'))], fields => fields.Length == 4 && fields[0] == "refs/heads/" + request.Name) is not { } branch) return new("changed");
+        var (upstream, remote, destination) = (branch[1], branch[2], branch[3]);
+        if (upstream.Length == 0 || remote == "." || !ProjectGitActions.IsRemote(remote) || !GitWorktreeService.IsReferenceName(destination)) return new("no_upstream");
+        if (request.Target != upstream) return new("changed");
+        return await RunPlanAsync(repository, ProjectGitActions.Push(request.Name!, remote, destination, request.Force ? request.Expected : null), cancellationToken).ConfigureAwait(false);
+    }
+
+    // Continues, skips a commit of, or aborts what the checkout stopped in.
+    private async Task<ProjectGitActionResponse> OperationAsync(Repository repository, string step)
+    {
+        if (ProjectGitRefs.ReadOperation(repository.GitDirectory) is not { } operation || ProjectGitActions.OperationArguments(operation.Kind, step) is not { } arguments) return new("no_operation");
+        if (operation.Kind == "rebase" && step is "continue" or "skip" && await LeaveCommitOutAsync(repository, step == "skip").ConfigureAwait(false) is { } failure) return failure;
+        return await RunPlanAsync(repository, new([arguments], MovesCheckout: true), CancellationToken.None).ConfigureAwait(false);
+    }
+
+    // A rebase that goes on without the commit it stopped at, because it is skipped or nothing is left of it, would melt the
+    // ones planned into it into the commit before: the instructions are changed first. Null when the rebase can go on.
+    private async Task<ProjectGitActionResponse?> LeaveCommitOutAsync(Repository repository, bool skipped)
+    {
+        var folder = repository.WorkTree;
+        string done, todo;
+        try
+        {
+            var state = Path.Combine(repository.GitDirectory, "rebase-merge");
+            // Git keeps the message of a commit it could not make; one that was made, by git or by hand, stays.
+            if (!File.Exists(Path.Combine(state, "git-rebase-todo")) || !File.Exists(Path.Combine(state, "done")) || !File.Exists(Path.Combine(repository.GitDirectory, "MERGE_MSG"))) return null;
+            done = await File.ReadAllTextAsync(Path.Combine(state, "done"), CancellationToken.None).ConfigureAwait(false);
+            todo = await File.ReadAllTextAsync(Path.Combine(state, "git-rebase-todo"), CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return new("git_failed");
+        }
+
+        if (ProjectGitRebase.WithoutLast(done, todo) is not { } left) return null;
+        // Without changes in the index and in the files, nothing is left of the commit.
+        if (!skipped && (await RunAsync(folder, ["diff", "--cached", "--quiet", "HEAD", "--"], MaximumHeadBytes, CancellationToken.None).ConfigureAwait(false) is null
+            || await RunAsync(folder, ["diff", "--quiet", "--"], MaximumHeadBytes, CancellationToken.None).ConfigureAwait(false) is null)) return null;
+        var instructions = left.Instructions;
+        if (left.Combined.Count > 0)
+        {
+            var (message, refusal) = await CombinedMessageAsync(folder, left.Combined).ConfigureAwait(false);
+            if (refusal is not null) return refusal;
+            var (id, failure) = await MessageCommitAsync(folder, left.Combined[0], message!).ConfigureAwait(false);
+            if (failure is not null) return failure;
+            instructions = left.WithMessage(id!);
+        }
+
+        var edited = await WithInstructionsAsync(instructions, environment => RunOneAsync(folder, ["-c", "rebase.missingCommitsCheck=ignore", "rebase", "--edit-todo"], CancellationToken.None, environment)).ConfigureAwait(false);
+        return edited.Succeeded ? null : new(ProjectGitActions.StatusOf(edited), ProjectGitActions.Message(edited));
+    }
+
+    // The messages of commits that become one, put together as git does for squashed ones.
+    private async Task<(string? Message, ProjectGitActionResponse? Refusal)> CombinedMessageAsync(string folder, IReadOnlyList<string> commits)
+    {
+        var parts = new List<string>();
+        foreach (var commit in commits)
+        {
+            if (Text(await RunAsync(folder, ["log", "-1", "--no-show-signature", "--format=%B", commit, "--"], MaximumListBytes, CancellationToken.None).ConfigureAwait(false)) is not { } part) return (null, new("git_failed"));
+            if (part.Trim() is { Length: > 0 } text) parts.Add(text);
+        }
+
+        var message = string.Join("\n\n", parts);
+        return ProjectGitActions.IsMessage(message) ? (message, null) : (null, new("message_too_long"));
+    }
+
+    // Makes the commit without changes whose message a rebase gives to another one.
+    private async Task<(string? Commit, ProjectGitActionResponse? Refusal)> MessageCommitAsync(string folder, string commit, string message)
+    {
+        var made = await RunOneAsync(folder, ["commit-tree", commit + "^{tree}", "-p", commit, "-m", message], CancellationToken.None).ConfigureAwait(false);
+        return made.Succeeded && made.Output.Trim() is { } id && ProjectGitChanges.IsObjectId(id) ? (id, null)
+            : (null, new(made.Succeeded ? "failed" : ProjectGitActions.StatusOf(made), ProjectGitActions.Message(made)));
+    }
+
+    // Runs git with an environment that gives it these instructions of a rebase, in the place of an editor.
+    private async Task<T> WithInstructionsAsync<T>(string instructions, Func<IReadOnlyDictionary<string, string>, Task<T>> run)
+    {
+        var file = Path.Combine(TemporaryFolder, "codealta-rebase-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            await WriteAsync(file, instructions).ConfigureAwait(false);
+            // The one command git runs is always this text: the file it copies over git's own instructions is named by a variable.
+            return await run(new Dictionary<string, string>(ProjectGitActions.Environment, StringComparer.Ordinal)
+            {
+                ["GIT_SEQUENCE_EDITOR"] = "cp \"$CODEALTA_REBASE_INSTRUCTIONS\"",
+                ["CODEALTA_REBASE_INSTRUCTIONS"] = file.Replace('\\', '/'),
+            }).ConfigureAwait(false);
+        }
+        finally
+        {
+            Delete(file);
+        }
+    }
+
+    private static Task WriteAsync(string file, string text) => File.WriteAllTextAsync(file, text, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), CancellationToken.None);
 
     /// <summary>
     /// Commits files of the work tree as they are now: the named ones alone, whatever the index holds of the others, or all
@@ -59,28 +179,44 @@ internal sealed partial class ProjectGitService
             // A merge, a pick or a rebase that stopped is ended by its own command, with every file.
             if (ProjectGitRefs.ReadOperation(repository.GitDirectory) is { Kind: not "bisect" }) return new("operation");
             // Changes put back from a stash can conflict without an operation: adding their files would commit the marks.
-            if (await ConflictedAsync(repository.WorkTree).ConfigureAwait(false)) return new("conflicts");
-            var commit = new List<string> { "commit", "-m", request.Message.Trim() };
-            if (request.Amend) commit.Add("--amend");
+            if (await ConflictedAsync(repository.WorkTree).ConfigureAwait(false) is not { } conflicted) return new("unchecked");
+            if (conflicted) return new("conflicts");
+            string[] commit = ["commit", "-m", request.Message.Trim(), .. request.Amend ? (string[])["--amend"] : [], "--only"];
             // Only the message of the last commit changes: what is in the index stays there.
-            if (paths.Length == 0) return await RunPlanAsync(repository, new([[.. commit, "--only"]]), CancellationToken.None).ConfigureAwait(false);
-            // The files are named in a file: a command line has not room for all of them on every system.
-            var list = Path.Combine(Path.GetTempPath(), "codealta-commit-" + Guid.NewGuid().ToString("N"));
-            try
-            {
-                await File.WriteAllTextAsync(list, string.Join('\0', paths) + "\0", new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), CancellationToken.None).ConfigureAwait(false);
-                string[] named = ["--pathspec-from-file=" + list, "--pathspec-file-nul"];
-                return await RunPlanAsync(repository, new(
-                [
-                    ["--literal-pathspecs", "add", "--all", .. named],
-                    ["--literal-pathspecs", .. commit, "--only", .. named],
-                ]), CancellationToken.None).ConfigureAwait(false);
-            }
-            finally
-            {
-                Delete(list);
-            }
+            return paths.Length == 0 ? await RunPlanAsync(repository, new([commit]), CancellationToken.None).ConfigureAwait(false)
+                : await CommitFilesAsync(repository, commit, paths).ConfigureAwait(false);
         }, cancellationToken);
+    }
+
+    // `commit --only` takes the files as they are now, deleted and renamed ones too, and leaves the index as it was when it
+    // fails. It needs to know them: a file git does not track is announced first, and that is taken back after a failure.
+    private async Task<ProjectGitActionResponse> CommitFilesAsync(Repository repository, string[] commit, string[] paths)
+    {
+        var folder = repository.WorkTree;
+        if (await RunAsync(folder, ProjectGitChanges.UntrackedArguments, MaximumListBytes, CancellationToken.None).ConfigureAwait(false) is not { Truncated: false } listed) return new("git_failed");
+        var named = paths.ToHashSet(StringComparer.Ordinal);
+        string[] added = [.. ProjectGitChanges.ParseUntracked(listed.Bytes).Where(named.Contains)];
+        // A file that made way for a folder goes with the files of that folder; by its name, git would take the folder.
+        named.RemoveWhere(path => Directory.Exists(Path.Combine(folder, path)) && Array.Exists(paths, other => other.StartsWith(path + "/", StringComparison.Ordinal)));
+        // The files are named in a file: a command line has not room for all of them on every system.
+        var list = Path.Combine(TemporaryFolder, "codealta-commit-" + Guid.NewGuid().ToString("N"));
+        var addedList = list + "-added";
+        string[] add = ["--literal-pathspecs", "add", "--intent-to-add", "--pathspec-from-file=" + addedList, "--pathspec-file-nul"];
+        string[] take = ["--literal-pathspecs", .. commit, "--pathspec-from-file=" + list, "--pathspec-file-nul"];
+        try
+        {
+            await WriteAsync(list, string.Join('\0', named) + "\0").ConfigureAwait(false);
+            if (added.Length > 0) await WriteAsync(addedList, string.Join('\0', added) + "\0").ConfigureAwait(false);
+            var response = await RunPlanAsync(repository, new(added.Length > 0 ? [add, take] : [take]), CancellationToken.None).ConfigureAwait(false);
+            if (response.Status != "ok" && added.Length > 0)
+                await RunOneAsync(folder, ["--literal-pathspecs", "rm", "--cached", "--quiet", "--force", "--ignore-unmatch", "--pathspec-from-file=" + addedList, "--pathspec-file-nul"], CancellationToken.None).ConfigureAwait(false);
+            return response;
+        }
+        finally
+        {
+            Delete(list);
+            Delete(addedList);
+        }
     }
 
     /// <summary>
@@ -153,56 +289,53 @@ internal sealed partial class ProjectGitService
                 var message = group.Message;
                 if (message is null && group.Combined.Count > 0)
                 {
-                    var parts = new List<string>();
-                    foreach (var commit in group.Combined)
-                    {
-                        if (Text(await RunAsync(folder, ["log", "-1", "--no-show-signature", "--format=%B", commit, "--"], MaximumListBytes, CancellationToken.None).ConfigureAwait(false)) is not { } part) return new("git_failed");
-                        parts.Add(part.Trim());
-                    }
-
-                    message = string.Join("\n\n", parts.Where(static part => part.Length > 0));
-                    if (!ProjectGitActions.IsMessage(message)) message = message[..ProjectGitActions.MaximumMessageLength];
+                    (message, var refusal) = await CombinedMessageAsync(folder, group.Combined).ConfigureAwait(false);
+                    if (refusal is not null) return refusal;
                 }
 
                 if (message is null) continue;
                 var version = messages.Count > 0 ? null : ProjectGitRebase.ParseVersion((await RunOneAsync(folder, ["version"], CancellationToken.None).ConfigureAwait(false)).Output);
                 if (version is not null && version < ProjectGitRebase.MinimumGit) return new("git_too_old", $"git {version}");
-                var made = await RunOneAsync(folder, ["commit-tree", group.Commit + "^{tree}", "-p", group.Commit, "-m", message], CancellationToken.None).ConfigureAwait(false);
-                if (!made.Succeeded || made.Output.Trim() is not { } id || !ProjectGitChanges.IsObjectId(id)) return new(made.Succeeded ? "failed" : ProjectGitActions.StatusOf(made), ProjectGitActions.Message(made));
-                messages[group.Commit] = id;
+                var (made, failure) = await MessageCommitAsync(folder, group.Commit, message).ConfigureAwait(false);
+                if (failure is not null) return failure;
+                messages[group.Commit] = made!;
             }
 
-            var instructions = Path.Combine(Path.GetTempPath(), "codealta-rebase-" + Guid.NewGuid().ToString("N"));
-            try
+            // A commit whose changes the other branch has is dropped, but not one that others are melted into or that gets a
+            // message: git would give those to the commit before it. With such a group git keeps every one, and those that
+            // stand alone and are there already are left out here.
+            var keep = groups.Any(group => group.Melted.Count > 0 || messages.ContainsKey(group.Commit));
+            if (keep && request.Onto is { } onto)
             {
-                await File.WriteAllTextAsync(instructions, ProjectGitRebase.Instructions(groups, dropped, messages), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), CancellationToken.None).ConfigureAwait(false);
-                // The one command git runs is always this text: the file it copies over git's own instructions is named by a variable.
-                var environment = new Dictionary<string, string>(ProjectGitActions.Environment, StringComparer.Ordinal)
-                {
-                    ["GIT_SEQUENCE_EDITOR"] = "cp \"$CODEALTA_REBASE_INSTRUCTIONS\"",
-                    ["CODEALTA_REBASE_INSTRUCTIONS"] = instructions.Replace('\\', '/'),
-                };
-                return await RunPlanAsync(repository, new([["-c", "rebase.updateRefs=false", "-c", "rebase.autoSquash=false", "-c", "rebase.missingCommitsCheck=ignore",
-                    "rebase", "--interactive", "--empty=drop", .. request.Autostash ? (string[])["--autostash"] : [], request.Onto ?? "--root"]], MovesCheckout: true), CancellationToken.None, environment).ConfigureAwait(false);
+                if (Text(await RunAsync(folder, ["rev-list", "--no-merges", "--cherry-mark", "--right-only", $"{onto}...{head}", "--"], MaximumListBytes, CancellationToken.None).ConfigureAwait(false)) is not { } marked) return new("git_failed");
+                var there = marked.Split('\n', StringSplitOptions.TrimEntries).Where(static line => line.StartsWith('=')).Select(static line => line[1..]).ToHashSet(StringComparer.Ordinal);
+                var left = groups.Where(group => group.Melted.Count == 0 && !messages.ContainsKey(group.Commit) && there.Contains(group.Commit)).ToArray();
+                (groups, dropped) = ([.. groups.Except(left)], [.. dropped, .. left.Select(static group => group.Commit)]);
             }
-            finally
-            {
-                Delete(instructions);
-            }
+
+            return await WithInstructionsAsync(ProjectGitRebase.Instructions(groups, dropped, messages), environment => RunPlanAsync(repository,
+                new([["-c", "rebase.updateRefs=false", "-c", "rebase.autoSquash=false", "-c", "rebase.missingCommitsCheck=ignore", "rebase", "--interactive", keep ? "--empty=keep" : "--empty=drop",
+                    .. request.Autostash ? (string[])["--autostash"] : [], request.Onto ?? "--root"]], MovesCheckout: true), CancellationToken.None, environment)).ConfigureAwait(false);
         }, cancellationToken);
     }
 
-    // Opens the repository of a request and does one action in it, alone.
+    // Opens the repository of a request and does one action in it, alone. One that is only about a remote leaves the
+    // worktrees service free, however long the remote takes: it changes no checkout and no local branch, and git itself
+    // guards the little it writes, such as the branch a published one follows.
     private async Task<ProjectGitActionResponse> InRepositoryAsync(string? epoch, string? projectId, string? worktree, bool movesCheckout, Func<Repository, Task<ProjectGitActionResponse>> act,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool remoteOnly = false)
     {
         var (repository, refusal) = await OpenAsync(epoch, projectId, worktree, cancellationToken, forChange: true).ConfigureAwait(false);
         if (repository is null) return new(refusal);
         if (movesCheckout && Busy(repository.WorkTree)) return new("in_use");
-        var key = GitWorktreeService.FindCommonDirectory(repository.WorkTree) ?? repository.GitDirectory;
+        var key = RepositoryMutations.KeyOf(repository.WorkTree);
         if (!_acting.TryAdd(key, true)) return new("action_running");
+        IDisposable? turn = null;
         try
         {
+            if (!remoteOnly && (turn = RepositoryMutations.TryEnter(repository.WorkTree)) is null) return new("action_running");
+            // A session can have started since: nothing else moves the checkout from here on.
+            if (movesCheckout && Busy(repository.WorkTree)) return new("in_use");
             return await act(repository).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -215,6 +348,7 @@ internal sealed partial class ProjectGitService
         }
         finally
         {
+            turn?.Dispose();
             _acting.TryRemove(key, out _);
             await ForgetAsync(repository.WorkTree).ConfigureAwait(false);
         }
@@ -228,7 +362,7 @@ internal sealed partial class ProjectGitService
             run = await RunOneAsync(repository.WorkTree, arguments, cancellationToken, environment).ConfigureAwait(false);
             if (run.Succeeded) continue;
             // A checkout with conflicts says so whatever the command was: they are what the user looks at next.
-            var status = await ConflictedAsync(repository.WorkTree).ConfigureAwait(false) ? "conflicts" : ProjectGitActions.StatusOf(run);
+            var status = await ConflictedAsync(repository.WorkTree).ConfigureAwait(false) == true ? "conflicts" : ProjectGitActions.StatusOf(run);
             if (status == "failed" && ProjectGitRefs.ReadOperation(repository.GitDirectory) is not null) status = "stopped";
             return new(status, ProjectGitActions.Message(run));
         }
@@ -254,7 +388,8 @@ internal sealed partial class ProjectGitService
     // Says a file with conflicts is resolved: as it is now, or as one of the two sides has it.
     private async Task<ProjectGitActionResponse> ResolveConflictAsync(Repository repository, ProjectGitActionRequest request)
     {
-        var conflicts = ProjectGitRefs.ParseUnmerged(Text(await RunAsync(repository.WorkTree, ProjectGitRefs.UnmergedArguments, MaximumListBytes, CancellationToken.None).ConfigureAwait(false)) ?? "");
+        if (Text(await RunAsync(repository.WorkTree, ProjectGitRefs.UnmergedArguments, MaximumListBytes, CancellationToken.None).ConfigureAwait(false)) is not { } unmerged) return new("unchecked");
+        var conflicts = ProjectGitRefs.ParseUnmerged(unmerged);
         if (Array.Find(conflicts, conflict => conflict.Path == request.Name) is not { } file) return new("changed");
         string[] add = ["--literal-pathspecs", "add", "--all", "--", file.Path], remove = ["--literal-pathspecs", "rm", "--quiet", "--force", "--ignore-unmatch", "--", file.Path];
         switch (request.Mode)
@@ -264,20 +399,16 @@ internal sealed partial class ProjectGitService
                 return await RunPlanAsync(repository, new((request.Mode == "ours" ? file.Ours : file.Theirs) ? [["--literal-pathspecs", "checkout", "--" + request.Mode, "--", file.Path], add] : [remove]),
                     CancellationToken.None).ConfigureAwait(false);
             case null:
-                if (!request.Force && HasMarkers(repository.WorkTree, file.Path)) return new("markers");
+                if (!request.Force && ProjectGitChanges.FindConflictMarks(repository.WorkTree, file.Path) is not ConflictMarks.None and var marks) return new(marks == ConflictMarks.Found ? "markers" : "unchecked");
                 return await RunPlanAsync(repository, new([add]), CancellationToken.None).ConfigureAwait(false);
             default:
                 return new("invalid");
         }
     }
 
-    // Whether a file still has the marks git leaves around both sides of a conflict.
-    private static bool HasMarkers(string workTree, string path)
-        => ProjectGitChanges.ReadWorkTreeFile(workTree, path, MaximumFileBytes).Bytes is { } bytes && ProjectGitChanges.DecodeText(bytes) is { } text
-            && text.Split('\n') is var lines && Array.Exists(lines, static line => line.StartsWith("<<<<<<< ", StringComparison.Ordinal)) && Array.Exists(lines, static line => line.StartsWith(">>>>>>> ", StringComparison.Ordinal));
-
-    private async Task<bool> ConflictedAsync(string workTree)
-        => await RunAsync(workTree, ProjectGitRefs.UnmergedArguments, MaximumListBytes, CancellationToken.None).ConfigureAwait(false) is { Bytes.Length: > 0 };
+    // Whether files of a checkout have conflicts; null when git could not say, which is no "no".
+    private async Task<bool?> ConflictedAsync(string workTree)
+        => await RunAsync(workTree, ProjectGitRefs.UnmergedArguments, MaximumListBytes, CancellationToken.None).ConfigureAwait(false) is { } unmerged ? unmerged.Bytes.Length > 0 : null;
 
     // The lists of a checkout that was changed are read again, not taken from the ones kept.
     private async Task ForgetAsync(string workTree)
@@ -322,10 +453,16 @@ internal sealed record ProjectGitActionRequest(string? ExpectedEpoch, string? Pr
     /// <summary>Gets the new name of a branch.</summary>
     public string? NewName { get; init; }
 
-    /// <summary>Gets the branch, tag or commit the action starts from or takes; the commit of a stash.</summary>
+    /// <summary>
+    /// Gets the branch, tag or commit the action starts from or takes, a branch or a tag by its full name (<c>refs/heads/…</c>); the commit of a
+    /// stash; the branch of the remote a pushed one follows.
+    /// </summary>
     public string? Target { get; init; }
 
-    /// <summary>Gets the remote; every one for a fetch that names none.</summary>
+    /// <summary>Gets, for a push that replaces what the remote has, the only commit that may be replaced: the one the page shows.</summary>
+    public string? Expected { get; init; }
+
+    /// <summary>Gets the remote; every one for a fetch that names none. A push that names none goes to the branch the pushed one follows.</summary>
     public string? Remote { get; init; }
 
     /// <summary>Gets the address of a remote.</summary>
@@ -365,7 +502,7 @@ internal sealed record ProjectGitActionRequest(string? ExpectedEpoch, string? Pr
 /// <summary>
 /// <c>ok</c>, or why it was not done: <c>in_use</c> (a session is at work in the checkout), <c>action_running</c>, <c>conflicts</c> or <c>stopped</c> (the
 /// operation waits to be continued or aborted), <c>autostash_conflicts</c>, <c>operation</c> (one already waits), <c>no_operation</c>, <c>changed</c> (what was
-/// meant is no longer there), <c>markers</c>, <c>diverged</c>, <c>rejected</c>, <c>no_upstream</c>, <c>not_merged</c>, <c>dirty</c>, <c>nothing</c>,
+/// meant is no longer there), <c>markers</c>, <c>unchecked</c> (it is not known whether files have conflicts), <c>message_too_long</c>, <c>diverged</c>, <c>rejected</c>, <c>no_upstream</c>, <c>not_merged</c>, <c>dirty</c>, <c>nothing</c>,
 /// <c>no_identity</c>, <c>exists</c>, <c>authentication</c>, <c>unreachable</c>, <c>timeout</c>, <c>git_unavailable</c>, <c>git_too_old</c>, <c>failed</c>, or a refusal of the request.
 /// </summary>
 /// <param name="Status">The outcome code.</param>

@@ -14,7 +14,14 @@ namespace CodeAlta.Desktop.Rpc;
 /// <param name="PathSpecs">What the commits changed, as git names paths.</param>
 /// <param name="Skip">How many commits of the walk were given before.</param>
 /// <param name="Limit">The commits this page holds at most.</param>
-internal sealed record GitHistoryQuery(bool FirstParent, IReadOnlyList<string> Words, string? Author, IReadOnlyList<string> PathSpecs, int Skip, int Limit);
+internal sealed record GitHistoryQuery(bool FirstParent, IReadOnlyList<string> Words, string? Author, IReadOnlyList<string> PathSpecs, int Skip, int Limit)
+{
+    /// <summary>
+    /// Gets whether the commits are joined by lines, and are put in order for it. What a search found is not, and is shown as
+    /// soon as it is found.
+    /// </summary>
+    public bool Joined => Words.Count == 0 && Author is null && PathSpecs.Count == 0;
+}
 
 /// <summary>
 /// Walks the history of a repository with <c>git log</c>, giving the commits as git finds them: a search in a large
@@ -24,6 +31,12 @@ internal static class ProjectGitHistory
 {
     /// <summary>The commits of one page at most.</summary>
     internal const int MaximumPage = 1000;
+
+    /// <summary>
+    /// The commits a page takes beyond its limit at most, so that it does not end between commits of one date: only together
+    /// can they be put in order. An import can give one date to a whole history, which is then cut nevertheless.
+    /// </summary>
+    internal const int MaximumOverrun = 5000;
 
     private const char Field = '\u001f', Record = '\u001e';
 
@@ -37,8 +50,8 @@ internal static class ProjectGitHistory
         List<string> arguments =
         [
             "log", "--no-show-signature", "--no-color", "--format=%H%x1f%h%x1f%P%x1f%an%x1f%cI%x1f%s%x1e",
-            // One more than the page holds says whether there are older ones.
-            "--max-count=" + (query.Limit + 1).ToString(CultureInfo.InvariantCulture),
+            // One more than the page can hold says whether there are older ones.
+            "--max-count=" + (query.Limit + (query.Joined ? MaximumOverrun : 0) + 1).ToString(CultureInfo.InvariantCulture),
         ];
         if (query.Skip > 0) arguments.Add("--skip=" + query.Skip.ToString(CultureInfo.InvariantCulture));
         if (query.FirstParent) arguments.Add("--first-parent");
@@ -78,7 +91,7 @@ internal static class ProjectGitHistory
     /// <param name="query">What is asked for.</param>
     /// <param name="starts">The commits the walk starts from, and those (with a leading <c>^</c>) whose history is left out.</param>
     /// <param name="cancellationToken">Ends git.</param>
-    /// <returns>Groups of commits; one more than the page holds when there are older ones.</returns>
+    /// <returns>Groups of commits; an empty one at the end when there are older ones.</returns>
     /// <exception cref="IOException">Git could not be started, or failed.</exception>
     internal static async IAsyncEnumerable<ProjectGitHistoryCommit[]> WalkAsync(string workTree, GitHistoryQuery query, IReadOnlyList<string> starts,
         [EnumeratorCancellation] CancellationToken cancellationToken)
@@ -146,10 +159,8 @@ internal static class ProjectGitHistory
     // Each read of the pipe gives the records it completed as one group, but for the last ones of one date: more of them can follow.
     private static async Task<bool> ReadAsync(ChildProcess process, ChannelWriter<ProjectGitHistoryCommit[]> groups, GitHistoryQuery query, CancellationToken cancellationToken)
     {
-        // What a search found is not joined by lines, and is shown as soon as it is found.
-        var joined = query.Words.Count == 0 && query.Author is null && query.PathSpecs.Count == 0;
         var held = new List<ProjectGitHistoryCommit>();
-        var count = 0;
+        var (count, more) = (0, false);
         var errors = process.StandardError.BaseStream.CopyToAsync(Stream.Null, 4096, cancellationToken);
         try
         {
@@ -157,7 +168,7 @@ internal static class ProjectGitHistory
             var buffer = new char[32 * 1024];
             var record = new StringBuilder();
             int read;
-            while ((read = await reader.ReadAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false)) > 0)
+            while (!more && (read = await reader.ReadAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false)) > 0)
             {
                 var group = new List<ProjectGitHistoryCommit>();
                 foreach (var character in buffer.AsSpan(0, read))
@@ -165,10 +176,11 @@ internal static class ProjectGitHistory
                     if (character != Record) { if (record.Length < 64 * 1024) record.Append(character); continue; }
                     if (Parse(record.ToString()) is { } commit)
                     {
-                        // The commit after the page only says that there are more: it stays the last one, as the next page starts with it.
+                        if (held.Count > 0 && held[0].Time != commit.Time) { group.AddRange(ChildrenFirst(held)); held.Clear(); }
+                        // The commit after the page only says that there are more: the next page starts with it.
+                        if (count >= query.Limit && held.Count == 0 || count >= query.Limit + MaximumOverrun) { more = true; break; }
                         count++;
-                        if (count > query.Limit || held.Count > 0 && held[0].Time != commit.Time) { group.AddRange(ChildrenFirst(held)); held.Clear(); }
-                        (joined ? held : group).Add(commit);
+                        (query.Joined ? held : group).Add(commit);
                     }
 
                     record.Clear();
@@ -178,6 +190,7 @@ internal static class ProjectGitHistory
             }
 
             if (held.Count > 0) await groups.WriteAsync([.. ChildrenFirst(held)], cancellationToken).ConfigureAwait(false);
+            if (more) await groups.WriteAsync([], cancellationToken).ConfigureAwait(false);
             return true;
         }
         finally

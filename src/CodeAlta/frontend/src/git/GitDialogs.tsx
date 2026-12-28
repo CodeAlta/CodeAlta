@@ -6,9 +6,9 @@ import { Counts } from "../changes/ChangeCounts";
 import { changeLabel, changeLetter, changeListReply, orderChanges, type ChangedFile, type ChangeList } from "../changes/projectChanges";
 import { useShellLanguage } from "../shellLanguage";
 import { referenceName, worktreeFailure } from "../worktrees/worktrees";
-import { currentName, type GitDialog } from "./gitCommands";
+import { currentName, pushAction, type GitDialog } from "./gitCommands";
 import { GitForm, useGitWork, type GitDialogHost } from "./GitForm";
-import { gitStatusText, type GitOverview } from "./gitModel";
+import { gitStatusText, remoteRef, type GitOverview } from "./gitModel";
 import { InteractiveRebaseDialog } from "./InteractiveRebaseDialog";
 
 /** The name of a branch or a tag, with what is wrong with it once something was typed. */
@@ -53,7 +53,7 @@ function UpstreamDialog({ host, dialog }: { host: GitDialogHost; dialog: Extract
   const [target, setTarget] = useState(dialog.upstream && names.includes(dialog.upstream) ? dialog.upstream : same ?? "");
   const id = useId();
   return <GitForm title={t("Set the upstream")} subject={dialog.branch} submit={t("Set")} busy={work.busy} failure={work.failure} valid={(target || null) !== dialog.upstream} onClose={host.onClose}
-    onSubmit={() => void work.act({ action: "branchUpstream", name: dialog.branch, target: target || null }, t("Changing {name}…", { name: dialog.branch }),
+    onSubmit={() => void work.act({ action: "branchUpstream", name: dialog.branch, target: target ? remoteRef(target) : null }, t("Changing {name}…", { name: dialog.branch }),
       target ? t("{name} follows {upstream}", { name: dialog.branch, upstream: target }) : t("{name} follows no branch", { name: dialog.branch }))}>
     <FormGroup label={t("Branch it follows")} labelFor={id} helperText={t("Pull takes its commits and push sends yours there.")}>
       <HTMLSelect id={id} fill value={target} onChange={event => setTarget(event.target.value)}>
@@ -126,9 +126,10 @@ function WorktreeDialog({ host, dialog }: { host: GitDialogHost; dialog: Extract
   const work = useGitWork(host);
   const [name, setName] = useState("");
   const taken = branchNames(host.overview);
+  // Without a commit that was picked, it starts from the one this checkout is at: the project can be at another one.
   const existing = dialog.branch !== null;
   const create = () => work.run(() => host.git.run("worktree", t("Creating the worktree…"), async () => {
-    const reply = await host.trees.create({ expectedEpoch: host.epoch, projectId: host.projectId, branch: existing ? dialog.branch : name || null, existing, base: existing ? null : dialog.base }, { timeoutMilliseconds: 600_000 });
+    const reply = await host.trees.create({ expectedEpoch: host.epoch, projectId: host.projectId, branch: existing ? dialog.branch : name || null, existing, base: existing ? null : dialog.base ?? host.overview.head }, { timeoutMilliseconds: 600_000 });
     if (reply.status !== "ok") return { status: "worktree", message: worktreeFailure(reply.status, reply.message, t) };
     host.onWorktreesChanged?.();
     if (reply.folder) host.onWorktreeCreated(reply.folder);
@@ -268,7 +269,7 @@ function CommitDialog({ host, dialog }: { host: GitDialogHost; dialog: Extract<G
     if (!await commit() || !branch) return;
     const remote = overview.remotes.find(item => item.name === "origin") ?? overview.remotes[0];
     const running = t("Pushing {name}…", { name: branch.name }), done = t("Pushed {name}", { name: branch.name });
-    await host.perform(branch.upstream && !branch.gone ? { action: "push" } : { action: "push", name: branch.name, remote: remote.name, setUpstream: true }, running, done);
+    await host.perform(pushAction(overview, branch, false) ?? { action: "push", name: branch.name, remote: remote.name, setUpstream: true }, running, done);
   };
   const toggle = (file: ChangedFile) => setLeft(current => { const next = new Set(current); if (!next.delete(file.path)) next.add(file.path); return next; });
   return <GitForm wide title={amend ? t("Amend the last commit") : t("Commit")} subject={<><AppIcon name="branch" size={13} />{currentName(overview)}</>} submit={amend ? t("Amend") : t("Commit")} valid={valid} busy={work.busy}
@@ -293,6 +294,7 @@ function CommitDialog({ host, dialog }: { host: GitDialogHost; dialog: Extract<G
         : listed.map(file => <Checkbox key={file.path} checked={!left.has(file.path)} onChange={() => toggle(file)} labelElement={<span className="git-commit-file" title={file.path}>
           <span className="changes-status" data-status={file.status} title={t(changeLabel(file.status))}>{changeLetter(file.status)}</span><bdi>{file.path}</bdi></span>} />)}
     </div>
+    {files && typeof files !== "string" && files.truncated && <Callout intent="warning" compact>{t("More files changed than are listed: a commit made here leaves the others out.")}</Callout>}
     {amend && branch?.upstream && branch.ahead === 0 && !branch.gone && <Callout intent="warning" compact>{t("The last commit was pushed: after this it has to be force pushed.")}</Callout>}
   </GitForm>;
 }

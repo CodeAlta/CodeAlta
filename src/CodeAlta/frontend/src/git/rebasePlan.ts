@@ -13,6 +13,9 @@ export type RebaseRow = Readonly<{ commit: ProjectGitRebaseCommit; action: Rebas
 
 export const rebaseRows = (commits: readonly ProjectGitRebaseCommit[]): readonly RebaseRow[] => commits.map(commit => ({ commit, action: "pick", message: null }));
 
+/** The longest message the host takes, in UTF-16 units. */
+export const messageLimit = 16 * 1024;
+
 const melts = (row: RebaseRow) => row.action === "squash" || row.action === "fixup";
 
 /** The row a melted commit goes into: the nearest older one that is kept. Null when there is none, and for the other rows. */
@@ -58,6 +61,7 @@ export function planProblem(rows: readonly RebaseRow[]): MessageKey | null {
   if (rows.every(row => row.action === "drop")) return "Every commit is dropped: reset the branch instead.";
   if (rows.some((row, index) => melts(row) && meltsInto(rows, index) === null)) return "The oldest commit that is kept has none below it to be joined to.";
   if (rows.some((row, index) => writesMessage(rows, index) && row.message !== null && !row.message.trim())) return "A commit needs a message.";
+  if (rows.some((row, index) => writesMessage(rows, index) && (row.message ?? plannedMessage(rows, index)).trim().length > messageLimit)) return "The message is too long: git takes 16,384 characters here.";
   return null;
 }
 

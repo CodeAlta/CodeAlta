@@ -120,13 +120,13 @@ export function GitPanel({ tab, projectName, epoch, visible, active, onActivate,
   };
   const external = useExternalOpener(visible && history);
   const context: GitContext | null = useMemo(() => overview && {
-    t, overview, worktrees, open: setDialog, checkOut,
+    t, overview, worktrees, canAddWorktree: !repositories, open: setDialog, checkOut,
     perform: (action, running, done) => void perform(action, running, done),
     copy: (text, message) => void navigator.clipboard.writeText(text).then(() => showToast({ message, icon: "duplicate", timeout: 2000 }, "git:copied"), () => { }),
     showOnly: (reference, label) => { setRefsOver(false); setShownRef({ reference, label }); choose("history"); },
     showWorktree: shown => showCheckout(checkoutFolder(shown)),
     external: external.opener ? { editor: external.editor?.name ?? null, explorer: external.platform ? t(openInFileManagerKey(external.platform)) : null, open: (target, path) => void external.opener!.openWorktree(target, tab.projectId, path) } : null,
-  }, [t, overview, worktrees, perform, git.run, checkout, epoch, trees, external.opener, external.editor, external.platform, tab.projectId, choose, showCheckout]);
+  }, [t, overview, worktrees, repositories, perform, git.run, checkout, epoch, trees, external.opener, external.editor, external.platform, tab.projectId, choose, showCheckout]);
   const openMenu: OpenMenu = (items, title, at, anchor) => setMenu({ items, title, at, anchor });
   const openRoot = worktree?.path ?? null;
   // A path from the root of the repository, as the editors take it: from the folder of the project, or in another checkout from its root.
@@ -146,7 +146,7 @@ export function GitPanel({ tab, projectName, epoch, visible, active, onActivate,
   }, [active, history, !!overview]);
 
   const lead = <GitModes mode={mode} onMode={choose} />;
-  const tools = context && <GitTools context={context} git={git} preferences={preferences} update={update} />;
+  const tools = context && <GitTools context={context} git={git} />;
   const banner = context && <GitBanner context={context} git={git} notice={notice} onDismiss={() => setNotice(null)} onOpenConflict={openConflict} />;
   const branchTitle = overview ? t(overview.detached ? "Detached at {branch}" : "Branch {branch}", { branch: overview.branch ?? "" }) : "";
   const refreshLabel = t("Refresh");

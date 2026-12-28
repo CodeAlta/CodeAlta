@@ -52,24 +52,28 @@ export class GraphLayout {
 
   private next(commit: GraphCommit) {
     const reached = this.lanes.flatMap((lane, index) => lane?.id === commit.id ? [index] : []);
+    const ends = new Set(reached);
     const lane = reached[0] ?? this.free(0);
     const color = this.lanes[lane]?.color ?? this.colors++ % graphColors;
     // The lines that left the row before arrive: those on their way to this commit at its place, the others where they are.
     const before = this.rows.length - 1;
-    if (before >= 0) this.rows[before] = { ...this.rows[before], links: this.leaving.map(line => ({ from: line.from, to: reached.includes(line.lane) ? lane : line.lane, color: line.color,
+    if (before >= 0) this.rows[before] = { ...this.rows[before], links: this.leaving.map(line => ({ from: line.from, to: ends.has(line.lane) ? lane : line.lane, color: line.color,
       ...line.soft ? { soft: true } : {} })) };
     for (const index of reached) this.lanes[index] = null;
     this.met.add(commit.id);
 
-    const leaving: Leaving[] = [];
+    const leaving: Leaving[] = [], crossed = new Set(this.leaving.map(line => line.lane)), places = new Map<string, number>();
     // The lane kept for the head has no line until something leads to it.
-    this.lanes.forEach((value, index) => { if (value && this.leaving.some(line => line.lane === index)) leaving.push({ from: index, lane: index, color: value.color, soft: value.soft }); });
+    this.lanes.forEach((value, index) => { if (!value) return;
+      if (!places.has(value.id)) places.set(value.id, index);
+      if (crossed.has(index)) leaving.push({ from: index, lane: index, color: value.color, soft: value.soft });
+    });
     // The place of the commit is taken while its other parents look for one.
     this.lanes[lane] = { id: "", color };
     const parents = (this.firstParent ? commit.parents.slice(0, 1) : commit.parents).filter((parent, index, all) => all.indexOf(parent) === index && !this.met.has(parent));
     let kept = false;
     parents.forEach((parent, index) => {
-      const known = this.lanes.findIndex(value => value?.id === parent);
+      const known = places.get(parent) ?? -1;
       if (index === 0 && commit.parents[0] === parent) {
         if (known < 0 || known > lane) {
           // The line goes on in the lane of the commit; one further right that goes to the same parent joins it.

@@ -77,6 +77,15 @@ test("every line goes on where the one before arrived", () => {
   assert.deepEqual(rows[rows.length - 1].links, []);
 });
 
+test("each commit whose parent is not there keeps a lane of its own", () => {
+  // Commits whose parents are not there, as a search finds them: each one keeps a lane.
+  const sparse = Array.from({ length: 1200 }, (_, index) => commit(`${index}`, `missing${index}`));
+  const rows = layout(sparse);
+  assert.deepEqual([rows[1199].lane, rows[1199].links.length], [1199, 1200]);
+  // The lines go on in the lane they are in, and one more leaves the commit.
+  assert.ok(rows.every((row, index) => row.links.every((link, lane) => link.from === lane && link.to === lane) && row.links.length === index + 1));
+});
+
 test("a line bends between lanes and is straight in one", () => {
   const x = (lane: number) => 10 + lane * 10;
   assert.equal(linkPath({ from: 1, to: 1, color: 0 }, x, 14, 28), "M20 14V42");

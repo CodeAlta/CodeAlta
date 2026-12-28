@@ -236,6 +236,57 @@ internal static class ProjectGitChanges
         }
     }
 
+    /// <summary>
+    /// Looks in a file of the work tree, however large it is, for the marks git leaves around both sides of a conflict: a
+    /// line of seven <c>&lt;</c> or more and one of as many <c>&gt;</c>, each followed by a space or nothing. A file that is
+    /// gone, a link and a folder (a submodule) hold none.
+    /// </summary>
+    internal static ConflictMarks FindConflictMarks(string workTree, string path)
+    {
+        const int markLength = 7;
+        try
+        {
+            var full = Path.Combine(workTree, path);
+            var file = new FileInfo(full);
+            if (!file.Exists || (file.Attributes & FileAttributes.ReparsePoint) != 0) return ConflictMarks.None;
+            using var stream = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 1);
+            var buffer = new byte[64 * 1024];
+            // Of the line that is read: the byte it starts with, how often it is repeated, and whether it still can be a mark.
+            byte first = 0;
+            var (length, open, ours, theirs) = (0, true, false, false);
+            int read;
+            while ((read = stream.Read(buffer)) > 0)
+            {
+                foreach (var value in buffer.AsSpan(0, read))
+                {
+                    // The other byte of UTF-16, and the bytes a file can start with to say how it is encoded.
+                    if (value is 0 or 0xEF or 0xBB or 0xBF or 0xFE or 0xFF) continue;
+                    if (value is (byte)'\n' or (byte)'\r' or (byte)' ' && open) Close();
+                    if (value is (byte)'\n' or (byte)'\r') { (first, length, open) = (0, 0, true); continue; }
+                    if (!open) continue;
+                    if (length == 0 && value is (byte)'<' or (byte)'>') first = value;
+                    if (value != first || value is not ((byte)'<' or (byte)'>')) { open = false; continue; }
+                    length++;
+                }
+
+                if (ours && theirs) return ConflictMarks.Found;
+            }
+
+            Close();
+            return ours && theirs ? ConflictMarks.Found : ConflictMarks.None;
+
+            void Close()
+            {
+                if (open && length >= markLength) { if (first == (byte)'<') ours = true; else theirs = true; }
+                open = false;
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or SecurityException)
+        {
+            return ConflictMarks.Unknown;
+        }
+    }
+
     /// <summary>A short, stable name for a text: the first eight bytes of its SHA-256.</summary>
     internal static string Hash(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)).AsSpan(0, 8));
 
@@ -261,4 +312,17 @@ internal static class ProjectGitChanges
 
         return tokens;
     }
+}
+
+/// <summary>What a look for the marks of a conflict in a file found.</summary>
+internal enum ConflictMarks
+{
+    /// <summary>The file was read to its end and holds none.</summary>
+    None,
+
+    /// <summary>The file still holds both sides of a conflict.</summary>
+    Found,
+
+    /// <summary>The file could not be read: it may hold some.</summary>
+    Unknown,
 }

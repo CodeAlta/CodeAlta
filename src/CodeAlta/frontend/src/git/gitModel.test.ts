@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { pushAction } from "./gitCommands";
 import { actionRequest, badgesByCommit, defaultGitPreferences, filterNames, gitStatusText, nameTree, noSearch, parseSearch, restoreGitPreferences, searchField, splitRemoteBranch, type GitOverview } from "./gitModel";
 
 test("a search is words, an author and a path", () => {
@@ -45,6 +46,17 @@ test("an action names only what it needs, and a status without words still has s
   assert.deepEqual([request.action, request.name, request.remote, request.setUpstream, request.force, request.target, request.worktree, request.expectedEpoch], ["push", "a", "origin", true, false, null, "/tree", "e"]);
   assert.equal(gitStatusText("diverged").startsWith("The branch and its upstream"), true);
   assert.equal(gitStatusText("toString"), "Git could not do it.");
+});
+
+test("a branch is pushed to the one it follows, by its full name, and replaces only the commit that is shown there", () => {
+  const all = overview({ remotes: [{ name: "origin", url: "", pushUrl: null }], remoteBranches: [{ name: "origin/review/a", commit: "9", time: null }] });
+  const follows = branch("a", "1", { upstream: "origin/review/a" });
+  assert.deepEqual(pushAction(all, follows, false), { action: "push", name: "a", target: "refs/remotes/origin/review/a", force: false, expected: null });
+  assert.deepEqual(pushAction(all, follows, true), { action: "push", name: "a", target: "refs/remotes/origin/review/a", force: true, expected: "9" });
+  // What is not known to be there cannot be replaced, and what follows nothing has no place to go.
+  assert.equal(pushAction(all, branch("a", "1", { upstream: "origin/other" }), true), null);
+  assert.equal(pushAction(all, branch("a", "1", { upstream: "origin/review/a", gone: true }), false), null);
+  assert.equal(pushAction(all, branch("a", "1", { current: true }), true), null);
 });
 
 test("preferences that were not stored whole read as the defaults", () => {

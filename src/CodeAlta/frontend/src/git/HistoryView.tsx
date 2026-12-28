@@ -12,17 +12,19 @@ import type { Worktree } from "../worktrees/worktrees";
 import { CommitInspector, type Inspected } from "./CommitInspector";
 import { CommitList, type CommitListHandle } from "./CommitList";
 import { commitMenu, currentName, type GitContext } from "./gitCommands";
-import { badgesByCommit, gitStatusText, inspectorHeight, parseSearch, refsWidth, searching, type GitPreferences, type HistoryQuery, type HistoryScope } from "./gitModel";
+import { badgesByCommit, gitStatusText, headRef, inspectorHeight, parseSearch, refsWidth, remoteRef, searching, splitRemoteBranch, type GitPreferences, type HistoryQuery, type HistoryScope } from "./gitModel";
 import { RefsSidebar } from "./RefsSidebar";
 import { useGraph, useHistory, type GitApi, type GitRepositoryState } from "./useGit";
 
 export type OpenMenu = (items: SessionMenuEntry[], title: string, at: Readonly<{ x: number; y: number }>, anchor: HTMLElement) => void;
-/** A branch, a tag or a commit whose history alone is asked for; a new object for each request. */
+/** A branch or a tag, by its full name, or a commit whose history alone is asked for; a new object for each request. */
 export type ShownRef = Readonly<{ reference: string; label: string }>;
 
 /** The most commits that are read to find the one a branch names, before the history of that branch alone is shown. */
 const jumpLimit = 6000;
 const searchDelay = 250;
+/** What the graph is laid out for while none is shown: laying out what a search found would cost much for nothing. */
+const noCommits: readonly ProjectGitHistoryCommit[] = Object.freeze([]);
 
 /**
  * The history of the repository: its refs at the left, the commits with their graph, and the commit that is selected
@@ -53,16 +55,18 @@ export function HistoryView({ api, epoch, tab, projectName, checkout, git, conte
   const search = useMemo(() => parseSearch(text), [text]);
   const scope = useMemo<HistoryScope>(() => shownRef ? { kind: "ref", ...shownRef } : { kind: preferences.scope }, [shownRef, preferences.scope]);
   // What a branch has of its own: without the commits of the main branch, or for the main branch itself, nothing to leave out.
-  const main = overview.defaultBranch ?? overview.branches.find(branch => branch.name === "main" || branch.name === "master")?.name ?? null;
-  const base = shownRef && main && shownRef.reference !== main && shownRef.reference !== main.slice(main.indexOf("/") + 1) ? main : null;
-  const query = useMemo<HistoryQuery>(() => ({ scope, firstParent, exclude: own ? base : null, search }), [scope, firstParent, own, base, search]);
+  const local = overview.branches.find(branch => branch.name === "main" || branch.name === "master")?.name ?? null;
+  const main = overview.defaultBranch ?? local, mainRef = overview.defaultBranch ? remoteRef(overview.defaultBranch) : local ? headRef(local) : null;
+  const isMain = !!main && (shownRef?.reference === mainRef || !!overview.defaultBranch && shownRef?.reference === headRef(splitRemoteBranch(main, overview.remotes.map(remote => remote.name)).branch));
+  const base = shownRef && !isMain ? main : null;
+  const query = useMemo<HistoryQuery>(() => ({ scope, firstParent, exclude: own && base ? mainRef : null, search }), [scope, firstParent, own, base, mainRef, search]);
   const history = useHistory({ api, epoch, projectId: tab.projectId, checkout, query, tips: overview.tipsRevision, visible });
   const { commits } = history;
   // What a search found is not joined by lines, and the changes that are not committed are on top of the checkout alone.
   const flat = searching(search);
-  const onHead = !shownRef || shownRef.reference === overview.branch && !overview.detached;
+  const onHead = !shownRef || shownRef.reference === headRef(overview.branch ?? "") && !overview.detached;
   const uncommitted = !flat && onHead ? git.uncommitted : null;
-  const graph = useGraph(commits, flat || !onHead ? null : overview.head, !!uncommitted, firstParent);
+  const graph = useGraph(flat ? noCommits : commits, flat || !onHead ? null : overview.head, !!uncommitted, firstParent);
   const badges = useMemo(() => badgesByCommit(overview), [overview]);
   // The commits the current branch is known to have: from its last one down, as far as the history was read.
   const mine = useMemo(() => {

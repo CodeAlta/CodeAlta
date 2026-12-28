@@ -6,8 +6,12 @@ namespace CodeAlta.Desktop.Rpc;
 /// <summary>An action of the Git view as git is run for it.</summary>
 /// <param name="Runs">The arguments of each run of git, in order; the next one runs only when the one before succeeded.</param>
 /// <param name="MovesCheckout">It changes the files or the branch of the checkout: it waits while a session is at work there.</param>
-/// <param name="Network">It talks to a remote: it can be stopped.</param>
-internal sealed record GitActionPlan(IReadOnlyList<string[]> Runs, bool MovesCheckout = false, bool Network = false);
+/// <param name="Network">It talks to a remote.</param>
+internal sealed record GitActionPlan(IReadOnlyList<string[]> Runs, bool MovesCheckout = false, bool Network = false)
+{
+    /// <summary>Gets whether it is only about a remote: it leaves the checkout alone, and can be stopped.</summary>
+    public bool RemoteOnly => Network && !MovesCheckout;
+}
 
 /// <summary>
 /// Turns what a page asks for into the arguments of git. Every name is checked first: nothing a page sends can become an
@@ -44,11 +48,9 @@ internal static class ProjectGitActions
                 string[]? how = request.Mode switch { null or "ff" => ["--ff-only", "--no-rebase"], "merge" => ["--no-rebase", "--ff", "--no-edit"], "rebase" => ["--rebase"], _ => null };
                 return how is null ? null : new([["pull", .. how, .. Autostash(request)]], MovesCheckout: true, Network: true);
             case "push":
-                // Without a branch, git's own rules decide where the current one goes; a named one goes to the branch of the same name.
-                string[] lease = request.Force ? ["--force-with-lease"] : [];
-                if (name is null) return new([["push", .. lease]], Network: true);
-                return IsBranch(name) && IsRemote(remote)
-                    ? new([["push", .. lease, .. request.SetUpstream ? (string[])["--set-upstream"] : [], "--", remote!, $"refs/heads/{name}:refs/heads/{name}"]], Network: true) : null;
+                // Published on a remote under its own name. One that follows a branch already is pushed there, with `Push`.
+                return IsBranch(name) && IsRemote(remote) && !request.Force
+                    ? new([["push", .. request.SetUpstream ? (string[])["--set-upstream"] : [], "--", remote!, $"refs/heads/{name}:refs/heads/{name}"]], Network: true) : null;
             case "remoteBranchDelete":
                 return IsBranch(name) && IsRemote(remote) ? new([["push", "--delete", "--", remote!, "refs/heads/" + name]], Network: true) : null;
             case "branchCreate":
@@ -61,7 +63,7 @@ internal static class ProjectGitActions
                 return IsBranch(name) ? new([["branch", request.Force ? "-D" : "-d", "--", name!]]) : null;
             case "branchUpstream":
                 if (!IsBranch(name)) return null;
-                return target is null ? new([["branch", "--unset-upstream", name!]]) : IsBranch(target) ? new([["branch", "--set-upstream-to=" + target, name!]]) : null;
+                return target is null ? new([["branch", "--unset-upstream", name!]]) : IsRevision(target) ? new([["branch", "--set-upstream-to=" + target, name!]]) : null;
             case "checkoutCommit":
                 return IsCommit(target) ? new([["switch", "--detach", target!]], MovesCheckout: true) : null;
             case "merge":
@@ -102,6 +104,17 @@ internal static class ProjectGitActions
         static string[] Autostash(ProjectGitActionRequest request) => request.Autostash ? ["--autostash"] : [];
     }
 
+    /// <summary>
+    /// The push of one branch to the one it follows. Both are named whole: without them, <c>push.default</c> or the refspecs
+    /// of the remote could send other branches along, and a force would overwrite those too.
+    /// </summary>
+    /// <param name="branch">The local branch.</param>
+    /// <param name="remote">The remote of the branch it follows.</param>
+    /// <param name="destination">The full name of that branch on the remote, which can be another name than its own.</param>
+    /// <param name="expected">To replace what the remote has: the only commit that may be replaced. Null for a push that only adds.</param>
+    internal static GitActionPlan Push(string branch, string remote, string destination, string? expected)
+        => new([["push", .. expected is null ? (string[])[] : [$"--force-with-lease={destination}:{expected}"], "--", remote, $"refs/heads/{branch}:{destination}"]], Network: true);
+
     /// <summary>The run that continues, skips a commit of, or aborts the operation a checkout stopped in; null when git has none.</summary>
     internal static string[]? OperationArguments(string kind, string step) => (kind, step) switch
     {
@@ -136,6 +149,7 @@ internal static class ProjectGitActions
             : Says("nothing to commit") || Says("no changes added to commit") || Says("nothing added to commit") ? "nothing"
             : Says("Please tell me who you are") || Says("empty ident name") || Says("unable to auto-detect email") ? "no_identity"
             : Says("already exists") ? "exists"
+            : Says("did not match any file(s) known to git") ? "changed"
             : "failed";
     }
 

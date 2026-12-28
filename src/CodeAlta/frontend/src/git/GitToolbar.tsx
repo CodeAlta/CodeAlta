@@ -5,8 +5,8 @@ import { changeFileName, changeFolder } from "../changes/projectChanges";
 import type { MessageKey } from "../localization";
 import { sessionTime } from "../sessionTime";
 import { useShellLanguage } from "../shellLanguage";
-import { confirmForcePush, currentName, heldBy, pushBranch, type GitContext } from "./gitCommands";
-import { gitStatusText, operationSteps, operationTitle, type GitMode, type GitPreferences } from "./gitModel";
+import { confirmForcePush, currentName, heldBy, pushAction, pushBranch, type GitContext } from "./gitCommands";
+import { gitStatusText, operationSteps, operationTitle, type GitMode } from "./gitModel";
 import { leavesOperation } from "./GitForm";
 import type { GitOutcome, GitRepositoryState, RunningAction } from "./useGit";
 
@@ -21,29 +21,28 @@ const pulls = [["ff", "Fast-forward only"], ["merge", "Merge when they diverged"
 
 /**
  * The actions of the header, in both views: commit, fetch, pull and push the current branch, and what makes something new.
- * Pull does it the way that was chosen last; push publishes a branch that follows none.
+ * Pull only moves the branch forward: the other ways are chosen each time. Push publishes a branch that follows none.
  */
-export function GitTools({ context, git, preferences, update }: { context: GitContext; git: GitRepositoryState; preferences: GitPreferences; update: (change: Partial<GitPreferences>) => void }) {
+export function GitTools({ context, git }: { context: GitContext; git: GitRepositoryState }) {
   const { t, locale } = useShellLanguage();
   const { overview, open, perform } = context;
   const running = git.running, branch = overview.branches.find(item => item.current) ?? null, held = heldBy(overview, t), remote = overview.remotes.length > 0;
   const busy = (action: string) => running?.action === action;
   const icon = (action: string, name: "fetch" | "pull" | "push" | "commit") => busy(action) ? <ActivitySpinner size={14} /> : <AppIcon name={name} size={14} />;
   const follows = !!branch?.upstream && !branch.gone;
-  const pull = (mode: GitPreferences["pull"]) => { update({ pull: mode }); perform({ action: "pull", mode, autostash: mode === "rebase" }, t("Pulling {name}…", { name: currentName(overview) }), t("Pulled {name}", { name: currentName(overview) })); };
+  const pull = (mode: typeof pulls[number][0]) => perform({ action: "pull", mode, autostash: mode === "rebase" }, t("Pulling {name}…", { name: currentName(overview) }), t("Pulled {name}", { name: currentName(overview) }));
   const fetch = (prune: boolean) => perform({ action: "fetch", prune }, t("Fetching…"), t("Fetched"));
   const fetched = overview.lastFetchedAt ? t("Last fetched {time}", { time: sessionTime(overview.lastFetchedAt, locale).label }) : t("Never fetched");
-  const pullLabel = t(pulls.find(([mode]) => mode === preferences.pull)![1]);
   const publish = () => { if (branch) open({ kind: "publish", branch: branch.name }); };
   return <span className="git-tools" role="group" aria-label={t("Git actions")}>
     <Button variant="minimal" size="small" className="git-tool" icon={icon("commit", "commit")} disabled={!git.uncommitted || !!held || !!running} title={held ?? t("Commit the changes")} aria-label={t("Commit…")} onClick={() => open({ kind: "commit", amend: false })}><span className="git-label">{t("Commit…")}</span></Button>
     <Button variant="minimal" size="small" className="git-tool" icon={icon("fetch", "fetch")} disabled={!remote || !!running} title={`${t("Fetch every remote")}\n${fetched}`} aria-label={t("Fetch")} onClick={() => fetch(false)}><span className="git-label">{t("Fetch")}</span></Button>
     <ButtonGroup className="git-split">
-      <Button variant="minimal" size="small" className="git-tool" icon={icon("pull", "pull")} disabled={!follows || !!held || !!running} title={held ?? (follows ? `${t("Pull from {upstream}", { upstream: branch.upstream! })}\n${pullLabel}` : t("The branch follows no branch of a remote yet: publish it first."))} aria-label={t("Pull")} onClick={() => pull(preferences.pull)}>
+      <Button variant="minimal" size="small" className="git-tool" icon={icon("pull", "pull")} disabled={!follows || !!held || !!running} title={held ?? (follows ? `${t("Pull from {upstream}", { upstream: branch.upstream! })}\n${t("Fast-forward only")}` : t("The branch follows no branch of a remote yet: publish it first."))} aria-label={t("Pull")} onClick={() => pull("ff")}>
         <span className="git-label">{t("Pull")}</span>{!!branch?.behind && <span className="git-badge">{branch.behind}</span>}</Button>
       <PopoverNext placement="bottom-end" content={<Menu aria-label={t("How to pull")}>
         <MenuDivider title={t("How to pull")} />
-        {pulls.map(([mode, label]) => <MenuItem key={mode} roleStructure="listoption" selected={preferences.pull === mode} text={t(label)} onClick={() => pull(mode)} />)}
+        {pulls.map(([mode, label]) => <MenuItem key={mode} text={t(label)} onClick={() => pull(mode)} />)}
       </Menu>}><Button variant="minimal" size="small" className="git-caret" disabled={!follows || !!held || !!running} icon={<AppIcon name="chevronDown" size={12} />} aria-label={t("How to pull")} title={t("How to pull")} /></PopoverNext>
     </ButtonGroup>
     <ButtonGroup className="git-split">
@@ -51,13 +50,13 @@ export function GitTools({ context, git, preferences, update }: { context: GitCo
         onClick={() => { if (follows) pushBranch(context, branch, false); else publish(); }}><span className="git-label">{follows || !branch ? t("Push") : t("Publish…")}</span>{!!branch?.ahead && follows && <span className="git-badge">{branch.ahead}</span>}</Button>
       <PopoverNext placement="bottom-end" content={<Menu aria-label={t("How to push")}>
         <MenuItem disabled={!follows} icon={<AppIcon name="push" size={14} />} text={t("Push")} onClick={() => { if (branch) pushBranch(context, branch, false); }} />
-        <MenuItem disabled={!follows} intent="danger" icon={<AppIcon name="push" size={14} />} text={t("Force push with lease…")} onClick={() => { if (branch) confirmForcePush(context, branch); }} />
+        <MenuItem disabled={!branch || !pushAction(overview, branch, true)} intent="danger" icon={<AppIcon name="push" size={14} />} text={t("Force push with lease…")} onClick={() => { if (branch) confirmForcePush(context, branch); }} />
         <MenuItem icon={<AppIcon name="cloud" size={14} />} text={t("Publish…")} onClick={publish} />
       </Menu>}><Button variant="minimal" size="small" className="git-caret" disabled={!branch || !remote || !!running} icon={<AppIcon name="chevronDown" size={12} />} aria-label={t("How to push")} title={t("How to push")} /></PopoverNext>
     </ButtonGroup>
     <PopoverNext placement="bottom-end" content={<Menu aria-label={t("More git actions")}>
       <MenuItem disabled={!overview.head} icon={<AppIcon name="branchPlus" size={14} />} text={t("Create a branch…")} onClick={() => open({ kind: "branch", target: null, label: currentName(overview) })} />
-      <MenuItem disabled={!overview.head} icon={<AppIcon name="worktree" size={14} />} text={t("Create a worktree…")} onClick={() => open({ kind: "worktree", branch: null, base: null, label: null })} />
+      <MenuItem disabled={!overview.head || !context.canAddWorktree} icon={<AppIcon name="worktree" size={14} />} text={t("Create a worktree…")} onClick={() => open({ kind: "worktree", branch: null, base: null, label: null })} />
       <MenuItem disabled={!overview.head} icon={<AppIcon name="tag" size={14} />} text={t("Create a tag…")} onClick={() => open({ kind: "tag", target: null, label: currentName(overview) })} />
       <MenuDivider />
       <MenuItem disabled={!git.uncommitted || !!held} icon={<AppIcon name="archive" size={14} />} text={t("Stash the changes…")} onClick={() => open({ kind: "stash" })} />

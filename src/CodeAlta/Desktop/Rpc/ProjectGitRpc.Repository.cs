@@ -20,6 +20,7 @@ internal sealed partial class ProjectGitService
 
     private const int MaximumSearchWords = 12;
     private const int MaximumSnapshots = 32;
+    private const int MaximumEventCommits = 500;
 
     // The commits a walk started from, by the name its first page gave them: the next pages go on from the same ones,
     // whatever was committed or fetched meanwhile.
@@ -48,11 +49,14 @@ internal sealed partial class ProjectGitService
         var head = await HeadAsync(folder, cancellationToken).ConfigureAwait(false);
         if (Text(await refs.ConfigureAwait(false)) is not { } listed) return new("git_failed") { ProjectId = repository.ProjectId, Repositories = repository.Repositories };
 
+        // Conflicts that could not be read are not "none": the page would offer to commit.
+        if (Text(await unmerged.ConfigureAwait(false)) is not { } conflicted) return new("git_failed") { ProjectId = repository.ProjectId, Repositories = repository.Repositories };
+
         var list = ProjectGitRefs.Parse(listed, Text(await track.ConfigureAwait(false)), repository.Detached ? null : repository.Branch);
         // Git answers with an error where there is no remote: that is no remote, not a failure.
         var remoteList = ProjectGitRefs.ParseRemotes(Text(await remotes.ConfigureAwait(false)) ?? "");
         var stashList = ProjectGitRefs.ParseStashes(Text(await stashes.ConfigureAwait(false)) ?? "");
-        var conflicts = ProjectGitRefs.ParseUnmerged(Text(await unmerged.ConfigureAwait(false)) ?? "");
+        var conflicts = ProjectGitRefs.ParseUnmerged(conflicted);
         var operation = ProjectGitRefs.ReadOperation(repository.GitDirectory);
         var busy = Busy(folder);
         var fetched = LastFetch(repository);
@@ -91,15 +95,15 @@ internal sealed partial class ProjectGitService
         // A repository without a commit has no history, which is no failure.
         if (starts.Length == 0) { yield return ProjectGitHistoryEvent.End("ok", snapshot); yield break; }
 
-        // A searched text that is the name of a commit finds that commit first, wherever it is.
-        if (query.Skip == 0 && request.Words is [{ } word] && IsAbbreviatedId(word) && await NamedAsync(repository.WorkTree, word, cancellationToken).ConfigureAwait(false) is { } named)
+        // A searched text that is the id of a commit finds that commit first, when it is part of what is searched.
+        if (query.Skip == 0 && request.Words is [{ } word] && IsAbbreviatedId(word) && await NamedAsync(repository.WorkTree, word, query, starts, cancellationToken).ConfigureAwait(false) is { } named)
             yield return new("commits") { Commits = [named] };
 
         var given = 0;
         var more = false;
         string? failure = null;
         await using var groups = ProjectGitHistory.WalkAsync(repository.WorkTree, query, starts, cancellationToken).GetAsyncEnumerator(cancellationToken);
-        while (!more)
+        while (true)
         {
             try
             {
@@ -111,13 +115,12 @@ internal sealed partial class ProjectGitService
                 break;
             }
 
-            var group = groups.Current;
-            if (given + group.Length > query.Limit) { group = group[..(query.Limit - given)]; more = true; }
-            given += group.Length;
-            if (group.Length > 0) yield return new("commits") { Commits = group };
+            if (groups.Current.Length == 0) { more = true; break; }
+            given += groups.Current.Length;
+            foreach (var part in groups.Current.Chunk(MaximumEventCommits)) yield return new("commits") { Commits = part };
         }
 
-        yield return ProjectGitHistoryEvent.End(failure ?? "ok", snapshot, more);
+        yield return ProjectGitHistoryEvent.End(failure ?? "ok", snapshot, more, query.Skip + given);
     }
 
     /// <summary>Returns the whole message of a commit, who wrote and who committed it, and its parents.</summary>
@@ -206,10 +209,30 @@ internal sealed partial class ProjectGitService
         => (expression || IsRevision(revision)) && Line(await RunAsync(workTree, ["rev-parse", "--verify", "--quiet", "--end-of-options", revision + "^{commit}"], MaximumHeadBytes, cancellationToken).ConfigureAwait(false)) is { } id
             && ProjectGitChanges.IsObjectId(id) ? id : null;
 
-    private async Task<ProjectGitHistoryCommit?> NamedAsync(string workTree, string id, CancellationToken cancellationToken)
-        => await ResolveAsync(workTree, id, cancellationToken).ConfigureAwait(false) is { } commit
-            && Text(await RunAsync(workTree, ["log", "-1", "--no-show-signature", "--no-color", "--format=%H%x1f%h%x1f%P%x1f%an%x1f%cI%x1f%s", commit, "--"], MaximumListBytes, cancellationToken).ConfigureAwait(false)) is { } record
-            ? ProjectGitHistory.Parse(record) : null;
+    // The commit an id names, when the history that is searched has it and it matches the author and the path.
+    private async Task<ProjectGitHistoryCommit?> NamedAsync(string workTree, string id, GitHistoryQuery query, IReadOnlyList<string> starts, CancellationToken cancellationToken)
+    {
+        // Such a text can also be the name of a branch, which is not what is searched.
+        if (await ResolveAsync(workTree, id, cancellationToken).ConfigureAwait(false) is not { } commit || !commit.StartsWith(id, StringComparison.OrdinalIgnoreCase)
+            || await FirstAsync([commit], query with { Words = [], Author = null, PathSpecs = [] }).ConfigureAwait(false) is not { } found) return null;
+        // With its parents left out, the walk is this commit alone.
+        if ((query.Author is not null || query.PathSpecs.Count > 0) && await FirstAsync([commit, .. found.Parents.Select(static parent => "^" + parent)], query with { Words = [] }).ConfigureAwait(false) is null) return null;
+        var from = starts.Where(static start => start[0] != '^').ToArray();
+        // Nothing is left of the commit without the history of the starts: they have it.
+        if (await FirstAsync([commit, .. from.Select(static start => "^" + start)]).ConfigureAwait(false) is not null) return null;
+        foreach (var left in starts.Where(static start => start[0] == '^')) if (await FirstAsync([commit, left]).ConfigureAwait(false) is null) return null;
+        if (!query.FirstParent) return found;
+        await foreach (var group in ProjectGitHistory.WalkAsync(workTree, new(true, [], null, [], 0, int.MaxValue / 2), found.Parents is [var parent, ..] ? [.. from, "^" + parent] : from, cancellationToken).ConfigureAwait(false))
+            if (Array.Exists(group, other => other.Id == commit)) return found;
+        return null;
+
+        async Task<ProjectGitHistoryCommit?> FirstAsync(IReadOnlyList<string> walk, GitHistoryQuery? of = null)
+        {
+            await foreach (var group in ProjectGitHistory.WalkAsync(workTree, (of ?? new(false, [], null, [], 0, 1)) with { Skip = 0, Limit = 1, FirstParent = false }, walk, cancellationToken).ConfigureAwait(false))
+                return group.Length > 0 ? group[0] : null;
+            return null;
+        }
+    }
 
     /// <summary>Whether a text names a commit by its first digits: four at least, as git asks.</summary>
     internal static bool IsAbbreviatedId(string text) => text.Length is >= 4 and <= 64 && !text.AsSpan().ContainsAnyExcept("0123456789abcdefABCDEF");
@@ -379,8 +402,8 @@ internal sealed record ProjectGitConflict(string Path, bool Ours, bool Theirs);
 /// <param name="Author">A text the name or the address of the author holds.</param>
 /// <param name="Path">A path the commits changed, or a part of one.</param>
 /// <param name="Snapshot">What the first page answered: the next pages go on from the same commits.</param>
-/// <param name="Skip">The commits given by the pages before.</param>
-/// <param name="Limit">The commits of this page.</param>
+/// <param name="Skip">What the page before answered as <see cref="ProjectGitHistoryEvent.Next"/>.</param>
+/// <param name="Limit">The commits of this page; those of the same second as the last one come with it.</param>
 internal sealed record ProjectGitHistoryRequest(string? ExpectedEpoch, string? ProjectId, string? Worktree, string? Scope, string? Reference = null, string? Exclude = null, bool FirstParent = false,
     string[]? Words = null, string? Author = null, string? Path = null, string? Snapshot = null, int Skip = 0, int Limit = 200);
 
@@ -403,7 +426,10 @@ internal sealed record ProjectGitHistoryEvent(string Kind)
     /// <summary>Gets whether there are older commits.</summary>
     public bool More { get; init; }
 
-    internal static ProjectGitHistoryEvent End(string status, string? snapshot = null, bool more = false) => new("end") { Status = status, Snapshot = snapshot, More = more };
+    /// <summary>Gets how many commits the next page skips. A page can hold more than it was asked for: commits of one second are not taken apart.</summary>
+    public int Next { get; init; }
+
+    internal static ProjectGitHistoryEvent End(string status, string? snapshot = null, bool more = false, int next = 0) => new("end") { Status = status, Snapshot = snapshot, More = more, Next = next };
 }
 
 /// <summary>A commit of the history.</summary>

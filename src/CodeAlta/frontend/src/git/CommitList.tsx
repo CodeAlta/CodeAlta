@@ -113,6 +113,25 @@ export function CommitList({ commits, rows, uncommitted, badges, head, selected,
   }, [measure]);
   useImperativeHandle(handle, () => ({ reveal, focus: () => scroller.current?.focus({ preventScroll: true }) }), [reveal]);
 
+  // Commits that come in above the ones in sight leave them where they are; at the top, the new ones are shown.
+  const before = useRef({ commits, first });
+  useLayoutEffect(() => {
+    const element = scroller.current, old = before.current;
+    before.current = { commits, first };
+    if (!element || old.commits === commits || element.scrollTop < commitRowHeight) return;
+    const at = Math.max(0, Math.floor(element.scrollTop / commitRowHeight) - old.first), rows = Math.ceil(element.clientHeight / commitRowHeight);
+    if (old.commits[at] === commits[at] && old.first === first) return;
+    // The first row in sight that is still there: a rebase makes others of the ones above it.
+    const places = new Map(commits.map((commit, index) => [commit.id, index]));
+    for (let index = at; index < Math.min(old.commits.length, at + rows); index++) {
+      const place = places.get(old.commits[index].id);
+      if (place === undefined) continue;
+      element.scrollTop += (place + first - index - old.first) * commitRowHeight;
+      measure();
+      return;
+    }
+  }, [commits, first, measure]);
+
   const start = Math.max(0, Math.floor(view.top / commitRowHeight) - overscan), end = Math.min(count, Math.ceil((view.top + view.height) / commitRowHeight) + overscan);
   // The width follows the lanes in sight and around: a part of the history with many of them does not push the rest aside.
   const lanes = rows ? laneCount(rows, start - 100, end + 100) : 0;

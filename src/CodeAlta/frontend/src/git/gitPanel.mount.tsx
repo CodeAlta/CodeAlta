@@ -7,6 +7,7 @@ import type { ChangesFocus } from "../changes/projectChanges";
 import type { FileTab } from "../fileTabs";
 import type { Worktree } from "../worktrees/worktrees";
 import { GitPanel } from "./GitPanel";
+import { GraphLayout } from "./graphLayout";
 
 const root = createRoot(document.getElementById("root")!);
 const id = (number: number, prefix = "a") => `${prefix}${number.toString(16).padStart(39, "0")}`;
@@ -36,19 +37,24 @@ const worktree = (path: string, change: Partial<Worktree> = {}): Worktree => ({ 
 const state = {
   overview: overview(),
   status: { status: "ok", changedFiles: 2, insertions: 5, deletions: 1 } as Record<string, unknown>,
+  /** More files changed than the list holds. */
+  truncated: false,
   files: [{ path: "src/app.ts", originalPath: null, status: "modified", insertions: 4, deletions: 1, binary: false, revision: "1" }, { path: "notes.md", originalPath: null, status: "untracked", insertions: 1, deletions: 0, binary: false, revision: "2" }],
   worktrees: [worktree("/code/app", { branch: "main", main: true, project: true }), worktree("/trees/app/docs", { branch: "docs" })],
   /** What the view asked: the pages of the history, how many of them were stopped, the actions and what the other calls were given. */
-  pages: [] as ProjectGitHistoryRequest[], stopped: 0, actions: [] as Partial<ProjectGitActionRequest>[], calls: [] as unknown[], checkouts: [] as (string | null)[],
+  pages: [] as ProjectGitHistoryRequest[], stopped: 0, laidOut: 0, actions: [] as Partial<ProjectGitActionRequest>[], calls: [] as unknown[], checkouts: [] as (string | null)[],
   /** The answers of the next actions, by name; `ok` for the others. */
   answers: {} as Record<string, { status: string; message: string | null }>,
   /** Holds the history before its first commit, or the next action, until the test lets it go on. */
   holdHistory: false, holdAction: false, release: () => { },
 };
+// How many commits the graph was laid out for.
+const add = GraphLayout.prototype.add;
+GraphLayout.prototype.add = function (commits) { state.laidOut += commits.length; return add.call(this, commits); };
 const held = (signal?: AbortSignal) => new Promise<void>((resolve, reject) => { state.release = resolve; signal?.addEventListener("abort", () => reject(new DOMException("Stopped", "AbortError"))); });
 const matches = (request: ProjectGitHistoryRequest) => {
   const words = request.words ?? [];
-  const from = request.scope === "ref" ? request.reference === "feature/search" ? id(0, "c") : request.reference === "old" ? id(400) : id(0) : null;
+  const from = request.scope === "ref" ? request.reference === "refs/heads/feature/search" ? id(0, "c") : request.reference === "refs/heads/old" ? id(400) : id(0) : null;
   const reached = new Set<string>(from ? [from] : request.scope === "head" ? [id(0)] : []);
   return history.filter(item => {
     if (reached.size) { if (!reached.has(item.id)) return false; for (const parent of request.firstParent ? item.parents.slice(0, 1) : item.parents) reached.add(parent); }
@@ -66,8 +72,8 @@ const api = {
     return (async function* (): AsyncGenerator<ProjectGitHistoryEvent> {
       if (state.holdHistory) await held(options.signal);
       const found = matches(request), page = found.slice(request.skip, request.skip + request.limit);
-      for (let at = 0; at < page.length; at += 100) yield { kind: "commits", commits: page.slice(at, at + 100), status: null, more: false, snapshot: null };
-      yield { kind: "end", commits: null, status: "ok", more: found.length > request.skip + request.limit, snapshot: "s" };
+      for (let at = 0; at < page.length; at += 100) yield { kind: "commits", commits: page.slice(at, at + 100), status: null, more: false, snapshot: null, next: 0 };
+      yield { kind: "end", commits: null, status: "ok", more: found.length > request.skip + request.limit, snapshot: "s", next: request.skip + page.length };
     })();
   },
   commit: async (request: { commit: string }) => { const found = history.find(item => item.id === request.commit) ?? commit(request.commit, "WIP on main", [id(0)], 3);
@@ -82,7 +88,7 @@ const api = {
     commits: [0, 1, 2].map(index => ({ id: id(index), shortId: id(index).slice(0, 9), author: "Ada", time: time(index), message: `Step ${index}\n\nThe body ${index}`, published: index === 2 })) }; },
   rebaseInteractive: async (request: unknown) => { state.calls.push(request); return { status: "ok", message: null }; },
   changes: async (request: { comparison?: string; commit?: string }) => ({ status: "ok", projectId: "p", revision: `c:${request.comparison}:${request.commit ?? ""}`, root: "/code/app", prefix: "", branch: "main", detached: false,
-    comparison: request.comparison ?? "head", baseReference: null, baseAhead: null, files: state.files, insertions: 5, deletions: 1, truncated: false }),
+    comparison: request.comparison ?? "head", baseReference: null, baseAhead: null, files: state.files, insertions: 5, deletions: 1, truncated: state.truncated }),
   commits: async () => ({ status: "ok", projectId: "p", revision: "c", commits: [], more: false }),
   file: async (request: { path: string }) => ({ status: "ok", projectId: "p", path: request.path, revision: "f", originalState: "text", modifiedState: "text", original: "before\n", modified: "after\n" }),
 };
@@ -96,7 +102,7 @@ const trees = {
 
 let host = { width: 1240, height: 720 };
 const fixture = {
-  state, id, overviewOf: overview,
+  state, id, history, commit, overviewOf: overview,
   show(request: ChangesFocus | null = null, size = host) {
     host = size;
     const tab: FileTab = { projectId: "p", projectPath: "/code/app", view: "changes" };
