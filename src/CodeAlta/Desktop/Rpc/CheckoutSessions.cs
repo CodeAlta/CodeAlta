@@ -126,6 +126,16 @@ internal static class CheckoutSessions
         return checkouts;
     }
 
+    /// <summary>
+    /// Whether a session is at work in a checkout, whose files and branch are then left to it. A session working in a
+    /// folder that is no repository may be editing any repository directly below it.
+    /// </summary>
+    /// <param name="working">The sessions at work.</param>
+    /// <param name="checkout">The root of the checkout.</param>
+    internal static bool IsBusy(IReadOnlyList<SessionWorkFolder> working, string checkout)
+        => BusyCheckouts(working).Contains(checkout)
+            || working.Any(session => GitWorktreeService.IsWithin(checkout, session.Folder) && NestedGitRepositories.IsRoot(session.Folder, checkout));
+
     /// <summary>The checkouts the sessions of the catalog work in, by the folder each records, as the join counts them.</summary>
     /// <param name="worktrees">The checkouts git lists.</param>
     /// <param name="sessions">The sessions of the catalog.</param>

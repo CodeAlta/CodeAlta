@@ -151,6 +151,25 @@ internal sealed class WorktreesService
     }
 
     /// <summary>
+    /// Creates a worktree of a project's repository where the settings place them: on a new branch, or on one that exists
+    /// and no other checkout is on.
+    /// </summary>
+    [NeoRpcMethod("create", TimeoutMilliseconds = 600_000)]
+    public async Task<WorktreeCreateResponse> CreateAsync(WorktreeCreateRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var (root, refusal) = await OpenAsync(request.ExpectedEpoch, request.ProjectId, allowArchived: false, cancellationToken).ConfigureAwait(false);
+        if (root is null) return new(refusal);
+        if (request.Branch is not null && !GitWorktreeService.IsReferenceName(request.Branch) || request.Base is not null && !GitWorktreeService.IsReferenceName(request.Base)
+            || request.Existing && (request.Branch is null || request.Base is not null)) return new("invalid_request");
+        if (await _projects!.GetByIdAsync(request.ProjectId!, cancellationToken).ConfigureAwait(false) is not { } project) return new("unknown_project");
+        // Not the caller's token: a page that goes away does not leave half a checkout.
+        var made = request.Existing ? await _worktrees!.CreateOnBranchAsync(project, request.Branch!, CancellationToken.None).ConfigureAwait(false)
+            : await _worktrees!.CreateAsync(project, request.Base, request.Branch, progress: null, withoutHooks: false, CancellationToken.None).ConfigureAwait(false);
+        return new(made.Status, made.Message ?? made.Warning, made.Folder, made.Name, made.Branch);
+    }
+
+    /// <summary>
     /// Lists every checkout git knows for a project's repository, the main one first, each with what protects it
     /// from removal and with the sessions of the catalog that record it. A checkout no session records any more
     /// is listed like the others: its last use is not known.
@@ -465,13 +484,7 @@ internal sealed class WorktreesService
     // its folder: a worktree placed inside the repository is not the repository's own checkout.
     private HashSet<string> BusyCheckouts() => CheckoutSessions.BusyCheckouts(_busy!());
 
-    // A session working in a non-git folder may be editing any repository directly below it.
-    private bool BranchBusy(string checkout)
-    {
-        var working = _busy!();
-        return CheckoutSessions.BusyCheckouts(working).Contains(checkout)
-            || working.Any(session => GitWorktreeService.IsWithin(checkout, session.Folder) && NestedGitRepositories.IsRoot(session.Folder, checkout));
-    }
+    private bool BranchBusy(string checkout) => CheckoutSessions.IsBusy(_busy!(), checkout);
 
     // The checkouts the sessions of the catalog work in now; null when the catalog cannot be read.
     private async Task<HashSet<string>?> UsedNowAsync(IReadOnlyList<GitWorktree> worktrees)
@@ -558,6 +571,25 @@ internal sealed record WorktreeItem(string Path, string Name, string? Branch, st
     /// </summary>
     public bool FolderMissing { get; init; }
 }
+
+/// <summary>Asks to create a worktree.</summary>
+/// <param name="ExpectedEpoch">The host epoch the page believes it is talking to.</param>
+/// <param name="ProjectId">The project; required.</param>
+/// <param name="Branch">The branch it is on; a new one gets a name of its own when null.</param>
+/// <param name="Existing">The branch exists; it is created otherwise.</param>
+/// <param name="Base">The branch or commit a new branch starts from; the commit the project is on when null.</param>
+internal sealed record WorktreeCreateRequest(string? ExpectedEpoch, string? ProjectId, string? Branch, bool Existing = false, string? Base = null);
+
+/// <summary>
+/// <c>ok</c> with the worktree, or why there is none: <c>branch_exists</c>, <c>invalid_branch</c>, <c>not_found</c>, <c>no_commit</c>, <c>not_repository</c>,
+/// <c>git_unavailable</c>, <c>timeout</c>, <c>failed</c>, or a refusal of the request.
+/// </summary>
+/// <param name="Status">The outcome code.</param>
+/// <param name="Message">What git said, when it refused, or could not do all of it.</param>
+/// <param name="Folder">The folder of the project in the new checkout.</param>
+/// <param name="Name">The name of the worktree.</param>
+/// <param name="Branch">The branch it is on.</param>
+internal sealed record WorktreeCreateResponse(string Status, string? Message = null, string? Folder = null, string? Name = null, string? Branch = null);
 
 /// <summary>Asks to remove a worktree.</summary>
 /// <param name="ExpectedEpoch">The host epoch the page believes it is talking to.</param>

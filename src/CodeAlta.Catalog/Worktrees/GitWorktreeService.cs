@@ -278,8 +278,28 @@ public sealed class GitWorktreeService
     /// <returns>The worktree, or why none was created.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="project"/> is null.</exception>
     /// <exception cref="OperationCanceledException">The token was canceled.</exception>
-    public async Task<GitWorktreeCreation> CreateAsync(ProjectDescriptor project, string? baseReference, string? branchName, Action<GitWorktreeProgress>? progress,
+    public Task<GitWorktreeCreation> CreateAsync(ProjectDescriptor project, string? baseReference, string? branchName, Action<GitWorktreeProgress>? progress,
         bool withoutHooks, CancellationToken cancellationToken = default)
+        => CreateAsync(project, baseReference, branchName, progress, withoutHooks, existingBranch: false, cancellationToken);
+
+    /// <summary>
+    /// Creates a worktree for a project on a branch that exists, instead of a new one. The branch is not one made here: it
+    /// stays when the worktree goes. A branch another checkout is on is refused by git, whose message is given.
+    /// </summary>
+    /// <param name="project">The project; its folder is in a git repository.</param>
+    /// <param name="branchName">The local branch.</param>
+    /// <param name="cancellationToken">Stops waiting; a checkout that started is stopped with it.</param>
+    /// <returns>The worktree, or why none was created; <c>not_found</c> when there is no such branch.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="project"/> or <paramref name="branchName"/> is null.</exception>
+    /// <exception cref="OperationCanceledException">The token was canceled.</exception>
+    public Task<GitWorktreeCreation> CreateOnBranchAsync(ProjectDescriptor project, string branchName, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(branchName);
+        return CreateAsync(project, null, branchName, progress: null, withoutHooks: false, existingBranch: true, cancellationToken);
+    }
+
+    private async Task<GitWorktreeCreation> CreateAsync(ProjectDescriptor project, string? baseReference, string? branchName, Action<GitWorktreeProgress>? progress,
+        bool withoutHooks, bool existingBranch, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(project);
         // A folder of hooks that cannot exist: git finds none there.
@@ -351,7 +371,18 @@ public sealed class GitWorktreeService
                 EnsureIgnored(parent);
             }
 
-            if (branchName is not null)
+            if (existingBranch)
+            {
+                var found = await _run(root, ["show-ref", "--verify", "--quiet", Heads + branchName], ReadTimeout, cancellationToken).ConfigureAwait(false);
+                if (!found.Succeeded)
+                {
+                    return new("not_found");
+                }
+
+                name = FreeFolderName(FolderNameOfBranch(branchName!), parent);
+                branch = branchName!;
+            }
+            else if (branchName is not null)
             {
                 // Git's own rules for a branch name, which are more than what IsReferenceName checks.
                 var format = await _run(root, ["check-ref-format", "--branch", branchName], ReadTimeout, cancellationToken).ConfigureAwait(false);
@@ -390,13 +421,14 @@ public sealed class GitWorktreeService
             // Not tracking: a worktree that starts from a branch of a remote must not push to that branch. Its files
             // are checked out next, where git can say its progress.
             progress?.Invoke(new(GitWorktreeProgress.Add, branch));
-            var add = await _run(root, [.. hooks, "worktree", "add", "--no-track", "--no-checkout", "-b", branch, path, start], WriteTimeout, cancellationToken).ConfigureAwait(false);
+            string[] checkedOut = existingBranch ? [path, branch] : ["--no-track", "-b", branch, path, start];
+            var add = await _run(root, [.. hooks, "worktree", "add", "--no-checkout", .. checkedOut], WriteTimeout, cancellationToken).ConfigureAwait(false);
             if (!add.Succeeded)
             {
                 return new(StatusOf(add), Message(add));
             }
 
-            if (branchName is not null)
+            if (branchName is not null && !existingBranch)
             {
                 // Marks the branch as one made here: it goes with its worktree, and git deletes the mark with the branch.
                 // The configuration every worktree shares is written one creation at a time, as the submodules do, and
@@ -470,14 +502,17 @@ public sealed class GitWorktreeService
             return new("failed", Clean(exception.Message));
         }
 
-        // Removes the worktree that was added and its branch, whatever stopped its creation.
+        // Removes the worktree that was added and the branch made for it, whatever stopped its creation.
         async Task TakeAwayAsync()
         {
             await _writes.WaitAsync(CancellationToken.None).ConfigureAwait(false);
             try
             {
                 await _run(root, ["worktree", "remove", "--force", path], WriteTimeout, CancellationToken.None).ConfigureAwait(false);
-                await _run(root, ["branch", "-D", branch], ReadTimeout, CancellationToken.None).ConfigureAwait(false);
+                if (!existingBranch)
+                {
+                    await _run(root, ["branch", "-D", branch], ReadTimeout, CancellationToken.None).ConfigureAwait(false);
+                }
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
             {

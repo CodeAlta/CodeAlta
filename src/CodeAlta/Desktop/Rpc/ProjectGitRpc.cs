@@ -30,7 +30,7 @@ namespace CodeAlta.Desktop.Rpc;
 /// </para>
 /// </remarks>
 [NeoRpcService("projectGit", Version = 1)]
-internal sealed class ProjectGitService
+internal sealed partial class ProjectGitService
 {
     /// <summary>Largest part of <c>HEAD</c> or of a <c>.git</c> pointer file that is read.</summary>
     internal const int MaximumHeadBytes = 4096;
@@ -282,13 +282,13 @@ internal sealed class ProjectGitService
     // The repository of a project a request names, or why there is none to answer for. A request that names a
     // worktree is answered for that checkout: a worktree of the project or a repository under a non-git folder.
     private async Task<(Repository? Repository, string Refusal)> OpenAsync(string? expectedEpoch, string? requestedProject, string? worktree,
-        CancellationToken cancellationToken, bool includeSiblings = false)
+        CancellationToken cancellationToken, bool includeSiblings = false, bool forChange = false)
     {
         if (_projects is null || _run is null || _now is null) return (null, "unavailable");
         if (!string.Equals(expectedEpoch, _epoch, StringComparison.Ordinal)) return (null, "stale_epoch");
         if (requestedProject is not { } projectId) return (null, "invalid");
-        // Read-only information: an archived project is answered like any other.
-        var project = await SettingsProjectScope.ResolveAsync(_projects, projectId, allowArchived: true, cancellationToken).ConfigureAwait(false);
+        // Read-only information: an archived project is answered like any other, but nothing is changed in it.
+        var project = await SettingsProjectScope.ResolveAsync(_projects, projectId, allowArchived: !forChange, cancellationToken).ConfigureAwait(false);
         if (project.Root is not { } root) return (null, project.Status);
         try
         {
@@ -322,7 +322,7 @@ internal sealed class ProjectGitService
             // The project folder inside the work tree: empty for the work tree itself, otherwise ending with a slash.
             var relative = Path.GetRelativePath(workTree, Path.TrimEndingDirectorySeparator(Path.GetFullPath(root))).Replace('\\', '/');
             var prefix = relative is "." || relative.StartsWith("..", StringComparison.Ordinal) || Path.IsPathRooted(relative) ? "" : relative + "/";
-            return (new(projectId, workTree, prefix, branch!, detached, repositories), "ok");
+            return (new(projectId, workTree, prefix, branch!, detached, repositories, gitDirectory), "ok");
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or SecurityException)
         {
@@ -618,6 +618,15 @@ internal sealed class ProjectGitService
     /// <exception cref="OperationCanceledException">Canceled; the process and its children were stopped.</exception>
     internal static async Task<GitOutput?> RunGitAsync(string workTree, IReadOnlyList<string> arguments, int maximumBytes, CancellationToken cancellationToken)
     {
+        var run = await ProcessRunner.RunAsync(StartOf(workTree, arguments), Timeout.InfiniteTimeSpan, input: null, (process, token) => ReadAsync(process, maximumBytes, token), cancellationToken)
+            .ConfigureAwait(false);
+        // Git is not installed, or it failed; a list cut short is given whatever the exit code of the git that was ended.
+        return run.Status == ProcessRunStatus.Exited && (run.Output.Truncated || run.ExitCode == 0) ? run.Output : null;
+    }
+
+    /// <summary>How git is started to read a repository: in a work tree, without a shell, a prompt or a lock.</summary>
+    internal static ProcessStartInfo StartOf(string workTree, IReadOnlyList<string> arguments)
+    {
         // Paths are printed as they are, and a file name never starts a pager or an editor.
         var start = new ProcessStartInfo("git", ["-C", workTree, "-c", "core.quotepath=off", "--no-pager", .. arguments]) { WorkingDirectory = workTree };
         start.Environment["GIT_TERMINAL_PROMPT"] = "0";
@@ -625,10 +634,7 @@ internal sealed class ProjectGitService
         start.Environment["LC_ALL"] = "C";
         // The folder decides the repository, not variables inherited from the process that started the host.
         foreach (var inherited in (ReadOnlySpan<string>)["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]) start.Environment.Remove(inherited);
-        var run = await ProcessRunner.RunAsync(start, Timeout.InfiniteTimeSpan, input: null, (process, token) => ReadAsync(process, maximumBytes, token), cancellationToken)
-            .ConfigureAwait(false);
-        // Git is not installed, or it failed; a list cut short is given whatever the exit code of the git that was ended.
-        return run.Status == ProcessRunStatus.Exited && (run.Output.Truncated || run.ExitCode == 0) ? run.Output : null;
+        return start;
     }
 
     // At most maximumBytes of what git prints; what it says of its errors is read and dropped.
@@ -688,7 +694,7 @@ internal sealed class ProjectGitService
     private static bool Fresh(DateTimeOffset at, DateTimeOffset now, TimeSpan lifetime) => now - at is var age && age >= TimeSpan.Zero && age < lifetime;
 
     // The repository a request is answered for.
-    private sealed record Repository(string ProjectId, string WorkTree, string Prefix, string Branch, bool Detached, ProjectGitRepository[]? Repositories);
+    private sealed record Repository(string ProjectId, string WorkTree, string Prefix, string Branch, bool Detached, ProjectGitRepository[]? Repositories, string GitDirectory);
 
     // The reference a branch is compared with, the commit it left it at, and the commits it made since.
     private sealed record BranchBase(string Reference, string Commit, int Ahead);

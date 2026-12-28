@@ -2095,7 +2095,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         {
             OpenFrom = linkOpener.OpenAsync,
         });
-        builder.AddProjectGitService(new ProjectGitService(host.ProjectCatalog, epoch, state.ChangesView!));
+        builder.AddProjectGitService(new ProjectGitService(host.ProjectCatalog, epoch, state.ChangesView!) { BusySessions = host.RuntimeService.ListBusySessionFolders });
         // The window of the worktrees also names the sessions that record each checkout, and opens the code editor on one.
         builder.AddWorktreesService(new WorktreesService(worktrees, host.ProjectCatalog, state.WorktreeConfig, host.RuntimeService.ListBusySessionFolders, epoch,
             async token => (await host.WorkspaceReads.ReadSnapshotAsync(token).ConfigureAwait(false)).Sessions, diskFolders, state.EditorView!)

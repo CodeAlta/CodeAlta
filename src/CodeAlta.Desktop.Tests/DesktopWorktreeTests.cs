@@ -1546,6 +1546,30 @@ public sealed class DesktopWorktreeTests
     private static AgentSessionMetadata Recorded(string id, DateTimeOffset updated, string workspace, string? worktree = null)
         => new(id, updated.AddHours(-1), updated, id, WorkspacePath: workspace, ProviderKey: "codex", WorktreePath: worktree);
 
+    [TestMethod]
+    public async Task Create_ChecksOutANewBranchOrOneThatExists()
+    {
+        using var repository = await Repository.CreateAsync();
+        var project = await repository.Projects.UpsertFromPathAsync(repository.Root);
+        var service = repository.Service(static () => []);
+        await repository.GitAsync("branch", "topic");
+
+        var made = await service.CreateAsync(new(Epoch, project.Id, "feature/new", Base: "topic"), default);
+        Assert.AreEqual(("ok", "feature/new"), (made.Status, made.Branch), made.Message);
+        Assert.AreEqual("feature/new", (await repository.GitInAsync(made.Folder!, "branch", "--show-current")).Trim());
+
+        var existing = await service.CreateAsync(new(Epoch, project.Id, "topic", Existing: true), default);
+        Assert.AreEqual(("ok", "topic"), (existing.Status, existing.Branch), existing.Message);
+        Assert.IsTrue(File.Exists(Path.Combine(existing.Folder!, "readme.md")));
+
+        Assert.AreEqual("branch_exists", (await service.CreateAsync(new(Epoch, project.Id, "feature/new"), default)).Status);
+        Assert.AreNotEqual("ok", (await service.CreateAsync(new(Epoch, project.Id, "topic", Existing: true), default)).Status, "Another checkout is on it.");
+        Assert.AreEqual("topic", (await repository.GitAsync("branch", "--list", "topic", "--format=%(refname:short)")).Trim(), "A branch that was there is never deleted.");
+        Assert.AreNotEqual("ok", (await service.CreateAsync(new(Epoch, project.Id, "nowhere", Existing: true), default)).Status);
+        Assert.AreEqual("invalid_request", (await service.CreateAsync(new(Epoch, project.Id, "--force", Existing: true), default)).Status);
+        Assert.AreEqual("invalid_request", (await service.CreateAsync(new(Epoch, project.Id, null, Existing: true), default)).Status);
+    }
+
     private sealed class Repository : IDisposable
     {
         private Repository(string home)

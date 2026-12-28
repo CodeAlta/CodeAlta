@@ -96,18 +96,11 @@ internal static class ProjectGitChanges
         {
             var fields = record.Trim('\r', '\n').Split('\u001f');
             if (fields.Length != 5 || !IsObjectId(fields[0]) || fields[1].Length is 0 or > 64 || !fields[0].StartsWith(fields[1], StringComparison.Ordinal)
-                || !DateTimeOffset.TryParse(fields[3], CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var time)) continue;
-            commits.Add(new(fields[0], fields[1], Line(fields[2], 100), time.UtcDateTime.ToString("o", CultureInfo.InvariantCulture), Line(fields[4], 200)));
+                || ProjectGitHistory.Time(fields[3]) is not { } time) continue;
+            commits.Add(new(fields[0], fields[1], ProjectGitHistory.Line(fields[2], 100), time, ProjectGitHistory.Line(fields[4], 200)));
         }
 
         return commits;
-
-        // One bounded line without control characters.
-        static string Line(string text, int limit)
-        {
-            var line = new string([.. text.Where(static character => !char.IsControl(character))]).Trim();
-            return line.Length <= limit ? line : string.Concat(line.AsSpan(0, char.IsHighSurrogate(line[limit - 1]) ? limit - 1 : limit), "…");
-        }
     }
 
     /// <summary>The arguments that list the files git neither tracks nor ignores.</summary>
