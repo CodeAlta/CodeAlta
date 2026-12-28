@@ -376,6 +376,9 @@ internal sealed class DesktopPluginMachines : IPluginMachineRuntimeService
 
         public ValueTask<PluginAsk?> GetPendingAsync(string sessionId, CancellationToken cancellationToken = default) => inner.GetPendingAsync(sessionId, cancellationToken);
 
+        public ValueTask<string?> ReadReviewFileAsync(string sessionId, string askId, CancellationToken cancellationToken = default)
+            => inner.ReadReviewFileAsync(sessionId, askId, cancellationToken);
+
         public ValueTask<PluginAskOutcome> AnswerAsync(PluginAskReference ask, IReadOnlyList<PluginAskAnswer> answers, PluginAskReviewAnswer? review,
             CancellationToken cancellationToken = default)
             => allows(FleetPermissions.Drive) ? inner.AnswerAsync(ask, answers, review, cancellationToken) : ValueTask.FromResult(new PluginAskOutcome("rejected"));

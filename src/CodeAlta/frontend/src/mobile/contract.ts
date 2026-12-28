@@ -444,6 +444,9 @@ export type Ask = Readonly<{
 /** `GET /api/sessions/<id>/ask`. */
 export type AskPage = Readonly<{ ask: Ask | null; error: string | null }>;
 
+/** `GET /api/sessions/<id>/ask/file?ask=<askId>`: the file of a `file` review, or why the computer cannot read it. */
+export type AskFile = Readonly<{ text?: string | null; truncated?: boolean; error: string | null }>;
+
 /** The verdict of a review. */
 export type AskVerdict = "approved" | "changes_requested" | "commented";
 

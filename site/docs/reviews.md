@@ -94,7 +94,7 @@ To end a review whatever its state, click the trash of the review bar, or **Dele
 
 An agent can ask for your review of a file or of its changes. In Plan mode it always does, for its plan:
 
-- a **file** opens in place of the timeline, with the agent's questions, if any, and the verdict where you write the prompt;
+- a **file** opens in place of the timeline, with the agent's questions, if any, and the verdict where you write the prompt. To read the conversation or talk to the agent before you decide, choose **Conversation** at the top of that card: the card becomes a bar above the prompt, and the review waits with your comments and answers. **Plan** (or **File**) brings it back; submit it once the agent stops. When the agent asks again for a review of the same file, the new request replaces the one that waits: your comments and overall comment go on to it, and you choose the verdict again;
 - **changes** show a card with **Open review**, which opens the Changes tab on its checkout.
 
 When you submit, the review and your answers go back to the agent in one message.

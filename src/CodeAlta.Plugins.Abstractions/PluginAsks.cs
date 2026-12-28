@@ -27,6 +27,18 @@ public interface IPluginAskService
     ValueTask<PluginAsk?> GetPendingAsync(string sessionId, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Reads the text of the file of the <c>file</c> review a session waits on, by the rules the window reads the files of a
+    /// project with. A host that hands over no file answers <see langword="null"/>.
+    /// </summary>
+    /// <param name="sessionId">The session.</param>
+    /// <param name="askId">The review request, <see cref="PluginAsk.AskId"/>.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The text, or <see langword="null"/> when that request no longer waits or its file cannot be read.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="sessionId"/> or <paramref name="askId"/> is null.</exception>
+    ValueTask<string?> ReadReviewFileAsync(string sessionId, string askId, CancellationToken cancellationToken = default)
+        => ValueTask.FromResult<string?>(null);
+
+    /// <summary>
     /// Answers an ask: the answers to its questions, and the verdict of a review request. The host sends them to the session,
     /// and the outcome says whether the session has them.
     /// </summary>

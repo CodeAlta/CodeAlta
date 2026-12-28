@@ -5008,7 +5008,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       case "attachFiles": case "attachFolder": case "attachIssues":
         return view === "workspace" && !fileTabs.active && !!composerInFront()?.querySelector("input[data-attach-input]:not(:disabled)");
       case "dictate": return view === "workspace" && !fileTabs.active && speechEnabled(speech.getState());
-      case "focusAskFile": return session && !!visibleAsk(".ask-file-review");
+      case "focusAskFile": return session && !!visibleAsk(".ask-form[data-file]");
       case "closeTab": case "previousTab": case "nextTab": return tabs.open.length + fileTabs.open.length > 0;
       case "switchTabs": return view === "workspace" && !!snapshot && (paneNodeIds(shownDockLayout(), frontTab).length > 1 || !!tabSwitcher.current?.listing());
       case "reopenTab": return tabs.closed.length + fileTabs.closed.length > 0;
@@ -5166,7 +5166,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
         if (selectedSession) void openSessionElsewhere(openElsewhereCommandAction[command], selectedSession);
         break;
       case "focusSidebar": runShortcut("focusProjects"); break;
-      case "focusAskFile": visibleAsk(".ask-file-review")?.dispatchEvent(new CustomEvent("codealta-ask-file-focus")); break;
+      case "focusAskFile": visibleAsk(".ask-form[data-file]")?.dispatchEvent(new CustomEvent("codealta-ask-file-focus")); break;
       case "toggleNavigator": toggleProjects(); break;
       case "modelSelector": invokeComposerControl(activeComposerControl(".composer-selection")); break;
       case "attachFiles": case "attachFolder": case "attachIssues": {
@@ -8146,7 +8146,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                   question: sessionArchiveQuestion.render(row, "composer") } : null} branch={owned && !row.machineId ? branchHost : null} bookmarks={owned && !row.machineId ? bookmarkHost : null}
                 lineage={lineage && source ? <SessionLineageBanner lineage={lineage} title={source.title}
                   onOpen={source.exists ? () => void openAutomationSession(lineage.sourceId) : undefined} /> : undefined}
-                remoteControlRequest={remoteControlAsk?.sessionId === row.id ? remoteControlAsk.request : null} snapshot={listing} selectedProjectId={tab.projectId}
+                remoteControlRequest={remoteControlAsk?.sessionId === row.id ? remoteControlAsk.request : null} snapshot={listing} selectedProjectId={tab.projectId} plansFolder={projectPlansFolder(workState.plansFolders, workState.settings, tab.projectId)}
                 cloud={owned && cloudOf(row) ? { provider: providerName(providerLogos, row.providerKey) ?? row.providerKey ?? null,
                   projectPath: listing.projects.find(project => project.id === row.projectId)?.path ?? null, onOpenLink: url => openCloudLink(url, row.id),
                   onChanged: refreshSessionList, onTerminal: reply => runCloudReturnInTerminal(row, reply),
@@ -9104,7 +9104,7 @@ function promptBackComposer(sessionId: string): PromptBackComposer {
 // The run of a session whose prompt was last given back to its composer: a prompt is given back once, whatever reads the window again.
 const unsentPromptKey = (sessionId: string) => `codealta.desktop.unsentPrompt.${sessionId}`;
 
-function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellCommands, canAdmit, remoteControlRequest = null, cloud = null, session, snapshot, selectedProjectId, preferredComposerHeight, onComposerHeight, infoTrigger: sharedInfoTrigger, infoLifetime, remindersTrigger: sharedRemindersTrigger, compactTrigger: sharedCompactTrigger, onOpenReminders, onOpenAttachments, onOpenHelp, onOpenCommands, onOpenDocumentation, readReminders, reminderActions, status, mutation, submissions, timelineImages, toolRecords, steering, compaction, abortRuns, queue, draftIndicators, askActions, display, scrollMemory, runtimeReader, permissionReviewer, heldReviewer, inputReviewer, configuration: configurationSnapshot, selections, timelineCommand, onOpenCatalog, visible = true, active = true, observing = true, notesHidden = false, notesMemory, onActivate, notesReader, activeReminderCount = null, autoSend = null, onRunActivity, automation, workCards, rewinds = 0, branch = null, bookmarks = null, lineage, waitingSubSessions, subSessions, onStopSubAgents, archive = null, sessionSpaces = null, heldElsewhere = null }: {
+function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellCommands, canAdmit, remoteControlRequest = null, cloud = null, session, snapshot, selectedProjectId, plansFolder, preferredComposerHeight, onComposerHeight, infoTrigger: sharedInfoTrigger, infoLifetime, remindersTrigger: sharedRemindersTrigger, compactTrigger: sharedCompactTrigger, onOpenReminders, onOpenAttachments, onOpenHelp, onOpenCommands, onOpenDocumentation, readReminders, reminderActions, status, mutation, submissions, timelineImages, toolRecords, steering, compaction, abortRuns, queue, draftIndicators, askActions, display, scrollMemory, runtimeReader, permissionReviewer, heldReviewer, inputReviewer, configuration: configurationSnapshot, selections, timelineCommand, onOpenCatalog, visible = true, active = true, observing = true, notesHidden = false, notesMemory, onActivate, notesReader, activeReminderCount = null, autoSend = null, onRunActivity, automation, workCards, rewinds = 0, branch = null, bookmarks = null, lineage, waitingSubSessions, subSessions, onStopSubAgents, archive = null, sessionSpaces = null, heldElsewhere = null }: {
   sideQuestions: SideQuestions;
   shellCommands: ShellCommands;
   canAdmit: () => boolean;
@@ -9163,6 +9163,8 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
   session: WorkspaceSession;
   snapshot: WorkspaceSnapshot;
   selectedProjectId: string | null;
+  /** The folder of the plans of the project. */
+  plansFolder?: string;
   preferredComposerHeight: number | undefined;
   onComposerHeight: (height: number | undefined) => void;
   infoTrigger: RefObject<HTMLButtonElement | null>;
@@ -9221,6 +9223,8 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
   const askRefresh = useRef<(() => void) | null>(null);
   // An open ask takes the place of the prompt with its questions and, with a file to review, of the timeline.
   const [askMode, setAskMode] = useState<AskMode>("none");
+  // An ask in the place of the prompt. A review set aside for the conversation leaves the prompt as it is.
+  const askCovers = askMode === "file" || askMode === "questions";
   const [askFormSlot, setAskFormSlot] = useState<HTMLDivElement | null>(null);
   const [askFileSlot, setAskFileSlot] = useState<HTMLDivElement | null>(null);
   const [running, setRunning] = useState<boolean | null>(null);
@@ -9402,7 +9406,7 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
   const holderEpoch = ownedSession && !demoMode && session.providerConversation === true ? status?.hostEpoch ?? null : null;
   const readHolder = useMemo(() => holderEpoch
     ? async () => (await readClaudeCodeConversation(claudeCodeOpenHostApi, holderEpoch, session.id))?.held ?? null : null, [holderEpoch, session.id]);
-  const elsewhere = useConversationElsewhere(readHolder, active && observing, running === true || askMode !== "none");
+  const elsewhere = useConversationElsewhere(readHolder, active && observing, running === true || askCovers);
   const sessionChrome = useMemo(() => elsewhere.covers ? { ...chrome, promptCover: <ConversationElsewhereBanner elsewhere={elsewhere} /> } : chrome,
     // The banner reads its holder: a new holder makes a new one.
     [chrome, elsewhere.covers, elsewhere.held]);
@@ -9434,7 +9438,7 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
   useEffect(() => { resumeHub?.noteRunning(running === true); }, [resumeHub, running]);
   const [quoteComposer, setQuoteComposer] = useState<{ insertQuote: (quote: string) => boolean } | null>(null);
   const canQuoteSelection = !demoMode && ownedSession && !session.archived && !heldElsewhere
-    && !inCloud(session) && !elsewhere.covers && observing && askMode === "none" && canAdmit();
+    && !inCloud(session) && !elsewhere.covers && observing && !askCovers && canAdmit();
   return <ArtifactTypesContext.Provider value={session.machineId ? null : artifactTypes}><SkillChoicesContext.Provider value={session.machineId ? null : skillChoices}><MarkdownLinkScopeContext.Provider value={linkScope}><SessionResumeContext.Provider value={resumeHub}><ScriptRunActionsContext.Provider value={scriptActions}><ClaudeCliEpochContext.Provider value={cliHost}><BackgroundCallsContext.Provider value={backgroundCallStates}><PaneObservingContext.Provider value={observing}><MessageCopyReporterContext.Provider value={reportMessageCopyFailure}><MessageReaderContext.Provider value={readMessage}><div className="session-workspace" data-side-source={canAskSideQuestion(ownedSession, session, inCloud(session)) ? session.id : undefined} data-quote-target={canQuoteSelection && quoteComposer ? "true" : undefined} inert={!canAdmit() || !visible} data-active={active} style={ownWidth} ref={composer.workspaceRef} onFocusCapture={onActivate} onPointerDownCapture={onActivate} {...timelineFind.keys}>
     {infoOpen && <SessionInfoDialog info={sessionInfoView(snapshot, session, selectedProjectId)} demo={demoMode} onClose={closeInfo}
       // The conversation of the Claude Code CLI the session continues: read when the window opens; another provider has none.
@@ -9481,7 +9485,7 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
           <LiveSessionPanel observing={observing} store={display} hostEpoch={status.hostEpoch} sessionId={session.id} capability={mutation!.capability} />
           <div className="timeline-notices" ref={setTimelineNotices} />
           {status.ownedAsksEnabled && <AskPanel observing={observing} epoch={status.hostEpoch} sessionId={session.id} actions={askActions} capability={mutation!.capability} refreshTrigger={askRefresh}
-            projectId={selectedProjectId} idle={running !== true} formSlot={askFormSlot} fileSlot={askFileSlot} onMode={setAskMode}
+            projectId={selectedProjectId} plansFolder={plansFolder} idle={running !== true} formSlot={askFormSlot} fileSlot={askFileSlot} onMode={setAskMode}
             onSideQuestion={!session.machineId ? () => { shellCommands.close(session.id); sideQuestions.compose(session.id); } : undefined}
             onOpenChanges={showReviewChanges && ((id, checkout, kind) => {
               const project = snapshot?.projects.find(candidate => candidate.id === id);
@@ -9499,7 +9503,7 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
           fallbackMarkdown={historyNotes} hidden={notesHidden} reader={notesReader} memory={notesMemory} />
         {workCards}
         {bookmarks && bookmarkMarks && <BookmarkRail sessionId={session.id} hub={bookmarks.hub} marks={bookmarkMarks} scroll={timeline.elementRef} onGo={bookmarks.go} step={bookmarkStep} />}
-        <SelectionCommentLayer sessionId={session.id} scroll={timeline.elementRef} active={active && observing} blocked={askMode !== "none"} onQuote={canQuoteSelection ? quoteComposer?.insertQuote : null} />
+        <SelectionCommentLayer sessionId={session.id} scroll={timeline.elementRef} active={active && observing} blocked={askCovers} onQuote={canQuoteSelection ? quoteComposer?.insertQuote : null} />
         {!timeline.following && <button type="button" className="timeline-bottom-button" onClick={() => { newest.cancel(); timeline.jump(); }}><AppIcon name="arrowDown" size={14} />{t("Jump to latest visible")}</button>}
         </div>
         {/* Message navigation is announced to assistive technology only: nothing is written above the prompt. */}
@@ -9508,11 +9512,11 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
         <ConversationElsewhereLine elsewhere={elsewhere} shown={!elsewhere.covers} />
         {/* A session of another machine whose run waits for a seat there: its place, Start now and Take out of the queue. */}
         {session.machineId && <QueuedSessionNotice session={session} epoch={status?.hostEpoch} />}
-        <div className="composer-resize-bar" ref={composer.barRef} hidden={askMode !== "none"}>
+        <div className="composer-resize-bar" ref={composer.barRef} hidden={askCovers}>
           <ComposerSplitter {...composer.splitter} />
         </div>
-        <div ref={composer.regionRef} className={`composer-region${composer.height === undefined || askMode !== "none" ? "" : " resized"}`} data-ask={askMode}
-          style={askMode !== "none" ? undefined : composer.regionStyle}>
+        <div ref={composer.regionRef} className={`composer-region${composer.height === undefined || askCovers ? "" : " resized"}`} data-ask={askMode}
+          style={askCovers ? undefined : composer.regionStyle}>
         <SessionWidthGrips sessionId={session.id} />
         <div className="ask-form-slot" ref={setAskFormSlot} hidden={askMode === "none"} />
         <SessionComposerGate snapshot={snapshot} projectId={selectedProjectId} session={session} chrome={sessionChrome}

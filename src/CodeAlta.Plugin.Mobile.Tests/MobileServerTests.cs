@@ -457,6 +457,28 @@ public sealed partial class MobileServerTests
     }
 
     [TestMethod]
+    public async Task TheFileOfAReview_IsReadByItsAsk_AndALongOneIsCut()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        await fixture.SignInAsync();
+        fixture.Alta.Answer("session status known", FakeAlta.Status("known", "p1", "personal"));
+        fixture.Asks.Files["ask-7"] = "# Plan";
+
+        var read = JsonNode.Parse(await fixture.Client.GetStringAsync("/api/sessions/known/ask/file?ask=ask-7"))!;
+        Assert.AreEqual(("# Plan", false, null), ((string?)read["text"], (bool)read["truncated"]!, (string?)read["error"]));
+
+        fixture.Asks.Files["ask-7"] = new string('a', MobileAsks.MaximumFileCharacters - 1) + "\U0001F600";
+        read = JsonNode.Parse(await fixture.Client.GetStringAsync("/api/sessions/known/ask/file?ask=ask-7"))!;
+        Assert.AreEqual((MobileAsks.MaximumFileCharacters - 1, true), (((string)read["text"]!).Length, (bool)read["truncated"]!), "A character of two parts is not cut in two.");
+
+        using var gone = await fixture.Client.GetAsync("/api/sessions/known/ask/file?ask=gone");
+        Assert.AreEqual(HttpStatusCode.BadRequest, gone.StatusCode);
+        Assert.IsNotNull(JsonNode.Parse(await gone.Content.ReadAsStringAsync())!["error"]);
+        Assert.AreEqual(HttpStatusCode.NotFound, (await fixture.Client.GetAsync("/api/sessions/unknown/ask/file?ask=ask-7")).StatusCode);
+        Assert.AreEqual(HttpStatusCode.NotFound, (await fixture.Client.GetAsync("/api/sessions/known/ask/file")).StatusCode, "No ask named.");
+    }
+
+    [TestMethod]
     public async Task TheAskOfASession_IsReadAndAnswered_AsTheWindowAnswersIt()
     {
         await using var fixture = await Fixture.StartAsync();

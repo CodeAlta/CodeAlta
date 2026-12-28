@@ -15,8 +15,8 @@ const verdicts: readonly Readonly<{ value: ReviewVerdict; label: MessageKey; det
   { value: "commented", label: "Comment", detail: "the agent answers, no verdict" },
 ];
 
-/** The three verdicts of a review, as radio buttons; `1` to `3` choose one while the group has the keyboard. */
-export function ReviewVerdictPicker({ value, onChange, disabled = false, name }: { value: ReviewVerdict; onChange: (verdict: ReviewVerdict) => void; disabled?: boolean; name?: string }) {
+/** The three verdicts of a review, as radio buttons, none chosen for null; `1` to `3` choose one while the group has the keyboard. */
+export function ReviewVerdictPicker({ value, onChange, disabled = false, name }: { value: ReviewVerdict | null; onChange: (verdict: ReviewVerdict) => void; disabled?: boolean; name?: string }) {
   const { t } = useShellLanguage();
   const own = useId();
   return <div className="review-verdicts" role="radiogroup" aria-label={t("Verdict")}>

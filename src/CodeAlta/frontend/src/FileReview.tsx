@@ -8,7 +8,7 @@ import { fileAppearance } from "./fileAppearance";
 import { useFindInPage } from "./findInPage/useFindInPage";
 import { MarkdownContent } from "./MarkdownContent";
 import { canSaveFile, fileConflictDismissed, fileEdited, fileLoaded, fileLoading, fileSaved, fileSaveUnknown, fileSaving, initialFileEditorState,
-  maximumFileLength } from "./editor/fileEditorState";
+  maximumFileLength, type FileEditorState } from "./editor/fileEditorState";
 import { CodeEditor } from "./monaco/CodeEditor";
 import { fileLanguage } from "./monaco/fileLanguage";
 import { monaco } from "./monaco/monacoEnvironment";
@@ -18,7 +18,7 @@ import { reviewDeleter } from "./review/SubmitReviewForm";
 import { ReviewThreadCard } from "./review/ReviewThreadCard";
 import { textLines, threadsOnLines, wholeFile, type ReviewThread } from "./review/reviewThreads";
 import type { ReviewScope, ReviewsHub } from "./review/reviewsHub";
-import { createReviewDrafts } from "./review/reviewDrafts";
+import { createReviewDrafts, type ReviewDrafts } from "./review/reviewDrafts";
 import { useLineCommentLayer } from "./review/useLineCommentLayer";
 import { useMarkdownBlockComments } from "./review/useMarkdownBlockComments";
 import { useReviewActions, useReviewList, useReviewsHub } from "./review/useReviews";
@@ -30,7 +30,16 @@ export type FileReviewHandle = Readonly<{
   /** Saves the edits; false when nothing was written. */
   save: () => Promise<boolean>;
   focus: () => void;
+  /** Reads the file again, unless it has unsaved edits. */
+  reload: () => void;
 }>;
+
+/** Unsaved edits, view choice and inline comment drafts of a file review, kept across transient unmounts. */
+export type FileReviewPreserved = {
+  editor: FileEditorState | null;
+  view: "read" | "source" | null;
+  drafts: ReviewDrafts;
+};
 
 /** Whether a file is shown rendered first: a Markdown document. */
 export const readableFile = (path: string) => /\.(md|markdown)$/iu.test(path);
@@ -42,7 +51,7 @@ export const readableFile = (path: string) => /\.(md|markdown)$/iu.test(path);
  * edited and saved (Ctrl+S); while it has unsaved edits nothing is commented, since a comment is placed on the
  * text on disk. A file of a worktree is read from that checkout, including ignored files, without editing.
  */
-export function FileReview({ epoch, scope, path, disabled = false, handle, onLeave, submit, api = projectFiles, hub: given }: {
+export function FileReview({ epoch, scope, path, disabled = false, handle, preserved = null, onLeave, submit, api = projectFiles, hub: given }: {
   epoch: string;
   /** The checkout of the file; null where the session has no project. */
   scope: ReviewScope | null;
@@ -51,6 +60,8 @@ export function FileReview({ epoch, scope, path, disabled = false, handle, onLea
   /** The review cannot be changed right now: nothing is editable. */
   disabled?: boolean;
   handle?: RefObject<FileReviewHandle | null>;
+  /** Preserved dirty edits, view and comment drafts kept by a host that may transiently unmount this review. */
+  preserved?: FileReviewPreserved | null;
   /** Escape in the source or the document: back to where the user came from. */
   onLeave?: () => void;
   /** **Submit review ▾**, or nothing when the review is submitted elsewhere (the form of a request). */
@@ -62,21 +73,31 @@ export function FileReview({ epoch, scope, path, disabled = false, handle, onLea
   const { t } = useShellLanguage();
   const pageHub = useReviewsHub();
   const hub = given === undefined ? pageHub : given;
-  const [state, setState] = useState(initialFileEditorState);
-  const [generation, setGeneration] = useState(0);
   const readable = readableFile(path);
-  const [view, setView] = useState<"read" | "source">(readable ? "read" : "source");
+  const checkout = scope?.checkout ?? null;
+  const identity = JSON.stringify([epoch, scope?.projectId ?? null, checkout, path]);
+  const initialEditor = preserved?.editor?.dirty && preserved.editor.phase === "ready"
+    ? { ...preserved.editor, loading: false, saving: false }
+    : initialFileEditorState;
+  const [state, setState] = useState<FileEditorState>(initialEditor);
+  const [generation, setGeneration] = useState(0);
+  const [view, setView] = useState<"read" | "source">(() => (readable && preserved?.view) || (readable ? "read" : "source"));
   const reading = readable && view === "read";
   const [editor, setEditor] = useState<monaco.editor.ICodeEditor | null>(null);
   const [document, setDocument] = useState<HTMLDivElement | null>(null);
   const root = useRef<HTMLElement>(null);
   const writing = useRef(false);
   const alive = useRef(true);
-  const checkout = scope?.checkout ?? null;
+  const restoredFor = useRef<string | null>(initialEditor.dirty ? identity : null);
   const inWorktree = checkout !== null;
   const latest = useRef({ state, epoch, disabled, onLeave });
   latest.current = { state, epoch, disabled, onLeave };
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  useLayoutEffect(() => {
+    if (!preserved) return;
+    preserved.editor = state.dirty && state.phase === "ready" ? { ...state, loading: false, saving: false } : null;
+    preserved.view = readable ? view : null;
+  }, [preserved, state, view, readable]);
 
   const target = useMemo(() => ({ kind: "file" as const, path }), [path]);
   const list = useReviewList(hub, scope, target);
@@ -88,6 +109,8 @@ export function FileReview({ epoch, scope, path, disabled = false, handle, onLea
   // Read when the review opens and on an explicit reload.
   useEffect(() => {
     if (!scope) { setState(fileLoaded({ status: "unknown_project", content: null, revision: null, readOnly: false })); return; }
+    if (generation === 0 && restoredFor.current === identity && latest.current.state.dirty) return;
+    restoredFor.current = null;
     const controller = new AbortController();
     setState(fileLoading);
     const read = api.read({ expectedEpoch: epoch, projectId: scope.projectId, worktree: checkout, path, reload: false },
@@ -95,7 +118,7 @@ export function FileReview({ epoch, scope, path, disabled = false, handle, onLea
     void read.then(value => { if (!controller.signal.aborted) setState(fileLoaded(value)); })
       .catch(() => { if (!controller.signal.aborted) setState(fileLoaded({ status: "read_failed", content: null, revision: null, readOnly: false })); });
     return () => controller.abort();
-  }, [api, epoch, scope?.projectId, checkout, path, generation]);
+  }, [api, epoch, scope?.projectId, checkout, path, generation, identity]);
 
   async function save(overwrite = false): Promise<boolean> {
     const { state: current, epoch: hostEpoch } = latest.current;
@@ -133,7 +156,8 @@ export function FileReview({ epoch, scope, path, disabled = false, handle, onLea
   }
   const onAdd = hub && scope ? add : null;
   // A comment being written is the same one on the blocks of the rendered file and on the lines of its text.
-  const [drafts] = useState(createReviewDrafts);
+  const [ownDrafts] = useState(createReviewDrafts);
+  const drafts = preserved?.drafts ?? ownDrafts;
   const lineLayer = useLineCommentLayer({ editor: reading ? null : editor, path, threads: drawn, actions, onAdd, blocked, keys: !editable, modelKey: generation, drafts });
   const blockLayer = useMarkdownBlockComments({ container: reading ? document : null, source: state.content, path, threads: drawn, actions, onAdd, blocked, drafts });
 
@@ -160,16 +184,14 @@ export function FileReview({ epoch, scope, path, disabled = false, handle, onLea
     dirty: () => latest.current.state.dirty,
     save: () => saveLatest.current(),
     focus: () => { if (reading) document?.focus(); else editor?.focus(); },
+    reload: () => {
+      if (latest.current.state.dirty) return;
+      setGeneration(value => value + 1);
+      // The threads are placed again on the text now on disk.
+      void hub?.refresh();
+    },
   };
   useEffect(() => () => { if (handle) handle.current = null; }, [handle]);
-  // "Go to Ask File" (Ctrl+G Ctrl+E) reaches the review through its element.
-  useEffect(() => {
-    const node = root.current;
-    if (!node) return;
-    const focus = () => { if (reading) document?.focus(); else editor?.focus(); };
-    node.addEventListener("codealta-ask-file-focus", focus);
-    return () => node.removeEventListener("codealta-ask-file-focus", focus);
-  }, [editor, reading, document]);
   // The source was hidden while the document was read: it takes its place again, and the keyboard.
   useLayoutEffect(() => { if (!reading && editor) { editor.layout(); editor.focus(); } }, [reading, editor]);
 

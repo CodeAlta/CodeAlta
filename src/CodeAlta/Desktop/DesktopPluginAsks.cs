@@ -65,6 +65,18 @@ internal sealed class DesktopPluginAsks : IPluginAskRuntimeService
     }
 
     /// <inheritdoc />
+    public async ValueTask<string?> ReadReviewFileAsync(string sessionId, string askId, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(sessionId);
+        ArgumentNullException.ThrowIfNull(askId);
+        if (Volatile.Read(ref _attached) is not { } attached || !OwnedSessionAskService.IsValidSessionId(sessionId)) return null;
+        var page = await attached.Window.ListAsync(new(attached.Epoch, sessionId), cancellationToken).ConfigureAwait(false);
+        return page is { Status: "ok", Head: { Request.Review: { } target } head } && head.Handle.AskId == askId
+            ? await attached.Window.ReadFileAsync(target, cancellationToken).ConfigureAwait(false)
+            : null;
+    }
+
+    /// <inheritdoc />
     public ValueTask<PluginAskOutcome> AnswerAsync(PluginAskReference ask, IReadOnlyList<PluginAskAnswer> answers, PluginAskReviewAnswer? review,
         CancellationToken cancellationToken = default)
     {

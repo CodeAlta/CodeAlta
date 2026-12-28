@@ -7,15 +7,16 @@ import { askInPlace, showAskDetails } from "./workspacePresentation";
 import { useShellLanguage } from "./shellLanguage";
 import type { MessageKey } from "./localization";
 import { ObservationStatus } from "./ObservationStatus";
-import { Button, Dialog, DialogBody, DialogFooter, TextArea } from "@blueprintjs/core";
+import { Button, Dialog, DialogBody, DialogFooter, SegmentedControl, TextArea } from "@blueprintjs/core";
 import { MarkdownContent } from "./MarkdownContent";
 import { AppIcon } from "./AppIcon";
 import { showToast } from "./appToaster";
-import { FileReview, type FileReviewHandle } from "./FileReview";
+import { FileReview, type FileReviewHandle, type FileReviewPreserved } from "./FileReview";
 import { questionAnswered, questionTabTitle, selectedChoices, submitStep, toggleChoice } from "./askReview";
 import { modalDialogOpen } from "./modalDialogs";
 import { ReviewVerdictPicker } from "./review/SubmitReviewForm";
-import { canSubmitReview, defaultVerdict, threadCounts, type ReviewVerdict } from "./review/reviewThreads";
+import { createReviewDrafts } from "./review/reviewDrafts";
+import { canSubmitReview, defaultVerdict, isPlanPath, threadCounts, type ReviewVerdict } from "./review/reviewThreads";
 import { useReviewList, useReviewsHub } from "./review/useReviews";
 import type { ReviewScope, ReviewTarget } from "./review/reviewsHub";
 import { maximumReviewText } from "./review/ReviewThreadCard";
@@ -25,11 +26,17 @@ const notices = Object.freeze({
   invalid: "The answer is invalid or exceeds the 8,192-character aggregate limit.",
 } satisfies Partial<Record<Notice, MessageKey>>);
 
-/** What an open ask takes over in its session: nothing, the prompt (questions), or the prompt and the timeline (a file to review). */
-export type AskMode = "none" | "questions" | "file";
+/**
+ * What an open ask takes over in its session: nothing, the prompt (questions), or the prompt and the timeline (a file to
+ * review). "conversation" is a file review set aside: the timeline and the prompt are back, under a bar that holds the
+ * review.
+ */
+export type AskMode = "none" | "questions" | "file" | "conversation";
 type Props = { epoch: string; sessionId: string; actions: ReturnType<typeof createAskActions>; capability: ReturnType<typeof createMutationCapability>; refreshTrigger?: RefObject<(() => void) | null>; observing?: boolean;
   /** The session's project, whose folder holds the file an ask gives for review; null for a session without one. */
   projectId?: string | null;
+  /** The folder of the plans of that project: the switch of a review names a file there a plan. */
+  plansFolder?: string;
   /** No run of the session is active. An ask is presented once the run that asked has ended. */
   idle?: boolean;
   /** Where the questions go: the place of the prompt. Without it they are shown where this panel is. */
@@ -43,8 +50,11 @@ type Props = { epoch: string; sessionId: string; actions: ReturnType<typeof crea
 type Confirmation = "cancel" | "cancelUnsaved" | "submitUnsaved";
 type Draft = { id: number; epoch: string; sessionId: string; source: string; handle: AskHandle;
   questions: readonly AskQuestion[]; text: Record<number, string>; choices: Record<number, number[]>; detached: boolean;
-  /** The verdict and the overall comment of a review request; no verdict yet is the default one. */
-  verdict: ReviewVerdict | null; overall: string };
+  /** What a review request asks to review, its verdict and its overall comment; no verdict yet is the default one. */
+  review: ReviewAsked; verdict: ReviewVerdict | null; overall: string;
+  /** The review was asked again after the user worked on it: no verdict is the default one, the user chooses it again. */
+  verdictAgain: boolean };
+type ReviewAsked = NonNullable<AskPage["head"]>["request"]["review"];
 type RetainedAction = ReturnType<ReturnType<typeof createAskActions>["forSession"]>[number];
 const maximumDrafts = 8;
 
@@ -54,14 +64,31 @@ function draftSource(epoch: string, sessionId: string, head: NonNullable<AskPage
   return JSON.stringify([epoch, sessionId, askWireHandle(head.handle), head.request.review, head.request.questions]);
 }
 
+// Whether two review requests ask for the same file or changes.
+function sameReview(first: ReviewAsked, second: ReviewAsked): boolean {
+  return !!first && !!second && first.kind === second.kind && first.path === second.path
+    && first.projectId === second.projectId && first.checkout === second.checkout;
+}
+
+const reviewFileKeyOf = (epoch: string, sessionId: string, projectId: string | null, checkout: string | null, path: string) =>
+  JSON.stringify([epoch, sessionId, projectId, checkout, path]);
+
+type CachedFileReview = { epoch: string; sessionId: string; preserved: FileReviewPreserved };
+
+const answeredDraft = (draft: Draft) => Object.values(draft.text).some(Boolean) || Object.values(draft.choices).some(chosen => chosen.length > 0);
+
+// A draft whose ask is gone stays readable while it holds something written or chosen for a question; a verdict alone does not.
+const setAside = (draft: Draft): Draft[] => draft.overall || answeredDraft(draft) ? [{ ...draft, detached: true }] : [];
+
 /**
  * The asks of a session. A pending ask takes the place of the prompt with its questions, one per tab. A review
  * request adds its verdict (Approve, Request changes, Comment) and an overall comment to the form, with the
  * request's message; for a file (a plan) it also takes the place of the timeline with the file, where blocks and
- * lines are commented and the file edited, and for the changes it offers to open them in the Changes tab. Submit
- * sends the answers and the review as the next prompt of the session.
+ * lines are commented and the file edited, and for the changes it offers to open them in the Changes tab. A switch of
+ * the card of a file sets the review aside to read the conversation and write to the agent: it waits with what was
+ * written. Submit sends the answers and the review as the next prompt of the session, once the session is idle.
  */
-export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger, observing = true, projectId = null, idle = true, formSlot, fileSlot, onOpenChanges = null, onMode, onSideQuestion }: Props) {
+export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger, observing = true, projectId = null, plansFolder, idle = true, formSlot, fileSlot, onOpenChanges = null, onMode, onSideQuestion }: Props) {
   const { t } = useShellLanguage();
   const [pageState, setPage] = useState<{ epoch: string; sessionId: string; version: number; page: AskPage }>();
   const [readPending, setReadPending] = useState<{ epoch: string; sessionId: string; version: number } | null>(null);
@@ -73,13 +100,18 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
   const [discard, setDiscard] = useState<number | null>(null);
   const [visited, setVisited] = useState<{ source: string; indexes: ReadonlySet<number> } | null>(null);
   const [presented, setPresented] = useState<string | null>(null);
+  // The ask set aside for the conversation: the next one shows its file again.
+  const [conversationOf, setConversationOf] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const [saving, setSaving] = useState(false);
   const review = useRef<FileReviewHandle | null>(null);
-  const form = useRef<HTMLFieldSetElement>(null);
+  const form = useRef<HTMLDivElement>(null);
   const nextDraft = useRef(0);
   const readVersion = useRef(0);
   const sourceAuthority = useRef<string | null>(null);
+  const fileReviewCache = useRef(new Map<string, CachedFileReview>());
+  const projectIdRef = useRef(projectId);
+  projectIdRef.current = projectId;
   const scope = JSON.stringify([epoch, sessionId]);
   const previousScope = useRef(scope);
   useEffect(() => {
@@ -91,7 +123,7 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
     setQuestionSelection(null);
     setPage(undefined);
     setNotice("refresh");
-    setDrafts(current => current.map(d => JSON.stringify([d.epoch, d.sessionId]) === old ? { ...d, detached: true } : d));
+    setDrafts(current => current.flatMap(d => JSON.stringify([d.epoch, d.sessionId]) === old ? setAside(d) : [d]));
   }, [scope]);
   const canMutate = useSyncExternalStore(capability.subscribe, capability.canMutate);
   useEffect(() => actions.subscribe(() => repaint(value => value + 1)), [actions]);
@@ -112,8 +144,41 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
       const source = next.head?.state === "pending" ? draftSource(epoch, sessionId, next.head) : null;
       if (sourceAuthority.current !== source) setQuestionSelection(null);
       sourceAuthority.current = source; // Fence old DOM handlers before the next page commits.
-      setDrafts(current => current.map(d => !d.detached && d.epoch === epoch && d.sessionId === sessionId && d.source !== source
-        ? { ...d, detached: true } : d));
+      if (!next.head || (next.head.state === "pending" && !next.head.immediate)) {
+        const nextReview = next.head?.state === "pending" ? next.head.request.review : null;
+        const keepKey = nextReview?.kind === "file" && nextReview.path
+          ? reviewFileKeyOf(epoch, sessionId, nextReview.projectId ?? projectIdRef.current, nextReview.checkout, nextReview.path)
+          : null;
+        for (const [key, entry] of fileReviewCache.current) {
+          if (entry.epoch === epoch && entry.sessionId === sessionId && key !== keepKey) fileReviewCache.current.delete(key);
+        }
+      }
+      setDrafts(current => {
+        const nextDrafts: Draft[] = [];
+        for (const d of current) {
+          if (d.detached || d.epoch !== epoch || d.sessionId !== sessionId || d.source === source) { nextDrafts.push(d); continue; }
+          const asked = next.head;
+          // A question of a script goes before the ask that waits, which comes back after it.
+          if (asked?.immediate) { nextDrafts.push(d); continue; }
+          if (!source || !asked || !(d.overall || d.verdict || d.verdictAgain) || !sameReview(d.review, asked.request.review)) {
+            nextDrafts.push(...setAside(d));
+            continue;
+          }
+          const detached = setAside({ ...d, overall: "" });
+          // Never exceed maximumDrafts: if detaching question answers alongside a carried draft would grow past the cap,
+          // retain the full previous draft (answers + overall comment) in its existing slot for recovery.
+          if (detached.length > 0 && current.length >= maximumDrafts) {
+            nextDrafts.push(...setAside(d));
+            continue;
+          }
+          // The same review asked again keeps the overall comment. The verdict was of the version before: it is chosen
+          // again, so that a default never approves in its place. The answers of its questions stay with it.
+          const carried: Draft = { id: ++nextDraft.current, epoch, sessionId, source, handle: asked.handle, questions: asked.request.questions,
+            text: {}, choices: {}, detached: false, review: asked.request.review, verdict: null, overall: d.overall, verdictAgain: true };
+          nextDrafts.push(...detached, carried);
+        }
+        return nextDrafts;
+      });
       setPage({ epoch, sessionId, version, page: next });
       setNotice(next.head ? "pending" : "empty");
     }).catch(() => { if (!controller.signal.aborted && version === readVersion.current && scope === previousScope.current) {
@@ -135,8 +200,8 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
     ? questionSelection.index : 0;
   const active = drafts.find(d => !d.detached && d.epoch === epoch && d.sessionId === sessionId && d.source === source);
   const recovery = drafts.filter(d => d.detached && d.epoch === epoch && d.sessionId === sessionId);
-  const blocked = notice === "failed" || !capability.canMutate() || !head || head.state !== "pending" || actions.blocked(head.handle)
-    || (!active && drafts.length >= maximumDrafts);
+  const atDraftLimit = !active && drafts.length >= maximumDrafts;
+  const blocked = notice === "failed" || !capability.canMutate() || !head || head.state !== "pending" || actions.blocked(head.handle) || atDraftLimit;
   const reading = readPending?.epoch === epoch && readPending.sessionId === sessionId && readPending.version === readVersion.current;
   const pageUsable = pageState?.epoch === epoch && pageState.sessionId === sessionId && pageState.version === readVersion.current;
   const count = head?.request.questions.length ?? 0;
@@ -148,7 +213,7 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
   const reviewTarget: ReviewTarget | null = requested ? requested.kind === "file" ? requested.path ? { kind: "file", path: requested.path } : null : { kind: requested.kind } : null;
   const reviewed = useReviewList(hub, reviewScope, reviewTarget);
   const reviewCounts = threadCounts(reviewed.threads);
-  const verdict: ReviewVerdict = active?.verdict ?? defaultVerdict(reviewCounts.draft + reviewCounts.open);
+  const verdict: ReviewVerdict | null = active?.verdict ?? (active?.verdictAgain ? null : defaultVerdict(reviewCounts.draft + reviewCounts.open));
   // An ask is presented once the run that asked has ended, and stays until it is answered, cancelled or replaced.
   const presentable = !!head && head.state === "pending" && !!source && !actions.blocked(head.handle);
   useEffect(() => {
@@ -160,14 +225,41 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
   const inPlace = askInPlace(formSlot !== undefined, head?.immediate === true, idle);
   const asking = presentable && (inPlace || (presented === source && !!formSlot));
   const reviewing = asking && !!file && !!fileSlot;
-  const mode: AskMode = !asking || inPlace ? "none" : reviewing ? "file" : "questions";
+  const conversation = reviewing && conversationOf === source;
+  const reviewFileKey = reviewing && file ? reviewFileKeyOf(epoch, sessionId, reviewScope?.projectId ?? null, reviewScope?.checkout ?? null, file.path) : null;
+  let preservedFile: FileReviewPreserved | null = null;
+  if (reviewFileKey) {
+    let entry = fileReviewCache.current.get(reviewFileKey);
+    if (!entry) {
+      entry = { epoch, sessionId, preserved: { editor: null, view: null, drafts: createReviewDrafts(`${reviewFileKey}:`) } };
+      fileReviewCache.current.set(reviewFileKey, entry);
+    }
+    preservedFile = entry.preserved;
+  }
+  // A run started while the ask waits, by a prompt or by a job that ended: an answer is another prompt, after it.
+  const busy = !inPlace && !idle;
+  // That run may have changed the file under review.
+  const wasIdle = useRef(idle);
+  useEffect(() => {
+    if (idle && !wasIdle.current) review.current?.reload();
+    wasIdle.current = idle;
+  }, [idle]);
+  // A replacement request for the same mounted file reloads it if clean, while keeping dirty edits intact.
+  const reviewSource = useRef<{ fileKey: string; source: string } | null>(null);
+  useEffect(() => {
+    if (!reviewing || !reviewFileKey || !source) { reviewSource.current = null; return; }
+    if (reviewSource.current && reviewSource.current.fileKey === reviewFileKey && reviewSource.current.source !== source) review.current?.reload();
+    reviewSource.current = { fileKey: reviewFileKey, source };
+  }, [reviewing, reviewFileKey, source]);
+  const mode: AskMode = !asking || inPlace ? "none" : reviewing ? conversation ? "conversation" : "file" : "questions";
   const modeChanged = useRef(onMode); modeChanged.current = onMode;
   useLayoutEffect(() => { modeChanged.current?.(mode); }, [mode]);
   useEffect(() => () => modeChanged.current?.("none"), []);
   // The questions take the keyboard when they appear, as the prompt they replace had it. Their place is
   // shown by the session a moment after this panel asks for it, and only the session in front has one.
+  const shown = mode !== "none";
   useEffect(() => {
-    if (mode === "none") return;
+    if (!shown) return;
     let attempts = 12;
     let frame = requestAnimationFrame(function focus() {
       const input = form.current?.querySelector<HTMLElement>("[data-ask-question] input:checked, [data-ask-question] textarea, [data-ask-question] input");
@@ -179,7 +271,7 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
       } else if (--attempts > 0) frame = requestAnimationFrame(focus);
     });
     return () => cancelAnimationFrame(frame);
-  }, [mode, source]);
+  }, [shown, source]);
   const seen = visited?.source === source ? visited.indexes : new Set<number>();
   useEffect(() => {
     if (!asking || !source) return;
@@ -187,6 +279,14 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
       : { source, indexes: new Set([...(current?.source === source ? current.indexes : []), questionIndex]) });
   }, [asking, source, questionIndex]);
   useEffect(() => { setConfirmation(null); }, [source]);
+  const showFile = () => { flushSync(() => setConversationOf(null)); review.current?.focus(); };
+  // "Go to Ask File" (Ctrl+G Ctrl+E) reaches the file through the card, which shows while the file does not.
+  useEffect(() => {
+    const node = form.current;
+    if (!node || !reviewing) return;
+    node.addEventListener("codealta-ask-file-focus", showFile);
+    return () => node.removeEventListener("codealta-ask-file-focus", showFile);
+  });
 
   const show = (next: number, origin: HTMLElement | null): boolean => {
     if (blocked || !head || !source || sourceAuthority.current !== source || scope !== previousScope.current
@@ -214,17 +314,18 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
       const index = current.findIndex(d => !d.detached && d.epoch === epoch && d.sessionId === sessionId && d.source === source);
       if (index < 0 && current.length >= maximumDrafts) return current;
       const base: Draft = index < 0 ? { id: ++nextDraft.current, epoch, sessionId, source, handle: captured.handle,
-        questions: captured.request.questions, text: {}, choices: {}, detached: false, verdict: null, overall: "" } : current[index];
+        questions: captured.request.questions, text: {}, choices: {}, detached: false, review: captured.request.review,
+        verdict: null, overall: "", verdictAgain: false } : current[index];
       const next = [...current];
       if (index < 0) next.push(update(base)); else next[index] = update(base);
       return next;
     });
   };
   const answered = (item: AskQuestion, index: number) => questionAnswered(item, active?.choices[index], active?.text[index]);
-  const reviewSendable = !requested || canSubmitReview(reviewCounts, verdict, active?.overall ?? "");
+  const reviewSendable = !requested || !!verdict && canSubmitReview(reviewCounts, verdict, active?.overall ?? "");
   const sendable = reviewSendable && head?.request.questions.every(answered);
   const submit = (kind: "answer" | "cancel") => {
-    if ((kind === "answer" && !sendable) || blocked || reading || !pageUsable || !head || !source || sourceAuthority.current !== source
+    if ((kind === "answer" && (!sendable || busy)) || blocked || reading || !pageUsable || !head || !source || sourceAuthority.current !== source
       || draftSource(epoch, sessionId, head) !== source) return;
     try {
       const answers = kind === "cancel" ? [] : head.request.questions.map((item, index) => ({
@@ -232,14 +333,17 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
         selectedChoiceIndexes: selectedChoices(item, active?.choices[index]),
         freeformText: active?.text[index] || null,
       }));
-      const reviewAnswer = kind === "answer" && head.request.review ? { verdict: verdict, overall: active?.overall || null } : null;
+      const reviewAnswer = kind === "answer" && head.request.review && verdict ? { verdict, overall: active?.overall || null } : null;
       const original = captureAskAction(epoch, head.handle, answers, crypto.randomUUID(), reviewAnswer);
       void actions.submit(kind, original, () => capability.canSubmit({ expectedEpoch: epoch }),
         () => { capability.observe({ status: "stale_epoch", epoch }); });
       // Only a captured owner entry owns a submitted answer. A cancelled ask retains its unsent
       // local text as read-only recovery; neither path acknowledges or removes the owner entry.
-      if (actions.get(original.action.actionId)) setDrafts(current => kind === "answer"
-        ? current.filter(d => d.id !== active?.id) : current.map(d => d.id === active?.id ? { ...d, detached: true } : d));
+      if (actions.get(original.action.actionId)) {
+        if (reviewFileKey) fileReviewCache.current.delete(reviewFileKey);
+        setDrafts(current => kind === "answer"
+          ? current.filter(d => d.id !== active?.id) : current.flatMap(d => d.id === active?.id ? setAside(d) : [d]));
+      }
     } catch { setNotice("invalid"); }
   };
   // Submit advances before it submits: every question is shown once before the answer leaves.
@@ -247,10 +351,10 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
     if (blocked || !head) return;
     const step = submitStep(seen, questionIndex, count);
     if (step.kind === "show") { show(step.index, origin); return; }
-    if (!sendable) return;
-    if (review.current?.dirty()) setConfirmation("submitUnsaved"); else submit("answer");
+    if (!sendable || busy) return;
+    if (reviewing && review.current?.dirty()) setConfirmation("submitUnsaved"); else submit("answer");
   };
-  const requestCancel = () => { if (!blocked && !reading && pageUsable) setConfirmation(review.current?.dirty() ? "cancelUnsaved" : "cancel"); };
+  const requestCancel = () => { if (!blocked && !reading && pageUsable) setConfirmation(reviewing && review.current?.dirty() ? "cancelUnsaved" : "cancel"); };
   const confirm = async (kind: "answer" | "cancel", save: boolean) => {
     if (save) {
       setSaving(true);
@@ -261,10 +365,10 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
     setConfirmation(null);
     submit(kind);
   };
-  const formKey = (event: ReactKeyboardEvent<HTMLFieldSetElement>) => {
-    if (event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.altKey || event.metaKey || !head) return;
+  const formKey = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.altKey || event.metaKey || !head || conversation) return;
     const target = event.target;
-    if (!(target instanceof HTMLElement) || target.matches(":disabled")) return;
+    if (!(target instanceof HTMLElement) || target.matches(":disabled") || target.closest(".ask-draft-recovery")) return;
     const key = event.key.toLowerCase();
     const text = target instanceof HTMLTextAreaElement || (target instanceof HTMLInputElement && target.type !== "radio" && target.type !== "checkbox");
     const handled = () => { event.preventDefault(); event.stopPropagation(); };
@@ -316,14 +420,33 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
   }));
   const reviewName = requested?.kind === "file" && requested.path ? requested.path.slice(requested.path.lastIndexOf("/") + 1) : null;
   const textLabel = question?.freeform?.title ?? t(question?.choices.length ? "Other answer" : "Answer");
-  const questions = asking && head && (question || requested) ? <fieldset className="ask-card ask-form" ref={form} disabled={blocked} onKeyDown={formKey} data-ask-keys=""
-    data-review={requested?.kind}>
-    <legend className="sr-only">{t("Original ask {id} · {state}", { id: head.handle.askId, state: t("pending") })}</legend>
+  // While the file takes the place of the timeline, recovery cards live in this card (outside the disabled fieldset)
+  // so they stay readable and discardable even at draft capacity.
+  const recoveryInCard = mode === "file" && recovery.length > 0;
+  const recoveryCards = recovery.map(d => <div className="ask-draft-recovery" key={d.id}>
+    <header><AppIcon name="edit" size={14} /><strong>{t("Unsent answer")}</strong>
+      {discard === d.id ? <>
+        <Button size="small" intent="danger" text={t("Discard")} onClick={() => { setDrafts(current => current.filter(item => item.id !== d.id)); setDiscard(null); }} />
+        <Button size="small" variant="minimal" text={t("Keep")} onClick={() => setDiscard(null)} /></>
+        : <Button size="small" variant="minimal" icon={<AppIcon name="trash" size={14} />} title={t("Discard")} aria-label={t("Discard")} onClick={() => setDiscard(d.id)} />}
+    </header>
+    {d.questions.map((item, index) => {
+      const chosen = (d.choices[index] ?? []).map(value => item.choices[value]?.title).filter(Boolean);
+      const text = d.text[index];
+      return chosen.length || text ? <div key={index}>
+        <p><strong>{item.title}</strong>{chosen.length > 0 && ` · ${chosen.join(", ")}`}</p>
+        {text && <pre aria-label={t("Unsubmitted answer for {title}", { title: item.title })}>{text}</pre>}
+      </div> : null;
+    })}
+    {d.overall && <pre aria-label={t("Overall comment (optional)")}>{d.overall}</pre>}
+  </div>);
+  const questions = asking && head && (question || requested) ? <div className="ask-card ask-form" ref={form} onKeyDown={formKey} data-ask-keys=""
+    data-disabled={blocked || undefined} data-review={requested?.kind} data-file={reviewing || undefined} data-compact={conversation || undefined}>
     <header className="ask-head">
       {requested ? <span className="ask-badge"><AppIcon name="chat" size={14} />{t("Review requested")}
         <span className="ask-review-what" title={requested.path ?? undefined}>{requested.title ?? reviewName ?? t(requested.kind === "branch" ? "The changes of the branch" : "The uncommitted changes")}</span></span>
         : <span className="ask-badge"><AppIcon name="ask" size={14} />{t(count === 1 ? "A question for you" : "Questions for you")}</span>}
-      {count > 1 && <ol className="ask-steps" role="tablist" aria-label={t("Questions")} onKeyDown={event => {
+      {count > 1 && !conversation && <ol className="ask-steps" role="tablist" aria-label={t("Questions")} onKeyDown={event => {
         if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
         show(questionIndex + (event.key === "ArrowRight" ? 1 : -1), event.target instanceof HTMLElement ? event.target : null);
         event.preventDefault(); event.stopPropagation();
@@ -336,7 +459,13 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
             <span className="ask-step-title">{item.title}</span>
           </button></li>)}
       </ol>}
+      {reviewing && !inPlace && <SegmentedControl className="ask-view" size="small" value={conversation ? "conversation" : "file"}
+        onValueChange={value => { if (value === "file") setConversationOf(null); else setConversationOf(source); }}
+        options={[{ value: "file", label: t(isPlanPath(file?.path, plansFolder) ? "Plan" : "File") }, { value: "conversation", label: t("Conversation") }]} />}
     </header>
+    {recoveryInCard && atDraftLimit && recoveryCards}
+    {!conversation && <fieldset className="ask-form-fields" disabled={blocked}>
+    <legend className="sr-only">{t("Original ask {id} · {state}", { id: head.handle.askId, state: t("pending") })}</legend>
     {requested?.message && <div className="ask-review-message"><MarkdownContent source={requested.message} /></div>}
     {requested && requested.kind !== "file" && <div className="ask-review-changes">
       <span><AppIcon name="changes" size={14} />{t("Comment on the changes in the Changes tab, then submit the review here or there.")}</span>
@@ -366,23 +495,27 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
         onChange={value => edit(current => ({ ...current, verdict: value }))} />
       <label className="ask-freeform"><span>{t("Overall comment (optional)")}</span><TextArea fill autoResize rows={1} maxLength={maximumReviewText} aria-label={t("Overall comment (optional)")}
         value={active?.overall ?? ""} onChange={event => { const value = event.target.value; edit(current => ({ ...current, overall: value })); }} /></label>
-      {!reviewSendable && <small className="ask-hint">{t("Write a comment or an overall comment to send a comment-only review.")}</small>}
+      {!reviewSendable && <small className="ask-hint">{t(verdict ? "Write a comment or an overall comment to send a comment-only review." : "The agent asked again: choose your verdict.")}</small>}
     </div>}
     <footer className="ask-actions">
       <small className="ask-hint">
-        <kbd>Enter</kbd>{t(remaining ? "next" : "send")}
-        {question && question.choices.length > 0 && <><kbd>1</kbd>{question.choices.length > 1 && <>–<kbd>{Math.min(question.choices.length, 9)}</kbd></>}{t("select or clear")}</>}
-        <kbd>Esc</kbd>{t("cancel")}
+        {busy ? <span className="ask-busy" role="status">{t("Submit when the agent stops.")}</span> : <>
+          <kbd>Enter</kbd>{t(remaining ? "next" : "send")}
+          {question && question.choices.length > 0 && <><kbd>1</kbd>{question.choices.length > 1 && <>–<kbd>{Math.min(question.choices.length, 9)}</kbd></>}{t("select or clear")}</>}
+          <kbd>Esc</kbd>{t("cancel")}
+        </>}
       </small>
       {reviewing && <Button size="small" variant="minimal" icon={<AppIcon name="fileText" size={14} />} text={t("Review file")} title="Ctrl+G Ctrl+E" onClick={() => review.current?.focus()} />}
       {onSideQuestion && <Button variant="minimal" className="composer-side-questions" icon={<AppIcon name="chat" size={16} />}
         title={t("Ask a side question about this session (/ask)")} aria-label={t("Ask a side question about this session (/ask)")} onClick={onSideQuestion} />}
       <Button size="small" variant="minimal" disabled={reading || !pageUsable} text={t("Cancel")} onClick={requestCancel} />
       {count > 1 && <Button size="small" variant="outlined" disabled={questionIndex === 0} icon={<AppIcon name="chevronLeft" size={14} />} text={t("Back")} onClick={event => { show(questionIndex - 1, event.currentTarget); }} />}
-      <Button className="ask-answer" intent="primary" size="small" disabled={reading || !pageUsable || !remaining && !sendable} text={t(remaining ? "Next" : requested ? "Submit review" : "Submit")}
+      <Button className="ask-answer" intent="primary" size="small" disabled={reading || !pageUsable || !remaining && (!sendable || busy)} text={t(remaining ? "Next" : requested ? "Submit review" : "Submit")}
         endIcon={<AppIcon name={remaining ? "chevronRight" : "send"} size={14} />} onClick={event => submitOrAdvance(event.currentTarget)} />
     </footer>
-  </fieldset> : null;
+    </fieldset>}
+    {recoveryInCard && !atDraftLimit && recoveryCards}
+  </div> : null;
   const dialog = confirmation && <Dialog isOpen className="ask-confirmation" title={t(confirmation === "submitUnsaved" ? "Submit Ask" : "Cancel Ask")}
     isCloseButtonShown={false} canOutsideClickClose={false} onClose={() => setConfirmation(null)}>
     <DialogBody>{confirmation === "cancel" ? <><p>{t("Exit ask mode without sending a response?")}</p>
@@ -400,32 +533,17 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
         onClick={() => void confirm(confirmation === "submitUnsaved" ? "answer" : "cancel", true)} />
     </>} />
   </Dialog>;
-  const visible = recovery.length > 0 || unsettled.length > 0 || (inPlace && showAskDetails(page, unsettled.length));
+  const visible = (!recoveryInCard && recovery.length > 0) || unsettled.length > 0 || (inPlace && showAskDetails(page, unsettled.length));
   return <>
     {!inPlace && questions && formSlot && createPortal(questions, formSlot)}
-    {reviewing && file && fileSlot && createPortal(<FileReview key={source} epoch={epoch} scope={reviewScope} path={file.path} disabled={blocked}
-      handle={review} onLeave={() => form.current?.querySelector<HTMLElement>("[data-ask-question] input:checked, [data-ask-question] textarea, [data-ask-question] input")?.focus()} />, fileSlot)}
+    {reviewing && file && fileSlot && reviewFileKey && createPortal(<FileReview key={reviewFileKey} epoch={epoch} scope={reviewScope} path={file.path} disabled={blocked}
+      handle={review} preserved={preservedFile} onLeave={() => form.current?.querySelector<HTMLElement>("[data-ask-question] input:checked, [data-ask-question] textarea, [data-ask-question] input")?.focus()} />, fileSlot)}
     {dialog}
     {/* This component lives in the timeline. A failed read is an error, not evidence of an ask. */}
     {visible && <section className="ask-panel" aria-label={t("Owned asks")}>
       <h3 className="sr-only">{t(head?.state === "pending" ? "Pending asks" : "Owned asks")}</h3>
       <ObservationStatus unavailable={notice === "failed"} />
-      {recovery.map(d => <div className="ask-draft-recovery" key={d.id}>
-        <header><AppIcon name="edit" size={14} /><strong>{t("Unsent answer")}</strong>
-          {discard === d.id ? <>
-            <Button size="small" intent="danger" text={t("Discard")} onClick={() => { setDrafts(current => current.filter(item => item.id !== d.id)); setDiscard(null); }} />
-            <Button size="small" variant="minimal" text={t("Keep")} onClick={() => setDiscard(null)} /></>
-            : <Button size="small" variant="minimal" icon={<AppIcon name="trash" size={14} />} title={t("Discard")} aria-label={t("Discard")} onClick={() => setDiscard(d.id)} />}
-        </header>
-        {d.questions.map((item, index) => {
-          const chosen = (d.choices[index] ?? []).map(value => item.choices[value]?.title).filter(Boolean);
-          const text = d.text[index];
-          return chosen.length || text ? <div key={index}>
-            <p><strong>{item.title}</strong>{chosen.length > 0 && ` · ${chosen.join(", ")}`}</p>
-            {text && <pre aria-label={t("Unsubmitted answer for {title}", { title: item.title })}>{text}</pre>}
-          </div> : null;
-        })}
-      </div>)}
+      {!recoveryInCard && recoveryCards}
       {inPlace && questions}
       {unsettled.map(entry => <div className="ask-unsettled" key={entry.request.action.actionId} role="status">
         <AppIcon name="error" size={14} />

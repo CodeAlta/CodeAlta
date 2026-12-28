@@ -24,23 +24,32 @@ function MountedTimeline() {
       };
       frame = requestAnimationFrame(next);
     };
+    // The timeline of a review gives way to its file and comes back (`display: none`), with rows added meanwhile.
+    const hiddenWhile = (change: () => void, then: () => void) => {
+      container.style.display = "none";
+      afterLayout(() => { change(); afterLayout(() => { container.style.display = ""; afterLayout(then); }); });
+    };
+    const rows = (height: number) => () => { document.getElementById("history-rows")!.style.height = `${height}px`; };
     afterLayout(() => {
       // Layout grows without child-list/character-data mutation, as with late visual sizing.
       document.getElementById("history-rows")!.style.height = "2200px";
       afterLayout(() => {
         const target = bottomScrollTop(container);
         const atLatest = { initial, top: container.scrollTop, target, following: memory.open("fixture-session").following() };
+        hiddenWhile(rows(2400), () => {
+        const shownAgain = { top: container.scrollTop, target: bottomScrollTop(container), following: memory.open("fixture-session").following() };
         // Represent a reader moving away, even while the hook's layout-anchoring guard is active.
         container.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, bubbles: true }));
         container.scrollTop = 420;
         container.dispatchEvent(new Event("scroll", { bubbles: true }));
         afterLayout(() => {
           document.getElementById("history-rows")!.style.height = "2700px";
-          afterLayout(() => {
-            document.getElementById("result")!.textContent = JSON.stringify({ atLatest,
+          afterLayout(() => hiddenWhile(rows(2800), () => {
+            document.getElementById("result")!.textContent = JSON.stringify({ atLatest, shownAgain,
               readingTop: container.scrollTop, readingFollow: memory.open("fixture-session").following(),
               finalTarget: bottomScrollTop(container) });
-          });
+          }));
+        });
         });
       });
     });

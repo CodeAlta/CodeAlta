@@ -4,7 +4,7 @@
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { sessionAsks } from "#neoastra";
-import { AskPanel } from "../AskPanel";
+import { AskPanel, type AskMode } from "../AskPanel";
 import { FileReview } from "../FileReview";
 import { askWireRequest, createAskActions } from "../sessionAsks";
 import { createMutationCapability } from "../sessionOperations";
@@ -53,16 +53,22 @@ const worktreePath = ".alta/plans/worktree-only.md";
 host.files.set(worktreePath, "# Worktree-only ignored plan\n\nRead this copy, not the main checkout.");
 const worktreeReads: unknown[] = [];
 
-const state = { sideQuestions: 0, show: (_: "file" | "ask" | "worktree") => { } };
+const state = { sideQuestions: 0, show: (_: "file" | "ask" | "worktree") => { }, setIdle: (_: boolean) => { } };
 
 function Ask() {
   const [formSlot, setFormSlot] = useState<HTMLElement | null>(null);
   const [fileSlot, setFileSlot] = useState<HTMLElement | null>(null);
+  const [mode, setMode] = useState<AskMode>("none");
+  const [idle, setIdle] = useState(true);
+  state.setIdle = setIdle;
   useEffect(() => askHub.connect(epoch), []);
   return <ReviewsHubContext.Provider value={askHub}>
-    <div id="ask-file" ref={setFileSlot} style={{ width: 1000, height: 500, display: "flex", flexDirection: "column" }} />
+    {/* As the session shows the slot: only while the file is what shows; the timeline hides meanwhile. */}
+    <div id="ask-file" ref={setFileSlot} data-mode={mode} style={{ width: 1000, height: 500, display: mode === "file" ? "flex" : "none", flexDirection: "column" }} />
     <div id="ask-form" ref={setFormSlot} style={{ width: 1000 }} />
-    <AskPanel onSideQuestion={() => state.sideQuestions++} epoch={epoch} sessionId={sessionId} actions={askActions} capability={capability} projectId="p" idle formSlot={formSlot} fileSlot={fileSlot} />
+    <div id="ask-timeline" style={{ display: mode === "file" ? "none" : "block" }}>
+      <AskPanel onSideQuestion={() => state.sideQuestions++} epoch={epoch} sessionId={sessionId} actions={askActions} capability={capability} projectId="p" idle={idle} formSlot={formSlot} fileSlot={fileSlot} onMode={setMode} />
+    </div>
   </ReviewsHubContext.Provider>;
 }
 

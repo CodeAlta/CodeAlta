@@ -131,6 +131,9 @@ internal sealed class FakeAsks : IPluginAskService
 
     internal ConcurrentQueue<PluginAskReference> Cancels { get; } = new();
 
+    /// <summary>The text of the file under review, by the id of its ask.</summary>
+    internal Dictionary<string, string> Files { get; } = new(StringComparer.Ordinal);
+
     /// <summary>The outcome of the next answer or cancel; <c>admitted</c> or <c>cancelled</c> when null.</summary>
     internal string? Outcome { get; set; }
 
@@ -147,6 +150,9 @@ internal sealed class FakeAsks : IPluginAskService
 
     public ValueTask<PluginAsk?> GetPendingAsync(string sessionId, CancellationToken cancellationToken = default)
         => ValueTask.FromResult(Pending.GetValueOrDefault(sessionId));
+
+    public ValueTask<string?> ReadReviewFileAsync(string sessionId, string askId, CancellationToken cancellationToken = default)
+        => ValueTask.FromResult(Files.GetValueOrDefault(askId));
 
     public async ValueTask<PluginAskOutcome> AnswerAsync(PluginAskReference ask, IReadOnlyList<PluginAskAnswer> answers, PluginAskReviewAnswer? review, CancellationToken cancellationToken = default)
     {

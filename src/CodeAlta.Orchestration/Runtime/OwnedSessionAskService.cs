@@ -91,9 +91,33 @@ public sealed class OwnedSessionAskService
             // queue has no observers. No user callback or Commands call occurs under either owner gate.
             var original = targetQueue.QueueAsync(request, origin.SessionId, new() { Kind = "agent", SourceSessionId = origin.SessionId });
             var queued = original.GetAwaiter().GetResult();
+            if (script is null && request.Review is { } review) Replace(origin.SessionId, queued.AskId, review);
             var snapshot = targetQueue.GetPending(origin.SessionId).Single(value => value.AskId == queued.AskId);
             _asks.Add(queued.AskId, new(origin with { AskId = queued.AskId }, snapshot.Request, original) { Script = script });
             return queued;
+        }
+    }
+
+    // A session asks again for a review it still waits for: the user answers the latest request only, in the place of the
+    // one before, so that what they were writing does not give way to another ask. One that is being answered stays.
+    private void Replace(string sessionId, string newest, AltaReviewTarget review)
+    {
+        foreach (var pending in _queue.GetPending(sessionId))
+        {
+            if (pending.AskId != newest && pending.Request.Review is { } older
+                && (older.Kind, older.Path, older.ProjectId, older.Checkout) == (review.Kind, review.Path, review.ProjectId, review.Checkout)
+                && _queue.TryReplace(sessionId, pending.AskId, newest).Accepted)
+                Forget(pending.AskId);
+        }
+    }
+
+    // An ask that no longer waits. Its actions are kept a while for the page that observes them.
+    private void Forget(string askId)
+    {
+        _asks.Remove(askId);
+        foreach (var (id, action) in _actions)
+        {
+            if (action.Request.Handle.AskId == askId) _settled.Enqueue(id);
         }
     }
 
@@ -332,11 +356,7 @@ public sealed class OwnedSessionAskService
             if (status is "admitted" or "cancelled")
             {
                 if (status == "cancelled") work.Script?.TrySetResult(null);
-                _asks.Remove(work.Request.Handle.AskId);
-                foreach (var (id, action) in _actions)
-                {
-                    if (action.Request.Handle.AskId == work.Request.Handle.AskId) _settled.Enqueue(id);
-                }
+                Forget(work.Request.Handle.AskId);
             }
 
             while (_settled.Count > MaximumSettledActions && _settled.TryDequeue(out var oldest)) _actions.Remove(oldest);

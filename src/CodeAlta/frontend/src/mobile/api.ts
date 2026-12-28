@@ -1,5 +1,5 @@
 import { isLocalMachine, localKey, machineOf, newRequestId, qualifyPage, qualifySession, sessionBase } from "./machines";
-import type { ActionResult, ApprovalAnswer, ApprovalPage, ApprovalResult, AskAnswerRequest, AskPage, AskResult, EventPage, JobOutput, JobPage, LatestEventPage, LinkedFilePage, MachinePage, NewSessionRequest, NewSessionResult, Options, TierOptions, ProjectList, PromptAttachment, PromptMode, PromptSelection, QueuePage, SearchPage, Session, SessionChoices, SessionPage, TakeOverResult, ToolCallDetail, ToolOutputPage, ToolOutputPlace, UnqueueResult, UnsteerResult, WaitingPage, WaitingRun, WorkItem, WorkItemAction, WorkItemActResult, WorkItemList, WorkItemListStatus, WorkItemPage, WorkItemStartRequest } from "./contract";
+import type { ActionResult, ApprovalAnswer, ApprovalPage, ApprovalResult, AskAnswerRequest, AskFile, AskPage, AskResult, EventPage, JobOutput, JobPage, LatestEventPage, LinkedFilePage, MachinePage, NewSessionRequest, NewSessionResult, Options, TierOptions, ProjectList, PromptAttachment, PromptMode, PromptSelection, QueuePage, SearchPage, Session, SessionChoices, SessionPage, TakeOverResult, ToolCallDetail, ToolOutputPage, ToolOutputPlace, UnqueueResult, UnsteerResult, WaitingPage, WaitingRun, WorkItem, WorkItemAction, WorkItemActResult, WorkItemList, WorkItemListStatus, WorkItemPage, WorkItemStartRequest } from "./contract";
 
 /** What the page says when the server no longer knows this phone. */
 export const signedOutMessage = "This phone is no longer connected: scan the QR code of the Mobile tab again.";
@@ -295,6 +295,7 @@ export function createApi(options: Readonly<{ fetch: FetchLike; store: KeyValueS
     remove: (id: string) => command<ActionResult>(`${session(id)}/delete`),
     /** The ask the session waits on; an answer that did not reach it says why in its result, not as an error. */
     ask: (id: string) => call<AskPage>("GET", `${session(id)}/ask`),
+    askFile: (id: string, ask: string) => call<AskFile>("GET", `${session(id)}/ask/file?ask=${encodeURIComponent(ask)}`),
     answerAsk: (id: string, request: AskAnswerRequest) => call<AskResult>("POST", `${session(id)}/ask/answer`, request),
     cancelAsk: (id: string, request: Pick<AskAnswerRequest, "actionId" | "askId" | "revision">) => call<AskResult>("POST", `${session(id)}/ask/cancel`, request),
     /** What the session asks permission for; an answer that did not reach it says why in its result, not as an error. */

@@ -494,6 +494,8 @@ export function startMobile(window: Window & typeof globalThis) {
   const pendingNotes = new Map<string, string>();
   // The prompts each session accepted that its timeline does not hold yet (a steered one reaches the journal later): shown at once.
   const pendingPrompts = new Map<string, PendingPrompt[]>();
+  // Prompts currently in flight over HTTP, per session.
+  const sendingPrompts = new Map<string, number>();
   // The queued prompts taken back from this page, which a read of the queue on its way may still name.
   const removedFromQueue = new Set<string>();
   let pendingSeq = 0;
@@ -555,7 +557,7 @@ export function startMobile(window: Window & typeof globalThis) {
       const page = await api.workItems([project]);
       const items = page.items ?? [];
       taskNames.set(project, { at: Date.now(), index: taskReferenceIndex(items), plansFolder: page.plansFolders?.[project] || plansFolderOfItems(items) });
-      if (detail.id === id) dressTasks(timeline);
+      if (detail.id === id) { dressTasks(timeline); showComposer(); }
     } catch { /* Not read: the names stay code. */ }
   }
   function openNamedTask(event: Event): boolean {
@@ -1050,13 +1052,17 @@ export function startMobile(window: Window & typeof globalThis) {
     document, window, root: askBar, cancelSheet: $("ask-cancel-sheet"), api, host,
     current: () => detail.id,
     live: id => sessions.view(id)?.live,
+    sending: id => (sendingPrompts.get(id) ?? 0) > 0,
     reviews: id => abilityFor(id).offers("reviews"),
     remote: id => !abilityFor(id).local,
+    plansFolder: id => taskNames.get(workProject(id) ?? "")?.plansFolder,
     markdown: (element, text) => { const fill = () => markdown.fill(element, text, fill); fill(); },
     onChange: () => showComposer(),
     onSent: () => scheduleDetailRead(0),
     onResize: () => padComposer(),
   });
+  // The links, diagrams and code of a message or of a file under review.
+  markdown.handle(askBar, text => showToast(text));
   // ---- What the session asks permission for: above the prompt, whose Stop stays, as on the desktop ----
   const approvalRoot = $("approval");
   // A machine that does not offer the take-over of an automation's run leaves it out of the requests.
@@ -1069,7 +1075,8 @@ export function startMobile(window: Window & typeof globalThis) {
     onSent: () => scheduleDetailRead(0),
     onResize: () => padComposer(),
   });
-  const bottomBar = () => askBar.hidden ? composer : askBar;
+  // A review set aside for the conversation is a bar above the composer, which keeps the bottom edge.
+  const bottomBar = () => askBar.hidden || askBar.dataset.view === "conversation" ? composer : askBar;
   const backgroundRoot = $("background-status");
   // No machine but this computer stops a job for the phone, until one says it does.
   const background = createBackgroundJobs({ window, root: backgroundRoot, api, changed: padComposer,
@@ -1130,7 +1137,7 @@ export function startMobile(window: Window & typeof globalThis) {
 
   // The chip shows only over an empty box, while nothing runs or waits for the person (showAsk tells what waits).
   function showSuggestion(id: string | null, live: Live | null | undefined) {
-    const waiting = !approvalRoot.hidden || !askBar.hidden || composer.classList.contains("sending");
+    const waiting = !approvalRoot.hidden || !askBar.hidden || (!!id && (sendingPrompts.get(id) ?? 0) > 0);
     const suggestion = id ? phoneSuggestion(live, { text: promptBox.value, files: files.get(id).length, waiting, answered: answeredSuggestions.get(id) ?? null }) : null;
     const was = !suggestionChip.hidden;
     suggestionChip.hidden = !suggestion;
@@ -1154,16 +1161,17 @@ export function startMobile(window: Window & typeof globalThis) {
   });
 
   function showAsk() {
-    const was = !askBar.hidden;
+    const was = !askBar.hidden, composerWas = composer.hidden;
     const shown = askPanel.show();
-    composer.hidden = shown;
+    composer.hidden = shown && askBar.dataset.view !== "conversation";
     bottomBar().prepend(backgroundRoot);
     // A request can wait while a question of a script shows: it goes with the bar that shows.
     const approvalWas = !approvalRoot.hidden;
     const approvalShown = approvalPanel.show();
     bottomBar().prepend(approvalRoot);
     if (detail.id && foot.parentElement !== bottomBar()) bottomBar().append(foot);
-    if (shown !== was || approvalShown !== approvalWas) padComposer();
+    // A review set aside moves with the height of the composer under it.
+    if (shown !== was || composer.hidden !== composerWas || approvalShown !== approvalWas || shown && !composer.hidden) padComposer();
   }
 
   // ---- The selection of the composer: the chip (model and effort) and "⋯" (agent prompt, permissions, queue first) ----
@@ -1329,6 +1337,7 @@ export function startMobile(window: Window & typeof globalThis) {
     if (hasImages(held) && sessionReadsImages(id) === false) { files.note(id, "This model does not read images."); return; }
     const sent = held.length ? files.take(id) : held;
     const offered = promptSuggestionText(sessions.view(id)?.live?.suggestion);
+    sendingPrompts.set(id, (sendingPrompts.get(id) ?? 0) + 1);
     composer.classList.add("sending");
     // The prompt leaves the input (and its draft) as it is sent: the request can take a while to return while the
     // turn already runs. If it fails, the text goes back to the session it was written for.
@@ -1380,7 +1389,9 @@ export function startMobile(window: Window & typeof globalThis) {
       if (detail.id === id) detailNote.textContent = `Not sent: ${failureText(error, host)}`;
       else showToast(`Not sent to “${sessions.view(id)?.title || "the session"}”: ${failureText(error, host)} The text is kept as its draft.`, undefined, 8000);
     } finally {
-      composer.classList.remove("sending");
+      const left = (sendingPrompts.get(id) ?? 1) - 1;
+      if (left > 0) sendingPrompts.set(id, left); else sendingPrompts.delete(id);
+      if (sendingPrompts.size === 0) composer.classList.remove("sending");
       showComposer();
     }
   }
@@ -1475,9 +1486,24 @@ export function startMobile(window: Window & typeof globalThis) {
     const viewport = window.visualViewport;
     const covered = viewport ? Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop) : 0;
     bar.style.bottom = `${covered}px`;
-    // The ask scrolls in the bar, which leaves the top of the screen to the timeline.
-    if (bar === askBar) askBar.style.maxHeight = `${Math.round((viewport?.height ?? window.innerHeight) * 0.72)}px`;
-    page.style.paddingBottom = `${bar.offsetHeight + covered + (creating ? 0 : 16)}px`;
+    let above = 0;
+    if (bar === askBar) {
+      const height = viewport?.height ?? window.innerHeight, file = askBar.dataset.view === "file";
+      // A keyboard covers part of the window, where a browser does not shrink the page for it: the card says how it then lays out.
+      askBar.toggleAttribute("data-keyboard", !!viewport && window.innerHeight - viewport.height * viewport.scale > 150);
+      // A file under review takes what is seen under the top bar, which a browser may have moved out of sight for its keyboard.
+      // Another ask scrolls in the bar, which leaves the top of the screen to the timeline.
+      const top = file ? Math.max(0, $("bar").getBoundingClientRect().bottom - (viewport?.offsetTop ?? 0)) : 0;
+      askBar.style.maxHeight = `${Math.round(file ? height - top : height * 0.72)}px`;
+      askBar.style.height = file ? askBar.style.maxHeight : "";
+      // The timeline behind a file keeps its place.
+      if (file) return;
+    } else if (!creating && !askBar.hidden) {
+      askBar.style.maxHeight = askBar.style.height = "";
+      askBar.style.bottom = `${covered + bar.offsetHeight}px`;
+      above = askBar.offsetHeight;
+    }
+    page.style.paddingBottom = `${bar.offsetHeight + above + covered + (creating ? 0 : 16)}px`;
   }
   window.visualViewport?.addEventListener("resize", padComposer);
   window.visualViewport?.addEventListener("scroll", padComposer);

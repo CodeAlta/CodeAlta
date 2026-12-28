@@ -79,11 +79,15 @@ test("mounted timeline follows the final page across later layout growth", { ski
       assert.fail(`React timeline fixture did not settle: ${JSON.stringify(navigation)} ${state.result?.value ?? "no DOM"}`);
     }
     const result = JSON.parse(raw) as { atLatest: { initial: number; top: number; target: number; following: boolean };
+      shownAgain: { top: number; target: number; following: boolean };
       readingTop: number; readingFollow: boolean; finalTarget: number };
     assert.ok(result.atLatest.initial >= 799, `initial final-page restore did not reach bottom: ${raw}`);
     assert.ok(result.atLatest.target >= 1999, `test-owned layout did not grow: ${raw}`);
     assert.equal(result.atLatest.following, true);
     assert.ok(Math.abs(result.atLatest.top - result.atLatest.target) <= 1, `timeline lost the latest conversation: ${raw}`);
+    assert.ok(result.shownAgain.target >= 2199, `rows added while hidden did not grow the timeline: ${raw}`);
+    assert.equal(result.shownAgain.following, true);
+    assert.ok(Math.abs(result.shownAgain.top - result.shownAgain.target) <= 1, `timeline shown again is not at the latest conversation: ${raw}`);
     assert.ok(result.finalTarget >= 2499, `older content did not grow the timeline: ${raw}`);
     assert.equal(result.readingFollow, false);
     assert.equal(result.readingTop, 420, `user reading position was lost after further growth: ${raw}`);

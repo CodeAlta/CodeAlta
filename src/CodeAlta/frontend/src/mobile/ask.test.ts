@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   askAnswer, askBadge, askChoices, askCommentsText, askElsewhere, askGo, askLimits, askMarkElsewhere, askMarkKey, askMode, askPrimaryLabel, askReviewWhat, askSendable, askSettled, askStep, askTextRoom,
-  askVerdict, askWaiting, newAskDraft, newAskLocal,
+  askCarry, askVerdict, askWaiting, newAskDraft, newAskLocal,
 } from "./ask";
 import { maximumReviewText } from "../review/ReviewThreadCard";
 import type { Ask, AskQuestion, Live } from "./contract";
@@ -20,6 +20,24 @@ test("the ask takes the place of the composer once the run that asked ended, as 
   const pending = ask([question("Database", ["Postgres", "SQLite"])]);
   assert.equal(askMode(pending, live("idle"), undefined), "form");
   assert.equal(askMode(pending, live("running"), undefined), null, "the run still works: its composer stays");
+  assert.equal(askMode(pending, live("running"), undefined, true), null, "questions too, once shown");
+  const file = ask([], { kind: "file", path: "docs/plan.md", title: null, message: null, comments: 0 });
+  assert.equal(askMode(file, live("running"), undefined), null);
+  assert.equal(askMode(file, live("running"), undefined, true), "form", "a file under review stays once shown");
+
+  // The same file asked again keeps the overall comment only, on the file.
+  const written = { ...newAskDraft(), overall: "Shorter.", verdict: "commented" as const, conversation: true };
+  const carried = askCarry(file, written, { ...file, id: "a2" })!;
+  assert.deepEqual(carried, { ...newAskDraft(), overall: "Shorter.", verdictAgain: true });
+  assert.equal(askVerdict(file, carried), null, "the default never approves in the place of the verdict before");
+  assert.equal(askSendable(file, carried), false);
+  assert.equal(askSendable(file, { ...carried, verdict: "changes_requested" }), true);
+  const verdictOnly = askCarry(file, { ...newAskDraft(), verdict: "changes_requested" }, { ...file, id: "a2" })!;
+  assert.deepEqual(verdictOnly, { ...newAskDraft(), verdictAgain: true }, "a verdict alone is chosen again too");
+  assert.deepEqual(askCarry(file, verdictOnly, { ...file, id: "a3" }), verdictOnly, "and after one more request");
+  assert.equal(askCarry(file, written, file), null, "the same request");
+  assert.equal(askCarry(file, newAskDraft(), { ...file, id: "a2" }), null, "nothing written");
+  assert.equal(askCarry(file, written, { ...file, id: "a2", review: { ...file.review!, path: "docs/other.md" } }), null, "another file");
   assert.equal(askMode(null, live("idle"), undefined), null);
   assert.equal(askMode(ask([]), live("idle"), undefined), null, "nothing to answer");
 });
