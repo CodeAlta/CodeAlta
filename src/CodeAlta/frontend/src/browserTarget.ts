@@ -31,6 +31,29 @@ export function findBrowser(env: NodeJS.ProcessEnv, home: string, exists: (path:
 /** The browser the `*.browser.test.ts` files drive, or undefined when there is none and they skip. */
 export const browserExecutable: string | undefined = findBrowser(process.env, homedir(), existsSync);
 
+/** CDP modifier bit for the host's primary command key: Meta (Cmd, 4) on macOS, Control (2) elsewhere. */
+export const primaryModifier = process.platform === "darwin" ? 4 : 2;
+
+/** Selects all text in the focused native `<input>` or `<textarea>` (macOS CDP needs `commands: ["selectAll"]`). */
+export async function selectAllInput(command: DevToolsCommand): Promise<void> {
+  await command("Input.dispatchKeyEvent", {
+    type: "keyDown", key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: primaryModifier,
+    ...(process.platform === "darwin" ? { commands: ["selectAll"] } : {}),
+  });
+  await command("Input.dispatchKeyEvent", { type: "keyUp", key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: primaryModifier });
+}
+
+/**
+ * Script for `Page.addScriptToEvaluateOnNewDocument` that emulates macOS or Windows consistently for both
+ * application code (`navigator.platform`) and Monaco (`navigator.userAgent`).
+ */
+export function emulatePlatformScript(mac: boolean): string {
+  const platform = JSON.stringify(mac ? "MacIntel" : "Win32");
+  const os = JSON.stringify(mac ? "(Macintosh; Intel Mac OS X 10_15_7)" : "(Windows NT 10.0; Win64; x64)");
+  return `Object.defineProperty(navigator,'platform',{get:()=>${platform}});`
+    + `{ const agent=navigator.userAgent.replace(/\\([^)]*\\)/,${os}); Object.defineProperty(navigator,'userAgent',{get:()=>agent}); }`;
+}
+
 /**
  * Ends the browser a test started, and returns once it is gone. Edge's launcher can exit while the browser it
  * started goes on, so a test asks the browser itself to close (`Browser.close`) before it calls this; what is

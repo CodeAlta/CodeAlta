@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { build, type Plugin } from "esbuild";
+import { primaryModifier } from "../browserTarget";
 import { edge, withCanvas, type Page } from "../statistics/browserHarness";
 import { testLimit } from "../testTime";
 
@@ -293,11 +294,11 @@ test("a memory is written and edited in its form, which says why a secret was re
     await page.until(`document.querySelector('.memory-editor-surface')?.dataset.editorMode === 'code' && document.querySelector('.memory-editor-surface .monaco-editor .view-lines')?.textContent?.includes('ghp_0123456789abcdefghijklmnopqrstuvwxyz')`, "the Monaco code editor with preserved text");
     await page.evaluate(`memoryFixture.held.saveRefusal = null`);
     await page.click(".memory-editor-surface .monaco-editor .view-lines");
-    await page.command("Input.dispatchKeyEvent", { type: "keyDown", key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: 2 });
-    await page.command("Input.dispatchKeyEvent", { type: "keyUp", key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: 2 });
+    await page.command("Input.dispatchKeyEvent", { type: "keyDown", key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: primaryModifier });
+    await page.command("Input.dispatchKeyEvent", { type: "keyUp", key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: primaryModifier });
     await page.type("The deploy job signs in with the key of the vault entry `deploy`.");
-    await page.command("Input.dispatchKeyEvent", { type: "keyDown", key: "s", code: "KeyS", windowsVirtualKeyCode: 83, modifiers: 2 });
-    await page.command("Input.dispatchKeyEvent", { type: "keyUp", key: "s", code: "KeyS", windowsVirtualKeyCode: 83, modifiers: 2 });
+    await page.command("Input.dispatchKeyEvent", { type: "keyDown", key: "s", code: "KeyS", windowsVirtualKeyCode: 83, modifiers: primaryModifier });
+    await page.command("Input.dispatchKeyEvent", { type: "keyUp", key: "s", code: "KeyS", windowsVirtualKeyCode: 83, modifiers: primaryModifier });
     await page.until(`!document.querySelector('.memory-editor') && ${names}[0] === 'Deploy key'`, "the saved memory");
     assert.deepEqual(await page.evaluate(`${calls("save")}.at(-1)`), { expectedEpoch: "epoch", spaceId: "personal", projectId: "project-1", scope: "project", type: "reference", name: "Deploy key",
       description: "How the deploy job signs in.", body: "The deploy job signs in with the key of the vault entry `deploy`.", id: null, expectedRevision: null });

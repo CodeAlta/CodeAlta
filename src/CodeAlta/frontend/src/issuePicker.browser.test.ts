@@ -147,7 +147,13 @@ test("issues checked in the picker opened by the attach menu are attached, and #
     assert.equal(await until("!document.querySelector('.reference-remote')"), true, "the current project’s issue search has settled");
     const issueSearchCount = await evaluate("window.issueSearches.length");
     await evaluate(`${scopeSelect}.focus()`);
-    await key("ArrowUp", "ArrowUp", 38);
+    // On macOS arrow keys open the native `<select>` popup instead of immediately changing `.value`.
+    if (process.platform === "darwin") {
+      assert.equal(await evaluate(`${scopeSelect}.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', code: 'ArrowUp', bubbles: true, cancelable: true }))`), true, "ReferencePicker leaves ArrowUp to the native select");
+      await changeScope("project");
+    } else {
+      await key("ArrowUp", "ArrowUp", 38);
+    }
     await checkScope("project", "Parser review", "");
     await evaluate("document.querySelector('.reference-search input').focus()");
     await changeScope("repository");

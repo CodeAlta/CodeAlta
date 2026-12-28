@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
-import { browserBaseArgs, browserExecutable, endBrowser, waitForBrowserPort } from "../browserTarget";
+import { browserBaseArgs, browserExecutable, emulatePlatformScript, endBrowser, waitForBrowserPort } from "../browserTarget";
 import { devToolsAnswerLimit, pageWaitLimit, testLimit, testLimitRanOut } from "../testTime";
 
 const edge = browserExecutable;
@@ -90,7 +90,7 @@ test("the window of a fork or a rewind lists the points of a session, says what 
     // The pages that were asked for. The fixture mounts in strict mode, which runs the first read of a window twice.
     const reads = () => evaluate<unknown>("branchFixture.state.reads.filter((value,index,all)=>index===0||value!==all[index-1])");
     await command("Page.enable");
-    await command("Page.addScriptToEvaluateOnNewDocument", { source: "Object.defineProperty(navigator,'platform',{get:()=>'Win32'})" });
+    await command("Page.addScriptToEvaluateOnNewDocument", { source: emulatePlatformScript(false) });
     await command("Emulation.setFocusEmulationEnabled", { enabled: true });
     await command("Page.navigate", { url: pathToFileURL(page).href });
     assert.equal(await wait("window.branchFixture"), true);

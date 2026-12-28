@@ -6,7 +6,26 @@ import type { InputDevice, MicrophoneChoice } from "./microphones";
 const streams: MediaStream[] = [], contexts: AudioContext[] = [];
 // What the capture opens is kept, to see that it closes it.
 const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
-navigator.mediaDevices.getUserMedia = async constraints => { fixture.constraints.push(constraints); const stream = await open(constraints); streams.push(stream); return stream; };
+const isMac = /Mac/u.test(navigator.platform);
+// In headless Edge on macOS, requesting the unconstrained "default" audio input causes AudioManagerMac to
+// open the real CoreAudio default device and block inside AudioDeviceCreateIOProcID even with
+// `--use-fake-device-for-media-stream`, whereas explicit fake devices open immediately. Route default
+// requests to the first fake non-default input on macOS while keeping the recorded constraints untouched.
+async function resolveMacFakeDefault(constraints?: MediaStreamConstraints): Promise<MediaStreamConstraints | undefined> {
+  if (!isMac || !constraints?.audio) return constraints;
+  const audio = constraints.audio;
+  if (typeof audio === "object" && audio.deviceId !== undefined) return constraints;
+  const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+  const fake = devices.find(device => device.kind === "audioinput" && device.deviceId !== "" && device.deviceId !== "default" && device.deviceId !== "communications" && /^Fake /u.test(device.label));
+  if (!fake) return constraints;
+  return { ...constraints, audio: { ...(audio === true ? {} : audio), deviceId: { exact: fake.deviceId } } };
+}
+navigator.mediaDevices.getUserMedia = async constraints => {
+  fixture.constraints.push(constraints);
+  const stream = await open(await resolveMacFakeDefault(constraints));
+  streams.push(stream);
+  return stream;
+};
 const Context = window.AudioContext;
 window.AudioContext = class extends Context { constructor(options?: AudioContextOptions) { super(options); contexts.push(this); } };
 

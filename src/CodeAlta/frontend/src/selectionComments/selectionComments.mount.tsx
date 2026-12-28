@@ -184,12 +184,14 @@ function FixtureApp() {
           >
             <div className="messages">
               <article className="message timeline-message message-user" data-row-offset="5" data-persisted-message="true">
+                <div className="avatar" aria-hidden="true" />
                 <div className="message-body">
                   <div className="message-heading"><span><strong>You</strong></span></div>
                   <MarkdownContent source={userMarkdown} timelineCodeBlocks />
                 </div>
               </article>
               <article className="message timeline-message message-tool timeline-compact">
+                <div className="avatar" aria-hidden="true" />
                 <div className="message-body">
                   <div className="message-heading"><span><strong>Tool</strong></span></div>
                   <div className="timeline-inline-preview">
@@ -198,6 +200,7 @@ function FixtureApp() {
                 </div>
               </article>
               <article className="message timeline-message message-assistant" data-row-offset="10" data-persisted-message="true">
+                <div className="avatar" aria-hidden="true" />
                 <div className="message-body">
                   <div className="message-heading"><span><strong>Assistant</strong></span></div>
                   <MarkdownContent source={richAssistantMarkdown} timelineCodeBlocks />
@@ -242,6 +245,7 @@ function FixtureApp() {
             >
               <div className="messages">
                 <article className="message timeline-message message-assistant" data-row-offset="20" data-persisted-message="true">
+                  <div className="avatar" aria-hidden="true" />
                   <div className="message-body">
                     <div className="message-heading"><span><strong>Assistant</strong></span></div>
                     <MarkdownContent source={secondPaneMarkdown} timelineCodeBlocks />

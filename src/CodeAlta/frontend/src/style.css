@@ -3769,10 +3769,12 @@ dialog.mcp-session-dialog[open] > .app-window > .app-window-body { padding: 0; }
 .prompt-surface .prompt-options > .bp6-popover-target { display: flex; min-width: 0; max-width: 100%; }
 .prompt-surface .composer-selection.bp6-button { min-width: 0; max-width: 100%; overflow: hidden; }
 .prompt-surface .composer-selection .bp6-button-text { min-width: 0; overflow: hidden; }
-/* Where the chip has no room, the reasoning gives way first, then the agent prompt, then the provider; the model name last. */
+/* Where the chip has no room, the reasoning gives way first, then the agent prompt, then the provider; the model name last.
+   Large shrink ratios keep `.composer-selection-model` from taking a subpixel share before reasoning and agent have
+   shrunk: even 0.01px of shrinkage on `.composer-selection-model-line` wraps the provider onto its hidden second line. */
 .prompt-surface .composer-selection-part { flex: 0 1 auto; min-width: 0; overflow: hidden; }
-.prompt-surface .composer-selection-reasoning { flex-shrink: 1000; }
-.prompt-surface .composer-selection-agent { flex-shrink: 100; min-width: 16px; }
+.prompt-surface .composer-selection-reasoning { flex-shrink: 1000000; }
+.prompt-surface .composer-selection-agent { flex-shrink: 100000; min-width: 16px; }
 .prompt-surface .composer-selection-model { flex-shrink: 1; }
 .prompt-surface .composer-selection-permission { flex-shrink: 0; }
 .prompt-surface .composer-selection-part > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

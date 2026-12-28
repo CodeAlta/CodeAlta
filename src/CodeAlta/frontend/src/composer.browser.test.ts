@@ -7,7 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
-import { browserBaseArgs, browserExecutable, endBrowser, waitForBrowserPort } from "./browserTarget";
+import { browserBaseArgs, browserExecutable, emulatePlatformScript, endBrowser, selectAllInput, waitForBrowserPort } from "./browserTarget";
 import { devToolsAnswerLimit, pageWaitLimit, testLimit, testLimitRanOut } from "./testTime";
 
 const edge = browserExecutable;
@@ -119,9 +119,7 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
     await command("Runtime.enable");
     // The system of the scenario, for every part of the page: the application reads the platform, the editor of the prompt the user
     // agent. With one of them left as the machine of the test has it, the editor waits for the shortcuts of another system.
-    await command("Page.addScriptToEvaluateOnNewDocument", { source: `Object.defineProperty(navigator,'platform',{get:()=>${JSON.stringify(mac ? "MacIntel" : "Win32")}});
-      { const agent=navigator.userAgent.replace(/\\([^)]*\\)/,${JSON.stringify(mac ? "(Macintosh; Intel Mac OS X 10_15_7)" : "(Windows NT 10.0; Win64; x64)")});
-        Object.defineProperty(navigator,'userAgent',{get:()=>agent}); }
+    await command("Page.addScriptToEvaluateOnNewDocument", { source: `${emulatePlatformScript(mac)}
       window.promptText=()=>(document.querySelector('#session-prompt .view-lines')?.textContent??'').replaceAll('\\u00a0',' ');
       ${side ? "localStorage.setItem('codealta.desktop.timeline.emphasis.v1',JSON.stringify({enabled:true,types:{prompt:{dim:true,opacity:50,hoverOpacity:50},answer:{dim:true,opacity:60,hoverOpacity:60}}}));" : ""}
       ${permission ? "window.fixturePermission={effort:'max',mode:null,status:'ok',calls:[]};" : ""}
@@ -600,7 +598,8 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
       assert.equal(await promptIs("`diagram` `diagram-2` Compare `notes` later"), true);
       const click = (selector: string) => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
       await click('.prompt-image-thumbnail[aria-label="diagram.png"]');
-      await key("a", "KeyA", 65, true);
+      // Native `<input>` editing commands follow the host OS (Cmd+A on macOS), not the emulated `navigator.platform`.
+      await selectAllInput(command);
       await command("Input.insertText", { text: "notes.png" });
       await click(".prompt-image-dialog .bp6-intent-primary");
       assert.equal(await promptIs("`notes-2` `diagram-2` Compare `notes` later"), true);

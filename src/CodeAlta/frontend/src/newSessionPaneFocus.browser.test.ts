@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { browserExecutable } from "./browserTarget";
+import { browserExecutable, primaryModifier } from "./browserTarget";
 import { withSessionWindow } from "./sessionWindowHarness";
 import { testLimit } from "./testTime";
 
@@ -45,8 +45,8 @@ test("Attach Files goes to the prompt of the pane the keyboard is in", { skip: !
   await withSessionWindow({ settingsFixtureOwned: "true", settingsFixtureSecondProject: "true" }, async ({ command, evaluate, until, press, session, title, exceptions }) => {
     const inPrompt = `!!document.activeElement?.closest('#session-prompt')`;
     const attachKey = async () => {
-      // Ctrl held, then U: modifiers 2 (Ctrl).
-      for (const type of ["rawKeyDown", "keyUp"]) await command("Input.dispatchKeyEvent", { type, key: "u", code: "KeyU", windowsVirtualKeyCode: 85, modifiers: 2 });
+      // Cmd+U on macOS (4), Ctrl+U elsewhere (2).
+      for (const type of ["rawKeyDown", "keyUp"]) await command("Input.dispatchKeyEvent", { type, key: "u", code: "KeyU", windowsVirtualKeyCode: 85, modifiers: primaryModifier });
     };
     const attached = (expected: string[], what: string) => until(`JSON.stringify(window.attachRequests) === ${JSON.stringify(JSON.stringify(expected))}`, what);
 
