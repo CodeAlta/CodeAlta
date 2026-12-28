@@ -433,7 +433,7 @@ public sealed class SessionSandboxTests
                 };
 
                 var attachTask = runtime.EnsureCoordinatorSessionAsync(session, execOptions);
-                await waiting.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await waiting.Task.WithinAsync(TestTime.Seconds(5));
 
                 // Reload rotates the secret while the session is awaiting confirmation during attach.
                 runtime.ChangeProcessEnvironment(() =>
@@ -443,7 +443,7 @@ public sealed class SessionSandboxTests
                 });
                 resumeAttach.TrySetResult();
 
-                var handle = await attachTask.WaitAsync(TimeSpan.FromSeconds(5));
+                var handle = await attachTask.WithinAsync(TestTime.Seconds(5));
                 Assert.AreEqual(2, Volatile.Read(ref resumeCount), "The concurrent reload caused the attachment loop to reattach with the new revision.");
                 var sessionEnv = await runtime.GetSessionProcessEnvironmentAsync("s-race");
                 Assert.AreEqual("rotated-secret-2", sessionEnv.Get("LEAK"));
