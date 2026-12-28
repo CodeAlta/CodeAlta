@@ -19,12 +19,13 @@ public sealed class RpcChannelBudgetTests
     /// Prompt snippets (<c>snippets.watch</c>) are one channel of the page, the forty-second.
     /// Self-update download and install progress (<c>appUpdate.watch</c>) is one channel of the page, the forty-third.
     /// Session scenes live invalidations (<c>scenes.watch</c>) are one channel of the page, the forty-fourth.
+    /// A page of the git history (<c>projectGit.history</c>) holds one while git prints it, one at a time per Git tab: the forty-fifth.
     /// What the budget keeps away from is what the host lets one page hold (<c>MaximumChannelsPerSession</c>, 512), far above.
     /// </summary>
     private const int PageBudget = 48;
 
     /// <summary>The channel methods the services offer today. A new one takes room from the budget: count it here.</summary>
-    private const int Offered = 44;
+    private const int Offered = 45;
 
     [TestMethod]
     public void TheChannelsOfTheServices_AreCounted_AndStayWithinThePageBudget()

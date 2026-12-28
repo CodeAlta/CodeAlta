@@ -99,7 +99,7 @@ test("a project that lives in a worktree shows the main checkout of its reposito
   const other = worktree({ path: "C:\\trees\\app\\other", folder: "C:\\trees\\app\\other\\src", name: "other" });
   const list = [repository, home, other];
 
-  // What the Changes tab is asked for: nothing for the checkout the project lives in, its own folder for each other one.
+  // What the Git tab is asked for: nothing for the checkout the project lives in, its own folder for each other one.
   assert.deepEqual(list.map(checkoutFolder), ["C:\\code\\repository\\src", null, "C:\\trees\\app\\other\\src"]);
   // One row is the one shown, whichever checkout is: the two that are not removed are not taken for each other.
   const chosen = (shown: string | null) => list.filter(value => checkoutShown(value, shown)).map(value => value.name);

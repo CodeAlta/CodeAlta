@@ -21,8 +21,8 @@ test("the prompt of a new session is the tab shown once the keyboard is in it, b
     await until(`!!${title("New session — Other project")} && !!${draft}?.querySelector('button.workspace-chip-changes')`, "the prompt of a new session of the other project, with its changes");
     // Its changes open beside it, and take the keyboard: the tab shown is the changes.
     await press(`${draft}.querySelector('button.workspace-chip-changes')`);
-    await until(`!!${title("Changes Other project")}`, "the changes of the other project, beside the prompt");
-    await press(title("Changes Other project"));
+    await until(`!!${title("Git Other project")}`, "the changes of the other project, beside the prompt");
+    await press(title("Git Other project"));
     await until(`!document.activeElement?.closest('.session-workspace')`, "the keyboard in the changes");
     // There, Full Prompt has no prompt to act on.
     await key("F6", 117);

@@ -11,8 +11,8 @@ import { devToolsAnswerLimit, pageWaitLimit, testLimit, testLimitRanOut } from "
 
 const edge = browserExecutable;
 
-// The real Changes tab over a played host: which checkout it asks the host for, and which row it shows as the one chosen.
-test("the Changes tab keeps the chosen checkout and collapses its sidebar without losing the comparison", { skip: !edge, timeout: testLimit(180_000) }, async () => {
+// The real Git tab over a played host: which checkout it asks the host for, and which row it shows as the one chosen.
+test("the Git tab keeps the chosen checkout and collapses its sidebar without losing the comparison", { skip: !edge, timeout: testLimit(180_000) }, async () => {
   const root = await mkdtemp(join(tmpdir(), "codealta-changes-checkouts-"));
   let browser: ReturnType<typeof spawn> | undefined;
   let socket: WebSocket | undefined;

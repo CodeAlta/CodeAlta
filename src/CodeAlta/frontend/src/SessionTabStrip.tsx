@@ -147,7 +147,7 @@ ${tab.key ?? ""}`}>{tab.name ?? t("Artifact")}</span></span>;
       {title} {about && <span className="session-tab-project">{about}</span>}</span>
       {status && <span className="canvas-tab-status">{status}</span>}</span>;
   }
-  const name = t(isChangesTab(tab) ? "Changes" : isPluginTab(tab) ? "Plugin" : isSkillTab(tab) ? "Skill" : "Editor");
+  const name = t(isChangesTab(tab) ? "Git" : isPluginTab(tab) ? "Plugin" : isSkillTab(tab) ? "Skill" : "Editor");
   return <span className="session-tab-title"><span className="session-tab-label" title={`${name} · ${project}\n${tab.projectPath}`}>
     {name} <span className="session-tab-project">{project}</span></span>
     {dirty && !isChangesTab(tab) && <span className="session-tab-dirty" role="img" title={t("Unsaved changes")} aria-label={t("Unsaved changes")} />}</span>;
@@ -290,7 +290,7 @@ export function SessionTabStrip({ ref, state, snapshot, drafts, select, close, r
     if (isBookmarksTab(file)) return t("Bookmarks");
     if (isClaudeCodeTab(file)) return `${plainTitle(file.name || t("Claude Code"))} - ${projectName(file)}`;
     if (isCanvasTab(file)) return `${file.name ?? t("Canvas")}${file.projectId ? ` · ${projectName(file)}` : ""}`;
-    if (!isTerminalTab(file)) return `${t(isChangesTab(file) ? "Changes" : isPluginTab(file) ? "Plugin" : isSkillTab(file) ? "Skill" : "Editor")} · ${projectName(file)}`;
+    if (!isTerminalTab(file)) return `${t(isChangesTab(file) ? "Git" : isPluginTab(file) ? "Plugin" : isSkillTab(file) ? "Skill" : "Editor")} · ${projectName(file)}`;
     const shown = shownTerminal(file);
     return shown ? terminalTabLabel(shown, t("Terminal")) : t("Terminal");
   };

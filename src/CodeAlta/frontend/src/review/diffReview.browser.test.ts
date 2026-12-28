@@ -8,9 +8,9 @@ const edge = browserExecutable;
 
 type Box = { top: number; height: number } | null;
 
-// The review of the changes as the Changes tab draws it: real Monaco diffs with their comment layers, the view of all
+// The review of the changes as the Git tab draws it: real Monaco diffs with their comment layers, the view of all
 // files and the whole tab, over a reviews hub whose host is in memory, driven with the mouse and the keys of the page.
-test("the review of the changes is written and shown in the diffs of the Changes tab", { skip: !edge, timeout: testLimit(240_000) }, async t => {
+test("the review of the changes is written and shown in the diffs of the Git tab", { skip: !edge, timeout: testLimit(240_000) }, async t => {
   const page = await openReviewPage(new URL("./diffReview.mount.tsx", import.meta.url), "!!window.diffReviewFixture", new URL("../demo-api.ts", import.meta.url));
   const { command, evaluate, value, until, frames, click, clickOn, key, type } = page;
   const f = "diffReviewFixture";
@@ -204,7 +204,7 @@ test("the review of the changes is written and shown in the diffs of the Changes
       assert.equal(await value(`[...document.querySelectorAll('.changes-section[data-path="b.txt"] .review-zone')].length`), 0);
     });
 
-    await t.test("the Changes tab: Review turns the review on, a comment of the list is shown in its file, n goes from thread to thread across files, v marks the file viewed", async () => {
+    await t.test("the Git tab: Review turns the review on, a comment of the list is shown in its file, n goes from thread to thread across files, v marks the file viewed", async () => {
       await evaluate(`${f}.show("panel")`);
       const panel = `document.querySelector(".changes-panel")`;
       // The diff of a file is shown, its texts compared.
@@ -263,7 +263,7 @@ test("the review of the changes is written and shown in the diffs of the Changes
       assert.deepEqual(await value(`${f}.viewedAsked[1]`), { target: "changes", path: "a.txt", revision: null });
     });
 
-    // What the tests of the comments being written share: the Changes tab in review mode over the played git host.
+    // What the tests of the comments being written share: the Git tab in review mode over the played git host.
     const panel = `document.querySelector(".changes-panel")`;
     const diffOf = (path: string) => `${panel}.querySelector(".changes-diff")?.getAttribute("aria-label") === "${path}" && ${f}.shownText("new")?.first === "${path} line 1"`;
     const row = (path: string) => `${panel}.querySelector('.changes-file[data-path="${path}"]')`;
@@ -345,7 +345,7 @@ test("the review of the changes is written and shown in the diffs of the Changes
     });
 
     // #499: a viewed file had a small check on its row, and was marked only from the header of its diff.
-    await t.test("the Changes tab: the row of a file has the Viewed check, which marks it without selecting it, and a viewed row is muted", async () => {
+    await t.test("the Git tab: the row of a file has the Viewed check, which marks it without selecting it, and a viewed row is muted", async () => {
       await reviewPanel();
       const toggle = `${panel}.querySelector(".changes-review-toggle")`;
       const box = (path: string) => `${row(path)}.querySelector(".changes-row-viewed .bp6-control-indicator")`;
@@ -402,7 +402,7 @@ test("the review of the changes is written and shown in the diffs of the Changes
 
     // #498: the editor of a new comment was state of the view of one file, dropped with what it held when the diff was
     // given another file.
-    await t.test("the Changes tab: a comment being written stays with its file while another file is shown, and the row of its file says so", async () => {
+    await t.test("the Git tab: a comment being written stays with its file while another file is shown, and the row of its file says so", async () => {
       await reviewPanel();
       await begin(51, "Comment on line 51 of a.txt", "Half a thought");
       await until(`${writing} === "[true,false]"`, writing);
@@ -446,7 +446,7 @@ test("the review of the changes is written and shown in the diffs of the Changes
       await until(`${writing} === "[false,true]"`, writing);
     });
 
-    await t.test("the Changes tab: a comment on the whole file, the edit of a comment and a reply stay with their file too", async () => {
+    await t.test("the Git tab: a comment on the whole file, the edit of a comment and a reply stay with their file too", async () => {
       await reviewPanel();
       const note = `${panel}.querySelector(".changes-diff > .review-notes .review-editor textarea")`;
       const whole = `${panel}.querySelector('.changes-diff-header button[aria-label="Comment on the whole file"]')`;
@@ -501,7 +501,7 @@ test("the review of the changes is written and shown in the diffs of the Changes
       await until(`!${card(answered)}.querySelector("textarea") && ${writing} === "[false,false]"`, writing);
     });
 
-    await t.test("the Changes tab: a comment being written is not lost when its lines, or its file, leave the changes", async () => {
+    await t.test("the Git tab: a comment being written is not lost when its lines, or its file, leave the changes", async () => {
       await reviewPanel();
       await select("b.txt");
       await begin(51, "Comment on line 51 of b.txt", "On a line that goes");
@@ -544,7 +544,7 @@ test("the review of the changes is written and shown in the diffs of the Changes
       await until(`!!${panel}.querySelector('.changes-comments-elsewhere [data-thread-id="' + ${threadWith("On a file that goes")}.id + '"]')`);
     });
 
-    await t.test("the Changes tab: a file with no text to compare any more keeps the comment being written on its lines, above it", async () => {
+    await t.test("the Git tab: a file with no text to compare any more keeps the comment being written on its lines, above it", async () => {
       await reviewPanel();
       await begin(51, "Comment on line 51 of a.txt", "Before it was binary");
       await evaluate(`${f}.play({ binary: ["a.txt"] })`);
@@ -556,7 +556,7 @@ test("the review of the changes is written and shown in the diffs of the Changes
     });
 
     // The comments on the lines of such a file were drawn nowhere: only the Comments list had them.
-    await t.test("the Changes tab: a file with no text to compare any more shows the comments on its lines above it", async () => {
+    await t.test("the Git tab: a file with no text to compare any more shows the comments on its lines above it", async () => {
       await reviewPanel();
       const [onNew, onOld, whole] = await value<string[]>(`[${f}.put({ path: "a.txt", side: "new", startLine: 51, endLine: 51, body: "On a new line" }),
         ${f}.put({ path: "a.txt", side: "old", startLine: 60, endLine: 61, body: "On old lines" }), ${f}.put({ path: "a.txt", side: "new", startLine: 0, endLine: 0, body: "On the file" })]`);
@@ -574,7 +574,7 @@ test("the review of the changes is written and shown in the diffs of the Changes
       await until(`document.activeElement?.dataset?.threadId === "${onOld}" && !!document.activeElement.closest(".changes-diff > .review-notes")`, active);
     });
 
-    await t.test("the Changes tab: a comment being written in a region the diff folds away shows when its file is shown again", async () => {
+    await t.test("the Git tab: a comment being written in a region the diff folds away shows when its file is shown again", async () => {
       await reviewPanel();
       // Line 200 of a.txt is folded away: a comment of the list unfolds it, and another one is started on the line after.
       const far = await value<string>(`${f}.put({ path: "a.txt", side: "new", startLine: 200, endLine: 200, body: "Far" })`);
@@ -594,7 +594,7 @@ test("the review of the changes is written and shown in the diffs of the Changes
       await under("new", null, 201);
     });
 
-    await t.test("the Changes tab: the comments being written for the uncommitted changes and for the branch are apart", async () => {
+    await t.test("the Git tab: the comments being written for the uncommitted changes and for the branch are apart", async () => {
       await reviewPanel();
       const note = `${panel}.querySelector(".changes-diff > .review-notes .review-editor textarea")`;
       const whole = `${panel}.querySelector('.changes-diff-header button[aria-label="Comment on the whole file"]')`;
@@ -622,7 +622,7 @@ test("the review of the changes is written and shown in the diffs of the Changes
       await until(`${branch} && ${note}?.value === "For the branch"`, `[${branch}, ${note}?.value]`, testLimit(10_000));
     });
 
-    await t.test("the Changes tab: a comment being saved waits for the host when its file is shown again, and is written once", async () => {
+    await t.test("the Git tab: a comment being saved waits for the host when its file is shown again, and is written once", async () => {
       await reviewPanel();
       await begin(51, "Comment on line 51 of a.txt", "Sent once");
       await evaluate(`${f}.holdAdds(true)`);
@@ -642,7 +642,7 @@ test("the review of the changes is written and shown in the diffs of the Changes
 
     // What the issue reported: files that are new are shown whole, each in an editor of its own, and the comment being
     // written went to the next file, emptied, on the same lines.
-    await t.test("the Changes tab: a comment being written on a new file stays there when another new file is shown", async () => {
+    await t.test("the Git tab: a comment being written on a new file stays there when another new file is shown", async () => {
       await reviewPanel(true, { added: ["a.txt", "b.txt"] });
       assert.equal(await value(`!!${panel}.querySelector(".changes-one-sided")`), true);
       const single = `[...${panel}.querySelectorAll(".changes-one-sided .review-zone .review-editor textarea")].map(box => [box.getAttribute("aria-label"), box.value])`;
@@ -657,7 +657,7 @@ test("the review of the changes is written and shown in the diffs of the Changes
       await under("new", null, 5);
     });
 
-    await t.test("the Changes tab, all files in one view: Comment on the whole file writes on the file of its header, and the comment is the same one file at a time", async () => {
+    await t.test("the Git tab, all files in one view: Comment on the whole file writes on the file of its header, and the comment is the same one file at a time", async () => {
       // Without StrictMode, as the view of all files above: its second mount of each diff makes Monaco log a comparison it lost.
       await reviewPanel(false);
       const view = (label: string) => `${panel}.querySelector('.changes-mode button[aria-label="${label}"]')`;
@@ -689,7 +689,7 @@ test("the review of the changes is written and shown in the diffs of the Changes
     });
 
     // Every header of the view of all files said "Viewed (v)", though v marks the selected file only.
-    await t.test("the Changes tab: the Viewed check of a header names v only on the file the key marks", async () => {
+    await t.test("the Git tab: the Viewed check of a header names v only on the file the key marks", async () => {
       // Without StrictMode, as the view of all files above.
       await reviewPanel(false);
       // What the pointer on the check of a header is told: the title of what is under it, or of what holds that.

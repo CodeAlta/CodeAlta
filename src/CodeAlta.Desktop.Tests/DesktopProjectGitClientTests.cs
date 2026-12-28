@@ -213,6 +213,35 @@ public sealed class DesktopProjectGitClientTests
     }
 
     [TestMethod]
+    public async Task History_OfCommitsOfOneSecondHasEachOneAboveItsParents()
+    {
+        using var repository = await Repository.CreateAsync();
+        // A branch at each commit, all of one second, as a rebase that moves the branches in its middle leaves them.
+        var input = new System.Text.StringBuilder();
+        for (var index = 1; index <= 9; index++)
+            input.Append("commit refs/heads/stack").Append(index).Append("\ncommitter Test <test@example.invalid> 1800000000 +0000\ndata 2\nc").Append(index).Append("\nfrom ").Append(index == 1 ? "refs/heads/main^0" : $"refs/heads/stack{index - 1}").Append("\n\n");
+        await repository.ImportAsync(input.ToString());
+        var whole = await repository.HistoryAsync(new(Epoch, repository.ProjectId, null, "all"));
+        CollectionAssert.AreEqual(new[] { "c9", "c8", "c7", "c6", "c5", "c4", "c3", "c2", "c1", "start" }, whole.Subjects);
+
+        // A page that ends among them loses none and repeats none.
+        var first = await repository.HistoryAsync(new(Epoch, repository.ProjectId, null, "all", Limit: 4));
+        var second = await repository.HistoryAsync(new(Epoch, repository.ProjectId, null, "all", Snapshot: first.End.Snapshot, Skip: 4, Limit: 20));
+        Assert.AreEqual((4, true, false), (first.Commits.Length, first.End.More, second.End.More));
+        CollectionAssert.AreEquivalent(whole.Subjects, first.Subjects.Concat(second.Subjects).ToArray());
+    }
+
+    [TestMethod]
+    public void CommitsOfOneDate_KeepTheirOrderWhereNoneIsAParent()
+    {
+        ProjectGitHistoryCommit Commit(string id, params string[] parents) => new(id, id[..7], parents, "Test", "", id[..1]);
+        var ordered = ProjectGitHistory.ChildrenFirst([Commit(Id3), Commit(Id1), Commit(Id2, Id1, new string('9', 40))]);
+        CollectionAssert.AreEqual(new[] { Id3, Id2, Id1 }, ordered.Select(static commit => commit.Id).ToArray());
+        // What is no history of git is given as it came.
+        Assert.HasCount(2, ProjectGitHistory.ChildrenFirst([Commit(Id1, Id2), Commit(Id2, Id1)]));
+    }
+
+    [TestMethod]
     public async Task History_StopsGitWhenThePageGoesAway()
     {
         using var repository = await Repository.CreateAsync();
@@ -381,6 +410,25 @@ public sealed class DesktopProjectGitClientTests
     }
 
     [TestMethod]
+    public async Task Stash_ThatConflictsIsKept_AndItsMarksAreNotCommitted()
+    {
+        using var repository = await Repository.CreateAsync();
+        repository.Write("start.txt", "stashed");
+        await repository.ActAsync("ok", new("stashPush"));
+        await repository.CommitFileAsync("start.txt", "committed", "other");
+        var stash = (await repository.OverviewAsync()).Stashes.Single().Commit;
+        await repository.ActAsync("conflicts", new("stashPop") { Target = stash });
+        var stopped = await repository.OverviewAsync();
+        Assert.AreEqual((null, 1, 1), (stopped.Operation, stopped.Conflicts.Length, stopped.Stashes.Length));
+        await repository.CommitAsync("conflicts", "Marks", ["start.txt"]);
+
+        await repository.ActAsync("markers", new("resolve") { Name = "start.txt" });
+        await repository.ActAsync("ok", new("resolve") { Name = "start.txt", Mode = "theirs" });
+        await repository.CommitAsync("ok", "Resolved", ["start.txt"]);
+        Assert.AreEqual("stashed", await repository.LineAsync("show", "HEAD:start.txt"));
+    }
+
+    [TestMethod]
     public async Task Commit_TakesTheNamedFilesOnly_AndCanReplaceTheLastOne()
     {
         using var repository = await Repository.CreateAsync();
@@ -439,6 +487,27 @@ public sealed class DesktopProjectGitClientTests
         Assert.AreEqual(("topic", false), (File.ReadAllText(repository.At("start.txt")), File.Exists(repository.At("gone.txt"))));
         Assert.AreEqual("Merge branch 'topic'", await repository.LineAsync("log", "-1", "--format=%s"));
         await repository.ActAsync("no_operation", new("continue"));
+    }
+
+    [TestMethod]
+    public async Task Merge_CanSetTheChangesAside()
+    {
+        using var repository = await Repository.CreateAsync();
+        await repository.CommitFileAsync("lines.txt", "1\n2\n3\n4\n5\n", "lines");
+        await repository.GitAsync("switch", "-q", "-c", "topic");
+        await repository.CommitFileAsync("lines.txt", "one\n2\n3\n4\n5\n", "topic");
+        await repository.GitAsync("switch", "-q", "main");
+        repository.Write("lines.txt", "1\n2\n3\n4\nfive\n");
+        await repository.ActAsync("dirty", new("merge") { Target = "topic" });
+        await repository.ActAsync("ok", new("merge") { Target = "topic", Mode = "noff", Autostash = true });
+        Assert.AreEqual("one\n2\n3\n4\nfive\n", File.ReadAllText(repository.At("lines.txt")));
+        Assert.IsEmpty((await repository.OverviewAsync()).Stashes);
+
+        // What was set aside and does not go back stays in the stashes.
+        await repository.GitAsync("reset", "-q", "--hard", "HEAD^");
+        repository.Write("lines.txt", "uno\n2\n3\n4\n5\n");
+        await repository.ActAsync("autostash_conflicts", new("merge") { Target = "topic", Autostash = true });
+        Assert.HasCount(1, (await repository.OverviewAsync()).Stashes);
     }
 
     [TestMethod]
@@ -658,9 +727,15 @@ public sealed class DesktopProjectGitClientTests
             var input = new System.Text.StringBuilder();
             for (var index = 1; index <= count; index++)
                 input.Append("commit refs/heads/main\ncommitter Test <test@example.invalid> ").Append(1_800_000_000 + index).Append(" +0000\ndata 6\nfilled\n").Append(index == 1 ? "from refs/heads/main^0\n" : "").Append('\n');
+            await ImportAsync(input.ToString());
+        }
+
+        /// <summary>Gives git a stream of commits, whose dates and branches are what the test says.</summary>
+        public async Task ImportAsync(string input)
+        {
             var start = new ProcessStartInfo("git", ["fast-import", "--quiet"]) { WorkingDirectory = Root, RedirectStandardInput = true, RedirectStandardError = true, RedirectStandardOutput = true, CreateNoWindow = true };
             using var process = Process.Start(start)!;
-            await process.StandardInput.WriteAsync(input.ToString());
+            await process.StandardInput.WriteAsync(input);
             process.StandardInput.Close();
             await process.WaitForExitAsync().WithinAsync(TestTime.Limit(TimeSpan.FromMinutes(1)));
             Assert.AreEqual(0, process.ExitCode);

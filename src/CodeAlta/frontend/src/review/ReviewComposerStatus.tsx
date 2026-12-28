@@ -88,7 +88,7 @@ export function ReviewComposerStatus({ epoch, projectId, checkout, sessionId = n
   const watch = !!shown?.review && (shown.changed ?? 0) > 0 && !running;
   const changeScope = scope && shown?.root ? { ...scope, checkout: shown.root } : scope;
   const changes = useReviewList(hub, watch ? changeScope : null, watch ? changesTarget : null);
-  // A round of the changes (an approval, here or in the Changes tab) is read at once, not at the next tick.
+  // A round of the changes (an approval, here or in the Git tab) is read at once, not at the next tick.
   // Until then, the facts read before it say nothing: the changes may have just been approved.
   const lastRound = changes.rounds.at(-1)?.id ?? null;
   latestRound.current = lastRound;

@@ -29,7 +29,8 @@ internal static class ProjectGitHistory
 
     /// <summary>
     /// The arguments of the walk; the commits it starts from are read from the input. The order is git's own, by date:
-    /// it is the one that starts printing at once, where <c>--topo-order</c> would first walk the whole history.
+    /// it is the one that starts printing at once, where <c>--topo-order</c> would first walk the whole history. It leaves
+    /// open which of two commits of one second comes first: <see cref="ChildrenFirst"/> puts those in order.
     /// </summary>
     internal static string[] Arguments(GitHistoryQuery query)
     {
@@ -94,7 +95,7 @@ internal static class ProjectGitHistory
             {
                 var result = await ProcessRunner.RunAsync(start, Timeout.InfiniteTimeSpan,
                     async (writer, token) => { try { await writer.WriteAsync(input.AsMemory(), token).ConfigureAwait(false); } catch (IOException) { /* Git ended before it read all: its exit code says why. */ } },
-                    (process, token) => ReadAsync(process, groups.Writer, token), stop.Token).ConfigureAwait(false);
+                    (process, token) => ReadAsync(process, groups.Writer, query, token), stop.Token).ConfigureAwait(false);
                 groups.Writer.TryComplete(result.Succeeded ? null : new IOException("git log failed."));
             }
             catch (Exception exception)
@@ -104,7 +105,12 @@ internal static class ProjectGitHistory
         }, CancellationToken.None);
         try
         {
-            await foreach (var group in groups.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false)) yield return group;
+            await foreach (var group in groups.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            {
+                // The groups that wait are given without a look at the token: a page that went away gets none of them.
+                cancellationToken.ThrowIfCancellationRequested();
+                yield return group;
+            }
         }
         finally
         {
@@ -113,9 +119,37 @@ internal static class ProjectGitHistory
         }
     }
 
-    // Each read of the pipe gives the records it completed as one group.
-    private static async Task<bool> ReadAsync(ChildProcess process, ChannelWriter<ProjectGitHistoryCommit[]> groups, CancellationToken cancellationToken)
+    /// <summary>
+    /// Commits of one date with each one above its parents, otherwise in the order they came: a rebase makes a whole branch
+    /// in one second, and a branch that starts in the middle of it can bring a parent before its children.
+    /// </summary>
+    internal static IReadOnlyList<ProjectGitHistoryCommit> ChildrenFirst(IReadOnlyList<ProjectGitHistoryCommit> commits)
     {
+        if (commits.Count < 2) return commits;
+        var places = new Dictionary<string, int>(commits.Count, StringComparer.Ordinal);
+        for (var index = 0; index < commits.Count; index++) places[commits[index].Id] = index;
+        var children = new int[commits.Count];
+        foreach (var commit in commits) foreach (var parent in commit.Parents) if (places.TryGetValue(parent, out var place)) children[place]++;
+        var ready = new PriorityQueue<int, int>();
+        for (var index = 0; index < commits.Count; index++) if (children[index] == 0) ready.Enqueue(index, index);
+        var ordered = new List<ProjectGitHistoryCommit>(commits.Count);
+        while (ready.TryDequeue(out var index, out _))
+        {
+            ordered.Add(commits[index]);
+            foreach (var parent in commits[index].Parents) if (places.TryGetValue(parent, out var place) && --children[place] == 0) ready.Enqueue(place, place);
+        }
+
+        // A commit is no ancestor of itself: only an answer that is not git's leaves some out, and it is given as it came.
+        return ordered.Count == commits.Count ? ordered : commits;
+    }
+
+    // Each read of the pipe gives the records it completed as one group, but for the last ones of one date: more of them can follow.
+    private static async Task<bool> ReadAsync(ChildProcess process, ChannelWriter<ProjectGitHistoryCommit[]> groups, GitHistoryQuery query, CancellationToken cancellationToken)
+    {
+        // What a search found is not joined by lines, and is shown as soon as it is found.
+        var joined = query.Words.Count == 0 && query.Author is null && query.PathSpecs.Count == 0;
+        var held = new List<ProjectGitHistoryCommit>();
+        var count = 0;
         var errors = process.StandardError.BaseStream.CopyToAsync(Stream.Null, 4096, cancellationToken);
         try
         {
@@ -129,13 +163,21 @@ internal static class ProjectGitHistory
                 foreach (var character in buffer.AsSpan(0, read))
                 {
                     if (character != Record) { if (record.Length < 64 * 1024) record.Append(character); continue; }
-                    if (Parse(record.ToString()) is { } commit) group.Add(commit);
+                    if (Parse(record.ToString()) is { } commit)
+                    {
+                        // The commit after the page only says that there are more: it stays the last one, as the next page starts with it.
+                        count++;
+                        if (count > query.Limit || held.Count > 0 && held[0].Time != commit.Time) { group.AddRange(ChildrenFirst(held)); held.Clear(); }
+                        (joined ? held : group).Add(commit);
+                    }
+
                     record.Clear();
                 }
 
                 if (group.Count > 0) await groups.WriteAsync([.. group], cancellationToken).ConfigureAwait(false);
             }
 
+            if (held.Count > 0) await groups.WriteAsync([.. ChildrenFirst(held)], cancellationToken).ConfigureAwait(false);
             return true;
         }
         finally

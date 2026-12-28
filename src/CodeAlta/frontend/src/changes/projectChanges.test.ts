@@ -173,7 +173,7 @@ test("the file at the top of the view of all files is the last one that starts a
   assert.equal(sectionAt(0, () => 0, 10), -1);
 });
 
-test("Alt+Down and Alt+Up alone are the keys of a Changes tab; every other key is left to the window", () => {
+test("Alt+Down and Alt+Up alone are the keys of a Git tab; every other key is left to the window", () => {
   const key = (name: string, modifiers: Partial<Record<"altKey" | "ctrlKey" | "metaKey" | "shiftKey", boolean>> = { altKey: true }) =>
     changeStep({ key: name, altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, ...modifiers });
   assert.deepEqual([key("ArrowDown"), key("ArrowUp")], ["next", "previous"]);
@@ -182,7 +182,7 @@ test("Alt+Down and Alt+Up alone are the keys of a Changes tab; every other key i
   for (const other of ["ctrlKey", "metaKey", "shiftKey"] as const) assert.equal(key("ArrowDown", { altKey: true, [other]: true }), null, other);
   // Alt+Left and Alt+Right stay the project shortcuts of the window.
   assert.deepEqual([key("ArrowLeft"), key("ArrowRight"), key("j"), key("PageDown")], [null, null, null, null]);
-  // What the window looks for around the key: the attribute a Changes tab carries.
+  // What the window looks for around the key: the attribute a Git tab carries.
   assert.equal(changeKeysAttribute, "data-change-keys");
 
   // The tab keeps the two keys wherever the focus is inside it: its list of files, a diff, a button of its header.

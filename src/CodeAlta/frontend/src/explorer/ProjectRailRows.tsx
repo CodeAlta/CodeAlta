@@ -102,7 +102,7 @@ export function ProjectRailRows({ projects, favorites = 0, selectedId, onSelect,
   actions?: ProjectRowAuthority;
   /** The code editors of the projects: which are open, which hold unsaved edits, and how one is opened. */
   editor?: ProjectTabs & Readonly<{ unsaved: (project: WorkspaceProject) => boolean }>;
-  /** The Changes tabs of the projects: which are open, and how one is opened. */
+  /** The Git tabs of the projects: which are open, and how one is opened. */
   changes?: ProjectTabs;
   /** The projects whose folder is an artifact: which are shown in a tab, how one is shown, and how new artifacts are started from a project's `+` button. */
   artifacts?: ProjectTabs & Readonly<{

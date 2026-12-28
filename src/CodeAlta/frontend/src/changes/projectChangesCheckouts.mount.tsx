@@ -1,4 +1,4 @@
-// Disposable page; the Changes tab of a project over a host the test plays: which checkout it asks for, and which row it shows as chosen.
+// Disposable page; the Git tab of a project over a host the test plays: which checkout it asks for, and which row it shows as chosen.
 import { StrictMode, createElement } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";

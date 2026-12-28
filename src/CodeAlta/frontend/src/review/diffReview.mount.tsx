@@ -1,5 +1,5 @@
 // The review of the changes in real diffs, over a reviews hub whose host is in memory: one diff with its comments
-// (`useDiffComments` under a `ChangesReviewContext`), the view of all files (`AllChanges`), or the whole Changes tab
+// (`useDiffComments` under a `ChangesReviewContext`), the view of all files (`AllChanges`), or the whole Git tab
 // (`ProjectChangesPanel`) over a played git host. The page shows one of them at a time through `diffReviewFixture.show`.
 import { StrictMode, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -67,7 +67,7 @@ const state = {
   review: (_: "changes" | "branch", _checkout?: string) => { },
 };
 
-// One diff and its comments, as the Changes tab shows the selected file.
+// One diff and its comments, as the Git tab shows the selected file.
 type DiffLook = { sideBySide: boolean };
 function DiffFixture() {
   const [look, setLook] = useState<DiffLook>({ sideBySide: true });
@@ -81,7 +81,7 @@ function DiffFixture() {
   const [drafts] = useState(createReviewDrafts);
   const value = useMemo<ChangesReviewValue>(() => ({
     threads: list.threads, actions, blocked: null, drafts, viewed: new Set(), setViewed: null, wanted, register, commentFile: () => { },
-    // Written as the Changes tab writes it: through the hub, on the file of the diff.
+    // Written as the Git tab writes it: through the hub, on the file of the diff.
     add: async (written, side, lines, body, suggestion) =>
       (await hub.add(scope, changes, { path: written, side, startLine: lines.startLine, endLine: lines.endLine, body, suggestion })).ok,
     shown: done => { state.calls.push(`shown:${done.thread.id}`); setWanted(current => current === done ? null : current); },
@@ -142,7 +142,7 @@ function AllFixture() {
   </ChangesReviewContext.Provider>;
 }
 
-// The Changes tab over a played git host: two changed files, a.txt and b.txt, with the texts of the single diff but
+// The Git tab over a played git host: two changed files, a.txt and b.txt, with the texts of the single diff but
 // for their first line, which names them. The page can take a file out of the changes, cut it to its first lines (its
 // third line is then the one that changed), make it a new file, with no old side, or a file whose new side is binary: the
 // host says so the next time it is asked.
@@ -190,7 +190,7 @@ function PanelFixture() {
 }
 
 const root = createRoot(document.getElementById("root")!);
-// The diff the page drives: the one of the diff fixture, or the one the Changes tab shows; for a file of the tab that
+// The diff the page drives: the one of the diff fixture, or the one the Git tab shows; for a file of the tab that
 // has one side only, the editor that shows it whole.
 const panelDiff = () => monaco.editor.getDiffEditors().find(editor => !!document.querySelector(".changes-diff")?.contains(editor.getContainerDomNode()));
 const panelSingle = () => monaco.editor.getEditors().find(editor => !!document.querySelector(".changes-one-sided")?.contains(editor.getDomNode()));
@@ -202,7 +202,7 @@ Object.assign(window, { diffReviewFixture: {
   state, server, hub, viewed, viewedAsked, reads, monaco, original, modified,
   /**
    * Shows one fixture, with no thread and nothing viewed; under StrictMode, as the application, unless `strict` is false.
-   * `play` is what the git host of the Changes tab says from the start.
+   * `play` is what the git host of the Git tab says from the start.
    */
   async show(mode: "diff" | "all" | "panel", strict = true, play: Partial<Played> = {}) {
     flushSync(() => root.render(null));
@@ -228,7 +228,7 @@ Object.assign(window, { diffReviewFixture: {
   release() { reads.open = true; for (const go of reads.waiting.splice(0)) go(); },
   /** What the played git host says the next time it is asked: the changed files, and a file cut to its first lines. */
   play(change: Partial<Played>) { Object.assign(played, change, { version: played.version + 1 }); },
-  /** Asks the Changes tab for the review of the uncommitted changes or of the branch, as an agent does. */
+  /** Asks the Git tab for the review of the uncommitted changes or of the branch, as an agent does. */
   review(kind: "changes" | "branch", worktree?: string) { state.review(kind, worktree); },
   /** Makes the host wait before it writes the comments it is asked from now on, or lets it write them. */
   holdAdds(held: boolean) { adds.held = held; if (!held) for (const go of adds.waiting.splice(0)) go(); },
@@ -237,13 +237,13 @@ Object.assign(window, { diffReviewFixture: {
     const model = (state.mode === "panel" && !panelDiff() && !panelSingle() ? null : editorOf(side))?.getModel();
     return model ? { first: model.getLineContent(1), lines: model.getLineCount() } : null;
   },
-  /** Whether the diff of the Changes tab shows a file and has compared its texts: a file switched before would log a comparison it lost. */
+  /** Whether the diff of the Git tab shows a file and has compared its texts: a file switched before would log a comparison it lost. */
   compared(file: string) {
     const diff = panelDiff();
     const model = diff?.getModel();
     return !!model && model.modified.getLineContent(1) === `${file} line 1` && diff!.getLineChanges() !== null;
   },
-  /** The modified start lines of the diff changes of the Changes tab, or null while no comparison is ready. */
+  /** The modified start lines of the diff changes of the Git tab, or null while no comparison is ready. */
   lineChanges() {
     return panelDiff()?.getLineChanges()?.map(change => change.modifiedStartLineNumber) ?? null;
   },

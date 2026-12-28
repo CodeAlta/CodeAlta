@@ -43,7 +43,7 @@ type Props = { epoch: string; sessionId: string; actions: ReturnType<typeof crea
   formSlot?: HTMLElement | null;
   /** Where the file under review goes: the place of the timeline. */
   fileSlot?: HTMLElement | null;
-  /** Opens the Changes tab of a project on a checkout (null: the project folder), for a review of changes. */
+  /** Opens the Git tab of a project on a checkout (null: the project folder), for a review of changes. */
   onOpenChanges?: ((projectId: string, checkout: string | null, kind: "changes" | "branch") => void) | null;
   onSideQuestion?: () => void;
   onMode?: (mode: AskMode) => void };
@@ -84,7 +84,7 @@ const setAside = (draft: Draft): Draft[] => draft.overall || answeredDraft(draft
  * The asks of a session. A pending ask takes the place of the prompt with its questions, one per tab. A review
  * request adds its verdict (Approve, Request changes, Comment) and an overall comment to the form, with the
  * request's message; for a file (a plan) it also takes the place of the timeline with the file, where blocks and
- * lines are commented and the file edited, and for the changes it offers to open them in the Changes tab. A switch of
+ * lines are commented and the file edited, and for the changes it offers to open them in the Git tab. A switch of
  * the card of a file sets the review aside to read the conversation and write to the agent: it waits with what was
  * written. Submit sends the answers and the review as the next prompt of the session, once the session is idle.
  */
@@ -468,7 +468,7 @@ export function AskPanel({ epoch, sessionId, actions, capability, refreshTrigger
     <legend className="sr-only">{t("Original ask {id} · {state}", { id: head.handle.askId, state: t("pending") })}</legend>
     {requested?.message && <div className="ask-review-message"><MarkdownContent source={requested.message} /></div>}
     {requested && requested.kind !== "file" && <div className="ask-review-changes">
-      <span><AppIcon name="changes" size={14} />{t("Comment on the changes in the Changes tab, then submit the review here or there.")}</span>
+      <span><AppIcon name="changes" size={14} />{t("Comment on the changes in the Git tab, then submit the review here or there.")}</span>
       {onOpenChanges && reviewScope && <Button size="small" intent="primary" variant="outlined" icon={<AppIcon name="openExternal" size={13} />}
         onClick={() => onOpenChanges(reviewScope.projectId, reviewScope.checkout, requested.kind === "branch" ? "branch" : "changes")}>{t("Open review")}</Button>}
     </div>}

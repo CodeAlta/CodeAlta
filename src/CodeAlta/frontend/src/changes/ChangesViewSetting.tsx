@@ -4,7 +4,7 @@ import { useShellLanguage } from "../shellLanguage";
 import { useChangesPreferences } from "./changesPreferences";
 import { changesViewLabel, changesViews } from "./projectChanges";
 
-/** The setting of what a Changes tab shows beside the files: one file at a time, or all of them in one view. The tab has the same choice. */
+/** The setting of what a Git tab shows beside the files: one file at a time, or all of them in one view. The tab has the same choice. */
 export function ChangesViewSetting() {
   const { t } = useShellLanguage();
   const [preferences, update] = useChangesPreferences();

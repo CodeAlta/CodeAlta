@@ -12,7 +12,7 @@ export const useReviewsHub = () => useContext(ReviewsHubContext);
 
 /**
  * Opens a review where it is done: a file of the project folder in the code editor (a Markdown file rendered), the
- * changes or a file of a worktree in the Changes tab. Null where the window cannot open them.
+ * changes or a file of a worktree in the Git tab. Null where the window cannot open them.
  */
 export const ReviewOpenerContext = createContext<((scope: ReviewScope, target: ReviewTarget) => void) | null>(null);
 

@@ -80,7 +80,7 @@ test("the changes wait for a review when the session reviews before commit, has 
   assert.equal(reviewHeightEstimate(-1), 0);
 });
 
-test("an answered request gives the review mode of the Changes tab back to what waits (#238)", () => {
+test("an answered request gives the review mode of the Git tab back to what waits (#238)", () => {
   // Opened for a request, then approved in the session or here: the choice it forced is let go.
   assert.equal(reviewChoiceAfterRequest(true, "ask-1", null), null);
   assert.equal(reviewChoiceAfterRequest(false, "ask-1", null), null);

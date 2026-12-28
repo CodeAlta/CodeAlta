@@ -147,19 +147,19 @@ test("Ctrl+Tab goes through the tabs of the pane in front only", { skip: !browse
     await press(session("one"), 1, "right");
     await until(`!!${entry("Review changes")}`, "the entry Review changes");
     await press(entry("Review changes"));
-    await showing(["one - Project*", "Changes Project*"], "the Changes tab in its own pane");
+    await showing(["one - Project*", "Git Project*"], "the Git tab in its own pane");
     await press(`document.querySelector('.project-action-row > button[data-scope=""] .tree-twist')`);
     await until(`!!${session("chat-1")}`, "the chats, opened by their chevron");
     await press(session("chat-1"), 2);
-    await showing(["one - Project*", "Changes Project | chat-1 - Chat*"], "a chat in the pane of the changes");
+    await showing(["one - Project*", "Git Project | chat-1 - Chat*"], "a chat in the pane of the changes");
     // The pane of session one was shown after the changes: the list of the pane in front still holds its own tabs only.
     await tab("one - Project", "one");
     await tab("chat-1 - Chat", "chat-1");
-    await showing(["one - Project*", "Changes Project | chat-1 - Chat*"], "the chat in front again");
+    await showing(["one - Project*", "Git Project | chat-1 - Chat*"], "the chat in front again");
     await holdTabs(command, until, 1);
-    await showing(["one - Project*", "Changes Project* | chat-1 - Chat"], "Ctrl+Tab goes to the Changes tab of its pane, not to session one of the other");
+    await showing(["one - Project*", "Git Project* | chat-1 - Chat"], "Ctrl+Tab goes to the Git tab of its pane, not to session one of the other");
     await holdTabs(command, until, 1);
-    await showing(["one - Project*", "Changes Project | chat-1 - Chat*"], "and back to the chat");
+    await showing(["one - Project*", "Git Project | chat-1 - Chat*"], "and back to the chat");
     assert.deepEqual(exceptions, []);
   });
 });

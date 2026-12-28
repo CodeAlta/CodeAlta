@@ -21,7 +21,7 @@ export type DiffCommentsEntry = Readonly<{
 }>;
 
 /**
- * The review of the changes the Changes tab shows, for its diffs: the threads of the target, what the cards and the
+ * The review of the changes the Git tab shows, for its diffs: the threads of the target, what the cards and the
  * editors of new comments do, the files viewed, and the thread a click in the list asked to see. Null where the tab
  * is not in review mode: the diffs take no comments.
  */

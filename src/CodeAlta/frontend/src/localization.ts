@@ -1,5 +1,6 @@
 import { landingMessages } from "./landing/messages";
 import { statisticsMessages } from "./statistics/messages";
+import { gitMessages } from "./git/messages";
 import { worktreeMessages } from "./worktrees/messages";
 import { issueBranchMessages } from "./issues/branchMessages";
 import { documentationMessages } from "./documentation/messages";
@@ -3287,6 +3288,7 @@ export const messages = dictionary({
   ...landingMessages,
   ...statisticsMessages,
   ...worktreeMessages,
+  ...gitMessages,
   ...machineMessages,
   ...machineManageMessages,
   ...machineSignInMessages,

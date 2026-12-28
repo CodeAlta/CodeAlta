@@ -1,0 +1,176 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { Button, ButtonGroup, InputGroup } from "@blueprintjs/core";
+import type { ProjectGitHistoryCommit, ProjectGitStash } from "#neoastra";
+import { ActivitySpinner } from "../ActivitySpinner";
+import { showToast } from "../appToaster";
+import { AppIcon } from "../AppIcon";
+import type { FileTab } from "../fileTabs";
+import type { SessionMenuEntry } from "../SessionTabMenu";
+import { formatLocale } from "../localization";
+import { useShellLanguage } from "../shellLanguage";
+import type { Worktree } from "../worktrees/worktrees";
+import { CommitInspector, type Inspected } from "./CommitInspector";
+import { CommitList, type CommitListHandle } from "./CommitList";
+import { commitMenu, currentName, type GitContext } from "./gitCommands";
+import { badgesByCommit, gitStatusText, inspectorHeight, parseSearch, refsWidth, searching, type GitPreferences, type HistoryQuery, type HistoryScope } from "./gitModel";
+import { RefsSidebar } from "./RefsSidebar";
+import { useGraph, useHistory, type GitApi, type GitRepositoryState } from "./useGit";
+
+export type OpenMenu = (items: SessionMenuEntry[], title: string, at: Readonly<{ x: number; y: number }>, anchor: HTMLElement) => void;
+/** A branch, a tag or a commit whose history alone is asked for; a new object for each request. */
+export type ShownRef = Readonly<{ reference: string; label: string }>;
+
+/** The most commits that are read to find the one a branch names, before the history of that branch alone is shown. */
+const jumpLimit = 6000;
+const searchDelay = 250;
+
+/**
+ * The history of the repository: its refs at the left, the commits with their graph, and the commit that is selected
+ * under them. The commits are those of every branch, of the current one or of one that was picked, and those a search finds.
+ */
+export function HistoryView({ api, epoch, tab, projectName, checkout, git, context, preferences, update, visible, refsShown, onRefsClose, shownRef, onShownRef, isShown, onMenu, onOpenFile, uncommittedActions }: {
+  api: GitApi; epoch: string | null | undefined; tab: FileTab; projectName: string | undefined; checkout: string | null; git: GitRepositoryState; context: GitContext;
+  preferences: GitPreferences; update: (change: Partial<GitPreferences>) => void; visible: boolean;
+  /** Whether the sidebar of the refs is there; `onRefsClose` when it lies over the history, which a press on a ref or beside it gives back. */
+  refsShown: boolean; onRefsClose: (() => void) | null;
+  /** The branch the history is narrowed to, and what narrows it: null shows the others again. */
+  shownRef: ShownRef | null; onShownRef: (reference: ShownRef | null) => void;
+  isShown: (worktree: Worktree) => boolean; onMenu: OpenMenu; onOpenFile: (path: string, worktree: string | null) => void;
+  /** The buttons beside the changes that are not committed. */
+  uncommittedActions: ReactNode;
+}) {
+  const { t, locale } = useShellLanguage();
+  const { overview } = context;
+  const [typed, setTyped] = useState(""), [text, setText] = useState("");
+  useEffect(() => { const timer = window.setTimeout(() => setText(typed), typed.trim() ? searchDelay : 0); return () => window.clearTimeout(timer); }, [typed]);
+  const [firstParent, setFirstParent] = useState(false), [own, setOwn] = useState(false);
+  const [inspected, setInspected] = useState<Inspected | null>(null);
+  const [maximized, setMaximized] = useState(false);
+  const [seeking, setSeeking] = useState<Readonly<{ commit: string; reference: string; label: string }> | null>(null);
+  const [hints, setHints] = useState(false);
+  const list = useRef<CommitListHandle>(null), root = useRef<HTMLDivElement>(null), searchBox = useRef<HTMLInputElement>(null);
+
+  const search = useMemo(() => parseSearch(text), [text]);
+  const scope = useMemo<HistoryScope>(() => shownRef ? { kind: "ref", ...shownRef } : { kind: preferences.scope }, [shownRef, preferences.scope]);
+  // What a branch has of its own: without the commits of the main branch, or for the main branch itself, nothing to leave out.
+  const main = overview.defaultBranch ?? overview.branches.find(branch => branch.name === "main" || branch.name === "master")?.name ?? null;
+  const base = shownRef && main && shownRef.reference !== main && shownRef.reference !== main.slice(main.indexOf("/") + 1) ? main : null;
+  const query = useMemo<HistoryQuery>(() => ({ scope, firstParent, exclude: own ? base : null, search }), [scope, firstParent, own, base, search]);
+  const history = useHistory({ api, epoch, projectId: tab.projectId, checkout, query, tips: overview.tipsRevision, visible });
+  const { commits } = history;
+  // What a search found is not joined by lines, and the changes that are not committed are on top of the checkout alone.
+  const flat = searching(search);
+  const onHead = !shownRef || shownRef.reference === overview.branch && !overview.detached;
+  const uncommitted = !flat && onHead ? git.uncommitted : null;
+  const graph = useGraph(commits, flat || !onHead ? null : overview.head, !!uncommitted, firstParent);
+  const badges = useMemo(() => badgesByCommit(overview), [overview]);
+  // The commits the current branch is known to have: from its last one down, as far as the history was read.
+  const mine = useMemo(() => {
+    const found = new Set<string>(overview.head ? [overview.head] : []);
+    for (const commit of commits) if (found.has(commit.id)) for (const parent of commit.parents) found.add(parent);
+    return found;
+  }, [commits, overview.head]);
+
+  const selected = !inspected ? null : inspected.kind === "commit" ? inspected.id : inspected.kind === "stash" ? inspected.stash.commit : "uncommitted";
+  const shownCommit = useMemo(() => inspected?.kind === "commit" ? commits.find(commit => commit.id === inspected.id) ?? null : null, [commits, inspected]);
+  const indexOf = (id: string) => { const at = commits.findIndex(commit => commit.id === id); return at < 0 ? -1 : at + (uncommitted ? 1 : 0); };
+  const pick = (id: string) => setInspected(id === "uncommitted" ? { kind: "uncommitted" } : { kind: "commit", id });
+  // Another checkout or project has other commits.
+  const place = JSON.stringify([tab.projectId, checkout]);
+  useEffect(() => { setSeeking(null); setInspected(current => current?.kind === "uncommitted" ? null : current); }, [place]);
+
+  // The commit of a branch, brought into sight: more of the history is read until it is there, within a limit.
+  function jump(commit: string, reference: string, label: string) {
+    setInspected({ kind: "commit", id: commit });
+    setSeeking({ commit, reference, label });
+  }
+  useEffect(() => {
+    if (!seeking) return;
+    const at = indexOf(seeking.commit);
+    if (at >= 0) { list.current?.reveal(at, true); setSeeking(null); return; }
+    if (history.status === "loading") return;
+    if (history.more && commits.length < jumpLimit && !flat) { void history.loadMore(1000); return; }
+    // Out of what is shown: the search, the picked branch or the limit leaves it out. Its own history starts with it.
+    const { reference, label } = seeking;
+    setSeeking(null);
+    showToast({ message: t("{name} is not in the commits shown.", { name: label }), icon: "info-sign", timeout: 8000,
+      action: { text: t("Show its history"), onClick: () => { setTyped(""); setText(""); onShownRef({ reference, label }); } } }, "git:seek");
+  }, [seeking, commits, history.status, history.more]);
+
+  const loadMore = history.loadMore;
+  const nearEnd = useCallback(() => { void loadMore(); }, [loadMore]);
+  const openInspector = () => { if (selected === null) return; requestAnimationFrame(() => root.current?.querySelector<HTMLElement>(".git-inspector .changes-rows[tabindex]")?.focus()); };
+  const commitItems = (commit: ProjectGitHistoryCommit) => commitMenu(context, commit, mine.has(commit.id));
+
+  function resize(event: PointerEvent<HTMLDivElement>, side: "refs" | "inspector") {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const handle = event.currentTarget, start = side === "refs" ? event.clientX : event.clientY;
+    const shown = side === "refs" ? handle.previousElementSibling : handle.nextElementSibling;
+    const size = shown ? side === "refs" ? shown.getBoundingClientRect().width : shown.getBoundingClientRect().height : side === "refs" ? preferences.refsWidth : preferences.inspectorHeight;
+    handle.setPointerCapture(event.pointerId);
+    const moved = (value: globalThis.PointerEvent) => update(side === "refs" ? { refsWidth: refsWidth(size + value.clientX - start) } : { inspectorHeight: inspectorHeight(size - (value.clientY - start)) });
+    const done = () => { handle.removeEventListener("pointermove", moved); handle.removeEventListener("pointerup", done); handle.removeEventListener("pointercancel", done); };
+    handle.addEventListener("pointermove", moved); handle.addEventListener("pointerup", done); handle.addEventListener("pointercancel", done);
+  }
+  function close() { setInspected(null); setMaximized(false); requestAnimationFrame(() => list.current?.focus()); }
+  function keyDown(event: KeyboardEvent<HTMLElement>) {
+    if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+    const typing = event.target instanceof HTMLElement && !!event.target.closest("input, textarea, select, [contenteditable=true], .monaco-editor");
+    if (event.key === "/" && !typing || event.key.toLowerCase() === "f" && (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && !(event.target instanceof HTMLElement && event.target.closest(".monaco-editor"))) {
+      event.preventDefault(); event.stopPropagation();
+      searchBox.current?.focus(); searchBox.current?.select();
+    } else if (event.key === "Escape" && !typing && inspected) { event.preventDefault(); event.stopPropagation(); if (maximized) setMaximized(false); else close(); }
+  }
+
+  const number = commits.length.toLocaleString(formatLocale(locale));
+  const loading = history.status === "loading", failed = !loading && history.status !== "ok";
+  const footer = <div className="git-list-footer" role="status">
+    {loading ? <><ActivitySpinner size={14} /><span>{t(flat ? "Searching…" : "Loading…")}</span></>
+      : failed ? <><AppIcon name="error" size={14} /><span>{t(gitStatusText(history.status))}</span><Button size="small" variant="minimal" onClick={history.retry}>{t("Retry")}</Button></>
+      : !commits.length ? <span>{t(flat ? "No commit matches the search." : own && base ? "The branch has no commit of its own." : "The repository has no commit yet.")}</span>
+      : history.more ? <Button size="small" variant="minimal" onClick={() => void history.loadMore()}>{t("Load more")}</Button>
+      : <span>{t(flat ? commits.length === 1 ? "{count} commit found" : "{count} commits found" : commits.length === 1 ? "{count} commit" : "{count} commits", { count: number })}</span>}
+  </div>;
+  const insert = (field: string) => { setTyped(value => `${value.trim() ? `${value.trim()} ` : ""}${field}:`); searchBox.current?.focus(); };
+
+  return <div ref={root} className="git-history" data-maximized={maximized && inspected ? true : undefined} onKeyDown={keyDown}>
+    {refsShown && onRefsClose && <div className="git-side-backdrop" onClick={onRefsClose} />}
+    {refsShown && <><aside className="git-side" data-over={!!onRefsClose || undefined} onKeyDown={event => { if (event.key === "Escape" && onRefsClose) { event.preventDefault(); event.stopPropagation(); onRefsClose(); list.current?.focus(); } }} style={{ width: preferences.refsWidth }} aria-label={t("Repository")}>
+      <RefsSidebar context={context} preferences={preferences} update={update} checkout={isShown} selected={selected} shownRef={shownRef?.reference ?? null} onJump={(commit, reference, label) => { onRefsClose?.(); jump(commit, reference, label); }}
+        onStash={(stash: ProjectGitStash) => { onRefsClose?.(); setInspected({ kind: "stash", stash }); }} onMenu={onMenu} /></aside>
+      <div className="changes-splitter git-side-splitter" role="separator" aria-orientation="vertical" aria-label={t("Resize the sidebar")} onPointerDown={event => resize(event, "refs")} onDoubleClick={() => update({ refsWidth: 240 })} /></>}
+    <div className="git-main">
+      <div className="git-bar">
+        <ButtonGroup className="git-scope">
+          <Button size="small" variant="minimal" active={!shownRef && preferences.scope === "all"} aria-pressed={!shownRef && preferences.scope === "all"} onClick={() => { onShownRef(null); update({ scope: "all" }); }}>{t("All branches")}</Button>
+          <Button size="small" variant="minimal" active={!shownRef && preferences.scope === "head"} aria-pressed={!shownRef && preferences.scope === "head"} title={t("Only {branch}", { branch: currentName(overview) })} onClick={() => { onShownRef(null); update({ scope: "head" }); }}>{t("Current branch")}</Button>
+        </ButtonGroup>
+        {shownRef && <span className="git-only" title={t("Only the history of {name}", { name: shownRef.label })}><AppIcon name="filter" size={12} /><span>{shownRef.label}</span>
+          <button type="button" aria-label={t("Show all branches again")} title={t("Show all branches again")} onClick={() => onShownRef(null)}><AppIcon name="close" size={12} /></button></span>}
+        {base && <Button size="small" variant="minimal" className="git-toggle" active={own} aria-pressed={own} title={t("Only the commits that {branch} does not have", { branch: base })} onClick={() => setOwn(!own)}>{t("Not in {branch}", { branch: base })}</Button>}
+        <Button size="small" variant="minimal" className="git-toggle" active={firstParent} aria-pressed={firstParent} title={t("Follow only the first parent of merges: what happened on the branch itself")} icon={<AppIcon name="commit" size={14} />} onClick={() => setFirstParent(!firstParent)}><span className="git-label">{t("First parent")}</span></Button>
+        <div className="git-search" onFocus={() => setHints(true)} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setHints(false); }}>
+          <InputGroup inputRef={searchBox} size="small" type="search" leftIcon={<AppIcon name="search" size={14} className="bp6-icon" />} placeholder={t("Search the commits")} aria-label={t("Search the commits")} title={t("Search the commits")} spellCheck={false}
+            value={typed} onValueChange={setTyped} rightElement={typed ? <Button variant="minimal" size="small" icon={<AppIcon name="close" size={13} />} aria-label={t("Clear the search")} title={t("Clear the search")} onClick={() => { setTyped(""); searchBox.current?.focus(); }} /> : undefined}
+            onKeyDown={event => {
+              if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (typed) setTyped(""); else list.current?.focus(); }
+              else if (event.key === "ArrowDown" || event.key === "Enter") { event.preventDefault(); setText(typed); list.current?.focus(); if (commits.length && !inspected) pick(commits[0].id); }
+            }} />
+          {hints && !typed.trim() && <div className="git-search-hints"><p>{t("Words of the message, or the first digits of a hash. Add:")}</p>
+            <button type="button" onClick={() => insert("author")}><code>author:</code><span>{t("who wrote it")}</span></button><button type="button" onClick={() => insert("path")}><code>path:</code><span>{t("a file or folder it changed")}</span></button></div>}
+        </div>
+      </div>
+      <CommitList commits={commits} rows={flat ? null : graph} uncommitted={uncommitted} badges={badges} head={overview.head} selected={selected} onSelect={pick} onOpen={openInspector} onNearEnd={nearEnd} footer={footer} handle={list}
+        onMenu={(commit, at, anchor) => onMenu(commitItems(commit), commit.shortId, at, anchor)} />
+      {inspected && <>
+        <div className="changes-history-splitter git-inspector-splitter" role="separator" aria-orientation="horizontal" aria-label={t("Resize the commit")} onPointerDown={event => resize(event, "inspector")} onDoubleClick={() => update({ inspectorHeight: 340 })} />
+        <div className="git-inspector-place" style={{ height: preferences.inspectorHeight }}>
+          <CommitInspector inspected={inspected} api={api} epoch={epoch} tab={tab} projectName={projectName} checkout={checkout} commit={shownCommit} badges={inspected.kind === "commit" ? badges.get(inspected.id) ?? [] : []} visible={visible} maximized={maximized} refreshKey={git.done}
+            actions={inspected.kind === "uncommitted" ? uncommittedActions : undefined} onMaximize={() => setMaximized(!maximized)} onClose={close} onParent={id => inspected.kind === "stash" ? setInspected({ kind: "commit", id }) : jump(id, id, id.slice(0, 9))}
+            onMenu={inspected.kind === "commit" ? (commit, at, anchor) => onMenu(commitItems(commit), commit.shortId, at, anchor)
+              : null} onOpenFile={onOpenFile} />
+        </div></>}
+    </div>
+  </div>;
+}

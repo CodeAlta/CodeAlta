@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { Button, ButtonGroup, HTMLSelect, InputGroup, Menu, MenuDivider, MenuItem, NonIdealState, PopoverNext, Switch } from "@blueprintjs/core";
 import { projectGit, worktrees as worktreesApi, type WorkspaceSession } from "#neoastra";
 import { ActivitySpinner } from "../ActivitySpinner";
@@ -117,9 +117,12 @@ const CommitRow = memo(function CommitRow({ commit, selected, onSelect }: { comm
  * worktree, and the main checkout of the repository when the project itself lives in a worktree. The tab shows
  * the changes and the commits of the one that is selected, a worktree is removed from its row, and the branch
  * in the header moves the checkout to another branch.
+ *
+ * The Git view (`GitPanel`) puts it beside the history of the repository: it adds its own controls to the header, and it
+ * shows a commit of the history with the same files and diffs (`embedded`).
  */
 export function ProjectChangesPanel({ tab, projectName, epoch, visible, active, onActivate, onOpenFile, request, sessions, onWorktreesChanged, onOpenSession, api = projectGit,
-  trees = worktreesApi }: {
+  trees = worktreesApi, lead, tools, banner, refreshKey, onRefresh, onCheckout, embedded }: {
   tab: FileTab;
   /** The name of the project while it is still open; undefined once it is gone. */
   projectName: string | undefined;
@@ -147,18 +150,33 @@ export function ProjectChangesPanel({ tab, projectName, epoch, visible, active, 
   onWorktreesChanged?: () => void;
   api?: Pick<typeof projectGit, "changes" | "file" | "commits">;
   trees?: Pick<typeof worktreesApi, "list" | "remove" | "branches" | "switch">;
+  /** What the Git view puts in the header, at its start and beside what compares, and under it. */
+  lead?: ReactNode; tools?: ReactNode; banner?: ReactNode;
+  /** The lists are read again when it changes: something was done to the repository. */
+  refreshKey?: unknown;
+  /** The button of the header that reads everything again was pressed. */
+  onRefresh?: () => void;
+  /** Told the checkout that is shown, also when a list chose it: null is the folder of the project. */
+  onCheckout?: (checkout: string | null) => void;
+  /**
+   * Shows one comparison of one checkout inside another view: the files and their diffs, without a header, worktrees,
+   * history or review. `detail` is what is said of the comparison, beside the files.
+   */
+  embedded?: Readonly<{ checkout: string | null; scope: ChangeScope; detail: ReactNode }>;
 }) {
   const { t, locale } = useShellLanguage();
   const [preferences, update] = useChangesPreferences();
   const sidebarId = useId();
   const sidebarToggle = useRef<HTMLButtonElement>(null);
   const all = preferences.view === "all";
+  const sidebarVisible = preferences.sidebarVisible || !!embedded;
   const [list, setList] = useState<ChangeList | null>(null);
   // What the list on screen compares: while another comparison is read, the list is still the one of the previous.
   const [listed, setListed] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [scope, setScope] = useState<ChangeScope>({ kind: "head" });
+  const [ownScope, setScope] = useState<ChangeScope>({ kind: "head" });
+  const scope = embedded?.scope ?? ownScope;
   const [history, setHistory] = useState<ChangeCommits | null>(null);
   const [historyLimit, setHistoryLimit] = useState(commitPageSize);
   const [selected, setSelected] = useState<string | null>(null);
@@ -171,7 +189,7 @@ export function ProjectChangesPanel({ tab, projectName, epoch, visible, active, 
   const [changes, setChanges] = useState<DiffEditorChanges>({ count: 0, current: 0 });
   const [copied, setCopied] = useState(false);
   // The checkout that is shown: the folder of the project in one of its worktrees, or null for the folder of the project.
-  const [checkout, setCheckout] = useState<string | null>(request?.worktree ?? null);
+  const [checkout, setCheckout] = useState<string | null>(embedded?.checkout ?? request?.worktree ?? null);
   const [repositories, setRepositories] = useState<readonly ProjectRepository[] | null>(null);
   const repository = repositories?.find(item => item.root === checkout);
   const [checkouts, setCheckouts] = useState<readonly Worktree[] | null>(null);
@@ -195,6 +213,9 @@ export function ProjectChangesPanel({ tab, projectName, epoch, visible, active, 
     setScope({ kind: "head" }); setFilter("");
   }
   const showCheckoutLatest = useRef(showCheckout); showCheckoutLatest.current = showCheckout;
+  const checkoutLatest = useRef(onCheckout); checkoutLatest.current = onCheckout;
+  useEffect(() => checkoutLatest.current?.(checkout), [checkout]);
+  const inside = !!embedded;
   // The view of all files, when it is chosen, starts at the selected file.
   const [shownView, setShownView] = useState(preferences.view);
   if (shownView !== preferences.view) {
@@ -217,7 +238,7 @@ export function ProjectChangesPanel({ tab, projectName, epoch, visible, active, 
       // The history is read beside the files: a commit made meanwhile shows up with the list it emptied.
       const limit = latest.current.historyLimit, knownHistory = latest.current.history && latest.current.historyRead === limit ? latest.current.history.revision : null;
       // The checkouts are read with the files: a worktree made or removed meanwhile shows up with them.
-      void trees.list({ expectedEpoch: epoch, projectId: tab.projectId }, { signal: abort.signal, timeoutMilliseconds: 30_000 })
+      if (!inside) void trees.list({ expectedEpoch: epoch, projectId: tab.projectId }, { signal: abort.signal, timeoutMilliseconds: 30_000 })
         .then(reply => worktreesReply(reply, tab.projectId), () => "read_failed")
         .then(value => {
           if (abort.signal.aborted) return;
@@ -227,7 +248,7 @@ export function ProjectChangesPanel({ tab, projectName, epoch, visible, active, 
           // a repository is one that can be shown, when the project lives in a worktree.
           if (next && latest.current.checkout !== null && !shownCheckout(next, latest.current.checkout)) showCheckoutLatest.current(null);
         });
-      void api.commits({ expectedEpoch: epoch, projectId: tab.projectId, limit, knownRevision: knownHistory, worktree: checkout }, { signal: abort.signal, timeoutMilliseconds: 30_000 })
+      if (!inside) void api.commits({ expectedEpoch: epoch, projectId: tab.projectId, limit, knownRevision: knownHistory, worktree: checkout }, { signal: abort.signal, timeoutMilliseconds: 30_000 })
         .then(reply => changeCommitsReply(reply, tab.projectId, knownHistory), () => null)
         .then(value => {
           if (abort.signal.aborted || latest.current.checkout !== checkout || !value || value === "unchanged") return;
@@ -274,17 +295,20 @@ export function ProjectChangesPanel({ tab, projectName, epoch, visible, active, 
         });
     };
     return () => { abort.abort(); reading.current = false; again.current = false; refresh.current = () => { }; };
-  }, [api, trees, epoch, tab.projectId, checkout]);
+  }, [api, trees, epoch, tab.projectId, checkout, inside]);
 
+  // A commit never changes: shown inside another view, it is read once.
+  const settled = inside && scope.kind === "commit";
   useEffect(() => {
     if (!visible || !epoch) return;
     refresh.current();
+    if (settled) return;
     const focused = () => refresh.current();
     window.addEventListener("focus", focused);
     const timer = preferences.autoRefresh
       ? window.setInterval(() => { if (document.visibilityState !== "hidden") refresh.current(); }, autoRefreshMilliseconds) : undefined;
     return () => { window.removeEventListener("focus", focused); window.clearInterval(timer); };
-  }, [visible, epoch, scopeKey, historyLimit, preferences.autoRefresh, tab.projectId, checkout]);
+  }, [visible, epoch, scopeKey, historyLimit, preferences.autoRefresh, tab.projectId, checkout, settled, refreshKey]);
 
   // A file an agent asked for is selected now, or once a list names it; a checkout that was asked for is shown.
   useEffect(() => {
@@ -332,7 +356,7 @@ export function ProjectChangesPanel({ tab, projectName, epoch, visible, active, 
   // The review of what the tab compares: the uncommitted changes or the branch since its base, of the checkout shown.
   // Review mode gives the diffs comments; it is on while the review has comments that are not resolved or an agent
   // asked for it, and the user can turn it on or off.
-  const reviews = useReviewsHub();
+  const hub = useReviewsHub(), reviews = inside ? null : hub;
   const reviewTarget = useMemo(() => reviewTargetOfScope(scope), [scope.kind]);
   const reviewScope = useMemo(() => reviews && epoch ? { projectId: tab.projectId, checkout } : null, [reviews, epoch, tab.projectId, checkout]);
   const reviewList = useReviewList(reviews, reviewTarget ? reviewScope : null, reviewTarget);
@@ -424,14 +448,14 @@ export function ProjectChangesPanel({ tab, projectName, epoch, visible, active, 
     return next;
   }));
   useLayoutEffect(() => {
-    if (preferences.sidebarVisible && selected !== null) rows.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
-  }, [selected, layout, preferences.sidebarVisible]);
+    if (sidebarVisible && selected !== null) rows.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [selected, layout, sidebarVisible]);
   // A hidden sidebar never takes the keyboard: the header's toggle stays within reach, also in a restored tab.
   useEffect(() => {
-    const hiddenFocus = !preferences.sidebarVisible && root.current?.querySelector(".changes-files")?.contains(document.activeElement);
+    const hiddenFocus = !sidebarVisible && root.current?.querySelector(".changes-files")?.contains(document.activeElement);
     if (active && !modalOpen() && (hiddenFocus || !root.current?.contains(document.activeElement)))
-      (preferences.sidebarVisible ? rows.current ?? sidebarToggle.current : sidebarToggle.current)?.focus();
-  }, [active, preferences.sidebarVisible]);
+      (sidebarVisible ? rows.current ?? sidebarToggle.current : sidebarToggle.current)?.focus();
+  }, [active, sidebarVisible]);
 
   // The files the keyboard goes through: the rows of the list, and every file where they are all shown.
   const reachable = useMemo(() => all ? shown : fileRows.map(row => row.file), [all, shown, fileRows]);
@@ -566,7 +590,7 @@ export function ProjectChangesPanel({ tab, projectName, epoch, visible, active, 
       refresh.current(true);
       onWorktreesChanged?.();
     }} />;
-  const splitter = preferences.sidebarVisible && <div className="changes-splitter" role="separator" aria-orientation="vertical" aria-label={t("Resize the list of files")} onPointerDown={event => resize(event)}
+  const splitter = sidebarVisible && <div className="changes-splitter" role="separator" aria-orientation="vertical" aria-label={t("Resize the list of files")} onPointerDown={event => resize(event)}
     onDoubleClick={() => update({ listWidth: 280 })} />;
   const branchTitle = list ? t(list.detached ? "Detached at {branch}" : "Branch {branch}", { branch: list.branch }) : "";
 
@@ -671,14 +695,16 @@ export function ProjectChangesPanel({ tab, projectName, epoch, visible, active, 
     </section>}
   </div>;
 
-  return <ChangesReviewContext.Provider value={reviewValue}><section ref={root} className="changes-panel" data-active={active} data-review={reviewing || undefined} aria-label={`${t("Changes")} · ${projectName ?? tab.projectPath}`}
+  const detail = embedded?.detail;
+  return <ChangesReviewContext.Provider value={reviewValue}><section ref={root} className="changes-panel" data-embedded={inside || undefined} data-active={active} data-review={reviewing || undefined} aria-label={`${t("Changes")} · ${projectName ?? tab.projectPath}`}
     {...{ [changeKeysAttribute]: "" }} onFocusCapture={onActivate} onPointerDownCapture={onActivate} onKeyDownCapture={panelKeyDown}>
-    <header className="changes-header">
+    {!inside && <header className="changes-header">
+      {lead}
       <Button ref={sidebarToggle} variant="minimal" size="small" className="changes-side-toggle" icon={<AppIcon name="sidebar" size={15} />}
-        active={preferences.sidebarVisible} aria-expanded={preferences.sidebarVisible}
+        active={sidebarVisible} aria-expanded={sidebarVisible}
         aria-controls={worktreeRows || list && (list.files.length > 0 || historyRows || apart) ? sidebarId : undefined}
-        aria-label={t(preferences.sidebarVisible ? "Hide the files" : "Show the files")} title={t(preferences.sidebarVisible ? "Hide the files" : "Show the files")}
-        onClick={() => update({ sidebarVisible: !preferences.sidebarVisible })} />
+        aria-label={t(sidebarVisible ? "Hide the files" : "Show the files")} title={t(sidebarVisible ? "Hide the files" : "Show the files")}
+        onClick={() => update({ sidebarVisible: !sidebarVisible })} />
       <span className="changes-project" title={list?.root ?? tab.projectPath}>
         <span className="changes-project-icon"><AppIcon name="changes" size={15} /></span>
         <strong>{projectName ?? t("Unavailable project")}</strong>
@@ -693,17 +719,19 @@ export function ProjectChangesPanel({ tab, projectName, epoch, visible, active, 
         {scope.kind === "branch" ? t("Since {reference}", { reference: list?.baseReference ?? "" })
           : <><code>{shownCommit?.shortId ?? scope.id.slice(0, 7)}</code>{shownCommit && <span>{shownCommit.subject}</span>}</>}</span>}
       <span className="changes-spacer" />
+      {tools}
       {list && <span className="changes-totals" role="status">
         <span>{t(list.truncated ? "{count}+ files" : list.files.length === 1 ? "{count} file" : "{count} files", { count: list.files.length.toLocaleString(formatLocale(locale)) })}</span>
         <Counts insertions={list.insertions} deletions={list.deletions} />
       </span>}
       {reviewToggle}
-      <Switch className="changes-auto" checked={preferences.autoRefresh} label={t("Auto-refresh")}
+      <Switch className="changes-auto" checked={preferences.autoRefresh} label={t("Auto-refresh")} title={t("Auto-refresh")}
         onChange={event => update({ autoRefresh: event.currentTarget.checked })} />
       <Button variant="minimal" size="small" className="changes-refresh" icon={busy ? <ActivitySpinner size={14} /> : <AppIcon name="refresh" size={14} />}
-        aria-label={t("Refresh")} title={t("Refresh")} disabled={!epoch} onClick={() => refresh.current(true)} />
-    </header>
-    {repositories && <label className="changes-repository"><span>{t("Repository")}</span>
+        aria-label={t("Refresh")} title={t("Refresh")} disabled={!epoch} onClick={() => { refresh.current(true); onRefresh?.(); }} />
+    </header>}
+    {banner}
+    {repositories && !inside && <label className="changes-repository"><span>{t("Repository")}</span>
       <HTMLSelect value={repository?.root ?? ""} onChange={event => showCheckout(event.target.value)}>
         {!repository && <option disabled value="">{t("Repository")}</option>}
         {repositories.map(item => <option key={item.root} value={item.root}>{item.path} · {item.changedFiles ?? "?"}</option>)}
@@ -715,19 +743,21 @@ export function ProjectChangesPanel({ tab, projectName, epoch, visible, active, 
           title={failure ? t("No changes to show") : t("Loading…")} description={failure ? t(failureText(failure)) : undefined}
           action={failure ? <Button icon={<AppIcon name="refresh" size={15} />} disabled={!epoch} onClick={() => refresh.current(true)}>{t("Refresh")}</Button> : undefined} />;
         // The checkouts stay within reach while one of them has nothing to show.
-        return worktreeRows ? <div className="changes-body"><aside id={sidebarId} className="changes-files" hidden={!preferences.sidebarVisible} style={{ width: preferences.listWidth }}>{worktreeRows}<div className="changes-rows" /></aside>
+        return worktreeRows || detail ? <div className="changes-body">{detail}<aside id={sidebarId} className="changes-files" hidden={!sidebarVisible} style={{ width: preferences.listWidth }}>{worktreeRows}<div className="changes-rows" /></aside>
           {splitter}{state}</div> : state;
       })()
       : list.files.length === 0 ? <div className="changes-body">
         {/* Without a changed file, the comments of the review are all on files without changes: they stay within reach. */}
-        {(historyRows || worktreeRows || apart) && <><aside id={sidebarId} className="changes-files" hidden={!preferences.sidebarVisible} style={{ width: preferences.listWidth }}>{worktreeRows}
+        {detail}
+        {(historyRows || worktreeRows || apart) && <><aside id={sidebarId} className="changes-files" hidden={!sidebarVisible} style={{ width: preferences.listWidth }}>{worktreeRows}
           {apart ? commentsView : <div className="changes-rows" />}{historyRows}</aside>
           {splitter}</>}
         <NonIdealState className="changes-empty" icon={<AppIcon name="checked" size={36} />} title={t("No changes")}
           description={t(list.comparison === "commit" ? "This commit changed no file." : list.comparison === "branch" ? "The work tree matches the base of the branch."
             : "The work tree matches the last commit.")} /></div>
       : <div className="changes-body">
-        <aside id={sidebarId} className="changes-files" hidden={!preferences.sidebarVisible} style={{ width: preferences.listWidth }}>
+        {detail}
+        <aside id={sidebarId} className="changes-files" hidden={!sidebarVisible} style={{ width: preferences.listWidth }}>
           {worktreeRows}
           {sideViews}
           {reviewing && sideView === "comments" ? commentsView : <>

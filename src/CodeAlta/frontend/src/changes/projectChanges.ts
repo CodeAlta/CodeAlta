@@ -191,11 +191,11 @@ export function changeBar(insertions: number | null, deletions: number | null): 
   return { added: green, removed: squares - green };
 }
 
-/** Marks a Changes tab in the page: inside it, Alt+Down and Alt+Up are its own keys and not the shortcuts of the window. */
+/** Marks a Git tab in the page: inside it, Alt+Down and Alt+Up are its own keys and not the shortcuts of the window. */
 export const changeKeysAttribute = "data-change-keys";
 
 /**
- * Where a key takes a Changes tab: Alt+Down to the next change and Alt+Up to the previous one, with no other
+ * Where a key takes a Git tab: Alt+Down to the next change and Alt+Up to the previous one, with no other
  * modifier. Null for any other key, which is not one of the tab.
  */
 export function changeStep(event: Readonly<{ key: string; altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }>): "next" | "previous" | null {
@@ -204,7 +204,7 @@ export function changeStep(event: Readonly<{ key: string; altKey: boolean; ctrlK
 }
 
 /**
- * Whether a key pressed on `target` is one that a Changes tab keeps: Alt+Down or Alt+Up anywhere inside the
+ * Whether a key pressed on `target` is one that a Git tab keeps: Alt+Down or Alt+Up anywhere inside the
  * tab, its list of files as well as a diff. The window then leaves the key to the tab.
  */
 export function changeKeyKept(event: Parameters<typeof changeStep>[0], target: Pick<Element, "closest"> | null): boolean {
@@ -307,17 +307,17 @@ export function persistChangesPreferences(write: (value: string) => void, value:
 
 /**
  * What a changes tab is asked to show: the file of an `alta diff show` or of a review, the checkout (undefined keeps
- * the one shown, null is the folder of the project) and the review to open.
+ * the one shown, null is the folder of the project), the review to open, and the view of the tab: the changes when it is not said.
  */
-export type ChangesFocus = Readonly<{ path: string | null; worktree?: string | null; review?: "changes" | "branch" | null }>;
+export type ChangesFocus = Readonly<{ path: string | null; worktree?: string | null; review?: "changes" | "branch" | null; mode?: "changes" | "history" }>;
 
 /** The request another window sent as text (`JSON.stringify` of a focus); null when the text is not one. */
 export function readChangesFocus(text: string | null | undefined): ChangesFocus | null {
   try {
     const value: unknown = text ? JSON.parse(text) : null;
     if (!value || typeof value !== "object") return null;
-    const { path, worktree, review } = value as { path?: unknown; worktree?: unknown; review?: unknown };
+    const { path, worktree, review, mode } = value as { path?: unknown; worktree?: unknown; review?: unknown; mode?: unknown };
     if (path !== null && typeof path !== "string") return null;
-    return { path, ...(worktree === null || typeof worktree === "string" ? { worktree } : {}), ...(review === "changes" || review === "branch" ? { review } : {}) };
+    return { path, ...(worktree === null || typeof worktree === "string" ? { worktree } : {}), ...(review === "changes" || review === "branch" ? { review } : {}), ...(mode === "history" ? { mode } : {}) };
   } catch { return null; }
 }

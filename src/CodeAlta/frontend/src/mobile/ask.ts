@@ -136,7 +136,7 @@ export function askReviewWhat(review: AskReview): string {
 /** Where the comments on the lines are written: on the computer, and those written there go with the review. */
 export const askReviewWhere = (review: AskReview): string => review.kind === "file"
   ? "Comments on the lines of the file are written in CodeAlta on the computer; those written there go with this review."
-  : "Comments on the changes are written in the Changes tab on the computer; those written there go with this review.";
+  : "Comments on the changes are written in the Git tab on the computer; those written there go with this review.";
 
 /** The verdicts of a review, as the desktop names them. */
 export const askVerdicts: readonly Readonly<{ value: AskVerdict; label: string }>[] = [

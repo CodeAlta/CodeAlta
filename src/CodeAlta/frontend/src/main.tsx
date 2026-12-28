@@ -104,7 +104,7 @@ import { OpenFileDialog } from "./editor/OpenFileDialog";
 import { ProjectEditor } from "./editor/ProjectEditor";
 import { readEditorRequest, type EditorRequest } from "./editor/editorWorkbench";
 import { UnsavedExitDialog, UnsavedFileDialog } from "./editor/UnsavedDialogs";
-import { ProjectChangesPanel } from "./changes/ProjectChangesPanel";
+import { GitPanel } from "./git/GitPanel";
 import { changeKeyKept, readChangesFocus, type ChangesFocus } from "./changes/projectChanges";
 import { OwnedSessionPanel } from "./OwnedSessionPanel";
 import { canAskSideQuestion, createSideQuestions, type SideQuestions, type SideThreadHost } from "./sideQuestion/sideQuestions";
@@ -497,6 +497,7 @@ import "./statistics/statistics.css";
 import "./search/canvas/canvas.css";
 import "./issues/issues.css";
 import "./worktrees/worktrees.css";
+import "./git/git.css";
 import "./cloudSessions/cloudSessions.css";
 import "./mcpHost/mcpHost.css";
 import "./network/network.css";
@@ -2194,16 +2195,14 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     if (!tabs.open.some(value => value.sessionId === session.id) && windowsHub.heldElsewhere(sessionTabRef(session.id))) return;
     showArtifactOfProject(session.projectId);
   }
-  // Opens the changes of a project's repository in their tab, beside the tab that is shown: the ones of the
+  // Opens the Git tab of a project, beside the tab that is shown, on its changes or on its history: the ones of the
   // folder of the project, or of the worktree a session works in.
-  function showChanges(project: Readonly<{ id: string; path: string }>, path: string | null = null, worktree?: string | null, review: "changes" | "branch" | null = null) {
+  function showChanges(project: Readonly<{ id: string; path: string }>, path: string | null = null, worktree?: string | null, review: "changes" | "branch" | null = null, mode: "changes" | "history" = "changes") {
     const tab = changesTab(project);
-    if (path !== null || worktree !== undefined || review) {
-      const request = { path, worktree, review };
-      // The window that holds the tab shows what was asked: it is told what, and comes to the front.
-      if (heldElsewhere(tab)) { windowsHub.focusTab(fileTabRef(tab), JSON.stringify(request)); return; }
-      setChangeRequests(current => new Map(current).set(project.id, request));
-    }
+    const request: ChangesFocus = { path, ...(worktree === undefined ? {} : { worktree }), review, mode };
+    // The window that holds the tab shows what was asked: it is told what, and comes to the front.
+    if (heldElsewhere(tab)) { windowsHub.focusTab(fileTabRef(tab), JSON.stringify(request)); return; }
+    setChangeRequests(current => new Map(current).set(project.id, request));
     openFile(tab);
   }
   const showChangesLatest = useRef(showChanges); showChangesLatest.current = showChanges;
@@ -2219,7 +2218,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   }
   const openEditorLatest = useRef(openEditor); openEditorLatest.current = openEditor;
   // A review is done where its target is shown: a file of the project folder in the editor, rendered when it is a
-  // document; the changes, or a file of a worktree, in the Changes tab of the checkout.
+  // document; the changes, or a file of a worktree, in the Git tab of the checkout.
   function openReview(scope: ReviewScope, target: ReviewTarget) {
     const project = snapshot?.projects.find(candidate => candidate.id === scope.projectId);
     if (!project) return;
@@ -2285,8 +2284,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     })();
     return () => abort.abort();
   }, [status?.hostEpoch]);
-  const [showProjectChanges] = useState(() => (project: Readonly<{ id: string; path: string }>, worktree?: string | null, review: "changes" | "branch" | null = null) =>
-    showChangesLatest.current(project, null, worktree, review));
+  const [showProjectChanges] = useState(() => (project: Readonly<{ id: string; path: string }>, worktree?: string | null, review: "changes" | "branch" | null = null, mode?: "changes" | "history") =>
+    showChangesLatest.current(project, null, worktree, review, mode));
   const [refreshSessionList] = useState(() => () => readSessionList.current());
   // A session sent to work elsewhere in its repository: its row says where once the list is read again.
   const [switchSessionFolder] = useState(() => {
@@ -4116,7 +4115,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const pasteInTerminalLatest = useRef(pasteInTerminal); pasteInTerminalLatest.current = pasteInTerminal;
   const [pasteSessionTerminal] = useState(() => (commands: string, scope: MarkdownLinkScope) => void pasteInTerminalLatest.current(commands, scope));
   // The code editor on the folder a session works in: the worktree, as git lists it, while its folder is there; the editor of the project otherwise.
-  // A file of the worktree ("a/b.ts" from its root) is opened in it, which the Changes tab of a worktree asks for.
+  // A file of the worktree ("a/b.ts" from its root) is opened in it, which the Git tab of a worktree asks for.
   async function openWorkEditor(project: Readonly<{ id: string; path: string }>, worktreeRoot: string | null, file: string | null = null) {
     const epoch = currentHostEpoch.current;
     if (!owned || !epoch) return;
@@ -5001,6 +5000,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
         && !currentSnapshot.current?.projects.some(project => project.id === selectedSession.projectId && project.noRepository);
       // The Workspace chip of the composer in front decides: the command opens what a press on its changes would.
       case "viewChanges": return view === "workspace" && !fileTabs.active && !!changesControl();
+      case "viewHistory": return view === "workspace" && !!historyPlace();
       case "expandPrompt": case "insertEquation": case "focusPrompt": return view === "workspace" && !fileTabs.active;
       case "insertModel": return view === "workspace" && !fileTabs.active && !!composerInFront()?.querySelector("[data-model-picker]:not([data-disabled])");
       case "snippets": return view === "workspace" && !fileTabs.active && owned && !!composerInFront();
@@ -5088,6 +5088,15 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const composerInFront = () => activeComposerControl('.session-workspace[data-active="true"] section.prompt-surface');
   // The changes of the Workspace chip above the prompt in front.
   const changesControl = () => activeComposerControl('.session-workspace[data-active="true"] button.workspace-chip-changes');
+
+  // The repository of what is in front: the Git tab, on the checkout it shows, or the session, where it works.
+  function historyPlace(): Readonly<{ project: Readonly<{ id: string; path: string }>; worktree?: string | null }> | null {
+    if (!owned) return null;
+    if (fileTabs.active) return isChangesTab(fileTabs.active) ? { project: { id: fileTabs.active.projectId, path: fileTabs.active.projectPath } } : null;
+    const session = selectedSession?.machineId ? null : selectedSession, id = selectedSession ? session?.projectId : projectId;
+    const project = id ? currentSnapshot.current?.projects.find(value => value.id === id && !value.archived && !value.noRepository && !value.machineId) : undefined;
+    return project ? { project, ...(session ? { worktree: sessionCheckout(session) } : {}) } : null;
+  }
 
   function runCommand(command: CommandId) {
     // Only a shortcut gets here with a command that is not offered: it is told why, as the picker shows it.
@@ -5203,6 +5212,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
         break;
       case "archiveSession": if (selectedSession) { const row = selectedSession; protectNavigation([row.id], () => beginSessionArchive(row, "composer")); } break;
       case "viewChanges": invokeComposerControl(changesControl()); break;
+      case "viewHistory": { const place = historyPlace(); if (place) showChanges(place.project, null, place.worktree, null, "history"); break; }
       case "reviewChanges": if (selectedSession) reviewSessionChanges(selectedSession); break;
       case "chooseScene": openActiveScenePicker(); break;
       // Paused scenes play again (a window that fell behind too), playing ones pause: the global motion preference changes.
@@ -5278,7 +5288,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
         && target?.closest("[data-ask-keys]")) return;
       // In the text of the code editor Ctrl+G goes to a line, as in the terminal UI's editor.
       const editing = !!target?.closest("[data-editor-keys]");
-      // A Changes tab goes through its changes, or its files, with Alt+Down and Alt+Up: from its list of files as
+      // A Git tab goes through its changes, or its files, with Alt+Down and Alt+Up: from its list of files as
       // well as from a diff, they are not the session shortcuts there.
       if (!commandChord.current && changeKeyKept(event, target)) return;
       // The code editor goes through its own files with Ctrl+Tab and Ctrl+Shift+Tab; Ctrl+PageDown and Ctrl+PageUp
@@ -6059,7 +6069,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     setChildrenView({ id: row.id, title: plainTitle(row.title), deleting });
   }
   // The entries of a session's menu about its family: its child sessions, and its parent, which can be in another scope.
-  // Opens the Changes tab on the checkout a session works in, in review mode: its uncommitted changes.
+  // Opens the Git tab on the checkout a session works in, in review mode: its uncommitted changes.
   function reviewSessionChanges(session: WorkspaceSession) {
     const project = session.projectId ? snapshot?.projects.find(value => value.id === session.projectId && !value.archived) : undefined;
     if (project) showChanges(project, null, sessionCheckout(session), "changes");
@@ -8303,7 +8313,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                 onActivate={activateShown(tab, visible)} rename={terminalWorkspace.hub.rename} onCloseTerminal={() => terminalWorkspace.hub.close(tab.terminalId ?? "")}
                 onCreate={() => { const shown = terminalList.find(terminal => terminal.id === tab.terminalId); void createTerminal(shown?.projectId ?? (tab.projectId || null), shown?.sessionId ?? null); }} />
               : isChangesTab(tab)
-              ? <ProjectChangesPanel key={fileTabKey(tab)} tab={tab} epoch={!status ? undefined : owned ? status.hostEpoch : null}
+              ? <GitPanel key={fileTabKey(tab)} tab={tab} epoch={!status ? undefined : owned ? status.hostEpoch : null}
                 projectName={snapshot?.projects.find(project => project.id === tab.projectId)?.name} request={changeRequests.get(tab.projectId)}
                 sessions={snapshot?.sessions} onWorktreesChanged={refreshSessionList} onOpenSession={id => void openAutomationSession(id)}
                 visible={visible && view === "workspace" && !settingsOpen} active={visible && sameFileTab(fileTabs.active, tab)} onActivate={activateShown(tab, visible)}
@@ -8975,7 +8985,7 @@ function visibleAsk(selector: string): HTMLElement | null {
  * Opens the changes tab of a project, on the folder of the project or on the worktree a session works in;
  * null where the window has no host to read them from.
  */
-const ShowChangesContext = createContext<((project: Readonly<{ id: string; path: string }>, worktree?: string | null, review?: "changes" | "branch" | null) => void) | null>(null);
+const ShowChangesContext = createContext<((project: Readonly<{ id: string; path: string }>, worktree?: string | null, review?: "changes" | "branch" | null, mode?: "changes" | "history") => void) | null>(null);
 
 /** Reads the list of sessions again: what a session records, such as its worktree, changed outside the window. */
 const SessionListRefreshContext = createContext<(() => void) | null>(null);
@@ -9074,6 +9084,7 @@ function useComposerChrome(epoch: string | null, project: WorkspaceSnapshot["pro
       onNewSession={newSessionBeside && sessionId && !place && !archived && !noRepository && worktree && !worktree.missing ? () => newSessionBeside(id, worktree) : undefined}
       onWorktreeGone={refreshSessions ?? undefined} branches={!!showChanges && !archived && !noRepository}
       onShowChanges={showChanges && !archived && !noRepository ? () => showChanges({ id, path }, shown ?? joined) : undefined}
+      onShowHistory={showChanges && !archived && !noRepository ? () => showChanges({ id, path }, shown ?? joined, null, "history") : undefined}
       // A terminal of a session starts where the session works, which the host knows.
       onOpenTerminal={openTerminal && !archived ? () => void checkout().then(folder => { if (folder !== undefined) openTerminal(id, sessionId, sessionId ? null : folder); }) : undefined}
       // The linked artifact of an artifact session, restored or focused beside it.
@@ -9207,7 +9218,7 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
   const { t, locale: languageLocale } = useShellLanguage();
   // The side questions of this session: their count is on their button in the composer.
   const sideQuestionView = useSyncExternalStore(sideQuestions.subscribe, () => sideQuestions.view(session.id));
-  // A review of changes an agent asks for is done in the Changes tab of its checkout.
+  // A review of changes an agent asks for is done in the Git tab of its checkout.
   const showReviewChanges = useContext(ShowChangesContext);
   // The skills its prompts name: none for a session of another machine, whose prompts are not read for them there.
   const skillChoices = useContext(SkillChoicesContext);

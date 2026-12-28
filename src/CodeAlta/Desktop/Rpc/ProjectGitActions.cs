@@ -66,7 +66,7 @@ internal static class ProjectGitActions
                 return IsCommit(target) ? new([["switch", "--detach", target!]], MovesCheckout: true) : null;
             case "merge":
                 string[]? merge = request.Mode switch { null => [], "ff" => ["--ff-only"], "noff" => ["--no-ff"], "squash" => ["--squash"], _ => null };
-                return merge is not null && IsRevision(target) ? new([["merge", .. request.Mode == "squash" ? (string[])[] : ["--no-edit"], .. merge, target!]], MovesCheckout: true) : null;
+                return merge is not null && IsRevision(target) ? new([["merge", .. request.Mode == "squash" ? (string[])[] : ["--no-edit"], .. merge, .. Autostash(request), target!]], MovesCheckout: true) : null;
             case "rebase":
                 return IsRevision(target) ? new([["rebase", .. Autostash(request), target!]], MovesCheckout: true) : null;
             case "cherryPick":

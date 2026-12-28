@@ -41,19 +41,19 @@ test("Ctrl+Shift+G opens the changes of the session in front, as its Workspace c
       if (pressed) window.chipPresses.push(document.getElementById(pressed.closest('.flexlayout__tab')?.getAttribute('aria-labelledby') ?? '')?.querySelector('[data-session-node]')?.textContent.trim() ?? '?');
     }, true); })()`);
 
-    // From the prompt, where the key is no typing: the Changes tab of the project opens beside the session, and nothing is typed.
+    // From the prompt, where the key is no typing: the Git tab of the project opens beside the session, and nothing is typed.
     await changesKey();
-    await shown(["one - Project*", "Changes Project*"], "the Changes tab of the project, in a pane beside the session");
+    await shown(["one - Project*", "Git Project*"], "the Git tab of the project, in a pane beside the session");
     await pressed(["one - Project"], "one press, on the chip of the session");
     assert.equal(await evaluate(`document.querySelector('#session-prompt .view-lines')?.textContent.replaceAll('\\u00a0', ' ').trim() ?? ''`), "");
 
-    // With the keyboard in the Changes tab, which is no session, the key presses nothing.
-    await press(title("Changes Project"));
+    // With the keyboard in the Git tab, which is no session, the key presses nothing.
+    await press(title("Git Project"));
     await until(`!document.activeElement?.closest('.session-workspace')`, "the keyboard out of the session");
     await changesKey();
     await evaluate(frames);
     assert.deepEqual(await presses(), ["one - Project"]);
-    await closeChanges("Changes Project");
+    await closeChanges("Git Project");
     await shown(["one - Project*"], "the session alone again");
 
     // Outside a text as well: with the keyboard nowhere, the key is for the session in front.
@@ -61,7 +61,7 @@ test("Ctrl+Shift+G opens the changes of the session in front, as its Workspace c
     await evaluate(`document.activeElement?.blur()`);
     await changesKey();
     await pressed(["one - Project", "one - Project"], "a second press, from outside a text");
-    await closeChanges("Changes Project");
+    await closeChanges("Git Project");
 
     // Two sessions side by side: the key is for the one whose pane has the keyboard.
     await press(session("two"), 2);
@@ -76,7 +76,7 @@ test("Ctrl+Shift+G opens the changes of the session in front, as its Workspace c
     await until(`${session("two")}.getAttribute('aria-pressed')==='true' && ${inPrompt}`, "the keyboard in the prompt of session two");
     await changesKey();
     await pressed(["one - Project", "one - Project", "one - Project", "two - Project"], "the chip of the pane of session two");
-    await closeChanges("Changes Project");
+    await closeChanges("Git Project");
 
     // The prompt of a new session has the changes of its project. Beside them, the keyboard goes back to that prompt
     // without a click, as the Tab key takes it: the key is for the prompt it is in, though the tab shown is the changes.
@@ -84,16 +84,16 @@ test("Ctrl+Shift+G opens the changes of the session in front, as its Workspace c
     const draft = `document.querySelector('.session-workspace.blank-project button.workspace-chip-changes')`;
     await until(`!!${title("New session — Other project")} && !!${draft}`, "the prompt of a new session of the other project, with its changes");
     await changesKey();
-    await until(`!!${title("Changes Other project")}`, "the changes of the other project");
+    await until(`!!${title("Git Other project")}`, "the changes of the other project");
     assert.equal((await presses()).at(-1), "New session — Other project");
-    await press(title("Changes Other project"));
+    await press(title("Git Other project"));
     await until(`!document.activeElement?.closest('.session-workspace')`, "the keyboard in the changes");
     const count = (await presses()).length;
     await evaluate(`${draft}.focus()`);
     await changesKey();
     await until(`window.chipPresses.length === ${count + 1}`, "a press from the prompt of the new session, beside its changes");
     assert.equal((await presses()).at(-1), "New session — Other project");
-    await closeChanges("Changes Other project");
+    await closeChanges("Git Other project");
 
     // A chat works in no project: its prompt has no Workspace chip, and the key opens nothing.
     await press(`document.querySelector('.project-action-row > button[data-scope=""] .tree-twist')`);

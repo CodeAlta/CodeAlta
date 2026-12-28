@@ -257,7 +257,7 @@ test("an editor tab is labeled with its project and marks unsaved edits in every
     assert.ok(html.includes(translate(locale, "Unsaved changes")), html);
     assert.ok(!render(editor(), false).includes("session-tab-dirty"));
     const changed = render(changes(), true);
-    assert.ok(changed.includes(translate(locale, "Changes")) && changed.includes("&lt;Project&gt;"), changed);
+    assert.ok(changed.includes(translate(locale, "Git")) && changed.includes("&lt;Project&gt;"), changed);
     assert.ok(!changed.includes("session-tab-dirty"), "The changes hold no edit.");
   }
 });

@@ -17,7 +17,7 @@ export type PromptDiffProps = Readonly<{
 }>;
 
 /**
- * A prompt against the one it replaced, as Markdown: the controls of the diff of a file in the Changes tab, as
+ * A prompt against the one it replaced, as Markdown: the controls of the diff of a file in the Git tab, as
  * far as they make sense for one text. It brings the editor with it: the application gives it to the window of
  * a prompt (`SystemPromptDiffContext`), which does not depend on the editor itself.
  */

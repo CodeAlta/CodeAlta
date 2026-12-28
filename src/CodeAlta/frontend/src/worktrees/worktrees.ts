@@ -145,7 +145,7 @@ export function sameFolder(a: string | null | undefined, b: string | null | unde
 }
 
 /**
- * What the Changes tab is asked to show for a checkout: nothing for the one the project lives in, which is what it
+ * What the Git tab is asked to show for a checkout: nothing for the one the project lives in, which is what it
  * shows by itself, and the folder of the project in any other checkout.
  */
 export const checkoutFolder = (worktree: Worktree): string | null => worktree.project ? null : worktree.folder;

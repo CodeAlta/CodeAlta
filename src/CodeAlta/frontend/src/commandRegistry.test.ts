@@ -202,6 +202,13 @@ test("the changes of a session open with the key of the Source Control view of V
   for (const word of ["diff", "git", "source control"]) assert.ok(searchCommands(word, label, description).some(command => command.id === "viewChanges"), word);
 });
 
+test("the history of the repository opens beside its changes, with H for history", () => {
+  const history = commandDefinitions.find(command => command.id === "viewHistory")!;
+  assert.deepEqual([history.name, history.category, commandKeys(history, false)], ["git_history", "Session", ["Ctrl+Shift+H"]]);
+  for (const mac of [false, true]) for (const focus of ["prompt", "text", "none"] as const) assert.equal(resolveCommandKey(ctrl("H", { shiftKey: true }), false, focus, mac).command, "viewHistory", `${focus} ${mac}`);
+  for (const word of ["log", "graph", "branches", "rebase"]) assert.ok(searchCommands(word, command => command.label, command => command.description).some(command => command.id === "viewHistory"), word);
+});
+
 test("zoom takes the keys of a browser, with or without Shift for the plus key", () => {
   for (const focus of ["prompt", "text", "none"] as const) {
     assert.equal(resolveCommandKey(ctrl("="), false, focus).command, "zoomIn");

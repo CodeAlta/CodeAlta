@@ -13,7 +13,7 @@ export type CommandId =
   | "expandPrompt" | "insertEquation" | "insertModel" | "snippets" | "dictate" | "sideQuestion" | "shellCommand" | "releaseNotes" | "send" | "steer" | "abort" | "closeTab" | "previousTab" | "nextTab" | "switchTabs" | "reopenTab" | "moveTabToNewWindow" | "clearQueue" | "compact" | "fork" | "rewind" | "archiveSession" | "renameSession" | "deleteSession"
   | "newSession" | "browseSessions" | "searchSessions" | "findInSession" | "toggleNotes" | "previousSession" | "nextSession"
   | "previousProject" | "nextProject" | "renameProject" | "refreshStatuses" | "zoomIn" | "zoomOut" | "resetZoom" | "exit"
-  | "spaces" | "newSpace" | "goToSpace" | "previousSpace" | "nextSpace" | "moveSession" | "viewChanges" | "reviewChanges"
+  | "spaces" | "newSpace" | "goToSpace" | "previousSpace" | "nextSpace" | "moveSession" | "viewChanges" | "viewHistory" | "reviewChanges"
   | "openInVsCode" | "copyResumeCommand" | "runInTerminal"
   | "newWorktreeSession" | "newCloudSession" | "bringCloudSession" | "continueHere" | "openOnClaudeAi"
   | "chooseScene" | "toggleSceneAnimation" | "disableScene" | "clearSessionScene";
@@ -133,6 +133,8 @@ export const commandDefinitions: readonly CommandDefinition[] = Object.freeze([
   // The key of the Source Control view in VS Code, the same on every system: G for git, beside the Ctrl+G of the two-stroke keys.
   { id: "viewChanges", name: "changes", label: "View Changes", description: "Open the changes of the folder the session works in.", category: "Session",
     keys: ["Ctrl+Shift+G"], search: "diff git modified files source control status view_changes" },
+  { id: "viewHistory", name: "git_history", label: "View Git History", description: "Open the history, branches and remotes of the repository the session works in.", category: "Session",
+    keys: ["Ctrl+Shift+H"], search: "git log graph commits branches tags stashes remotes worktrees fetch pull push merge rebase" },
   { id: "reviewChanges", name: "review_changes", label: "Review Changes", description: "Comment on the changes of the session's checkout, then submit the review.", category: "Session",
     search: "review comment diff changes approve request" },
   { id: "sessionAttachments", name: "attachments", label: "Session Attachments", description: "Show every attachment of this session: the images and files of its prompts and the images tools showed the model.", category: "Session", search: "attachments images pictures screenshots files documents pdf gallery photos media" },

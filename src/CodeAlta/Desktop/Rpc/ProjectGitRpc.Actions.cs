@@ -58,6 +58,8 @@ internal sealed partial class ProjectGitService
         {
             // A merge, a pick or a rebase that stopped is ended by its own command, with every file.
             if (ProjectGitRefs.ReadOperation(repository.GitDirectory) is { Kind: not "bisect" }) return new("operation");
+            // Changes put back from a stash can conflict without an operation: adding their files would commit the marks.
+            if (await ConflictedAsync(repository.WorkTree).ConfigureAwait(false)) return new("conflicts");
             var commit = new List<string> { "commit", "-m", request.Message.Trim() };
             if (request.Amend) commit.Add("--amend");
             // Only the message of the last commit changes: what is in the index stays there.

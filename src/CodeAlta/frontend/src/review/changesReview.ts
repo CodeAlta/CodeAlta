@@ -1,10 +1,10 @@
-// What the review of the changes of a checkout decides without the DOM: what a scope of the Changes tab reviews, the
+// What the review of the changes of a checkout decides without the DOM: what a scope of the Git tab reviews, the
 // counts of the file rows, which files are viewed, and what a key does in review mode.
 import type { ReviewViewedDto } from "#neoastra";
 import { listedThreads, neighbourThread, type ReviewThread } from "./reviewThreads";
 import type { ReviewTarget } from "./reviewsHub";
 
-/** The review a scope of the Changes tab is part of: the uncommitted changes, the branch since its base; a commit has none. */
+/** The review a scope of the Git tab is part of: the uncommitted changes, the branch since its base; a commit has none. */
 export function reviewTargetOfScope(scope: Readonly<{ kind: "head" | "branch" | "commit" }>): ReviewTarget | null {
   return scope.kind === "head" ? { kind: "changes" } : scope.kind === "branch" ? { kind: "branch" } : null;
 }
@@ -110,7 +110,7 @@ export function changesWaitForReview(state: Readonly<{ reviewBeforeCommit: boole
 }
 
 /**
- * The review mode the Changes tab keeps once the request of an agent is answered (`before` the id of the request it
+ * The review mode the Git tab keeps once the request of an agent is answered (`before` the id of the request it
  * showed, `now` the one it shows): an answer, given here or in the session, gives the choice back to what waits, so
  * that a review that is done does not stay open with its **Submit review** button.
  */

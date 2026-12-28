@@ -4,6 +4,7 @@ import { AppIcon } from "../AppIcon";
 import { useProjectGit, type ProjectGitRead } from "../ProjectContext";
 import { useShellLanguage } from "../shellLanguage";
 import { ExternalEditorIcon, openInFileManagerKey, useExternalOpener, type ExternalTarget } from "../externalEditors/externalEditors";
+import { QuickGitActions, type QuickGitApi } from "../git/QuickGitActions";
 import { BranchSwitcher, type BranchApi } from "../worktrees/BranchSwitcher";
 import { WorkPlaceChoice, type WorkPlaceApi, type WorkPlaceOpenRequest, type WorkPlaceSession } from "../worktrees/WorkPlaceChoice";
 import { SessionFolderChoice } from "../worktrees/SessionFolderChoice";
@@ -19,14 +20,14 @@ const changesKey = () => commandKeys(commandDefinitions.find(command => command.
 /**
  * Where the session works, above its prompt: the project, the worktree or the branch, the lines changed against HEAD
  * (a button that opens the changes), and buttons that open the code editor and a terminal there. The project and the
- * branch open the Workspace popover: project, worktree, branch (which can be switched), changes, path with a copy
- * button and the ways to the external editor and the file manager, and the ways to the changes, the code editor, a
+ * branch open the Workspace popover: project, worktree, branch (which can be switched, fetched and pulled), changes, path with a copy
+ * button and the ways to the external editor and the file manager, and the ways to the changes, the history, the code editor, a
  * terminal and a pull request. A session in a worktree shows it in the tone of worktrees. Before a session exists, a part of
  * the chip of its own says where it will work, the folder of the project or a new worktree, and changes it. A session
  * that exists can be sent to work elsewhere in the repository from the popover: another worktree, a new one, or the
  * folder of the project; and one that works in a worktree leads to the prompt of another session beside it, there.
  */
-export function WorkspaceChip({ epoch, project, sessionId = null, read, refreshKey, worktree = null, place, folderSwitch, onNewSession, onWorktreeGone, onShowChanges, onOpenEditor, onOpenTerminal, onOpenArtifact, branches, pullRequest }: {
+export function WorkspaceChip({ epoch, project, sessionId = null, read, refreshKey, worktree = null, place, folderSwitch, onNewSession, onWorktreeGone, onShowChanges, onShowHistory, onOpenEditor, onOpenTerminal, onOpenArtifact, branches, git, pullRequest }: {
   epoch: string | null; project: Readonly<{ id: string; name: string; path: string; repositoryName?: string | null; subPath?: string | null }>; read: ProjectGitRead; refreshKey?: unknown;
   /** The session the chip is about; null before it exists. The external editor and the file manager open the folder it works in. */
   sessionId?: string | null;
@@ -49,6 +50,8 @@ export function WorkspaceChip({ epoch, project, sessionId = null, read, refreshK
   onWorktreeGone?: () => void;
   /** Opens the changes of the folder; without it the counts are only shown. */
   onShowChanges?: () => void;
+  /** Opens the history, the branches and the remotes of the repository. */
+  onShowHistory?: () => void;
   /** Opens the code editor on the folder: the worktree of the session, or the project. */
   onOpenEditor?: () => void;
   /** Opens a terminal in the folder. */
@@ -57,6 +60,8 @@ export function WorkspaceChip({ epoch, project, sessionId = null, read, refreshK
   onOpenArtifact?: () => void;
   /** Lets the branch be changed; false where the window cannot change it. */
   branches?: boolean | BranchApi;
+  /** What fetches and pulls beside the branch, where the branch can be changed; the host when it is not given. */
+  git?: QuickGitApi;
   /** What asks the session for a pull request; shown where there is a repository. */
   pullRequest?: ReactNode;
 }) {
@@ -101,7 +106,8 @@ export function WorkspaceChip({ epoch, project, sessionId = null, read, refreshK
       {view?.branch && <><dt>{t("Branch")}</dt><dd>{branches && epoch
         ? <BranchSwitcher epoch={epoch} projectId={project.id} worktree={folder} className="workspace-branch" placement="bottom-start"
           title={t("Switch branch")} api={branches === true ? undefined : branches} onSwitched={switched}>{branchLabel}</BranchSwitcher>
-        : <span className="workspace-branch"><AppIcon name="branch" size={14} /><span>{view.branch}</span></span>}</dd></>}
+        : <span className="workspace-branch"><AppIcon name="branch" size={14} /><span>{view.branch}</span></span>}
+        {branches && epoch && !view.detached && <QuickGitActions epoch={epoch} projectId={project.id} checkout={folder} branch={view.branch} onChanged={switched} api={git} />}</dd></>}
       {view && <><dt>{t("Changes")}</dt><dd>{changes ? <>{counts}<small>{t("{files} changed file(s) against HEAD", { files: changes.files })}</small></> : <small>{t("No changes")}</small>}</dd></>}
       <dt>{t("Path")}</dt><dd className="workspace-path"><code title={path}>{path}</code>
         <Button variant="minimal" size="small" icon={<AppIcon name={copied ? "check" : "copy"} size={14} />} aria-label={t("Copy the path")} title={t("Copy the path")}
@@ -118,6 +124,7 @@ export function WorkspaceChip({ epoch, project, sessionId = null, read, refreshK
     {/* The ways out of the popover, the work first (changes, pull request), then the folder (code editor, terminal). */}
     {!changing && (onShowChanges || onOpenEditor || onOpenTerminal || onNewSession || (view?.branch && pullRequest) || (view?.branch && folderSwitch && epoch)) && <footer>
       {onShowChanges && <Button size="small" icon={<AppIcon name="changes" size={14} />} onClick={() => { setOpen(null); onShowChanges(); }}>{t("View changes")}</Button>}
+      {onShowHistory && view?.branch && <Button size="small" icon={<AppIcon name="history" size={14} />} onClick={() => { setOpen(null); onShowHistory(); }}>{t("View history")}</Button>}
       {view?.branch && pullRequest}
       {onOpenEditor && <Button size="small" icon={<AppIcon name="code" size={14} />} onClick={() => { setOpen(null); onOpenEditor(); }}>{t("Open editor")}</Button>}
       {onOpenTerminal && <Button size="small" icon={<AppIcon name="terminal" size={14} />} onClick={() => { setOpen(null); onOpenTerminal(); }}>{t("Open terminal")}</Button>}
