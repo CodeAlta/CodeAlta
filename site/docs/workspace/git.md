@@ -66,14 +66,14 @@ Type in **Search the commits** to find commits by words of their message, or by 
 | `author:ada` | The commits of an author, by a part of the name or email |
 | `path:src/app` | The commits that changed a file or a folder |
 
-They combine: `author:ada path:src fix` finds the fixes Ada made in `src`. A search looks through what the graph shows, all branches or one.
+They combine: `author:ada path:src fix` finds the fixes Ada made in `src`. A search looks through what the graph shows, all branches or one, also when you type a hash.
 
 ## Branches, remotes, stashes and tags
 
 The list at the left of the history has everything that has a name in the repository. Click a branch or a tag to go to its commit, double-click a branch to check it out, and right-click for the rest. `↑` and `↓` count the commits to push and to pull.
 
 - **Branches**: the one checked out comes first. Check out, create, rename, delete, copy the name, publish, set the upstream, merge into the current branch, or rebase the current branch onto it.
-- **Worktrees**: open one in the tab, create or remove one. See [Worktrees](../worktrees.md).
+- **Worktrees**: open one in the tab, create or remove one. A new one starts from the commit the tab shows, or from the one whose menu you used. See [Worktrees](../worktrees.md).
 - **Remotes**: fetch one, remove the branches that no longer exist on it, add, change or remove a remote.
 - **Stashes**: set your changes aside, see what a stash has, apply, pop or drop it. **Show the new files** opens the files git did not track yet.
 - **Tags**: create, push or delete a tag.
@@ -86,8 +86,8 @@ The header has the commands you use the most:
 
 - **Commit…** commits the files you select, all of them at first, or adds them to the last commit. **Commit and push** pushes too.
 - **Fetch** reads the new commits of the remotes and changes none of your files.
-- **Pull** only moves forward (`--ff-only`): when your branch and its remote both have new commits, it stops and offers to merge or to rebase. Its menu does either directly.
-- **Push** publishes a branch that is not on the remote yet. Its menu has **Force push…**, which uses `--force-with-lease`: it refuses to replace commits you have not fetched.
+- **Pull** only moves forward (`--ff-only`): when your branch and its remote both have new commits, it stops and offers to merge or to rebase. Its menu does either directly, for that time only.
+- **Push** sends the branch to the one it follows, and no other branch, whatever `push.default` says. A branch that follows none is published. Its menu has **Force push with lease…**, which replaces only the commit the tab shows for the remote: it is refused when somebody pushed since.
 
 The **Workspace** popover above the prompt copies the name of the branch, fetches, and pulls without leaving the session.
 
@@ -103,12 +103,14 @@ The **Workspace** popover above the prompt copies the name of the branch, fetche
 | **Fixup** | Joins it to the commit below, without its message |
 | **Drop** | Removes the commit |
 
-A merge and a rebase can set aside the changes you have not committed, and put them back after. A rebase makes new commits: for a branch you already pushed, use **Force push…** after it, and only when nobody else works on that branch.
+A merge and a rebase can set aside the changes you have not committed, and put them back after. A rebase makes new commits: for a branch you already pushed, use **Force push with lease…** after it, and only when nobody else works on that branch.
+
+A commit whose changes the other branch already has is dropped. It stays, without changes, when it gets a new message or others are joined to it.
 
 ## Conflicts
 
 When a merge, a rebase, a cherry-pick or a revert stops on a conflict, a banner says what is in progress and lists the files with conflicts. It shows in both modes, also when an agent or a terminal started the operation. A stash that conflicts with your files is listed the same way, and is kept until you drop it.
 
-- Click a file to edit it, then **Mark resolved**; or take one side of it with **Use HEAD** or **Use incoming**. You can also ask the session to resolve the conflicts.
-- **Continue** goes on once every file is resolved. **Skip** leaves out the commit of a rebase.
+- Click a file to edit it, then **Mark resolved**, which is refused while the file still has conflict marks; or take one side of it with **Use HEAD** or **Use incoming**. You can also ask the session to resolve the conflicts.
+- **Continue** goes on once every file is resolved. **Skip** leaves out the commit of a rebase: of the commits that were to be joined to it, the first one takes its place.
 - **Abort** puts everything back as it was before the operation.
