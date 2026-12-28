@@ -13,7 +13,7 @@ import { NewValueForm, ProjectRestriction, SecretsTable, VariablesTable } from "
 import { isSecretName, referenceOf, secretNameProblem, suggestedSecretName } from "./secrets";
 import { localSecret, noCredentials } from "./credentials";
 import { environmentStateText, issueText, keepLastSecretsTab, missingSecrets, offeredSecretsTabs, projectIssues, projectRelativePath, projectsWithEnvironment, readLastSecretsTab,
-  readSecretsPageLink, secretProjectNames, secretSearchText, secretSourceText, secretsPageLink, secretsTabSetting, secretsTabStatus, secretsTabs, type EnvironmentList } from "./secretsTabs";
+  readSecretsPageLink, secretProjectNames, secretSearchText, secretSourceText, secretsPageLink, secretsTabSetting, secretsTabStatus, secretsTabs, systemEnvironmentNotice, type EnvironmentList } from "./secretsTabs";
 
 const never = () => assert.fail("rendering must not act");
 const actions: SecretsActions = { setSecret: never, rotateSecret: never, deleteSecret: never, setVariable: never, deleteVariable: never };
@@ -30,7 +30,7 @@ const listing: SecretsList = {
   ...noCredentials, projects,
 };
 const environment: EnvironmentList = {
-  status: "ok",
+  status: "ok", canReloadSystem: true,
   projects: [
     { id: "acme-web", name: "acme-web", icon: null, path: "C:\\code\\acme-web\\.alta\\config.toml", secrets: ["ACME_GH_TOKEN", "NPM_TOKEN"], profiles: [],
       issues: [],
@@ -200,7 +200,7 @@ test("the environment lists only the projects that set one, with what is missing
   assert.deepEqual(missingSecrets(environment), ["NPM_TOKEN"]);
 
   const html = render(createElement(EnvironmentTab, { environment, listing, busy: false, run: never, actions: { setVariable: never, deleteVariable: never },
-    picking: false, onPicking: never, onSetValue: never, onOpenFile: never, onOpenSpace: never, initialSelected: "acme-web" }));
+    onReloadSystem: never, picking: false, onPicking: never, onSetValue: never, onOpenFile: never, onOpenSpace: never, initialSelected: "acme-web" }));
   assert.match(html, /data-project="acme-web"/);
   assert.match(html, /data-project="acme-api"/);
   assert.doesNotMatch(html, /data-project="docs"/, "a project that sets nothing is not listed");
@@ -223,6 +223,17 @@ test("the environment lists only the projects that set one, with what is missing
   assert.match(html, /data-space="work"/);
   assert.match(html, /aria-label="Identity of Work"/);
   assert.match(html, /AZURE_CONFIG_DIR/);
+  // Reload system variables button: enabled when supported, disabled with explanation when not.
+  assert.match(html, />Reload system variables</);
+  assert.doesNotMatch(html, /disabled=""[^>]*>[^<]*Reload system variables/);
+  const unsupported = render(createElement(EnvironmentTab, { environment: { ...environment, canReloadSystem: false }, listing, busy: false, run: never,
+    actions: { setVariable: never, deleteVariable: never }, onReloadSystem: never, picking: false, onPicking: never, onSetValue: never, onOpenFile: never, onOpenSpace: never }));
+  assert.match(unsupported, /disabled=""[^>]*title="The variables of the system cannot be reloaded on this system yet\. Restart CodeAlta to use new ones\."/);
+
+  assert.deepEqual(systemEnvironmentNotice({ updated: [], removed: [] }), { intent: "success", values: { updated: "", removed: "" }, key: "The system variables have not changed." });
+  assert.deepEqual(systemEnvironmentNotice({ updated: ["PATH", "VULKAN_SDK"], removed: [] }), { intent: "success", values: { updated: "PATH, VULKAN_SDK", removed: "" }, key: "Updated {updated}." });
+  assert.deepEqual(systemEnvironmentNotice({ updated: [], removed: ["OLD_SDK"] }), { intent: "success", values: { updated: "", removed: "OLD_SDK" }, key: "Removed {removed}." });
+  assert.deepEqual(systemEnvironmentNotice({ updated: ["PATH"], removed: ["OLD_SDK"] }), { intent: "success", values: { updated: "PATH", removed: "OLD_SDK" }, key: "Updated {updated}; removed {removed}." });
 });
 
 test("the file of a project is named under its folder for the editor", () => {

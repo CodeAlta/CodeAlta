@@ -81,7 +81,7 @@ Common fixes:
 
 Without an enabled provider, CodeAlta opens the provider setup: **Settings > Providers** in the desktop app, the Model Providers dialog in the TUI. Give the credentials, test the provider, then save; a successful test or sign-in enables it. See [Model Providers](model-providers/readme.md).
 
-For an API-key provider, check that the environment variable exists where CodeAlta starts. Started from the Start Menu or the applications menu, the desktop app sees the variables of your user session, not those of a terminal.
+For an API-key provider, check that the environment variable exists where CodeAlta starts. Started from the Start Menu or the applications menu, the desktop app sees the variables of your user session, not those of a terminal. On Windows, [reload the system variables](secrets/readme.md#reload-the-system-variables) to use one you set after CodeAlta started.
 
 ### Sign-in is pending
 

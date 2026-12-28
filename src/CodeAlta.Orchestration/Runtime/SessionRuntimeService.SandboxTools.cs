@@ -71,11 +71,42 @@ public sealed partial class SessionRuntimeService
             {
                 ObjectDisposedException.ThrowIf(_disposed, this);
                 return _sandboxWorkers ??= new SessionSandboxWorkers(SandboxBackend ?? new MxcSandboxBackend(), WorkerCommandLine,
-                    () => SandboxHostDiscovery.Current(EffectiveSandboxDataRoot, [_catalogOptions.GlobalRoot, _catalogOptions.StateRoot])
-                        with { WithheldValues = SandboxWithheldValues ?? [] },
+                    _ => SandboxHostDiscovery.Current(EffectiveSandboxDataRoot, [_catalogOptions.GlobalRoot, _catalogOptions.StateRoot])
+                        with { WithheldValues = new WithheldSandboxValues(this) },
                     CurrentReservedPorts);
             }
         }
+    }
+
+    // Live view of every secret value that must never enter a sandbox: configured vault secrets plus secret values from
+    // the current process environment and every earlier or later reloaded revision.
+    private sealed class WithheldSandboxValues(SessionRuntimeService runtime) : IReadOnlyCollection<string>
+    {
+        private List<string> Snapshot()
+        {
+            var values = new HashSet<string>(StringComparer.Ordinal);
+            if (runtime.SandboxWithheldValues is { } configured)
+            {
+                foreach (var value in configured)
+                {
+                    if (value.Length > 0) values.Add(value);
+                }
+            }
+
+            foreach (var value in runtime._environmentSecretValues.Keys) values.Add(value);
+            foreach (var (name, value) in CodeAlta.Core.Processes.SystemEnvironment.GetProcessVariables())
+            {
+                if (SandboxPolicyBuilder.IsSecretName(name) && value.Length >= 6) values.Add(value);
+            }
+
+            return [.. values];
+        }
+
+        public int Count => Snapshot().Count;
+
+        public IEnumerator<string> GetEnumerator() => Snapshot().GetEnumerator();
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     /// <summary>Gets whether the sandbox can run on this computer, and what it can do here.</summary>
@@ -394,7 +425,10 @@ public sealed partial class SessionRuntimeService
             WithheldVariables = _entries.TryGetValue(sessionId, out var attached) ? attached.Identity.SharedSecretVariables : [],
         };
         var (withValues, problem) = await SandboxVariablesOfAsync(sessionId, profile, cancellationToken).ConfigureAwait(false);
-        return new SessionSandboxStart(sessionId, providerId, withValues, folders, environment?.Variables ?? [], commandGuard) { VariableProblem = problem, OtherTools = tools };
+        return new SessionSandboxStart(sessionId, providerId, withValues, folders, environment?.Variables ?? [], commandGuard)
+        {
+            VariableProblem = problem, OtherTools = tools, EnvironmentRevision = environment?.Revision ?? Volatile.Read(ref _environmentRevision),
+        };
     }
 
     // The secrets the project of an attached session gives its sandbox: the variables whose secrets only the project gets, as
@@ -651,6 +685,8 @@ public sealed partial class SessionRuntimeService
             if (native && workingDirectory is null) return "Cannot resolve the sandbox folders of this session.";
             var folder = workingDirectory ?? projectRoots.FirstOrDefault(static root => !string.IsNullOrWhiteSpace(root)) ?? Environment.CurrentDirectory;
             var start = await runtime.SandboxStartOfAsync(sessionId, providerId, profile, folder, projectRoots, environment: null, commandGuard: false, cancellationToken).ConfigureAwait(false);
+            // The process brings the variables of the session: its sandbox keeps out the secrets the application had with them.
+            if (environment is not null) start = start with { EnvironmentRevision = environment.Revision };
             if (native)
             {
                 if (start.VariableProblem is { } problem) return problem;

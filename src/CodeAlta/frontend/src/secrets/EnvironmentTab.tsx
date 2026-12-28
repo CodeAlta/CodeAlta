@@ -30,8 +30,10 @@ function ProjectMark({ project, size = 15 }: { project: Readonly<{ icon?: string
  * `.alta/config.toml`, and their CLI profiles), each with what is missing on this computer; a row opens the editor of
  * its project. Under them, the spaces whose Identity sets CLI profiles, each with the way to that section.
  */
-export function EnvironmentTab({ environment, listing, busy, run, actions, picking, onPicking, onSetValue, onOpenFile, onOpenSpace, initialSelected = null }: {
+export function EnvironmentTab({ environment, listing, busy, run, actions, onReloadSystem, picking, onPicking, onSetValue, onOpenFile, onOpenSpace, initialSelected = null }: {
   environment: EnvironmentList; listing: SecretsList; busy: boolean; run: Run; actions: EnvironmentActions;
+  /** Reads the environment variables of the system again, for the application and what it starts. */
+  onReloadSystem: () => void;
   /** Whether the choice of a project to give an environment is open. */
   picking: boolean; onPicking: (picking: boolean) => void;
   /** Opens the form that adds a secret or a variable of this computer, with the name a value refers to. */
@@ -77,7 +79,11 @@ export function EnvironmentTab({ environment, listing, busy, run, actions, picki
   </PopoverNext>;
   return <div className="environment-tab">
     <section className="fleet-table-section secrets-table" aria-label={t("Environment variables of projects")}>
-      <div className="secrets-toolbar"><span className="secrets-toolbar-actions">{picker}</span></div>
+      <div className="secrets-toolbar"><span className="secrets-toolbar-actions">
+        <Button size="small" icon={<AppIcon name="refresh" size={14} />} disabled={busy || !environment.canReloadSystem} onClick={onReloadSystem}
+          title={t(environment.canReloadSystem ? "Use the environment variables saved in the system since CodeAlta started. Open sessions get them at their next prompt."
+            : "The variables of the system cannot be reloaded on this system yet. Restart CodeAlta to use new ones.")}>{t("Reload system variables")}</Button>
+        {picker}</span></div>
       {rows.length === 0
         ? !draftProject && <NonIdealState className="secrets-empty" icon={<AppIcon name="terminal" size={28} />} title={t("No project sets an environment.")} />
         : <DataTable label={t("Environment variables of projects")} rows={rows} columns={columns} rowKey={project => project.id} sort={sort} onSort={setSort}

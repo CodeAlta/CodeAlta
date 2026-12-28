@@ -440,6 +440,10 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         public NeoApplication Application { get; }
         public OwnedDesktopRoots Roots { get; }
         public CatalogOptions Catalog { get; }
+        // Created with the state, as the application starts: it keeps what the system gives then. The profile that
+        // `alta --profile` chose stays, so that altacli in a terminal uses the same one.
+        public CodeAlta.Core.Processes.SystemEnvironment SystemVariables { get; } = new([DesktopCommandLine.HomeVariable]);
+        public DesktopSystemEnvironment? SystemEnvironment { get; set; }
         public System.Diagnostics.Stopwatch StartupClock { get; } = new();
         public TaskCompletionSource CloseRequested { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         // Whether the host closes and what its close waits for: the page shows it, and offers to end the process.
@@ -1438,9 +1442,12 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             async (projectPath, token) => await host.Identities.ResolveAsync(null, await ProjectIdOfAsync(projectPath, token).ConfigureAwait(false), token).ConfigureAwait(false),
             async (projectPath, token) => await host.Identities.ResolveAsync(spaceView.ShownSpaceId ?? CodeAlta.Catalog.SpaceDescriptor.DefaultId,
                 await ProjectIdOfAsync(projectPath, token).ConfigureAwait(false), token).ConfigureAwait(false));
+        Action<IDictionary<string, string>>? applyProxy = options.Network is { Sandboxed: false } network ? network.Proxy.ApplyTo : null;
+        state.SystemEnvironment = new DesktopSystemEnvironment(state.SystemVariables, applyProxy, host.RuntimeService.ChangeProcessEnvironment);
         var terminals = state.Terminals = new Terminals.DesktopTerminals(DesktopCommandLine.Version, Path.Combine(options.DataRoot, "terminal"))
         {
-            Network = options.Network is { Sandboxed: false } network ? network.Proxy.ApplyTo : null,
+            Network = applyProxy,
+            SystemVariables = state.SystemVariables,
             // A terminal of the window has the identity of the space it shows, with the CLI profiles of the project it
             // is listed under; one a session opens, the environment of the session's commands.
             Identity = request => request.Agent && request.SessionId is { } owner
@@ -1634,7 +1641,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             // `alta provider refresh`: the providers of config.toml, applied again as Save and apply does.
             new DesktopAltaProviderConfiguration(new CodeAltaConfigStore(host.CatalogOptions), host.ModelProviderRegistry, options.CatalogRoot,
                 state.PluginProviderTypes, state.ModelsDev, () => _copilotPolicies?.RefreshSoon()), state.Notices, artifactTabs,
-            new Scenes.DesktopAltaScenes(sceneStore), usage);
+            new Scenes.DesktopAltaScenes(sceneStore), usage, state.SystemEnvironment);
         // A script of an automation without a model runs with these commands, as the automation allows them.
         // The person's other computers read the sessions of this one with its alta commands (sessions.read of the node API).
         desktopNode?.AttachAlta(async (args, maxBytes, token) =>
@@ -1833,6 +1840,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             Spaces = host.SpaceCatalog,
             Config = new CodeAltaConfigStore(host.CatalogOptions),
             McpHome = options.McpHome,
+            SystemEnvironment = state.SystemEnvironment,
         });
         builder.AddFleetServerService(fleetServers is null ? new FleetServerService() : new FleetServerService(fleetServers, epoch)
         {

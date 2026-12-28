@@ -2,6 +2,7 @@
 // the link and the settings that open one, and what the page says of a secret and of the environment of a project.
 import type { secrets, SecretsList, SecretView } from "#neoastra";
 import type { MessageKey } from "../localization";
+import type { SettingsNotice } from "../settingsEditing";
 import { stateLabel } from "./credentials";
 
 /** The tabs of the page, in their order. */
@@ -111,6 +112,16 @@ export function secretSourceText(secret: SecretView, t: Translate, short = false
 /** What a secret says of itself to the filter of its table: its name, where it is kept, its state and its projects. */
 export function secretSearchText(secret: SecretView, projects: readonly SecretProject[], t: Translate): string {
   return [secret.name, secretSourceText(secret, t), secret.state === "ready" ? "" : t(stateLabel(secret.state).label), ...secretProjectNames(secret, projects)].join(" ");
+}
+
+/** The names of the variables a reload of those of the system added or changed, and removed. */
+export type SystemEnvironmentChanges = Pick<Awaited<ReturnType<typeof secrets.reloadSystemEnvironment>>, "updated" | "removed">;
+
+/** What the page says after a reload of the variables of the system: names only, the host never sends a value. */
+export function systemEnvironmentNotice({ updated, removed }: SystemEnvironmentChanges): SettingsNotice {
+  const values = { updated: updated.join(", "), removed: removed.join(", ") };
+  return { intent: "success", values, key: updated.length === 0 && removed.length === 0 ? "The system variables have not changed."
+    : removed.length === 0 ? "Updated {updated}." : updated.length === 0 ? "Removed {removed}." : "Updated {updated}; removed {removed}." };
 }
 
 /** The projects that set an environment: variables of their own, or CLI profiles. The others are only offered to be given one. */

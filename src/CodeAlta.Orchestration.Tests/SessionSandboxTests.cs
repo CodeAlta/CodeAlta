@@ -296,6 +296,239 @@ public sealed class SessionSandboxTests
         Assert.AreEqual("npm-value", backend.Starts[^1].Environment["NPM_TOKEN"], "with the variables of the profile it extends");
     }
 
+    [TestMethod]
+    public async Task ASandboxThatStartsAfterTheVariablesOfTheApplicationChanged_KeepsOutTheSecretTheyHadBefore()
+    {
+        var backend = new InProcessBackend();
+        await using var f = await Fixture.CreateAsync(backend, registry =>
+            registry.RegisterOrReplace(new ModelProviderDescriptor(new ModelProviderId("sdk"), "Copilot SDK", "copilot-sdk"), () => throw new InvalidOperationException("Not started.")));
+        await f.CreateSessionAsync("s");
+        f.WriteConfig("[sandbox]\nall_sessions = \"strict\"\n");
+        var name = $"ALTA_TEST_{Guid.NewGuid():N}_KEY";
+        Environment.SetEnvironmentVariable(name, "key-before");
+        try
+        {
+            // The session attached while the application had the first key, which its project gives it under another name.
+            var environment = new AgentProcessEnvironment([new("LEAK", "key-before"), new("TOOL_MODE", "ci")]);
+            var tools = f.RoutedTools("s", f.Runtime.CreateSandboxToolRouter("s", "codex", [f.Project.ProjectPath]),
+                (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)), environment: environment);
+            var native = f.Runtime.CreateSandboxToolRouter("s", "sdk", [f.Project.ProjectPath], f.Project.ProjectPath, environment);
+            f.Runtime.ChangeProcessEnvironment(() =>
+            {
+                Environment.SetEnvironmentVariable(name, "key-after");
+                return true;
+            });
+
+            var written = await tools.CallAsync("write_file", new { path = "a.txt", content = "a" });
+            Assert.IsTrue(written.Success, written.Error);
+            Assert.IsNull(await native.RefuseRunAsync(true, CancellationToken.None));
+            var specification = ((CodeAlta.Agent.Runtime.IAgentSandboxProcessHost)native.ProcessHost!).SandboxSpecification!;
+            foreach (var given in new[] { backend.Starts[0].Environment, specification.Environment! })
+            {
+                Assert.AreEqual("ci", given["TOOL_MODE"]);
+                Assert.IsFalse(given.ContainsKey("LEAK"));
+            }
+
+            // Even after revision 0's host was already cached, a newly added or rotated secret from a later revision is also withheld.
+            var addedName = $"ALTA_TEST_{Guid.NewGuid():N}_TOKEN";
+            try
+            {
+                f.Runtime.ChangeProcessEnvironment(() =>
+                {
+                    Environment.SetEnvironmentVariable(name, "key-rotated");
+                    Environment.SetEnvironmentVariable(addedName, "token-added");
+                    return true;
+                });
+
+                var staleRevisionWithLaterSecrets = new AgentProcessEnvironment([
+                    new("LEAK_BEFORE", "key-before"),
+                    new("LEAK_ROTATED", "key-rotated"),
+                    new("LEAK_ADDED", "token-added"),
+                    new("TOOL_MODE", "ci"),
+                ]) { Revision = 0 };
+                var nativeAfter = f.Runtime.CreateSandboxToolRouter("s", "sdk", [f.Project.ProjectPath], f.Project.ProjectPath, staleRevisionWithLaterSecrets);
+                Assert.IsNull(await nativeAfter.RefuseRunAsync(true, CancellationToken.None));
+                var afterEnv = ((CodeAlta.Agent.Runtime.IAgentSandboxProcessHost)nativeAfter.ProcessHost!).SandboxSpecification!.Environment!;
+                Assert.AreEqual("ci", afterEnv["TOOL_MODE"]);
+                Assert.IsFalse(afterEnv.ContainsKey("LEAK_BEFORE"));
+                Assert.IsFalse(afterEnv.ContainsKey("LEAK_ROTATED"));
+                Assert.IsFalse(afterEnv.ContainsKey("LEAK_ADDED"));
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(addedName, null);
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(name, null);
+        }
+    }
+
+    [TestMethod]
+    public async Task ConcurrentAttachAndEnvironmentReload_WithholdsPostReloadSecretAndReattachesWhenIdle()
+    {
+        var backend = new InProcessBackend();
+        var providerId = new ModelProviderId("attach-race-sdk");
+        var resumeCount = 0;
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resumeAttach = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secretEnvName = $"ALTA_TEST_{Guid.NewGuid():N}_API_KEY";
+        Environment.SetEnvironmentVariable(secretEnvName, "initial-secret-1");
+        try
+        {
+            var temp = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "codealta-sandbox-race-" + Guid.NewGuid().ToString("N"))).FullName;
+            try
+            {
+                var registry = new ModelProviderRegistry();
+                registry.RegisterOrReplace(new ModelProviderDescriptor(providerId, "Copilot SDK", "copilot-sdk"),
+                    () => new StubRuntime(providerId, () => Interlocked.Increment(ref resumeCount)));
+                await using var hub = new AgentHub(registry, temp);
+                var options = new CatalogOptions { GlobalRoot = Path.Combine(temp, "alta") };
+                var sessionViewCatalog = new SessionViewCatalog(options);
+                var projects = new ProjectCatalog(options);
+                var projectPath = Directory.CreateDirectory(Path.Combine(temp, "project")).FullName;
+                Directory.CreateDirectory(Path.Combine(projectPath, ".alta"));
+                File.WriteAllText(Path.Combine(projectPath, ".alta", "config.toml"),
+                    $$"""
+                    [env]
+                    LEAK = "${env:{{secretEnvName}}}"
+                    SAFE_MODE = "ok"
+                    """);
+                var project = await projects.UpsertFromPathAsync(projectPath);
+                Directory.CreateDirectory(options.GlobalRoot);
+                File.WriteAllText(Path.Combine(options.GlobalRoot, "config.toml"), "[sandbox]\nall_sessions = \"strict\"\n");
+                var confirmations = new GatedConfirmations(waiting, resumeAttach);
+                var identities = new SessionIdentityResolver(
+                    new SpaceCatalog(projects),
+                    _ => new CodeAlta.Catalog.Secrets.SecretReferenceResolver(Environment.GetEnvironmentVariable, []),
+                    new CodeAltaConfigStore(options),
+                    new SessionSecretEnvironments())
+                {
+                    Confirmations = confirmations,
+                };
+                await using var runtime = new SessionRuntimeService(hub, new AgentSessionCatalog(sessionViewCatalog.JournalStore.CreateSessionStore()), projects,
+                    sessionViewCatalog, new AgentInstructionTemplateProvider(null, options, null, null, new SessionDiscoveryScope(temp, temp)), options)
+                {
+                    SandboxBackend = backend,
+                    SandboxDataRoot = Path.Combine(temp, "sandbox"),
+                    ScratchpadRoot = Path.Combine(temp, "scratchpad"),
+                    Identities = identities,
+                };
+                var session = new SessionViewDescriptor
+                {
+                    SessionId = "s-race",
+                    Kind = SessionViewKind.ProjectSession,
+                    ProjectRef = project.Id,
+                    ProviderId = providerId.Value,
+                    WorkingDirectory = projectPath,
+                    Title = "Race",
+                };
+                await sessionViewCatalog.JournalStore.EnsureHeaderAsync(session);
+                var execOptions = new SessionExecutionOptions
+                {
+                    ProviderId = providerId,
+                    WorkingDirectory = projectPath,
+                    OnPermissionRequest = (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)),
+                };
+
+                var attachTask = runtime.EnsureCoordinatorSessionAsync(session, execOptions);
+                await waiting.Task.WithinAsync(TestTime.Seconds(5));
+
+                // Reload rotates the secret while the session is awaiting confirmation during attach.
+                runtime.ChangeProcessEnvironment(() =>
+                {
+                    Environment.SetEnvironmentVariable(secretEnvName, "rotated-secret-2");
+                    return true;
+                });
+                resumeAttach.TrySetResult();
+
+                var handle = await attachTask.WithinAsync(TestTime.Seconds(5));
+                Assert.AreEqual(2, Volatile.Read(ref resumeCount), "The concurrent reload caused the attachment loop to reattach with the new revision.");
+                var sessionEnv = await runtime.GetSessionProcessEnvironmentAsync("s-race");
+                Assert.AreEqual("rotated-secret-2", sessionEnv.Get("LEAK"));
+                Assert.AreEqual(1, sessionEnv.Revision);
+
+                // Both the pre-reload revision (0) and the post-reload revision (1) withhold the rotated secret.
+                foreach (var env in new[] { new AgentProcessEnvironment(sessionEnv.Variables) { Revision = 0 }, sessionEnv })
+                {
+                    var native = runtime.CreateSandboxToolRouter("s-race", providerId.Value, [projectPath], projectPath, env);
+                    Assert.IsNull(await native.RefuseRunAsync(true, CancellationToken.None));
+                    var specEnv = ((CodeAlta.Agent.Runtime.IAgentSandboxProcessHost)native.ProcessHost!).SandboxSpecification!.Environment!;
+                    Assert.AreEqual("ok", specEnv["SAFE_MODE"]);
+                    Assert.IsFalse(specEnv.ContainsKey("LEAK"));
+                }
+
+                // Already on the current revision: an idle ensure reuses it without reattaching a third time.
+                Assert.AreEqual(handle, await runtime.EnsureCoordinatorSessionAsync(session, execOptions));
+                Assert.AreEqual(2, Volatile.Read(ref resumeCount));
+            }
+            finally
+            {
+                try { Directory.Delete(temp, recursive: true); } catch { }
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(secretEnvName, null);
+        }
+    }
+
+    private sealed class GatedConfirmations(TaskCompletionSource waiting, TaskCompletionSource resume) : ISessionSecretConfirmations
+    {
+        private int _waited;
+
+        public void Begin(CodeAlta.Catalog.Secrets.SecretScope scope, SessionSecretAttachment attachment) { }
+
+        public async Task<bool> WaitAsync(CodeAlta.Catalog.Secrets.SecretScope scope, CancellationToken cancellationToken)
+        {
+            if (Interlocked.Exchange(ref _waited, 1) != 0) return false;
+            waiting.TrySetResult();
+            await resume.Task.WaitAsync(cancellationToken);
+            return true;
+        }
+
+        public SessionSecretOutcome End(CodeAlta.Catalog.Secrets.SecretScope scope)
+            => new(new Dictionary<string, bool>(), []);
+    }
+
+    private sealed class StubRuntime(ModelProviderId providerId, Action onResume) : IModelProviderSessionRuntime
+    {
+        public ModelProviderDescriptor Descriptor { get; } = new(providerId, "Copilot SDK", "copilot-sdk");
+        public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task StopAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task<ModelProviderProbeResult> ProbeAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult(new ModelProviderProbeResult { ProviderId = providerId, Availability = ModelProviderAvailability.Ready });
+        public IModelProviderTurnExecutor CreateTurnExecutor() => throw new NotSupportedException();
+        public Task<IAgentSession> CreateSessionAsync(AgentSessionCreateOptions options, CancellationToken cancellationToken = default)
+        {
+            onResume();
+            return Task.FromResult<IAgentSession>(new StubSession(providerId, options.SessionId ?? Guid.NewGuid().ToString("N")));
+        }
+        public Task<IAgentSession> ResumeSessionAsync(string sessionId, AgentSessionResumeOptions options, CancellationToken cancellationToken = default)
+        {
+            onResume();
+            return Task.FromResult<IAgentSession>(new StubSession(providerId, sessionId));
+        }
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+        private sealed class StubSession(ModelProviderId providerId, string sessionId) : IAgentSession
+        {
+            public ModelProviderId ProviderId => providerId;
+            public string SessionId => sessionId;
+            public string? WorkspacePath => null;
+            public async IAsyncEnumerable<AgentEvent> StreamEventsAsync([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default) { await Task.CompletedTask; yield break; }
+            public IDisposable Subscribe(Action<AgentEvent> handler) => new Noop();
+            public Task<AgentRunId> SendAsync(AgentSendOptions options, CancellationToken cancellationToken = default) => Task.FromResult(new AgentRunId("r"));
+            public Task<AgentRunId> SteerAsync(AgentSteerOptions options, CancellationToken cancellationToken = default) => Task.FromResult(new AgentRunId("s"));
+            public Task AbortAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+            public Task CompactAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+            public Task<IReadOnlyList<AgentEvent>> GetHistoryAsync(CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<AgentEvent>>([]);
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+            private sealed class Noop : IDisposable { public void Dispose() { } }
+        }
+    }
+
     private sealed class Secrets(Dictionary<string, string> values) : CodeAlta.Catalog.Secrets.ISecretLookup
     {
         public string Scope => "machine";
@@ -1284,7 +1517,7 @@ public sealed class SessionSandboxTests
                 (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)), workingDirectory: project.ProjectPath);
 
         public RoutedToolSet RoutedTools(string sessionId, CodeAlta.Agent.Runtime.Tools.IAgentBuiltInToolRouter router, AgentPermissionRequestHandler permissions,
-            Func<string, string, CancellationToken, ValueTask<string?>>? guard = null, string? workingDirectory = null)
+            Func<string, string, CancellationToken, ValueTask<string?>>? guard = null, string? workingDirectory = null, AgentProcessEnvironment? environment = null)
         {
             var options = new CodeAlta.Agent.Runtime.Tools.AgentBuiltInToolOptions
             {
@@ -1293,6 +1526,7 @@ public sealed class SessionSandboxTests
                 WorkingDirectory = workingDirectory ?? Project.ProjectPath,
                 OnPermissionRequest = permissions,
                 CommandGuard = guard is null ? null : (command, folder, token) => guard(command, folder, token),
+                Environment = environment,
             };
             return new RoutedToolSet(router.Route(options, CodeAlta.Agent.Runtime.Tools.AgentBuiltInToolFactory.CreateDefaultTools(options)), sessionId, permissions);
         }

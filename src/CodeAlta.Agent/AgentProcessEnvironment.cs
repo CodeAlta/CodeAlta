@@ -5,7 +5,7 @@ namespace CodeAlta.Agent;
 /// background jobs), over the environment of the application: a variable named here replaces the inherited one,
 /// the others are inherited as they are. It is fixed when the session attaches, so that a running session keeps it.
 /// </summary>
-/// <remarks>An instance is immutable; two environments with the same variables are equal.</remarks>
+/// <remarks>An instance is immutable; two environments with the same variables and the same <see cref="Revision"/> are equal.</remarks>
 public sealed class AgentProcessEnvironment : IEquatable<AgentProcessEnvironment>
 {
     private readonly KeyValuePair<string, string>[] _variables;
@@ -35,6 +35,12 @@ public sealed class AgentProcessEnvironment : IEquatable<AgentProcessEnvironment
 
     /// <summary>Gets the variables, by their names in ordinal order.</summary>
     public IReadOnlyList<KeyValuePair<string, string>> Variables => _variables;
+
+    /// <summary>
+    /// Gets the revision of the environment of the application these variables are laid over: another one means that a
+    /// process started with the same variables inherits others, so that one kept running is not for this environment.
+    /// </summary>
+    public long Revision { get; init; }
 
     /// <summary>Gets whether no variable is set.</summary>
     public bool IsEmpty => _variables.Length == 0;
@@ -66,7 +72,7 @@ public sealed class AgentProcessEnvironment : IEquatable<AgentProcessEnvironment
     {
         if (other is null) return false;
         if (ReferenceEquals(this, other)) return true;
-        if (_variables.Length != other._variables.Length) return false;
+        if (Revision != other.Revision || _variables.Length != other._variables.Length) return false;
         for (var index = 0; index < _variables.Length; index++)
         {
             if (!string.Equals(_variables[index].Key, other._variables[index].Key, StringComparison.Ordinal)
@@ -83,6 +89,7 @@ public sealed class AgentProcessEnvironment : IEquatable<AgentProcessEnvironment
     public override int GetHashCode()
     {
         var hash = new HashCode();
+        hash.Add(Revision);
         foreach (var (name, value) in _variables)
         {
             hash.Add(name, StringComparer.Ordinal);

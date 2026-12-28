@@ -47,6 +47,28 @@ NODE_ENV = "development"
 
 In a monorepo, sub-projects inherit these settings and can override them. `[env]` takes precedence over the project's [CLI profiles](../spaces.md#command-line-tools) and the space identity. Shell commands, agent CLIs, jobs and terminals for the project use the resulting environment. A reference CodeAlta cannot resolve on this computer leaves the setting out; the session warning names it. An attached session keeps its environment until it attaches again.
 
+## Reload the system variables
+
+A program reads the environment variables of the system when it starts. After an installer or you changed them in Windows, choose **Reload system variables** in the **Environment** tab, or ask the agent to run `alta environment reload`, instead of restarting CodeAlta. The result names the variables that were updated and removed, never their values.
+
+- A value saved in Windows, for the computer or for your account, replaces the one CodeAlta has. A variable you deleted there is removed.
+- Variables that came from what started CodeAlta, such as a terminal, stay. So do the folders it added to `Path`, and the proxy set in **Settings > Network**.
+- New sessions, jobs, terminals and unsandboxed built-in shell commands started afterwards inherit the reloaded variables at once. Already-running programs — an open session's agent program, MCP servers, sandbox worker, running commands and terminals — keep the environment they started with. An open session reattaches at the first prompt you send while it is idle: its agent program, MCP servers and sandbox then start again with the reloaded variables (which ends commands the agent left running in the background), and the conversation goes on; a running turn and the prompts in its queue stay on the current attachment.
+- An API key a provider reads from an environment variable is read again when you run `alta provider refresh`.
+- A session whose commands you review, whose shell is turned off, or a sandboxed one cannot run the command: use the button.
+
+On macOS and Linux the button and the command are not available yet: restart CodeAlta there, or [set the variable in a session](#set-a-variable-in-one-session).
+
+## Set a variable in one session
+
+Ask the agent to run `alta environment set NAME VALUE` to give its own session a variable, on every system. `alta environment unset NAME` takes it back. CodeAlta keeps it in memory until it exits: nothing is saved in the project or in the system, and no other session gets it.
+
+- `${env:NAME}` in the value is a variable as the session has it now, as in `alta environment set Path "C:\VulkanSDK\1.4.370.0\Bin;${env:Path}"`.
+- The jobs and terminals the session starts get the variable at once. Its agent and its commands get it at the first prompt you send while the session is idle, when the agent program starts again. MCP servers do not get it.
+- It goes over the project environment, and stays after a reload of the system variables.
+- Secrets are refused: set them in the [project environment](#project-environment).
+- A session whose commands you review, whose shell is turned off, or a sandboxed one cannot set a variable this way. It sets it in the command that needs it, where you see it.
+
 ## Limit a secret to projects
 
 In **Secrets**, select the secret and edit **Projects**. **All projects** allows the same uses as an unrestricted secret. A project restriction also covers its declared sub-projects and sessions in its worktrees. Other projects and uses without a project, like a model provider key, cannot use that secret: the session starts without it, and **Activity** shows the refusal.

@@ -522,7 +522,10 @@ public sealed class SessionRuntimeServiceTests
     }
 
     [TestMethod]
-    public async Task EnsureCoordinatorSessionAsync_AttachesAnIdleSessionAgainOnceItsProviderIsRegisteredAgain()
+    [DataRow("provider", DisplayName = "Its provider is registered again")]
+    [DataRow("application", DisplayName = "The environment variables of the application changed")]
+    [DataRow("session", DisplayName = "It set a variable for itself")]
+    public async Task EnsureCoordinatorSessionAsync_AttachesAnIdleSessionAgainOnceWhatItStartedWithChanged(string change)
     {
         using var temp = new TempDirectory();
         var providerId = new ModelProviderId("saved-provider");
@@ -542,7 +545,9 @@ public sealed class SessionRuntimeServiceTests
         Assert.AreEqual(first, await runtime.EnsureCoordinatorSessionAsync(session, options).ConfigureAwait(false), "Nothing changed: the attachment is kept.");
 
         // The settings of the provider were saved, which registers it again: the next send runs with them.
-        Register();
+        if (change == "application") runtime.ChangeProcessEnvironment(static () => true);
+        else if (change == "session") Assert.IsTrue(runtime.SetSessionVariable("session-1", "TOOL_MODE", "ci"));
+        else Register();
         var second = await runtime.EnsureCoordinatorSessionAsync(session, options).ConfigureAwait(false);
 
         Assert.AreNotEqual(first, second);
@@ -552,7 +557,10 @@ public sealed class SessionRuntimeServiceTests
     }
 
     [TestMethod]
-    public async Task EnsureCoordinatorSessionAsync_KeepsTheProviderOfASessionThatRuns_WhenTheProviderIsRegisteredAgain()
+    [DataRow("provider", DisplayName = "Its provider is registered again")]
+    [DataRow("application", DisplayName = "The environment variables of the application changed")]
+    [DataRow("session", DisplayName = "It set a variable for itself")]
+    public async Task EnsureCoordinatorSessionAsync_KeepsTheAttachmentOfASessionThatRuns_WhenWhatItStartedWithChanges(string change)
     {
         using var temp = new TempDirectory();
         var providerId = new ModelProviderId("saved-while-running");
@@ -571,11 +579,67 @@ public sealed class SessionRuntimeServiceTests
         await runtime.SendAsync(session, options, new AgentSendOptions { Input = new AgentInput([new AgentInputItem.Text("hello")]) })
             .WithinAsync(TestTime.Seconds(2)).ConfigureAwait(false);
 
-        Register();
+        if (change == "application") runtime.ChangeProcessEnvironment(static () => true);
+        else if (change == "session") Assert.IsTrue(runtime.SetSessionVariable("session-1", "TOOL_MODE", "ci"));
+        else Register();
 
-        Assert.AreEqual(first, await runtime.EnsureCoordinatorSessionAsync(session, options).ConfigureAwait(false), "A run is not stopped by a saved setting.");
+        Assert.AreEqual(first, await runtime.EnsureCoordinatorSessionAsync(session, options).ConfigureAwait(false), "A run is not stopped by a change.");
         Assert.AreEqual(1, recorder.ResumeCount);
         Assert.AreEqual(0, recorder.AbortCount);
+    }
+
+    [TestMethod]
+    public async Task ChangeProcessEnvironment_WhenCallbackThrowsAfterMutatingEnvironment_StillAdvancesRevision()
+    {
+        using var temp = new TempDirectory();
+        var providerId = new ModelProviderId("partial-reload");
+        var recorder = new BlockingProviderRuntime.Recorder();
+        var registry = new ModelProviderRegistry();
+        registry.RegisterOrReplace(
+            new ModelProviderDescriptor(providerId, "Partial Reload") { DefaultModelId = "model-a" },
+            () => new BlockingProviderRuntime(providerId, recorder));
+        await using var hub = new AgentHub(registry, temp.Path);
+        await using var runtime = CreateRuntime(temp.Path, hub);
+        var session = CreateSession("session-1", providerId, temp.Path);
+        session.ModelId = "model-a";
+        var options = CreateOptions(providerId, temp.Path, model: "model-a");
+        var first = await runtime.EnsureCoordinatorSessionAsync(session, options).ConfigureAwait(false);
+        var envName = $"ALTA_TEST_PARTIAL_{Guid.NewGuid():N}";
+        try
+        {
+            Assert.ThrowsExactly<InvalidOperationException>(() => runtime.ChangeProcessEnvironment(() =>
+            {
+                Environment.SetEnvironmentVariable(envName, "mutated");
+                throw new InvalidOperationException("Failed partway through.");
+            }));
+
+            var second = await runtime.EnsureCoordinatorSessionAsync(session, options).ConfigureAwait(false);
+            Assert.AreNotEqual(first, second);
+            Assert.AreEqual(2, recorder.ResumeCount);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(envName, null);
+        }
+    }
+
+    [TestMethod]
+    public async Task DeleteSession_ClearsSessionVariables()
+    {
+        using var temp = new TempDirectory();
+        var providerId = new ModelProviderId("delete-session-vars");
+        var registry = new ModelProviderRegistry();
+        registry.RegisterOrReplace(new ModelProviderDescriptor(providerId, "Delete Session Vars"), () => new BlockingProviderRuntime(providerId, new BlockingProviderRuntime.Recorder()));
+        await using var hub = new AgentHub(registry, temp.Path);
+        await using var runtime = CreateRuntime(temp.Path, hub);
+        var session = CreateSession("session-delete-vars", providerId, temp.Path);
+        await runtime.EnsureCoordinatorSessionAsync(session, CreateOptions(providerId, temp.Path)).ConfigureAwait(false);
+        Assert.IsTrue(runtime.SetSessionVariable(session.SessionId, "TEMP_TOOL", "v1"));
+        Assert.AreEqual("v1", (await runtime.GetSessionProcessEnvironmentAsync(session.SessionId).ConfigureAwait(false)).Get("TEMP_TOOL"));
+
+        var outcome = await runtime.DeleteOwnedCatalogSessionAsync(session.SessionId, null, temp.Path, session.Title).ConfigureAwait(false);
+        Assert.AreEqual("ok", outcome);
+        Assert.IsNull((await runtime.GetSessionProcessEnvironmentAsync(session.SessionId).ConfigureAwait(false)).Get("TEMP_TOOL"));
     }
 
     [TestMethod]

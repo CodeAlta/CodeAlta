@@ -210,25 +210,6 @@ public sealed class DesktopTerminalsTests
         Assert.AreEqual("ja_JP.UTF-8", TerminalEnvironment.Locale("ja"));
         Assert.AreEqual("zh_CN.UTF-8", TerminalEnvironment.Locale("zh-Hans-CN"));
         Assert.AreEqual("de_DE.UTF-8", TerminalEnvironment.Locale("de"));
-
-        // What the registry holds now replaces what the application started with; the two paths are joined.
-        var current = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Path"] = "old", ["OWN"] = "kept", ["TOOL"] = "old" };
-        TerminalEnvironment.Refresh(current, new Dictionary<string, string> { ["Path"] = @"C:\Windows;", ["TOOL"] = "machine" }, new Dictionary<string, string> { ["Path"] = @"C:\Users\me\bin", ["TOOL"] = "user" });
-        Assert.AreEqual((@"C:\Windows;C:\Users\me\bin", "kept", "user"), (current["PATH"], current["OWN"], current["TOOL"]));
-        // Who the user is comes from the sign-in, never from the registry: the one of a machine names its own account.
-        current = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["USERNAME"] = "me", ["USERPROFILE"] = @"C:\Users\me", ["APPDATA"] = @"C:\Users\me\AppData\Roaming" };
-        TerminalEnvironment.Refresh(current, new Dictionary<string, string> { ["USERNAME"] = "SYSTEM", ["ComSpec"] = @"C:\Windows\system32\cmd.exe" },
-            new Dictionary<string, string> { ["UserProfile"] = @"C:\elsewhere", ["TEMP"] = @"C:\Users\me\AppData\Local\Temp" });
-        Assert.AreEqual(("me", @"C:\Users\me", @"C:\Users\me\AppData\Roaming", @"C:\Windows\system32\cmd.exe", @"C:\Users\me\AppData\Local\Temp"),
-            (current["USERNAME"], current["USERPROFILE"], current["APPDATA"], current["ComSpec"], current["TEMP"]));
-        // The profile alta --profile selected stays over the one of the account: altacli in the terminal uses the same.
-        current = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["CODEALTA_HOME"] = @"C:\profiles\b" };
-        TerminalEnvironment.Refresh(current, new Dictionary<string, string>(), new Dictionary<string, string> { ["codealta_home"] = @"C:\profiles\a" });
-        Assert.AreEqual(@"C:\profiles\b", current["CODEALTA_HOME"]);
-        // An application on ~/.alta selected none: what the account sets reaches the terminal, as before.
-        current = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        TerminalEnvironment.Refresh(current, new Dictionary<string, string>(), new Dictionary<string, string> { ["CODEALTA_HOME"] = @"C:\profiles\a" });
-        Assert.AreEqual(@"C:\profiles\a", current["CODEALTA_HOME"]);
     }
 
     [TestMethod]

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Secrets;
+using CodeAlta.Core.Processes;
 using CodeAlta.Credentials;
 using CodeAlta.Plugin.Mcp;
 using NeoAstra.Rpc;
@@ -16,6 +17,23 @@ internal sealed partial class SecretsService
 
     /// <summary>The home the MCP servers are read from, for what names a secret; null reads none.</summary>
     internal McpHome? McpHome { get; init; }
+
+    /// <summary>Reloads the environment variables of the system into the application; null where the host has none.</summary>
+    internal DesktopSystemEnvironment? SystemEnvironment { get; init; }
+
+    /// <summary>Applies the environment variables the system has now to the application; the names of those that changed come back, never a value.</summary>
+    [NeoRpcMethod("reloadSystemEnvironment")]
+    public SystemEnvironmentResult ReloadSystemEnvironment(SecretsRequest request)
+    {
+        if (Refuse(request?.ExpectedEpoch) is { } refused) return new(refused, [], []);
+        var result = SystemEnvironment?.Reload();
+        return result?.Status switch
+        {
+            SystemEnvironmentReloadStatus.Reloaded => new("ok", [.. result.Updated], [.. result.Removed]),
+            SystemEnvironmentReloadStatus.ReadFailed => new("read_failed", [], []),
+            _ => new("unsupported", [], []),
+        };
+    }
 
     /// <summary>Lists the project environment and CLI profiles as written, with local availability, without resolving values.</summary>
     [NeoRpcMethod("listEnvironment")]
@@ -80,7 +98,10 @@ internal sealed partial class SecretsService
             }
 
             return new("ok", [.. list], [.. spaces.Where(static space => space.Settings.Identity?.Cli is { Count: > 0 })
-                .Select(static space => new SpaceEnvironmentView(space.Id, space.Name, ProfileViews(space.Settings.Identity!.Cli!)))]);
+                .Select(static space => new SpaceEnvironmentView(space.Id, space.Name, ProfileViews(space.Settings.Identity!.Cli!)))])
+            {
+                CanReloadSystem = SystemEnvironment is { IsSupported: true },
+            };
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
         {
@@ -300,7 +321,17 @@ internal sealed record SecretProjectsRequest(string ExpectedEpoch, string Name, 
 /// <param name="Status">Whether the environment settings were read.</param>
 /// <param name="Projects">Projects that can be configured, including projects with no settings yet.</param>
 /// <param name="Spaces">Spaces that give their sessions CLI profiles.</param>
-internal sealed record ProjectEnvironmentList(string Status, ProjectEnvironmentView[] Projects, SpaceEnvironmentView[] Spaces);
+internal sealed record ProjectEnvironmentList(string Status, ProjectEnvironmentView[] Projects, SpaceEnvironmentView[] Spaces)
+{
+    /// <summary>Gets whether the environment variables of the system can be reloaded here.</summary>
+    public bool CanReloadSystem { get; init; }
+}
+
+/// <summary>What a reload of the environment variables of the system changed.</summary>
+/// <param name="Status"><c>ok</c>, or why nothing was reloaded (<c>unsupported</c>, <c>read_failed</c>).</param>
+/// <param name="Updated">The names of the variables that were added or got another value.</param>
+/// <param name="Removed">The names of the variables that were removed.</param>
+internal sealed record SystemEnvironmentResult(string Status, string[] Updated, string[] Removed);
 
 /// <summary>A project's configured environment without resolved values.</summary>
 /// <param name="Id">The project id.</param>

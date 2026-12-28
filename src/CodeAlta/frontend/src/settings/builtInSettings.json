@@ -331,7 +331,7 @@
     { "id": "secrets.variables", "page": "secrets", "section": "Variables", "label": "Variables", "keywords": ["variable", "var", "value"],
       "kind": "collection", "owner": "host", "agents": "read", "writable": false },
     { "id": "secrets.environment", "page": "secrets", "section": "Environment", "label": "Environment variables of projects",
-      "keywords": ["environment variable", "env", "project", "session", "shell", "GH_TOKEN", "cli profile"],
+      "keywords": ["environment variable", "env", "project", "session", "shell", "GH_TOKEN", "cli profile", "system variables", "reload", "path"],
       "kind": "collection", "owner": "host", "agents": "read", "writable": false },
     { "id": "secrets.vaults", "page": "secrets", "section": "Vaults", "label": "Vaults", "keywords": ["vault", "1password", "bitwarden", "keepassxc", "pass", "keychain", "credential provider", "unlock", "unlock when codealta starts"],
       "kind": "collection", "owner": "host", "agents": "read", "writable": false, "managedBy": "alta credential" },

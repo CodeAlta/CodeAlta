@@ -12,7 +12,7 @@ import { EnvironmentTab } from "./EnvironmentTab";
 import { ProviderDialog } from "./ProviderDialog";
 import { SecretsOverview } from "./SecretsOverview";
 import { SecretsTable, VariablesTable, type SecretsActions, type SecretsResult, type SecretVaultActions } from "./SecretsTable";
-import { keepLastSecretsTab, offeredSecretsTabs, readLastSecretsTab, secretProjectIds, secretsTabSetting, secretsTabStatus, secretsTabTitles, type EnvironmentList, type SecretsTab } from "./secretsTabs";
+import { keepLastSecretsTab, offeredSecretsTabs, readLastSecretsTab, secretProjectIds, secretsTabSetting, secretsTabStatus, secretsTabTitles, systemEnvironmentNotice, type EnvironmentList, type SecretsTab, type SystemEnvironmentChanges } from "./secretsTabs";
 import { SignInsTable } from "./SignIns";
 import { VaultBindingDialog } from "./VaultPicker";
 import { formatLocale } from "../localization";
@@ -21,7 +21,7 @@ export { CopyReference, type SecretsActions, type SecretVaultActions } from "./S
 
 type SecretsApi = Pick<typeof secrets, "list" | "setSecret" | "rotateSecret" | "deleteSecret" | "setVariable" | "deleteVariable" | "saveProvider" | "removeProvider"
   | "unlockProvider" | "lockProvider" | "testProvider" | "browse" | "bindSecret" | "setAskBeforeUse" | "confirmUse" | "declineUse" | "setDeveloperUnlock" | "saveSignIn" | "removeSignIn" | "revokeSiteGrant"
-  | "setSecretProjects" | "listEnvironment" | "setProjectEnvironment" | "deleteProjectEnvironment">;
+  | "setSecretProjects" | "listEnvironment" | "setProjectEnvironment" | "deleteProjectEnvironment" | "reloadSystemEnvironment">;
 
 /** The tab the page is asked to open on; each request is a new ticket, so that the same tab can be asked for twice. */
 export type SecretsTabFocus = Readonly<{ tab: SecretsTab; ticket: number }>;
@@ -42,7 +42,7 @@ export function SecretsSettings({ epoch, api = secrets, runInTerminal, focus = n
   onOpenSpace?: (spaceId: string) => void;
 }) {
   const { t } = useShellLanguage();
-  const { listing, loading, busy, notice, reload, refresh, mutate } = useSettingsEditor(options => api.list({ expectedEpoch: epoch ?? "" }, options), `${epoch}`);
+  const { listing, loading, busy, notice, setNotice, reload, refresh, mutate } = useSettingsEditor(options => api.list({ expectedEpoch: epoch ?? "" }, options), `${epoch}`);
   const [tab, setTab] = useState<SecretsTab>(() => focus?.tab ?? readLastSecretsTab());
   const [environment, setEnvironment] = useState<EnvironmentList | null>(null);
   const [environmentGeneration, setEnvironmentGeneration] = useState(0);
@@ -78,6 +78,13 @@ export function SecretsSettings({ epoch, api = secrets, runInTerminal, focus = n
     setEnvironmentGeneration(value => value + 1);
     return done;
   }, [mutate]);
+  const reloadSystem = async () => {
+    let changes: SystemEnvironmentChanges = { updated: [], removed: [] };
+    if (await mutate(async () => { const result = await api.reloadSystemEnvironment({ expectedEpoch }); changes = result; return result; }, undefined,
+      status => status === "read_failed" ? { key: "The variables of the system could not be read. Nothing was changed.", intent: "danger" } : null))
+      setNotice(systemEnvironmentNotice(changes));
+    setEnvironmentGeneration(value => value + 1);
+  };
   const actions: SecretsActions = {
     setSecret: (name, value) => api.setSecret({ expectedEpoch, name, value }),
     rotateSecret: (name, value) => api.rotateSecret({ expectedEpoch, name, value }),
@@ -140,7 +147,7 @@ export function SecretsSettings({ epoch, api = secrets, runInTerminal, focus = n
           {current === "variables" && <VariablesTable listing={listing} busy={!epoch || busy} run={run} actions={actions} adding={addingVariable} onAdding={setAddingVariable} />}
           {current === "environment" && environment && <EnvironmentTab environment={environment} listing={listing} busy={!epoch || busy} run={run}
             actions={{ setVariable: (projectId, name, value) => api.setProjectEnvironment({ expectedEpoch, projectId, name, value }),
-              deleteVariable: (projectId, name) => api.deleteProjectEnvironment({ expectedEpoch, projectId, name }) }}
+              deleteVariable: (projectId, name) => api.deleteProjectEnvironment({ expectedEpoch, projectId, name }) }} onReloadSystem={() => void reloadSystem()}
             picking={pickingProject} onPicking={setPickingProject} onSetValue={(kind, name) => kind === "secret" ? addSecret(name) : addVariable(name)} onOpenFile={onOpenFile} onOpenSpace={onOpenSpace} />}
           {current === "vaults" && <CredentialProviders listing={listing} busy={busy} run={run} onAdd={() => setProviderDialog({ editing: null })} actions={{
             unlock: (id, password) => api.unlockProvider({ expectedEpoch, id, password }),

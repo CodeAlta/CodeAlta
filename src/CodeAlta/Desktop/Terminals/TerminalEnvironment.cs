@@ -1,5 +1,5 @@
-using System.Collections;
 using System.Globalization;
+using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Desktop.Terminals;
 
@@ -13,56 +13,13 @@ internal static class TerminalEnvironment
 
     // What this process was given for itself, or what describes another terminal it was started from.
     private static readonly string[] Removed = ["CODEALTA_START_TOKEN", "TMUX", "TMUX_PANE", "STY", "WINDOW", "WINDOWID", "TERMCAP", "COLUMNS", "LINES"];
-    // What Windows gives a process at sign-in, from the account rather than from the registry.
-    private static readonly string[] SignIn = ["USERNAME", "USERDOMAIN", "USERDOMAIN_ROAMINGPROFILE", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "HOMESHARE",
-        "APPDATA", "LOCALAPPDATA", "LOGONSERVER", "COMPUTERNAME", "SESSIONNAME", "CLIENTNAME"];
 
     /// <summary>The environment of this process, as a terminal gives it to its program.</summary>
     /// <param name="terminal">The identifier of the terminal.</param>
     /// <param name="version">The version of the application.</param>
-    internal static Dictionary<string, string> Create(string terminal, string version)
-    {
-        var windows = OperatingSystem.IsWindows();
-        var variables = Read(EnvironmentVariableTarget.Process, windows);
-        if (windows)
-        {
-            // What is in the registry now: the application can run for days, and what was installed since it
-            // started is on the path of a new terminal, as in any terminal opened from the desktop.
-            Refresh(variables, Read(EnvironmentVariableTarget.Machine, true), Read(EnvironmentVariableTarget.User, true));
-        }
-        return Prepare(variables, terminal, version, windows, CultureInfo.CurrentUICulture.Name);
-    }
-
-    /// <summary>
-    /// Lays the variables of the machine and of the user over those a process started with, but for the ones
-    /// a sign-in gives: who the user is and where their folders are (the registry of a machine names its own
-    /// account there, <c>USERNAME=SYSTEM</c>), and for the profile this application runs on: the
-    /// <c>CODEALTA_HOME</c> it selected (<c>alta --profile</c>) stays, whatever the account sets, so that
-    /// <c>altacli</c> in the terminal uses the same profile.
-    /// </summary>
-    internal static void Refresh(Dictionary<string, string> variables, IReadOnlyDictionary<string, string> machine, IReadOnlyDictionary<string, string> user)
-    {
-        var profile = variables.TryGetValue(DesktopCommandLine.HomeVariable, out var selected) && !string.IsNullOrWhiteSpace(selected) ? selected : null;
-        Overlay(variables, machine, user);
-        if (profile is not null) variables[DesktopCommandLine.HomeVariable] = profile;
-    }
-
-    private static void Overlay(Dictionary<string, string> variables, IReadOnlyDictionary<string, string> machine, IReadOnlyDictionary<string, string> user)
-    {
-        foreach (var (name, value) in machine)
-        {
-            if (!SignIn.Contains(name, StringComparer.OrdinalIgnoreCase)) variables[name] = value;
-        }
-        foreach (var (name, value) in user)
-        {
-            if (!SignIn.Contains(name, StringComparer.OrdinalIgnoreCase)) variables[name] = value;
-        }
-        // The path of a user comes after the one of the machine, not instead of it.
-        if (machine.TryGetValue("Path", out var first) && user.TryGetValue("Path", out var second))
-        {
-            variables["Path"] = first.TrimEnd(';') + ";" + second;
-        }
-    }
+    /// <param name="system">The variables of the system, laid over those of this process; null for those of this process alone.</param>
+    internal static Dictionary<string, string> Create(string terminal, string version, SystemEnvironment? system = null)
+        => Prepare(system?.GetCurrentVariables() ?? SystemEnvironment.GetProcessVariables(), terminal, version, OperatingSystem.IsWindows(), CultureInfo.CurrentUICulture.Name);
 
     /// <summary>Removes what is not for the program of a terminal and adds what tells it where it runs.</summary>
     /// <param name="variables">The variables to change.</param>
@@ -105,21 +62,4 @@ internal static class TerminalEnvironment
 
     private static bool Utf8(string? locale)
         => locale is not null && (locale.EndsWith(".UTF-8", StringComparison.OrdinalIgnoreCase) || locale.EndsWith(".utf8", StringComparison.OrdinalIgnoreCase));
-
-    private static Dictionary<string, string> Read(EnvironmentVariableTarget target, bool windows)
-    {
-        var variables = new Dictionary<string, string>(windows ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-        try
-        {
-            foreach (DictionaryEntry entry in Environment.GetEnvironmentVariables(target))
-            {
-                if (entry.Key is string { Length: > 0 } name && entry.Value is string value) variables[name] = value;
-            }
-        }
-        catch (Exception exception) when (exception is System.Security.SecurityException or UnauthorizedAccessException or IOException)
-        {
-            // The registry cannot be read: the terminal has what the application started with.
-        }
-        return variables;
-    }
 }
