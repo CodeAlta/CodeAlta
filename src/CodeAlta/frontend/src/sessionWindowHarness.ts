@@ -31,7 +31,8 @@ export type SessionWindow = Readonly<{
  * Runs a test in the window itself (main.tsx) over an isolated host, with `storage` in its local storage before it loads.
  */
 export async function withSessionWindow(storage: Readonly<Record<string, string>>, run: (window: SessionWindow) => Promise<void>,
-  bridge = new URL("./selectedSessionMenu.neoastra.mount.ts", import.meta.url)) {
+  bridge = new URL("./selectedSessionMenu.neoastra.mount.ts", import.meta.url),
+  options?: Readonly<{ deviceScaleFactor?: number }>) {
   const root = await mkdtemp(join(tmpdir(), "codealta-session-window-"));
   let browser: ReturnType<typeof spawn> | undefined, socket: WebSocket | undefined;
   try {
@@ -54,7 +55,10 @@ export async function withSessionWindow(storage: Readonly<Record<string, string>
     ].map(path => readFile(new URL(path, import.meta.url), "utf8")))).join("\n"));
     const page = join(root, "fixture.html");
     await writeFile(page, '<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="style.css"></head><body><div id="root"></div><script src="fixture.js"></script></body></html>');
-    browser = spawn(browserExecutable!, [...browserBaseArgs, "--allow-file-access-from-files",
+    const scale = options?.deviceScaleFactor;
+    browser = spawn(browserExecutable!, [...browserBaseArgs,
+      ...(scale !== undefined ? [`--force-device-scale-factor=${scale}`] : []),
+      "--allow-file-access-from-files",
       `--user-data-dir=${join(root, "profile")}`, "--remote-debugging-port=0", "about:blank"], { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
     const port = await waitForBrowserPort(join(root, "profile"), browser);
     const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json() as { type: string; webSocketDebuggerUrl: string }[];
@@ -88,7 +92,7 @@ export async function withSessionWindow(storage: Readonly<Record<string, string>
 
     await command("Page.enable"); await command("Runtime.enable");
     await command("Emulation.setFocusEmulationEnabled", { enabled: true });
-    await command("Emulation.setDeviceMetricsOverride", { width: 1500, height: 900, deviceScaleFactor: 1, mobile: false });
+    await command("Emulation.setDeviceMetricsOverride", { width: 1500, height: 900, deviceScaleFactor: scale ?? 1, mobile: false });
     await command("Page.addScriptToEvaluateOnNewDocument", { source: Object.entries(storage).map(([key, value]) => `localStorage.setItem(${JSON.stringify(key)}, ${JSON.stringify(value)})`).join("; ") });
     await command("Page.navigate", { url: pathToFileURL(page).href });
     await run({ command, evaluate, until, tabs, shown, press, session, scope, title, exceptions });

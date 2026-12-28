@@ -19,16 +19,21 @@ export function composerBounds(available: number, minimum = 0): ComposerBounds {
   return { min: Math.min(Math.max(Math.min(120, Math.max(60, Math.floor(space * .45))), least), max), max };
 }
 
+const subpixelEpsilon = 1e-3;
+const ceilPixels = (value: number) => Math.max(0, Math.ceil(value - subpixelEpsilon));
+
 /**
  * The smallest layout of a composer whose prompt editor alone gives room back.
- * @param content The height of all that the region holds, its padding included (its `scrollHeight`).
- * @param surface The height of the prompt surface, the editor included.
- * @param editor The height of the editor.
- * @returns The least height of the prompt surface, and of the whole region.
+ * Inputs may carry sub-pixel fractions (such as at 125%/150% DPI scaling); each bound is rounded up once from
+ * unrounded differences so stretching the surface or editor via flex-grow produces the same integer fixed point.
+ * @param content The unrounded height of all that the region holds, its padding and borders included.
+ * @param surface The unrounded height of the prompt surface, the editor included.
+ * @param editor The unrounded height of the editor.
+ * @returns The least integer pixel height of the prompt surface, and of the whole region.
  */
 export function composerMinimum(content: number, surface: number, editor: number): Readonly<{ surface: number; region: number }> {
-  const least = Math.max(0, surface - editor) + promptEditorMinimum;
-  return { surface: least, region: Math.max(0, content - surface) + least };
+  const least = ceilPixels(Math.max(0, surface - editor) + promptEditorMinimum);
+  return { surface: least, region: ceilPixels(Math.max(0, content - surface) + least) };
 }
 
 export function resizeComposerHeight(base: number, delta: number, bounds: ComposerBounds): number {
