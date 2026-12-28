@@ -13,8 +13,8 @@ import type { GitOutcome, GitRepositoryState, RunningAction } from "./useGit";
 /** Chooses between the changes of the checkout and the history of its repository. */
 export function GitModes({ mode, onMode }: { mode: GitMode; onMode: (mode: GitMode) => void }) {
   const { t } = useShellLanguage();
-  const button = (value: GitMode, label: MessageKey, icon: "changes" | "history") => <button type="button" role="tab" aria-selected={mode === value} title={t(label)} onClick={() => onMode(value)}><AppIcon name={icon} size={14} /><span>{t(label)}</span></button>;
-  return <div className="git-modes" role="tablist" aria-label={t("Git view")}>{button("changes", "Changes", "changes")}{button("history", "History", "history")}</div>;
+  const button = (value: GitMode, label: MessageKey, icon: "changes" | "history", key: string) => <button type="button" role="tab" aria-selected={mode === value} title={`${t(label)} (${key})`} onClick={() => onMode(value)}><AppIcon name={icon} size={14} /><span>{t(label)}</span></button>;
+  return <div className="git-modes" role="tablist" aria-label={t("Git view")}>{button("changes", "Changes", "changes", "1")}{button("history", "History", "history", "2")}</div>;
 }
 
 const pulls = [["ff", "Fast-forward only"], ["merge", "Merge when they diverged"], ["rebase", "Rebase my commits on top"]] as const;
@@ -36,7 +36,7 @@ export function GitTools({ context, git }: { context: GitContext; git: GitReposi
   const publish = () => { if (branch) open({ kind: "publish", branch: branch.name }); };
   return <span className="git-tools" role="group" aria-label={t("Git actions")}>
     <Button variant="minimal" size="small" className="git-tool" icon={icon("commit", "commit")} disabled={!git.uncommitted || !!held || !!running} title={held ?? t("Commit the changes")} aria-label={t("Commit…")} onClick={() => open({ kind: "commit", amend: false })}><span className="git-label">{t("Commit…")}</span></Button>
-    <Button variant="minimal" size="small" className="git-tool" icon={icon("fetch", "fetch")} disabled={!remote || !!running} title={`${t("Fetch every remote")}\n${fetched}`} aria-label={t("Fetch")} onClick={() => fetch(false)}><span className="git-label">{t("Fetch")}</span></Button>
+    <Button variant="minimal" size="small" className="git-tool" icon={icon("fetch", "fetch")} disabled={!remote || !!running} title={`${t("Fetch every remote")} (f)\n${fetched}`} aria-label={t("Fetch")} onClick={() => fetch(false)}><span className="git-label">{t("Fetch")}</span></Button>
     <ButtonGroup className="git-split">
       <Button variant="minimal" size="small" className="git-tool" icon={icon("pull", "pull")} disabled={!follows || !!held || !!running} title={held ?? (follows ? `${t("Pull from {upstream}", { upstream: branch.upstream! })}\n${t("Fast-forward only")}` : t("The branch follows no branch of a remote yet: publish it first."))} aria-label={t("Pull")} onClick={() => pull("ff")}>
         <span className="git-label">{t("Pull")}</span>{!!branch?.behind && <span className="git-badge">{branch.behind}</span>}</Button>

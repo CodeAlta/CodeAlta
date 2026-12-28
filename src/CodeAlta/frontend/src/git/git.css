@@ -63,13 +63,13 @@
 
 .git-list { position: relative; flex: 1 1 0; min-height: 84px; overflow: hidden auto; overflow-anchor: none; outline: none; }
 .git-list-rows { position: relative; }
-.git-row { position: absolute; inset-inline: 0; display: flex; align-items: center; gap: 10px; height: 28px; padding-inline: 4px 12px; font-size: 12.5px; white-space: nowrap; cursor: default; }
+.git-row { position: absolute; inset-inline: 0; display: flex; align-items: center; gap: 10px; height: 28px; padding-inline: 4px 12px; overflow: hidden; font-size: 12.5px; white-space: nowrap; cursor: default; }
 .git-list[data-flat] .git-row { padding-inline-start: 12px; }
 .git-row:hover { background: color-mix(in srgb, var(--panel-2) 60%, transparent); }
 .git-row[aria-selected="true"] { background: color-mix(in srgb, var(--accent) 18%, transparent); box-shadow: inset 2px 0 0 var(--accent); }
 .git-list:focus-visible .git-row[aria-selected="true"] { background: color-mix(in srgb, var(--accent) 30%, transparent); }
 .git-list:focus-visible { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent); }
-.git-row-subject { flex: 1 1 0; display: flex; align-items: center; gap: 5px; min-width: 0; }
+.git-row-subject { flex: 1 1 0; display: flex; align-items: center; gap: 5px; min-width: 0; overflow: hidden; }
 .git-row-text { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .git-row[data-merge] .git-row-text { color: var(--muted); }
 .git-row[data-head] .git-row-text { font-weight: 600; color: var(--text); }
@@ -146,6 +146,15 @@
 .git-inspector-bar { flex: none; display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 3px 6px 3px 10px; border-bottom: 1px solid var(--line); font-size: 12.5px; white-space: nowrap; }
 .git-inspector-bar > strong { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
 .git-inspector-bar > .bp6-button { flex: none; }
+.git-nav { display: inline-flex; align-items: center; flex: none; gap: 1px; margin-inline-end: -2px; }
+.git-nav .bp6-button { min-width: 22px; min-height: 22px; padding: 0; }
+.git-help-btn.bp6-button { flex: none; min-width: 24px; color: var(--muted); }
+.git-shortcuts { width: min(320px, calc(100vw - 32px)); padding: 10px 12px; font-size: 12px; }
+.git-shortcuts h4 { margin: 0 0 8px; font-size: 12px; font-weight: 600; color: var(--text); }
+.git-shortcuts dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: baseline; gap: 5px 12px; margin: 0; }
+.git-shortcuts dt { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; color: var(--muted); font-size: 11px; }
+.git-shortcuts dd { margin: 0; color: var(--text); }
+.git-shortcuts kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px solid var(--line-strong); border-radius: 4px; background: var(--panel-2); color: var(--text); font: 11px/1.35 var(--code-font); text-align: center; }
 .git-inspector-refs { display: inline-flex; gap: 4px; flex: 0 1 auto; min-width: 0; overflow: hidden; }
 .git-inspector-refs .git-ref { flex: 0 1 auto; }
 .git-hash { display: inline-flex; align-items: center; gap: 5px; flex: none; height: 22px; padding: 0 6px; border: 0; border-radius: 5px; background: var(--panel-2); color: var(--muted); cursor: pointer; }
@@ -153,8 +162,8 @@
 .git-hash code { padding: 0; background: none; box-shadow: none; color: inherit; font-size: 11.5px; }
 .git-detail { position: relative; flex: 0 1 330px; min-width: 200px; padding: 10px 12px; overflow: auto; border-right: 1px solid var(--line); background: var(--panel); font-size: 12px; user-select: text; }
 .git-detail > h3 { margin: 0; font-size: 13px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
-.git-detail-message { margin: 6px 0 0; padding: 0; background: none; box-shadow: none; color: var(--text); font: 12px/1.5 var(--bp-typography-family-default); white-space: pre-wrap; overflow-wrap: anywhere; }
-.git-detail dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 3px 12px; margin: 8px 0 0; }
+.git-detail-message { margin: 8px 0 0; padding: 8px 0 0; border-top: 1px solid var(--line); background: none; box-shadow: none; color: var(--text); font: 12px/1.5 var(--bp-typography-family-default); white-space: pre-wrap; overflow-wrap: anywhere; }
+.git-detail dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 3px 12px; margin: 7px 0 0; }
 .git-detail dt { color: var(--muted); }
 .git-detail dd strong { font-weight: 500; }
 .git-detail dd { display: flex; flex-wrap: wrap; gap: 0 8px; min-width: 0; margin: 0; overflow-wrap: anywhere; }
@@ -231,7 +240,7 @@
 @container (max-width: 700px) {
   .git-row-author { display: none; }
   .git-bar { flex-wrap: wrap; }
-  .git-search { flex-basis: 100%; max-width: none; }
+  .git-search { flex: 1 1 calc(100% - 36px); max-width: none; }
 }
 @container (max-width: 460px) {
   .git-modes button span { display: none; }
@@ -239,5 +248,8 @@
   /* The subject is what a row is read for: the labels leave it room, and the cloud alone says that a remote has the branch. */
   .git-row .git-ref { max-width: 120px; }
   .git-row .git-ref-remote > span { display: none; }
-  .git-row-text { min-width: 64px; }
+  .git-row-text { min-width: 40px; }
+}
+@container (max-width: 320px) {
+  .git-row-time { display: none; }
 }

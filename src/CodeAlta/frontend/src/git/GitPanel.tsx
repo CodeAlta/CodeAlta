@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Button, HTMLSelect, NonIdealState, Switch } from "@blueprintjs/core";
 import { projectGit, worktrees as worktreesApi, type WorkspaceSession } from "#neoastra";
 import { ActivitySpinner } from "../ActivitySpinner";
@@ -150,17 +150,28 @@ export function GitPanel({ tab, projectName, epoch, visible, active, onActivate,
   const banner = context && <GitBanner context={context} git={git} notice={notice} onDismiss={() => setNotice(null)} onOpenConflict={openConflict} />;
   const branchTitle = overview ? t(overview.detached ? "Detached at {branch}" : "Branch {branch}", { branch: overview.branch ?? "" }) : "";
   const refreshLabel = t("Refresh");
-  return <div ref={root} className="git-panel" data-mode={mode}>
+  const toggleRefs = useCallback(() => { if (narrow) setRefsOver(shown => !shown); else update({ refsVisible: !preferences.refsVisible }); }, [narrow, preferences.refsVisible, update]);
+  function panelKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || modalDialogOpen()) return;
+    if (event.key !== "1" && event.key !== "2") return;
+    const target = event.target instanceof HTMLElement ? event.target : null;
+    if (target?.closest('input, textarea, select, [contenteditable=true], .monaco-editor, [role="menu"]')) return;
+    event.preventDefault(); event.stopPropagation();
+    const next = event.key === "1" ? "changes" : "history";
+    choose(next);
+    if (next === "changes") requestAnimationFrame(() => root.current?.querySelector<HTMLElement>('.git-view[data-view="changes"] .changes-rows[tabindex], .git-view[data-view="changes"] button')?.focus({ preventScroll: true }));
+  }
+  return <div ref={root} className="git-panel" data-mode={mode} onKeyDown={panelKeyDown}>
     {made.changes && <div className="git-view" data-view="changes" hidden={history}>
       <ProjectChangesPanel tab={tab} projectName={projectName} epoch={epoch} visible={visible && !history} active={active && !history} onActivate={onActivate} onOpenFile={onOpenFile} request={focus} sessions={sessions}
-        onWorktreesChanged={() => { void git.refresh(); onWorktreesChanged?.(); }} onOpenSession={onOpenSession} api={api} trees={trees} lead={lead} tools={tools} banner={banner} refreshKey={git.done} onRefresh={() => void git.refresh()}
+        onWorktreesChanged={() => { void git.refresh(); onWorktreesChanged?.(); }} onOpenSession={onOpenSession} api={api} trees={trees} lead={lead} tools={history ? null : tools} banner={banner} refreshKey={git.done} onRefresh={() => void git.refresh()}
         onCheckout={folder => { if (!sameFolder(folder, checkout) && folder !== checkout) { setCheckout(folder); setShownRef(null); setNotice(null); } }} /></div>}
     {made.history && <section className="git-view changes-panel" data-view="history" hidden={!history} data-active={active} aria-label={`${t("History")} · ${projectName ?? tab.projectPath}`} {...{ [changeKeysAttribute]: "" }}
       onFocusCapture={onActivate} onPointerDownCapture={onActivate}>
       <header className="changes-header">
         {lead}
         <Button variant="minimal" size="small" className="changes-side-toggle" icon={<AppIcon name="sidebar" size={15} />} active={refsShown} aria-expanded={refsShown}
-          aria-label={t(refsShown ? "Hide the branches" : "Show the branches")} title={t(refsShown ? "Hide the branches" : "Show the branches")} onClick={() => { if (narrow) setRefsOver(!refsOver); else update({ refsVisible: !preferences.refsVisible }); }} />
+          aria-label={t(refsShown ? "Hide the branches" : "Show the branches")} title={`${t(refsShown ? "Hide the branches" : "Show the branches")} (b)`} onClick={toggleRefs} />
         <span className="changes-project" title={overview?.root ?? tab.projectPath}>
           <span className="changes-project-icon"><AppIcon name="changes" size={15} /></span><strong>{projectName ?? t("Unavailable project")}</strong>
           {worktree && <span className="changes-worktree" title={worktree.path}><AppIcon name="worktree" size={13} />{worktree.name}</span>}
@@ -168,15 +179,15 @@ export function GitPanel({ tab, projectName, epoch, visible, active, onActivate,
         {overview?.branch && epoch && <BranchSwitcher epoch={epoch} projectId={tab.projectId} worktree={checkout} className="changes-branch" placement="bottom-start" api={trees} title={`${branchTitle}\n${t("Switch branch")}`} onSwitched={() => void git.refresh(true)}>
           <AppIcon name="branch" size={13} /><span>{overview.branch}</span></BranchSwitcher>}
         <span className="changes-spacer" />
-        {tools}
+        {history ? tools : null}
         <Switch className="changes-auto" checked={changesPreferences.autoRefresh} label={t("Auto-refresh")} title={t("Auto-refresh")} onChange={event => updateChanges({ autoRefresh: event.currentTarget.checked })} />
-        <Button variant="minimal" size="small" className="changes-refresh" icon={git.busy ? <ActivitySpinner size={14} /> : <AppIcon name="refresh" size={14} />} aria-label={refreshLabel} title={refreshLabel} disabled={!epoch} onClick={() => void git.refresh(true)} />
+        <Button variant="minimal" size="small" className="changes-refresh" icon={git.busy ? <ActivitySpinner size={14} /> : <AppIcon name="refresh" size={14} />} aria-label={refreshLabel} title={`${refreshLabel} (r)`} disabled={!epoch} onClick={() => void git.refresh(true)} />
       </header>
       {banner}
       {repositories && <label className="changes-repository"><span>{t("Repository")}</span><HTMLSelect value={repository?.root ?? ""} onChange={event => showCheckout(event.target.value)}>
         {!repository && <option disabled value="">{t("Repository")}</option>}
         {repositories.map(item => <option key={item.root} value={item.root}>{item.path} · {item.changedFiles ?? "?"}</option>)}</HTMLSelect></label>}
-      {context ? <HistoryView key={place} api={api} epoch={epoch} tab={tab} projectName={projectName} checkout={checkout} git={git} context={context} preferences={preferences} update={update} visible={visible && history} refsShown={refsShown} onRefsClose={narrow ? () => setRefsOver(false) : null} shownRef={shownRef} onShownRef={setShownRef}
+      {context ? <HistoryView key={place} api={api} epoch={epoch} tab={tab} projectName={projectName} checkout={checkout} git={git} context={context} preferences={preferences} update={update} visible={visible && history} refsShown={refsShown} onRefsClose={narrow ? () => setRefsOver(false) : null} onToggleRefs={toggleRefs} shownRef={shownRef} onShownRef={setShownRef}
         isShown={item => checkoutShown(item, checkout)} onMenu={openMenu} onOpenFile={onOpenFile}
         uncommittedActions={<><Button size="small" disabled={!!heldBy(context.overview, t) || !git.uncommitted} onClick={() => setDialog({ kind: "stash" })}>{t("Stash…")}</Button>
           <Button size="small" intent="primary" disabled={!!heldBy(context.overview, t) || !git.uncommitted} onClick={() => setDialog({ kind: "commit", amend: false })}>{t("Commit…")}</Button></>} />

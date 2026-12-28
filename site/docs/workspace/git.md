@@ -55,7 +55,7 @@ The graph shows the newest commits first. Each branch has a line of its own colo
 - **All branches**, **Current branch**, or **Show only this branch** in the menu of a branch choose what the graph shows. **First parent** follows only the main line: a merge stands for the commits it brought.
 - Click a commit for its message, author, parents and changed files, with the diff of each. Click its hash to copy it, and a parent to go to it.
 - Right-click a commit to check it out, create a branch or a tag there, cherry-pick or revert it, reset the branch to it, or start an [interactive rebase](#interactive-rebase).
-- `Up`, `Down`, `Page Up`, `Page Down`, `Home` and `End` move in the list; `Shift+F10` opens the menu of the commit.
+- `Up`/`Down` (or `j`/`k`), `Page Up`, `Page Down`, `Home` and `End` move in the list; `p` (`Shift+P` for a merge's second parent) goes to a parent commit; `[`/`]` (or `Alt+Left`/`Alt+Right`) step back and forward through visited commits; `h` jumps to `HEAD`, `u` to uncommitted changes, `/` focuses search, `c`/`Shift+C` copies the hash or subject, `b` toggles the sidebar, `m` expands the commit inspector, `r` refreshes, `f` fetches, `1`/`2` switches between Changes and History, `Shift+F10` opens the commit menu, and `?` shows the shortcuts.
 
 ### Search the commits
 
@@ -93,7 +93,7 @@ The **Workspace** popover above the prompt copies the name of the branch, fetche
 
 ## Interactive rebase
 
-**Interactive rebase from here…** in the menu of a commit rewrites the commits of the current branch, from that commit to the last one. Drag the commits, or use the arrows, to change their order, and choose what happens to each:
+**Interactive rebase from here…** in the menu of a commit rewrites the commits of the current branch, from that commit to the last one. Drag the commits, use the arrows, or press `Alt+Up`/`Alt+Down` to reorder and `P`, `R`, `S`, `F` or `D` to choose what happens to each:
 
 | Choice | Effect |
 | --- | --- |

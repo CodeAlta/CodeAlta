@@ -108,6 +108,7 @@ export function InteractiveRebaseDialog({ host, dialog }: { host: GitDialogHost;
           })}
         </ol>
         <p className="git-form-about">{t("Squash and fixup join a commit to the one below it; fixup leaves its message out.")}</p>
+        <p className="git-form-about">{t("Drag or press Alt+Up / Alt+Down to reorder; P, R, S, F or D to pick an action.")}</p>
         <Checkbox checked={autostash} disabled={work.busy} label={t("Set aside changes that are not committed, and put them back after")} onChange={event => setAutostash(event.currentTarget.checked)} />
         {plan!.merges > 0 && <Callout intent="warning" compact>{t("The merges among these commits are left out: their commits are put in one line.")}</Callout>}
         {published > 0 && <Callout intent="warning" compact>{t("Some of these commits were pushed: after the rebase the branch has to be force pushed, and others who work on it are affected.")}</Callout>}

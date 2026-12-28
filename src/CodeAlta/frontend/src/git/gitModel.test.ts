@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { pushAction } from "./gitCommands";
-import { actionRequest, badgesByCommit, defaultGitPreferences, filterNames, gitStatusText, nameTree, noSearch, parseSearch, restoreGitPreferences, searchField, splitRemoteBranch, type GitOverview } from "./gitModel";
+import { actionRequest, badgesByCommit, defaultGitPreferences, emptyTrail, filterNames, gitStatusText, nameTree, noSearch, parseSearch, pushTrail, restoreGitPreferences, searchField, splitRemoteBranch, stepTrail, type GitOverview } from "./gitModel";
 
 test("a search is words, an author and a path", () => {
   assert.deepEqual(parseSearch("  "), noSearch);
@@ -64,4 +64,27 @@ test("preferences that were not stored whole read as the defaults", () => {
   assert.equal(restoreGitPreferences(() => "{"), defaultGitPreferences);
   assert.deepEqual(restoreGitPreferences(() => '{"mode":"history","refsWidth":9,"closed":["tags",4],"pull":"other"}'),
     { ...defaultGitPreferences, mode: "history", refsWidth: 170, closed: ["tags"] });
+});
+
+test("commit navigation trail steps back and forward, drops forward branch, and stays bounded", () => {
+  let trail = pushTrail(pushTrail(pushTrail(emptyTrail, "a"), "b"), "c");
+  assert.deepEqual(trail, { items: ["a", "b", "c"], index: 2 });
+  assert.equal(pushTrail(trail, "c"), trail);
+  const back1 = stepTrail(trail, -1);
+  assert.equal(back1.id, "b");
+  const back2 = stepTrail(back1.trail, -1);
+  assert.equal(back2.id, "a");
+  assert.equal(stepTrail(back2.trail, -1).id, null);
+  const fwd = stepTrail(back2.trail, 1);
+  assert.equal(fwd.id, "b");
+  // Pushing from the middle truncates forward history.
+  const branched = pushTrail(fwd.trail, "d");
+  assert.deepEqual(branched, { items: ["a", "b", "d"], index: 2 });
+  assert.equal(stepTrail(branched, 1).id, null);
+  // Trail stays capped at 100 entries.
+  trail = emptyTrail;
+  for (let i = 0; i < 120; i++) trail = pushTrail(trail, `c${i}`);
+  assert.equal(trail.items.length, 100);
+  assert.equal(trail.items[0], "c20");
+  assert.equal(trail.items[99], "c119");
 });

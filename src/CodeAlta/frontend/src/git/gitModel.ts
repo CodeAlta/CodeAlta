@@ -18,6 +18,26 @@ export type HistoryQuery = Readonly<{ scope: HistoryScope; firstParent: boolean;
 export const noSearch: HistorySearch = Object.freeze({ words: Object.freeze([]), author: null, path: null });
 export const searching = (search: HistorySearch) => search.words.length > 0 || search.author !== null || search.path !== null;
 
+/** Commits visited in the history, for stepping back and forward as in a browser. */
+export type CommitTrail = Readonly<{ items: readonly string[]; index: number }>;
+export const emptyTrail: CommitTrail = Object.freeze({ items: Object.freeze([]), index: -1 });
+const trailLimit = 100;
+
+/** Adds `id` after the current place in `trail`, dropping any forward commits ahead of it. */
+export function pushTrail(trail: CommitTrail, id: string): CommitTrail {
+  if (trail.index >= 0 && trail.items[trail.index] === id) return trail;
+  const next = [...trail.items.slice(0, trail.index + 1), id];
+  const trimmed = next.length > trailLimit ? next.slice(next.length - trailLimit) : next;
+  return { items: trimmed, index: trimmed.length - 1 };
+}
+
+/** Moves one commit back (`-1`) or forward (`1`) along `trail`. */
+export function stepTrail(trail: CommitTrail, delta: -1 | 1): Readonly<{ trail: CommitTrail; id: string | null }> {
+  const next = trail.index + delta;
+  if (next < 0 || next >= trail.items.length) return { trail, id: null };
+  return { trail: { items: trail.items, index: next }, id: trail.items[next] };
+}
+
 const searchTextLimit = 200, searchWordLimit = 12;
 
 /**

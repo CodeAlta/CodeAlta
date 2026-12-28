@@ -356,4 +356,20 @@ export const gitMessages = {
   "The repository has too many branches and tags to list them all: some are missing here.": ["El repositorio tiene demasiadas ramas y etiquetas para mostrarlas todas: aquí faltan algunas.", "Le dépôt a trop de branches et d’étiquettes pour toutes les lister : il en manque ici.", "Das Repository hat zu viele Branches und Tags, um alle aufzulisten: Hier fehlen einige.", "ブランチとタグが多すぎるため、すべては表示できません。一部はここにありません。", "仓库的分支和标签过多，无法全部列出：此处缺少一部分。"],
   "More files changed than are listed: a commit made here leaves the others out.": ["Cambiaron más archivos de los que se muestran: un commit hecho aquí deja fuera los demás.", "Plus de fichiers ont changé que ceux listés : un commit fait ici laisse les autres de côté.", "Es wurden mehr Dateien geändert als aufgelistet: Ein Commit von hier lässt die übrigen aus.", "一覧にあるよりも多くのファイルが変更されています。ここでのコミットに残りは含まれません。", "更改的文件多于列出的文件：在此提交不会包含其余文件。"],
   "A commit needs a message.": ["Un commit necesita un mensaje.", "Un commit a besoin d’un message.", "Ein Commit braucht eine Nachricht.", "コミットにはメッセージが必要です。", "提交需要消息。"],
+
+  // Keyboard shortcuts.
+  "Keyboard shortcuts": ["Atajos de teclado", "Raccourcis clavier", "Tastenkürzel", "キーボード ショートカット", "键盘快捷键"],
+  "Previous commit": ["Commit anterior", "Commit précédent", "Vorheriger Commit", "前のコミット", "上一个提交"],
+  "Next commit": ["Commit siguiente", "Commit suivant", "Nächster Commit", "次のコミット", "下一个提交"],
+  "Move through the commits": ["Moverse por los commits", "Parcourir les commits", "Durch die Commits bewegen", "コミット間を移動", "在提交间移动"],
+  "Go to parent commit": ["Ir al commit padre", "Aller au commit parent", "Zum Eltern-Commit gehen", "親コミットへ移動", "转到父提交"],
+  "Second parent of a merge": ["Segundo padre de una fusión", "Second parent d’une fusion", "Zweiter Eltern-Commit eines Merges", "マージの 2 番目の親", "合并的第二个父提交"],
+  "Back or forward": ["Atrás o adelante", "Précédent ou suivant", "Zurück oder vor", "戻る / 進む", "后退或前进"],
+  "Jump to HEAD": ["Ir a HEAD", "Aller à HEAD", "Zu HEAD springen", "HEAD へ移動", "跳转到 HEAD"],
+  "Show uncommitted changes": ["Mostrar cambios sin confirmar", "Afficher les modifications non validées", "Nicht committete Änderungen anzeigen", "未コミットの変更を表示", "显示未提交的更改"],
+  "Copy hash or subject": ["Copiar hash o asunto", "Copier le hash ou le sujet", "Hash oder Betreff kopieren", "ハッシュまたは件名をコピー", "复制哈希或主题"],
+  "Toggle the sidebar": ["Mostrar u ocultar la barra lateral", "Afficher ou masquer la barre latérale", "Seitenleiste ein-/ausblenden", "サイドバーを切り替え", "切换侧边栏"],
+  "Expand or restore the commit": ["Ampliar o restaurar el commit", "Agrandir ou restaurer le commit", "Commit vergrößern oder wiederherstellen", "コミット表示を拡大または元に戻す", "展开或还原提交"],
+  "Switch Changes and History": ["Cambiar entre Cambios e Historial", "Basculer entre Modifications et Historique", "Zwischen Änderungen und Verlauf wechseln", "変更と履歴を切り替え", "在更改和历史之间切换"],
+  "Drag or press Alt+Up / Alt+Down to reorder; P, R, S, F or D to pick an action.": ["Arrastra o pulsa Alt+Arriba / Alt+Abajo para reordenar; P, R, S, F o D para elegir una acción.", "Glissez ou appuyez sur Alt+Haut / Alt+Bas pour réordonner ; P, R, S, F ou D pour choisir une action.", "Ziehen oder Alt+Hoch / Alt+Runter zum Umordnen; P, R, S, F oder D für eine Aktion.", "ドラッグまたは Alt+上 / Alt+下 で並べ替え、P・R・S・F・D で操作を選択します。", "拖动或按 Alt+上 / Alt+下 重新排序；按 P、R、S、F 或 D 选择操作。"],
 } satisfies Record<string, Row>;

@@ -156,7 +156,9 @@ export function CommitList({ commits, rows, uncommitted, badges, head, selected,
       return;
     }
     if (event.key === "Enter") { if (chosen >= 0) { event.preventDefault(); onOpen(); } return; }
-    const next = event.key === "ArrowDown" ? chosen + 1 : event.key === "ArrowUp" ? chosen < 0 ? 0 : chosen - 1 : event.key === "PageDown" ? chosen + page : event.key === "PageUp" ? chosen - page
+    const next = event.key === "ArrowDown" || event.key === "j" && !event.shiftKey ? chosen + 1
+      : event.key === "ArrowUp" || event.key === "k" && !event.shiftKey ? chosen < 0 ? 0 : chosen - 1
+      : event.key === "PageDown" ? chosen + page : event.key === "PageUp" ? chosen - page
       : event.key === "Home" ? 0 : event.key === "End" ? count - 1 : null;
     if (next === null) return;
     event.preventDefault();

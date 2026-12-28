@@ -388,4 +388,61 @@ test("a list that is cut says so, and worktrees are made only of the project", o
   assert.equal(await evaluate(`!!${found(".session-tab-popup [role=menuitem]", "Create a worktree here…")}`), false);
 });
 
+test("keyboard shortcuts navigate parents, back/forward, HEAD, sidebar, maximize, mode and help", options, async () => {
+  await open();
+  await settled();
+  await evaluate("document.querySelector('.git-list').focus()");
+  // j/k move through rows: uncommitted -> Merge the parser
+  await key("j", 74); await key("j", 74);
+  await until("document.querySelector('.git-detail h3')?.textContent === 'Merge the parser'", "j moves to Merge the parser");
+  // Metadata (Author/Parents) sits above the commit message body.
+  assert.equal(await evaluate("document.querySelector('.git-detail dl').compareDocumentPosition(document.querySelector('.git-detail-message')) & Node.DOCUMENT_POSITION_FOLLOWING"), 4, "metadata precedes body");
+  // p jumps to first parent, [ and ] step back and forward, Alt+ArrowLeft steps back, Shift+P jumps to second parent.
+  await key("p", 80);
+  await until("document.querySelector('.git-detail h3')?.textContent === 'Change 1'", "p jumps to first parent");
+  await key("[", 219);
+  await until("document.querySelector('.git-detail h3')?.textContent === 'Merge the parser'", "[ goes back");
+  await key("]", 221);
+  await until("document.querySelector('.git-detail h3')?.textContent === 'Change 1'", "] goes forward");
+  await key("ArrowLeft", 37, 1);
+  await until("document.querySelector('.git-detail h3')?.textContent === 'Merge the parser'", "Alt+Left goes back");
+  await key("P", 80, 8);
+  await until("document.querySelector('.git-detail h3')?.textContent === 'Parse the words'", "Shift+P jumps to second parent");
+  // h jumps to HEAD, u jumps to uncommitted changes.
+  await key("h", 72);
+  await until("document.querySelector('.git-detail h3')?.textContent === 'Merge the parser'", "h jumps to HEAD");
+  await key("u", 85);
+  await until("document.querySelector('.git-inspector-bar strong')?.textContent === 'Uncommitted changes'", "u selects uncommitted changes");
+  // m toggles maximize, b toggles sidebar, ? toggles shortcuts popover.
+  await key("m", 77);
+  await until("document.querySelector('.git-history')?.dataset.maximized === 'true'", "m maximizes inspector");
+  await key("m", 77);
+  await until("!document.querySelector('.git-history')?.dataset.maximized", "m restores inspector");
+  await key("b", 66);
+  await until("!document.querySelector('.git-side')", "b hides sidebar");
+  await key("b", 66);
+  await until("!!document.querySelector('.git-side')", "b shows sidebar");
+  await key("?", 191, 8);
+  await until("!!document.querySelector('.git-shortcuts')", "? opens shortcuts help");
+  await key("Escape", 27);
+  await until("!document.querySelector('.git-shortcuts')", "Escape closes shortcuts help");
+  // 1/2 switch Changes and History modes directly from the keyboard.
+  await key("1", 49);
+  await until("document.querySelector('.git-panel')?.dataset.mode === 'changes'", "1 switches to Changes");
+  await until("document.querySelector('.git-view[data-view=\"changes\"]')?.contains(document.activeElement)", "focus moves to Changes");
+  await key("2", 50);
+  await until("document.querySelector('.git-panel')?.dataset.mode === 'history'", "2 switches back to History");
+});
+
+test("a narrow pane keeps commit subjects from overlapping the time column", options, async () => {
+  await open(undefined, "", { width: 280, height: 600 });
+  await settled();
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('.git-row-subject')).overflow"), "hidden");
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('.git-row-time')).display"), "none");
+  await open(undefined, "", { width: 380, height: 600 });
+  await settled();
+  const overlap = await evaluate<boolean>("(() => { const row = document.querySelectorAll('.git-row')[1]; const subj = row.querySelector('.git-row-subject').getBoundingClientRect(); const time = row.querySelector('.git-row-time').getBoundingClientRect(); return subj.right > time.left + 1; })()");
+  assert.equal(overlap, false, "subject must not overlap time column");
+});
+
 test("the page had no error", options, () => assert.deepEqual(problems, []));
