@@ -589,6 +589,60 @@ public sealed class SessionRuntimeServiceTests
     }
 
     [TestMethod]
+    public async Task ChangeProcessEnvironment_WhenCallbackThrowsAfterMutatingEnvironment_StillAdvancesRevision()
+    {
+        using var temp = new TempDirectory();
+        var providerId = new ModelProviderId("partial-reload");
+        var recorder = new BlockingProviderRuntime.Recorder();
+        var registry = new ModelProviderRegistry();
+        registry.RegisterOrReplace(
+            new ModelProviderDescriptor(providerId, "Partial Reload") { DefaultModelId = "model-a" },
+            () => new BlockingProviderRuntime(providerId, recorder));
+        await using var hub = new AgentHub(registry, temp.Path);
+        await using var runtime = CreateRuntime(temp.Path, hub);
+        var session = CreateSession("session-1", providerId, temp.Path);
+        session.ModelId = "model-a";
+        var options = CreateOptions(providerId, temp.Path, model: "model-a");
+        var first = await runtime.EnsureCoordinatorSessionAsync(session, options).ConfigureAwait(false);
+        var envName = $"ALTA_TEST_PARTIAL_{Guid.NewGuid():N}";
+        try
+        {
+            Assert.ThrowsExactly<InvalidOperationException>(() => runtime.ChangeProcessEnvironment(() =>
+            {
+                Environment.SetEnvironmentVariable(envName, "mutated");
+                throw new InvalidOperationException("Failed partway through.");
+            }));
+
+            var second = await runtime.EnsureCoordinatorSessionAsync(session, options).ConfigureAwait(false);
+            Assert.AreNotEqual(first, second);
+            Assert.AreEqual(2, recorder.ResumeCount);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(envName, null);
+        }
+    }
+
+    [TestMethod]
+    public async Task DeleteSession_ClearsSessionVariables()
+    {
+        using var temp = new TempDirectory();
+        var providerId = new ModelProviderId("delete-session-vars");
+        var registry = new ModelProviderRegistry();
+        registry.RegisterOrReplace(new ModelProviderDescriptor(providerId, "Delete Session Vars"), () => new BlockingProviderRuntime(providerId, new BlockingProviderRuntime.Recorder()));
+        await using var hub = new AgentHub(registry, temp.Path);
+        await using var runtime = CreateRuntime(temp.Path, hub);
+        var session = CreateSession("session-delete-vars", providerId, temp.Path);
+        await runtime.EnsureCoordinatorSessionAsync(session, CreateOptions(providerId, temp.Path)).ConfigureAwait(false);
+        Assert.IsTrue(runtime.SetSessionVariable(session.SessionId, "TEMP_TOOL", "v1"));
+        Assert.AreEqual("v1", (await runtime.GetSessionProcessEnvironmentAsync(session.SessionId).ConfigureAwait(false)).Get("TEMP_TOOL"));
+
+        var outcome = await runtime.DeleteOwnedCatalogSessionAsync(session.SessionId, null, temp.Path, session.Title).ConfigureAwait(false);
+        Assert.AreEqual("ok", outcome);
+        Assert.IsNull((await runtime.GetSessionProcessEnvironmentAsync(session.SessionId).ConfigureAwait(false)).Get("TEMP_TOOL"));
+    }
+
+    [TestMethod]
     public async Task EnsureCoordinatorSessionAsync_UsesPendingAgentPromptFromLiveToolForStaleSessionState()
     {
         using var temp = new TempDirectory();

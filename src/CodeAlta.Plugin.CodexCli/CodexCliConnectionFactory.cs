@@ -51,20 +51,7 @@ internal sealed class CodexCliProcessConnectionFactory(Logger? logger) : ICodexC
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(messageHandler);
-        var environment = new Dictionary<string, string?>(StringComparer.Ordinal);
-        foreach (var name in RemovedVariables)
-        {
-            environment[name] = null;
-        }
-
-        // The traces of CodeAlta cover the runs of the app-server: it does not report them a second time.
-        OpenTelemetryEnvironment.HideFromAgent(environment);
-        foreach (var (name, value) in request.Environment)
-        {
-            environment[name] = value;
-        }
-
-        environment["CODEX_HOME"] = request.Home;
+        var environment = BuildEnvironment(request, OperatingSystem.IsWindows(), Path.PathSeparator, System.Environment.GetEnvironmentVariable);
         CodexAppServerProcess process;
         if (request.Host is { } host)
         {
@@ -82,12 +69,6 @@ internal sealed class CodexCliProcessConnectionFactory(Logger? logger) : ICodexC
         }
         else
         {
-            if (request.Command.PathDirectory is { } pathDirectory && !environment.ContainsKey("PATH"))
-            {
-                // What the package puts on the PATH of its commands (rg), before the PATH of CodeAlta.
-                environment["PATH"] = pathDirectory + Path.PathSeparator + System.Environment.GetEnvironmentVariable("PATH");
-            }
-
             process = CodexAppServerProcess.Start(new CodexAppServerStartInfo
             {
                 FileName = request.Command.FileName,
@@ -99,6 +80,32 @@ internal sealed class CodexCliProcessConnectionFactory(Logger? logger) : ICodexC
 
         return await CodexAppServerClient.ConnectAsync(process, CodexCliClientInfo.CreateInitialize(), messageHandler, request.InitializeTimeout, logger, cancellationToken)
             .ConfigureAwait(false);
+    }
+
+    internal static Dictionary<string, string?> BuildEnvironment(CodexCliConnectionRequest request, bool windows, char pathSeparator, Func<string, string?> processVariable)
+    {
+        var environment = new Dictionary<string, string?>(windows ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        foreach (var name in RemovedVariables)
+        {
+            environment[name] = null;
+        }
+
+        // The traces of CodeAlta cover the runs of the app-server: it does not report them a second time.
+        OpenTelemetryEnvironment.HideFromAgent(environment);
+        foreach (var (name, value) in request.Environment)
+        {
+            environment[name] = value;
+        }
+
+        environment["CODEX_HOME"] = request.Home;
+        if (request.Host is null && request.Command.PathDirectory is { Length: > 0 } pathDirectory)
+        {
+            // What the package puts on the PATH of its commands (rg), before the session/provider PATH or the PATH of CodeAlta.
+            var basePath = environment.TryGetValue("PATH", out var configuredPath) ? configuredPath : processVariable("PATH");
+            environment["PATH"] = string.IsNullOrEmpty(basePath) ? pathDirectory : pathDirectory + pathSeparator + basePath;
+        }
+
+        return environment;
     }
 
     // The package of the pinned app-server (its executable and its tools), else the folder of the program the user

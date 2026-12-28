@@ -71,11 +71,42 @@ public sealed partial class SessionRuntimeService
             {
                 ObjectDisposedException.ThrowIf(_disposed, this);
                 return _sandboxWorkers ??= new SessionSandboxWorkers(SandboxBackend ?? new MxcSandboxBackend(), WorkerCommandLine,
-                    revision => SandboxHostDiscovery.Current(EffectiveSandboxDataRoot, [_catalogOptions.GlobalRoot, _catalogOptions.StateRoot], ProcessEnvironmentAt(revision))
-                        with { WithheldValues = SandboxWithheldValues ?? [] },
+                    _ => SandboxHostDiscovery.Current(EffectiveSandboxDataRoot, [_catalogOptions.GlobalRoot, _catalogOptions.StateRoot])
+                        with { WithheldValues = new WithheldSandboxValues(this) },
                     CurrentReservedPorts);
             }
         }
+    }
+
+    // Live view of every secret value that must never enter a sandbox: configured vault secrets plus secret values from
+    // the current process environment and every earlier or later reloaded revision.
+    private sealed class WithheldSandboxValues(SessionRuntimeService runtime) : IReadOnlyCollection<string>
+    {
+        private List<string> Snapshot()
+        {
+            var values = new HashSet<string>(StringComparer.Ordinal);
+            if (runtime.SandboxWithheldValues is { } configured)
+            {
+                foreach (var value in configured)
+                {
+                    if (value.Length > 0) values.Add(value);
+                }
+            }
+
+            foreach (var value in runtime._environmentSecretValues.Keys) values.Add(value);
+            foreach (var (name, value) in CodeAlta.Core.Processes.SystemEnvironment.GetProcessVariables())
+            {
+                if (SandboxPolicyBuilder.IsSecretName(name) && value.Length >= 6) values.Add(value);
+            }
+
+            return [.. values];
+        }
+
+        public int Count => Snapshot().Count;
+
+        public IEnumerator<string> GetEnumerator() => Snapshot().GetEnumerator();
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     /// <summary>Gets whether the sandbox can run on this computer, and what it can do here.</summary>

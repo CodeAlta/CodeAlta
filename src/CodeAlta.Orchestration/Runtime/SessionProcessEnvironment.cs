@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using CodeAlta.Agent;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Secrets;
+using CodeAlta.Sandbox;
 
 namespace CodeAlta.Orchestration.Runtime;
 
@@ -35,15 +36,45 @@ public static class SessionProcessEnvironment
     /// <param name="value">Its value, as written: text, with <c>${env:NAME}</c> for a variable of the application.</param>
     /// <returns>What is wrong, or <see langword="null"/>.</returns>
     public static string? VariableProblem(string? name, string? value)
+        => VariableProblem(name, value, secretVariables: null);
+
+    /// <summary>Tells what is wrong with a variable a session sets for itself, refusing references to variables known to carry secrets.</summary>
+    /// <param name="name">The name of the variable.</param>
+    /// <param name="value">Its value, as written: text, with <c>${env:NAME}</c> for a variable of the application.</param>
+    /// <param name="secretVariables">Names of variables of the session's identity assigned from secrets; <see langword="null"/> for none.</param>
+    /// <returns>What is wrong, or <see langword="null"/>.</returns>
+    public static string? VariableProblem(string? name, string? value, IReadOnlyCollection<string>? secretVariables)
     {
+        if (name is null || !SpaceJiraIdentity.IsVariableName(name))
+            return $"'{name}' is not the name of a variable: letters, digits and _.";
+        if (IsCodeAltaManaged(name)) return $"{name} is given by CodeAlta.";
         // The user names the secrets a session gets, in its project or its space: a session does not take one by itself, and
         // one it would write here stays in its conversation.
-        if (name is not null && value is not null && (SecretReferences.Find(value).Any(static reference => reference.Kind != SecretReferenceKind.Environment)
-            || (SpaceCliProfile.IsSecretName(name) && SpaceCliProfile.References(value).Count == 0)))
-            return $"A session gives {name} text and ${{env:NAME}} only, and never a secret: the user sets a secret in the environment of the project (Settings > Secrets and environment).";
-        if (SpaceCliProfile.VariableProblem(name, value) is { } problem) return problem;
-        return name!.StartsWith("CODEALTA_", StringComparison.OrdinalIgnoreCase) || NameComparer.Equals(name, AgentVariable) ? $"{name} is given by CodeAlta." : null;
+        if (IsSecretVariableName(name))
+            return $"{name} may hold a secret: a session cannot set a secret; the user sets it in the environment of the project (Settings > Secrets and environment).";
+        if (value is not null)
+        {
+            for (var start = value.IndexOf("${", StringComparison.Ordinal); start >= 0; start = value.IndexOf("${", start + 2, StringComparison.Ordinal))
+            {
+                if (!SecretReferences.TryReadAt(value, start, out var reference, out _))
+                    return $"The value of {name}: ${{...}} is only ${{env:NAME}}, a variable of the session's environment.";
+                if (reference.Kind != SecretReferenceKind.Environment)
+                    return $"A session gives {name} text and ${{env:NAME}} only, and never a secret: the user sets a secret in the environment of the project (Settings > Secrets and environment).";
+                if (IsSecretVariableName(reference.Name) || (secretVariables is not null && secretVariables.Contains(reference.Name, StringComparer.OrdinalIgnoreCase)))
+                    return $"The value of {name} cannot read {reference.Name}, which may hold a secret: the user sets a secret in the environment of the project (Settings > Secrets and environment).";
+                if (IsCodeAltaManaged(reference.Name))
+                    return $"The value of {name} cannot read {reference.Name}, which is given by CodeAlta.";
+            }
+        }
+
+        return SpaceCliProfile.VariableProblem(name, value);
     }
+
+    private static bool IsSecretVariableName(string name)
+        => SpaceCliProfile.IsSecretName(name) || SandboxPolicyBuilder.IsSecretName(name);
+
+    private static bool IsCodeAltaManaged(string name)
+        => name.StartsWith("CODEALTA_", StringComparison.OrdinalIgnoreCase) || NameComparer.Equals(name, AgentVariable);
 
     /// <summary>Gives the value of a variable a session sets for itself, as a shell does: with what it names as it is now.</summary>
     /// <param name="value">The value, as written, without problem (<see cref="VariableProblem"/>).</param>

@@ -104,6 +104,69 @@ public sealed class SystemEnvironmentTests
         Assert.IsFalse(system.Process.ContainsKey("CODEALTA_HOME"));
     }
 
+    [TestMethod]
+    public void Reload_RemovesPathWhenAllSavedEntriesAreRemovedAndLauncherAddedNone()
+    {
+        var system = new FakeSystem
+        {
+            Machine = [new("Path", @"C:\Windows;C:\old")],
+            User = [new("PATH", @"C:\me")],
+            Process = { ["Path"] = @"C:\Windows;C:\old;C:\me" },
+        };
+        var environment = system.Create();
+
+        (system.Machine, system.User) = ([], []);
+        var result = environment.Reload(null);
+
+        CollectionAssert.AreEqual(new[] { "Path" }, result.Removed.ToArray());
+        Assert.IsFalse(system.Process.ContainsKey("Path"));
+        Assert.IsFalse(environment.Reload(null).HasChanges);
+    }
+
+    [TestMethod]
+    [DataRow(@"C:\Windows;C:\Tools", @"%PATH%;C:\me", @"C:\Windows;C:\Tools;C:\me")]
+    [DataRow(@"C:\Windows;C:\Tools;", @"C:\first;%Path%;C:\last", @"C:\first;C:\Windows;C:\Tools;C:\last")]
+    public void Reload_DoesNotDuplicateMachinePathWhenExpandableUserPathReferencesPath(string machine, string user, string expected)
+    {
+        var system = new FakeSystem
+        {
+            Machine = [new("Path", machine)],
+            User = [new("Path", user, Expands: true)],
+            Process = { ["Path"] = @"C:\Windows" },
+        };
+        var environment = system.Create();
+
+        environment.Reload(null);
+
+        system.AssertProcess(("Path", expected));
+    }
+
+    [TestMethod]
+    public void Reload_WhenSetterThrowsPartwayThrough_KeepsOwnershipOfAppliedChangesAndUnreachedRemovals()
+    {
+        var system = new FakeSystem
+        {
+            Machine = [new("OLD", "before")],
+            Process = { ["OLD"] = "before" },
+        };
+        var environment = system.Create();
+
+        system.Machine = [new("ADDED_OK", "one"), new("FAIL_SET", "two")];
+        system.ThrowOnSet = "FAIL_SET";
+        Assert.ThrowsExactly<InvalidOperationException>(() => environment.Reload(null));
+        Assert.AreEqual("one", system.Process["ADDED_OK"]);
+        Assert.AreEqual("before", system.Process["OLD"]);
+
+        // On the next reload, ADDED_OK is removed from the system and OLD is still gone: both are removed from the process.
+        system.ThrowOnSet = null;
+        system.Machine = [];
+        var result = environment.Reload(null);
+
+        CollectionAssert.AreEqual(new[] { "ADDED_OK", "OLD" }, result.Removed.ToArray());
+        Assert.IsFalse(system.Process.ContainsKey("ADDED_OK"));
+        Assert.IsFalse(system.Process.ContainsKey("OLD"));
+    }
+
     private sealed class FakeSystem
     {
         public StoredVariable[] Machine { get; set; } = [];
@@ -112,12 +175,16 @@ public sealed class SystemEnvironmentTests
 
         public bool Unreadable { get; set; }
 
+        public string? ThrowOnSet { get; set; }
+
         public Dictionary<string, string> Process { get; } = new(StringComparer.OrdinalIgnoreCase);
 
         public SystemEnvironment Create() => new(["CODEALTA_HOME"], () => Unreadable ? null : new StoredEnvironment(Machine, User),
             () => new Dictionary<string, string>(Process, StringComparer.OrdinalIgnoreCase),
             (name, value) =>
             {
+                if (ThrowOnSet is not null && name.Equals(ThrowOnSet, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException($"Setter failed for {name}.");
                 if (value is null) Process.Remove(name);
                 else Process[name] = value;
             });

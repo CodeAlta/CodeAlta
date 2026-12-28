@@ -111,6 +111,23 @@ public sealed class OpenTelemetryEnvironmentTests
     }
 
     [TestMethod]
+    public void TheCodexAppServer_PreservesWindowsPathOverrideWhenPrependingPackagePathDirectory()
+    {
+        var request = new CodexCliConnectionRequest(
+            new CodexAppServerCommand(@"C:\tools\codex\codex.exe", ["app-server"], @"C:\tools\codex\bin", IsPinned: true),
+            @"C:\home\.codex",
+            new Dictionary<string, string> { ["Path"] = @"C:\VulkanSDK\Bin;C:\Windows\System32" },
+            @"C:\work",
+            TimeSpan.FromSeconds(30));
+
+        var environment = CodexCliProcessConnectionFactory.BuildEnvironment(request, windows: true, ';', static _ => @"C:\ProcessOnly");
+
+        Assert.AreEqual(@"C:\tools\codex\bin;C:\VulkanSDK\Bin;C:\Windows\System32", environment["Path"]);
+        Assert.AreEqual(@"C:\tools\codex\bin;C:\VulkanSDK\Bin;C:\Windows\System32", environment["PATH"]);
+        Assert.AreEqual(1, environment.Keys.Count(static key => key.Equals("PATH", StringComparison.OrdinalIgnoreCase)));
+    }
+
+    [TestMethod]
     public void CopilotStdio_ReceivesACleanEnvironmentAndKeepsProviderOverrides()
     {
         using var scope = new VariablesScope((Endpoint, "http://collector:4318"), (ServiceName, "ci"), ("CODEX_HOME", "other"), ("CLAUDECODE", "1"));

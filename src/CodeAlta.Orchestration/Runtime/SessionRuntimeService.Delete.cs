@@ -20,6 +20,7 @@ public sealed partial class SessionRuntimeService
     {
         ForgetArtifactViewNote(sessionId);
         ForgetAbortState(sessionId);
+        lock (_environmentGate) _sessionVariables.TryRemove(sessionId, out _);
         try { SessionDeleted?.Invoke(sessionId); }
         catch (Exception) { /* The session is deleted whatever a listener does. */ }
     }

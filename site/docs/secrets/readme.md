@@ -53,9 +53,9 @@ A program reads the environment variables of the system when it starts. After an
 
 - A value saved in Windows, for the computer or for your account, replaces the one CodeAlta has. A variable you deleted there is removed.
 - Variables that came from what started CodeAlta, such as a terminal, stay. So do the folders it added to `Path`, and the proxy set in **Settings > Network**.
-- New sessions, jobs and terminals get the new variables at once. An open session gets them at the first prompt you send while it is idle: its agent program and MCP servers then start again, which ends the commands the agent left running in the background, and the conversation goes on. A running turn and the prompts in its queue keep the old ones, and so do programs that already run.
+- New sessions, jobs, terminals and unsandboxed built-in shell commands started afterwards inherit the reloaded variables at once. Already-running programs — an open session's agent program, MCP servers, sandbox worker, running commands and terminals — keep the environment they started with. An open session reattaches at the first prompt you send while it is idle: its agent program, MCP servers and sandbox then start again with the reloaded variables (which ends commands the agent left running in the background), and the conversation goes on; a running turn and the prompts in its queue stay on the current attachment.
 - An API key a provider reads from an environment variable is read again when you run `alta provider refresh`.
-- A session whose commands you review, or a sandboxed one, cannot run the command: use the button.
+- A session whose commands you review, whose shell is turned off, or a sandboxed one cannot run the command: use the button.
 
 On macOS and Linux the button and the command are not available yet: restart CodeAlta there, or [set the variable in a session](#set-a-variable-in-one-session).
 
@@ -67,7 +67,7 @@ Ask the agent to run `alta environment set NAME VALUE` to give its own session a
 - The jobs and terminals the session starts get the variable at once. Its agent and its commands get it at the first prompt you send while the session is idle, when the agent program starts again. MCP servers do not get it.
 - It goes over the project environment, and stays after a reload of the system variables.
 - Secrets are refused: set them in the [project environment](#project-environment).
-- A session whose commands you review, or a sandboxed one, cannot set a variable this way. It sets it in the command that needs it, where you see it.
+- A session whose commands you review, whose shell is turned off, or a sandboxed one cannot set a variable this way. It sets it in the command that needs it, where you see it.
 
 ## Limit a secret to projects
 

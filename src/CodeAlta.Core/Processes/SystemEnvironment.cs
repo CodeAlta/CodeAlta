@@ -93,9 +93,12 @@ public sealed class SystemEnvironment
     /// <returns>The variables; those of the process alone where the system cannot be read.</returns>
     public Dictionary<string, string> GetCurrentVariables()
     {
-        var process = _readProcess();
-        if (_read?.Invoke() is not { } stored) return process;
-        lock (_gate) return Merge(process, _known, stored, _pinned).Variables;
+        if (_read is null) return _readProcess();
+        lock (_gate)
+        {
+            var process = _readProcess();
+            return _read() is { } stored ? Merge(process, _known, stored, _pinned).Variables : process;
+        }
     }
 
     /// <summary>Applies the variables the system has now to this process: the programs it starts afterwards inherit them.</summary>
@@ -113,16 +116,41 @@ public sealed class SystemEnvironment
             var (variables, known) = Merge(process, _known, stored, _pinned);
             adjust?.Invoke(variables);
             var updated = new List<string>();
-            foreach (var (name, value) in variables)
+            var removed = new List<string>();
+            var nextKnown = new Dictionary<string, string>(_known, StringComparer.OrdinalIgnoreCase);
+            try
             {
-                if (_pinned.Contains(name) || (process.TryGetValue(name, out var current) && current == value)) continue;
-                _set(name, value);
-                updated.Add(name);
+                foreach (var (name, value) in variables)
+                {
+                    if (_pinned.Contains(name) || (process.TryGetValue(name, out var current) && current == value))
+                    {
+                        if (known.TryGetValue(name, out var knownValue)) nextKnown[name] = knownValue;
+                        else nextKnown.Remove(name);
+                        continue;
+                    }
+
+                    _set(name, value);
+                    updated.Add(name);
+                    if (known.TryGetValue(name, out var appliedKnown)) nextKnown[name] = appliedKnown;
+                    else nextKnown.Remove(name);
+                }
+
+                foreach (var name in process.Keys.Where(name => !variables.ContainsKey(name)).ToList())
+                {
+                    _set(name, null);
+                    removed.Add(name);
+                    nextKnown.Remove(name);
+                }
+
+                _known = known;
+            }
+            catch
+            {
+                // Keep ownership aligned with the updates and removals that already mutated the process environment.
+                _known = nextKnown;
+                throw;
             }
 
-            var removed = process.Keys.Where(name => !variables.ContainsKey(name)).ToList();
-            foreach (var name in removed) _set(name, null);
-            _known = known;
             updated.Sort(StringComparer.OrdinalIgnoreCase);
             removed.Sort(StringComparer.OrdinalIgnoreCase);
             return new(SystemEnvironmentReloadStatus.Reloaded, updated, removed);
@@ -154,31 +182,55 @@ public sealed class SystemEnvironment
 
         var given = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var variable in saved.Values) given[variable.Name] = Resolve(variable, NoneActive());
-        // The path of a user comes after the one of the computer, not instead of it.
-        var path = string.Join(';', new[] { stored.Machine, stored.User }
-            .SelectMany(static scope => scope.Where(static variable => IsPath(variable.Name)))
-            .Select(variable => Resolve(variable, NoneActive()).TrimEnd(';')).Where(static value => value.Length > 0));
+        // The path of a user comes after the one of the computer, unless an expandable user Path already expands %PATH%.
+        var machinePathParts = stored.Machine.Where(static variable => IsPath(variable.Name))
+            .Select(variable => Resolve(variable, NoneActive()).Trim(';'))
+            .Where(static value => value.Length > 0).ToList();
+        var userExpandedMachinePath = false;
+        var userPathParts = stored.User.Where(static variable => IsPath(variable.Name))
+            .Select(variable => Resolve(variable, NoneActive(), () => userExpandedMachinePath = true).Trim(';'))
+            .Where(static value => value.Length > 0).ToList();
+        var path = userExpandedMachinePath
+            ? string.Join(';', userPathParts)
+            : string.Join(';', machinePathParts.Concat(userPathParts));
 
         foreach (var (name, value) in given)
         {
             if (!pinned.Contains(name) || !variables.TryGetValue(name, out var chosen) || string.IsNullOrWhiteSpace(chosen)) variables[name] = value;
         }
 
-        if (MergePath(variables.GetValueOrDefault(PathVariable), known.GetValueOrDefault(PathVariable), path) is { Length: > 0 } merged) variables[PathVariable] = merged;
+        var processPath = variables.GetValueOrDefault(PathVariable);
+        if (MergePath(processPath, known.GetValueOrDefault(PathVariable), path) is { } merged)
+        {
+            if (merged.Length > 0) variables[PathVariable] = merged;
+            else if (processPath is { Length: > 0 } && !pinned.Contains(PathVariable)) variables.Remove(PathVariable);
+        }
         if (path.Length > 0) given[PathVariable] = path;
         return (variables, given);
 
-        string Resolve(StoredVariable variable, HashSet<string> active)
+        string Resolve(StoredVariable variable, HashSet<string> active, Action? onSelfReference = null)
         {
             if (!variable.Expands) return variable.Value;
             var entered = active.Add(variable.Name);
             var value = Expand(variable.Value, name =>
+            {
                 // A value of the user that names itself extends the one of the computer: %PATHEXT%;.PY
-                name.Equals(variable.Name, StringComparison.OrdinalIgnoreCase)
-                    ? stored.Machine.FirstOrDefault(other => other.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) is { Name: not null } below && below != variable ? Resolve(below, active) : null
-                : active.Contains(name) ? null
-                : saved.TryGetValue(name, out var other) ? Resolve(other, active)
-                : variables.GetValueOrDefault(name));
+                if (name.Equals(variable.Name, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (stored.Machine.FirstOrDefault(other => other.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) is { Name: not null } below && below != variable)
+                    {
+                        onSelfReference?.Invoke();
+                        var belowValue = Resolve(below, active);
+                        return IsPath(name) ? belowValue.TrimEnd(';') : belowValue;
+                    }
+
+                    return null;
+                }
+
+                return active.Contains(name) ? null
+                    : saved.TryGetValue(name, out var other) ? Resolve(other, active)
+                    : variables.GetValueOrDefault(name);
+            });
             if (entered) active.Remove(variable.Name);
             return value;
         }

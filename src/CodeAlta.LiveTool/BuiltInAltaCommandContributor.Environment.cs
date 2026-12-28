@@ -1,3 +1,4 @@
+using CodeAlta.Agent;
 using CodeAlta.Catalog;
 using CodeAlta.Core.Processes;
 using CodeAlta.Orchestration.Runtime;
@@ -19,7 +20,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         reload.Add(async (_, _) => await HandleEnvironmentReloadAsync(context).ConfigureAwait(false));
         AddHelpText(reload,
             "It prints an `alta.environment.reloaded` record with the names of the variables that were updated (added or changed) and removed, never their values.",
-            "What starts afterwards has the new variables: sessions, jobs, terminals. An open session, this one included, gets them at the first prompt it receives while it is idle; a running turn and the prompts of its queue keep the old ones. To use them at once in this session, start the command with `alta job start`.",
+            "New sessions, jobs, terminals, and unsandboxed built-in shell commands started afterwards inherit the new variables at once. Already-running programs (an open session's agent program, MCP servers, sandbox worker, running commands and terminals) keep the environment they started with: an open session reattaches at the first prompt it receives while it is idle, while a running turn and the prompts of its queue stay on the current attachment. To run a command with the new variables at once in an external agent session, use `alta job start`.",
             "A saved value replaces the one CodeAlta has. Variables and Path folders that came from the program that started CodeAlta stay.",
             "An API key that a provider reads from a variable is read again by `alta provider refresh`.",
             "It is not available on macOS and Linux yet.");
@@ -71,7 +72,20 @@ internal sealed partial class BuiltInAltaCommandContributor
         if (!unset)
         {
             if (SessionProcessEnvironment.VariableProblem(variable, value) is { } problem) return UsageError(context, "usage.invalidVariable", problem, path);
-            var environment = await runtime.GetSessionProcessEnvironmentAsync(sessionId, context.CancellationToken).ConfigureAwait(false);
+            var environment = AgentProcessEnvironment.Empty;
+            if (SpaceCliProfile.References(value!).Count > 0)
+            {
+                var identity = await runtime.GetSessionIdentityAsync(sessionId, context.CancellationToken).ConfigureAwait(false);
+                if (identity.SharedSecretVariables.Count > 0 || identity.ProjectSecretVariables.Count > 0)
+                {
+                    IReadOnlyCollection<string> secretVariables = [.. identity.SharedSecretVariables, .. identity.ProjectSecretVariables];
+                    if (SessionProcessEnvironment.VariableProblem(variable, value, secretVariables) is { } secretProblem)
+                        return UsageError(context, "usage.invalidVariable", secretProblem, path);
+                }
+
+                environment = await runtime.GetSessionProcessEnvironmentAsync(sessionId, context.CancellationToken).ConfigureAwait(false);
+            }
+
             value = SessionProcessEnvironment.ResolveValue(value!, environment, out var missing);
             if (value is null) return UsageError(context, "usage.unknownVariable", $"{missing}, which the value names, is not set.", path);
         }

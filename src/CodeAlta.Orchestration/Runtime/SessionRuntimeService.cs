@@ -52,9 +52,10 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     private readonly ConcurrentDictionary<string, RemoteControlRequest> _remoteControlWanted = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _identityGate = new();
     private readonly HashSet<string> _newSessionIds = new(StringComparer.OrdinalIgnoreCase);
-    // How many times the environment of the application changed (ChangeProcessEnvironment), and what it was before each change.
+    // How many times the environment of the application changed (ChangeProcessEnvironment), and every secret value
+    // observed in the process environment across revisions so sandboxes withhold secrets from earlier and later revisions.
     private readonly Lock _environmentGate = new();
-    private readonly Dictionary<long, IReadOnlyDictionary<string, string>> _earlierEnvironments = [];
+    private readonly ConcurrentDictionary<string, byte> _environmentSecretValues = new(StringComparer.Ordinal);
     private long _environmentRevision;
     // The variables the sessions set for themselves (SetSessionVariable), until the application ends.
     private readonly ConcurrentDictionary<string, ImmutableSortedDictionary<string, string>> _sessionVariables = new(StringComparer.OrdinalIgnoreCase);
@@ -201,6 +202,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         };
         _events.Published = PulseSettlement;
         _managedPolicies.Changed += OnManagedPolicyChanged;
+        RecordEnvironmentSecrets(SystemEnvironment.GetProcessVariables());
     }
 
     // A state written to a journal (a prompt queued or sent, a mode, an archive) is in the row of its session: the listing
@@ -1052,18 +1054,43 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(change);
         lock (_environmentGate)
         {
-            // A sandbox may start later for a session of before: it keeps out the secrets the application had then.
+            // Keep secret values from before and after the change so a sandbox starting for any revision withholds them.
             var before = SystemEnvironment.GetProcessVariables();
-            if (!change()) return;
-            _earlierEnvironments[_environmentRevision] = before;
-            Volatile.Write(ref _environmentRevision, _environmentRevision + 1);
+            RecordEnvironmentSecrets(before);
+            var changed = false;
+            try
+            {
+                changed = change();
+            }
+            finally
+            {
+                var after = SystemEnvironment.GetProcessVariables();
+                RecordEnvironmentSecrets(after);
+                // Even if the change threw partway through after mutating some variables, advance the revision.
+                if (changed || !SameVariables(before, after))
+                    Volatile.Write(ref _environmentRevision, _environmentRevision + 1);
+            }
         }
     }
 
-    // The variables the application had at a revision of its environment.
-    internal IReadOnlyDictionary<string, string> ProcessEnvironmentAt(long revision)
+    private void RecordEnvironmentSecrets(IReadOnlyDictionary<string, string> variables)
     {
-        lock (_environmentGate) return _earlierEnvironments.GetValueOrDefault(revision) ?? SystemEnvironment.GetProcessVariables();
+        foreach (var (name, value) in variables)
+        {
+            if (CodeAlta.Sandbox.SandboxPolicyBuilder.IsSecretName(name) && value.Length >= 6) _environmentSecretValues.TryAdd(value, 0);
+        }
+    }
+
+    private static bool SameVariables(Dictionary<string, string> before, Dictionary<string, string> after)
+    {
+        if (before.Count != after.Count) return false;
+        foreach (var (name, value) in before)
+        {
+            if (!after.TryGetValue(name, out var current) || !string.Equals(value, current, StringComparison.Ordinal))
+                return false;
+        }
+
+        return true;
     }
 
     /// <summary>

@@ -4522,27 +4522,136 @@ public sealed partial class AltaLiveToolTests
         foreach (var (name, value, code) in new[]
                  {
                      ("DEPLOY_TOKEN", "typed", "usage.invalidVariable"),
+                     ("DEPLOY_TOKEN", "${env:PATH}", "usage.invalidVariable"),
+                     ("MY_CREDENTIAL", "typed", "usage.invalidVariable"),
+                     ("BW_SESSION", "typed", "usage.invalidVariable"),
                      ("HARMLESS", "${secret:DEPLOY_KEY}", "usage.invalidVariable"),
+                     ("HARMLESS", "${var:DEPLOY_URL}", "usage.invalidVariable"),
+                     ("HARMLESS", "${env:OPENAI_API_KEY}", "usage.invalidVariable"),
+                     ("HARMLESS", "${env:MY_CREDENTIAL}", "usage.invalidVariable"),
+                     ("HARMLESS", "${env:BW_SESSION}", "usage.invalidVariable"),
+                     ("HARMLESS", "${env:CODEALTA_HOME}", "usage.invalidVariable"),
+                     ("HARMLESS", "${env:AI_AGENT}", "usage.invalidVariable"),
                      ("CODEALTA_HOME", "elsewhere", "usage.invalidVariable"),
                      ("HARMLESS", "${env:ALTA_TEST_NOT_SET}", "usage.unknownVariable"),
                  })
         {
             var refused = await dispatcher.InvokeAsync(["environment", "set", name, value], caller: caller).ConfigureAwait(false);
-            Assert.AreEqual(AltaExitCodes.Usage, refused.ExitCode, name);
-            StringAssert.Contains(refused.Stdout, code, name);
+            Assert.AreEqual(AltaExitCodes.Usage, refused.ExitCode, $"{name}={value}");
+            StringAssert.Contains(refused.Stdout, code, $"{name}={value}");
+        }
+
+        // An invalid ${...} reference does not claim ${secret:NAME} or ${var:NAME} are allowed here.
+        foreach (var invalidReference in new[] { "${foo:BAR}", "${env:bad-name}" })
+        {
+            var refused = await dispatcher.InvokeAsync(["environment", "set", "HARMLESS", invalidReference], caller: caller).ConfigureAwait(false);
+            Assert.AreEqual(AltaExitCodes.Usage, refused.ExitCode, invalidReference);
+            StringAssert.Contains(refused.Stdout, "usage.invalidVariable", invalidReference);
+            StringAssert.Contains(refused.Stdout, "${env:NAME}", invalidReference);
+            Assert.IsFalse(refused.Stdout.Contains("${secret:NAME}", StringComparison.Ordinal), refused.Stdout);
+            Assert.IsFalse(refused.Stdout.Contains("${var:NAME}", StringComparison.Ordinal), refused.Stdout);
         }
 
         var noSession = await dispatcher.InvokeAsync(["environment", "set", "SDK_ROOT", "x"], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
         StringAssert.Contains(noSession.Stdout, "usage.missingSession");
         Assert.IsFalse(AltaSandboxGate.Allows("alta environment set"));
+        Assert.IsFalse(AltaSandboxGate.Allows("alta environment unset"));
+        Assert.IsFalse(AltaSandboxGate.Allows("alta environment reload"));
 
         Assert.AreEqual(AltaExitCodes.Success, (await dispatcher.InvokeAsync(["environment", "unset", "SDK_ROOT"], caller: caller).ConfigureAwait(false)).ExitCode);
         Assert.IsNull(await ValueAsync(caller, "SDK_ROOT").ConfigureAwait(false));
+
+        // The shell is turned off for this session: environment changes are refused too.
+        var noShell = CreateDispatcher(new AltaServiceCollection()
+            .Add(options)
+            .Add(new ProjectCatalog(options))
+            .Add(new SessionViewCatalog(options))
+            .Add<IAltaSystemEnvironment>(new UnchangedSystemEnvironment())
+            .Add(runtime)
+            .Add(new AltaDisabledTools((_, _) => Task.FromResult<IReadOnlySet<string>>(new HashSet<string>(StringComparer.Ordinal) { "shell_command" }))));
+        foreach (var arguments in new string[][] { ["environment", "set", "SDK_ROOT", "x"], ["environment", "unset", "PATH"], ["environment", "reload"] })
+        {
+            var denied = await noShell.InvokeAsync(arguments, caller: caller).ConfigureAwait(false);
+            Assert.AreEqual(AltaExitCodes.PolicyDenied, denied.ExitCode, string.Join(' ', arguments));
+            StringAssert.Contains(denied.Stdout, "environment.shellDisabled", string.Join(' ', arguments));
+        }
 
         // The user reviews the commands: they do not run with variables the user did not see.
         var reviewed = CreateDispatcher(services.Add(new AltaCommandReviewPolicy(AcceptsCommands: false)));
         foreach (var arguments in new string[][] { ["environment", "set", "SDK_ROOT", "x"], ["environment", "unset", "PATH"], ["environment", "reload"] })
             Assert.AreEqual(AltaExitCodes.PolicyDenied, (await reviewed.InvokeAsync(arguments, caller: caller).ConfigureAwait(false)).ExitCode, string.Join(' ', arguments));
+    }
+
+    [TestMethod]
+    public async Task EnvironmentSet_RefusesSharedSecretVariableReferencesFromSessionIdentity()
+    {
+        using var root = TempDirectory.Create();
+        var options = new CatalogOptions { GlobalRoot = root.Path };
+        var projectCatalog = new ProjectCatalog(options);
+        var projectPath = Path.Combine(root.Path, "secret-project");
+        Directory.CreateDirectory(Path.Combine(projectPath, ".alta"));
+        await File.WriteAllTextAsync(Path.Combine(projectPath, ".alta", "config.toml"),
+            """
+            [env]
+            SHARED_BRIDGE = "${secret:SHARED_SERVICE_KEY}"
+            SAFE_FLAG = "enabled"
+            """).ConfigureAwait(false);
+        var project = await projectCatalog.UpsertFromPathAsync(projectPath).ConfigureAwait(false);
+        var providerId = new ModelProviderId("environment-secret-ref");
+        var registry = new ModelProviderRegistry();
+        registry.RegisterOrReplaceSessionRuntime(new ModelProviderDescriptor(providerId, "Environment Secret Ref"), () => new StatefulProviderRuntime(providerId));
+        var sessionViewCatalog = new SessionViewCatalog(options);
+        var secrets = new InMemorySecretLookup(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["SHARED_SERVICE_KEY"] = "super-secret-value" });
+        await using var runtime = new SessionRuntimeService(
+            new AgentHub(registry),
+            new AgentSessionCatalog(sessionViewCatalog.JournalStore.CreateSessionStore()),
+            projectCatalog,
+            sessionViewCatalog,
+            new AgentInstructionTemplateProvider(new SkillCatalog(), options),
+            options)
+        {
+            Identities = new SessionIdentityResolver(
+                new SpaceCatalog(projectCatalog),
+                _ => new CodeAlta.Catalog.Secrets.SecretReferenceResolver(Environment.GetEnvironmentVariable, [secrets]),
+                new CodeAltaConfigStore(options),
+                new SessionSecretEnvironments()),
+        };
+        var dispatcher = CreateDispatcher(new AltaServiceCollection()
+            .Add(options)
+            .Add(projectCatalog)
+            .Add(sessionViewCatalog)
+            .Add<IAltaSystemEnvironment>(new UnchangedSystemEnvironment())
+            .Add(runtime));
+        var created = await dispatcher.InvokeAsync(["session", "create", "--project", project.Id, "--provider", providerId.Value], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Success, created.ExitCode, created.Stdout);
+        var caller = new AltaCallerIdentity
+        {
+            Kind = "agent",
+            SourceSessionId = ReadJsonLines(created.Stdout).Single(static line => line.GetProperty("type").GetString() == "alta.session.created").GetProperty("sessionId").GetString()!,
+        };
+
+        var refused = await dispatcher.InvokeAsync(["environment", "set", "HARMLESS", "${env:SHARED_BRIDGE}"], caller: caller).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Usage, refused.ExitCode, refused.Stdout);
+        StringAssert.Contains(refused.Stdout, "usage.invalidVariable");
+
+        var allowed = await dispatcher.InvokeAsync(["environment", "set", "HARMLESS", "${env:SAFE_FLAG}"], caller: caller).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Success, allowed.ExitCode, allowed.Stdout);
+        Assert.AreEqual("enabled", (await runtime.GetSessionProcessEnvironmentAsync(caller.SourceSessionId!).ConfigureAwait(false)).Get("HARMLESS"));
+    }
+
+    private sealed class InMemorySecretLookup(Dictionary<string, string> secrets) : CodeAlta.Catalog.Secrets.ISecretLookup
+    {
+        public string Scope => "machine";
+
+        public bool TryGetSecret(string name, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out string? value) => secrets.TryGetValue(name, out value);
+
+        public bool TryGetVariable(string name, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out string? value)
+        {
+            value = null;
+            return false;
+        }
+
+        public IReadOnlyCollection<string> GetSecretValues() => secrets.Values;
     }
 
     private sealed class UnchangedSystemEnvironment : IAltaSystemEnvironment
