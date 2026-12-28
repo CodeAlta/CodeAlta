@@ -4,7 +4,7 @@ import type { HistoryResponse } from "#neoastra";
 import { reconcileTimeline } from "../reconcileTimeline";
 import { groupTimelineTools } from "../toolGroups";
 import { groupEntryTypes } from "../timelineEmphasis/timelineEmphasis";
-import { activityDuration, activityExpanded, activityHolds, activityPromptOffset, activitySummary, foldTimeline, rowShows, stepName, thoughtHeadline, type TimelineBlock } from "./activityFold";
+import { activityDenials, activityDuration, activityExpanded, activityHolds, activityPromptOffset, activitySummary, foldTimeline, rowShows, stepName, thoughtHeadline, type TimelineBlock } from "./activityFold";
 
 type Entry = HistoryResponse["entries"][number];
 const entry = (offset: string, overrides: Partial<Entry> = {}): Entry => ({ offset, eventType: "contentCompleted", providerId: "provider",
@@ -152,4 +152,24 @@ test("activityPromptOffset reports the first persisted background-job prompt fol
   const plain = fold([prompt("1"), call("2", "a")]);
   if (plain[1].kind !== "activity") return assert.fail("expected folded activity");
   assert.equal(activityPromptOffset(plain[1].groups), null);
+});
+
+test("activityDenials collects user-denied and outside-sandbox-denied tool calls and activityHolds matches their replies", () => {
+  const deniedOutside = entry("3", { eventType: "activity", kind: "ToolCall", activityId: "d1", contentId: null, name: "shell_command", phase: "Failed",
+    text: "shell_command did not run: the user did not allow it to run outside the sandbox. The user said: you should already have access to api.github.com",
+    tool: { primary: "python3 -c 'import urllib'", isCommand: true, output: "shell_command did not run: the user did not allow it to run outside the sandbox.", outputLines: 1, outputBytes: 144, exitCode: null, added: null, removed: null, fields: [] } as unknown as Entry["tool"] });
+  const deniedWrite = entry("4", { eventType: "activity", kind: "ToolCall", activityId: "d2", contentId: null, name: "write_file", phase: "Failed",
+    text: "write_file was not run. The user denied this action in CodeAlta. The user said: edit tmp/out.txt instead",
+    tool: { primary: "src/app.ts", isCommand: false, output: null, outputLines: 0, outputBytes: null, exitCode: null, added: null, removed: null, fields: [] } as unknown as Entry["tool"] });
+  const normalFailure = call("5", "f1", "Failed", "npm test");
+  const blocks = fold([prompt("1"), call("2", "ok", "Completed", "git status"), deniedOutside, deniedWrite, normalFailure]);
+  const activity = blocks[1];
+  if (activity.kind !== "activity") return assert.fail("an activity");
+  const denials = activityDenials(activity.groups);
+  assert.equal(denials.length, 2, "normal tool failures are excluded");
+  assert.deepEqual(denials.map(d => [d.title, d.denial]), [
+    ["shell_command", { by: "user", outsideSandbox: true, feedback: "you should already have access to api.github.com" }],
+    ["write_file", { by: "user", outsideSandbox: false, feedback: "edit tmp/out.txt instead" }],
+  ]);
+  assert.equal(activityHolds(activity.groups, /api\.github\.com/giu), true);
 });

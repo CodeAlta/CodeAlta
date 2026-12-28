@@ -83,7 +83,7 @@ internal sealed partial class CopilotSdkSession
         };
         var answer = await run.OnPermissionRequest(prompt with { RequiresUserDecision = requiresUser, DenialTakesFeedback = true }, turn.Token).ConfigureAwait(false);
         if (answer.Source == AgentPermissionDecisionSource.Unattended || answer.Kind == AgentPermissionDecisionKind.Cancel || (requiresUser && answer.Source != AgentPermissionDecisionSource.User)) return PermissionDecision.UserNotAvailable();
-        var decision = answer.Kind is AgentPermissionDecisionKind.AllowOnce or AgentPermissionDecisionKind.AllowAlways or AgentPermissionDecisionKind.AllowForSession ? PermissionDecision.ApproveOnce() : PermissionDecision.Reject(answer.UserFeedback ?? answer.Reason);
+        var decision = answer.Kind is AgentPermissionDecisionKind.AllowOnce or AgentPermissionDecisionKind.AllowAlways or AgentPermissionDecisionKind.AllowForSession ? PermissionDecision.ApproveOnce() : PermissionDecision.Reject(answer.DescribeDenial());
         if (answer.Source == AgentPermissionDecisionSource.User)
             decision.DecisionContext = new() { Source = PermissionDecisionSource.HumanResponse, ResponseCapability = PermissionResponseCapability.Interactive, Outcome = PermissionDecisionOutcome.PromptedUser, Surface = PermissionDecisionSurface.Sdk };
         return decision;
