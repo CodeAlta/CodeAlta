@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { memoryStore } from "./api";
 import type { WorkItem } from "./contract";
-import { linksProjectItem, parseWorkHash, plansFolderOfItems, workCommands, workDay, workDoneText, workHash, workItemLink, workKindLabel, workSections, workStartHash, workStartable, workStatusLabel, workStatusTone } from "./workItems";
+import { linksProjectItem, parseWorkHash, plansFolderOfItems, readWorkStage, workCommands, workDay, workDoneText, workHash, workItemLink, workKindLabel, workStageCounts, workStageEmptyText, workStageItems, workStageKey, workStageLabel, workStages, workStartHash, workStartable, workStatusLabel, workStatusTone } from "./workItems";
 
 const item = (id: string, extra: Partial<WorkItem> = {}): WorkItem => ({
   projectId: "p1", project: "parser", kind: "task", id, shortId: id.slice(-4), title: `Title of ${id}`, summary: null, category: "problem", status: "pending", statusText: null,
@@ -33,15 +34,25 @@ test("an item says what it is and where it is as the desktop says it", () => {
   assert.equal(workStatusLabel(plan("in-progress", "running")), "In progress");
 });
 
-test("the list is in sections, what waits first, the newest first in each", () => {
-  const sections = workSections([
+test("each stage filters and orders its items newest first, reports counts, and remembers the last chosen stage", () => {
+  const all = [
     item("old", { created: "2026-10-01" }), item("b", { created: "2026-11-08", title: "B" }), item("a", { created: "2026-11-08", title: "A" }), item("undated", { created: null }),
     item("set-aside", { status: "later", stage: "later" }), item("doing", { stage: "running" }), item("plan", { kind: "plan", status: "approved", created: "2026-11-09" }),
-  ]);
-  assert.deepEqual(sections.map(section => [section.label, section.items.map(entry => entry.id)]), [
-    ["Inbox", ["plan", "a", "b", "old", "undated"]], ["In progress", ["doing"]], ["Backlog", ["set-aside"]],
-  ]);
-  assert.deepEqual(workSections([]), []);
+    item("closed-old", { status: "done", stage: "closed", created: "2026-09-01" }), item("closed-new", { kind: "plan", status: "done", stage: "closed", created: "2026-11-10" }),
+  ];
+  assert.deepEqual(workStages.map(workStageLabel), ["Inbox", "In progress", "Backlog", "Closed"]);
+  assert.deepEqual(workStageItems(all, "todo").map(entry => entry.id), ["plan", "a", "b", "old", "undated"]);
+  assert.deepEqual(workStageItems(all, "running").map(entry => entry.id), ["doing"]);
+  assert.deepEqual(workStageItems(all, "later").map(entry => entry.id), ["set-aside"]);
+  assert.deepEqual(workStageItems(all, "closed").map(entry => entry.id), ["closed-new", "closed-old"]);
+  assert.deepEqual(workStageItems([], "todo"), []);
+  assert.deepEqual(workStageCounts(all), { todo: 5, running: 1, later: 1, closed: 2 }, "counted from items when server omits counts");
+  assert.deepEqual(workStageCounts([], { todo: 3, running: 0, later: 1, closed: 4 }), { todo: 3, running: 0, later: 1, closed: 4 }, "prefers server counts");
+  for (const stage of workStages) assert.ok(workStageEmptyText(stage).length > 0, stage);
+  assert.equal(readWorkStage(memoryStore()), "todo");
+  assert.equal(readWorkStage(memoryStore({ [workStageKey]: "closed" })), "closed");
+  assert.equal(readWorkStage(memoryStore({ [workStageKey]: "later" })), "later");
+  assert.equal(readWorkStage(memoryStore({ [workStageKey]: "unknown" })), "todo");
 });
 
 test("an item offers what the desktop offers where it is, and asks again before what may delete its file", () => {

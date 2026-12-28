@@ -46,8 +46,76 @@ public sealed class MobileWorkItemsTests
         var calls = alta.Calls.Count;
         var kept = await api.WorkItemsAsync(["p2", "hidden", "--all"], default);
         CollectionAssert.AreEqual(new[] { "2026-10-01-tidy-k2m4" }, kept["items"]!.AsArray().Select(static item => (string?)item!["id"]).ToArray());
+        Assert.AreEqual((0, 0, 1, 0), ((int)kept["counts"]!["todo"]!, (int)kept["counts"]!["running"]!, (int)kept["counts"]!["later"]!, (int)kept["counts"]!["closed"]!));
         var asked = alta.Calls.Skip(calls).Select(static call => string.Join(' ', call.Args)).Where(static line => line.StartsWith("task", StringComparison.Ordinal) || line.StartsWith("plan", StringComparison.Ordinal)).ToArray();
-        CollectionAssert.AreEquivalent(new[] { "task list --project p2", "plan list --project p2" }, asked);
+        CollectionAssert.AreEquivalent(new[] { "task list --project p2 --status all", "plan list --project p2 --status all" }, asked);
+    }
+
+    [TestMethod]
+    public async Task TheList_SplitsOpenAndClosedItems_WithCountsForEveryStage()
+    {
+        var alta = Alta()
+            .Answer("task list --project p1",
+                Task(Parser, "p1"),
+                Task("2026-11-02-cache-the-tokens-w7c1", "p1", status: "in-progress", session: "runner"),
+                Task("2026-11-03-orphan-x1y2", "p1", status: "in-progress", session: "deleted"),
+                Task("2026-10-01-tidy-k2m4", "p1", status: "later"),
+                Task("2026-09-01-done-task-a1b2", "p1", status: "done", session: "closed-runner"),
+                Task("2026-09-02-dismissed-task-c3d4", "p1", status: "dismissed"))
+            .Answer("plan list --project p1",
+                Plan("2026-11-20-speed-up", "p1", "approved"),
+                Plan("2026-10-15-done-plan", "p1", "done"))
+            .Answer("session status runner", FakeAlta.Status("runner", "p1", "personal"));
+        var api = Api(alta);
+
+        var open = await api.WorkItemsAsync(["p1"], closed: false, default);
+        CollectionAssert.AreEquivalent(
+            new[] { Parser, "2026-11-02-cache-the-tokens-w7c1", "2026-11-03-orphan-x1y2", "2026-10-01-tidy-k2m4", "2026-11-20-speed-up" },
+            open["items"]!.AsArray().Select(static item => (string)item!["id"]!).ToArray());
+        Assert.AreEqual((3, 1, 1, 3),
+            ((int)open["counts"]!["todo"]!, (int)open["counts"]!["running"]!, (int)open["counts"]!["later"]!, (int)open["counts"]!["closed"]!));
+        Assert.IsFalse(alta.Calls.Any(static call => call.Args.Contains("closed-runner")), "listing open items never asks about closed items' runners");
+
+        var closed = await api.WorkItemsAsync(["p1"], closed: true, default);
+        var closedById = closed["items"]!.AsArray().ToDictionary(static item => (string)item!["id"]!, static item => item!.AsObject());
+        CollectionAssert.AreEquivalent(new[] { "2026-09-01-done-task-a1b2", "2026-09-02-dismissed-task-c3d4", "2026-10-15-done-plan" }, closedById.Keys.ToArray());
+        Assert.AreEqual(("done", "closed"), ((string?)closedById["2026-09-01-done-task-a1b2"]["status"], (string?)closedById["2026-09-01-done-task-a1b2"]["stage"]));
+        Assert.AreEqual(("dismissed", "closed"), ((string?)closedById["2026-09-02-dismissed-task-c3d4"]["status"], (string?)closedById["2026-09-02-dismissed-task-c3d4"]["stage"]));
+        Assert.AreEqual(("plan", "done", "closed"), ((string?)closedById["2026-10-15-done-plan"]["kind"], (string?)closedById["2026-10-15-done-plan"]["status"], (string?)closedById["2026-10-15-done-plan"]["stage"]));
+        Assert.AreEqual((3, 1, 1, 3),
+            ((int)closed["counts"]!["todo"]!, (int)closed["counts"]!["running"]!, (int)closed["counts"]!["later"]!, (int)closed["counts"]!["closed"]!),
+            "opening directly on Closed still reports accurate counts for the open stages");
+    }
+
+    [TestMethod]
+    public async Task TheList_CapsOpenAndClosedSeparately_NewestFirst()
+    {
+        var openTasks = Enumerable.Range(0, 2).Select(static i => Task($"2026-11-1{i}-open-{i}-a00{i}", "p1")).ToArray();
+        var closedTasks = Enumerable.Range(0, MobileApi.MaximumWorkItems + 10)
+            .Select(static i =>
+            {
+                var record = Task($"2026-01-01-closed-{i:000}-c{i:000}", "p1", status: "done");
+                record["created"] = new DateOnly(2025, 1, 1).AddDays(i).ToString("yyyy-MM-dd");
+                return record;
+            }).ToArray();
+        var alta = Alta().Answer("task list --project p1", [.. closedTasks, .. openTasks]);
+        var api = Api(alta);
+
+        // Even hundreds of closed items never push open items out of the 500-item cap or mark the open list truncated.
+        var open = await api.WorkItemsAsync(["p1"], closed: false, default);
+        Assert.AreEqual(2, open["items"]!.AsArray().Count);
+        Assert.IsFalse((bool)open["truncated"]!);
+        Assert.AreEqual((2, 0, 0, MobileApi.MaximumWorkItems + 10),
+            ((int)open["counts"]!["todo"]!, (int)open["counts"]!["running"]!, (int)open["counts"]!["later"]!, (int)open["counts"]!["closed"]!));
+
+        // The closed list caps at 500 newest-first while still reporting the full closed count.
+        var closed = await api.WorkItemsAsync(["p1"], closed: true, default);
+        var closedIds = closed["items"]!.AsArray().Select(static item => (string)item!["id"]!).ToArray();
+        Assert.AreEqual(MobileApi.MaximumWorkItems, closedIds.Length);
+        Assert.IsTrue((bool)closed["truncated"]!);
+        Assert.AreEqual(MobileApi.MaximumWorkItems + 10, (int)closed["counts"]!["closed"]!);
+        Assert.AreEqual((string)closedTasks[^1]["id"]!, closedIds[0], "newest closed item is kept first");
+        Assert.IsFalse(closedIds.Contains((string)closedTasks[0]["id"]!), "oldest closed items are the ones dropped");
     }
 
     [TestMethod]

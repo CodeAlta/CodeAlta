@@ -22,7 +22,17 @@ internal sealed partial class MobileApi
     /// </summary>
     /// <param name="projectIds">The projects the phone keeps to (the first <see cref="MobileSessions.MaximumProjects"/>), or null or none for every project.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    internal async Task<JsonObject> WorkItemsAsync(IReadOnlyList<string>? projectIds, CancellationToken cancellationToken)
+    internal Task<JsonObject> WorkItemsAsync(IReadOnlyList<string>? projectIds, CancellationToken cancellationToken)
+        => WorkItemsAsync(projectIds, closed: false, cancellationToken);
+
+    /// <summary>
+    /// The open or closed tasks and plans of the projects the phone keeps to (none: every project it sees), with the count of
+    /// every stage so the phone can switch between them without closed items crowding out the open list.
+    /// </summary>
+    /// <param name="projectIds">The projects the phone keeps to (the first <see cref="MobileSessions.MaximumProjects"/>), or null or none for every project.</param>
+    /// <param name="closed">True to return the closed items (done plans, and kept done or dismissed tasks); false for the open ones.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    internal async Task<JsonObject> WorkItemsAsync(IReadOnlyList<string>? projectIds, bool closed, CancellationToken cancellationToken)
     {
         var (projects, error) = await ReadProjectsAsync(cancellationToken).ConfigureAwait(false);
         var kept = (projectIds ?? []).Where(IsId).Distinct(StringComparer.OrdinalIgnoreCase).Take(MobileSessions.MaximumProjects).ToArray();
@@ -46,19 +56,51 @@ internal sealed partial class MobileApi
         // What a command answered for another project than the one asked is not the phone's.
         read.RemoveAll(static entry => !IsWorkItemId(MobileAlta.Text(entry.Record, "id"))
             || !string.Equals(MobileAlta.Text(entry.Record, "projectId"), entry.Project.Id, StringComparison.OrdinalIgnoreCase));
-        var truncated = read.Count > MaximumWorkItems;
-        if (truncated) read.RemoveRange(MaximumWorkItems, read.Count - MaximumWorkItems);
-        var runners = await RunnersAsync(read.Select(static entry => MobileAlta.Text(entry.Record, "sessionId")), cancellationToken).ConfigureAwait(false);
+
+        // Open and closed items are capped separately so closed items never push open ones out of the list.
+        var open = new List<(MobileProject Project, string Kind, JsonObject Record)>();
+        var closedItems = new List<(MobileProject Project, string Kind, JsonObject Record)>();
+        foreach (var entry in read)
+        {
+            if (IsClosedWorkItem(entry.Kind, entry.Record)) closedItems.Add(entry);
+            else open.Add(entry);
+        }
+
+        var source = closed ? closedItems : open;
+        var truncated = source.Count > MaximumWorkItems;
+        var selected = truncated ? [.. source.Order(NewestFirstComparer).Take(MaximumWorkItems)] : source;
+
+        // Check runners for every item returned and, when open items were not all selected, for open items whose stage depends on a runner.
+        var runnerIds = selected.Select(static entry => MobileAlta.Text(entry.Record, "sessionId"));
+        if (closed || truncated)
+        {
+            runnerIds = runnerIds.Concat(open.Where(static entry => NeedsRunnerForStage(entry.Kind, entry.Record))
+                .Select(static entry => MobileAlta.Text(entry.Record, "sessionId")));
+        }
+
+        var runners = await RunnersAsync(runnerIds, cancellationToken).ConfigureAwait(false);
+        int todo = 0, running = 0, later = 0;
+        foreach (var entry in open)
+        {
+            switch (StageOf(entry.Kind, entry.Record, runners))
+            {
+                case "running": running++; break;
+                case "later": later++; break;
+                default: todo++; break;
+            }
+        }
+
         return new JsonObject
         {
-            ["items"] = new JsonArray([.. read.Select(entry => (JsonNode)DescribeWorkItem(entry.Project, entry.Kind, entry.Record, runners))]),
+            ["items"] = new JsonArray([.. selected.Select(entry => (JsonNode)DescribeWorkItem(entry.Project, entry.Kind, entry.Record, runners))]),
+            ["counts"] = new JsonObject { ["todo"] = todo, ["running"] = running, ["later"] = later, ["closed"] = closedItems.Count },
             ["projects"] = new JsonArray([.. kept.Select(static project => (JsonNode)project)]), ["plansFolders"] = plansFolders, ["truncated"] = truncated, ["error"] = error,
         };
 
         async Task<(MobileProject Project, MobileAltaResult Tasks, MobileAltaResult Plans)> ReadAsync(MobileProject project)
         {
-            var listedTasks = MobileAlta.RunLongAsync(alta, ["task", "list", "--project", project.Id], MaximumWorkItemBytes, cancellationToken);
-            var listedPlans = MobileAlta.RunLongAsync(alta, ["plan", "list", "--project", project.Id], MaximumWorkItemBytes, cancellationToken);
+            var listedTasks = MobileAlta.RunLongAsync(alta, ["task", "list", "--project", project.Id, "--status", "all"], MaximumWorkItemBytes, cancellationToken);
+            var listedPlans = MobileAlta.RunLongAsync(alta, ["plan", "list", "--project", project.Id, "--status", "all"], MaximumWorkItemBytes, cancellationToken);
             return (project, await listedTasks.ConfigureAwait(false), await listedPlans.ConfigureAwait(false));
         }
     }
@@ -193,6 +235,47 @@ internal sealed partial class MobileApi
         }
     }
 
+    private static readonly Comparer<(MobileProject Project, string Kind, JsonObject Record)> NewestFirstComparer = Comparer<(MobileProject Project, string Kind, JsonObject Record)>.Create(static (left, right) =>
+    {
+        var leftCreated = MobileAlta.Text(left.Record, "created");
+        var rightCreated = MobileAlta.Text(right.Record, "created");
+        var byDate = leftCreated is not null && rightCreated is not null
+            ? string.CompareOrdinal(rightCreated, leftCreated)
+            : leftCreated is not null ? -1 : rightCreated is not null ? 1 : 0;
+        if (byDate != 0) return byDate;
+        var leftTitle = MobileAlta.Text(left.Record, "title") ?? MobileAlta.Text(left.Record, "id") ?? "";
+        var rightTitle = MobileAlta.Text(right.Record, "title") ?? MobileAlta.Text(right.Record, "id") ?? "";
+        return string.Compare(leftTitle, rightTitle, StringComparison.OrdinalIgnoreCase);
+    });
+
+    private static bool IsClosedWorkItem(string kind, JsonObject record)
+    {
+        var status = MobileAlta.Text(record, "status");
+        return kind == "task" ? status is "done" or "dismissed" : status == "done";
+    }
+
+    private static bool NeedsRunnerForStage(string kind, JsonObject record)
+    {
+        var status = MobileAlta.Text(record, "status");
+        return kind == "task"
+            ? status is not ("done" or "dismissed" or "later")
+            : status is not ("done" or "in-progress");
+    }
+
+    private static string StageOf(string kind, JsonObject record, IReadOnlyDictionary<string, (bool Exists, string? Title, bool Visible)> runners)
+    {
+        var runner = MobileAlta.Text(record, "sessionId");
+        var known = runner is not null && runners.TryGetValue(runner, out var asked) ? asked : default;
+        var listed = MobileAlta.Text(record, "status") ?? (kind == "task" ? "pending" : "draft");
+        var status = kind == "task" && listed == "in-progress" ? "pending" : listed;
+        return StageOf(kind, status, known.Exists);
+    }
+
+    private static string StageOf(string kind, string status, bool runnerExists)
+        => kind == "task"
+            ? status switch { "done" or "dismissed" => "closed", "later" => "later", _ => runnerExists ? "running" : "todo" }
+            : status == "done" ? "closed" : runnerExists || status == "in-progress" ? "running" : "todo";
+
     // An item as the phone shows it. Its stage is the one of the desktop: a task waits (todo), is carried out by a session that
     // is still there (running), is set aside (later) or closed; a plan whose file says it is in progress is, whoever carries it out.
     private static JsonObject DescribeWorkItem(MobileProject project, string kind, JsonObject record, IReadOnlyDictionary<string, (bool Exists, string? Title, bool Visible)> runners)
@@ -203,9 +286,7 @@ internal sealed partial class MobileApi
         var listed = MobileAlta.Text(record, "status") ?? (kind == "task" ? "pending" : "draft");
         // alta says of a task that a session does that it is in progress: its file says pending.
         var status = kind == "task" && listed == "in-progress" ? "pending" : listed;
-        var stage = kind == "task"
-            ? status switch { "done" or "dismissed" => "closed", "later" => "later", _ => known.Exists ? "running" : "todo" }
-            : status == "done" ? "closed" : known.Exists || status == "in-progress" ? "running" : "todo";
+        var stage = StageOf(kind, status, known.Exists);
         var id = MobileAlta.Text(record, "id")!;
         return new JsonObject
         {

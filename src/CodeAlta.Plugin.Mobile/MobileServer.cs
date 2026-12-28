@@ -302,11 +302,15 @@ internal sealed partial class MobileServer : IAsyncDisposable
     /// <summary>What this computer says it offers when it serves its tasks and its plans: the page shows them only then.</summary>
     internal const string WorkItemsFeature = "work-items";
 
-    // The tasks and the plans of this computer, of the projects the phone keeps to: ?project=a&project=b. Each route finds the
-    // project among those the phone sees before it reads or changes anything.
+    // The tasks and the plans of this computer, of the projects the phone keeps to: ?project=a&project=b (and ?status=closed
+    // for done plans and kept done or dismissed tasks). Each route finds the project among those the phone sees before it reads
+    // or changes anything.
     private void MapWorkItems(RouteGroupBuilder api)
     {
-        api.MapGet("/work", async (string[]? project, CancellationToken ct) => Json(await _options.Api.WorkItemsAsync(project, ct).ConfigureAwait(false)));
+        api.MapGet("/work", async (string[]? project, string? status, CancellationToken ct) =>
+            status is null or "open" or "closed"
+                ? Json(await _options.Api.WorkItemsAsync(project, status == "closed", ct).ConfigureAwait(false))
+                : Invalid());
         api.MapGet("/work/{projectId}/{kind}/{id}", async (string projectId, string kind, string id, CancellationToken ct) =>
             Json(await _options.Api.WorkItemAsync(projectId, kind, id, ct).ConfigureAwait(false), UnknownWorkItem));
         api.MapPost("/work/{projectId}/{kind}/{id}/act", async (string projectId, string kind, string id, HttpRequest request, CancellationToken ct) =>

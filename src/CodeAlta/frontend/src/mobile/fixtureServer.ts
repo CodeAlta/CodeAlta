@@ -186,10 +186,16 @@ export async function startFixtureServer(files: Readonly<Record<string, Readonly
     }
     // As the plugin: the work items of this computer, of the projects the phone sees; a start makes a session that carries the item out.
     if (url.pathname === "/api/work") {
+      const status = url.searchParams.get("status");
+      if (status !== null && status !== "open" && status !== "closed") return send(response, 400, { error: "The request is not valid." });
       const projects = url.searchParams.getAll("project");
-      const items = state.work.filter(entry => entry.item.stage !== "closed" && state.projects.some(p => p.id === entry.item.projectId)
+      const visible = state.work.filter(entry => state.projects.some(p => p.id === entry.item.projectId)
         && (projects.length === 0 || projects.includes(entry.item.projectId))).map(entry => entry.item);
-      return send(response, 200, { items, projects, truncated: state.workTruncated, error: null });
+      const counts = { todo: 0, running: 0, later: 0, closed: 0 };
+      for (const item of visible) counts[item.stage]++;
+      const closed = status === "closed";
+      const items = visible.filter(item => closed ? item.stage === "closed" : item.stage !== "closed");
+      return send(response, 200, { items, counts, projects, truncated: state.workTruncated, error: null });
     }
     const worked = /^\/api\/work\/([^/]+)\/(task|plan)\/([^/]+)(?:\/(act|start))?$/u.exec(url.pathname);
     if (worked) {

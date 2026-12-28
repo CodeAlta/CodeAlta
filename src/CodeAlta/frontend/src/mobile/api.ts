@@ -1,5 +1,5 @@
 import { isLocalMachine, localKey, machineOf, newRequestId, qualifyPage, qualifySession, sessionBase } from "./machines";
-import type { ActionResult, ApprovalAnswer, ApprovalPage, ApprovalResult, AskAnswerRequest, AskPage, AskResult, EventPage, JobOutput, JobPage, LatestEventPage, LinkedFilePage, MachinePage, NewSessionRequest, NewSessionResult, Options, TierOptions, ProjectList, PromptAttachment, PromptMode, PromptSelection, QueuePage, SearchPage, Session, SessionChoices, SessionPage, TakeOverResult, ToolCallDetail, ToolOutputPage, ToolOutputPlace, UnqueueResult, UnsteerResult, WaitingPage, WaitingRun, WorkItem, WorkItemAction, WorkItemActResult, WorkItemList, WorkItemPage, WorkItemStartRequest } from "./contract";
+import type { ActionResult, ApprovalAnswer, ApprovalPage, ApprovalResult, AskAnswerRequest, AskPage, AskResult, EventPage, JobOutput, JobPage, LatestEventPage, LinkedFilePage, MachinePage, NewSessionRequest, NewSessionResult, Options, TierOptions, ProjectList, PromptAttachment, PromptMode, PromptSelection, QueuePage, SearchPage, Session, SessionChoices, SessionPage, TakeOverResult, ToolCallDetail, ToolOutputPage, ToolOutputPlace, UnqueueResult, UnsteerResult, WaitingPage, WaitingRun, WorkItem, WorkItemAction, WorkItemActResult, WorkItemList, WorkItemListStatus, WorkItemPage, WorkItemStartRequest } from "./contract";
 
 /** What the page says when the server no longer knows this phone. */
 export const signedOutMessage = "This phone is no longer connected: scan the QR code of the Mobile tab again.";
@@ -232,10 +232,11 @@ export function createApi(options: Readonly<{ fetch: FetchLike; store: KeyValueS
       if (!result.id) throw new ApiError(200, result.error || "The session was not created.");
       return result;
     },
-    /** The tasks and the plans of this computer that are not closed, of the projects named (none: every project the phone sees). */
-    workItems: (projects: readonly string[]) => {
+    /** The open or closed tasks and plans of this computer, of the projects named (none: every project the phone sees). */
+    workItems: (projects: readonly string[], status?: WorkItemListStatus) => {
       const query = new URLSearchParams();
       for (const project of projects) query.append("project", project);
+      if (status === "closed") query.set("status", "closed");
       const search = query.toString();
       return call<WorkItemList>("GET", `/api/work${search ? `?${search}` : ""}`);
     },

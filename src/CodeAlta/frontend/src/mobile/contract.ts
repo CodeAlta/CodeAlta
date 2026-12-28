@@ -462,6 +462,12 @@ export type AskResult = Readonly<{ ok: boolean; status: string; pending?: boolea
 /** Where a work item is for the person: waiting for a decision, being done, set aside, or closed. */
 export type WorkStage = "todo" | "running" | "later" | "closed";
 
+/** How many work items are in each stage, across the projects the phone keeps to. */
+export type WorkStageCounts = Readonly<Record<WorkStage, number>>;
+
+/** Which work items `GET /api/work` lists: the open stages (`todo`, `running`, `later`) or `closed`. */
+export type WorkItemListStatus = "open" | "closed";
+
 /**
  * A task or a plan of a project of this computer (`.alta/tasks`, `.alta/plans`). `status` is what its file says (a task:
  * `pending`, `later`, `done`, `dismissed`; a plan: `draft`, `approved`, `in-progress`, `blocked`, `done`); `category` is why a
@@ -473,8 +479,8 @@ export type WorkItem = Readonly<{
   session: Readonly<{ id: string; title: string | null }> | null;
 }>;
 
-/** `GET /api/work`: the work items that are not closed, of the projects the phone keeps to. */
-export type WorkItemList = Readonly<{ items: readonly WorkItem[]; projects?: readonly string[]; plansFolders?: Readonly<Record<string, string>>; truncated?: boolean; error: string | null }>;
+/** `GET /api/work`: the open or closed work items of the projects the phone keeps to, with the count of each stage. */
+export type WorkItemList = Readonly<{ items: readonly WorkItem[]; counts?: WorkStageCounts; projects?: readonly string[]; plansFolders?: Readonly<Record<string, string>>; truncated?: boolean; error: string | null }>;
 
 /** `GET /api/work/<project>/<kind>/<id>`: an item with its Markdown. */
 export type WorkItemPage = Readonly<{ item: WorkItem; markdown: string; truncated: boolean; error: string | null }>;

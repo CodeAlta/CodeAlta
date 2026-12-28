@@ -38,7 +38,9 @@ test("the phone lists the work items of the computer, opens one from the list, f
       workItem("2026-10-01-tidy-the-header-k2m4", "Tidy the header", "p2", { category: "improvement", status: "later", stage: "later", created: "2026-10-01" }),
       workItem("2026-11-02-cache-the-tokens-w7c1", "Cache the tokens", "p1", { stage: "running", session: { id: "s1", title: "Review the parser" }, created: "2026-11-02" }),
       workItem(plan, "Speed up the list", "p1", { kind: "plan", created: "2026-11-20" }, "# Speed up the list\n\n- [ ] Measure\n- [ ] Cache"),
-      workItem("2026-09-01-old-work-a1b2", "Old work", "p1", { status: "done", stage: "closed" }),
+      workItem("2026-09-01-old-work-a1b2", "Old work", "p1", { status: "done", stage: "closed", created: "2026-09-01" }),
+      workItem("2026-09-05-dismissed-work-d3e4", "Skipped work", "p1", { status: "dismissed", stage: "closed", created: "2026-09-05" }),
+      workItem("2026-10-10-finished-plan", "Finished plan", "p1", { kind: "plan", status: "done", stage: "closed", created: "2026-10-10" }, "# Finished plan"),
       // A task of a project the phone does not see.
       workItem("2026-11-01-elsewhere-zz99", "Elsewhere", "hidden"),
     ];
@@ -51,15 +53,18 @@ test("the phone lists the work items of the computer, opens one from the list, f
   try {
     await phone.signIn();
 
-    // ---- Over the sessions of this computer, a link to its work items; their list is in sections, what waits first ----
+    // ---- Over the sessions of this computer, a link to its work items; the four stages with their counts at the top ----
     assert.equal(await shownOf("#work-link"), true);
     await click("#work-link");
-    await waitFor(`location.hash === "#/work" && document.querySelectorAll("#work .work-row").length === 5`, "the list of work items");
+    await waitFor(`location.hash === "#/work" && document.querySelectorAll("#work .work-row").length === 3`, "the inbox of work items");
     assert.equal(await evaluate(`document.getElementById("home").hidden`), true, "in place of the sessions");
-    assert.deepEqual(await evaluate(`[...document.querySelectorAll("#work .work-section")].map(s => [s.querySelector(".work-heading").firstChild.textContent, s.querySelector(".work-count").textContent, [...s.querySelectorAll(".title")].map(t => t.textContent)])`), [
-      ["Inbox", "3", ["Speed up the list", "Report the provider error", "Fix the parser"]], ["In progress", "1", ["Cache the tokens"]], ["Backlog", "1", ["Tidy the header"]],
-    ], "neither the closed task nor the one of a project the phone does not see");
-    // What tells them apart: what each is, its short id, its project, its tags, and its status where the section does not say it.
+    const stageTabs = () => evaluate<[string, string, string][]>(`[...document.querySelectorAll("#work .work-tab")].map(t => [t.firstChild.textContent, t.querySelector(".work-tab-count").textContent, t.getAttribute("aria-selected")])`);
+    assert.deepEqual(await stageTabs(), [
+      ["Inbox", "3", "true"], ["In progress", "1", "false"], ["Backlog", "1", "false"], ["Closed", "3", "false"],
+    ], "all four stages with accurate counts, excluding hidden projects");
+    assert.deepEqual(await texts("#work .work-row .title"), ["Speed up the list", "Report the provider error", "Fix the parser"]);
+    assert.ok(!server.requests.some(request => request.path === "/api/work" && request.query.includes("status=closed")), "closed items are not read until Closed is opened");
+    // What tells them apart: what each is, its short id, its project, its tags, and its status where the stage does not say it.
     assert.deepEqual(await texts(`#work .work-row[data-key$="${parser}"] .work-facts > *`), ["Problem", "p53b", "parser", "#parser", "#bug"]);
     assert.deepEqual(await texts(`#work .work-row[data-key$="${plan}"] .work-facts > *`), ["Plan", "Ready", "parser"]);
     assert.equal(await evaluate(`document.querySelector('#work .work-row[data-key$="${provider}"] .work-kind').dataset.tone`), "warning", "a gap is yellow");
@@ -67,6 +72,38 @@ test("the phone lists the work items of the computer, opens one from the list, f
     assert.equal(await evaluate(`document.getElementById("back").hidden || document.getElementById("filter").hidden || !document.getElementById("new").hidden`), false, "Back and the project filter, no New session");
     assert.ok(await evaluate<boolean>("document.documentElement.scrollWidth <= innerWidth"), "the list fits the phone");
     await shot("work-list.png");
+
+    // ---- Switching between In progress, Backlog and Closed; Closed loads on demand and supports reading and reopening ----
+    const openRequestsBefore = server.requests.filter(request => request.path === "/api/work").length;
+    await click('#work .work-tab[data-stage="running"]');
+    await waitFor(`document.querySelectorAll("#work .work-row").length === 1 && document.querySelector("#work .work-row .title").textContent === "Cache the tokens"`, "In progress stage");
+    await click('#work .work-tab[data-stage="later"]');
+    await waitFor(`document.querySelectorAll("#work .work-row").length === 1 && document.querySelector("#work .work-row .title").textContent === "Tidy the header"`, "Backlog stage");
+    assert.equal(server.requests.filter(request => request.path === "/api/work").length, openRequestsBefore, "switching between open stages needs no extra request");
+
+    await click('#work .work-tab[data-stage="closed"]');
+    await waitFor(`document.querySelectorAll("#work .work-row").length === 3`, "Closed stage loaded");
+    assert.deepEqual(await texts("#work .work-row .title"), ["Finished plan", "Skipped work", "Old work"], "newest closed items first");
+    assert.deepEqual(await texts(`#work .work-row[data-key$="2026-10-10-finished-plan"] .work-facts > *`), ["Plan", "Done", "parser"]);
+    assert.deepEqual(await texts(`#work .work-row[data-key$="2026-09-05-dismissed-work-d3e4"] .work-facts > *`), ["Problem", "Dismissed", "d3e4", "parser"]);
+    assert.ok(server.requests.some(request => request.path === "/api/work" && request.query.includes("status=closed")), "Closed fetched with status=closed");
+
+    // Reopening a closed task puts it back in Inbox and updates the counts.
+    await click(`#work .work-row[data-key$="2026-09-01-old-work-a1b2"] .card-link`);
+    await waitFor(itemTitle("Old work"), "the closed task");
+    assert.deepEqual(await commands(), ["Back to Inbox"]);
+    await click('#work-item .work-command[data-action="reopen"]');
+    await waitFor(`document.querySelector("#work-item .work-status")?.textContent === "Inbox"`, "reopened closed task");
+    assert.deepEqual(await commands(), ["Start", "Backlog", "Mark done", "Dismiss"]);
+    await click("#back");
+    await waitFor(`location.hash === "#/work" && document.querySelectorAll("#work .work-row").length === 2`, "Closed now has 2 items");
+    assert.deepEqual(await stageTabs(), [
+      ["Inbox", "4", "false"], ["In progress", "1", "false"], ["Backlog", "1", "false"], ["Closed", "2", "true"],
+    ]);
+
+    // Back to Inbox for the rest of the flow.
+    await click('#work .work-tab[data-stage="todo"]');
+    await waitFor(`document.querySelectorAll("#work .work-row").length === 4`, "Inbox shows the reopened task too");
 
     // ---- An item: what it is, its text, and what the desktop offers for it where it is ----
     await click(`#work .work-row[data-key$="${parser}"] .card-link`);
@@ -80,16 +117,17 @@ test("the phone lists the work items of the computer, opens one from the list, f
 
     await click('#work-item .work-command[data-action="later"]');
     await waitFor(`document.querySelector("#work-item .work-status")?.textContent === "Backlog"`, "the task in the backlog");
-    assert.deepEqual(posts("/act").map(request => [request.path, request.body]), [[`/api/work/p1/task/${parser}/act`, { action: "later" }]]);
+    assert.deepEqual(posts("/act").at(-1)!.body, { action: "later" });
+    assert.equal(posts("/act").at(-1)!.path, `/api/work/p1/task/${parser}/act`);
     assert.deepEqual(await commands(), ["Start", "Back to Inbox", "Mark done", "Dismiss"]);
     assert.match(await evaluate<string>(`document.getElementById("toast").textContent`), /Moved to the backlog: “Fix the parser”/u);
 
     // ---- What may delete the file asks again in its own button; the item gone, the list is back without it ----
     await click('#work-item .work-command[data-action="dismiss"]');
     await waitFor(`document.querySelector('#work-item .work-command[data-action="dismiss"]').textContent === "Dismiss?"`, "the question in the button");
-    assert.equal(posts("/act").length, 1, "one tap dismisses nothing");
+    assert.equal(posts("/act").length, 2, "one tap dismisses nothing");
     await click('#work-item .work-command[data-action="dismiss"]');
-    await waitFor(`location.hash === "#/work" && document.querySelectorAll("#work .work-row").length === 4`, "the list without the dismissed task");
+    await waitFor(`location.hash === "#/work" && document.querySelectorAll("#work .work-row").length === 3`, "the list without the dismissed task");
     assert.deepEqual(posts("/act").at(-1)!.body, { action: "dismiss" });
     assert.ok(!server.state.work.some(entry => entry.item.id === parser));
 
@@ -172,12 +210,52 @@ test("the phone lists the work items of the computer, opens one from the list, f
     await waitFor(`document.querySelector("#work-item .work-note").textContent.includes("Not read: Unknown work item.")`, "an item of a project the phone does not see");
     assert.equal(await shownOf("#work-item .work-item"), false);
     await click("#back");
-    await waitFor(`location.hash === "#/work" && document.querySelectorAll("#work .work-row").length === 4`, "the list of work items");
+    await waitFor(`location.hash === "#/work" && document.querySelectorAll("#work .work-row").length === 2`, "the list of work items (Inbox now has 2 after plan started)");
 
     // ---- A list that holds only a part of the work items says so ----
     server.state.workTruncated = true;
     await click("#refresh");
-    await waitFor(`document.querySelector("#work .work-note").textContent.startsWith("Only the first 4 work items are listed")`, "that the list is cut");
+    await waitFor(`document.querySelector("#work .work-note").textContent.startsWith("Only the first 5 work items are listed")`, "that the list is cut");
+    assert.deepEqual(phone.failures, []);
+  } finally { await phone.close(); }
+});
+
+test("all four work item stages stay visible with 0 counts, show empty states, and remember the last stage across reloads", { skip: !browserExecutable, timeout: testLimit(120_000) }, async () => {
+  const phone = await openPhone(server => {
+    server.state.machines = fixtureMachines().filter(machine => machine.this);
+    server.state.options = options;
+    server.state.sessions = [session("s1", "Review the parser", "p1", 1)];
+    // Only Inbox has an item; In progress, Backlog and Closed are all empty (0).
+    server.state.work = [
+      workItem(parser, "Fix the parser", "p1", { created: "2026-11-08" }),
+    ];
+  }, shots);
+  const { server, evaluate, waitFor, click, command } = phone;
+  const stageTabs = () => evaluate<[string, string, string][]>(`[...document.querySelectorAll("#work .work-tab")].map(t => [t.firstChild.textContent, t.querySelector(".work-tab-count").textContent, t.getAttribute("aria-selected")])`);
+  try {
+    await phone.signIn();
+    await click("#work-link");
+    await waitFor(`location.hash === "#/work" && document.querySelectorAll("#work .work-row").length === 1`, "Inbox with one item");
+    assert.deepEqual(await stageTabs(), [
+      ["Inbox", "1", "true"], ["In progress", "0", "false"], ["Backlog", "0", "false"], ["Closed", "0", "false"],
+    ], "every stage stays visible even when its count is 0");
+
+    // Empty stages show a clear message instead of disappearing.
+    await click('#work .work-tab[data-stage="running"]');
+    await waitFor(`document.querySelector("#work .work-empty")?.textContent === "Nothing is in progress."`, "empty In progress message");
+    await click('#work .work-tab[data-stage="later"]');
+    await waitFor(`document.querySelector("#work .work-empty")?.textContent === "Nothing is set aside for later."`, "empty Backlog message");
+    await click('#work .work-tab[data-stage="closed"]');
+    await waitFor(`document.querySelector("#work .work-empty")?.textContent.includes("Nothing here.")`, "empty Closed message");
+
+    // Add a done plan and reload: the phone remembers Closed, opens directly on it, and still shows accurate counts for all 4 stages.
+    server.state.work.push(workItem("2026-11-25-done-plan", "Done plan", "p1", { kind: "plan", status: "done", stage: "closed", created: "2026-11-25" }, "# Done plan"));
+    await command("Page.reload");
+    await waitFor(`location.hash === "#/work" && document.querySelectorAll("#work .work-row").length === 1 && document.querySelector("#work .work-row .title").textContent === "Done plan"`, "remembered Closed stage after reload");
+    assert.deepEqual(await stageTabs(), [
+      ["Inbox", "1", "false"], ["In progress", "0", "false"], ["Backlog", "0", "false"], ["Closed", "1", "true"],
+    ]);
+    assert.ok(await evaluate<boolean>("document.documentElement.scrollWidth <= innerWidth"), "fits the phone");
     assert.deepEqual(phone.failures, []);
   } finally { await phone.close(); }
 });
