@@ -56,7 +56,15 @@ public sealed partial class FleetNodeService
 
         var provider = ResolveProvider(parameters.Selection?.ProviderKey, project?.ProjectPath, device);
         // The policy of the organization of the space, before the session exists: who starts, the provider, the model, the mode.
-        var rules = RequirePolicyStart(parameters.SpaceId, provider, parameters.Selection?.ModelId, agent: false);
+        var policySpace = await PolicySpaceAsync(parameters.SpaceId, project?.Id, CancellationToken.None).ConfigureAwait(false);
+        var rules = RequirePolicyStart(policySpace, provider, parameters.Selection?.ModelId, agent: false);
+        // The first prompt may also name a mode. Validate it before creation and apply it once, as the draft's mode.
+        if (parameters.Selection is { PermissionMode: { } mode } first)
+        {
+            if (parameters.PermissionMode is { } requested && requested != mode)
+                throw new FleetException(FleetErrorCodes.InvalidParams, null, "The session and its first prompt name different permission modes.");
+            parameters = parameters with { PermissionMode = mode, Selection = first with { PermissionMode = null } };
+        }
         var permissionMode = RequestedPermissionMode(parameters.PermissionMode, provider.ProviderId.Value, rules?.PermissionMode)
             ?? PolicyPermissionMode(provider.ProviderId.Value, rules?.PermissionMode);
         var sandbox = await RequestedSandboxAsync(parameters.Sandbox, provider.ProviderId.Value, parameters.Selection?.ModelId, project?.Id, parameters.SpaceId, rules)
@@ -79,7 +87,7 @@ public sealed partial class FleetNodeService
         try
         {
             session = await _host.Commands.CreateDraftSessionAsync(project, provider, parameters.Title, null, worktree.Folder, parameters.SpaceId, permissionMode, sessionId, null,
-                parameters.SubSessions == false ? new AgentSessionOptions { SubSessions = false } : null).ConfigureAwait(false);
+                parameters.SubSessions == false ? new AgentSessionOptions { SubSessions = false } : null, parameters.Selection?.AgentPromptId).ConfigureAwait(false);
         }
         catch (Exception exception)
         {
@@ -90,7 +98,7 @@ public sealed partial class FleetNodeService
         }
 
         // Work of the fleet: a stop of the kill switch and the longest time of a policy reach it.
-        Work.Record(session.SessionId, parameters.SpaceId, "remote", _options.TimeProvider.GetUtcNow());
+        Work.Record(session.SessionId, policySpace, "remote", _options.TimeProvider.GetUtcNow());
         // A draft without a first prompt keeps the chosen model and prompt too; a phone sends its first prompt separately.
         await KeepSelectionAsync(session, Selection(parameters.Selection, provider.ProviderId.Value, session.AgentPromptId)).ConfigureAwait(false);
         // The sandbox the person chose holds the policy already; without one, the policy gives its own.
@@ -303,7 +311,8 @@ public sealed partial class FleetNodeService
         var retryKey = RetryKey(call);
         RequirePrompt(parameters.Text, parameters.AttachmentIds);
         var session = await RequireWorktreeAsync(await RequireSessionAsync(parameters.SessionId, cancellationToken).ConfigureAwait(false)).ConfigureAwait(false);
-        RequirePolicySelection(session, parameters.Selection);
+        var policySpace = await PolicySpaceAsync(session.SpaceId, session.ProjectRef, cancellationToken).ConfigureAwait(false);
+        RequirePolicySelection(session, parameters.Selection, policySpace);
         var text = parameters.Text;
         // An agent's prompt is checked and attributed once: a retry of the same key gets the first receipt.
         return await Once(call, FleetNodeJsonContext.Default.FleetCommandResult, async () =>
@@ -311,7 +320,7 @@ public sealed partial class FleetNodeService
             var attributed = await AgentPromptAsync(call, parameters.Agent, Protocol.FleetAgentRequestKinds.Send, session.SessionId, text, parameters.Selection,
                 parameters.AttachmentIds, CancellationToken.None).ConfigureAwait(false);
             var files = await AttachmentsAsync(call.Caller.DeviceId, session, parameters.AttachmentIds, null, CancellationToken.None).ConfigureAwait(false);
-            Work.Record(session.SessionId, session.SpaceId, "agent", _options.TimeProvider.GetUtcNow());
+            Work.Record(session.SessionId, policySpace, "agent", _options.TimeProvider.GetUtcNow());
             // Budgets first, then a seat of the machine, as any work of another machine: it may wait for its turn.
             return await WithinBudgetAsync(session, null, HeldSendOf(retryKey, session.SessionId, attributed, null, null) with { Attachments = files }, "agent").ConfigureAwait(false);
         }).ConfigureAwait(false);
@@ -408,18 +417,25 @@ public sealed partial class FleetNodeService
             parameters.AttachmentGeneration.Value, parameters.RunId), cancellationToken));
     }
 
+    // Keep the provider stable from the first session read until the prompt is admitted, held or queued.
+    private IDisposable HoldPromptAdmission(string sessionId)
+        => _host.RuntimeService.TryHoldForSessionWork(RequireSessionId(sessionId))
+            ?? throw new FleetException(FleetErrorCodes.ServerBusy, FleetErrorHints.Retry, "The session is being changed.");
+
     // The same work admission for the node API and the page the personal node serves.
     private async Task<FleetCommandResult> SendPersonAsync(string device, string retryKey, FleetSendParams parameters, bool isolate, CancellationToken cancellationToken)
     {
         RequireWork();
         RequireNotHalted();
         RequirePrompt(parameters.Text, parameters.AttachmentIds);
+        using var admission = HoldPromptAdmission(parameters.SessionId);
         var session = await RequireWorktreeAsync(await RequireSessionAsync(parameters.SessionId, cancellationToken).ConfigureAwait(false), isolate).ConfigureAwait(false);
         if (_host.RuntimeService.IsScriptChildBusy(session.SessionId)) return new FleetCommandResult("busy", Code: "busy");
-        RequirePolicySelection(session, parameters.Selection);
-        var selection = await CheckedSelectionAsync(session, parameters.Selection, cancellationToken).ConfigureAwait(false);
+        var policySpace = await PolicySpaceAsync(session.SpaceId, session.ProjectRef, cancellationToken).ConfigureAwait(false);
+        var rules = RequirePolicySelection(session, parameters.Selection, policySpace);
+        var selection = await CheckedSelectionAsync(session, parameters.Selection, rules?.PermissionMode, cancellationToken).ConfigureAwait(false);
         var files = await AttachmentsAsync(device, session, parameters.AttachmentIds, selection?.ModelId, cancellationToken).ConfigureAwait(false);
-        Work.Record(session.SessionId, session.SpaceId, "remote", _options.TimeProvider.GetUtcNow());
+        Work.Record(session.SessionId, policySpace, "remote", _options.TimeProvider.GetUtcNow());
         return await WithinBudgetAsync(session, null, HeldSendOf(retryKey, session.SessionId, parameters.Text, null, selection) with { Attachments = files }).ConfigureAwait(false);
     }
 
@@ -428,14 +444,16 @@ public sealed partial class FleetNodeService
         RequireWork();
         RequireNotHalted();
         RequirePrompt(parameters.Text, parameters.AttachmentIds);
+        using var admission = HoldPromptAdmission(parameters.SessionId);
         var session = await RequireWorktreeAsync(await RequireSessionAsync(parameters.SessionId, CancellationToken.None).ConfigureAwait(false), isolate).ConfigureAwait(false);
         if (_host.RuntimeService.IsScriptChildBusy(session.SessionId))
             throw new FleetException(FleetErrorCodes.ServerBusy, FleetErrorHints.Retry, SessionRuntimeService.ScriptChildBusyMessage);
-        RequirePolicySelection(session, parameters.Selection);
-        var selection = await CheckedSelectionAsync(session, parameters.Selection, CancellationToken.None).ConfigureAwait(false);
+        var policySpace = await PolicySpaceAsync(session.SpaceId, session.ProjectRef, CancellationToken.None).ConfigureAwait(false);
+        var rules = RequirePolicySelection(session, parameters.Selection, policySpace);
+        var selection = await CheckedSelectionAsync(session, parameters.Selection, rules?.PermissionMode, CancellationToken.None).ConfigureAwait(false);
         var files = await AttachmentsAsync(device, session, parameters.AttachmentIds, selection?.ModelId, CancellationToken.None).ConfigureAwait(false);
         await KeepSelectionAsync(session, selection).ConfigureAwait(false);
-        Work.Record(session.SessionId, session.SpaceId, "remote", _options.TimeProvider.GetUtcNow());
+        Work.Record(session.SessionId, policySpace, "remote", _options.TimeProvider.GetUtcNow());
         var item = await _host.RuntimeService.QueuePromptAsync(session, parameters.Text, "queue", null, [.. files.Select(static file => file.Input())], CancellationToken.None).ConfigureAwait(false);
         return new FleetQueueResult("queued", item.QueueItemId);
     }
@@ -451,15 +469,15 @@ public sealed partial class FleetNodeService
         return await AdmitSteerAsync(device, retryKey, sessionId, parameters, parameters.Text, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<OwnedSessionSelection?> CheckedSelectionAsync(SessionViewDescriptor session, FleetModelSelection? requested, CancellationToken cancellationToken)
+    private async Task<OwnedSessionSelection?> CheckedSelectionAsync(SessionViewDescriptor session, FleetModelSelection? requested, string? permissionCeiling, CancellationToken cancellationToken)
     {
-        var selection = Selection(requested, session.ResolvedProviderKey, session.AgentPromptId);
-        if (selection is null) return null;
         if (requested?.ProviderKey is { } provider && provider != session.ResolvedProviderKey)
             throw new FleetException(FleetErrorCodes.InvalidParams, null, "Change the session's provider before sending its prompt.");
+        var selection = Selection(requested, session.ResolvedProviderKey, session.AgentPromptId);
+        if (selection is null) return null;
         if (selection.PermissionMode is { } mode)
             _ = RequestedPermissionMode(mode == OwnedSessionSelection.ProviderPermissionMode ? _host.RuntimeService.GetNewSessionPermissionMode(session.ResolvedProviderKey) : mode,
-                session.ResolvedProviderKey, Policy?.RulesFor(session.SpaceId)?.PermissionMode);
+                session.ResolvedProviderKey, permissionCeiling);
         var check = await _host.Commands.CheckSelectionAsync(session.SessionId, selection.ModelId, selection.ReasoningEffort,
             selection.AgentPromptId, selection.PermissionMode, cancellationToken).ConfigureAwait(false);
         if (check.Status != OwnedSelectionCheck.Ok) throw new FleetException(FleetErrorCodes.InvalidParams, null, $"The session did not accept the selection ({check.Status}).");
@@ -477,8 +495,12 @@ public sealed partial class FleetNodeService
             session.ModelId = model;
             session.ReasoningEffort = selection.ReasoningEffort;
         }
-        await _host.RuntimeService.SetActiveSessionAgentPromptIdAsync(session.SessionId, selection.AgentPromptId).ConfigureAwait(false);
-        session.AgentPromptId = selection.AgentPromptId;
+        var currentPrompt = string.IsNullOrWhiteSpace(session.AgentPromptId) ? "default" : session.AgentPromptId;
+        if (!string.Equals(currentPrompt, selection.AgentPromptId, StringComparison.Ordinal))
+        {
+            await _host.RuntimeService.SetActiveSessionAgentPromptIdAsync(session.SessionId, selection.AgentPromptId).ConfigureAwait(false);
+            session.AgentPromptId = selection.AgentPromptId;
+        }
         await _host.RuntimeService.PersistSessionLocalStateAsync(session).ConfigureAwait(false);
     }
 

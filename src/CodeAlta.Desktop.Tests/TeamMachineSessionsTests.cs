@@ -151,8 +151,8 @@ public sealed class TeamMachineSessionsTests
         var token = TestContext.CancellationToken;
         await using var fixture = await FleetNodeFixture.StartAsync(token, null, null, null, appliesSpaceIdentities: false, admitEnvironment: null,
             isPersonalProvider: static provider => provider.ProviderId.Value == "personal");
-        // A provider of the machine that runs with the plan of the person who enrolled it (only its descriptor is read here).
-        fixture.Host.ModelProviderRegistry.RegisterOrReplace(new ModelProviderDescriptor(new ModelProviderId("personal"), "Personal"), static () => throw new NotSupportedException());
+        var personal = new ScriptedFleetProvider { Descriptor = new(new ModelProviderId("personal"), "Personal") };
+        personal.Register(fixture.Host.ModelProviderRegistry);
         using var maxKey = DeviceIdentity.LoadOrCreate(Path.Combine(fixture.Root, "max"));
         var trust = new TeamTrust();
         trust.Members[maxKey.Fingerprint] = ("max", maxKey.DeviceId);
@@ -179,6 +179,21 @@ public sealed class TeamMachineSessionsTests
         var own = await fixture.Host.Commands.CreateDraftSessionAsync(null, fixture.Provider.Descriptor, "The owner's work", null, null, null, null,
             Guid.NewGuid().ToString(), null);
         Assert.IsNull(await gate(own, "personal", token));
+        var choices = await max.GetSessionProviderChoicesAsync(created.SessionId, token);
+        CollectionAssert.AreEqual(new[] { "scripted" }, choices.Providers.Select(p => p.Key).ToArray());
+        var request = new FleetSelectProviderParams(created.SessionId, choices.RuntimeInstanceId!.Value, choices.AttachmentGeneration,
+            choices.ProviderKey!, choices.Revision!, "personal");
+        Assert.AreEqual(FleetErrorCodes.Forbidden, (await Assert.ThrowsExactlyAsync<FleetException>(() =>
+            max.SelectSessionProviderAsync(request, "personal", token))).Error.Code);
+        Assert.AreEqual(FleetNodeErrorCodes.SessionNotFound, (await Assert.ThrowsExactlyAsync<FleetException>(() =>
+            max.GetSessionProviderChoicesAsync(own.SessionId, token))).Error.Code);
+        Assert.AreEqual(FleetNodeErrorCodes.SessionNotFound, (await Assert.ThrowsExactlyAsync<FleetException>(() =>
+            max.SelectSessionProviderAsync(request with { SessionId = own.SessionId }, "not-mine", token))).Error.Code);
+        await using var owner = await FleetNodeClient.ConnectAsync(await fixture.PairViewerAsync(token), fixture.ViewerIdentity, token);
+        Assert.IsTrue((await owner.GetSessionProviderChoicesAsync(own.SessionId, token)).Providers.Any(p => p.Key == "personal"));
+        Assert.IsFalse((await owner.GetSessionProviderChoicesAsync(created.SessionId, token)).Providers.Any(p => p.Key == "personal"));
+        Assert.AreEqual(FleetErrorCodes.Forbidden, (await Assert.ThrowsExactlyAsync<FleetException>(() =>
+            owner.SelectSessionProviderAsync(request, "members-work", token))).Error.Code);
     }
 
     [TestMethod]

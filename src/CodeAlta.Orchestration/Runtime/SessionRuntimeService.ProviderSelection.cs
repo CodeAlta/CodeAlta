@@ -6,6 +6,15 @@ namespace CodeAlta.Orchestration.Runtime;
 public sealed record OwnedProviderSelectionContext(string SessionId, Guid RuntimeInstanceId, long? AttachmentGeneration,
     string ProviderKey, string Revision, IReadOnlyList<ModelProviderDescriptor> Providers);
 
+/// <summary>Determines whether a remote switch is allowed and which permission mode to save on the target.</summary>
+/// <param name="session">The session being changed.</param>
+/// <param name="target">The enabled provider in the session's space.</param>
+/// <param name="spaceId">The resolved space of the session.</param>
+/// <param name="cancellationToken">Cancels the check.</param>
+/// <returns>A refusal code, or null and the mode to save (null for the provider's default).</returns>
+public delegate ValueTask<(string? Refusal, string? PermissionMode)> RemoteProviderAuthorization(
+    Catalog.SessionViewDescriptor session, ModelProviderDescriptor target, string spaceId, CancellationToken cancellationToken);
+
 public sealed partial class SessionRuntimeService
 {
     internal Task<OwnedProviderSelectionContext?> ReadProviderSelectionAsync(string sessionId)
@@ -30,7 +39,7 @@ public sealed partial class SessionRuntimeService
 
     // carryOver: what the session takes on the provider (a fallback), instead of the provider's defaults.
     internal Task<string> SelectOwnedProviderAsync(OwnedProviderSelectionContext expected, string providerKey,
-        Catalog.SessionViewProviderCarryOver? carryOver)
+        Catalog.SessionViewProviderCarryOver? carryOver, RemoteProviderAuthorization? authorize = null, Func<string, bool>? hasQueuedSend = null)
         => AdmitAsync(async () =>
         {
             if (!TryHoldForWrite(expected.SessionId, out var lease)) return "session_in_use";
@@ -48,16 +57,27 @@ public sealed partial class SessionRuntimeService
                     || (await Permissions.ListOwnedUserInputsAsync(expected.SessionId, token).ConfigureAwait(false)).Entries.Count != 0) return "interaction_pending";
                 var session = await ResolveOwnedSessionBodyAsync(expected.SessionId, token).ConfigureAwait(false);
                 if (session is null || session.Status == Catalog.SessionViewStatus.Archived) return "session_missing";
+                if (authorize is not null && (session.Options?.Private == true || entry?.Options.Private == true)) return "session_missing";
                 // A session in the cloud keeps the account of Claude Code that reaches its cloud session until it is back.
                 if (_cloudWork.ContainsKey(expected.SessionId) || await RunsInCloudAsync(session, token).ConfigureAwait(false)) return InCloudCode;
                 if (session.ResolvedProviderKey != expected.ProviderKey
                     || session.UpdatedAt.UtcTicks.ToString(System.Globalization.CultureInfo.InvariantCulture) != expected.Revision) return "stale_selection";
                 var target = _agentHub.SelectionProviders.SingleOrDefault(provider => provider.ProviderId.Value == providerKey && provider.IsEnabled);
                 if (target is null) return "provider_unavailable";
-                if (target.ProviderId.Value == session.ResolvedProviderKey) return "ok";
                 // A session belongs to its space: it only takes a provider of that space.
-                if (!IsProviderInSpace(target.ProviderId.Value, await ResolveSpaceIdAsync(session.SpaceId, session.ProjectRef, token).ConfigureAwait(false)))
+                // A remote switch must resolve the policy space successfully, even when the catalog is unavailable.
+                var space = authorize is null ? await ResolveSpaceIdAsync(session.SpaceId, session.ProjectRef, token).ConfigureAwait(false)
+                    : (await _spaceCatalog.ResolveSessionSpaceAsync(session.SpaceId, session.ProjectRef, token).ConfigureAwait(false)).Id;
+                if (!IsProviderInSpace(target.ProviderId.Value, space))
                     return ProviderOutsideSpace;
+                if (authorize is not null)
+                {
+                    var decision = await authorize(session, target, space, token).ConfigureAwait(false);
+                    if (decision.Refusal is not null) return decision.Refusal;
+                    // A remote composer cannot update the node's tier separately. Replace it in the same journal write.
+                    carryOver = new(null, null, decision.PermissionMode) { ClearModelChoice = true };
+                }
+                if (target.ProviderId.Value == session.ResolvedProviderKey) return "ok";
                 if (entry?.PendingAgentPromptId is not null) return "pending_selection";
                 // A prompt that waits in the queue cannot follow the session to another provider. One that failed or
                 // was canceled is a record of work that ended, and does not hold the session.
@@ -71,6 +91,10 @@ public sealed partial class SessionRuntimeService
                 // history of a sandboxed model come with it.
                 if (await KeptSandboxAsync(session, target.ProviderId.Value, carryOver?.ModelId, token).ConfigureAwait(false) is { } kept)
                     carryOver = (carryOver ?? new Catalog.SessionViewProviderCarryOver(null, null, null)) with { Sandbox = kept };
+                // Exclude the admission of a held send (TryHoldForSessionWork) through the journal replacement.
+                using var claim = authorize is null ? null : TryClaimRuntimeRetirement(session.SessionId);
+                if (authorize is not null && (claim is null || IsScriptChildBusy(session.SessionId))) return "busy";
+                if (authorize is not null && hasQueuedSend?.Invoke(session.SessionId) == true) return Catalog.SessionViewChangeRefusedException.QueuePending;
                 // The journal tells what it holds that keeps the session where it is: a turn that did not end, or a
                 // prompt queued since the check above.
                 try { await _sessionViewCatalog.JournalStore.SelectProviderAsync(session, expected.ProviderKey, target, carryOver, family, token).ConfigureAwait(false); }

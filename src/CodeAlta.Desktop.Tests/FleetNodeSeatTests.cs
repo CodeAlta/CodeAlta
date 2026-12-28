@@ -75,6 +75,11 @@ public sealed class FleetNodeSeatTests
             var second = await client.CreateSessionAsync(new FleetCreateSessionParams(Title: "Second", Prompt: "The second work."), "create-second", token);
             Assert.AreEqual(FleetSeatStatuses.Queued, second.Send?.Status);
 
+            var choices = await client.GetSessionProviderChoicesAsync(second.SessionId, token);
+            var change = await client.SelectSessionProviderAsync(new(second.SessionId, choices.RuntimeInstanceId!.Value,
+                choices.AttachmentGeneration, choices.ProviderKey!, choices.Revision!, "other"), "switch-queued", token);
+            Assert.AreEqual("queue_pending", change.Status);
+
             var running = await client.DeleteSessionAsync(new(first.SessionId, "First"), "delete-first", token);
             Assert.IsTrue(running.Status is "busy" or "run_active" or "session_in_use", running.Status);
             var queued = await client.DeleteSessionAsync(new(second.SessionId, "Second"), "delete-second", token);

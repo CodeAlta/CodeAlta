@@ -113,8 +113,9 @@ export function sendFailureMessage(status: string, reason?: string): string {
 
 const noWaitingSubSessions: readonly WaitingSubSession[] = [];
 
-export function OwnedSessionPanel({ headless = false, remote = false, composerOwner, canAdmit = () => true, onRunActivity, toolOutputs, sessionId, epoch, projectId = null, usageTarget, persistedUsage = null, infoControl, submissions, steering, compaction, abortRuns, queue, quoteRef, capability, runtimeReader, permissionReviewer, heldReviewer = null, configuration, draftIndicators, selections, remindersTrigger, compactTrigger, onOpenReminders, onOpenAttachments, onOpenHelp, onOpenCommands, reminderActions, readReminderCount, activeReminderCount = null, archive = null, autoSend = null, inputLifetime, liveState, timelineNotices, onOpenCatalog, onOpenDocumentation, onSideQuestion, onFork, sideQuestionCount = 0, onSideQuestions, shellCommands, shellSlot = null, onShellPanel, active = true, observing = true, remoteControlRequest = null, waitingSubSessions = noWaitingSubSessions, createSubSessionReviewer = null, sessionFolder = null }: {
+export function OwnedSessionPanel({ headless = false, remote = false, machineId = null, composerOwner, canAdmit = () => true, onRunActivity, toolOutputs, sessionId, epoch, projectId = null, usageTarget, persistedUsage = null, infoControl, submissions, steering, compaction, abortRuns, queue, quoteRef, capability, runtimeReader, permissionReviewer, heldReviewer = null, configuration, draftIndicators, selections, remindersTrigger, compactTrigger, onOpenReminders, onOpenAttachments, onOpenHelp, onOpenCommands, reminderActions, readReminderCount, activeReminderCount = null, archive = null, autoSend = null, inputLifetime, liveState, timelineNotices, onOpenCatalog, onOpenDocumentation, onSideQuestion, onFork, sideQuestionCount = 0, onSideQuestions, shellCommands, shellSlot = null, onShellPanel, active = true, observing = true, remoteControlRequest = null, waitingSubSessions = noWaitingSubSessions, createSubSessionReviewer = null, sessionFolder = null }: {
   remote?: boolean;
+  machineId?: string | null;
   /** The folder the session works in: the folder dialog of the attach menu opens there, and a folder chosen in it is a project reference. */
   sessionFolder?: string | null;
   /** Live retention claim, checked by programmatic admissions as well as the shell's inert DOM boundary. */
@@ -323,7 +324,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
     setLoadingChoices(true);
     const current = () => !controller.signal.aborted && revision === selectionRevision.current && capability.canMutate();
     const read = async () => {
-      const value = await sessions.choices({ expectedEpoch: epoch, sessionId }, { signal: controller.signal, timeoutMilliseconds: 15000 });
+      const value = await sessions.choices({ expectedEpoch: epoch, sessionId, machineId }, { signal: controller.signal, timeoutMilliseconds: 15000 });
       capability.observe(value);
       return value;
     };
@@ -342,7 +343,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
         }
         setChoices(value);
         // A provider that lists its models now is ready: what the tiers give, read while it was not, is read again.
-        if (!headless && value.models.length) void tierStore.refresh(epoch, { sessionId });
+        if (!headless && !remote && !value.machineProvider && value.models.length) void tierStore.refresh(epoch, { sessionId });
         const verified = selections.get(epoch, sessionId, value);
         const retained = selections.current(epoch, sessionId);
         // A temporarily empty catalog must not silently replace an unsent preference.
@@ -352,7 +353,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
       }).catch(() => { if (!controller.signal.aborted && revision === selectionRevision.current) setChoicesNotice("Session choices could not be loaded. Reopen the Model selector to try again."); })
       .finally(() => { if (!controller.signal.aborted) setLoadingChoices(false); });
     return () => { controller.abort(); firstChoices.current = null; };
-  }, [epoch, sessionId, capability, selections, choicesRevision, watching]);
+  }, [epoch, sessionId, machineId, capability, selections, choicesRevision, watching]);
   // A session shown in the window shows the turns made outside CodeAlta (in VS Code, in a terminal) on the conversation
   // of its provider: the host adds them to its journal, which the timeline then reads. Nothing is read again when
   // nothing changed, and the next message adds them all the same.
@@ -1021,7 +1022,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
       const reply = await modelCatalog.revalidate({ expectedEpoch: epoch, providerId: provider, maxAgeSeconds }, { signal });
       capability.observe(reply);
       if (signal.aborted) return null;
-      const value = await sessions.choices({ expectedEpoch: epoch, sessionId }, { signal });
+      const value = await sessions.choices({ expectedEpoch: epoch, sessionId, machineId }, { signal });
       capability.observe(value);
       if (signal.aborted || revision !== selectionRevision.current || value.status !== "ok" || value.epoch !== epoch || value.sessionId !== sessionId || value.current?.providerKey !== provider) return null;
       if (apply && !sameModels(value, activeChoices)) setChoices(value);
@@ -1347,6 +1348,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
     });
   }
   const selected = pending?.request.selection ?? (activeChoices ? selection ?? activeChoices.current : null);
+  const machineProvider = remote || !!activeChoices?.machineProvider;
   const selectionDisabled = loadingChoices || !activeChoices?.current || invalidEpoch || !!pending;
   // The provider as Settings names it ("Claude Business"): the configuration's name, else the one the host gives the
   // provider of the session, else its key. A session of another machine runs with a provider of that machine: the
@@ -1362,7 +1364,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
     if (!signal || signal.aborted || !capability.canMutate()) return;
     const revision = ++selectionRevision.current;
     try {
-      const value = await sessions.choices({ expectedEpoch: epoch, sessionId }, { signal, timeoutMilliseconds: 15000 });
+      const value = await sessions.choices({ expectedEpoch: epoch, sessionId, machineId }, { signal, timeoutMilliseconds: 15000 });
       if (signal.aborted || revision !== selectionRevision.current) return;
       capability.observe(value);
       if (!capability.canMutate() || value.status !== "ok" || value.epoch !== epoch || value.sessionId !== sessionId
@@ -1375,7 +1377,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
   }
   const providerUpdate = useProviderUpdate(epoch, selected?.providerKey, canUpdateProvider, refreshChoicesAfterProbe);
   const providerProbing = providerUpdate.phase === "probing";
-  const selectedProviderName = sessionProviderName(selected?.providerKey, activeChoices, configuredProviderName) ?? t("session provider");
+  const selectedProviderName = sessionProviderName(selected?.providerKey, activeChoices, machineProvider ? null : configuredProviderName) ?? t("session provider");
   const spaceProblem = activeChoices?.providerOutsideSpace
     ? t("{provider} is not available in the space of this session: choose another provider to send.", { provider: activeChoices.providerName ?? activeChoices.current?.providerKey ?? t("session provider") })
     : activeChoices?.providerUnavailable
@@ -1414,7 +1416,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
       if (signal.aborted || switched.status !== "ok" || switched.epoch !== epoch) return false;
       const name = offered.providers.find(value => value.id === provider)?.name ?? provider;
       showToast({ message: t("{removed} is no longer configured: this session now uses {provider}.", { removed, provider: name }), intent: "primary", icon: "info-sign", timeout: 8000 });
-      const value = await sessions.choices({ expectedEpoch: epoch, sessionId }, { signal });
+      const value = await sessions.choices({ expectedEpoch: epoch, sessionId, machineId }, { signal });
       if (signal.aborted || !capability.canMutate() || value.epoch !== epoch || value.sessionId !== sessionId || value.status !== "ok" || !value.current) return true;
       const next = { ...value.current, agentPromptId: selected?.agentPromptId ?? value.current.agentPromptId };
       if (!selections.set(epoch, sessionId, value, next)) selections.set(epoch, sessionId, value, value.current);
@@ -1442,12 +1444,12 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
     // A model chosen by hand is not the one of a tier any more.
     if (field === "modelId" && activeChoices.tier) void recordTier(null);
   }
-  // The tiers of the space of the session: its own, or the global ones.
-  const tierState = useTiers(headless ? null : epoch, { sessionId });
+  // The tiers of the space of the session: its own, or the global ones (local sessions only).
+  const tierState = useTiers(headless || machineProvider ? null : epoch, { sessionId });
   const composerTiers = composerTierEntries(tierState, t);
   const composerAdaptive = composerAdaptiveEntry(tierState, t);
   // A session keeps its selection when the space loses its last level, but its turns no longer run on Adaptive.
-  const onAdaptive = activeChoices?.adaptive && composerAdaptive.ready;
+  const onAdaptive = !machineProvider && activeChoices?.adaptive && composerAdaptive.ready;
   const adaptiveModel = onAdaptive ? adaptiveChoice(tierState, activeChoices.adaptiveLevel) : null;
   const [adaptiveSetup, setAdaptiveSetup] = useState(false);
   // Records the tier the session runs on, or that its model was chosen by hand; the choices then name it. A session on
@@ -1527,7 +1529,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
         showToast({ message: t("The tier was not changed ({status}).", { status: status ?? switched?.status ?? "no_answer" }), intent: "warning", icon: "warning-sign", timeout: 6000 });
         return false;
       }
-      const value = await sessions.choices({ expectedEpoch: epoch, sessionId }, { signal });
+      const value = await sessions.choices({ expectedEpoch: epoch, sessionId, machineId }, { signal });
       if (signal.aborted || !capability.canMutate() || value.epoch !== epoch || value.sessionId !== sessionId || value.status !== "ok" || !value.current) return false;
       const base = { ...value.current, agentPromptId: selected.agentPromptId ?? value.current.agentPromptId };
       const model = changeSelection(value, base, "modelId", choice.modelId) ?? base;
@@ -1800,7 +1802,7 @@ ${value}` : value);
       <div className="composer-queue-row"><AppIcon name="steer" size={15} /><span className="composer-queue-preview">{pendingSteer.request.text}</span>
         <Button icon={<AppIcon name="refresh" size={14} />} aria-label={t("Retry exact request")} disabled={invalidEpoch || pendingSteer.inFlight} onClick={() => steer()} /></div>}
     {/* A Claude Code provider without a CLI proposes its download where it is chosen. */}
-    <ClaudeCliFirstUse epoch={epoch} providerKey={selected?.providerKey ?? observedProvider} />
+    {!machineProvider && <ClaudeCliFirstUse epoch={epoch} providerKey={selected?.providerKey ?? observedProvider} />}
     {!expanded && attachmentStrip}
     <ComposerSurface busy={composerBusy || compacting} place={shell.button} status={<>
       {shell.mode && !pending && !invalidEpoch ? shell.status
@@ -1869,7 +1871,7 @@ ${value}` : value);
       <ComposerSelectionFields sessionId={sessionId} onOpenCatalog={onOpenCatalog} locked={providerBusy} openRequest={selectionOpenRequest} notice={spaceProblem}
       providerUpdate={canUpdateProvider ? providerUpdate : null}
       summary={{ agent: activeChoices?.prompts.find(p => p.id === selected?.agentPromptId)?.name ?? "…",
-        provider: selectedProviderName, providerKey: selected?.providerKey, modelId: selected?.modelId,
+        provider: selectedProviderName, providerKey: machineProvider ? null : selected?.providerKey, modelId: selected?.modelId,
         // A session on Adaptive names the model its next turn runs on, the one of its level.
         model: providerProbing ? t("Probing…")
           : (onAdaptive ? `${t("Adaptive")} · ` : "") + (adaptiveModel?.modelName
@@ -1888,6 +1890,7 @@ ${value}` : value);
         {activeChoices?.prompts.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
       </HTMLSelect>}
       provider={<ProviderChooser epoch={epoch} sessionId={sessionId} providerKey={selected?.providerKey ?? t("session provider")}
+        providerName={selectedProviderName} machineProvider={machineProvider} machineId={machineId}
         disabled={selectionDisabled || !capability.canMutate() || runtimeState?.kind !== "ready"
           || runtimeState.snapshot.coordinatorTransitionInProgress || !!runtimeState.snapshot.entry?.activeRunId
           || !!runtimeState.snapshot.entry?.queueDrainInProgress || !!runtimeState.snapshot.entry?.isRetiring}
@@ -1895,24 +1898,30 @@ ${value}` : value);
         onBusyChange={setProviderBusy}
         onSelected={async () => {
           const signal = scope.current?.signal;
-          const value = await sessions.choices({ expectedEpoch: epoch, sessionId }, { signal });
-          if (signal?.aborted || !capability.canMutate() || value.epoch !== epoch || value.sessionId !== sessionId || value.status !== "ok" || !value.current) return;
-          const next = { ...value.current, agentPromptId: selected?.agentPromptId ?? value.current.agentPromptId };
+          const value = await sessions.choices({ expectedEpoch: epoch, sessionId, machineId }, { signal });
+          if (signal?.aborted || !capability.canMutate()) return;
+          if (value.epoch !== epoch || value.sessionId !== sessionId || value.status !== "ok" || !value.current
+            || machineProvider && (!value.machineProvider || value.current.providerKey === selected?.providerKey))
+            throw new Error("Provider change not confirmed");
+          const next = machineProvider ? value.current : { ...value.current, agentPromptId: selected?.agentPromptId ?? value.current.agentPromptId };
           if (!selections.set(epoch, sessionId, value, next)) selections.set(epoch, sessionId, value, value.current);
           setChoices(value); setChoicesNotice("");
           loadModelChoices();
           void runtimeScope.current?.refresh();
           // A provider chosen by hand is not a model of a tier.
-          if (value.tier) void recordTier(null);
+          if (!machineProvider && value.tier) void recordTier(null);
         }} />}
-      model={<><ComposerModelPicker id={`composer-model-${sessionId}`} value={selected?.modelId ?? null} models={activeChoices?.models ?? noModels} order={activeChoices?.modelsOrder} providerKey={selected?.providerKey}
+      model={<><ComposerModelPicker id={`composer-model-${sessionId}`} value={selected?.modelId ?? null} models={activeChoices?.models ?? noModels} order={activeChoices?.modelsOrder} providerKey={machineProvider ? null : selected?.providerKey}
         disabled={invalidEpoch || !!pending} loading={loadingChoices} probing={providerProbing} onChange={modelId => select("modelId", modelId)}
         // The models an endpoint lists can change while CodeAlta runs: they are read again when the list opens, if older than two minutes.
-        onOpen={activeChoices?.machineProvider ? undefined : () => void revalidateModels(120)}
-        onRefresh={activeChoices?.machineProvider ? undefined : () => void revalidateModels(0)} refreshing={revalidating}
-        tiers={composerTiers} currentTier={onAdaptive ? adaptiveTier : activeChoices?.tier ?? null} onChooseTier={tier => void chooseTier(tier)}
-        adaptive={composerAdaptive} onChooseAdaptive={level => void chooseAdaptive(level)}
-        currentAdaptiveLevel={onAdaptive ? adaptiveLevelOf(tierState?.adaptive, activeChoices.adaptiveLevel)?.level ?? null : null}
+        onOpen={machineProvider ? undefined : () => void revalidateModels(120)}
+        onRefresh={machineProvider ? undefined : () => void revalidateModels(0)} refreshing={revalidating}
+        tiers={machineProvider ? undefined : composerTiers}
+        currentTier={machineProvider ? null : onAdaptive ? adaptiveTier : activeChoices?.tier ?? null}
+        onChooseTier={machineProvider ? undefined : tier => void chooseTier(tier)}
+        adaptive={machineProvider ? null : composerAdaptive}
+        onChooseAdaptive={machineProvider ? undefined : level => void chooseAdaptive(level)}
+        currentAdaptiveLevel={machineProvider ? null : onAdaptive ? adaptiveLevelOf(tierState?.adaptive, activeChoices.adaptiveLevel)?.level ?? null : null}
         title={providerProbing ? t("Probing…") : onAdaptive ? t("CodeAlta chooses the models of each turn") : modelNotOffered(activeChoices, selected?.modelId) ? t("The provider does not offer this model now. Choose another one.")
           : selected?.modelId && !activeChoices?.models.some(m => m.id === selected.modelId) ? t("Saved selection; not verified by this host's observed model catalog.") : t("Model for the next Send · {provider}", { provider: selected?.providerKey ?? t("session provider") })} />
         <AdaptiveSetupDialog spaceId={tierState?.adaptiveSpaceId} isOpen={adaptiveSetup} onClose={() => setAdaptiveSetup(false)} /></>}

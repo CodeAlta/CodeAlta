@@ -6,6 +6,22 @@ using CodeAlta.Orchestration.Runtime;
 
 namespace CodeAlta.Desktop.SessionHosts;
 
+/// <summary>A provider offered by a session's host.</summary>
+/// <param name="Key">Its key.</param>
+/// <param name="Name">Its display name on that host.</param>
+/// <param name="Type">Its adapter type when known.</param>
+internal sealed record SessionHostProviderChoice(string Key, string Name, string? Type = null);
+
+/// <summary>The provider selection context of a session on its host, or why it cannot be read now.</summary>
+/// <param name="Status"><c>ok</c>, or why provider choices are unavailable (<c>unavailable</c>, <c>unsupported</c>, <c>busy</c>, <c>forbidden</c>, <c>machine_offline</c>...).</param>
+/// <param name="RuntimeInstanceId">The runtime instance id when <paramref name="Status"/> is <c>ok</c>.</param>
+/// <param name="AttachmentGeneration">The attachment generation when attached.</param>
+/// <param name="ProviderKey">The current provider key when <paramref name="Status"/> is <c>ok</c>.</param>
+/// <param name="Revision">The session revision when <paramref name="Status"/> is <c>ok</c>.</param>
+/// <param name="Providers">The providers the session can switch to.</param>
+internal sealed record SessionHostProviderChoices(string Status, Guid? RuntimeInstanceId, long? AttachmentGeneration,
+    string? ProviderKey, string? Revision, IReadOnlyList<SessionHostProviderChoice> Providers);
+
 /// <summary>
 /// A host of sessions the page of the window reads and drives: the runtime of this process, or (later) a node of
 /// the fleet that owns sessions on another machine.
@@ -182,6 +198,12 @@ internal interface ISessionHost
 
     /// <summary>Stops a background task a provider runs for a session; returns the status of the request.</summary>
     Task<string> StopBackgroundTaskAsync(string sessionId, string taskId, CancellationToken cancellationToken);
+
+    /// <summary>Reads the providers an idle session can switch to and the exact state identities the switch is bound to.</summary>
+    Task<SessionHostProviderChoices> GetProviderSelectionAsync(string sessionId, CancellationToken cancellationToken);
+
+    /// <summary>Switches an idle session to another provider on this host, bound to the exact state observed in <see cref="GetProviderSelectionAsync"/>.</summary>
+    Task<string> SelectProviderAsync(OwnedProviderSelectionContext expected, string providerKey, CancellationToken cancellationToken);
 
     /// <summary>Gets the permission modes a new session of a provider can be created with.</summary>
     OwnedPermissionModeChoices GetNewSessionPermissionModes(string providerKey);

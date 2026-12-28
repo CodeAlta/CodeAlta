@@ -112,15 +112,7 @@ public sealed partial class FleetNodeService
     // (ResolveProvider).
     private async Task<IReadOnlyList<FleetProviderInfo>> ReadyProvidersAsync(Identity.TrustedDevice? device, CancellationToken cancellationToken)
     {
-        var initialization = _host.ModelProviderInitializationService;
-        var preparing = initialization.CurrentStates
-            .Where(static state => state.Descriptor.IsEnabled && state.Availability is ModelProviderAvailability.Unknown or ModelProviderAvailability.Probing)
-            .Select(state => PrepareAsync(state.ProviderId)).ToArray();
-        if (preparing.Length > 0)
-        {
-            try { await Task.WhenAll(preparing).WaitAsync(ProviderPreparationWait, cancellationToken).ConfigureAwait(false); }
-            catch (TimeoutException) { /* Listed once ready, by a later call. */ }
-        }
+        await PrepareProvidersAsync(cancellationToken).ConfigureAwait(false);
 
         // The sandbox the settings give a new session of each provider, with its default model.
         var ready = ReadyProviders(device);
@@ -142,6 +134,19 @@ public sealed partial class FleetNodeService
         }
 
         return described;
+    }
+
+    private async Task PrepareProvidersAsync(CancellationToken cancellationToken)
+    {
+        var initialization = _host.ModelProviderInitializationService;
+        var preparing = initialization.CurrentStates
+            .Where(static state => state.Descriptor.IsEnabled && state.Availability is ModelProviderAvailability.Unknown or ModelProviderAvailability.Probing)
+            .Select(state => PrepareAsync(state.ProviderId)).ToArray();
+        if (preparing.Length > 0)
+        {
+            try { await Task.WhenAll(preparing).WaitAsync(ProviderPreparationWait, cancellationToken).ConfigureAwait(false); }
+            catch (TimeoutException) { /* Listed once ready, by a later call. */ }
+        }
 
         async Task PrepareAsync(ModelProviderId provider)
         {
@@ -152,7 +157,7 @@ public sealed partial class FleetNodeService
             catch (Exception exception) when (exception is not OutOfMemoryException)
             {
                 // A provider that cannot be prepared is not ready: its state says why, and it is not listed.
-                LogInfo($"The provider {provider.Value} could not be prepared for node.info: {exception.Message}");
+                LogInfo($"The provider {provider.Value} could not be prepared: {exception.Message}");
             }
         }
     }

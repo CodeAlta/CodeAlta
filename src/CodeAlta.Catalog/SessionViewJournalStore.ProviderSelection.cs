@@ -8,7 +8,11 @@ namespace CodeAlta.Catalog;
 /// <param name="ReasoningEffort">The reasoning effort, or <see langword="null"/> for the model's own.</param>
 /// <param name="PermissionMode">The permission mode, or <see langword="null"/> for the provider's configured one.</param>
 /// <param name="Sandbox">A sandbox the session takes as its own choice, or <see langword="null"/> to keep its choice as it is.</param>
-public sealed record SessionViewProviderCarryOver(string? ModelId, AgentReasoningEffort? ReasoningEffort, string? PermissionMode, string? Sandbox = null);
+public sealed record SessionViewProviderCarryOver(string? ModelId, AgentReasoningEffort? ReasoningEffort, string? PermissionMode, string? Sandbox = null)
+{
+    /// <summary>Gets whether this explicit selection replaces the tier or Adaptive choice for subsequent turns.</summary>
+    public bool ClearModelChoice { get; init; }
+}
 
 public sealed partial class SessionViewJournalStore
 {
@@ -82,6 +86,12 @@ public sealed partial class SessionViewJournalStore
         // The modes are those of a provider: the session starts on the new one with its configured mode, unless the
         // switch names the mode it keeps.
         local.PermissionMode = carryOver?.PermissionMode;
+        if (carryOver?.ClearModelChoice == true)
+        {
+            local.Tier = null;
+            local.Adaptive = null;
+            local.AdaptiveLevel = null;
+        }
         // The sandbox goes with the session, not with its provider; a switch may make it the session's own choice.
         if (carryOver?.Sandbox is { } sandbox) local.Sandbox = sandbox;
         // The agent of the new provider is told of the review before commit again at its first prompt.

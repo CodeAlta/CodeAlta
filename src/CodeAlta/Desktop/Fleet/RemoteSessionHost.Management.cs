@@ -25,15 +25,13 @@ internal sealed partial class RemoteSessionHost
         if (!changes) return result;
         try
         {
-            // The loop, the one writer of the listing, takes it at its next read of the list, while that connection lasts.
-            Volatile.Write(ref _readInfo, new FleetNodeInfoRead(client, await client.GetInfoAsync(linked.Token).ConfigureAwait(false)));
+            await ReadInfoAsync(client, linked.Token).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is FleetException or IOException or ObjectDisposedException or FleetConnectionClosedException)
         {
-            // The change was made: the next connection reads the machine again.
+            RequestRefresh();
         }
 
-        RequestRefresh();
         return result;
     }
 }

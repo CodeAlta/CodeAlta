@@ -18,6 +18,14 @@ test("explicit load initializes only the session provider and re-reads authorita
   assert.deepEqual(calls, ["choices", "provider", "choices"]);
 });
 
+test("an empty remote model list never activates a colliding local provider", async () => {
+  const remote = { ...choices, machineProvider: true };
+  let probes = 0;
+  assert.equal(await activateSessionModels("epoch", "session", async () => remote,
+    async () => { probes++; return catalog; }, () => true), remote);
+  assert.equal(probes, 0);
+});
+
 test("a stale scope cannot activate a provider", async () => {
   await assert.rejects(activateSessionModels("epoch", "session", async () => choices,
     async () => { assert.fail("must not activate"); }, () => false), { name: "AbortError" });

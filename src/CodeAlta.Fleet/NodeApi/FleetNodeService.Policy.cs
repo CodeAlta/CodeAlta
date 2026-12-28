@@ -154,29 +154,43 @@ public sealed partial class FleetNodeService
         return rules;
     }
 
+    // A session without an explicit space inherits the sole space of its project.
+    private async ValueTask<string?> PolicySpaceAsync(string? spaceId, string? projectId, CancellationToken token)
+        => string.IsNullOrWhiteSpace(spaceId) && !string.IsNullOrWhiteSpace(projectId)
+            ? (await _host.SpaceCatalog.ResolveSessionSpaceAsync(null, projectId, token).ConfigureAwait(false)).Id : spaceId;
+
     // A prompt is checked against the rules of the space of its session with the provider and the model it runs with: those it
     // names, else the session's. A selection that names another provider is checked as a start is, so that a session started
     // with an allowed provider cannot go on with one the rules do not allow.
-    private void RequirePolicySelection(CodeAlta.Catalog.SessionViewDescriptor session, FleetModelSelection? selection)
+    private FleetPolicyRules? RequirePolicySelection(SessionViewDescriptor session, FleetModelSelection? selection, string? spaceId)
     {
         RequireNotHalted();
-        if (Policy?.RulesFor(session.SpaceId) is not { } rules) return;
+        if (Policy?.RulesFor(spaceId) is not { } rules) return null;
         var providerKey = selection?.ProviderKey ?? session.ResolvedProviderKey;
         var provider = _host.ModelProviderRegistry.ListProviders().FirstOrDefault(value => string.Equals(value.ProviderId.Value, providerKey, StringComparison.Ordinal));
         var switched = !string.Equals(providerKey, session.ResolvedProviderKey, StringComparison.Ordinal);
-        var model = selection?.ModelId ?? (switched ? provider?.DefaultModelId : null);
+        var model = selection?.ModelId ?? (switched ? null : session.ModelId) ?? provider?.DefaultModelId;
         if (FleetPolicyGuard.Refusal(rules, provider?.ProviderType, providerKey, model) is { } refusal) throw Refused(refusal);
+        return rules;
     }
 
     // The widest permission mode the provider offers within the policy; null when its default already is.
     private string? PolicyPermissionMode(string providerKey, string? ceiling)
     {
-        if (ceiling is null) return null;
+        return TryPermissionMode(providerKey, ceiling, out var mode) ? mode
+            : throw Refused($"The provider '{providerKey}' offers no permission mode as narrow as '{ceiling}', which the policy of the organization requires.");
+    }
+
+    private bool TryPermissionMode(string providerKey, string? ceiling, out string? mode)
+    {
+        mode = null;
+        if (ceiling is null) return true;
         var rank = SessionPermissionModes.Rank(ceiling);
         var choices = _host.Commands.GetNewSessionPermissionModes(providerKey);
-        if (SessionPermissionModes.Rank(choices.DefaultMode) <= rank) return null;
-        return choices.Modes.Where(mode => SessionPermissionModes.Rank(mode) <= rank).OrderByDescending(SessionPermissionModes.Rank).FirstOrDefault()
-            ?? throw Refused($"The provider '{providerKey}' offers no permission mode as narrow as '{ceiling}', which the policy of the organization requires.");
+        if (SessionPermissionModes.Rank(choices.DefaultMode) <= rank) return true;
+        mode = choices.Modes.Where(candidate => SessionPermissionModes.Rank(candidate) <= rank)
+            .OrderByDescending(SessionPermissionModes.Rank).FirstOrDefault();
+        return mode is not null;
     }
 
     // Why a sandbox breaks the floor and the network of the rules; null when it holds.

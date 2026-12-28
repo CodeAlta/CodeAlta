@@ -91,8 +91,20 @@ public sealed partial class OwnedSessionCommandService
     public Task<string> SelectProviderAsync(OwnedProviderSelectionContext expected, string providerKey)
         => SelectProviderAsync(expected, providerKey, carryOver: null);
 
-    // carryOver: the model, effort and permission mode a fallback gives the session on the provider.
-    internal Task<string> SelectProviderAsync(OwnedProviderSelectionContext expected, string providerKey, Catalog.SessionViewProviderCarryOver? carryOver)
+    /// <summary>Switches a remote session after checking its current state and permission ceiling under the session actor.</summary>
+    /// <param name="expected">The observation the switch is bound to.</param>
+    /// <param name="providerKey">The target provider.</param>
+    /// <param name="authorize">Checks the session and target immediately before the write.</param>
+    /// <returns>The outcome status.</returns>
+    /// <exception cref="ArgumentNullException">The observation or authorization callback is null.</exception>
+    public Task<string> SelectRemoteProviderAsync(OwnedProviderSelectionContext expected, string providerKey, RemoteProviderAuthorization authorize)
+    {
+        ArgumentNullException.ThrowIfNull(authorize);
+        return SelectProviderAsync(expected, providerKey, null, authorize);
+    }
+
+    internal Task<string> SelectProviderAsync(OwnedProviderSelectionContext expected, string providerKey,
+        Catalog.SessionViewProviderCarryOver? carryOver, RemoteProviderAuthorization? authorize = null)
     {
         ArgumentNullException.ThrowIfNull(expected);
         lock (_gate)
@@ -101,7 +113,7 @@ public sealed partial class OwnedSessionCommandService
             if (Asks.List(expected.SessionId).Head is not null) return Task.FromResult("interaction_pending");
             if (IsSessionHeld(expected.SessionId)) return Task.FromResult("busy");
             return ReserveCatalogWork(
-                () => _runtime.SelectOwnedProviderAsync(expected, providerKey, carryOver),
+                () => _runtime.SelectOwnedProviderAsync(expected, providerKey, carryOver, authorize, HasExternalQueuedSend),
                 exception =>
                 {
                     // The status says only that the outcome is not known: the log keeps why.

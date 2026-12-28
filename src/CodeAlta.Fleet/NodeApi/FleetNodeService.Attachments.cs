@@ -131,11 +131,12 @@ public sealed partial class FleetNodeService
 
     private async Task CheckAttachmentPolicyAsync(SessionViewDescriptor session, string? modelId, CancellationToken token)
     {
-        RequirePolicySelection(session, new FleetModelSelection(ModelId: modelId ?? session.ModelId));
+        var spaceId = await PolicySpaceAsync(session.SpaceId, session.ProjectRef, token).ConfigureAwait(false);
+        var rules = RequirePolicySelection(session, new FleetModelSelection(ModelId: modelId ?? session.ModelId), spaceId);
         var sandbox = await _host.RuntimeService.GetSessionSandboxAsync(session.SessionId, token).ConfigureAwait(false);
         if (sandbox.Problem is not null || sandbox.IsSandboxed && (sandbox.Profile is null || !_host.RuntimeService.GetSandboxAvailability().IsAvailable))
             throw Refused("The session's sandbox is unavailable. The machine cannot accept attachments.");
-        if (Policy?.RulesFor(session.SpaceId) is { } rules && PolicySandboxProblem(sandbox.Choice.Profile, rules) is { } problem)
+        if (rules is not null && PolicySandboxProblem(sandbox.Choice.Profile, rules) is { } problem)
             throw Refused($"The session cannot accept attachments: {problem}.");
     }
 

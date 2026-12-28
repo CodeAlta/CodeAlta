@@ -1,17 +1,18 @@
 import { Fragment, useContext, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Button, InputGroup, Menu, MenuItem, PopoverNext } from "@blueprintjs/core";
 import { AppIcon } from "./AppIcon";
+import { providerBrand } from "./brands";
 import { modelAfterKey, modelPickerPreferences, useModelPickerRows, type ModelPickerPreferenceStore } from "./modelPicker";
-import { providerListKey, restoreProviderListPreferences, type ProviderListPreferences } from "./providerListOrder";
+import { defaultProviderListPreferences, providerListKey, restoreProviderListPreferences, type ProviderListPreferences } from "./providerListOrder";
 import { providerPickerDetail, sectionProviders } from "./providerPicker";
-import { ProviderBrandsContext, ProviderIcon, providerName } from "./ProviderIcon";
+import { Logo, ProviderBrandsContext, ProviderIcon, providerName } from "./ProviderIcon";
 import { useShellLanguage } from "./shellLanguage";
 
 /**
  * A provider the composer offers: its key and the name Settings gives it. `isDefault` marks the default provider of the
  * settings, `firstEnabled` the provider used in its place when the settings name none.
  */
-export type ComposerProviderChoice = Readonly<{ id: string; name: string; isDefault?: boolean; firstEnabled?: boolean }>;
+export type ComposerProviderChoice = Readonly<{ id: string; name: string; type?: string | null; isDefault?: boolean; firstEnabled?: boolean }>;
 
 function storedProviderList(): ProviderListPreferences {
   return restoreProviderListPreferences(() => typeof localStorage === "undefined" ? null : localStorage.getItem(providerListKey));
@@ -24,10 +25,14 @@ function storedProviderList(): ProviderListPreferences {
  * name. A saved provider that is not offered is named on the button, never in the list; while the providers are read,
  * the button names the provider in use and waits.
  */
-export function ComposerProviderPicker({ id, value, providers, disabled = false, loading = false, unlisted, title, onChange, onOpen, preferences = modelPickerPreferences,
+export function ComposerProviderPicker({ id, value, providers, disabled = false, loading = false, machineProvider = false, currentName = null, unlisted, title, onChange, onOpen, preferences = modelPickerPreferences,
   readFavorites = storedProviderList }: {
   id: string; value: string | null; providers: readonly ComposerProviderChoice[];
   disabled?: boolean; loading?: boolean;
+  /** True when the providers belong to another machine, so local provider brands and favorites must not be merged by key. */
+  machineProvider?: boolean;
+  /** Display name of the current provider as named by its host, used while loading or unlisted for remote providers. */
+  currentName?: string | null;
   /** What the button says after a provider that is not offered; "Unverified" without it. */
   unlisted?: string;
   title?: string; onChange: (providerId: string) => void;
@@ -42,11 +47,15 @@ export function ComposerProviderPicker({ id, value, providers, disabled = false,
   const rows = useModelPickerRows(preferences);
   const brands = useContext(ProviderBrandsContext);
   const [open, setOpen] = useState(false), [query, setQuery] = useState(""), [active, setActive] = useState(0);
-  const [favorites, setFavorites] = useState(readFavorites);
+  const [favorites, setFavorites] = useState(() => machineProvider ? defaultProviderListPreferences : readFavorites());
   const list = useRef<HTMLUListElement>(null), search = useRef<HTMLInputElement>(null);
   const listId = useId();
-  const choices = useMemo(() => providers.map(provider => ({ ...provider, type: brands.get(provider.id.toLowerCase())?.type ?? null })), [providers, brands]);
-  const sections = useMemo(() => sectionProviders(choices, query, favorites), [choices, query, favorites]);
+  const choices = useMemo(() => providers.map(provider => ({
+    ...provider,
+    type: machineProvider ? provider.type ?? null : provider.type ?? brands.get(provider.id.toLowerCase())?.type ?? null,
+  })), [providers, brands, machineProvider]);
+  const activeFavorites = machineProvider ? defaultProviderListPreferences : favorites;
+  const sections = useMemo(() => sectionProviders(choices, query, activeFavorites), [choices, query, activeFavorites]);
   const shown = useMemo(() => [...sections.favorites, ...sections.others], [sections]);
   // The heading of the others stands after the favorites, when both are listed.
   const othersAt = sections.favorites.length > 0 && sections.others.length > 0 ? sections.favorites.length : -1;
@@ -55,8 +64,10 @@ export function ComposerProviderPicker({ id, value, providers, disabled = false,
     return provider.isDefault ? t("{name} (default)", { name }) : provider.firstEnabled ? t("{name} (first enabled)", { name }) : name;
   };
   const current = providers.find(provider => provider.id === value);
-  const named = value ? providerName(brands, value) ?? value : null;
-  const label = current ? display(current) : loading ? named ?? t("Loading…") : value ? `${value} · ${unlisted ?? t("Unverified")}` : t("No provider");
+  const hostNamed = currentName?.trim() || null;
+  const named = machineProvider ? hostNamed ?? value : value ? providerName(brands, value) ?? value : null;
+  const unlistedName = machineProvider ? hostNamed ?? value : value;
+  const label = current ? display(current) : loading ? named ?? t("Loading…") : unlistedName ? `${unlistedName} · ${unlisted ?? t("Unverified")}` : t("No provider");
   const usable = !disabled && !loading;
   const option = (index: number) => `${listId}-${index}`;
   const reveal = () => list.current?.querySelector(".bp6-active")?.scrollIntoView({ block: "nearest" });
@@ -86,7 +97,7 @@ export function ComposerProviderPicker({ id, value, providers, disabled = false,
           // The option is the list item, which is what the search box names as its active descendant.
           ref={item => { if (item) item.id = option(index); }}
           active={index === active} selected={provider.id === value} shouldDismissPopover={false}
-          icon={<ProviderIcon providerKey={provider.id} size={14} />}
+          icon={machineProvider ? <Logo brand={providerBrand({ key: provider.type ? null : provider.id, name: provider.name, type: provider.type })} size={14} fallback="provider" /> : <ProviderIcon providerKey={provider.id} size={14} />}
           text={display(provider)} label={providerPickerDetail(provider) ?? undefined} htmlTitle={[provider.id, provider.type].filter(Boolean).join(" · ")}
           onMouseEnter={() => setActive(index)} onClick={() => choose(provider)} />
       </Fragment>)}
@@ -100,7 +111,7 @@ export function ComposerProviderPicker({ id, value, providers, disabled = false,
       // The list opens on the provider in use, with nothing searched, and with the favorites Settings has now.
       if (next && !open) {
         onOpen?.();
-        const stored = readFavorites(), all = sectionProviders(choices, "", stored);
+        const stored = machineProvider ? defaultProviderListPreferences : readFavorites(), all = sectionProviders(choices, "", stored);
         setFavorites(stored); setQuery(""); setActive(Math.max(0, [...all.favorites, ...all.others].findIndex(provider => provider.id === value)));
       }
       setOpen(next);

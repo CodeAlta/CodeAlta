@@ -62,14 +62,11 @@ internal sealed record RemoteListing(FleetNodeInfo? Info, IReadOnlyList<FleetSes
 /// <summary>
 /// The sessions of one paired machine, through the client of its node API (<see cref="FleetNodeClient"/>): the host the
 /// registry gives the sessions that machine lists. It owns its connection: one loop connects, reads the list while the
-/// machine is online, and connects again with a growing wait when the channel closes. That loop is the only writer of the
-/// state, the listing and the client; readers take the values it published.
+/// machine is online, and connects again with a growing wait when the channel closes. The loop owns the state and the
+/// client. Listing updates share a gate with explicit refreshes.
 /// </summary>
 internal sealed partial class RemoteSessionHost : ISessionHost, IAsyncDisposable
 {
-    // What ReadInfoAsync read of the machine, on which connection.
-    private sealed record FleetNodeInfoRead(FleetNodeClient Client, FleetNodeInfo Info);
-
     private readonly Func<CancellationToken, Task<FleetNodeClient>> _connect;
     private readonly string? _ownKey;
     private readonly string? _ownKeyPrefix;
@@ -79,6 +76,7 @@ internal sealed partial class RemoteSessionHost : ISessionHost, IAsyncDisposable
     // Read once: a watcher may resume after disposal, when the source no longer gives its token.
     private readonly CancellationToken _stopToken;
     private readonly SemaphoreSlim _refresh = new(0, 1);
+    private readonly SemaphoreSlim _listingGate = new(1, 1);
     private readonly object _gate = new();
     private Task _loop = Task.CompletedTask;
     private FleetNodeClient? _client;
@@ -88,7 +86,6 @@ internal sealed partial class RemoteSessionHost : ISessionHost, IAsyncDisposable
     private RemoteListing _listing = RemoteListing.Empty;
     private IReadOnlySet<string> _listed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     private DateTimeOffset? _lastSeen;
-    private FleetNodeInfoRead? _readInfo;
     private long _connections;
 
     /// <summary>Creates the host of a paired machine; <see cref="Start"/> starts its connection.</summary>
@@ -254,10 +251,12 @@ internal sealed partial class RemoteSessionHost : ISessionHost, IAsyncDisposable
                 client = await _connect(token).ConfigureAwait(false);
                 var info = await client.GetInfoAsync(token).ConfigureAwait(false);
                 var sessions = await client.ListSessionsAsync(new FleetSessionListParams(_options.ListLimit), token).ConfigureAwait(false);
-                SetListing(new RemoteListing(info, sessions.Sessions, _time.GetUtcNow()) { Load = sessions.Load ?? info.Load });
+                await _listingGate.WaitAsync(token).ConfigureAwait(false);
+                try { SetListing(new RemoteListing(info, sessions.Sessions, _time.GetUtcNow()) { Load = sessions.Load ?? info.Load }); }
+                finally { _listingGate.Release(); }
                 Publish(RemoteMachineState.Online, null, client);
                 backoff = _options.MinimumBackoff;
-                await FollowAsync(client, info, token).ConfigureAwait(false);
+                await FollowAsync(client, token).ConfigureAwait(false);
                 problem = "The connection closed.";
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -300,7 +299,7 @@ internal sealed partial class RemoteSessionHost : ISessionHost, IAsyncDisposable
     }
 
     // While the channel is open: the list again at each interval, or when a refresh is asked.
-    private async Task FollowAsync(FleetNodeClient client, FleetNodeInfo info, CancellationToken token)
+    private async Task FollowAsync(FleetNodeClient client, CancellationToken token)
     {
         while (!client.Completion.IsCompleted)
         {
@@ -311,29 +310,61 @@ internal sealed partial class RemoteSessionHost : ISessionHost, IAsyncDisposable
             await wait.CancelAsync().ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             if (client.Completion.IsCompleted) return;
-            var sessions = await client.ListSessionsAsync(new FleetSessionListParams(_options.ListLimit), token).ConfigureAwait(false);
-            // The machine as it was read last: ReadInfoAsync may have read it again since the connection.
-            var read = Volatile.Read(ref _readInfo);
-            SetListing(new RemoteListing(read is not null && read.Client == client ? read.Info : info, sessions.Sessions, _time.GetUtcNow()) { Load = sessions.Load });
+            await RefreshListingAsync(client, refreshInfo: false, token).ConfigureAwait(false);
         }
     }
 
-    /// <summary>
-    /// Asks the machine what it is now (its projects, its ready providers), for a new session on it: what the connection
-    /// read may be old. The listing keeps what it says.
-    /// </summary>
+    private async Task RefreshListingAsync(FleetNodeClient client, bool refreshInfo, CancellationToken token)
+    {
+        await _listingGate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            RequireCurrent(client);
+            var info = refreshInfo ? await client.GetInfoAsync(token).ConfigureAwait(false) : Listing.Info;
+            var sessions = await client.ListSessionsAsync(new FleetSessionListParams(_options.ListLimit), token).ConfigureAwait(false);
+            RequireCurrent(client);
+            SetListing(new RemoteListing(info, sessions.Sessions, _time.GetUtcNow()) { Load = sessions.Load });
+        }
+        finally { _listingGate.Release(); }
+    }
+
+    private void RequireCurrent(FleetNodeClient client)
+        => ObjectDisposedException.ThrowIf(_stopToken.IsCancellationRequested || !ReferenceEquals(CurrentClient, client), this);
+
+    // A disconnected or superseded client must never patch the listing of a newer connection. Only publish
+    // authoritative snapshots, including the node's current default model, even for an already-known provider.
+    private async Task RefreshAfterProviderSwitchAsync(FleetNodeClient client, CancellationToken cancellationToken)
+    {
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopToken);
+        try { await RefreshListingAsync(client, refreshInfo: true, linked.Token).ConfigureAwait(false); }
+        catch (Exception exception) when (exception is FleetException or IOException or TimeoutException or InvalidOperationException or OperationCanceledException)
+        {
+            RequestRefresh();
+        }
+    }
+
+    /// <summary>Reads the machine's projects and ready providers for a new session and updates the listing.</summary>
     /// <param name="cancellationToken">Cancels the wait.</param>
     /// <returns>The machine as it describes itself.</returns>
     /// <exception cref="ObjectDisposedException">The machine is not online.</exception>
     /// <exception cref="FleetException">The machine refused the call.</exception>
-    public async Task<FleetNodeInfo> ReadInfoAsync(CancellationToken cancellationToken)
+    public Task<FleetNodeInfo> ReadInfoAsync(CancellationToken cancellationToken)
+        => ReadInfoAsync(RequireClient(), cancellationToken);
+
+    private async Task<FleetNodeInfo> ReadInfoAsync(FleetNodeClient client, CancellationToken cancellationToken)
     {
-        var client = RequireClient();
-        var info = await client.GetInfoAsync(cancellationToken).ConfigureAwait(false);
-        // The loop, the one writer of the listing, takes it at its next read of the list, while that connection lasts.
-        Volatile.Write(ref _readInfo, new FleetNodeInfoRead(client, info));
-        RequestRefresh();
-        return info;
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopToken);
+        await _listingGate.WaitAsync(linked.Token).ConfigureAwait(false);
+        try
+        {
+            RequireCurrent(client);
+            var info = await client.GetInfoAsync(linked.Token).ConfigureAwait(false);
+            RequireCurrent(client);
+            SetListing(Listing with { Info = info });
+            RequestRefresh();
+            return info;
+        }
+        finally { _listingGate.Release(); }
     }
 
     private TimeSpan Jitter(TimeSpan wait) => wait + TimeSpan.FromMilliseconds(Random.Shared.Next(0, (int)Math.Min(1000, wait.TotalMilliseconds / 4 + 1)));

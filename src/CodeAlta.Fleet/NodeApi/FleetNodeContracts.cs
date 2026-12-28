@@ -61,6 +61,12 @@ public static class FleetNodeMethods
     /// <summary>Deletes an idle session with its history.</summary>
     public const string SessionsDelete = "sessions.delete";
 
+    /// <summary>The providers an idle session can switch to, with the runtime identities the switch is bound to.</summary>
+    public const string SessionsProviderChoices = "sessions.provider.choices";
+
+    /// <summary>Switches an idle session to another provider of the node, bound to the identities <see cref="SessionsProviderChoices"/> gave.</summary>
+    public const string SessionsProviderSelect = "sessions.provider.select";
+
     /// <summary>The permission requests of a session that wait for a person.</summary>
     public const string SessionsPermissionsList = "sessions.permissions.list";
 
@@ -924,6 +930,44 @@ public sealed record FleetDeleteSessionParams(string SessionId, string Confirmed
 /// the node cannot tell whether its journal was removed.</param>
 public sealed record FleetDeleteSessionResult(string Status);
 
+/// <summary>A ready provider of the node that an idle session can switch to.</summary>
+/// <param name="Key">Its key.</param>
+/// <param name="Name">Its display name on the node.</param>
+public sealed record FleetSessionProviderChoice(string Key, string Name)
+{
+    /// <summary>Gets the adapter type of the provider (such as <c>anthropic</c> or <c>claude-code</c>); null when unknown.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Type { get; init; }
+}
+
+/// <summary>The result of <c>sessions.provider.choices</c>.</summary>
+/// <param name="Status"><c>ok</c>, or why the session cannot switch providers now (<c>unavailable</c>, <c>busy</c>, <c>closed</c>).</param>
+/// <param name="SessionId">The session.</param>
+/// <param name="RuntimeInstanceId">The runtime of the node; null unless <paramref name="Status"/> is <c>ok</c>.</param>
+/// <param name="AttachmentGeneration">The attachment of the session in that runtime; null when not attached or unavailable.</param>
+/// <param name="ProviderKey">The provider of the session now; null unless <paramref name="Status"/> is <c>ok</c>.</param>
+/// <param name="Revision">The revision of the session, bound into <c>sessions.provider.select</c>; null unless <paramref name="Status"/> is <c>ok</c>.</param>
+/// <param name="Providers">The ready providers of the node the session can switch to, named as the node names them.</param>
+public sealed record FleetSessionProviderChoices(string Status, string SessionId, Guid? RuntimeInstanceId, long? AttachmentGeneration,
+    string? ProviderKey, string? Revision, IReadOnlyList<FleetSessionProviderChoice> Providers);
+
+/// <summary>The parameters of <c>sessions.provider.select</c>, bound to the exact state <c>sessions.provider.choices</c> gave.</summary>
+/// <param name="SessionId">The session.</param>
+/// <param name="RuntimeInstanceId">The runtime the caller saw.</param>
+/// <param name="AttachmentGeneration">The attachment the caller saw; null when not attached.</param>
+/// <param name="ExpectedProviderKey">The provider the caller saw.</param>
+/// <param name="Revision">The revision the caller saw.</param>
+/// <param name="ProviderKey">The provider to switch to.</param>
+public sealed record FleetSelectProviderParams(string SessionId, Guid RuntimeInstanceId, long? AttachmentGeneration,
+    string ExpectedProviderKey, string Revision, string ProviderKey);
+
+/// <summary>The result of <c>sessions.provider.select</c>.</summary>
+/// <param name="Status"><c>ok</c>, or why the provider was not switched (<c>busy</c>, <c>queue_pending</c>, <c>turn_unfinished</c>,
+/// <c>stale_selection</c>, <c>stale_runtime</c>, <c>stale_attachment</c>, <c>provider_unavailable</c>, <c>provider_outside_space</c>,
+/// <c>interaction_pending</c>, <c>session_in_use</c>, <c>session_missing</c>, <c>closed</c>, <c>selected_cleanup_required</c>,
+/// <c>selection_unconfirmed</c>...).</param>
+public sealed record FleetSelectProviderResult(string Status);
+
 /// <summary>
 /// The admission of an owned command: <c>accepted</c>, <c>replay</c> (a retry of the same key: the first receipt),
 /// <c>conflict</c> (the key was used for another command), <c>busy</c>, <c>capacity</c>, <c>closed</c>,
@@ -1358,6 +1402,10 @@ public sealed record FleetAgentDeliveryAckParams(IReadOnlyList<string> Ids);
 [JsonSerializable(typeof(FleetAbortParams))]
 [JsonSerializable(typeof(FleetDeleteSessionParams))]
 [JsonSerializable(typeof(FleetDeleteSessionResult))]
+[JsonSerializable(typeof(FleetSessionProviderChoice))]
+[JsonSerializable(typeof(FleetSessionProviderChoices))]
+[JsonSerializable(typeof(FleetSelectProviderParams))]
+[JsonSerializable(typeof(FleetSelectProviderResult))]
 [JsonSerializable(typeof(FleetCommandResult))]
 [JsonSerializable(typeof(FleetQueueResult))]
 [JsonSerializable(typeof(FleetPermissionList))]

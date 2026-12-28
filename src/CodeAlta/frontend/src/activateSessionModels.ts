@@ -10,7 +10,7 @@ export async function activateSessionModels(epoch: string, sessionId: string,
   if (!current()) throw new DOMException("Selection changed", "AbortError");
   if (before.status !== "ok" || before.epoch !== epoch || before.sessionId !== sessionId || !before.current)
     throw new Error("Session choices unavailable");
-  if (before.models.length > 0) return before;
+  if (before.machineProvider || before.models.length > 0) return before;
   const provider = before.current.providerKey;
   let catalog: ModelCatalogModelsResponse;
   try { catalog = await load(provider); }

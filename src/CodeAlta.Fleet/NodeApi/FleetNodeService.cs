@@ -515,6 +515,10 @@ public sealed partial class FleetNodeService : IAsyncDisposable
         // A device that may start sessions here may delete the ones it sees (RequireOwnSession limits a team member to their own).
         On(caller, FleetNodeMethods.SessionsDelete, Access.Start, FleetNodeJsonContext.Default.FleetDeleteSessionParams,
             FleetNodeJsonContext.Default.FleetDeleteSessionResult, DeleteSessionAsync);
+        On(caller, FleetNodeMethods.SessionsProviderChoices, Access.View, FleetNodeJsonContext.Default.FleetSessionRef,
+            FleetNodeJsonContext.Default.FleetSessionProviderChoices, SessionProviderChoicesAsync);
+        On(caller, FleetNodeMethods.SessionsProviderSelect, Access.Drive, FleetNodeJsonContext.Default.FleetSelectProviderParams,
+            FleetNodeJsonContext.Default.FleetSelectProviderResult, SelectSessionProviderAsync);
         On(caller, FleetNodeMethods.SessionsPermissionsList, Access.View, FleetNodeJsonContext.Default.FleetSessionRef,
             FleetNodeJsonContext.Default.FleetPermissionList, ListPermissionsAsync);
         On(caller, FleetNodeMethods.SessionsPermissionsAnswer, Access.Drive, FleetNodeJsonContext.Default.FleetPermissionAnswerParams,

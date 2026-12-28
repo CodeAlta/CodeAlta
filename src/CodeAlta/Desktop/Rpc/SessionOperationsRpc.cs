@@ -26,7 +26,7 @@ internal sealed class SessionOperationsService
     private readonly LinkedList<OwnedSessionCommandReceipt> _kept = new();
     private readonly int _capacity = 256;
     private bool _closed;
-    private readonly Func<string, CancellationToken, Task<OwnedSelectionChoices?>>? _choices;
+    private readonly SessionHostRegistry? _hosts;
     private readonly Func<string, string, CancellationToken, Task<string>>? _stopBackgroundTask;
     private readonly Func<string, string, CancellationToken, Task<string>>? _withdrawSteer;
     private readonly Func<string, bool, CancellationToken, Task<StopSubAgentsResult>>? _stopSubAgents;
@@ -53,7 +53,6 @@ internal sealed class SessionOperationsService
         _steer = commands.AdmitSteer;
         _compact = commands.AdmitCompact;
         _abortRun = commands.AdmitAbortRun;
-        _choices = commands.GetObservedSelectionChoicesAsync;
         _stopBackgroundTask = commands.StopBackgroundTaskAsync;
         _withdrawSteer = commands.TryWithdrawSteerAsync;
         _stopSubAgents = commands.StopSubAgentsAsync;
@@ -81,19 +80,12 @@ internal sealed class SessionOperationsService
         _abortRun = (request, token) => hosts.Resolve(request.SessionId).AdmitAbortRun(request, token);
         _stopBackgroundTask = (sessionId, taskId, token) => hosts.Resolve(sessionId).StopBackgroundTaskAsync(sessionId, taskId, token);
         _withdrawSteer = (sessionId, clientRequestId, token) => hosts.Resolve(sessionId).TryWithdrawSteerAsync(sessionId, clientRequestId, token);
-        // The composer of a session of a paired machine offers what its machine listed; the space checks of this catalog
-        // do not apply to it.
-        _remote = sessionId => hosts.Resolve(sessionId) is Fleet.RemoteSessionHost;
-        _choices = (sessionId, token) => hosts.Resolve(sessionId) is Fleet.RemoteSessionHost remote
-            ? Task.FromResult(remote.SelectionChoices(sessionId))
-            : commands.GetObservedSelectionChoicesAsync(sessionId, token);
+        _hosts = hosts;
         _routes = hosts.Routes;
     }
 
     // Whether the commands of a session go to the machine a request names for it; null without hosts: only this process.
     private readonly Func<SessionReference, bool>? _routes;
-
-    private readonly Func<string, bool>? _remote;
 
     // The commands of the hosts alone, without the command owner of this process: tests of the routing.
     internal SessionOperationsService(string epoch, SessionHostRegistry hosts)
@@ -106,6 +98,7 @@ internal sealed class SessionOperationsService
         _withdrawSteer = (sessionId, clientRequestId, token) => hosts.Resolve(sessionId).TryWithdrawSteerAsync(sessionId, clientRequestId, token);
         _compact = (request, token) => hosts.Resolve(request.SessionId).AdmitCompact(request, token);
         _abortRun = (request, token) => hosts.Resolve(request.SessionId).AdmitAbortRun(request, token);
+        _hosts = hosts;
         _routes = hosts.Routes;
     }
 
@@ -251,9 +244,12 @@ internal sealed class SessionOperationsService
         }
         try
         {
-            var choices = _choices is null ? null : await _choices(request.SessionId, cancellationToken).ConfigureAwait(false);
+            var host = _hosts?.Resolve(request.SessionId);
+            if (ProviderRouteError(request.MachineId, host) is { } error) return new(error, _epoch, request.SessionId, null, [], []);
+            var choices = host is Fleet.RemoteSessionHost remote ? remote.SelectionChoices(request.SessionId)
+                : _commands is null ? null : await _commands.GetObservedSelectionChoicesAsync(request.SessionId, cancellationToken).ConfigureAwait(false);
             if (choices is null) return new("unavailable", _epoch, request.SessionId, null, [], []);
-            var space = _commands is null || _remote?.Invoke(request.SessionId) == true ? null
+            var space = _commands is null || host?.MachineId is not null ? null
                 : await _commands.GetSessionSpaceProvidersAsync(request.SessionId, cancellationToken).ConfigureAwait(false);
             return new("ok", _epoch, request.SessionId,
                 new(choices.Current.ProviderKey, choices.Current.AgentPromptId, choices.Current.ModelId, choices.Current.ReasoningEffort?.ToString())
@@ -287,7 +283,7 @@ internal sealed class SessionOperationsService
                 ReplacementProvider = space?.ReplacementProvider,
                 // A session of another machine names its provider as that machine does.
                 ProviderName = choices.HostProviderName ?? space?.ProviderName,
-                MachineProvider = choices.HostProviderName is not null ? true : null,
+                MachineProvider = host?.MachineId is not null || choices.HostProviderName is not null ? true : null,
                 RemoteAttachments = choices.RemoteAttachments,
                 // The providers whose state the composer reports: those of the space of the session.
                 SpaceProviders = space is null ? null : [.. space.Providers.Take(64).Select(static provider => provider.ProviderId.Value)],
@@ -327,24 +323,37 @@ internal sealed class SessionOperationsService
 
     private static string Bound(string value) => value.Length <= 256 ? value : value[..256];
 
+    // Check and use the same host, even if a listing changes during the call.
+    private static string? ProviderRouteError(string? machineId, ISessionHost? host)
+        => machineId is null ? null : !Identity(machineId, 64) ? "invalid_request" : host?.MachineId != machineId ? "unknowntarget" : null;
+
     [NeoRpcMethod("providerChoices")]
     public async Task<SessionProviderChoices> ProviderChoicesAsync(SessionChoicesRequest request, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(request);
         lock (_gate)
         {
             var denied = CheckEpoch(request.ExpectedEpoch);
             if (denied is not null) return new(denied, _epoch, request.SessionId, null, null, null, null, []);
             if (!Identity(request.SessionId, 256)) return new("invalid_request", _epoch, request.SessionId, null, null, null, null, []);
         }
-        var context = _commands is null ? null : await _commands.GetProviderSelectionAsync(request.SessionId).WaitAsync(cancellationToken).ConfigureAwait(false);
-        return context is null ? new("unavailable", _epoch, request.SessionId, null, null, null, null, [])
-            : new("ok", _epoch, request.SessionId, context.RuntimeInstanceId.ToString("D"), context.AttachmentGeneration?.ToString(CultureInfo.InvariantCulture),
-                context.ProviderKey, context.Revision, context.Providers.Take(32).Select(provider => new SessionProviderChoice(provider.ProviderId.Value, provider.DisplayName)).ToArray());
+        cancellationToken.ThrowIfCancellationRequested();
+        var host = _hosts?.Resolve(request.SessionId);
+        if (ProviderRouteError(request.MachineId, host) is { } error) return new(error, _epoch, request.SessionId, null, null, null, null, []);
+        if (host is null && _commands is null) return new("unavailable", _epoch, request.SessionId, null, null, null, null, []);
+        var result = host is null ? await LocalSessionHost.ReadProviderChoicesAsync(_commands!, request.SessionId, cancellationToken).ConfigureAwait(false)
+            : await host.GetProviderSelectionAsync(request.SessionId, cancellationToken).ConfigureAwait(false);
+        return result.Status != "ok" || result.RuntimeInstanceId is not { } runtime || result.ProviderKey is null || result.Revision is null
+            ? new(result.Status == "ok" ? "unavailable" : result.Status, _epoch, request.SessionId, null, null, null, null, [])
+            : new("ok", _epoch, request.SessionId, runtime.ToString("D"), result.AttachmentGeneration?.ToString(CultureInfo.InvariantCulture),
+                result.ProviderKey, result.Revision,
+                result.Providers.Take(32).Select(static provider => new SessionProviderChoice(provider.Key, provider.Name) { Type = provider.Type }).ToArray());
     }
 
     [NeoRpcMethod("selectProvider")]
     public async Task<SessionProviderResult> SelectProviderAsync(SessionProviderRequest request, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(request);
         Task<string> work;
         lock (_gate)
         {
@@ -352,16 +361,23 @@ internal sealed class SessionOperationsService
             if (denied is not null) return new(denied, _epoch, request.SessionId);
             if (!Identity(request.SessionId, 256) || !Identity(request.ProviderKey, 256) || !Identity(request.ExpectedProviderKey, 256)
                 || !CanonicalGuid(request.RuntimeInstanceId, out var runtime) || runtime == Guid.Empty
+                || request.ProviderKey.Any(char.IsControl) || request.ExpectedProviderKey.Any(char.IsControl)
                 || !long.TryParse(request.Revision, NumberStyles.None, CultureInfo.InvariantCulture, out var revision) || revision < 0
-                || request.AttachmentGeneration is not null && (!long.TryParse(request.AttachmentGeneration, NumberStyles.None, CultureInfo.InvariantCulture, out var generation) || generation < 0))
+                || revision.ToString(CultureInfo.InvariantCulture) != request.Revision
+                || request.AttachmentGeneration is not null && (!long.TryParse(request.AttachmentGeneration, NumberStyles.None, CultureInfo.InvariantCulture, out var generation)
+                    || generation <= 0 || generation.ToString(CultureInfo.InvariantCulture) != request.AttachmentGeneration))
                 return new("invalid_request", _epoch, request.SessionId);
-            if (_commands is null) return new("unavailable", _epoch, request.SessionId);
+            var host = _hosts?.Resolve(request.SessionId);
+            if (ProviderRouteError(request.MachineId, host) is { } error) return new(error, _epoch, request.SessionId);
+            if (host is null && _commands is null) return new("unavailable", _epoch, request.SessionId);
             cancellationToken.ThrowIfCancellationRequested();
-            work = _commands.SelectProviderAsync(new(request.SessionId, runtime,
+            var expected = new OwnedProviderSelectionContext(request.SessionId, runtime,
                 request.AttachmentGeneration is null ? null : long.Parse(request.AttachmentGeneration, CultureInfo.InvariantCulture),
-                request.ExpectedProviderKey, request.Revision, []), request.ProviderKey);
+                request.ExpectedProviderKey, request.Revision, []);
+            work = host is null ? _commands!.SelectProviderAsync(expected, request.ProviderKey).WaitAsync(cancellationToken)
+                : host.SelectProviderAsync(expected, request.ProviderKey, cancellationToken);
         }
-        return new(await work.WaitAsync(cancellationToken).ConfigureAwait(false), _epoch, request.SessionId);
+        return new(await work.ConfigureAwait(false), _epoch, request.SessionId);
     }
 
     // A task of the provider goes on outside the runs: stopping it is not a command of a run and leaves no receipt.
@@ -790,7 +806,7 @@ internal sealed class SessionOperationsService
             var denied = CheckEpoch(request.ExpectedEpoch);
             if (denied is not null) return new(denied, _epoch, request.SessionId, 0, 0);
             if (!Identity(request.SessionId, 256)) return new("invalid_request", _epoch, request.SessionId, 0, 0);
-            if (_remote?.Invoke(request.SessionId) == true) return new("unavailable", _epoch, request.SessionId, 0, 0);
+            if (_hosts?.Resolve(request.SessionId).MachineId is not null) return new("unavailable", _epoch, request.SessionId, 0, 0);
             stop = _stopSubAgents;
         }
         if (stop is null) return new("unavailable", _epoch, request.SessionId, 0, 0);
@@ -977,7 +993,11 @@ internal sealed record SessionSelection(string ProviderKey, string AgentPromptId
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? PermissionMode { get; init; }
 }
-internal sealed record SessionChoicesRequest(string ExpectedEpoch, string SessionId);
+internal sealed record SessionChoicesRequest(string ExpectedEpoch, string SessionId)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? MachineId { get; init; }
+}
 internal sealed record SessionPromptChoice(string Id, string Name);
 internal sealed record SessionPromptImage(string Title, string MediaType, string Base64);
 internal sealed record SessionModelChoice(string Id, string Name, IReadOnlyList<string> Efforts)

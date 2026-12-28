@@ -194,6 +194,24 @@ internal sealed class LocalSessionHost : ISessionHost
         => Commands.StopBackgroundTaskAsync(sessionId, taskId, cancellationToken);
 
     /// <inheritdoc />
+    public Task<SessionHostProviderChoices> GetProviderSelectionAsync(string sessionId, CancellationToken cancellationToken)
+        => ReadProviderChoicesAsync(Commands, sessionId, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<string> SelectProviderAsync(OwnedProviderSelectionContext expected, string providerKey, CancellationToken cancellationToken)
+        => Commands.SelectProviderAsync(expected, providerKey).WaitAsync(cancellationToken);
+
+    internal static async Task<SessionHostProviderChoices> ReadProviderChoicesAsync(OwnedSessionCommandService commands, string sessionId, CancellationToken cancellationToken)
+    {
+        var context = await commands.GetProviderSelectionAsync(sessionId).WaitAsync(cancellationToken).ConfigureAwait(false);
+        return context is null
+            ? new SessionHostProviderChoices("unavailable", null, null, null, null, [])
+            : new SessionHostProviderChoices("ok", context.RuntimeInstanceId, context.AttachmentGeneration, context.ProviderKey, context.Revision,
+                [.. context.Providers.Take(32).Select(static provider => new SessionHostProviderChoice(provider.ProviderId.Value, provider.DisplayName,
+                    string.IsNullOrWhiteSpace(provider.ProviderType) ? null : provider.ProviderType))]);
+    }
+
+    /// <inheritdoc />
     public OwnedPermissionModeChoices GetNewSessionPermissionModes(string providerKey) => Commands.GetNewSessionPermissionModes(providerKey);
 
     /// <inheritdoc />

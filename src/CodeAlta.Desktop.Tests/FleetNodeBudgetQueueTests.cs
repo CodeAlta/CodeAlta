@@ -33,6 +33,11 @@ public sealed class FleetNodeBudgetQueueTests
         var created = await client.CreateSessionAsync(new FleetCreateSessionParams(Title: "Report", ProjectId: project.Id), "create-held", token);
         Assert.AreEqual(FleetBudgetCommandStatuses.Held, (await client.SendAsync(created.SessionId, "The held work.", retryKey: "send-held", cancellationToken: token)).Status);
 
+        var choices = await client.GetSessionProviderChoicesAsync(created.SessionId, token);
+        var heldSwitch = await client.SelectSessionProviderAsync(new(created.SessionId, choices.RuntimeInstanceId!.Value,
+            choices.AttachmentGeneration, choices.ProviderKey!, choices.Revision!, "other"), "held-switch", token);
+        Assert.AreEqual("queue_pending", heldSwitch.Status);
+
         // The send waits for a person: its session says so, and does not move meanwhile.
         CollectionAssert.Contains((await fixture.Host.ListSessionsWaitingForPersonAsync()).ToList(), created.SessionId);
         Assert.AreEqual("waiting", (await fixture.Service.MoveSender.PreviewAsync(created.SessionId, token)).Busy, "a session whose send waits does not move");

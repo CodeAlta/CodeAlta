@@ -8132,7 +8132,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                   lifetime: creationGeneration.current, capturePopup: captureReferencePopup, observe: observeReference }) : null}>
               {!keepMounted ? status?.hostAvailable && status.hostEpoch && mutation?.epoch === status.hostEpoch && !archivedProjectScope(listing, tab.projectId)
                 && !elsewhereSessions.has(row.id) && !inCloud(row) && !demoMode && <OwnedSessionPanel headless composerOwner={owners.composer} onRunActivity={(running, tasks) => reportActivity(running, runningBackgroundTasks(tasks ?? []).length)} active={false} observing={false}
-                  sessionId={row.id} epoch={status.hostEpoch} projectId={tab.projectId} canAdmit={admitted}
+                  remote={!!row.machineId} machineId={row.machineId} sessionId={row.id} epoch={status.hostEpoch} projectId={tab.projectId} canAdmit={admitted}
                   submissions={submissions} steering={steering} compaction={compaction} abortRuns={abortRuns} queue={queue}
                   capability={mutation.capability} runtimeReader={owners.runtimeReader} permissionReviewer={null}
                   draftIndicators={draftIndicators} selections={nextSendSelections} />
@@ -9528,7 +9528,7 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
             const stillRunning = runningBackgroundTasks(background ?? []).length;
             setBackgroundRunning(stillRunning);
             onRunActivity?.(value, stillRunning);
-          }} toolOutputs={toolOutputs} remote={!!session.machineId} sessionId={session.id} sessionFolder={session.workspacePath ?? null} remoteControlRequest={remoteControlRequest} epoch={status.hostEpoch} submissions={submissions} steering={steering} compaction={compaction} abortRuns={abortRuns} queue={queue} quoteRef={canQuoteSelection ? setQuoteComposer : undefined} capability={mutation.capability} runtimeReader={runtimeReader} permissionReviewer={status.commandReviewEnabled ? permissionReviewer : null} heldReviewer={heldReviewer}
+          }} toolOutputs={toolOutputs} remote={!!session.machineId} machineId={session.machineId} sessionId={session.id} sessionFolder={session.workspacePath ?? null} remoteControlRequest={remoteControlRequest} epoch={status.hostEpoch} submissions={submissions} steering={steering} compaction={compaction} abortRuns={abortRuns} queue={queue} quoteRef={canQuoteSelection ? setQuoteComposer : undefined} capability={mutation.capability} runtimeReader={runtimeReader} permissionReviewer={status.commandReviewEnabled ? permissionReviewer : null} heldReviewer={heldReviewer}
               waitingSubSessions={waitingSubSessions} createSubSessionReviewer={status.commandReviewEnabled ? createSubSessionReviewer : null} configuration={configurationSnapshot} draftIndicators={draftIndicators} selections={selections}
               persistedUsage={persistedUsage} usageTarget={ownedSession && verifiedReminderCountTarget(snapshot, session, selectedProjectId) ? {
                 epoch: status.hostEpoch, sessionId: session.id, createdAt: session.createdAt, scope: selectedProjectId === null ? "global" : "project",

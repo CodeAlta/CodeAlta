@@ -319,6 +319,33 @@ public sealed partial class FleetNodeClient : IAsyncDisposable, IFleetSessionAcc
         => CallAsync(FleetNodeMethods.SessionsState, new FleetSessionRef(sessionId), FleetNodeJsonContext.Default.FleetSessionRef,
             FleetNodeJsonContext.Default.FleetSessionState, null, cancellationToken);
 
+    /// <summary>Reads the ready providers an idle session on the node can switch to, with the identities the switch is bound to.</summary>
+    /// <param name="sessionId">The session.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>The provider selection context, or why the session cannot switch providers now.</returns>
+    /// <exception cref="ArgumentException"><paramref name="sessionId"/> is empty.</exception>
+    /// <exception cref="FleetException">The node refused the call (for example <see cref="FleetErrorCodes.MethodNotFound"/> on an older node).</exception>
+    public Task<FleetSessionProviderChoices> GetSessionProviderChoicesAsync(string sessionId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        return CallAsync(FleetNodeMethods.SessionsProviderChoices, new FleetSessionRef(sessionId), FleetNodeJsonContext.Default.FleetSessionRef,
+            FleetNodeJsonContext.Default.FleetSessionProviderChoices, null, cancellationToken);
+    }
+
+    /// <summary>Switches an idle session on the node to another ready provider, bound to the identities <see cref="GetSessionProviderChoicesAsync"/> gave.</summary>
+    /// <param name="parameters">The session, observed runtime/revision identities, and target provider.</param>
+    /// <param name="retryKey">The idempotency key of the switch; null for a new key.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>The outcome of the switch.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="parameters"/> is null.</exception>
+    /// <exception cref="FleetException">The node refused the call (for example <see cref="FleetErrorCodes.MethodNotFound"/> on an older node or <see cref="FleetNodeErrorCodes.PolicyRefused"/>).</exception>
+    public Task<FleetSelectProviderResult> SelectSessionProviderAsync(FleetSelectProviderParams parameters, string? retryKey = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(parameters);
+        return CallAsync(FleetNodeMethods.SessionsProviderSelect, parameters, FleetNodeJsonContext.Default.FleetSelectProviderParams,
+            FleetNodeJsonContext.Default.FleetSelectProviderResult, retryKey ?? NewRetryKey(), cancellationToken);
+    }
+
     /// <summary>Reads a window of the timeline of a session.</summary>
     /// <param name="parameters">The session, the cursor and the direction.</param>
     /// <param name="cancellationToken">Cancels the call.</param>

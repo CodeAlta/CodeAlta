@@ -120,6 +120,48 @@ public sealed class SessionHostRegistryTests
     }
 
     [TestMethod]
+    public async Task ProviderSelection_RoutesToTheHostOfTheSession()
+    {
+        var local = new RecordingSessionHost(null);
+        var remote = new RecordingSessionHost("mac-mini");
+        var hosts = new SessionHostRegistry(local, [remote]);
+        var service = new SessionOperationsService(Epoch, hosts);
+
+        // Before the remote lists the session, providerChoices and selectProvider go to the local host.
+        var localChoices = await service.ProviderChoicesAsync(new SessionChoicesRequest(Epoch, SessionId), CancellationToken.None);
+        Assert.AreEqual("ok", localChoices.Status);
+        var localSelect = await service.SelectProviderAsync(new SessionProviderRequest(Epoch, SessionId, localChoices.RuntimeInstanceId!,
+            localChoices.AttachmentGeneration, localChoices.ProviderKey!, localChoices.Revision!, "provider-b"), CancellationToken.None);
+        Assert.AreEqual("ok", localSelect.Status);
+
+        // Once the remote lists the session, providerChoices and selectProvider route to the remote host.
+        remote.Listed.Add(SessionId);
+        var remoteChoices = await service.ProviderChoicesAsync(new SessionChoicesRequest(Epoch, SessionId), CancellationToken.None);
+        Assert.AreEqual("ok", remoteChoices.Status);
+        var remoteSelect = await service.SelectProviderAsync(new SessionProviderRequest(Epoch, SessionId, remoteChoices.RuntimeInstanceId!,
+            remoteChoices.AttachmentGeneration, remoteChoices.ProviderKey!, remoteChoices.Revision!, "provider-b"), CancellationToken.None);
+        Assert.AreEqual("ok", remoteSelect.Status);
+
+        CollectionAssert.AreEqual(new[] { $"GetProviderSelection {SessionId}", $"SelectProvider {SessionId} provider-b" }, local.Calls.ToArray());
+        CollectionAssert.AreEqual(new[] { $"GetProviderSelection {SessionId}", $"SelectProvider {SessionId} provider-b" }, remote.Calls.ToArray());
+
+        var guarded = new SessionProviderRequest(Epoch, SessionId, remoteChoices.RuntimeInstanceId!, "1", "provider-a", "10", "provider-b") { MachineId = "mac-mini" };
+        Assert.AreEqual("invalid_request", (await service.SelectProviderAsync(guarded with { Revision = "010" }, CancellationToken.None)).Status);
+        Assert.AreEqual("invalid_request", (await service.SelectProviderAsync(guarded with { AttachmentGeneration = "0" }, CancellationToken.None)).Status);
+        remote.Listed.Clear();
+        Assert.AreEqual("unknowntarget", (await service.SelectProviderAsync(guarded, CancellationToken.None)).Status);
+        Assert.AreEqual("unknowntarget", (await service.ProviderChoicesAsync(new(Epoch, SessionId) { MachineId = "mac-mini" }, CancellationToken.None)).Status);
+
+        // Validation and epoch checks reject before calling either host.
+        Assert.AreEqual("unconfigured", (await new SessionOperationsService().ProviderChoicesAsync(new(Epoch, SessionId), CancellationToken.None)).Status);
+        Assert.AreEqual("stale_epoch", (await service.ProviderChoicesAsync(new("other", SessionId), CancellationToken.None)).Status);
+        Assert.AreEqual("invalid_request", (await service.ProviderChoicesAsync(new(Epoch, " "), CancellationToken.None)).Status);
+        Assert.AreEqual("stale_epoch", (await service.SelectProviderAsync(new("other", SessionId, localChoices.RuntimeInstanceId!, null, "provider-a", "10", "provider-b"), CancellationToken.None)).Status);
+        Assert.HasCount(2, local.Calls);
+        Assert.HasCount(2, remote.Calls);
+    }
+
+    [TestMethod]
     public void Resolve_RefusesAMachineItHasNoHostFor()
     {
         var registry = new SessionHostRegistry(new RecordingSessionHost(null));
@@ -296,6 +338,17 @@ public sealed class SessionHostRegistryTests
         public ValueTask<bool> CancelUserInputAsync(SessionOwnedUserInputHandle handle, CancellationToken cancellationToken) => throw new NotSupportedException();
         public IAsyncEnumerable<RuntimeToolOutputUpdate> ObserveJobOutputAsync(string sessionId, string jobId, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task<string> StopBackgroundTaskAsync(string sessionId, string taskId, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<SessionHostProviderChoices> GetProviderSelectionAsync(string sessionId, CancellationToken cancellationToken)
+        {
+            Calls.Add($"GetProviderSelection {sessionId}");
+            return Task.FromResult(new SessionHostProviderChoices("ok", Guid.Parse("11111111-1111-1111-1111-111111111111"), 1, "provider-a", "10",
+                [new SessionHostProviderChoice("provider-a", "Provider A"), new SessionHostProviderChoice("provider-b", "Provider B")]));
+        }
+        public Task<string> SelectProviderAsync(OwnedProviderSelectionContext expected, string providerKey, CancellationToken cancellationToken)
+        {
+            Calls.Add($"SelectProvider {expected.SessionId} {providerKey}");
+            return Task.FromResult("ok");
+        }
         public OwnedPermissionModeChoices GetNewSessionPermissionModes(string providerKey) => throw new NotSupportedException();
         public Task<OwnedDraftPrompts?> GetDraftPromptsAsync(OwnedProjectReferenceScope? scope, string? spaceId, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task<SessionViewDescriptor> CreateSessionAsync(ProjectDescriptor? project, ModelProviderDescriptor provider, string? title, string? worktreeDirectory,

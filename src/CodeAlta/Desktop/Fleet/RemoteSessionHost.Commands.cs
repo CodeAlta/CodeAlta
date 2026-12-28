@@ -6,6 +6,7 @@ using System.Text.Json;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog;
+using CodeAlta.Desktop.SessionHosts;
 using CodeAlta.Fleet.Client;
 using CodeAlta.Fleet.NodeApi;
 using CodeAlta.Fleet.Protocol;
@@ -160,13 +161,13 @@ internal sealed partial class RemoteSessionHost
         if (request.Attachments is { Count: > 0 })
             return new OwnedSessionCommandResult(OwnedSessionCommandOutcome.Failed, null, "attachments_unsupported");
         var ids = await FleetPromptAttachments.UploadAsync(client, request.SessionId, request.Images, request.ClientRequestId, null, CancellationToken.None).ConfigureAwait(false);
-        // The model of a remote session is the one its machine gives it: the selection of the composer here names the
-        // choices this host offered (SelectionChoices), which are the session's own, so nothing is changed on the node.
-        var result = await client.SendAsync(new FleetSendParams(request.SessionId, request.Text) { AttachmentIds = ids }, request.ClientRequestId).ConfigureAwait(false);
+        // Bind the send to the provider the composer showed. The node keeps its own model, effort and agent prompt.
+        var selection = request.Selection is { } seen ? new FleetModelSelection(ProviderKey: seen.ProviderKey) : null;
+        var result = await client.SendAsync(new FleetSendParams(request.SessionId, request.Text, selection) { AttachmentIds = ids }, request.ClientRequestId).ConfigureAwait(false);
         if (result.Status == "busy")
         {
             // The session works: the prompt waits on the node for the end of the turn, as a send does here.
-            await client.QueueAsync(new FleetQueueParams(request.SessionId, request.Text) { AttachmentIds = ids }, "queue-" + request.ClientRequestId).ConfigureAwait(false);
+            await client.QueueAsync(new FleetQueueParams(request.SessionId, request.Text) { AttachmentIds = ids, Selection = selection }, "queue-" + request.ClientRequestId).ConfigureAwait(false);
             return new OwnedSessionCommandResult(OwnedSessionCommandOutcome.Completed, null, "queued");
         }
 
@@ -391,6 +392,100 @@ internal sealed partial class RemoteSessionHost
     public Task<string> StopBackgroundTaskAsync(string sessionId, string taskId, CancellationToken cancellationToken) => Task.FromResult("unavailable");
 
     /// <inheritdoc />
+    public async Task<SessionHostProviderChoices> GetProviderSelectionAsync(string sessionId, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        FleetNodeClient client;
+        try { client = RequireClient(); }
+        catch (ObjectDisposedException) { return new SessionHostProviderChoices(MachineOfflineCode, null, null, null, null, []); }
+
+        try
+        {
+            var choices = await client.GetSessionProviderChoicesAsync(sessionId, cancellationToken).ConfigureAwait(false);
+            RequireCurrent(client);
+            if (choices.SessionId != sessionId) return new("stale_selection", null, null, null, null, []);
+            if (choices.Status != "ok")
+                return new SessionHostProviderChoices(choices.Status, null, null, null, null, []);
+
+            // The composer re-reads choices immediately when another device changed the provider.
+            var cached = Listing.Sessions.FirstOrDefault(session => string.Equals(session.Id, sessionId, StringComparison.OrdinalIgnoreCase));
+            if (cached is not null && !string.Equals(cached.ProviderKey, choices.ProviderKey, StringComparison.Ordinal))
+                await RefreshAfterProviderSwitchAsync(client, cancellationToken).ConfigureAwait(false);
+            RequireCurrent(client);
+
+            return new SessionHostProviderChoices("ok", choices.RuntimeInstanceId, choices.AttachmentGeneration, choices.ProviderKey, choices.Revision,
+                [.. choices.Providers.Take(32).Select(static provider => new SessionHostProviderChoice(provider.Key, provider.Name, provider.Type))]);
+        }
+        catch (FleetException exception)
+        {
+            return new SessionHostProviderChoices(exception is FleetConnectionClosedException ? MachineOfflineCode : MapProviderChoicesError(exception.Error.Code), null, null, null, null, []);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception) when (exception is IOException or ObjectDisposedException or TimeoutException or InvalidOperationException or OperationCanceledException)
+        {
+            return new SessionHostProviderChoices(MachineOfflineCode, null, null, null, null, []);
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<string> SelectProviderAsync(OwnedProviderSelectionContext expected, string providerKey, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(expected);
+        ArgumentException.ThrowIfNullOrWhiteSpace(providerKey);
+        FleetNodeClient client;
+        try { client = RequireClient(); }
+        catch (ObjectDisposedException) { return MachineOfflineCode; }
+
+        try
+        {
+            var result = await client.SelectSessionProviderAsync(
+                new FleetSelectProviderParams(expected.SessionId, expected.RuntimeInstanceId, expected.AttachmentGeneration,
+                    expected.ProviderKey, expected.Revision, providerKey),
+                retryKey: null, cancellationToken).ConfigureAwait(false);
+            if (result.Status is "ok" or "selected_cleanup_required" or "selection_unconfirmed" or "stale_selection" or "stale_attachment" or "stale_runtime")
+                await RefreshAfterProviderSwitchAsync(client, cancellationToken).ConfigureAwait(false);
+            return result.Status;
+        }
+        catch (FleetException exception)
+        {
+            return exception is FleetConnectionClosedException ? MachineOfflineCode : MapSelectProviderError(exception.Error.Code);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception) when (exception is IOException or ObjectDisposedException or TimeoutException or InvalidOperationException or OperationCanceledException)
+        {
+            return MachineOfflineCode;
+        }
+    }
+
+    private static string MapProviderChoicesError(string code) => code switch
+    {
+        FleetErrorCodes.MethodNotFound => "unsupported",
+        FleetErrorCodes.Forbidden or FleetErrorCodes.Revoked or FleetErrorCodes.Unauthenticated => "forbidden",
+        FleetNodeErrorCodes.SessionNotFound => "session_missing",
+        FleetNodeErrorCodes.FleetStopped => "fleet_stopped",
+        FleetNodeErrorCodes.NodeStopping or FleetNodeErrorCodes.NodeUpdating or FleetErrorCodes.ServerBusy => "busy",
+        _ => "unavailable",
+    };
+
+    private static string MapSelectProviderError(string code) => code switch
+    {
+        FleetErrorCodes.MethodNotFound => "unsupported",
+        FleetErrorCodes.Forbidden or FleetErrorCodes.Revoked or FleetErrorCodes.Unauthenticated => "forbidden",
+        FleetNodeErrorCodes.PolicyRefused => "policy_refused",
+        FleetNodeErrorCodes.FleetStopped => "fleet_stopped",
+        FleetNodeErrorCodes.SessionNotFound => "session_missing",
+        FleetNodeErrorCodes.NodeStopping or FleetNodeErrorCodes.NodeUpdating or FleetErrorCodes.ServerBusy => "busy",
+        FleetErrorCodes.InvalidParams => "invalid_request",
+        _ => "selection_unconfirmed",
+    };
+
+    /// <inheritdoc />
     /// <remarks>
     /// The node holds the steer under the retry key it recorded, <c>fleet:&lt;device&gt;:&lt;key&gt;</c>, and takes it back
     /// by <c>session.unsteer</c>. A steer still on its way to the node is waited for first; <see cref="MachineOfflineCode"/>
@@ -416,6 +511,7 @@ internal sealed partial class RemoteSessionHost
             if (withdrawn.ValueKind != JsonValueKind.Object || !withdrawn.TryGetProperty("withdrawn", out var value)) return "unavailable";
             return value.ValueKind switch { JsonValueKind.True => "withdrawn", JsonValueKind.False => "taken", _ => "unavailable" };
         }
+        catch (FleetConnectionClosedException) { return MachineOfflineCode; }
         catch (FleetException) { return "unavailable"; }
         catch (Exception exception) when (exception is IOException or ObjectDisposedException or TimeoutException or InvalidOperationException)
         {
