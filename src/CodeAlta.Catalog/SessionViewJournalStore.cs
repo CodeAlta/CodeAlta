@@ -188,7 +188,13 @@ public sealed partial class SessionViewJournalStore
                 },
                 cancellationToken)
             .ConfigureAwait(false);
-        StateAppended?.Invoke(session.SessionId);
+        if (StateAppended is { } stateAppended)
+        {
+            foreach (Func<string, Task> handler in stateAppended.GetInvocationList())
+            {
+                await handler(session.SessionId).ConfigureAwait(false);
+            }
+        }
     }
 
     // The row of a session in the list of sessions when it is the one of this journal; null when there is none, or the
@@ -231,7 +237,7 @@ public sealed partial class SessionViewJournalStore
     /// Raised with the identifier of a session once <see cref="AppendStateAsync"/> wrote a state of it to its journal and
     /// to its row of the list of sessions: a list that keeps the sessions in memory reads that one again.
     /// </summary>
-    internal event Action<string>? StateAppended;
+    internal event Func<string, Task>? StateAppended;
 
     /// <summary>
     /// Reads the first-line session header for a journal.

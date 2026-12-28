@@ -127,6 +127,147 @@ public sealed class SessionCatchUpTests
     }
 
     [TestMethod]
+    public async Task FollowUpPrompt_InvalidatesCatalogSynchronouslyBeforeActorProjectsUserEvent()
+    {
+        using var temp = TempDirectory.Create();
+        var provider = new ExternalProvider();
+        await using var host = await CreateHostAsync(temp, provider);
+        var sessionId = (await host.Commands.CreateDraftSessionAsync(host.CurrentProject, provider.Descriptor, "Old session")).SessionId;
+        await SendAsync(host, sessionId, "one");
+
+        var store = host.SessionViewCatalog.JournalStore.CreateSessionStore();
+        var stale = DateTimeOffset.UtcNow.AddDays(-2);
+        var recorded = (await store.GetSessionSummaryAsync(sessionId))!;
+        await store.UpsertSessionAsync(recorded with { UpdatedAt = stale });
+        await host.AgentSessionCatalog.InvalidateAsync(sessionId);
+
+        AgentSessionMetadata? listedBefore = null;
+        await foreach (var item in host.AgentSessionCatalog.ListSessionsAsync())
+        {
+            if (item.SessionId == sessionId) listedBefore = item;
+        }
+        Assert.IsNotNull(listedBefore);
+        Assert.AreEqual(stale, listedBefore.UpdatedAt);
+
+        // Hold the session actor when it begins projecting the follow-up User event so the actor mailbox cannot
+        // complete its projection before ListSessionsAsync() runs.
+        using var actorRelease = new ManualResetEventSlim(initialState: false);
+        var previousObserver = host.RuntimeService.RunEventObserver;
+        host.RuntimeService.RunEventObserver = envelope =>
+        {
+            previousObserver?.Invoke(envelope);
+            if (envelope.SessionId == sessionId && envelope.Event is AgentContentCompletedEvent { Kind: AgentContentKind.User })
+            {
+                actorRelease.Wait(Timeout);
+            }
+        };
+
+        provider.Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        provider.Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var send = host.Commands.AdmitSend(new(Guid.NewGuid().ToString("N"), sessionId, "two")).Receipt;
+        Assert.IsNotNull(send);
+        try
+        {
+            await provider.Started.Task.WithinAsync(Timeout);
+            AgentSessionMetadata? listedWhileRunning = null;
+            await foreach (var item in host.AgentSessionCatalog.ListSessionsAsync())
+            {
+                if (item.SessionId == sessionId) listedWhileRunning = item;
+            }
+
+            Assert.IsNotNull(listedWhileRunning);
+            Assert.IsTrue(listedWhileRunning.UpdatedAt > stale,
+                $"Catalog UpdatedAt must advance synchronously on User event arrival before actor projection finishes: stale={stale:O}, running={listedWhileRunning.UpdatedAt:O}");
+        }
+        finally
+        {
+            actorRelease.Set();
+            host.RuntimeService.RunEventObserver = previousObserver;
+            provider.Release.TrySetResult();
+        }
+        Assert.AreEqual(OwnedSessionCommandOutcome.Completed, (await send.Completion.WithinAsync(Timeout)).Outcome);
+    }
+
+    [TestMethod]
+    public async Task AppendStateAsync_AwaitsCatalogInvalidationBeforeReturning()
+    {
+        using var temp = TempDirectory.Create();
+        var options = new CatalogOptions { GlobalRoot = temp.GlobalRoot };
+        var views = new SessionViewCatalog(options);
+        var innerCatalog = new AgentSessionCatalog(views.JournalStore.CreateSessionStore());
+        var gatedCatalog = new AsyncGatedSessionCatalog(innerCatalog);
+        var projects = new ProjectCatalog(options);
+        var skills = new CodeAlta.Catalog.Skills.SkillCatalog();
+        var templates = new AgentInstructionTemplateProvider(skills, options);
+        await using var hub = new AgentHub(new ModelProviderRegistry(), options.StateRoot);
+        await using var runtime = new SessionRuntimeService(hub, gatedCatalog, projects, views, templates, options, skills);
+
+        var sessionId = "state-invalidation-" + Guid.NewGuid().ToString("N");
+        var createdAt = DateTimeOffset.UtcNow.AddDays(-2);
+        var descriptor = new SessionViewDescriptor
+        {
+            SessionId = sessionId,
+            ProviderId = "fake-external",
+            ProviderKey = "fake-external",
+            Kind = SessionViewKind.GlobalSession,
+            WorkingDirectory = temp.ProjectRoot,
+            CreatedAt = createdAt,
+            UpdatedAt = createdAt,
+            Title = "State invalidation",
+        };
+        var store = views.JournalStore.CreateSessionStore();
+        await views.JournalStore.EnsureHeaderAsync(descriptor);
+        await store.UpsertSessionAsync(new AgentSessionSummary
+        {
+            SessionId = sessionId,
+            ProviderId = new ModelProviderId("fake-external"),
+            ProtocolFamily = "test",
+            ProviderKey = "fake-external",
+            WorkingDirectory = temp.ProjectRoot,
+            Title = "State invalidation",
+            CreatedAt = createdAt,
+            UpdatedAt = createdAt,
+        });
+
+        // Prime the catalog snapshot with the initial state (not archived).
+        AgentSessionMetadata? before = null;
+        await foreach (var item in gatedCatalog.ListSessionsAsync())
+        {
+            if (item.SessionId == sessionId) before = item;
+        }
+        Assert.IsNotNull(before);
+        Assert.IsFalse(before.ViewState?.Archived == true);
+
+        // Hold async catalog invalidation so any fire-and-forget call would return before invalidating.
+        gatedCatalog.HoldNextInvalidation();
+        var appendTask = views.JournalStore.AppendStateAsync(descriptor, new SessionViewLocalState
+        {
+            ProviderKey = "fake-external",
+            Archived = true,
+        });
+        try
+        {
+            await gatedCatalog.InvalidationEntered.Task.WithinAsync(Timeout);
+            Assert.IsFalse(appendTask.IsCompleted, "AppendStateAsync must await catalog invalidation before returning.");
+        }
+        finally
+        {
+            gatedCatalog.ReleaseInvalidation.TrySetResult();
+        }
+
+        await appendTask.WithinAsync(Timeout);
+
+        // Immediately after AppendStateAsync completes (without sleeping or polling), ListSessionsAsync sees the new state.
+        AgentSessionMetadata? after = null;
+        await foreach (var item in gatedCatalog.ListSessionsAsync())
+        {
+            if (item.SessionId == sessionId) after = item;
+        }
+        Assert.IsNotNull(after);
+        Assert.IsTrue(after.ViewState?.Archived == true, "Catalog should observe the appended state immediately after AppendStateAsync returns.");
+    }
+
+    [TestMethod]
     public async Task Send_CatchesUpFirst_SoThatThePromptFollowsTheTurnsMadeElsewhere()
     {
         using var temp = TempDirectory.Create();
@@ -555,5 +696,48 @@ public sealed class SessionCatchUpTests
         {
             if (Directory.Exists(Root)) Directory.Delete(Root, recursive: true);
         }
+    }
+
+    private sealed class AsyncGatedSessionCatalog(IAgentSessionCatalog inner) : IAgentSessionCatalog
+    {
+        private int _holdNext;
+
+        public TaskCompletionSource InvalidationEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource ReleaseInvalidation { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void HoldNextInvalidation() => Interlocked.Exchange(ref _holdNext, 1);
+
+        public IAsyncEnumerable<AgentSessionMetadata> ListSessionsAsync(AgentSessionListFilter? filter = null, CancellationToken cancellationToken = default)
+            => inner.ListSessionsAsync(filter, cancellationToken);
+
+        public Task InvalidateAsync(CancellationToken cancellationToken = default)
+            => inner.InvalidateAsync(cancellationToken);
+
+        public async Task InvalidateAsync(string sessionId, CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Exchange(ref _holdNext, 0) == 1)
+            {
+                InvalidationEntered.TrySetResult();
+                await ReleaseInvalidation.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            await inner.InvalidateAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        }
+
+        public Task NotifySessionCreatedAsync(string sessionId, CancellationToken cancellationToken = default)
+            => inner.NotifySessionCreatedAsync(sessionId, cancellationToken);
+
+        public Task NotifySessionResumedAsync(string sessionId, CancellationToken cancellationToken = default)
+            => inner.NotifySessionResumedAsync(sessionId, cancellationToken);
+
+        public Task NotifySessionDeletedAsync(string sessionId, CancellationToken cancellationToken = default)
+            => inner.NotifySessionDeletedAsync(sessionId, cancellationToken);
+
+        public Task<bool> DeleteSessionAsync(string sessionId, CancellationToken cancellationToken = default)
+            => inner.DeleteSessionAsync(sessionId, cancellationToken);
+
+        public Task NotifySessionUpdatedAsync(string sessionId, CancellationToken cancellationToken = default)
+            => inner.NotifySessionUpdatedAsync(sessionId, cancellationToken);
     }
 }

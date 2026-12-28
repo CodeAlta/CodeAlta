@@ -174,7 +174,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 : null,
         };
         Jobs = new SessionJobService(DeliverJobResultAsync);
-        _sessionViewCatalog.JournalStore.StateAppended += OnSessionStateAppended;
+        _sessionViewCatalog.JournalStore.StateAppended += OnSessionStateAppendedAsync;
         instructionTemplateProvider.SessionToolPatterns = GetDisabledToolPatterns;
         instructionTemplateProvider.CodeModeOf = (sessionId, providerKey, modelId) => ScriptRuns?.CodeModeOf(sessionId, providerKey, modelId) ?? "off";
         instructionTemplateProvider.RunDeadline = () => RunDeadline;
@@ -197,8 +197,13 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
 
     // A state written to a journal (a prompt queued or sent, a mode, an archive) is in the row of its session: the listing
     // reads that session again, and lists what its journal says.
-    private void OnSessionStateAppended(string sessionId)
-        => _ = _agentSessionCatalog.InvalidateAsync(sessionId, CancellationToken.None);
+    private Task OnSessionStateAppendedAsync(string sessionId)
+        => _agentSessionCatalog.InvalidateAsync(sessionId, CancellationToken.None);
+
+    private static bool ShouldInvalidateCatalog(AgentEvent @event)
+        => @event is AgentContentCompletedEvent { Kind: AgentContentKind.User }
+            or AgentErrorEvent
+            or AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.Idle };
 
     private readonly Func<bool> _autoApproveOwnedPermissions;
     private readonly ManagedPolicyState _managedPolicies = new();
@@ -5341,7 +5346,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         lock (_identityGate)
         {
         _disposed = true;
-        _sessionViewCatalog.JournalStore.StateAppended -= OnSessionStateAppended;
+        _sessionViewCatalog.JournalStore.StateAppended -= OnSessionStateAppendedAsync;
         // The commands of the jobs are ended first: none tells its end to a session that is closing.
         var jobs = Jobs.DisposeAsync().AsTask();
         // Then the sandboxes, with what their workers run.
@@ -5546,7 +5551,13 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                         or AgentErrorEvent or AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.Idle })
                     parentNotificationClaim = ClaimRetentionWork(sessionId, projector.Entry.ParentSessionId,
                         projector.Entry.CreatedBy?.SourceSessionId);
-                return actor.QueryAsync(async _ =>
+                // AgentSession persists UpdatedAt (and any automatic title change) before emitting User / Idle.
+                // Start catalog invalidation synchronously on event arrival (before the asynchronous actor mailbox hop)
+                // so subsequent session listings reflect the new activity immediately without racing actor projection.
+                var catalogInvalidation = ShouldInvalidateCatalog(@event)
+                    ? _agentSessionCatalog.InvalidateAsync(sessionId, CancellationToken.None)
+                    : null;
+                var actorTask = actor.QueryAsync(async _ =>
                 {
                     // A stale idle would clear the new run's streamed content even before the notification check.
                     if (projector.Entry!.IsLateScriptEvent(@event)) return true;
@@ -5578,13 +5589,11 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                         notifications = [];
                     }
                     actorChoresCompleted = true;
-                    // AgentSession persists UpdatedAt (and any automatic title change) before emitting User / Idle, so
-                    // invalidating the catalog here makes subsequent session listings reflect the new activity immediately.
-                    if (@event is AgentContentCompletedEvent { Kind: AgentContentKind.User } or AgentErrorEvent
-                        or AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.Idle })
-                        await _agentSessionCatalog.InvalidateAsync(sessionId, CancellationToken.None).ConfigureAwait(false);
                     return true;
                 }).AsTask();
+                return catalogInvalidation is null || catalogInvalidation.IsCompletedSuccessfully
+                    ? actorTask
+                    : Task.WhenAll(actorTask, catalogInvalidation);
             }, projectionUse.Dispose, ObserveLivePluginEventAsync, () =>
             {
                 var effects = new List<Func<Task>>();
