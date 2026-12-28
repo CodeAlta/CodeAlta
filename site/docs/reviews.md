@@ -35,11 +35,11 @@ In a rendered plan or Markdown file, `Ctrl+F` (`Cmd+F` on macOS) finds text: `En
 
 In CodeAlta Desktop you can review the changes of a project or a worktree without waiting for an agent to ask. Open them in review mode:
 
-- **Review** in the header of the [Changes tab](workspace/code.md#changes) reviews what the tab compares: the **Uncommitted changes**, or all the changes of the branch since its base (not a single commit of the history);
-- **Review changes** in the menu of a session, or `/review_changes`, opens the Changes tab on the folder or worktree the session works in;
+- **Review** in the header of the [changes](workspace/git.md#changes) reviews what the tab compares: the **Uncommitted changes**, or all the changes of the branch since its base (not a single commit of the history);
+- **Review changes** in the menu of a session, or `/review_changes`, opens the Git tab on the folder or worktree the session works in;
 - **Open** beside **Changes waiting for your review**, above the prompt of a session (see [Review before commit](#review-before-commit)).
 
-The Changes tab stays in review mode while comments are not resolved or an agent waits for your review; once you answer the agent, here or in its session, it stays only while comments are not resolved. Click **Review** again to leave it.
+The Git tab stays in review mode while comments are not resolved or an agent waits for your review; once you answer the agent, here or in its session, it stays only while comments are not resolved. Click **Review** again to leave it.
 
 If the project contains several repositories, choose one under **Repository**. Comments, viewed files and approval belong to that repository alone. **Open review** takes you straight to the one the agent asked about.
 
@@ -62,7 +62,7 @@ In review mode:
 The review bar says what is reviewed, where, how many files you viewed and which session asked for the review, or **Approved** while the changes are the ones you approved. **Submit review** sends it to that session; otherwise you choose one.
 
 <figure class="alta-figure my-4">
-  <img src="{{site.basepath}}/img/alta-desktop-review-changes.webp" alt="CodeAlta Desktop with a SharpYaml session at the left and its Changes tab in review mode at the right: a comment on a new line of the diff, marked addressed, with the answer of the agent under it" loading="lazy">
+  <img src="{{site.basepath}}/img/alta-desktop-review-changes.webp" alt="CodeAlta Desktop with a SharpYaml session at the left and its Git tab in review mode at the right: a comment on a new line of the diff, marked addressed, with the answer of the agent under it" loading="lazy">
   <figcaption class="small text-secondary mt-2">The changes of a session in review mode: a comment on a line of the diff, and the answer of the agent under it.</figcaption>
 </figure>
 
@@ -95,7 +95,7 @@ To end a review whatever its state, click the trash of the review bar, or **Dele
 An agent can ask for your review of a file or of its changes. In Plan mode it always does, for its plan:
 
 - a **file** opens in place of the timeline, with the agent's questions, if any, and the verdict where you write the prompt. To read the conversation or talk to the agent before you decide, choose **Conversation** at the top of that card: the card becomes a bar above the prompt, and the review waits with your comments and answers. **Plan** (or **File**) brings it back; submit it once the agent stops. When the agent asks again for a review of the same file, the new request replaces the one that waits: your comments and overall comment go on to it, and you choose the verdict again;
-- **changes** show a card with **Open review**, which opens the Changes tab on its checkout.
+- **changes** show a card with **Open review**, which opens the Git tab on its checkout.
 
 When you submit, the review and your answers go back to the agent in one message.
 

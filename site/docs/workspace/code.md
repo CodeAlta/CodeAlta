@@ -1,10 +1,10 @@
 ---
-title: Code, Changes and Terminals
+title: Code and Terminals
 ---
 
-# Code, Changes and Terminals
+# Code and Terminals
 
-CodeAlta Desktop has a code editor, a Changes tab and terminals for each project. They are tabs like sessions: place them beside the session that works on them (see [Split panes](readme.md#split-panes)).
+CodeAlta Desktop has a code editor and terminals for each project. They are tabs like sessions, as is the [Git tab](git.md): place them beside the session that works on them (see [Split panes](readme.md#split-panes)).
 
 ## Code editor
 
@@ -106,40 +106,6 @@ The Markdown page shows the front matter as a table, task lists as check boxes, 
 
 `Ctrl+F` (`Cmd+F` on macOS) finds a text in the page, as in the [Documentation tab](readme.md#documentation-tab), in plans and files you [review](../reviews.md) and in Work items.
 
-## Changes
-
-<figure class="alta-figure my-4">
-  <img src="{{site.basepath}}/img/alta-desktop-changes.webp" alt="CodeAlta Desktop with the Changes tab of a project: the tree of changed files, the history and a side-by-side diff" loading="lazy">
-  <figcaption class="small text-secondary mt-2">The changed files of a project, its recent commits, and the diff of the selected file.</figcaption>
-</figure>
-
-The Changes tab shows what changed in the git repository of a project. Open it with the `+` / `−` numbers of the **Workspace** chip above the prompt or `Ctrl+Shift+G`, **View changes** in its popover, or the changes button of a project in the Explorer. Each project has its own Changes tab. An agent opens it for you with `alta diff show`.
-
-If the project folder is outside Git, the **Repository** picker lists repositories up to three folders below it and the number of changed files in each. The first one with changes opens by default. Choose another to see its files, branch and history. Paths in the diff start at that repository. CodeAlta skips hidden folders, build output and links, and stops at each repository.
-
-- **Worktrees**: the [worktrees](../worktrees.md) of the project, above the files; click one for its changes. `/worktree` lists them all and removes those you no longer need.
-- **Files**: the changed files as a tree or a list, with the lines added and removed, and a filter.
-- **History**: **Uncommitted changes**, the changes of the branch since its base branch, or a recent commit; **Load more** shows older ones.
-- **Diff**: side by side or inline, highlighted, with unchanged regions folded. `Alt+Down` and `Alt+Up` go to the next and previous change.
-- **Hide the files**, at the left of the header, gives the diff the whole width; **Show the files** brings them back.
-- **Auto-refresh** reads the changes every five seconds; the refresh button reads them at once.
-
-The `…` menu of the diff has **Hide unchanged lines**, **Ignore whitespace changes**, **Wrap lines** and **Copy path**. **Open file** opens the file in the [code editor](#code-editor), and the button beside it in your [external editor](#external-editor). When the tab shows a [worktree](../worktrees.md), both open the file of that worktree: the code editor in a tab of its own, named by the worktree. Both are disabled for a deleted file.
-
-## All files in one view
-
-The two buttons in the header of the diff choose **One file at a time** or **All files in one view**, which scrolls through every change as in a pull request:
-
-- each file has a header that stays at the top while you scroll; click it to fold the file, or use **Collapse all files** and **Expand all files**;
-- the list of files follows the scroll; the arrows of the header, or `Alt+Up` and `Alt+Down`, go to the previous and next file;
-- **Side by side**, **Inline** and the `…` options apply to every file.
-
-A diff of more than 1000 lines scrolls in its own frame. **Settings > Appearance > Changes are shown** sets the same choice.
-
-## Review the changes
-
-Click **Review** in the header of the Changes tab to comment on lines of the diff, as in a pull request, and send your comments to a session with a verdict. It reviews what the tab shows: **Uncommitted changes** or the changes of the branch. An agent asks for your review with `alta review request changes`; **Open review** in its session opens this tab in review mode. See [Review the changes](../reviews.md#review-the-changes).
-
 ## Terminals
 
 <figure class="alta-figure my-4">
@@ -210,6 +176,6 @@ Give the program itself, not a batch file (`.cmd`, `.bat`). Without an editor, t
 | The menu of a project in the Explorer | The folder of the project |
 | The path in the **Workspace** popover | The folder the session works in |
 | `/external_editor`, `/file_explorer` | The folder the session works in, or of the project |
-| The diff of a file in the Changes tab | The project, or the worktree the tab shows, on that file |
+| The diff of a file in the [Git tab](git.md) | The project, or the worktree the tab shows, on that file |
 | A row of the [Worktrees](../worktrees.md#manage-worktrees) window | The folder of the worktree |
 | The menus of the code editor | The file or the folder |

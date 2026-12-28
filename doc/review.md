@@ -11,7 +11,7 @@ approved review.
 | `alta review`, and the request contract (`AltaReviewTarget`) | `src/CodeAlta.LiveTool/` (`BuiltInAltaCommandContributor.Reviews.cs`, `AltaAskContracts.cs`) |
 | The ask queue a request waits on | `OwnedSessionAskService` (`src/CodeAlta.Orchestration/Runtime`), `SessionAsksRpc.cs` |
 | Review before commit | `SessionRuntimeService` (note, guard), `AgentCommandGuard`, the `codealta_command` hook of `ClaudeCodeSession` |
-| The page's service and UI | `src/CodeAlta/Desktop/Rpc/ReviewsRpc.cs` (`reviews`), `frontend/src/review/` (`useDiffComments`), the Changes tab |
+| The page's service and UI | `src/CodeAlta/Desktop/Rpc/ReviewsRpc.cs` (`reviews`), `frontend/src/review/` (`useDiffComments`), the Git tab |
 
 ## Model
 

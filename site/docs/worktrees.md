@@ -7,8 +7,8 @@ title: Worktrees
 A session can work in a git worktree: a second folder of the same repository, on a branch of its own. The agent changes files there, and your project folder stays as it is, so several sessions can work on one project at the same time.
 
 <figure class="alta-figure my-4">
-  <img src="{{site.basepath}}/img/alta-desktop-worktrees.webp" alt="CodeAlta Desktop with a session that works in a worktree, and the Changes tab listing the worktrees of the project" loading="lazy">
-  <figcaption class="small text-secondary mt-2">A session in its own worktree, and the worktrees of the project in the Changes tab.</figcaption>
+  <img src="{{site.basepath}}/img/alta-desktop-worktrees.webp" alt="CodeAlta Desktop with a session that works in a worktree, and the Git tab listing the worktrees of the project" loading="lazy">
+  <figcaption class="small text-secondary mt-2">A session in its own worktree, and the worktrees of the project in the Git tab.</figcaption>
 </figure>
 
 You create and remove worktrees in CodeAlta Desktop. A session that works in one also runs in CodeAlta TUI.
@@ -112,9 +112,9 @@ To see which worktrees of all your projects take the most room, and clean their 
 
 Deleting a session keeps its worktree and branch, unless you tick **Also remove the worktree** in the question, which follows the same rules. Its `alta/` branch goes only when it has no commit of its own. Deleting a session with its [child sessions](sessions/delegation.md#child-sessions) asks the same about every worktree they work in. A worktree that a session you keep works in is not offered, and stays even when the question did not know of that session.
 
-### In the Changes tab
+### In the Git tab
 
-The [Changes](workspace/code.md#changes) tab lists the worktrees of the project above the files.
+The [Changes](workspace/git.md#changes) of a project list its worktrees above the files.
 
 - Click a worktree to see its changes and commits.
 - Click its trash button to remove it. CodeAlta asks first, and again when it has uncommitted changes. Its `alta/` branch goes with it when it has no commit of its own.

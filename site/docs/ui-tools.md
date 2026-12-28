@@ -18,7 +18,7 @@ The tools exist in CodeAlta Desktop only, with the names of [Chrome DevTools MCP
 Ask in your own words, in any session:
 
 ```text
-Take a screenshot of the window and tell me what the Changes tab shows.
+Take a screenshot of the window and tell me what the Git tab shows.
 ```
 
 ```text

@@ -6,7 +6,7 @@ title: Workspace
 
 The CodeAlta window holds your projects, your sessions and the tools around them. It is keyboard-first: most popups close back to the prompt. In CodeAlta Desktop, a character typed while nothing that takes text has the keyboard (after a click on the timeline, a button or a row, or `Esc`) is written in the prompt, which takes the keyboard. `/` there opens the search of the commands when the prompt is empty, as it does in the prompt. The **Desktop / TUI** switch on a screenshot shows each app; [Desktop and TUI](../desktop-and-tui.md) lists the differences.
 
-See also [the prompt and the timeline](prompt.md), [code, changes and terminals](code.md), [session scenes](scenes.md) and [Settings](settings.md).
+See also [the prompt and the timeline](prompt.md), [code and terminals](code.md), [Git](git.md), [session scenes](scenes.md) and [Settings](settings.md).
 
 ## The window
 
@@ -55,7 +55,7 @@ The Explorer lists the projects of the space the window shows. **Chats**, at the
 - A project or a [label](../labels.md) shows a spinner while sessions run in it, with their number when there are several, and a yellow mark with the number of sessions that wait for you: a folded one tells it without being opened. A project with no session or terminal has no arrow.
 - A dot of the accent color before the time of a session, **New since you last looked**, says that its turn ended (done, failed, or waiting for you) while you were looking at another session or another application. It goes once you show the session in a tab. The tab of the session has the same dot while another tab is in front of its pane, unless the tab says that the session runs or waits for you. A sub-agent gets none: its end goes to the session that created it. The dots are for the sessions this CodeAlta runs, and are not kept when it starts again.
 - Click a project to write the prompt of a new session in it. Click a session to look at it; double-click it to keep its tab (see [Tabs](#tabs)). After a click, the prompt has the keyboard; `Enter` on a row keeps it in the Explorer, where the arrow keys go from row to row.
-- Point at a project for its buttons: the star (adds it to **Favorites**), its [changes](code.md#changes), its [code editor](code.md#code-editor) and a [terminal](code.md#terminals).
+- Point at a project for its buttons: the star (adds it to **Favorites**), its [changes](git.md#changes), its [code editor](code.md#code-editor) and a [terminal](code.md#terminals).
 - The `…` button or a right-click (`Ctrl`+click on macOS) opens the menu of a project or a session.
 - The `+` button adds a folder as a project (see [Open a project](#open-a-project)).
 

@@ -272,7 +272,7 @@ The `alta` commands depend on the host, the plugins turned on and the session. A
 | `terminal` | List, create, read, type in and close terminals. | “Start the dev server in a terminal and tell me when it is ready.” | CodeAlta Desktop only. Typing runs commands. |
 | `task`, `plan` | List, read and update [work items](../work-items.md). | “List the open tasks of this project and do the first one.” | A proposed task is shown to you at once. |
 | `issue` | Read the [issues and pull requests](../issues.md) of GitHub, GitLab, Azure DevOps, Bitbucket or Jira. | “Summarize the open issues of this project.” | Read-only: changes go through `gh`, `glab`, `az` or `alta jira`. |
-| `ui` | Get the tools that see and drive the window. See [UI tools](../ui-tools.md). | “Take a screenshot and tell me what the Changes tab shows.” | CodeAlta Desktop only. |
+| `ui` | Get the tools that see and drive the window. See [UI tools](../ui-tools.md). | “Take a screenshot and tell me what the Git tab shows.” | CodeAlta Desktop only. |
 | `automation` | List, create, run, turn on or off and delete [automations](../automations.md). | “Create an automation that reviews the open pull requests every morning at 9.” | CodeAlta Desktop only. |
 | `jira` | Set up Jira and change its issues. See [Jira](../plugins/jira.md). | “Move PROJ-123 to In Progress and add a comment with the branch name.” | Plugin. |
 | `plugin` | Inspect plugins; in CodeAlta Desktop, create, build and reload one. See [Plugin development](../plugins/developers.md#ask-an-agent-to-write-it). | “Write a plugin that shows the current git branch beside the prompt.” | Building a plugin runs its code. |

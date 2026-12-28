@@ -166,7 +166,7 @@ In **Fork** mode, **Prompt for the new fork** takes an optional first message, i
 
 **After a rewind**, a message says how many turns were removed.
 
-- **Files are not restored.** Undo the edits of the removed turns with git or the [Changes](../workspace/code.md#changes) tab.
+- **Files are not restored.** Undo the edits of the removed turns with git or the [Git tab](../workspace/git.md).
 - **Nothing is lost by default.** With **Keep the removed turns in a separate session** checked, the session as it was is kept as "*title* (before rewind)". Clear it to delete the removed turns: the button becomes **Rewind and delete**. Your choice is remembered.
 - If the composer already holds a draft, the draft is kept and the message offers the removed prompt to copy.
 

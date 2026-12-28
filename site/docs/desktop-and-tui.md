@@ -53,7 +53,7 @@ The [install script](getting-started.md#install) installs CodeAlta Desktop (`alt
     <tr><th scope="row">One search for sessions, projects, files and commands</th><td>{{ alta_yes }}</td><td>{{ alta_part }} <small>Command palette</small></td></tr>
     <tr><th scope="row">Code editor</th><td>{{ alta_yes }} <small>Files, search in files, file tabs</small></td><td>{{ alta_part }} <small>One file per tab</small></td></tr>
     <tr><th scope="row">Open a folder in your own editor (Visual Studio Code, Cursor, Zed…) or in the file manager</th><td>{{ alta_yes }}</td><td>{{ alta_no }}</td></tr>
-    <tr><th scope="row">Git changes: changed files, commits, diffs, branches</th><td>{{ alta_yes }}</td><td>{{ alta_no }}</td></tr>
+    <tr><th scope="row"><a href="{{site.basepath}}/docs/workspace/git/">Git</a>: changed files, diffs, commit graph, branches, rebase</th><td>{{ alta_yes }}</td><td>{{ alta_no }}</td></tr>
     <tr><th scope="row">Terminals, which agents can use too</th><td>{{ alta_yes }}</td><td>{{ alta_no }}</td></tr>
     <tr><th scope="row">Tool call details</th><td>{{ alta_yes }} <small>Live terminal, highlighted files and diffs</small></td><td>{{ alta_yes }} <small>Live text output</small></td></tr>
     <tr><th scope="row"><a href="{{site.basepath}}/docs/workspace/prompt/#equations">Math</a>: LaTeX formulas, chemistry and footnotes in messages, an equation editor in the prompt</th><td>{{ alta_yes }}</td><td>{{ alta_part }} <small>Shown as written</small></td></tr>
@@ -181,14 +181,14 @@ A session can work in its own git worktree, on its own branch, so that several s
 
 An agent can take a screenshot of the window, read what it shows, click and type. Other applications do the same through the MCP server of CodeAlta Desktop. See [UI tools and MCP server](ui-tools.md).
 
-### Review changes
+### Git
 
-The Changes tab of a project lists the changed files and recent commits, with the diff of the selected file. Open it from the `+` / `−` numbers of the **Workspace** chip above the prompt, or the changes button of a project in the sidebar. See [Changes](workspace/code.md#changes).
+The Git tab of a project shows its changed files with their diffs, and the history of the repository: the graph of the commits, and its branches, worktrees, remotes, stashes and tags with the git commands for each. Open it from the `+` / `−` numbers of the **Workspace** chip above the prompt, or the changes button of a project in the sidebar. See [Git](workspace/git.md).
 
-**Review** in its header comments on the lines of the diffs as in a pull request and sends your comments to a session with a verdict. With [Review before commit](reviews.md#review-before-commit), agents wait for your approval before they commit. See [Reviews](reviews.md).
+**Review** in the header of the changes comments on the lines of the diffs as in a pull request and sends your comments to a session with a verdict. With [Review before commit](reviews.md#review-before-commit), agents wait for your approval before they commit. See [Reviews](reviews.md).
 
 <figure class="alta-figure my-4">
-  <img src="{{site.basepath}}/img/alta-desktop-changes.webp" alt="CodeAlta Desktop with the Changes tab of a project and a side-by-side diff" loading="lazy">
+  <img src="{{site.basepath}}/img/alta-desktop-changes.webp" alt="CodeAlta Desktop with the changes of a project and a side-by-side diff" loading="lazy">
   <figcaption class="small text-secondary mt-2">The changes of a project, with the diff of the selected file.</figcaption>
 </figure>
 
