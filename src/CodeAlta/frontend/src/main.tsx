@@ -3178,13 +3178,12 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     if (currentView.current !== "workspace" || settingsVisible.current || searchOpen || dialog || modalDialogOpen()) return;
     showDockNode(id);
   }
-  // False when the tab asks before it closes: the switcher then goes, out of the way of the question.
+  // False when the tab asks before it closes, or cannot close: the switcher then goes, out of the way of the question.
   function closeRecentDockTab(id: string) {
     if (currentView.current !== "workspace" || settingsVisible.current || searchOpen || dialog || modalDialogOpen()) return false;
     const file = fileTabs.open.find(tab => fileNodeId(tab) === id);
     const asks = !!file && fileEditors.dirty(fileTabKey(file));
-    dockStrip.current?.closeTab(id);
-    return !asks;
+    return !!dockStrip.current?.closeTab(id) && !asks;
   }
   function tabCommand(action: "nextTab" | "previousTab" | "closeTab" | "reopenTab") {
     if (!snapshot || view !== "workspace" || settingsVisible.current) return;
@@ -5011,7 +5010,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       case "dictate": return view === "workspace" && !fileTabs.active && speechEnabled(speech.getState());
       case "focusAskFile": return session && !!visibleAsk(".ask-file-review");
       case "closeTab": case "previousTab": case "nextTab": return tabs.open.length + fileTabs.open.length > 0;
-      case "switchTabs": return view === "workspace" && !!snapshot && paneNodeIds(shownDockLayout(), frontTab).length > 1;
+      case "switchTabs": return view === "workspace" && !!snapshot && (paneNodeIds(shownDockLayout(), frontTab).length > 1 || !!tabSwitcher.current?.listing());
       case "reopenTab": return tabs.closed.length + fileTabs.closed.length > 0;
       case "moveTabToNewWindow": return !!windowsState.current && (!!fileTabs.active || !!tabs.active);
       case "editFile": case "projectEditor": case "worktrees": return view === "workspace" && !!editedProject();
@@ -7581,6 +7580,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     const layout = shownDockLayout();
     const open = dockNodeIds(layout);
     if (open.includes(frontTab)) recentTabs.set(layout, rememberRecent(recentTabs.get(layout) ?? [], frontTab, open));
+    tabSwitcher.current?.refresh();
   }, [dockReady, spaceId, frontTab, tabView.open, tabView.drafts, fileTabs.open]);
   // The owners of the panes that are no longer mounted go once the dock has let them go.
   useEffect(() => {

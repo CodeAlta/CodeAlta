@@ -157,8 +157,8 @@ const noFiles = emptyFileTabs();
 
 // App owns session authority and drafts independently of the visible panes.
 // The code editors and the changes of projects are tabs of the same dock; App owns which are open and which one is active.
-/** Closes a tab of the dock by its node, as the cross of the tab does. */
-export type SessionTabStripHandle = Readonly<{ closeTab: (id: string) => void }>;
+/** Closes a tab of the dock by its node, as the cross of the tab does. False when the tab is gone or cannot close. */
+export type SessionTabStripHandle = Readonly<{ closeTab: (id: string) => boolean }>;
 
 export function SessionTabStrip({ ref, state, snapshot, drafts, select, close, reopen, observations, waiting, waitingBelow, unread, elsewhere, capture, children, renderSession, newSessionLabel,
   files = noFiles, renderFile, selectFile, closeFile, fileDirty, fileStatus, terminal, onSessionTabClick, layout, layoutChanged,
@@ -358,7 +358,15 @@ export function SessionTabStrip({ ref, state, snapshot, drafts, select, close, r
     // Layout's model listener calls onModelChange after the mutation, exactly once.
     if (accepted) model.doAction(accepted);
   }
-  useImperativeHandle(ref, () => ({ closeTab: id => apply(Actions.deleteTab(id)) }));
+  useImperativeHandle(ref, () => ({
+    closeTab(id) {
+      const current = guard();
+      const node = model.getNodeById(id);
+      if (!current() || !(node instanceof TabNode) || !node.isEnableClose()) return false;
+      apply(Actions.deleteTab(id), current);
+      return true;
+    },
+  }));
   // The pane of the dock at a point of the page, and its rectangle in the dock.
   function paneAt(x: number, y: number): { pane: TabSetNode; rect: { x: number; y: number; width: number; height: number } } | null {
     const container = root.current;

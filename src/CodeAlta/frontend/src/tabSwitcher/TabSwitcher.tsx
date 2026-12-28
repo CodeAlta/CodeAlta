@@ -1,13 +1,13 @@
-import { useImperativeHandle, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode, type Ref } from "react";
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode, type Ref } from "react";
 import { AppIcon } from "../AppIcon";
 import { useShellLanguage } from "../shellLanguage";
-import { openTabSwitcher, removeFromTabSwitcher, stepTabSwitcher, type TabSwitcherState } from "./recentTabs";
+import { openTabSwitcher, refreshTabSwitcher, removeFromTabSwitcher, stepTabSwitcher, type TabSwitcherState } from "./recentTabs";
 
 /** A tab of the switcher: what the strip shows of it. A preview has its title in italics, as in the strip. */
 export type TabSwitcherItem = Readonly<{ id: string; label: string; icon: ReactNode; detail?: string; preview?: boolean; closable?: boolean }>;
 
 /** Steps through the current owner's tabs without re-rendering that owner. `listing` says whether the list is open. */
-export type TabSwitcherHandle = Readonly<{ step: (delta: 1 | -1) => void; listing: () => boolean }>;
+export type TabSwitcherHandle = Readonly<{ step: (delta: 1 | -1) => void; listing: () => boolean; refresh: () => void }>;
 
 /** Whether the key is Ctrl+Tab (optionally with Shift), not an operating-system shortcut. */
 export function isTabSwitcherKey(event: Pick<KeyboardEvent, "key" | "ctrlKey" | "altKey" | "metaKey">): boolean {
@@ -24,12 +24,22 @@ function clicked(act: () => void) {
   };
 }
 
+function sameItems(left: TabSwitcherState<TabSwitcherItem>, right: TabSwitcherState<TabSwitcherItem>): boolean {
+  if (left.index !== right.index || left.order.length !== right.order.length) return false;
+  return left.order.every((item, at) => {
+    const other = right.order[at];
+    return item.id === other.id && item.label === other.label && item.detail === other.detail
+      && Boolean(item.preview) === Boolean(other.preview) && (item.closable !== false) === (other.closable !== false);
+  });
+}
+
 /**
  * Highlights the tabs in MRU order while Ctrl is held. `items` starts with the current tab and is read once per
  * gesture. The current tab or owner changing cancels the gesture, as does leaving it by keyboard or pointer.
  *
  * A click on a tab shows it; the cross of the highlighted tab and of the one under the pointer closes it with
- * `closeTab` and leaves the list open. `closeTab` answers false when the owner first asks something: the list goes.
+ * `closeTab` and leaves the list open. `closeTab` answers false when the owner first asks something or cannot close
+ * the tab: the list goes.
  */
 export function TabSwitcher({ current, items, show, closeTab, ref }: Readonly<{
   current: string | null; items: () => readonly TabSwitcherItem[]; show: (id: string) => void;
@@ -40,8 +50,12 @@ export function TabSwitcher({ current, items, show, closeTab, ref }: Readonly<{
   // Subscribe before rendering: a quick press and release need not have a frame between them.
   const live = useRef<typeof state>(null);
   const stop = useRef<(() => void) | null>(null);
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
   const shows = useRef(show);
   shows.current = show;
+  const closeTabRef = useRef(closeTab);
+  closeTabRef.current = closeTab;
   const front = useRef(current);
   front.current = current;
   // Closing a tab moves the current tab and the focus, which then does not leave the gesture.
@@ -60,17 +74,27 @@ export function TabSwitcher({ current, items, show, closeTab, ref }: Readonly<{
     if (apply && chosen !== undefined && chosen !== front.current) shows.current(chosen);
   }
 
-  function choose(id: string) {
+  function sync() {
     if (!live.current) return;
-    live.current = { ...live.current, index: live.current.order.findIndex(item => item.id === id) };
+    const next = refreshTabSwitcher(live.current, itemsRef.current());
+    if (!next) { close(false); return; }
+    if (sameItems(live.current, next)) return;
+    live.current = next; setState(next);
+  }
+
+  function choose(id: string) {
+    const index = live.current?.order.findIndex(item => item.id === id) ?? -1;
+    if (index < 0) return;
+    live.current = { ...live.current!, index };
     close(true);
   }
 
   function remove(id: string) {
-    if (!live.current) return;
+    const item = live.current?.order.find(entry => entry.id === id);
+    if (!item || item.closable === false) return;
     closedOne.current = true;
-    if (!closeTab(id)) { close(false); return; }
-    const next = removeFromTabSwitcher(live.current, id);
+    if (!closeTabRef.current(id)) { close(false); return; }
+    const next = live.current ? removeFromTabSwitcher(live.current, id) : null;
     if (!next) { close(false); return; }
     live.current = next; setState(next);
   }
@@ -79,11 +103,13 @@ export function TabSwitcher({ current, items, show, closeTab, ref }: Readonly<{
   useLayoutEffect(() => { if (current === null || !closedOne.current) close(false); }, [current]);
   useLayoutEffect(() => () => stop.current?.(), []);
   useLayoutEffect(() => { selected.current?.scrollIntoView({ block: "nearest" }); }, [state]);
+  useEffect(() => { if (live.current) sync(); }, [items, state?.order]);
   useImperativeHandle(ref, () => ({
     listing: () => live.current !== null,
+    refresh: sync,
     step(delta) {
       if (current === null) return;
-      const next = live.current ? stepTabSwitcher(live.current, delta) : openTabSwitcher(items(), delta);
+      const next = live.current ? stepTabSwitcher(live.current, delta) : openTabSwitcher(itemsRef.current(), delta);
       if (!next) return;
       live.current = next; setState(next);
       if (stop.current) return;

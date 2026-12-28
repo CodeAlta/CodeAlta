@@ -225,6 +225,89 @@ test("the window shows one space at a time: its projects, its sessions and its o
       assert.deepEqual(exceptions, []);
     });
 
+    await t.test("Ctrl+Tab stays on the window switcher after closing down to a single code editor tab, and dismisses when a dirty editor asks", async () => {
+      await resetWork();
+      const control = 2;
+      const key = (type: "keyDown" | "keyUp", name: string, virtualKey: number, modifiers: number) =>
+        command("Input.dispatchKeyEvent", { type, key: name, code: name, windowsVirtualKeyCode: virtualKey, modifiers });
+      const tabKey = async () => { await key("keyDown", "Tab", 9, control); await key("keyUp", "Tab", 9, control); };
+      await openSession("other-session");
+      assert.equal(await wait("[...document.querySelectorAll('.flexlayout__tab_button')].some(tab=>tab.textContent.includes('other-session'))"), true);
+      await openEditor();
+      // Split the Editor into its own pane so closing its sibling leaves it as the sole tab of that pane.
+      await evaluate("[...document.querySelectorAll('.flexlayout__tab_button')].find(tab=>tab.textContent.includes('Editor')).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 200, clientY: 20 }))");
+      assert.equal(await wait("[...document.querySelectorAll('.session-tab-popup [role=menuitem]')].some(item=>item.textContent.trim()==='Split right')"), true);
+      await evaluate("[...document.querySelectorAll('.session-tab-popup [role=menuitem]')].find(item=>item.textContent.trim()==='Split right').click()");
+      assert.equal(await wait("document.querySelectorAll('.flexlayout__tabset').length===2"), true);
+      await evaluate("document.querySelector('.project-editor .editor-new-file').click()");
+      assert.equal(await wait("document.querySelectorAll('.project-editor .editor-tab').length===1"), true);
+      await evaluate("document.querySelector('.project-editor .editor-new-file').click()");
+      assert.equal(await wait("document.querySelectorAll('.project-editor .editor-tab').length===2 && !!document.querySelector('.project-editor .monaco-editor :is(.inputarea, .native-edit-context)')"), true);
+      // Open Automations in the Editor's pane, then return to Editor with focus on its tab button (outside [data-file-tab-keys]).
+      await evaluate("document.querySelector('.activity-rail .activity-automations').click()");
+      assert.equal(await wait("document.querySelector('.flexlayout__tabset-selected .flexlayout__tab_button--selected')?.textContent.trim()==='Automations'"), true);
+      await evaluate("[...document.querySelectorAll('.flexlayout__tab_button')].find(tab=>tab.textContent.includes('Editor')).click()");
+      assert.equal(await wait("document.querySelector('.flexlayout__tabset-selected .flexlayout__tab_button--selected')?.textContent.includes('Editor')"), true);
+      await evaluate("document.querySelector('.space-switch').focus()");
+
+      // Close Automations from the window switcher so Editor is the sole tab of its pane while focus is in Monaco.
+      await key("keyDown", "Control", 17, control);
+      await tabKey();
+      assert.equal(await wait("document.querySelectorAll('.tab-switcher-row').length===2"), true);
+      await evaluate("[...document.querySelectorAll('.tab-switcher-row')].find(row=>row.textContent.includes('Automations')).querySelector('.tab-switcher-close').click()");
+      assert.equal(await wait("document.querySelectorAll('.tab-switcher-row').length===1 && ![...document.querySelectorAll('.flexlayout__tab_button')].some(tab=>tab.textContent.trim()==='Automations')"), true);
+      await evaluate("document.querySelector('.project-editor .monaco-editor :is(.inputarea, .native-edit-context)').focus()");
+      assert.equal(await wait("!!document.activeElement?.closest('[data-editor-keys]') && !!document.activeElement?.closest('[data-file-tab-keys]')"), true);
+      // Pressing Tab again must keep controlling the open window switcher instead of opening ProjectEditor's file switcher.
+      await tabKey();
+      await evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve))))");
+      assert.equal(await evaluate("document.querySelectorAll('.tab-switcher').length"), 1, "no overlapping file switcher opens on top of the window switcher");
+      assert.equal(await evaluate("!!document.querySelector('.project-editor .tab-switcher')"), false);
+      await key("keyUp", "Control", 17, 0);
+      assert.equal(await wait("!document.querySelector('.tab-switcher')"), true);
+
+      // Closing a dirty editor tab from the window switcher dismisses the switcher out of the way of the unsaved dialog.
+      await evaluate("document.querySelector('.project-editor .monaco-editor :is(.inputarea, .native-edit-context)').focus()");
+      await command("Input.insertText", { text: "unsaved" });
+      assert.equal(await wait("!!document.querySelector('.project-editor .editor-tab-close[title=\"Unsaved changes\"]')"), true);
+      await evaluate("document.querySelector('.activity-rail .activity-automations').click()");
+      assert.equal(await wait("document.querySelector('.flexlayout__tabset-selected .flexlayout__tab_button--selected')?.textContent.trim()==='Automations'"), true);
+      await key("keyDown", "Control", 17, control);
+      await tabKey();
+      assert.equal(await wait("document.querySelectorAll('.tab-switcher-row').length===2"), true);
+      await evaluate("[...document.querySelectorAll('.tab-switcher-row')].find(row=>row.textContent.includes('Editor')).querySelector('.tab-switcher-close').click()");
+      assert.equal(await wait("!document.querySelector('.tab-switcher') && !!document.querySelector('.unsaved-file-dialog')"), true);
+      await key("keyUp", "Control", 17, 0);
+      await evaluate("[...document.querySelectorAll('.unsaved-file-dialog button')].find(button=>button.textContent==='Cancel').click()");
+      assert.equal(await wait("!document.querySelector('.unsaved-file-dialog')"), true);
+      assert.deepEqual(exceptions, []);
+    });
+
+    await t.test("Ctrl+Tab removes the close button from New session when the last session closes mid-gesture", async () => {
+      await resetWork();
+      await evaluate("document.querySelector('.activity-rail .activity-automations').click()");
+      assert.equal(await wait("document.querySelector('.flexlayout__tab_button--selected')?.textContent.trim()==='Automations'"), true);
+      await openSession("other-session");
+      assert.equal(await wait("[...document.querySelectorAll('.flexlayout__tab_button')].some(tab=>tab.textContent.includes('other-session'))"), true);
+      // Returning to the project opens the transient New session tab alongside Automations and other-session.
+      await evaluate("document.querySelector('#project-list .project-action-row > button:first-child').click()");
+      assert.equal(await wait("[...document.querySelectorAll('.flexlayout__tab_button')].some(tab=>tab.textContent.includes('New session')) && [...document.querySelectorAll('.flexlayout__tab_button')].some(tab=>tab.textContent.includes('other-session'))"), true);
+
+      const closeables = "[...document.querySelectorAll('.tab-switcher-row')].filter(row=>row.querySelector('.tab-switcher-close')).map(row=>row.querySelector('.tab-switcher-label').textContent)";
+      await evaluate("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', ctrlKey: true, cancelable: true }))");
+      assert.equal(await wait("document.querySelectorAll('.tab-switcher-row').length===3"), true);
+      assert.equal(await evaluate(`(${closeables}).some(label=>label.includes('New session'))`), true, "New session is closable while other-session is open");
+      await evaluate("[...document.querySelectorAll('.tab-switcher-row')].find(row=>row.textContent.includes('other-session')).querySelector('.tab-switcher-close').click()");
+      assert.equal(await wait("document.querySelectorAll('.tab-switcher-row').length===2 && ![...document.querySelectorAll('.flexlayout__tab_button')].some(tab=>tab.textContent.includes('other-session'))"), true);
+      // Once other-session closes, New session becomes unclosable: its cross disappears, and it stays in both the switcher and the dock.
+      assert.equal(await wait(`!(${closeables}).some(label=>label.includes('New session'))`), true);
+      assert.equal(await evaluate("[...document.querySelectorAll('.tab-switcher-label')].some(node=>node.textContent.includes('New session'))"), true);
+      assert.equal(await evaluate("[...document.querySelectorAll('.flexlayout__tab_button')].some(tab=>tab.textContent.includes('New session'))"), true);
+      await evaluate("window.dispatchEvent(new KeyboardEvent('keyup', { key: 'Control' }))");
+      assert.equal(await wait("!document.querySelector('.tab-switcher')"), true);
+      assert.deepEqual(exceptions, []);
+    });
+
     await t.test("Add projects in an empty space opens the folder picker, not Organize spaces", async () => {
       await resetWork();
       await evaluate("localStorage.setItem('settingsFixtureEmptySpace','true')");

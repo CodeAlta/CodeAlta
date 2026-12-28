@@ -155,3 +155,50 @@ test("a click on a tab shows it, and its cross closes it while the list stays", 
     assert.deepEqual(page.problems, []);
   }, options);
 });
+
+test("closing refreshes closability, ignores duplicate clicks, and dismisses when refused or empty", { skip: !edge, timeout: testLimit(120_000) }, async () => {
+  await withCanvas(async page => {
+    const { key, tab } = keys(page);
+    const list = `[...document.querySelectorAll('.tab-switcher-row')].map(row => row.textContent + (row.getAttribute('aria-selected') === 'true' ? '*' : '')).join()`;
+    const rows = async (expected: string[]) => { await page.until(`(${list}) === ${JSON.stringify(expected.join())}`, `the list ${expected.join()}`); };
+    const closeableRows = () => page.evaluate<string[]>(`[...document.querySelectorAll('.tab-switcher-row')].filter(row => row.querySelector('.tab-switcher-close')).map(row => row.textContent)`);
+    await ready(page);
+
+    // Closing a tab that makes another tab unclosable removes its cross while keeping it in the list.
+    await page.evaluate(`tabSwitcherFixture.lockWhenGone = { tab: 'one', without: 'two' }`);
+    await key("keyDown", "Control", 17, control); await tab();
+    await rows(["one", "two*", "three"]);
+    assert.deepEqual(await closeableRows(), ["one", "two", "three"]);
+    // Duplicate clicks on the same cross before React unmounts it invoke closeTab only once.
+    await page.evaluate(`(() => { const button = document.querySelectorAll('.tab-switcher-close')[1]; button.click(); button.click(); })()`);
+    await rows(["one", "three*"]);
+    await page.until(`[...document.querySelectorAll('.tab-switcher-row')].filter(row => row.querySelector('.tab-switcher-close')).map(row => row.textContent).join() === 'three'`, "the locked tab loses its cross");
+    assert.deepEqual(await page.evaluate<string[]>(`tabSwitcherFixture.closes`), ["two"]);
+    await key("keyUp", "Control", 17, 0);
+    await page.until(`!document.querySelector('.tab-switcher')`, "the list closed");
+
+    // Refusing a close (such as a dirty tab asking before closing) dismisses the list and keeps the tab.
+    await page.evaluate(`tabSwitcherFixture.reset(); tabSwitcherFixture.refuse = ['two']`);
+    await page.until(`document.querySelector('#front').textContent === 'one'`, "the tabs reset");
+    await handled(page);
+    await key("keyDown", "Control", 17, control); await tab();
+    await rows(["one", "two*", "three"]);
+    await page.click(".tab-switcher-close", 1);
+    await page.until(`!document.querySelector('.tab-switcher')`, "a refused close dismisses the list");
+    await key("keyUp", "Control", 17, 0);
+
+    // Closing the last tab in the list dismisses the list.
+    await page.evaluate(`tabSwitcherFixture.reset()`);
+    await handled(page);
+    await key("keyDown", "Control", 17, control); await tab();
+    await rows(["one", "two*", "three"]);
+    await page.click(".tab-switcher-close", 2);
+    await rows(["one", "two*"]);
+    await page.click(".tab-switcher-close", 1);
+    await rows(["one*"]);
+    await page.click(".tab-switcher-close", 0);
+    await page.until(`!document.querySelector('.tab-switcher')`, "closing the last tab closes the list");
+    await key("keyUp", "Control", 17, 0);
+    assert.deepEqual(page.problems, []);
+  }, options);
+});

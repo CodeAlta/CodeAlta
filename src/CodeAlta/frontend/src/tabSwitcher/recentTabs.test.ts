@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { openTabSwitcher, recentOrder, rememberRecent, removeFromTabSwitcher, stepTabSwitcher } from "./recentTabs";
+import { openTabSwitcher, recentOrder, refreshTabSwitcher, rememberRecent, removeFromTabSwitcher, stepTabSwitcher } from "./recentTabs";
 
 test("the tab shown comes first in the recent tabs, once", () => {
   const open = ["a", "b", "c"];
@@ -60,4 +60,26 @@ test("a tab closed from the switcher leaves the highlight on its tab, or gives i
   assert.deepEqual(left(1, "c"), ["ab", "b"]);
   assert.deepEqual(left(2, "c"), ["ab", "b"]);
   assert.equal(removeFromTabSwitcher({ order: [{ id: "a" }], index: 0 }, "a"), null);
+});
+
+test("refreshing an open switcher updates its rows while keeping their order and highlight", () => {
+  const order = [{ id: "a", closable: true }, { id: "b", closable: true }, { id: "c", closable: true }];
+  const updated = refreshTabSwitcher({ order, index: 1 }, [
+    { id: "c", closable: true },
+    { id: "a", closable: false },
+    { id: "b", closable: false },
+    { id: "d", closable: true },
+  ])!;
+  assert.deepEqual(updated.order, [{ id: "a", closable: false }, { id: "b", closable: false }, { id: "c", closable: true }]);
+  assert.equal(updated.index, 1);
+
+  const shrunk = refreshTabSwitcher({ order, index: 1 }, [{ id: "a", closable: true }, { id: "c", closable: true }])!;
+  assert.deepEqual(shrunk.order.map(item => item.id), ["a", "c"]);
+  assert.equal(shrunk.index, 1);
+
+  const shifted = refreshTabSwitcher({ order, index: 2 }, [{ id: "b", closable: true }, { id: "c", closable: true }])!;
+  assert.deepEqual(shifted.order.map(item => item.id), ["b", "c"]);
+  assert.equal(shifted.index, 1);
+
+  assert.equal(refreshTabSwitcher({ order: [{ id: "a" }], index: 0 }, []), null);
 });
