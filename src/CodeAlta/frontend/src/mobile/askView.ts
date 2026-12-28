@@ -13,7 +13,7 @@ export type AskViewFile = Readonly<{ text: string | null; truncated: boolean; er
  * What the card of an ask shows besides the ask: an answer on its way, why the last one did not go, whether the session runs
  * again, the file under review once it was read, and whether that file is a plan.
  */
-export type AskViewState = Readonly<{ sending: boolean; note: string; busy: boolean; file: AskViewFile | null; plan: boolean }>;
+export type AskViewState = Readonly<{ sending: boolean; note: string; busy: boolean; refreshing?: boolean; file: AskViewFile | null; plan: boolean }>;
 
 const sameFile = (first: AskViewFile, second: AskViewFile | null) => first === second
   || !!second && first.text === second.text && first.truncated === second.truncated && first.error === second.error;
@@ -396,7 +396,7 @@ export function createAskView(options: Readonly<{
       primary.replaceChildren(make("span", null, label));
       primary.insertAdjacentHTML("beforeend", iconSvg(step.kind === "show" ? "chevron" : "send"));
     }
-    primary.disabled = step.kind === "submit" && (!sendable || state.busy);
+    primary.disabled = step.kind === "submit" && (!sendable || state.busy || !!state.refreshing);
     form.querySelector<HTMLElement>(".ask-busy")!.hidden = !state.busy;
     form.querySelector(".ask-note")!.textContent = state.note;
     fit();

@@ -298,8 +298,57 @@ test("the phone page answers the questions and the review requests of agents as 
     assert.equal(await text("#ask .ask-review-hint"), "The agent asked again: choose your verdict.");
     assert.equal(await evaluate(`document.querySelector('#ask textarea[data-field="overall"]').value`), "Fine, but name the tables.");
     await click('#ask input[data-verdict="commented"]');
-    assert.equal(await evaluate(disabled), false);
+    await waitFor(`!(${disabled})`, "ready to submit once the file finished loading");
     await shot("06-review.png");
+
+    // Out-of-order file reads do not overwrite newer content, and submission stays disabled while post-turn refresh is in flight.
+    const deferred = <T,>() => {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>(r => { resolve = r; });
+      return { promise, resolve };
+    };
+    const staleRead = deferred<{ text: string; truncated: boolean; error: null }>();
+    const freshRead = deferred<{ text: string; truncated: boolean; error: null }>();
+    let fileReads = 0;
+    server.state.askFileRead = (id, askId) => {
+      if (id !== "s2" || askId !== revised.id) return Promise.resolve(undefined);
+      fileReads++;
+      return fileReads === 1 ? staleRead.promise : freshRead.promise;
+    };
+    server.push({ ...server.state.sessions[1].live!, live: "running", asking: mark(revised) });
+    await waitFor(`${disabled} && ${shown("#ask .ask-busy")}`, "busy during turn before refresh");
+    server.push({ ...server.state.sessions[1].live!, live: "idle", asking: mark(revised) });
+    await waitFor(`!(${shown("#ask .ask-busy")})`, "session idle while post-turn file refresh is in flight");
+    assert.equal(fileReads, 1, "post-turn refresh started");
+    assert.equal(await evaluate(disabled), true, "submission stays disabled while post-turn file refresh is in flight");
+    // Switch to Conversation and back to trigger a second read while the first is still pending.
+    await click('#ask .ask-view button[data-view="conversation"]');
+    await waitFor(shown("#composer"), "switched to conversation during slow read");
+    await click('#ask .ask-view button[data-view="file"]');
+    await waitFor(`document.querySelector('#ask .ask-file') && !document.querySelector('#ask .ask-file').hidden`, "switched back to file");
+    assert.equal(fileReads, 2, "second read started");
+    assert.equal(await evaluate(disabled), true, "still disabled while second read is in flight");
+    // Complete the newer read FIRST, then resolve the older slower read: newer content must remain.
+    freshRead.resolve({ text: "# Fresh plan\n\nNewest revision from second read.", truncated: false, error: null });
+    await waitFor(`document.querySelector('#ask .ask-file-content')?.textContent.includes("Newest revision from second read.") && !(${disabled})`, "newer content shown and submit enabled");
+    staleRead.resolve({ text: "# Stale plan\n\nOlder slower response.", truncated: false, error: null });
+    await new Promise(resolve => setTimeout(resolve, 150));
+    assert.equal(await evaluate(`document.querySelector('#ask .ask-file-content')?.textContent.includes("Newest revision from second read.")`), true, "stale out-of-order response ignored");
+    assert.equal(await evaluate(`document.querySelector('#ask .ask-file-content')?.textContent.includes("Older slower response.")`), false);
+    server.state.askFileRead = null;
+
+    // A pending prompt submission from Conversation keeps the review busy until it settles, even before live SSE flips to running.
+    const promptWait = deferred<void>();
+    server.state.promptHeld.set("s2", promptWait.promise);
+    await click('#ask .ask-view button[data-view="conversation"]');
+    await waitFor(shown("#prompt"), "composer shown for in-flight prompt test");
+    await typeInto("#prompt", "Tighten step 2");
+    await click("#send");
+    await click('#ask .ask-view button[data-view="file"]');
+    await waitFor(`${disabled} && ${shown("#ask .ask-busy")}`, "busy while prompt submission is in flight");
+    promptWait.resolve();
+    server.state.promptHeld.delete("s2");
+    await waitFor(`!(${shown("#ask .ask-busy")}) && !(${disabled})`, "idle and refreshed after prompt submission finishes");
 
     // An answer the session did not take says why, and the review stays to be answered.
     server.state.askResult = { ok: false, status: "rejected", error: "This question was answered or changed meanwhile." };
@@ -430,11 +479,25 @@ test("the phone page answers the questions and the review requests of agents as 
     assert.equal(posts("/api/sessions/s2/ask/cancel").length, 0);
     await click("#ask .ask-cancel");
     await waitFor(shown("#ask-cancel-sheet"), "the confirmation again");
+    // Replacing the review while the cancel confirmation sheet is open invalidates and closes it without cancelling the replacement.
+    const replaced: Ask = { ...asking, id: "ask8", revision: "0" };
+    server.state.asks.set("s2", replaced);
+    server.push({ ...server.state.sessions[1].live!, asking: mark(replaced) });
+    await waitFor(`!(${shown("#ask-cancel-sheet")})`, "cancel sheet closed on replacement");
+    assert.equal(posts("/api/sessions/s2/ask/cancel").length, 0, "replacement review was not cancelled");
+    // Even clicking the exit button after invalidation does not cancel the replacement.
+    await click("#ask-cancel-exit");
+    await new Promise(resolve => setTimeout(resolve, 150));
+    assert.equal(posts("/api/sessions/s2/ask/cancel").length, 0);
+
+    // Confirming cancel on the replacement cancels ask8.
+    await click("#ask .ask-cancel");
+    await waitFor(shown("#ask-cancel-sheet"), "the confirmation for the replacement");
     await click("#ask-cancel-exit");
     await waitFor(`document.getElementById('ask').hidden && !document.getElementById('composer').hidden`, "the composer after the cancel");
     const cancel = posts("/api/sessions/s2/ask/cancel");
     assert.equal(cancel.length, 1);
-    assert.deepEqual({ ...(cancel[0].body as object), actionId: "" }, { actionId: "", askId: "ask7", revision: "0" });
+    assert.deepEqual({ ...(cancel[0].body as object), actionId: "" }, { actionId: "", askId: "ask8", revision: "0" });
 
     assert.deepEqual(failures, [], "no error, no policy violation");
   } finally {

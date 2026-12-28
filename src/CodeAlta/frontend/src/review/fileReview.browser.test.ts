@@ -246,12 +246,127 @@ test("a Markdown file is reviewed block by block, and a review request is answer
         await evaluate(`${f}.host.page = { ...${f}.waiting, head: { ...${f}.waiting.head, handle: { ...${f}.waiting.head.handle, askId: "${askId}" } } }`);
         await until(`document.querySelector("#ask-form .review-verdict input")?.name === "ask-${askId}-verdict"
           && (${chosen}) === ${round === 1 ? '"changes_requested"' : "null"}`, chosen, 10_000);
-        assert.equal(await value(`document.querySelector("#ask-form .ask-form").disabled`), false, `round ${round}`);
+        assert.equal(await value(`document.querySelector("#ask-form .ask-form-fields").disabled`), false, `round ${round}`);
         await clickOn(`document.querySelector('#ask-form .review-verdict[data-verdict="approved"]')`);
         await until(`(${chosen}) === "approved"`);
       }
       // The answer to the first request is all there is to recover.
       assert.deepEqual(await value(`[...document.querySelectorAll(".ask-draft-recovery")].map(card => /Tomorrow/.test(card.textContent))`), [true]);
+    });
+
+    await t.test("unsaved file edits and unfinished inline comment drafts survive review replacement and intervening script questions", async () => {
+      const askBlock = (lines: string) => `document.querySelector('#ask-file .markdown-content [data-source-lines="${lines}"]')`;
+      const askAdd = `document.querySelector("#ask-file .review-block-gutter .review-block-add")`;
+      const askComposer = `document.querySelector("#ask-file .review-block-host .review-editor textarea")`;
+      // First: an unfinished inline comment draft survives replacement and an intervening script question while clean content reloads.
+      await away();
+      await mouse("mouseMoved", await inside(askBlock("5-5")));
+      await until(`!!${askAdd}`);
+      await click(await inside(askAdd));
+      await until(`document.activeElement === ${askComposer} && !!${askComposer}`);
+      await type("Keep this inline draft");
+      await until(`${askComposer}.value === "Keep this inline draft"`);
+
+      // In-place replacement reloads a clean file and keeps the inline comment draft.
+      await evaluate(`${f}.host.files.set("plan.md", ${f}.plan + "\\n\\nClean replacement revision.")`);
+      const askClean = "88888888-8888-4888-8888-888888888881";
+      await evaluate(`${f}.host.page = { ...${f}.waiting, head: { ...${f}.waiting.head, handle: { ...${f}.waiting.head.handle, askId: "${askClean}" } } }`);
+      await until(`document.querySelector("#ask-form .review-verdict input")?.name === "ask-${askClean}-verdict"`, undefined, 10_000);
+      await until(`document.querySelector("#ask-file .markdown-content").textContent.includes("Clean replacement revision.")`);
+      await until(`${askComposer}?.value === "Keep this inline draft"`);
+
+      // Now switch to Source and make an unsaved edit in Monaco (click line 1 so the click doesn't land on the open comment zone).
+      await clickOn(`[...document.querySelectorAll("#ask-file .ask-file-view button")].find(button => button.textContent === "Source")`);
+      await until(`!!document.querySelector("#ask-file .ask-file-surface:not([hidden]) .monaco-editor .view-line")`);
+      await clickOn(`document.querySelector("#ask-file .ask-file-surface .monaco-editor .view-line")`);
+      await until(`!!document.activeElement?.closest("#ask-file .ask-file-surface .monaco-editor") && !document.activeElement?.closest(".review-zone")`);
+      await type("UNSAVED_EDIT ");
+      await until(`document.querySelector("#ask-file .ask-file-header strong")?.textContent === "plan.md *"`);
+      const monacoHasUnsaved = `document.querySelector("#ask-file .ask-file-surface .monaco-editor .view-lines")?.textContent.includes("UNSAVED_EDIT")`;
+      await until(monacoHasUnsaved);
+
+      // Change the file on disk and replace the review in place: unsaved edits must survive (not be overwritten).
+      await evaluate(`${f}.host.files.set("plan.md", "# Disk replacement\\n\\nMust not overwrite dirty editor.")`);
+      const askDirtyInPlace = "88888888-8888-4888-8888-888888888882";
+      await evaluate(`${f}.host.page = { ...${f}.waiting, head: { ...${f}.waiting.head, handle: { ...${f}.waiting.head.handle, askId: "${askDirtyInPlace}" } } }`);
+      await until(`document.querySelector("#ask-form .review-verdict input")?.name === "ask-${askDirtyInPlace}-verdict"`, undefined, 10_000);
+      await frames();
+      assert.equal(await value(`document.querySelector("#ask-file .ask-file-header strong")?.textContent`), "plan.md *");
+      assert.equal(await value(monacoHasUnsaved), true);
+
+      // Replacement arriving while the session is busy (unmounting FileReview transiently until idle): unsaved edits survive.
+      await evaluate(`${f}.state.setIdle(false)`);
+      const askDirtyMidTurn = "88888888-8888-4888-8888-888888888883";
+      await evaluate(`${f}.host.page = { ...${f}.waiting, head: { ...${f}.waiting.head, handle: { ...${f}.waiting.head.handle, askId: "${askDirtyMidTurn}" } } }`);
+      await until(`!document.querySelector("#ask-file .file-review")`, undefined, 10_000);
+      await evaluate(`${f}.state.setIdle(true)`);
+      await until(`document.querySelector("#ask-form .review-verdict input")?.name === "ask-${askDirtyMidTurn}-verdict" && !!document.querySelector("#ask-file .file-review")`, undefined, 10_000);
+      await until(`document.querySelector("#ask-file .ask-file-header strong")?.textContent === "plan.md *" && ${monacoHasUnsaved}`);
+
+      // Intervening immediate script question (unmounts FileReview, then returns to the waiting review): unsaved edits survive.
+      await evaluate(`${f}.dirtyWaiting = ${f}.host.page; ${f}.host.page = { ...${f}.dirtyWaiting, head: { ...${f}.dirtyWaiting.head, immediate: true,
+        handle: { ...${f}.dirtyWaiting.head.handle, askId: "88888888-8888-4888-8888-888888888884" }, request: { questions: ${f}.dirtyWaiting.head.request.questions, review: null } } }`);
+      await until(`!document.querySelector("#ask-file .file-review") && !!document.querySelector("#ask-form .ask-question")`, undefined, 10_000);
+      await evaluate(`${f}.host.page = ${f}.dirtyWaiting`);
+      await until(`document.querySelector("#ask-form .review-verdict input")?.name === "ask-${askDirtyMidTurn}-verdict" && !!document.querySelector("#ask-file .file-review")`, undefined, 10_000);
+      await until(`document.querySelector("#ask-file .ask-file-header strong")?.textContent === "plan.md *" && ${monacoHasUnsaved}`);
+
+      // Save the edit and switch back to Rendered: the unfinished inline comment draft survived too.
+      await clickOn(`[...document.querySelectorAll("#ask-file .ask-file-header button")].find(button => button.textContent === "Save")`);
+      await until(`document.querySelector("#ask-file .ask-file-header strong")?.textContent === "plan.md"`);
+      await clickOn(`[...document.querySelectorAll("#ask-file .ask-file-view button")].find(button => button.textContent === "Rendered")`);
+      await until(`${askComposer}?.value === "Keep this inline draft"`);
+    });
+
+    await t.test("repeated replacements with question answers hitting the 8-draft cap keep recovery controls and Conversation switch reachable", async () => {
+      // Discard the earlier recovery draft so we start from 0 retained drafts.
+      while (await value<number>(`document.querySelectorAll(".ask-draft-recovery").length`) > 0) {
+        await clickOn(`document.querySelector('.ask-draft-recovery button[aria-label="Discard"]')`);
+        await until(`!![...document.querySelectorAll(".ask-draft-recovery button")].find(button => button.textContent === "Discard")`);
+        await clickOn(`[...document.querySelectorAll(".ask-draft-recovery button")].find(button => button.textContent === "Discard")`);
+        await frames();
+      }
+      assert.equal(await value(`document.querySelectorAll(".ask-draft-recovery").length`), 0);
+
+      // Fill 8 consecutive rounds with actual question answers (each replacement detaches a recovery draft).
+      for (let round = 1; round <= 8; round++) {
+        const askId = `99999999-9999-4999-8999-99999999999${round}`;
+        await evaluate(`${f}.host.page = { ...${f}.waiting, head: { ...${f}.waiting.head, handle: { ...${f}.waiting.head.handle, askId: "${askId}" } } }`);
+        await until(`document.querySelector("#ask-form .review-verdict input")?.name === "ask-${askId}-verdict"`, undefined, 10_000);
+        assert.equal(await value(`document.querySelector("#ask-form .ask-form-fields").disabled`), false, `round ${round}`);
+        await clickOn(`document.querySelector('#ask-form textarea[aria-label="Other answer"]')`);
+        await type(`Answer ${round}`);
+        await until(`document.querySelector('#ask-form textarea[aria-label="Other answer"]').value === "Answer ${round}"`);
+      }
+
+      // 9th replacement arrives at the 8-draft cap with no active draft: fieldset is blocked, timeline is hidden,
+      // yet BOTH the Conversation switch AND recovery Discard controls remain visible and enabled.
+      const askCap = "99999999-9999-4999-8999-999999999999";
+      await evaluate(`${f}.host.page = { ...${f}.waiting, head: { ...${f}.waiting.head, handle: { ...${f}.waiting.head.handle, askId: "${askCap}" } } }`);
+      await until(`document.querySelector("#ask-form .review-verdict input")?.name === "ask-${askCap}-verdict" && document.querySelector("#ask-form .ask-form-fields").disabled`, undefined, 10_000);
+      assert.equal(await value(`getComputedStyle(document.getElementById("ask-timeline")).display`), "none");
+      const convButton = `[...document.querySelectorAll("#ask-form .ask-view button")].find(button => button.textContent === "Conversation")`;
+      const fileButton = `[...document.querySelectorAll("#ask-form .ask-view button")].find(button => button.textContent === "File")`;
+      assert.equal(await value(`${convButton}.disabled`), false, "Conversation switch stays enabled at draft cap");
+      assert.equal(await value(`document.querySelectorAll("#ask-form .ask-draft-recovery").length`), 8);
+      assert.equal(await value(`document.querySelector("#ask-form .ask-draft-recovery").getBoundingClientRect().height > 0`), true, "recovery cards are visible in file mode");
+      assert.equal(await value(`document.querySelector('#ask-form .ask-draft-recovery button[aria-label="Discard"]').disabled`), false);
+
+      // Switching to Conversation and back works even at capacity.
+      await clickOn(convButton);
+      await until(`document.querySelector("#ask-file").dataset.mode === "conversation" && getComputedStyle(document.getElementById("ask-timeline")).display !== "none"`);
+      assert.equal(await value(`document.querySelectorAll("#ask-timeline .ask-draft-recovery").length`), 8);
+      await clickOn(fileButton);
+      await until(`document.querySelector("#ask-file").dataset.mode === "file"`);
+
+      // Discarding one recovery card directly inside the file review card immediately unlocks the form.
+      await clickOn(`document.querySelector('#ask-form .ask-draft-recovery button[aria-label="Discard"]')`);
+      await until(`!![...document.querySelectorAll("#ask-form .ask-draft-recovery button")].find(button => button.textContent === "Discard")`);
+      await clickOn(`[...document.querySelectorAll("#ask-form .ask-draft-recovery button")].find(button => button.textContent === "Discard")`);
+      await until(`!document.querySelector("#ask-form .ask-form-fields").disabled && document.querySelectorAll("#ask-form .ask-draft-recovery").length === 7`);
+      await clickOn(`document.querySelector('#ask-form textarea[aria-label="Other answer"]')`);
+      await type("Unlocked");
+      await until(`document.querySelector('#ask-form textarea[aria-label="Other answer"]').value === "Unlocked"`);
     });
 
     await t.test("a worktree-only ignored plan is read from the request's checkout, without asking git for a diff", async () => {

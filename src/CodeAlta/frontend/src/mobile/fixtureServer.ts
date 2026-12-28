@@ -49,12 +49,16 @@ export async function startFixtureServer(files: Readonly<Record<string, Readonly
     createAnswer: {} as Record<string, unknown>,
     /** The next prompt fails with this text, once. */
     promptError: null as string | null,
+    /** Prompt submissions for these sessions wait until their promise resolves. */
+    promptHeld: new Map<string, Promise<void>>(),
     /** The next move to another provider fails with this text, once. */
     providerError: null as string | null,
     /** The asks the sessions wait on: an answer or a cancel that goes ends it. */
     asks: new Map<string, Ask>(),
     /** The text of the file each file review asks to review, by session; a session without one cannot be read. */
     askFiles: new Map<string, string>(),
+    /** Optional async hook overriding `GET /api/sessions/:id/ask/file` for deterministic ordering tests. */
+    askFileRead: null as ((id: string, askId: string | null) => Promise<{ text?: string | null; truncated?: boolean; error?: string | null } | undefined>) | null,
     /** What the next answer or cancel of an ask becomes; null: it goes. */
     askResult: null as AskResult | null,
     /** What becomes of the ask when the next answer or cancel is refused or still goes; null leaves it as it is. */
@@ -400,6 +404,10 @@ export async function startFixtureServer(files: Readonly<Record<string, Readonly
       }
       if (action === "ask") return send(response, 200, { ask: state.asks.get(id) ?? null, error: null });
       if (action === "ask/file") {
+        if (state.askFileRead) {
+          const custom = await state.askFileRead(id, url.searchParams.get("ask"));
+          if (custom !== undefined) return send(response, 200, custom);
+        }
         const text = state.askFiles.get(id);
         return send(response, 200, text === undefined ? { error: "This file could not be read on the computer." } : { text, truncated: false, error: null });
       }
@@ -413,6 +421,7 @@ export async function startFixtureServer(files: Readonly<Record<string, Readonly
         return send(response, 200, result);
       }
       if (action === "prompt") {
+        await state.promptHeld.get(id);
         if (state.promptError) {
           const error = state.promptError;
           state.promptError = null;

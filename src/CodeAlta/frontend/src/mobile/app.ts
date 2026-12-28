@@ -494,6 +494,8 @@ export function startMobile(window: Window & typeof globalThis) {
   const pendingNotes = new Map<string, string>();
   // The prompts each session accepted that its timeline does not hold yet (a steered one reaches the journal later): shown at once.
   const pendingPrompts = new Map<string, PendingPrompt[]>();
+  // Prompts currently in flight over HTTP, per session.
+  const sendingPrompts = new Map<string, number>();
   // The queued prompts taken back from this page, which a read of the queue on its way may still name.
   const removedFromQueue = new Set<string>();
   let pendingSeq = 0;
@@ -1050,6 +1052,7 @@ export function startMobile(window: Window & typeof globalThis) {
     document, window, root: askBar, cancelSheet: $("ask-cancel-sheet"), api, host,
     current: () => detail.id,
     live: id => sessions.view(id)?.live,
+    sending: id => (sendingPrompts.get(id) ?? 0) > 0,
     reviews: id => abilityFor(id).offers("reviews"),
     remote: id => !abilityFor(id).local,
     plansFolder: id => taskNames.get(workProject(id) ?? "")?.plansFolder,
@@ -1134,7 +1137,7 @@ export function startMobile(window: Window & typeof globalThis) {
 
   // The chip shows only over an empty box, while nothing runs or waits for the person (showAsk tells what waits).
   function showSuggestion(id: string | null, live: Live | null | undefined) {
-    const waiting = !approvalRoot.hidden || !askBar.hidden || composer.classList.contains("sending");
+    const waiting = !approvalRoot.hidden || !askBar.hidden || (!!id && (sendingPrompts.get(id) ?? 0) > 0);
     const suggestion = id ? phoneSuggestion(live, { text: promptBox.value, files: files.get(id).length, waiting, answered: answeredSuggestions.get(id) ?? null }) : null;
     const was = !suggestionChip.hidden;
     suggestionChip.hidden = !suggestion;
@@ -1334,6 +1337,7 @@ export function startMobile(window: Window & typeof globalThis) {
     if (hasImages(held) && sessionReadsImages(id) === false) { files.note(id, "This model does not read images."); return; }
     const sent = held.length ? files.take(id) : held;
     const offered = promptSuggestionText(sessions.view(id)?.live?.suggestion);
+    sendingPrompts.set(id, (sendingPrompts.get(id) ?? 0) + 1);
     composer.classList.add("sending");
     // The prompt leaves the input (and its draft) as it is sent: the request can take a while to return while the
     // turn already runs. If it fails, the text goes back to the session it was written for.
@@ -1385,7 +1389,9 @@ export function startMobile(window: Window & typeof globalThis) {
       if (detail.id === id) detailNote.textContent = `Not sent: ${failureText(error, host)}`;
       else showToast(`Not sent to “${sessions.view(id)?.title || "the session"}”: ${failureText(error, host)} The text is kept as its draft.`, undefined, 8000);
     } finally {
-      composer.classList.remove("sending");
+      const left = (sendingPrompts.get(id) ?? 1) - 1;
+      if (left > 0) sendingPrompts.set(id, left); else sendingPrompts.delete(id);
+      if (sendingPrompts.size === 0) composer.classList.remove("sending");
       showComposer();
     }
   }

@@ -2737,6 +2737,8 @@ button.project-context-pull:hover, button.project-context-pull:focus-visible, bu
 .ask-card { display: flex; flex-direction: column; gap: 10px; min-width: 0; margin: 0; padding: 12px 14px 10px; border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line-strong)); border-radius: 12px; background: var(--panel); }
 .ask-form { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
 .ask-form[data-compact] { padding-block: 8px; }
+.ask-form-fields { display: flex; flex-direction: column; gap: 10px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.ask-card > .ask-draft-recovery { margin: 0; }
 .ask-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; min-width: 0; }
 .ask-badge { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--accent); white-space: nowrap; }
 .ask-head > .ask-view { flex: 0 0 auto; margin-left: auto; }
@@ -2759,7 +2761,7 @@ button.project-context-pull:hover, button.project-context-pull:focus-visible, bu
 .ask-choice:hover { border-color: var(--line-strong); }
 .ask-choice:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
 .ask-choice[data-selected] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--panel-2)); box-shadow: 0 0 0 1px var(--accent); }
-.ask-form:disabled .ask-choice { cursor: default; opacity: .7; }
+.ask-form-fields:disabled .ask-choice { cursor: default; opacity: .7; }
 .ask-choice-number { display: grid; place-items: center; min-width: 20px; height: 20px; border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: 5px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; background: var(--panel); }
 .ask-choice[data-selected] .ask-choice-number { border-color: var(--accent); color: var(--accent); }
 .ask-choice-text { display: grid; gap: 2px; min-width: 0; }
