@@ -18,11 +18,13 @@ const noopSubscribe = () => () => {};
  * The account of a provider of a plugin and what it runs: its sign-in first, then its command as its plugin says it (the
  * command of an ACP agent) with the update its catalog offers, and what it can and cannot do once tested.
  */
-export function PluginProviderPanel({ epoch, providerKey, api = globalConfig, updateStore, refreshToken, capabilities, signedOut, blocked, onChanged, onSignedIn, runInTerminal }: {
+export function PluginProviderPanel({ epoch, providerKey, api = globalConfig, updateStore, refreshToken, hasAccount, capabilities, signedOut, blocked, onChanged, onSignedIn, runInTerminal }: {
   epoch: string; providerKey: string; api?: PluginProviderApi;
   /** Shared update store synced with composers; defaults to the global store when using the live RPC api. */
   updateStore?: ProviderUpdateStore | null;
   refreshToken?: number;
+  /** Whether its plugin signs in; without it there is no account to show. */
+  hasAccount: boolean;
   /** What the provider can and cannot do, from its last test; null before one. */
   capabilities: readonly ModelCatalogCapability[] | null;
   /** Whether its last test found it signed out: its sign-in shows at once. */
@@ -175,10 +177,12 @@ export function PluginProviderPanel({ epoch, providerKey, api = globalConfig, up
     ? { message: sharedUpdate.message, received: sharedUpdate.received, total: sharedUpdate.total }
     : progress;
   const showUpdateButton = !!shownUpdateVersion || sharedBusy;
+  // A plugin that does not describe its providers has no command to show.
+  const showCommand = details?.status !== "ok" || !!details.summary || showUpdateButton;
   const updatingNow = busy === "update" || sharedUpdating;
   const windows = typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
   return <div className="provider-settings-wide plugin-provider-panel">
-    <div className="plugin-provider-sign-in">
+    {hasAccount && <div className="plugin-provider-sign-in">
       <AppIcon name="user" size={16} /><strong>{t("Account")}</strong>
       {signedOut && <Tag minimal intent="warning">{t("Not signed in")}</Tag>}
       <span className="provider-settings-spacer" />
@@ -195,13 +199,13 @@ export function PluginProviderPanel({ epoch, providerKey, api = globalConfig, up
           : <Button key={method.id} size="small" intent="primary" disabled={effectiveBusy || !!blocked} title={blocked ?? method.description ?? undefined}
               icon={signingMethod === method.id ? <ActivitySpinner size={12} /> : <AppIcon name="user" size={13} />} onClick={() => void signIn(method)}>
               {signingMethod === method.id ? t("Signing in…") : method.label}</Button>)}
-    </div>
-    <div className="plugin-provider-command">
+    </div>}
+    {showCommand && <div className="plugin-provider-command">
       <AppIcon name="terminal" size={16} /><span className="plugin-provider-label">{t("Command")}</span>
       {details?.summary ? <code title={details.summary}>{details.summary}</code> : details ? <span className="bp6-text-muted">—</span> : <ActivitySpinner size={12} />}
       {showUpdateButton && <Button size="small" intent="primary" variant="outlined" disabled={effectiveBusy || updateBlocked} icon={updatingNow || sharedProbing ? <ActivitySpinner size={12} /> : <AppIcon name="download" size={13} />}
         onClick={() => void update()}>{updatingNow ? t("Updating…") : sharedProbing ? t("Probing…") : t("Update to {version}", { version: shownUpdateVersion! })}</Button>}
-    </div>
+    </div>}
     {details?.detail && <small className="plugin-provider-detail">{details.detail}</small>}
     {shownProgress && <div className="plugin-provider-progress" role="status">
       <span>{shownProgress.message}{shownProgress.total ? ` — ${t("{received} of {total}", { received: downloadSize(shownProgress.received), total: downloadSize(shownProgress.total) })}` : ""}</span>

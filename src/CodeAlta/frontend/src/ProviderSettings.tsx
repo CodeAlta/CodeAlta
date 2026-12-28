@@ -691,7 +691,7 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
                 ? <>
                   {original && original.type === form.type
                     && <PluginProviderPanel key={`${epoch}:${original.key}:plugin`} epoch={epoch} providerKey={original.key} api={plugins} updateStore={effectiveUpdateStore} refreshToken={reloadCheckToken}
-                        capabilities={availability.get(original.key.toLowerCase())?.capabilities ?? null} signedOut={!!signedOut}
+                        hasAccount={formPlugin.hasAccount} capabilities={availability.get(original.key.toLowerCase())?.capabilities ?? null} signedOut={!!signedOut}
                         blocked={dirty ? t("Save before signing in.") : updatingAll ? t("Updating…") : null} runInTerminal={runInTerminal}
                         onChanged={effectiveUpdateStore ? undefined : pluginChanged}
                         // Signed in: the test shows its state, and the rest of the window (new sessions, the tiers) reads the providers again.

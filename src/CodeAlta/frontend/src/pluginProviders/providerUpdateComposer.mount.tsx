@@ -101,7 +101,7 @@ function Harness() {
   return <ProviderBrandsContext.Provider value={brands}>
     {settings && <div style={{ position: "absolute", top: 0, right: 0 }}>
       <PluginProviderPanel epoch={epoch} providerKey="AGY" api={settingsApi} updateStore={store}
-        capabilities={null} signedOut={false} blocked={null} onSignedIn={() => {}} onChanged={() => { state.changed++; }} />
+        hasAccount capabilities={null} signedOut={false} blocked={null} onSignedIn={() => {}} onChanged={() => { state.changed++; }} />
     </div>}
     <div className="prompt-surface" style={{ padding: 260, display: "flex", justifyContent: "center", alignItems: "flex-end", height: "100%", boxSizing: "border-box" }}>
       <ComposerSelectionFields
