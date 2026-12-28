@@ -135,6 +135,17 @@ export function HistoryView({ api, epoch, tab, projectName, checkout, git, conte
     handle.addEventListener("pointermove", moved); handle.addEventListener("pointerup", done); handle.addEventListener("pointercancel", done);
   }
   function close() { setInspected(null); setMaximized(false); requestAnimationFrame(() => list.current?.focus()); }
+  // Maximizing hides the commit list (`display: none`), which drops focus to `document.body` on some browsers unless focus moves into the inspector.
+  const toggleMaximize = useCallback(() => {
+    setMaximized(value => {
+      const next = !value;
+      requestAnimationFrame(() => {
+        if (next) root.current?.querySelector<HTMLElement>(".git-inspector .changes-rows[tabindex], .git-inspector-bar button")?.focus({ preventScroll: true });
+        else list.current?.focus();
+      });
+      return next;
+    });
+  }, []);
   function keyDown(event: KeyboardEvent<HTMLElement>) {
     if (event.defaultPrevented || event.nativeEvent.isComposing || modalDialogOpen()) return;
     const target = event.target instanceof HTMLElement ? event.target : null;
@@ -154,7 +165,7 @@ export function HistoryView({ api, epoch, tab, projectName, checkout, git, conte
     }
     if (event.key === "Escape") {
       if (shortcutsOpen) { event.preventDefault(); event.stopPropagation(); setShortcutsOpen(false); return; }
-      if (!typing && inspected) { event.preventDefault(); event.stopPropagation(); if (maximized) setMaximized(false); else close(); return; }
+      if (!typing && inspected) { event.preventDefault(); event.stopPropagation(); if (maximized) toggleMaximize(); else close(); return; }
     }
     if (typing || inMenu || event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.key === "?" || event.key === "/" && event.shiftKey) { event.preventDefault(); event.stopPropagation(); setShortcutsOpen(open => !open); return; }
@@ -199,7 +210,7 @@ export function HistoryView({ api, epoch, tab, projectName, checkout, git, conte
       return;
     }
     if (event.key === "b" && !event.shiftKey) { event.preventDefault(); event.stopPropagation(); onToggleRefs(); return; }
-    if (event.key === "m" && !event.shiftKey && inspected) { event.preventDefault(); event.stopPropagation(); setMaximized(value => !value); return; }
+    if (event.key === "m" && !event.shiftKey && inspected) { event.preventDefault(); event.stopPropagation(); toggleMaximize(); return; }
     if (event.key === "r" && !event.shiftKey && epoch) { event.preventDefault(); event.stopPropagation(); void git.refresh(true); return; }
     if (event.key === "f" && !event.shiftKey && overview.remotes.length > 0 && !git.running) {
       event.preventDefault(); event.stopPropagation();
@@ -273,7 +284,7 @@ export function HistoryView({ api, epoch, tab, projectName, checkout, git, conte
         <div className="git-inspector-place" style={{ height: preferences.inspectorHeight }}>
           <CommitInspector inspected={inspected} api={api} epoch={epoch} tab={tab} projectName={projectName} checkout={checkout} commit={shownCommit} badges={inspected.kind === "commit" ? badges.get(inspected.id) ?? [] : []} visible={visible} maximized={maximized} refreshKey={git.done}
             actions={inspected.kind === "uncommitted" ? uncommittedActions : undefined} canBack={canBack} canForward={canForward} onBack={() => stepHistory(-1)} onForward={() => stepHistory(1)} onParents={onParents}
-            onMaximize={() => setMaximized(!maximized)} onClose={close} onParent={id => inspected.kind === "stash" ? setInspected({ kind: "commit", id }) : jump(id, id, id.slice(0, 9))}
+            onMaximize={toggleMaximize} onClose={close} onParent={id => inspected.kind === "stash" ? setInspected({ kind: "commit", id }) : jump(id, id, id.slice(0, 9))}
             onMenu={inspected.kind === "commit" ? (commit, at, anchor) => onMenu(commitItems(commit), commit.shortId, at, anchor)
               : null} onOpenFile={onOpenFile} />
         </div></>}

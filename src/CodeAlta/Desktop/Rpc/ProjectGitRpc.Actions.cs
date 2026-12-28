@@ -333,7 +333,7 @@ internal sealed partial class ProjectGitService
         IDisposable? turn = null;
         try
         {
-            if (!remoteOnly && (turn = RepositoryMutations.TryEnter(repository.WorkTree)) is null) return new("action_running");
+            if (!remoteOnly && (turn = _projects!.Options.RepositoryMutations.TryEnter(repository.WorkTree)) is null) return new("action_running");
             // A session can have started since: nothing else moves the checkout from here on.
             if (movesCheckout && Busy(repository.WorkTree)) return new("in_use");
             return await act(repository).ConfigureAwait(false);
@@ -368,8 +368,14 @@ internal sealed partial class ProjectGitService
         }
 
         var said = run is null ? null : ProjectGitActions.Message(run);
-        // Git ends well when the changes it set aside for a rebase cannot be put back: they are in the stash.
-        return new(said?.Contains("autostash resulted in conflicts", StringComparison.Ordinal) == true ? "autostash_conflicts" : "ok", said);
+        // Git ends with exit code 0 when changes set aside by --autostash conflict on pop (for rebase or merge); they stay in the stash.
+        var autostashConflict = said is not null
+            && (said.Contains("autostash resulted in conflicts", StringComparison.OrdinalIgnoreCase)
+                || said.Contains("local changes are stashed", StringComparison.OrdinalIgnoreCase) && said.Contains("resulted in conflicts", StringComparison.OrdinalIgnoreCase));
+        if (!autostashConflict && plan.Runs.Any(static arguments => Array.IndexOf(arguments, "--autostash") >= 0)
+            && await ConflictedAsync(repository.WorkTree).ConfigureAwait(false) == true)
+            autostashConflict = true;
+        return new(autostashConflict ? "autostash_conflicts" : "ok", said);
     }
 
     private Task<GitRun> RunOneAsync(string folder, IReadOnlyList<string> arguments, CancellationToken cancellationToken, IReadOnlyDictionary<string, string>? environment = null)

@@ -533,21 +533,22 @@ public sealed partial class GitWorktreeServiceTests
         if (Directory.Exists(repository.Root.ToUpperInvariant())) folders.Add(repository.Root.ToUpperInvariant());
         Assert.HasCount(1, folders.Select(RepositoryMutations.KeyOf).Distinct(StringComparer.Ordinal).ToArray());
 
-        var turn = RepositoryMutations.TryEnter(repository.Root);
+        var mutations = new RepositoryMutations();
+        var turn = mutations.TryEnter(repository.Root);
         Assert.IsNotNull(turn);
-        foreach (var folder in folders) Assert.IsNull(RepositoryMutations.TryEnter(folder), folder);
-        using var other = RepositoryMutations.TryEnter(Path.GetTempPath());
+        foreach (var folder in folders) Assert.IsNull(mutations.TryEnter(folder), folder);
+        using var other = mutations.TryEnter(Path.GetTempPath());
         Assert.IsNotNull(other, "Another repository has its own turn.");
         using var stop = new CancellationTokenSource();
-        var stopped = RepositoryMutations.EnterAsync(created.Root!, stop.Token);
-        var waiting = RepositoryMutations.EnterAsync(below, CancellationToken.None);
+        var stopped = mutations.EnterAsync(created.Root!, stop.Token);
+        var waiting = mutations.EnterAsync(below, CancellationToken.None);
         await stop.CancelAsync();
         await Assert.ThrowsAsync<OperationCanceledException>(async () => await stopped);
         Assert.IsFalse(waiting.IsCompleted);
         turn.Dispose();
         turn.Dispose();
-        using (await waiting.WithinAsync(TestTime.Seconds(30))) Assert.IsNull(RepositoryMutations.TryEnter(repository.Root), "A turn is given back once.");
-        using var last = RepositoryMutations.TryEnter(repository.Root);
+        using (await waiting.WithinAsync(TestTime.Seconds(30))) Assert.IsNull(mutations.TryEnter(repository.Root), "A turn is given back once.");
+        using var last = mutations.TryEnter(repository.Root);
         Assert.IsNotNull(last);
     }
 

@@ -415,9 +415,9 @@ test("keyboard shortcuts navigate parents, back/forward, HEAD, sidebar, maximize
   await until("document.querySelector('.git-inspector-bar strong')?.textContent === 'Uncommitted changes'", "u selects uncommitted changes");
   // m toggles maximize, b toggles sidebar, ? toggles shortcuts popover.
   await key("m", 77);
-  await until("document.querySelector('.git-history')?.dataset.maximized === 'true'", "m maximizes inspector");
+  await until("document.querySelector('.git-history')?.dataset.maximized === 'true' && document.querySelector('.git-inspector')?.contains(document.activeElement)", "m maximizes inspector and keeps focus inside it");
   await key("m", 77);
-  await until("!document.querySelector('.git-history')?.dataset.maximized", "m restores inspector");
+  await until("!document.querySelector('.git-history')?.dataset.maximized && document.querySelector('.git-list') === document.activeElement", "m restores inspector and returns focus to list");
   await key("b", 66);
   await until("!document.querySelector('.git-side')", "b hides sidebar");
   await key("b", 66);

@@ -341,7 +341,7 @@ public sealed class GitWorktreeService
         // long in a large repository, run beside those of the other creations.
         string root, path, branch, name, below;
         string? unmarked = null;
-        var turn = await RepositoryMutations.EnterAsync(projectFolder, cancellationToken).ConfigureAwait(false);
+        var turn = await _options.RepositoryMutations.EnterAsync(projectFolder, cancellationToken).ConfigureAwait(false);
         try
         {
             var top = await _run(projectFolder, ["rev-parse", "--show-toplevel"], ReadTimeout, cancellationToken).ConfigureAwait(false);
@@ -469,7 +469,7 @@ public sealed class GitWorktreeService
                 // Registering the submodules writes the configuration every worktree of the repository shares: that is
                 // done one creation at a time, and their update (the clones, the long part) then runs beside the others.
                 progress?.Invoke(new(GitWorktreeProgress.Submodules, branch));
-                using (await RepositoryMutations.EnterAsync(root, cancellationToken).ConfigureAwait(false))
+                using (await _options.RepositoryMutations.EnterAsync(root, cancellationToken).ConfigureAwait(false))
                 {
                     await _run(path, [.. hooks, "submodule", "init"], ReadTimeout, cancellationToken).ConfigureAwait(false);
                 }
@@ -501,7 +501,7 @@ public sealed class GitWorktreeService
         // Removes the worktree that was added and the branch made for it, whatever stopped its creation.
         async Task TakeAwayAsync()
         {
-            using var turn = await RepositoryMutations.EnterAsync(root, CancellationToken.None).ConfigureAwait(false);
+            using var turn = await _options.RepositoryMutations.EnterAsync(root, CancellationToken.None).ConfigureAwait(false);
             try
             {
                 await _run(root, ["worktree", "remove", "--force", path], WriteTimeout, CancellationToken.None).ConfigureAwait(false);
@@ -611,7 +611,7 @@ public sealed class GitWorktreeService
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(folder);
         ArgumentException.ThrowIfNullOrWhiteSpace(worktree);
-        using var turn = await RepositoryMutations.EnterAsync(folder, cancellationToken).ConfigureAwait(false);
+        using var turn = await _options.RepositoryMutations.EnterAsync(folder, cancellationToken).ConfigureAwait(false);
         if (await ListAsync(folder, cancellationToken).ConfigureAwait(false) is not { Count: > 0 } worktrees)
         {
             return new("not_repository");
@@ -764,7 +764,7 @@ public sealed class GitWorktreeService
             return new("not_repository");
         }
 
-        using var turn = await RepositoryMutations.EnterAsync(checkout, cancellationToken).ConfigureAwait(false);
+        using var turn = await _options.RepositoryMutations.EnterAsync(checkout, cancellationToken).ConfigureAwait(false);
         if (refuse?.Invoke() is { } refused)
         {
             return new(refused);

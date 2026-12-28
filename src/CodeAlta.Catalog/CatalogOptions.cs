@@ -13,6 +13,12 @@ public sealed class CatalogOptions
     /// <summary>Gets the startup environment for user discovery. Owned hosts and profiles leave it empty.</summary>
     public Agent.OtherToolEnvironment OtherToolEnvironment { get; init; } = Agent.OtherToolEnvironment.Empty;
 
+    /// <summary>
+    /// Gets the per-repository mutation lock table shared by the git worktree and git client services created
+    /// from these options so concurrent mutations on the same repository serialize cleanly.
+    /// </summary>
+    public Worktrees.RepositoryMutations RepositoryMutations { get; init; } = new();
+
     private string? _stateRoot;
 
     /// <summary>
