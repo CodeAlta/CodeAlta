@@ -332,6 +332,9 @@ public static class GitSessionPayload
         {
             if (created && repository.Upstream is { } upstream)
                 await GitAsync(worktreePath, ["branch", "--set-upstream-to=" + upstream], cancellationToken, write: true).ConfigureAwait(false);
+            // The branch CodeAlta made for the session on the other machine was made again here: it goes with this worktree too.
+            if (created && branch!.StartsWith(GitWorktreeService.BranchPrefix, StringComparison.Ordinal))
+                await GitAsync(worktreePath, ["config", "--local", $"branch.{branch}.{GitWorktreeService.CreatedBranchKey}", "true"], cancellationToken, write: true).ConfigureAwait(false);
             if (payload.PatchFile is { } patch)
             {
                 var applied = await ApplyPatchAsync(worktreePath, ResolveInBundle(bundleFolder, patch), payload.Tree, cancellationToken).ConfigureAwait(false);

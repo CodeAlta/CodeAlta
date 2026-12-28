@@ -12,8 +12,9 @@ namespace CodeAlta.Desktop.Rpc;
 /// the measure of the disk usage starts from the same join and only adds to it (<see cref="WidenedJoin"/>).
 /// </summary>
 /// <remarks>
-/// <see cref="Join"/> compares paths as they are written, with the rule of the system: what removes a worktree never
-/// resolves a link, which could make a checkout look unused or give the sessions of one worktree to another.
+/// Whether a session works in a checkout is asked of <see cref="BusyCheckouts"/>, which also follows links: that only ever
+/// protects more. The sessions <see cref="Join"/> gives to a checkout are found by paths as they are written, with the rule
+/// of the system: a link never gives the sessions of one worktree to another.
 /// </remarks>
 internal static class CheckoutSessions
 {
@@ -35,7 +36,7 @@ internal static class CheckoutSessions
     /// </summary>
     /// <param name="working">The sessions at work, each with the folder it works in.</param>
     internal static CheckoutWork AtWork(IReadOnlyList<SessionWorkFolder> working)
-        => new(working, BusyCheckouts(working), new HashSet<string>(working.Select(static session => session.SessionId), StringComparer.Ordinal));
+        => new(new BusyCheckouts(working), new HashSet<string>(working.Select(static session => session.SessionId), StringComparer.Ordinal));
 
     /// <summary>Joins the checkouts of a repository with the sessions that record them and the sessions at work.</summary>
     /// <param name="worktrees">The checkouts git lists, the main one first.</param>
@@ -70,8 +71,8 @@ internal static class CheckoutSessions
     }
 
     /// <summary>
-    /// The join of <see cref="Join"/>, widened by the physical paths of the folders: a checkout is in use when either
-    /// comparison says so, it is the checkout of the project when either says so, and a session that <see cref="Join"/>
+    /// The join of <see cref="Join"/>, widened by the physical paths of the folders: a checkout is the one of the project
+    /// when either comparison says so, and a session that <see cref="Join"/>
     /// gives to no checkout goes to the one its folder is in physically. Never less than <see cref="Join"/> says: for the
     /// measure of the disk usage, which may protect more than the window of the worktrees, never less.
     /// </summary>
@@ -83,13 +84,10 @@ internal static class CheckoutSessions
     internal static CheckoutJoin WidenedJoin(IReadOnlyList<GitWorktree> worktrees, string? checkout, CheckoutWork work, IReadOnlyList<AgentSessionMetadata> sessions)
     {
         var join = Join(worktrees, checkout, work, sessions);
-        var working = work.Sessions;
         // Each checkout with its physical path, and the case rule of its own volume.
         var physical = worktrees.Select(static worktree => (Worktree: worktree, Path: CheckoutPaths.Physical(worktree.Path), Comparer: CheckoutPaths.ComparerOf(worktree.Path)))
             .ToArray();
         var project = checkout is null ? null : CheckoutPaths.Physical(checkout);
-        var busy = working.Where(static session => ValidPath(session.Folder))
-            .Select(static session => GitWorktreeService.FindCheckoutRoot(CheckoutPaths.Physical(session.Folder))).OfType<string>().ToArray();
 
         // The sessions the join gives to none, by the checkout their folder is in physically.
         var given = new HashSet<string>(join.Checkouts.SelectMany(static joined => joined.Sessions).Select(static session => session.SessionId), StringComparer.Ordinal);
@@ -106,24 +104,10 @@ internal static class CheckoutSessions
         return new([.. join.Checkouts.Select((joined, index) =>
         {
             var (worktree, path, comparer) = physical[index];
-            var inUse = joined.InUse || busy.Any(root => comparer.Equals(root, path));
             var isProject = joined.Project || (project is not null && comparer.Equals(project, path));
             IReadOnlyList<AgentSessionMetadata> own = [.. joined.Sessions, .. added.GetValueOrDefault(worktree) ?? []];
-            return new JoinedCheckout(worktree, isProject, inUse, Protection(worktree, isProject, inUse, worktrees), Ordered(own, join.Running), own.Count, LastUse(own));
+            return new JoinedCheckout(worktree, isProject, joined.InUse, Protection(worktree, isProject, joined.InUse, worktrees), Ordered(own, join.Running), own.Count, LastUse(own));
         })], join.Running);
-    }
-
-    /// <summary>The roots of the checkouts a session is at work in. A session works in the nearest checkout that holds its folder.</summary>
-    /// <param name="working">The sessions at work.</param>
-    internal static HashSet<string> BusyCheckouts(IReadOnlyList<SessionWorkFolder> working)
-    {
-        var checkouts = new HashSet<string>(PathComparer);
-        foreach (var session in working)
-        {
-            if (GitWorktreeService.FindCheckoutRoot(session.Folder) is { } checkout) checkouts.Add(checkout);
-        }
-
-        return checkouts;
     }
 
     /// <summary>
@@ -133,8 +117,14 @@ internal static class CheckoutSessions
     /// <param name="working">The sessions at work.</param>
     /// <param name="checkout">The root of the checkout.</param>
     internal static bool IsBusy(IReadOnlyList<SessionWorkFolder> working, string checkout)
-        => BusyCheckouts(working).Contains(checkout)
-            || working.Any(session => GitWorktreeService.IsWithin(checkout, session.Folder) && NestedGitRepositories.IsRoot(session.Folder, checkout));
+    {
+        if (working.Count == 0) return false;
+        if (new BusyCheckouts(working).Contains(checkout)) return true;
+        var physical = CheckoutPaths.Physical(checkout);
+        return working.Any(session => ValidPath(session.Folder) && (Holds(session.Folder, checkout) || Holds(CheckoutPaths.Physical(session.Folder), physical)));
+
+        static bool Holds(string folder, string checkout) => GitWorktreeService.IsWithin(checkout, folder) && NestedGitRepositories.IsRoot(folder, checkout);
+    }
 
     /// <summary>The checkouts the sessions of the catalog work in, by the folder each records, as the join counts them.</summary>
     /// <param name="worktrees">The checkouts git lists.</param>
@@ -238,10 +228,48 @@ internal static class CheckoutSessions
 }
 
 /// <summary>What the sessions at work say about the checkouts, taken at one moment.</summary>
-/// <param name="Sessions">The sessions at work, each with the folder it works in.</param>
-/// <param name="Busy">The roots of the checkouts they work in, as the disk was then.</param>
+/// <param name="Busy">The checkouts they work in, as the disk was then.</param>
 /// <param name="Running">Their ids.</param>
-internal sealed record CheckoutWork(IReadOnlyList<SessionWorkFolder> Sessions, IReadOnlySet<string> Busy, IReadOnlySet<string> Running);
+internal sealed record CheckoutWork(BusyCheckouts Busy, IReadOnlySet<string> Running);
+
+/// <summary>
+/// The checkouts sessions are at work in, as the disk is when it is made. A session works in the nearest checkout that
+/// holds its folder. A checkout is one of them when its path says so as it is written, or once links are followed, with the
+/// case rule of its volume: git names a checkout by its physical path, a session by the one it was started with.
+/// </summary>
+internal sealed class BusyCheckouts
+{
+    private readonly HashSet<string> _written = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+    private readonly HashSet<string> _physical = new(StringComparer.Ordinal);
+
+    /// <summary>Finds the checkouts of the sessions at work.</summary>
+    /// <param name="working">The sessions, each with the folder it works in.</param>
+    internal BusyCheckouts(IReadOnlyList<SessionWorkFolder> working)
+    {
+        foreach (var session in working)
+        {
+            if (!CheckoutSessions.ValidPath(session.Folder)) continue;
+            // A link inside a checkout can lead to another one: the session may be changing either.
+            if (GitWorktreeService.FindCheckoutRoot(session.Folder) is { } written)
+            {
+                _written.Add(written);
+                _physical.Add(CheckoutPaths.Physical(written));
+            }
+
+            if (GitWorktreeService.FindCheckoutRoot(CheckoutPaths.Physical(session.Folder)) is { } physical) _physical.Add(physical);
+        }
+    }
+
+    /// <summary>Whether a session is at work in a checkout.</summary>
+    /// <param name="checkout">The root of the checkout.</param>
+    internal bool Contains(string checkout)
+    {
+        if (_physical.Count == 0) return false;
+        if (_written.Contains(checkout)) return true;
+        var physical = CheckoutPaths.Physical(checkout);
+        return _physical.Any(root => CheckoutPaths.Same(root, physical));
+    }
+}
 
 /// <summary>The checkouts of a repository joined with their sessions.</summary>
 /// <param name="Checkouts">One entry per checkout, in the order git lists them.</param>

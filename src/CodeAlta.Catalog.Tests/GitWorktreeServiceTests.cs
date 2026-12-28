@@ -498,6 +498,60 @@ public sealed partial class GitWorktreeServiceTests
     }
 
     [TestMethod]
+    public async Task Remove_DeletesABranchUnderAlta_OnlyWhenItWasCreatedHere()
+    {
+        using var repository = Repository.Create();
+        repository.Git("branch", "alta/mine");
+        var folder = Path.Combine(Path.GetDirectoryName(repository.Root)!, "mine");
+        repository.Git("worktree", "add", "-q", folder, "alta/mine");
+        var created = await repository.Service.CreateAsync(repository.Project);
+        StringAssert.StartsWith(created.Branch, "alta/");
+
+        var mine = await repository.Service.RemoveAsync(repository.Root, folder, force: false);
+        var own = await repository.Service.RemoveAsync(repository.Root, created.Root!, force: false);
+
+        Assert.AreEqual((GitWorktreeService.Ok, (string?)null), (mine.Status, mine.BranchDeleted));
+        Assert.AreEqual((GitWorktreeService.Ok, created.Branch), (own.Status, own.BranchDeleted));
+        Assert.AreEqual("alta/mine", repository.Git("branch", "--list", "alta/*", "--format=%(refname:short)").Trim());
+    }
+
+    [TestMethod]
+    public async Task Mutations_OfARepositoryTakeTurns_ThroughAnyOfItsFolders()
+    {
+        using var repository = Repository.Create();
+        var created = await repository.Service.CreateAsync(repository.Project);
+        var below = Directory.CreateDirectory(Path.Combine(repository.Root, "src", "deep")).FullName;
+        List<string> folders = [repository.Root, created.Root!, below];
+        if (TestLinks.CanCreateSymbolicLinks)
+        {
+            var link = repository.Root + "-link";
+            Directory.CreateSymbolicLink(link, repository.Root);
+            folders.Add(link);
+        }
+
+        // Another case names the same folder where the volume does not tell case apart.
+        if (Directory.Exists(repository.Root.ToUpperInvariant())) folders.Add(repository.Root.ToUpperInvariant());
+        Assert.HasCount(1, folders.Select(RepositoryMutations.KeyOf).Distinct(StringComparer.Ordinal).ToArray());
+
+        var turn = RepositoryMutations.TryEnter(repository.Root);
+        Assert.IsNotNull(turn);
+        foreach (var folder in folders) Assert.IsNull(RepositoryMutations.TryEnter(folder), folder);
+        using var other = RepositoryMutations.TryEnter(Path.GetTempPath());
+        Assert.IsNotNull(other, "Another repository has its own turn.");
+        using var stop = new CancellationTokenSource();
+        var stopped = RepositoryMutations.EnterAsync(created.Root!, stop.Token);
+        var waiting = RepositoryMutations.EnterAsync(below, CancellationToken.None);
+        await stop.CancelAsync();
+        await Assert.ThrowsAsync<OperationCanceledException>(async () => await stopped);
+        Assert.IsFalse(waiting.IsCompleted);
+        turn.Dispose();
+        turn.Dispose();
+        using (await waiting.WithinAsync(TestTime.Seconds(30))) Assert.IsNull(RepositoryMutations.TryEnter(repository.Root), "A turn is given back once.");
+        using var last = RepositoryMutations.TryEnter(repository.Root);
+        Assert.IsNotNull(last);
+    }
+
+    [TestMethod]
     public async Task Create_OnABranchTheUserNamed_KeepsItWithCommitsOfItsOwn()
     {
         using var repository = Repository.Create();

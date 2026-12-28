@@ -125,12 +125,15 @@ public sealed class GitWorktreeService
     /// <summary>The status of a change that was made.</summary>
     public const string Ok = "ok";
 
-    /// <summary>What the branches of the worktrees created here start with, unless the branch was named when it was created.</summary>
+    /// <summary>
+    /// What the branches of the worktrees created here start with, unless the branch was named when it was created. The name
+    /// alone does not say that a branch was created here: <see cref="CreatedBranchKey"/> does.
+    /// </summary>
     public const string BranchPrefix = "alta/";
 
     /// <summary>
-    /// The key of the git configuration, <c>branch.&lt;name&gt;.alta-created</c>, that marks a branch named by the user
-    /// as one a worktree was created on here: it goes with its worktree as an <c>alta/</c> branch does.
+    /// The key of the git configuration, <c>branch.&lt;name&gt;.alta-created</c>, that marks a branch as one created here
+    /// with its worktree: only such a branch goes with the worktree. A branch that existed before stays, whatever its name.
     /// </summary>
     public const string CreatedBranchKey = "alta-created";
 
@@ -153,8 +156,6 @@ public sealed class GitWorktreeService
     // The git of the path, which says its progress as it goes; null when another runner was given.
     private readonly Func<string, IReadOnlyList<string>, TimeSpan, Action<string>?, CancellationToken, Task<GitRun>>? _runWithProgress;
     private readonly Random _random;
-    // One change at a time: two creations must not pick the same name.
-    private readonly SemaphoreSlim _writes = new(1, 1);
 
     /// <summary>Creates the service.</summary>
     /// <param name="options">The catalog roots; the global location is under its global root.</param>
@@ -266,8 +267,7 @@ public sealed class GitWorktreeService
     /// <summary>
     /// Creates a worktree for a project as <see cref="CreateAsync(ProjectDescriptor, string?, Action{GitWorktreeProgress}?, bool, CancellationToken)"/>
     /// does, on a branch of a name the user chose, such as <c>feature/123-export</c>. The folder of the worktree is named
-    /// after the last part of that name, and the branch is marked (<see cref="CreatedBranchKey"/>) so that it goes with
-    /// its worktree as an <c>alta/</c> branch does. A branch that already exists is not taken: the status is
+    /// after the last part of that name. A branch that already exists is not taken: the status is
     /// <c>branch_exists</c>; a name git refuses gives <c>invalid_branch</c>.
     /// </summary>
     /// <param name="project">The project; its folder is in a git repository.</param>
@@ -341,7 +341,7 @@ public sealed class GitWorktreeService
         // long in a large repository, run beside those of the other creations.
         string root, path, branch, name, below;
         string? unmarked = null;
-        await _writes.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var turn = await RepositoryMutations.EnterAsync(projectFolder, cancellationToken).ConfigureAwait(false);
         try
         {
             var top = await _run(projectFolder, ["rev-parse", "--show-toplevel"], ReadTimeout, cancellationToken).ConfigureAwait(false);
@@ -429,7 +429,7 @@ public sealed class GitWorktreeService
                 return new(StatusOf(add), Message(add));
             }
 
-            if (branchName is not null && !existingBranch)
+            if (!existingBranch)
             {
                 // Marks the branch as one made here: it goes with its worktree, and git deletes the mark with the branch.
                 // The configuration every worktree shares is written one creation at a time, as the submodules do, and
@@ -448,7 +448,7 @@ public sealed class GitWorktreeService
         }
         finally
         {
-            _writes.Release();
+            turn.Dispose();
         }
 
         try
@@ -469,14 +469,9 @@ public sealed class GitWorktreeService
                 // Registering the submodules writes the configuration every worktree of the repository shares: that is
                 // done one creation at a time, and their update (the clones, the long part) then runs beside the others.
                 progress?.Invoke(new(GitWorktreeProgress.Submodules, branch));
-                await _writes.WaitAsync(cancellationToken).ConfigureAwait(false);
-                try
+                using (await RepositoryMutations.EnterAsync(root, cancellationToken).ConfigureAwait(false))
                 {
                     await _run(path, [.. hooks, "submodule", "init"], ReadTimeout, cancellationToken).ConfigureAwait(false);
-                }
-                finally
-                {
-                    _writes.Release();
                 }
 
                 var modules = await RunStepAsync(path, [.. hooks, "submodule", "update", "--init", "--recursive", "--progress"], GitWorktreeProgress.Submodules, branch, progress, cancellationToken).ConfigureAwait(false);
@@ -506,7 +501,7 @@ public sealed class GitWorktreeService
         // Removes the worktree that was added and the branch made for it, whatever stopped its creation.
         async Task TakeAwayAsync()
         {
-            await _writes.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+            using var turn = await RepositoryMutations.EnterAsync(root, CancellationToken.None).ConfigureAwait(false);
             try
             {
                 await _run(root, ["worktree", "remove", "--force", path], WriteTimeout, CancellationToken.None).ConfigureAwait(false);
@@ -518,10 +513,6 @@ public sealed class GitWorktreeService
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
             {
                 // What git could not remove is listed among the worktrees, where the user removes it.
-            }
-            finally
-            {
-                _writes.Release();
             }
         }
     }
@@ -599,103 +590,117 @@ public sealed class GitWorktreeService
     /// <param name="cancellationToken">Stops waiting.</param>
     /// <returns>The outcome, with the branch that was deleted or the one that was kept for its commits.</returns>
     /// <exception cref="OperationCanceledException">The token was canceled.</exception>
-    public async Task<GitWorktreeOutcome> RemoveAsync(string folder, string worktree, bool force, bool deleteBranch, CancellationToken cancellationToken = default)
+    public Task<GitWorktreeOutcome> RemoveAsync(string folder, string worktree, bool force, bool deleteBranch, CancellationToken cancellationToken = default)
+        => RemoveAsync(folder, worktree, force, deleteBranch, refuse: null, cancellationToken);
+
+    /// <summary>
+    /// Removes a worktree as <see cref="RemoveAsync(string, string, bool, bool, CancellationToken)"/> does, unless the caller
+    /// refuses it at the moment it would go: the removal can have waited for another change of the repository, and a session
+    /// can have come to the worktree meanwhile.
+    /// </summary>
+    /// <param name="folder">A folder of the repository, usually the folder of the project.</param>
+    /// <param name="worktree">The folder of the worktree, or a folder inside it.</param>
+    /// <param name="force">Removes the worktree with the changes that are not committed, which are lost.</param>
+    /// <param name="deleteBranch">Deletes the branch of a worktree created here with it, unless it holds commits that no other branch has.</param>
+    /// <param name="refuse">Given the worktree and the checkouts git lists, answers the status the removal is refused with; null to go on.</param>
+    /// <param name="cancellationToken">Stops waiting.</param>
+    /// <returns>The outcome, with the branch that was deleted or the one that was kept for its commits.</returns>
+    /// <exception cref="OperationCanceledException">The token was canceled.</exception>
+    public async Task<GitWorktreeOutcome> RemoveAsync(string folder, string worktree, bool force, bool deleteBranch,
+        Func<GitWorktree, IReadOnlyList<GitWorktree>, string?>? refuse, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(folder);
         ArgumentException.ThrowIfNullOrWhiteSpace(worktree);
-        await _writes.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        using var turn = await RepositoryMutations.EnterAsync(folder, cancellationToken).ConfigureAwait(false);
+        if (await ListAsync(folder, cancellationToken).ConfigureAwait(false) is not { Count: > 0 } worktrees)
         {
-            if (await ListAsync(folder, cancellationToken).ConfigureAwait(false) is not { Count: > 0 } worktrees)
-            {
-                return new("not_repository");
-            }
+            return new("not_repository");
+        }
 
-            if (Find(worktrees, worktree) is not { } target)
-            {
-                return new("not_worktree");
-            }
+        if (Find(worktrees, worktree) is not { } target)
+        {
+            return new("not_worktree");
+        }
 
-            if (target.Main)
-            {
-                return new("main");
-            }
+        if (target.Main)
+        {
+            return new("main");
+        }
 
-            // Never from inside the folder that goes away.
-            var home = worktrees[0].Path;
-            if (target.Missing)
+        if (refuse?.Invoke(target, worktrees) is { } refused)
+        {
+            return new(refused);
+        }
+
+        // Never from inside the folder that goes away.
+        var home = worktrees[0].Path;
+        if (target.Missing)
+        {
+            // By its name, and never with a prune, which forgets every worktree whose folder is gone and not
+            // only this one. What git refuses to forget this way, such as a folder that lost its `.git`,
+            // stays listed, and what git said is the answer.
+            // When the parent is gone too, Git for Windows only matches the path with the slashes it lists.
+            var path = target.Path.Replace(Path.DirectorySeparatorChar, '/');
+            var forget = await _run(home, ["worktree", "remove", path], ReadTimeout, cancellationToken).ConfigureAwait(false);
+            if (!forget.Succeeded)
             {
-                // By its name, and never with a prune, which forgets every worktree whose folder is gone and not
-                // only this one. What git refuses to forget this way, such as a folder that lost its `.git`,
-                // stays listed, and what git said is the answer.
-                // When the parent is gone too, Git for Windows only matches the path with the slashes it lists.
-                var path = target.Path.Replace(Path.DirectorySeparatorChar, '/');
-                var forget = await _run(home, ["worktree", "remove", path], ReadTimeout, cancellationToken).ConfigureAwait(false);
-                if (!forget.Succeeded)
+                return new(StatusOf(forget), Message(forget));
+            }
+        }
+        else
+        {
+            // Git refuses to remove a worktree whose submodules are checked out, even a clean one: once the
+            // changes of the submodules are checked here as well, it is removed with force.
+            var forced = force;
+            if (!force)
+            {
+                var status = await _run(target.Path, ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"], ReadTimeout, cancellationToken).ConfigureAwait(false);
+                if (!status.Succeeded)
                 {
-                    return new(StatusOf(forget), Message(forget));
+                    return new(StatusOf(status), Message(status));
                 }
+
+                if (FirstLine(status.Output) is not null)
+                {
+                    return new("dirty");
+                }
+
+                forced = File.Exists(Path.Combine(target.Path, ".gitmodules"));
+            }
+
+            IReadOnlyList<string> arguments = forced ? ["worktree", "remove", "--force", target.Path] : ["worktree", "remove", target.Path];
+            var remove = await _run(home, arguments, WriteTimeout, cancellationToken).ConfigureAwait(false);
+            if (!remove.Succeeded)
+            {
+                return new(StatusOf(remove), Message(remove));
+            }
+        }
+
+        string? kept = null, deleted = null;
+        if (deleteBranch && target.Branch is { } branch && await CreatedHereAsync(home, branch, cancellationToken).ConfigureAwait(false))
+        {
+            // Only a branch whose commits are all in another one goes: no commit is lost with a worktree.
+            var delete = await _run(home, ["branch", "-d", branch], ReadTimeout, cancellationToken).ConfigureAwait(false);
+            if (delete.Succeeded)
+            {
+                deleted = branch;
             }
             else
             {
-                // Git refuses to remove a worktree whose submodules are checked out, even a clean one: once the
-                // changes of the submodules are checked here as well, it is removed with force.
-                var forced = force;
-                if (!force)
-                {
-                    var status = await _run(target.Path, ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"], ReadTimeout, cancellationToken).ConfigureAwait(false);
-                    if (!status.Succeeded)
-                    {
-                        return new(StatusOf(status), Message(status));
-                    }
-
-                    if (FirstLine(status.Output) is not null)
-                    {
-                        return new("dirty");
-                    }
-
-                    forced = File.Exists(Path.Combine(target.Path, ".gitmodules"));
-                }
-
-                IReadOnlyList<string> arguments = forced ? ["worktree", "remove", "--force", target.Path] : ["worktree", "remove", target.Path];
-                var remove = await _run(home, arguments, WriteTimeout, cancellationToken).ConfigureAwait(false);
-                if (!remove.Succeeded)
-                {
-                    return new(StatusOf(remove), Message(remove));
-                }
+                kept = branch;
             }
-
-            string? kept = null, deleted = null;
-            if (deleteBranch && target.Branch is { } branch
-                && (branch.StartsWith(BranchPrefix, StringComparison.Ordinal) || await CreatedHereAsync(home, branch, cancellationToken).ConfigureAwait(false)))
-            {
-                // Only a branch whose commits are all in another one goes: no commit is lost with a worktree.
-                var delete = await _run(home, ["branch", "-d", branch], ReadTimeout, cancellationToken).ConfigureAwait(false);
-                if (delete.Succeeded)
-                {
-                    deleted = branch;
-                }
-                else
-                {
-                    kept = branch;
-                }
-            }
-
-            // The folders that only held it go with the last worktree: the one of the project, then the one of
-            // the catalog. A folder the user chose is theirs, and stays.
-            var parent = Path.GetDirectoryName(target.Path);
-            RemoveWhenEmpty(parent);
-            if (parent is not null && Path.GetDirectoryName(parent) is { } above && Normalize(above).Equals(Normalize(_options.WorktreesRoot), PathComparison))
-            {
-                RemoveWhenEmpty(above);
-            }
-
-            return new(Ok, null, kept) { BranchDeleted = deleted };
         }
-        finally
+
+        // The folders that only held it go with the last worktree: the one of the project, then the one of
+        // the catalog. A folder the user chose is theirs, and stays.
+        var parent = Path.GetDirectoryName(target.Path);
+        RemoveWhenEmpty(parent);
+        if (parent is not null && Path.GetDirectoryName(parent) is { } above && Normalize(above).Equals(Normalize(_options.WorktreesRoot), PathComparison))
         {
-            _writes.Release();
+            RemoveWhenEmpty(above);
         }
+
+        return new(Ok, null, kept) { BranchDeleted = deleted };
     }
 
     /// <summary>
@@ -732,7 +737,21 @@ public sealed class GitWorktreeService
     /// <param name="cancellationToken">Stops waiting.</param>
     /// <returns>The outcome.</returns>
     /// <exception cref="OperationCanceledException">The token was canceled.</exception>
-    public async Task<GitWorktreeOutcome> SwitchAsync(string checkout, string branch, bool create, CancellationToken cancellationToken = default)
+    public Task<GitWorktreeOutcome> SwitchAsync(string checkout, string branch, bool create, CancellationToken cancellationToken = default)
+        => SwitchAsync(checkout, branch, create, refuse: null, cancellationToken);
+
+    /// <summary>
+    /// Moves a checkout as <see cref="SwitchAsync(string, string, bool, CancellationToken)"/> does, unless the caller refuses
+    /// it at the moment it would move, after any other change of the repository it had to wait for.
+    /// </summary>
+    /// <param name="checkout">The folder of the checkout.</param>
+    /// <param name="branch">The branch, as <see cref="ListBranchesAsync"/> names it, or the name of the new one.</param>
+    /// <param name="create">Creates the branch.</param>
+    /// <param name="refuse">Answers the status the move is refused with; null to go on.</param>
+    /// <param name="cancellationToken">Stops waiting.</param>
+    /// <returns>The outcome.</returns>
+    /// <exception cref="OperationCanceledException">The token was canceled.</exception>
+    public async Task<GitWorktreeOutcome> SwitchAsync(string checkout, string branch, bool create, Func<string?>? refuse, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(checkout);
         if (!IsReferenceName(branch))
@@ -745,40 +764,38 @@ public sealed class GitWorktreeService
             return new("not_repository");
         }
 
-        await _writes.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        using var turn = await RepositoryMutations.EnterAsync(checkout, cancellationToken).ConfigureAwait(false);
+        if (refuse?.Invoke() is { } refused)
         {
-            IReadOnlyList<string> arguments = ["switch", "-c", branch];
-            if (!create)
-            {
-                var local = await _run(checkout, ["show-ref", "--verify", "--quiet", "refs/heads/" + branch], ReadTimeout, cancellationToken).ConfigureAwait(false);
-                if (local.ExitCode is GitRun.NotStarted or GitRun.TimedOut)
-                {
-                    return new(StatusOf(local), Message(local));
-                }
+            return new(refused);
+        }
 
-                if (local.Succeeded)
-                {
-                    arguments = ["switch", branch];
-                }
-                else if ((await _run(checkout, ["show-ref", "--verify", "--quiet", "refs/remotes/" + branch], ReadTimeout, cancellationToken).ConfigureAwait(false)).Succeeded)
-                {
-                    // A local branch of the same name that follows the branch of the remote.
-                    arguments = ["switch", "--track", branch];
-                }
-                else
-                {
-                    return new("not_found");
-                }
+        IReadOnlyList<string> arguments = ["switch", "-c", branch];
+        if (!create)
+        {
+            var local = await _run(checkout, ["show-ref", "--verify", "--quiet", "refs/heads/" + branch], ReadTimeout, cancellationToken).ConfigureAwait(false);
+            if (local.ExitCode is GitRun.NotStarted or GitRun.TimedOut)
+            {
+                return new(StatusOf(local), Message(local));
             }
 
-            var run = await _run(checkout, arguments, WriteTimeout, cancellationToken).ConfigureAwait(false);
-            return run.Succeeded ? new(Ok) : new(StatusOf(run), Message(run));
+            if (local.Succeeded)
+            {
+                arguments = ["switch", branch];
+            }
+            else if ((await _run(checkout, ["show-ref", "--verify", "--quiet", "refs/remotes/" + branch], ReadTimeout, cancellationToken).ConfigureAwait(false)).Succeeded)
+            {
+                // A local branch of the same name that follows the branch of the remote.
+                arguments = ["switch", "--track", "refs/remotes/" + branch];
+            }
+            else
+            {
+                return new("not_found");
+            }
         }
-        finally
-        {
-            _writes.Release();
-        }
+
+        var run = await _run(checkout, arguments, WriteTimeout, cancellationToken).ConfigureAwait(false);
+        return run.Succeeded ? new(Ok) : new(StatusOf(run), Message(run));
     }
 
     /// <summary>Finds the checkout a folder is in among a list: the one whose folder holds it.</summary>
@@ -995,7 +1012,7 @@ public sealed class GitWorktreeService
         => Lines(listing).Select(static reference => reference.StartsWith("refs/heads/", StringComparison.Ordinal) ? reference["refs/heads/".Length..] : reference)
             .FirstOrDefault(existing => string.Equals(existing, name, StringComparison.OrdinalIgnoreCase));
 
-    /// <summary>Answers whether a branch named by the user was created here with a worktree (<see cref="CreatedBranchKey"/>).</summary>
+    /// <summary>Answers whether a branch was created here with a worktree (<see cref="CreatedBranchKey"/>).</summary>
     private async Task<bool> CreatedHereAsync(string checkout, string branch, CancellationToken cancellationToken)
     {
         var mark = await _run(checkout, ["config", "--bool", "--get", $"branch.{branch}.{CreatedBranchKey}"], ReadTimeout, cancellationToken).ConfigureAwait(false);

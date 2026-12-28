@@ -144,9 +144,11 @@ internal sealed class WorktreesService
         if (await _worktrees!.ListAsync(root, cancellationToken).ConfigureAwait(false) is not { } worktrees) return new("not_repository");
         if (GitWorktreeService.Find(worktrees, request.Path!) is not { } target) return new("not_worktree");
         // A locked worktree is refused here: git would refuse it too, or leave one whose folder is gone listed without saying so.
-        if (CheckoutSessions.Protection(target, GitWorktreeService.FindCheckoutRoot(root), BusyCheckouts().Contains(target.Path), worktrees) is { } protection) return new(protection);
-        // Not the caller's token: a removal that started is not left half done because a page went away.
-        var outcome = await _worktrees.RemoveAsync(root, target.Path, request.Force, CancellationToken.None).ConfigureAwait(false);
+        var checkout = GitWorktreeService.FindCheckoutRoot(root);
+        if (ProtectionNow(target, checkout, worktrees) is { } protection) return new(protection);
+        // Not the caller's token: a removal that started is not left half done because a page went away. It is asked again when
+        // its turn comes: the Git view, or a session that starts, may have come first.
+        var outcome = await _worktrees.RemoveAsync(root, target.Path, request.Force, deleteBranch: true, (worktree, listed) => ProtectionNow(worktree, checkout, listed), CancellationToken.None).ConfigureAwait(false);
         return new(outcome.Status, outcome.Message, outcome.BranchKept);
     }
 
@@ -280,8 +282,7 @@ internal sealed class WorktreesService
                 // A folder that was gone is no longer listed either: something else made git forget it meanwhile,
                 // which is what was asked. Nothing here prunes.
                 return new(asked, gone.Contains(folder) ? "ok" : "not_worktree");
-            var busy = BusyCheckouts().Contains(target.Path);
-            if (CheckoutSessions.Protection(target, checkout, busy, worktrees) is { } protection) return new(asked, protection);
+            if (ProtectionNow(target, checkout, worktrees) is { } protection) return new(asked, protection);
             if (keepUsed)
             {
                 if (await UsedNowAsync(worktrees).ConfigureAwait(false) is not { } used) return new(asked, "sessions_unavailable");
@@ -290,7 +291,7 @@ internal sealed class WorktreesService
 
             // What it holds, read right before git removes it: the window says how much the removal freed.
             var size = target.Missing ? 0 : FolderUsage.Measure(target.Path, CancellationToken.None).Bytes;
-            var outcome = await _worktrees.RemoveAsync(root, target.Path, discard.Contains(folder), deleteBranch, CancellationToken.None).ConfigureAwait(false);
+            var outcome = await _worktrees.RemoveAsync(root, target.Path, discard.Contains(folder), deleteBranch, (worktree, listed) => ProtectionNow(worktree, checkout, listed), CancellationToken.None).ConfigureAwait(false);
             return new(asked, outcome.Status, outcome.Message, outcome.BranchKept, outcome.BranchDeleted) { Bytes = outcome.Status == "ok" ? size : 0 };
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or InvalidOperationException)
@@ -428,7 +429,7 @@ internal sealed class WorktreesService
         if (!GitWorktreeService.IsReferenceName(request.Branch)) return new("invalid_request");
         if (GitWorktreeService.FindCheckoutRoot(folder) is not { } checkout) return new("not_repository");
         if (BranchBusy(checkout)) return new("in_use");
-        var outcome = await _worktrees!.SwitchAsync(folder, request.Branch!, request.Create, CancellationToken.None).ConfigureAwait(false);
+        var outcome = await _worktrees!.SwitchAsync(folder, request.Branch!, request.Create, () => BranchBusy(checkout) ? "in_use" : null, CancellationToken.None).ConfigureAwait(false);
         return new(outcome.Status, outcome.Message);
     }
 
@@ -480,9 +481,12 @@ internal sealed class WorktreesService
         return new(status, WorktreeSettings.NameOf(settings.Location), folder, _worktrees.GlobalFolder);
     }
 
-    // The roots of the checkouts a session is at work in. A session works in the nearest checkout that holds
-    // its folder: a worktree placed inside the repository is not the repository's own checkout.
-    private HashSet<string> BusyCheckouts() => CheckoutSessions.BusyCheckouts(_busy!());
+    // The checkouts a session is at work in now.
+    private BusyCheckouts BusyCheckouts() => new(_busy!());
+
+    // Why a checkout is not removed, with the sessions at work now.
+    private string? ProtectionNow(GitWorktree worktree, string? checkout, IReadOnlyList<GitWorktree> worktrees)
+        => CheckoutSessions.Protection(worktree, checkout, BusyCheckouts().Contains(worktree.Path), worktrees);
 
     private bool BranchBusy(string checkout) => CheckoutSessions.IsBusy(_busy!(), checkout);
 
